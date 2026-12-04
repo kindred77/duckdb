@@ -1,3 +1,4 @@
+add_subdirectory(cbo)
 add_subdirectory(compressed_materialization)
 add_subdirectory(join_order)
 add_subdirectory(matcher)

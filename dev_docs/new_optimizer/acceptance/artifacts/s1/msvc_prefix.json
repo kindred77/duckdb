@@ -1,0 +1,8 @@
+{
+  "prefix": "注意: 包含文件:  ",
+  "utf8_hex": "e6b3a8e6848f3a20e58c85e590abe69687e4bbb63a2020",
+  "compiler_language_resources": [
+    "2052"
+  ],
+  "reason": "CMake cached UTF-8 include output decoded as a legacy code page; use exact prefix verified from compiler raw bytes."
+}

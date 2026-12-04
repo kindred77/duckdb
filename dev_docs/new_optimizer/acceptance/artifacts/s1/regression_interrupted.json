@@ -1,0 +1,36 @@
+{
+  "argv": [
+    "C:\\software\\python-3.14.3-embed-amd64\\python.exe",
+    "-X",
+    "utf8",
+    "scripts/ci/run_tests.py",
+    "--workers",
+    "8",
+    "--batch-size",
+    "10",
+    "--batch-timeout",
+    "180",
+    "--timeout-policy",
+    "fail",
+    "--max-retries",
+    "0",
+    "build/s0-msvc-release/test/unittest.exe"
+  ],
+  "selection": "default native visible tests; 9512 listed cases",
+  "status": "interrupted_by_user_for_machine_migration",
+  "started_at_utc": "2026-12-04T10:01:14.535647+00:00",
+  "exit_code": 4294967295,
+  "elapsed_seconds": 531.5956937999945,
+  "completed_at_utc": "2026-12-04T10:10:06.133589+00:00",
+  "interrupted_at_utc": "2026-12-04T10:11:03.361367+00:00",
+  "interpretation": "Incomplete regression; not a passing full-suite result. User requested stop and commit/push.",
+  "observed_before_interrupt": {
+    "failures": [
+      "COPY to remote storage does not check whether each output file exists (missing parquet extension)",
+      "Metadata of a file for older versions has no next pointers into free blocks (uninvestigated)"
+    ],
+    "timeouts": [
+      "Malformed RLE batches fail before unchecked run access (180s, uninvestigated)"
+    ]
+  }
+}

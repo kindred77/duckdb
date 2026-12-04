@@ -1,0 +1,321 @@
+Filters: [cbo],[optimizer]
+
+[0/480] (0%): CBO Memo deduplicates native semantics independently of estimates
+[1/480] (0%): CBO Memo deduplicates native semantics independently of estimates took 0.001s
+[2/480] (0%): CBO Memo preserves ordered inputs and distinct relation identities took 0.000s
+[3/480] (0%): CBO Memo merges canonical groups and preserves output mappings took 0.000s
+[4/480] (0%): CBO Memo rejects merging an ancestor with its input took 0.000s
+[5/480] (1%): CBO Memo copies scan bind data without serialization or mutable sharing took 0.000s
+[6/480] (1%): CBO Memo preserves repeated filter outputs took 0.000s
+[7/480] (1%): CBO Memo distinguishes correlated reference depth took 0.000s
+[8/480] (1%): CBO Memo validates mappings even for an already canonical group took 0.000s
+[9/480] (1%): CBO Memo closes congruence through parents after merging inputs took 0.000s
+[10/480] (2%): CBO Memo preserves typed slot permutations in parent references took 0.000s
+[11/480] (2%): CBO Memo rejects incompatible correlation scopes took 0.000s
+[12/480] (2%): CBO Memo returns stable expression IDs from insertion took 0.000s
+[13/480] (2%): CBO Memo insertion checks input types as well as binding names took 0.000s
+[14/480] (2%): CBO Memo refuses an uncopyable payload without retaining partial groups took 0.000s
+[15/480] (3%): CBO Memo enforces import and expansion limits atomically took 0.000s
+[16/480] (3%): CBO Memo keeps IDs valid through allocations and rejected merges took 0.053s
+[17/480] (3%): CBO Memo does not merge independent source occurrences took 0.000s
+[18/480] (3%): CBO Memo composes output mappings through multiple unions took 0.000s
+[19/480] (3%): CBO Memo refuses opaque mutable scan state took 0.000s
+[20/480] (4%): CBO Memo preserves independent volatile evaluation occurrences took 0.346s
+[21/480] (4%): CBO Memo owns native payloads beyond the search session took 0.402s
+[22/480] (4%): Aggregate rewrite plans support fan-out and branch joins took 0.398s
+[23/480] (4%): Aggregate rewrite policies own strategy selection took 0.399s
+[24/480] (5%): Aggregate overflow proofs use guaranteed bounds and can be withdrawn took 0.404s
+[25/480] (5%): LIKE rewrites keep the definition of the built-in they introduce took 0.395s
+[26/480] (5%): Regex rewrites keep the definition of the built-in they introduce took 0.371s
+[27/480] (5%): String prefix rewrites keep the definition of prefix() took 0.373s
+[28/480] (5%): Optimizer-introduced constant_or_null keeps its definition took 0.363s
+[29/480] (6%): Aggregate rewrites keep the definition of the aggregates they introduce took 0.347s
+[30/480] (6%): Column pruning keeps the definition of count_star() took 0.332s
+[31/480] (6%): Aggregate reuse keeps the definition of combine_aggr() took 0.320s
+[32/480] (6%): Partial aggregate pushdown keeps the definition of combine_aggr() took 0.321s
+[33/480] (6%): Compressed materialization keeps its internal functions unqualified took 0.313s
+[34/480] (7%): Join filter pushdown keeps the definition of min() and max() took 0.312s
+[35/480] (7%): Planner-introduced row_number keeps its definition took 0.308s
+[36/480] (7%): Specializing a bound aggregate keeps its definition took 0.291s
+[37/480] (7%): Exported recursive payload aggregates resolve qualified schemas took 0.323s
+[38/480] (7%): Build/probe optimization preserves correlated recursive domain build sides took 0.299s
+[39/480] (8%): Binding replacement graph preserves direct edges took 0.000s
+[40/480] (8%): Binding replacement graph rejects ambiguous provenance took 0.000s
+[41/480] (8%): Binding replacement graph validates output boundaries took 0.000s
+[42/480] (8%): Binding rewrites stop at child output boundaries took 0.000s
+[43/480] (8%): Binding replacement graph finds direct edges by old binding took 0.000s
+[44/480] (9%): Binding replacement graph scopes to an output boundary took 0.000s
+[45/480] (9%): Indexed column binding replacer matches sequential application took 0.000s
+[46/480] (9%): Common subplan consumers retain column pruning took 0.301s
+[47/480] (9%): Common subplan skips table functions without serialization callbacks took 0.294s
+[48/480] (10%): Common subplans follow the declared table function stability took 0.307s
+[49/480] (10%): Common subplans require positional parameters to identify repeatable scans took 0.289s
+[50/480] (10%): Filter pushdown rewrites BoundColumnRef alias to the scan column name took 0.279s
+[51/480] (10%): Ordinary and CTE join filters are generated before optimizer hooks took 0.305s
+[52/480] (10%): CD-C honors conditional SEMI join associativity took 0.000s
+[53/480] (11%): CD-C expands TES for a conflicting non-inner descendant took 0.000s
+[54/480] (11%): CD-C preserves operator ownership after simplifying absorbed conflicts took 0.000s
+[55/480] (11%): CD-C tests conditional associativity against the shared input took 0.000s
+[56/480] (11%): CD-C implements the supported associativity matrix took 0.000s
+[57/480] (11%): CD-C implements the supported right associative-commutative matrix took 0.000s
+[58/480] (12%): CD-C preserves explicit cross-product sides took 0.000s
+[59/480] (12%): Query graph distinguishes generated cross products took 0.000s
+[60/480] (12%): Connected hypergraphs can require original cross products took 0.304s
+[61/480] (12%): Equivalent LEFT candidates share logical estimates in both cache orders took 0.290s
+[62/480] (12%): Equivalent mixed join plans share estimates and the cheapest plan survives took 0.298s
+[63/480] (13%): Selected costs remain current across exact and greedy enumeration took 0.375s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest.exe is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+Parquet metadata survives consumption of the initial reader
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/multi_file_metadata.cpp(27)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/multi_file_metadata.cpp(34): FAILED:
+  REQUIRE( NO_FAIL((con.Query("COPY (SELECT * FROM (VALUES (1,'a'),(2,'abc'),(3,NULL)) t(k,s)) TO " + path))) )
+with expansion:
+  false
+
+Query failed with message: Extension Autoloading Error: An error occurred while trying to automatically install the required extension 'parquet:
+Failed to install local extension "parquet", no access to the file at PATH "C:\mywork\projects\cpp\duckdb\kindred\duckdb\build\s0-msvc-release\repository\5d5214a885\windows_amd64\parquet.duckdb_extension"
+
+
+Query failed with message: Extension Autoloading Error: An error occurred while trying to automatically install the required extension 'parquet:
+Failed to install local extension "parquet", no access to the file at PATH "C:\mywork\projects\cpp\duckdb\kindred\duckdb\build\s0-msvc-release\repository\5d5214a885\windows_amd64\parquet.duckdb_extension"
+
+[64/480] (13%): Parquet metadata survives consumption of the initial reader took 0.289s-------------------------------------------------------------------------------
+Parquet row group statistics survive consumption of the initial reader
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/multi_file_metadata.cpp(79)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/multi_file_metadata.cpp(86): FAILED:
+  REQUIRE( NO_FAIL((con.Query("COPY (SELECT * FROM (VALUES (1),(3)) t(k)) TO " + path))) )
+with expansion:
+  false
+
+
+Query failed with message: Extension Autoloading Error: An error occurred while trying to automatically install the required extension 'parquet:
+Failed to install local extension "parquet", no access to the file at PATH "C:\mywork\projects\cpp\duckdb\kindred\duckdb\build\s0-msvc-release\repository\5d5214a885\windows_amd64\parquet.duckdb_extension"
+
+[65/480] (13%): Parquet row group statistics survive consumption of the initial reader took 0.283s-------------------------------------------------------------------------------
+Multi-file statistics use the live reader when union metadata has no statistics
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/multi_file_metadata.cpp(114)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/multi_file_metadata.cpp(121): FAILED:
+  REQUIRE( NO_FAIL((con.Query("COPY (SELECT 42 AS i) TO " + path))) )
+with expansion:
+  false
+
+
+[66/480] (13%): Multi-file statistics use the live reader when union metadata has no statistics took 0.291s
+[67/480] (13%): Multi-file wrapping carries the wrapped reader's declared stability took 0.330s
+[68/480] (14%): Multi-file wrapping keeps execution-count-valued reader results correct took 0.329s
+[69/480] (14%): Composite SEMI domains retain their correlation constraints took 0.000s
+[70/480] (14%): Nested empty SEMI remains exact in logical estimates took 0.000s
+[71/480] (14%): Empty multi-relation preserved SEMI remains exact took 0.000s
+[72/480] (15%): Join source populations survive changes in relation cardinality took 0.000s
+[73/480] (15%): Synthetic relation rows do not replace a base join domain took 0.000s
+[74/480] (15%): Min-max uplift counts sources and rejects unknown reliable populations took 0.000s
+[75/480] (15%): Predicate-local fallback domains order competing equality edges took 0.000s
+[76/480] (15%): Join cardinality divides large products before converting to double took 0.001s
+[77/480] (16%): Logical cardinalities recover across cached overflowing and underflowing subsets took 0.001s
+[78/480] (16%): Tiny positive cardinalities remain distinct from zero took 0.000s
+[79/480] (16%): SEMI and ANTI estimator arithmetic preserves fractional inputs and outputs took 0.000s
+[80/480] (16%): Large LEFT and composite joins retain their cardinality bounds took 0.001s
+[81/480] (16%): Deferred OR selectivity is applied once through nested SEMI joins took 0.000s
+[82/480] (17%): SEMI and ANTI residual OR conditions use one fallback took 0.000s
+[83/480] (17%): Completed operators use their projected logical input scopes took 0.000s
+[84/480] (17%): SEMI boundaries use the same estimate before or after an INNER candidate took 0.000s
+[85/480] (17%): LEFT ON residuals precede preservation and post-filters follow it took 0.000s
+[86/480] (17%): Owned INNER residuals wait for their complete operator took 0.000s
+[87/480] (18%): Projection and window preserve the statistics source took 0.000s
+[88/480] (18%): Grouping sets discard inherited SEMI domain evidence took 0.320s
+[89/480] (18%): Projection and aggregate statistics do not render a nested VARIANT constant took 0.318s
+[90/480] (18%): Statements over a nested VARIANT constant plan without rendering it took 0.294s
+[91/480] (18%): Relation statistics extraction is cached by operator took 0.295s
+[92/480] (19%): Delim SEMI and ANTI joins use domain coverage took 0.000s
+[93/480] (19%): Operator statistics reject incomplete child layouts took 0.296s
+[94/480] (19%): Unsupported output operators do not receive guessed statistics took 0.292s
+[95/480] (19%): Relation statistics extraction rejects recurring and cyclic CTEs took 0.289s
+[96/480] (20%): Materialized CTE extraction restores nested lookup scopes took 0.284s
+[97/480] (20%): SEMI fallback retains fractional cardinalities for enumeration took 0.000s
+[98/480] (20%): SEMI and ANTI fallback is independent of positive RHS cardinality took 0.001s
+[99/480] (20%): Shared key filters restrict domains only with supported input statistics took 0.000s
+[100/480] (20%): Large cardinality estimates saturate and preserve integer bounds took 0.000s
+[101/480] (21%): Complete group counts retain marginal domains took 0.000s
+[102/480] (21%): Implicit full grouping sets preserve complete group statistics took 0.284s
+[103/480] (21%): Scan filters acquire hidden input columns once and apply conjunction rows once took 0.275s
+[104/480] (21%): Projected joins use visible domains and retain independent source guards took 0.275s
+[105/480] (21%): Aliases created before joins retain hidden contributors took 0.291s
+[106/480] (22%): Projected source equalities exclude correlated operands took 0.292s
+[107/480] (22%): Join source snapshots retain scan populations and resolve relation boundaries took 0.298s
+[108/480] (22%): Join source snapshots precede child optimization and reuse provider statistics took 0.280s
+[109/480] (22%): Join source collection visits both subtrees before either is optimized took 0.285s
+[110/480] (22%): Join source provenance respects secure views and scan samples took 0.279s
+[111/480] (23%): Join source collection resolves each nested projection once took 0.277s
+[112/480] (23%): Join source summaries support new projections and appended roots without bypassing barriers took 0.277s
+[113/480] (23%): Nested read-only join regions share source provider calls took 0.282s
+[114/480] (23%): Join-order UNION grouping reuses the original source snapshot took 0.279s
+[115/480] (23%): UNION grouping estimates ignore operator arm cardinalities took 0.281s
+[116/480] (24%): UNION grouping refinement shares the CTE extraction snapshot took 0.282s
+[117/480] (24%): UNION group refinement bounds shared CTE expansion took 0.267s
+[118/480] (24%): UNION group refinement bounds projection and CTE reference chains took 0.284s
+[119/480] (24%): UNION group refinement rejects unresolved and cyclic CTE layouts took 0.286s
+[120/480] (25%): Shared CTE grouping estimates distinguish requested output positions took 0.281s
+[121/480] (25%): Group estimates without a UNION do not extract their input again took 0.291s
+[122/480] (25%): Standalone join statistics share estimation without mutating the plan took 0.300s
+[123/480] (25%): Standalone and optimizing join estimates use the same source provenance took 0.293s
+[124/480] (25%): Standalone join estimates preserve positive fractional cardinalities took 0.283s
+[125/480] (26%): Standalone join estimates preserve empty inputs took 0.290s
+[126/480] (26%): Standalone join preparation declines unavailable predicate bindings took 0.267s
+[127/480] (26%): Repeated relation outputs share a normalized binding took 0.275s
+[128/480] (26%): Standalone joins inside CTE definitions retain the caller snapshot took 0.277s
+[129/480] (26%): Standalone joins retain projected and repeated output bindings took 0.285s
+[130/480] (27%): Column pruning removes dead projection map entries took 0.276s
+[131/480] (27%): Column pruning remaps retained projection map entries took 0.273s
+[132/480] (27%): Column pruning follows replacements before matching projection map bindings took 0.273s
+[133/480] (27%): Column pruning retains a minimum layout for removed projection map entries took 0.283s
+[134/480] (27%): Column pruning distinguishes removed projection map entries from shifted bindings took 0.299s
+[135/480] (28%): Recursive CTE pruning does not reapply projection map replacements took 0.290s
+Query failed with message: Extension Autoloading Error: An error occurred while trying to automatically install the required extension 'parquet:
+Failed to install local extension "parquet", no access to the file at PATH "C:\mywork\projects\cpp\duckdb\kindred\duckdb\build\s0-msvc-release\repository\5d5214a885\windows_amd64\parquet.duckdb_extension"
+
+[136/480] (28%): Recursive CTE pruning distinguishes removed projection map entries from shifted bindings took 0.297s-------------------------------------------------------------------------------
+Parquet row bounds survive consuming the initial reader
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/source_cardinality_bounds.cpp(25)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/source_cardinality_bounds.cpp(32): FAILED:
+  REQUIRE( NO_FAIL((con.Query("COPY (SELECT i FROM range(5) t(i)) TO '" + path + "' (FORMAT PARQUET)"))) )
+with expansion:
+  false
+
+
+[137/480] (28%): Parquet row bounds survive consuming the initial reader took 0.295s
+[138/480] (28%): Cast statistics only specialize proven native integer ranges took 0.000s
+[139/480] (28%): Specialized casts preserve vector encodings and validity took 0.000s
+[140/480] (29%): Optimizer specialization respects exact integer cast boundaries took 0.329s
+[141/480] (29%): Statistics specialize casts only after a successful proof took 0.345s
+[142/480] (29%): Compressed materialization uses cast-owned proofs took 0.385s
+[143/480] (29%): Custom casts without statistics callbacks are not specialized took 1.564s
+[144/480] (30%): Join filters preserve registered integer casts took 2.077s
+[145/480] (30%): Join statistics filters preserve registered widening casts took 0.611s
+[146/480] (30%): Compressed materialization uses value-preserving default casts took 0.724s
+[147/480] (30%): A lot of unions took 3.638s
+[148/480] (30%): SQL export retains logical SUM identity across specialization and serialization took 1.630s
+[149/480] (31%): test/optimizer/aggregate_reuse.test took 1.436s
+[150/480] (31%): test/optimizer/any_join_condition_pruning.test took 1.056s
+[151/480] (31%): test/optimizer/arithmetic_simplification.test took 1.026s
+[152/480] (31%): test/optimizer/avg_rewrite_profitability.test took 0.930s
+[153/480] (31%): test/optimizer/case_simplification.test took 0.847s
+[154/480] (32%): test/optimizer/case_simplification_errors.test took 0.755s
+[155/480] (32%): test/optimizer/case_to_filter_aggregate.test took 1.283s
+[156/480] (32%): test/optimizer/case_to_filter_aggregate_distinct_filter.test took 1.177s
+[157/480] (32%): test/optimizer/case_to_filter_aggregate_exactness.test took 0.983s
+[158/480] (32%): test/optimizer/case_to_filter_aggregate_guards.test took 1.030s
+[159/480] (33%): test/optimizer/case_to_filter_aggregate_statistics.test took 0.853s
+[160/480] (33%): test/optimizer/catalog_function_binding.test took 0.683s
+[161/480] (33%): test/optimizer/column_binding_error.test took 0.618s
+[162/480] (33%): test/optimizer/common_aggregate_positional_consumers.test took 0.642s
+[163/480] (33%): test/optimizer/common_subplan.test_slow took 0.740s
+[164/480] (34%): test/optimizer/common_subplan_nested_cte.test took 0.925s
+[165/480] (34%): test/optimizer/common_subplan_projection_map.test took 0.852s
+[166/480] (34%): test/optimizer/compare_blob.test took 0.730s
+[167/480] (34%): test/optimizer/comparison_simplification.test took 0.866s
+[168/480] (35%): test/optimizer/comparison_simplification_equality_casts.test took 0.825s
+[169/480] (35%): test/optimizer/comparison_simplification_narrowing_casts.test took 0.860s
+[170/480] (35%): test/optimizer/compressed_materialization.test_slow took 0.758s
+[171/480] (35%): test/optimizer/compressed_materialization_geometry.test took 2.349s
+[172/480] (35%): test/optimizer/compressed_materialization_grouping_sets.test took 0.731s
+[173/480] (36%): test/optimizer/compressed_materialization_join_nulls.test took 0.799s
+[174/480] (36%): test/optimizer/compressed_materialization_many_aggregates.test took 0.766s
+[175/480] (36%): test/optimizer/compressed_materialization_variant.test took 2.363s
+[176/480] (36%): test/optimizer/conjunction_simplification.test took 0.833s
+[177/480] (36%): test/optimizer/constant_argument_errors.test took 0.921s
+[178/480] (37%): test/optimizer/constant_argument_errors_case.test took 1.005s
+[179/480] (37%): test/optimizer/constant_argument_errors_like_regex.test took 1.150s
+[180/480] (37%): test/optimizer/constant_folding.test took 0.871s
+[181/480] (37%): test/optimizer/constant_order_normalization.test took 0.856s
+[182/480] (37%): test/optimizer/constant_or_null_value_arg.test took 0.770s
+[183/480] (38%): test/optimizer/contains_to_in_clause.test took 1.601s
+[184/480] (38%): test/optimizer/correlated_aggregate_composite_restriction.test took 1.130s
+[185/480] (38%): test/optimizer/correlated_aggregate_outer_join.test took 1.789s
+[186/480] (38%): test/optimizer/correlated_aggregate_recovery_statistics.test took 0.701s
+[187/480] (38%): test/optimizer/csv_pushdown.test took 0.866s
+[188/480] (39%): test/optimizer/cte_inlining.test took 0.753s
+[189/480] (39%): test/optimizer/cte_semi_join_filter_transfer.test took 1.457s
+[190/480] (39%): test/optimizer/cte_statistics_propagation.test took 1.086s
+[191/480] (39%): test/optimizer/date_trunc_simplification.test took 1.031s
+[192/480] (40%): test/optimizer/date_trunc_simplification_icu.test took 0.915s
+[193/480] (40%): test/optimizer/deliminator.test took 0.826s
+[194/480] (40%): test/optimizer/deliminator_domain_predicates.test took 1.170s
+[195/480] (40%): test/optimizer/deliminator_nullability.test took 0.821s
+[196/480] (40%): test/optimizer/disjunctive_join_rewriter.test took 0.390s
+[197/480] (41%): test/optimizer/disjunctive_join_rewriter_exclusions.test took 1.590s
+[198/480] (41%): test/optimizer/disjunctive_join_rewriter_expansion.test took 10.889s
+[199/480] (41%): test/optimizer/disjunctive_join_rewriter_nested.test took 1.474s
+[200/480] (41%): test/optimizer/disjunctive_join_rewriter_occurrences.test took 1.725s
+[201/480] (41%): test/optimizer/distributivity_rule.test took 1.487s
+[202/480] (42%): test/optimizer/domain_accumulator_bounds.test took 1.309s
+[203/480] (42%): test/optimizer/domain_scan_key_source.test took 0.893s
+[204/480] (42%): test/optimizer/eager_aggregate_execution.test took 1.275s
+[205/480] (42%): test/optimizer/eager_aggregate_execution_parquet.test took 1.498s
+[206/480] (42%): test/optimizer/estimated_cardinalities_are_in_logical_plan.test took 1.383s
+[207/480] (43%): test/optimizer/estimated_cardinalities_through_struct_extract.test took 1.371s
+[208/480] (43%): test/optimizer/fixed_key_domain.test took 2.088s
+[209/480] (43%): test/optimizer/fixed_key_domain_plan.test took 2.109s
+[210/480] (43%): test/optimizer/fixed_key_domain_removal.test took 1.974s
+[211/480] (43%): test/optimizer/fixed_key_domain_removal_plan.test took 1.824s
+[212/480] (44%): test/optimizer/fixed_key_domain_replacement.test took 2.324s
+[213/480] (44%): test/optimizer/fixed_key_domain_replacement_plan.test took 1.927s
+[214/480] (44%): test/optimizer/generated_domain.test took 1.860s
+[215/480] (44%): test/optimizer/generated_domain_plan.test took 1.607s
+[216/480] (45%): test/optimizer/grouping_expression_simplification.test took 1.631s
+[217/480] (45%): test/optimizer/grouping_sets_optimizer.test took 2.032s
+[218/480] (45%): test/optimizer/index_optimizer.test took 1.433s
+[219/480] (45%): test/optimizer/instr_prefix_null_needle.test took 1.404s
+[220/480] (45%): test/optimizer/in_clause_rewriter_join.test took 1.417s
+[221/480] (46%): test/optimizer/issue_12181.test took 1.956s
+[222/480] (46%): test/optimizer/issue_20928.test took 1.499s
+[223/480] (46%): test/optimizer/issue_21011.test took 1.675s
+[224/480] (46%): test/optimizer/issue_23294.test took 2.883s
+[225/480] (46%): test/optimizer/issue_25819.test took 1.313s
+[226/480] (47%): test/optimizer/issue_topn_window_elimination_cte_mixed_partition_types.test took 1.493s
+[227/480] (47%): test/optimizer/join_dependent_filter.test took 1.717s
+[228/480] (47%): test/optimizer/join_elimination.test took 1.786s
+[229/480] (47%): test/optimizer/join_elimination_duplicate_insensitive.test took 3.835s
+[230/480] (47%): test/optimizer/join_parquet_with_base.test_slow took 1.341s
+[231/480] (48%): test/optimizer/join_reorder_optimizer.test took 1.476s
+[232/480] (48%): test/optimizer/join_simplification_projection_map.test took 1.432s
+[233/480] (48%): test/optimizer/join_to_semi_join.test took 2.658s
+[234/480] (48%): test/optimizer/join_to_semi_join_adversarial.test took 3.090s
+[235/480] (48%): test/optimizer/join_to_semi_join_right_semi.test took 1.583s
+[236/480] (49%): test/optimizer/join_to_semi_join_volatile.test took 2.539s
+[237/480] (49%): test/optimizer/key_domain_removal_fallible_aggregate.test took 1.777s
+[238/480] (49%): test/optimizer/like_optimizer.test took 1.501s
+[239/480] (49%): test/optimizer/limit_pushdown.test took 1.547s
+[240/480] (50%): test/optimizer/mark_delete.test took 1.611s
+[241/480] (50%): test/optimizer/mark_join_binding_locality.test took 2.127s
+[242/480] (50%): test/optimizer/mark_join_correlated_plan.test took 2.199s
+[243/480] (50%): test/optimizer/mark_join_scalar_subquery.test took 1.478s
+[244/480] (50%): test/optimizer/mark_join_simplifier.test took 1.365s
+[245/480] (51%): test/optimizer/mark_predicates.test took 1.515s
+[246/480] (51%): test/optimizer/materialized_cte_column_count.test took 1.242s
+[247/480] (51%): test/optimizer/materialized_cte_sibling_column_pruning.test took 1.666s
+[248/480] (51%): test/optimizer/move_constants.test took 1.723s
+[249/480] (51%): test/optimizer/needle_optimizer.test took 1.227s
+[250/480] (52%): test/optimizer/not_in_null.test took 1.343s
+[251/480] (52%): test/optimizer/optimize_unsigned_vs_signed_ints.test took 1.236s
+[252/480] (52%): test/optimizer/ordered_aggregate.test took 1.454s
+[253/480] (52%): test/optimizer/outer_join_simplification.test took 1.429s
+[254/480] (52%): test/optimizer/outer_join_simplification_anti_on_filter.test took 1.373s
+[255/480] (53%): test/optimizer/parquet_cardinality_bounds.test took 1.276s
+[256/480] (53%): test/optimizer/partial_aggregate_precomputation.test took 2.040s
+[257/480] (53%): test/optimizer/partial_aggregate_pushdown.test took 5.764s

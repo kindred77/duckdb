@@ -1,0 +1,47 @@
+{
+  "base_head": "5d5214a88542edb39e3221dfb77829907ef682fc",
+  "branch": "cbo_20261204",
+  "compiler": "MSVC 19.44.35222",
+  "build_type": "Release",
+  "cxx_standard": 17,
+  "compiler_language": "2052, verified UTF-8 include prefix",
+  "unittest_sha256": "a3f976132bda374b845c26955d97e76d154fcd5ec421cfeb24b968f79b6b2ea1",
+  "compile_commands_sha256": "52ffcc6c7a34d4b06b730934b681066b076bf0de221f51925231f94fae33b1c2",
+  "sources": [
+    {
+      "path": "src/include/duckdb/optimizer/cbo/memo.hpp",
+      "sha256_lf": "3e87b0407e935e89b9f19822d81426740829c808b280103781666490074fad9d"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_operator_view.hpp",
+      "sha256_lf": "3eeb979760aadf9d285fda6431c9fc940b849c969fc83fabaf0090865a1033e8"
+    },
+    {
+      "path": "src/optimizer/cbo/CMakeLists.txt",
+      "sha256_lf": "775663e79243ff28fcdea03bd28879ee00fa05e9e0d4d17982d995333ebad6ae"
+    },
+    {
+      "path": "src/optimizer/cbo/memo.cpp",
+      "sha256_lf": "139f3f99813c11fbdeddeee034f77da2a90c624ba2bc9ec7722b1529cc92a2fa"
+    },
+    {
+      "path": "src/optimizer/cbo/native_operator_view.cpp",
+      "sha256_lf": "a6588e7e6d08a8c3afd87af9fff31c67b720f58140bde97c691741a789c52012"
+    },
+    {
+      "path": "src/optimizer/CMakeLists.txt",
+      "sha256_lf": "a7faf3dab00107950d38e154b8cb6181ea1391a7abf21ed0f5bf0fcdd09ea984"
+    },
+    {
+      "path": "test/optimizer/cbo_memo.cpp",
+      "sha256_lf": "2145122bfd0724b071fb905824a8448626d86730c3ca1a01bc58e6a94c5760dc"
+    },
+    {
+      "path": "test/optimizer/CMakeLists.txt",
+      "sha256_lf": "a872c4ac35e81ca534b95f9183f13222837c46922534a5f2534ff23e0356dbc7"
+    }
+  ],
+  "source_hash_policy": "UTF-8 bytes with CRLF normalized to LF",
+  "tested_platform": "Windows x64",
+  "sanitizer": false
+}

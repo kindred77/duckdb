@@ -1,0 +1,23 @@
+{
+  "argv": [
+    "C:\\software\\python-3.14.3-embed-amd64\\python.exe",
+    "-X",
+    "utf8",
+    "scripts/ci/run_tests.py",
+    "--workers",
+    "4",
+    "--batch-size",
+    "10",
+    "--batch-timeout",
+    "180",
+    "--timeout-policy",
+    "fail",
+    "--max-retries",
+    "0",
+    "build/s0-msvc-release/test/unittest.exe"
+  ],
+  "selection": "default native visible tests; 9512 listed cases",
+  "status": "interrupted_for_parallelism",
+  "started_at_utc": "2026-12-04T09:55:10.290160+00:00",
+  "stopped_at_utc": "2026-12-04T10:01:14.533724+00:00"
+}

@@ -1,0 +1,21 @@
+{
+  "argv": [
+    "C:\\software\\python-3.14.3-embed-amd64\\python.exe",
+    "-X",
+    "utf8",
+    "scripts/ci/run_tests.py",
+    "--workers",
+    "4",
+    "--batch-size",
+    "1",
+    "--batch-timeout",
+    "120",
+    "--timeout-policy",
+    "fail",
+    "build/s0-msvc-release/test/unittest.exe"
+  ],
+  "selection": "default visible test selection, no filter patterns",
+  "started_at_utc": "2026-12-04T09:41:50.637391+00:00",
+  "status": "interrupted_for_standard_batching",
+  "stopped_at_utc": "2026-12-04T09:55:10.287491+00:00"
+}

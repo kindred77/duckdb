@@ -1,0 +1,45 @@
+config: workers=8, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=180.0, fail_require_skip=False, timeout_policy=fail
+.............
+================================================================
+error: [31mFAIL[0m COPY to remote storage does not check whether each output file exists
+
+    [90m577[0m  }
+    [90m578[0m  REQUIRE_NO_FAIL(connection.Query("COPY (SELECT i % 3 AS p, i FROM range(10) t(i)) TO "
+    [90m579[0m                                   "'s3://existence-check-test/partitioned' (FORMAT " +
+  [31m>[0m [90m580[0m                                   format + ", PARTITION_BY (p))"));
+    [90m581[0m  REQUIRE_NO_FAIL(connection.Query("COPY (SELECT 42 AS i) TO 's3://existence-check-test/single." + format +
+    [90m582[0m                                   "' (FORMAT " + format + ")"));
+    [90m583[0m  REQUIRE(counting.opened_files == 4);
+
+Query failed with message: Extension Autoloading Error: An error occurred while trying to automatically install the required extension 'parquet:
+Failed to install local extension "parquet", no access to the file at PATH "C:\mywork\projects\cpp\duckdb\kindred\duckdb\build\s0-msvc-release\repository\5d5214a885\windows_amd64\parquet.duckdb_extension"
+
+FAILED: REQUIRE( NO_FAIL((connection.Query("COPY (SELECT i % 3 AS p, i FROM range(10) t(i)) TO " "'s3://existence-check-test/partitioned' (FORMAT " + format + ", PARTITION_BY (p))"))) )
+  with expansion:
+false
+
+[90mreproduce:[0m
+[90m''"'"'build\s0-msvc-release\test\unittest.exe'"'"'' 'COPY to remote storage does not check whether each output file exists'[0m
+
+================================================================
+error: [31mFAIL[0m Metadata of a file for older versions has no next pointers into free blocks
+
+    [90m72[0m  TEST_CASE("Metadata of a file for older versions has no next pointers into free blocks", "[storage]") {
+    [90m73[0m      // every storage format below v1.5.0
+  [31m>[0m [90m74[0m      auto storage_version = GENERATE(as<string> {}, "v1.0.0", "v1.2.0", "v1.3.0", "v1.4.0");
+    [90m75[0m      INFO("storage version " << storage_version);
+    [90m76[0m      auto path = TestCreatePath("metadata_chain_old_readers.db");
+    [90m77[0m      DeleteDatabase(path);
+
+FAILED: {Unknown expression after the reported line}
+
+[90mreproduce:[0m
+[90m''"'"'build\s0-msvc-release\test\unittest.exe'"'"'' 'Metadata of a file for older versions has no next pointers into free blocks'[0m
+
+..
+error: timeout (180s) for Malformed RLE batches fail before unchecked run access.
+
+[90mreproduce:[0m
+[90m''"'"'build\s0-msvc-release\test\unittest.exe'"'"'' 'Malformed RLE batches fail before unchecked run access'[0m
+
+.

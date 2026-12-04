@@ -1,0 +1,43 @@
+Filters: [cbo]
+
+[0/21] (0%): CBO Memo deduplicates native semantics independently of estimates
+[1/21] (4%): CBO Memo deduplicates native semantics independently of estimates took 0.001s
+[2/21] (9%): CBO Memo preserves ordered inputs and distinct relation identities took 0.000s
+[3/21] (14%): CBO Memo merges canonical groups and preserves output mappings took 0.000s
+[4/21] (19%): CBO Memo rejects merging an ancestor with its input took 0.000s
+[5/21] (23%): CBO Memo copies scan bind data without serialization or mutable sharing took 0.000s
+[6/21] (28%): CBO Memo preserves repeated filter outputs took 0.000s
+[7/21] (33%): CBO Memo distinguishes correlated reference depth took 0.000s
+[8/21] (38%): CBO Memo validates mappings even for an already canonical group took 0.000s
+[9/21] (42%): CBO Memo closes congruence through parents after merging inputs took 0.000s
+[10/21] (47%): CBO Memo preserves typed slot permutations in parent references took 0.000s
+[11/21] (52%): CBO Memo rejects incompatible correlation scopes took 0.000s
+[12/21] (57%): CBO Memo returns stable expression IDs from insertion took 0.000s
+[13/21] (61%): CBO Memo insertion checks input types as well as binding names took 0.000s
+[14/21] (66%): CBO Memo refuses an uncopyable payload without retaining partial groups took 0.000s
+[15/21] (71%): CBO Memo enforces import and expansion limits atomically took 0.000s
+[16/21] (76%): CBO Memo keeps IDs valid through allocations and rejected merges took 1.807s
+[17/21] (80%): CBO Memo does not merge independent source occurrences took 0.000s
+[18/21] (85%): CBO Memo composes output mappings through multiple unions took 0.000s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest.exe is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO Memo refuses opaque mutable scan state
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(331)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(335): FAILED:
+  REQUIRE_THROWS( memo.Import(std::move(source)) )
+because no exception was thrown where one was expected:
+
+
+[19/21] (90%): CBO Memo refuses opaque mutable scan state took 0.000s
+[20/21] (95%): CBO Memo preserves independent volatile evaluation occurrences took 0.278s
+[21/21] (100%): CBO Memo owns native payloads beyond the search session took 0.293s
+===============================================================================
+test cases:  21 |  20 passed | 1 failed
+assertions: 474 | 473 passed | 1 failed
+

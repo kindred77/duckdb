@@ -1,0 +1,32 @@
+Filters: [cbo]
+
+[0/10] (0%): CBO Memo deduplicates native semantics independently of estimates
+[1/10] (10%): CBO Memo deduplicates native semantics independently of estimates took 0.000s
+[2/10] (20%): CBO Memo preserves ordered inputs and distinct relation identities took 0.000s
+[3/10] (30%): CBO Memo merges canonical groups and preserves output mappings took 0.000s
+[4/10] (40%): CBO Memo rejects merging an ancestor with its input took 0.000s
+[5/10] (50%): CBO Memo copies scan bind data without serialization or mutable sharing took 0.000s
+[6/10] (60%): CBO Memo preserves repeated filter outputs took 0.000s
+[7/10] (70%): CBO Memo distinguishes correlated reference depth took 0.000s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest.exe is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO Memo validates mappings even for an already canonical group
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(150)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(153): FAILED:
+  REQUIRE_THROWS( memo.Merge(group, group, {99}) )
+because no exception was thrown where one was expected:
+
+
+[8/10] (80%): CBO Memo validates mappings even for an already canonical group took 0.000s
+[9/10] (90%): CBO Memo closes congruence through parents after merging inputs took 0.000s
+[10/10] (100%): CBO Memo owns native payloads beyond the search session took 0.367s
+===============================================================================
+test cases: 10 |  9 passed | 1 failed
+assertions: 56 | 55 passed | 1 failed
+

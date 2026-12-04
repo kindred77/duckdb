@@ -1,0 +1,4 @@
+ninja: Entering directory `build/s0-msvc-release'
+[1/3] Building CXX object src\optimizer\cbo\CMakeFiles\duckdb_optimizer_cbo.dir\ub_duckdb_optimizer_cbo.cpp.obj
+[2/3] Linking CXX static library src\duckdb_static.lib
+[3/3] Linking CXX executable test\unittest.exe

@@ -1,0 +1,81 @@
+Filters: [cbo]
+
+[0/25] (0%): CBO Memo deduplicates native semantics independently of estimates
+[1/25] (4%): CBO Memo deduplicates native semantics independently of estimates took 0.000s
+[2/25] (8%): CBO Memo preserves ordered inputs and distinct relation identities took 0.000s
+[3/25] (12%): CBO Memo merges canonical groups and preserves output mappings took 0.000s
+[4/25] (16%): CBO Memo rejects merging an ancestor with its input took 0.000s
+[5/25] (20%): CBO Memo copies scan bind data without serialization or mutable sharing took 0.000s
+[6/25] (24%): CBO Memo preserves repeated filter outputs took 0.000s
+[7/25] (28%): CBO Memo distinguishes correlated reference depth took 0.000s
+[8/25] (32%): CBO Memo validates mappings even for an already canonical group took 0.000s
+[9/25] (36%): CBO Memo closes congruence through parents after merging inputs took 0.000s
+[10/25] (40%): CBO Memo preserves typed slot permutations in parent references took 0.000s
+[11/25] (44%): CBO Memo rejects incompatible correlation scopes took 0.000s
+[12/25] (48%): CBO Memo returns stable expression IDs from insertion took 0.000s
+[13/25] (52%): CBO Memo insertion checks input types as well as binding names took 0.000s
+[14/25] (56%): CBO Memo refuses an uncopyable payload without retaining partial groups took 0.000s
+[15/25] (60%): CBO Memo enforces import and expansion limits atomically took 0.000s
+[16/25] (64%): CBO Memo keeps IDs valid through allocations and rejected merges took 0.031s
+[17/25] (68%): CBO Memo does not merge independent source occurrences took 0.000s
+[18/25] (72%): CBO Memo composes output mappings through multiple unions took 0.000s
+[19/25] (76%): CBO Memo refuses opaque mutable scan state took 0.000s
+[20/25] (80%): CBO Memo preserves independent volatile evaluation occurrences took 0.187s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest.exe is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO Memo merge mappings use the argument groups original slots
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(365)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(377): FAILED:
+  REQUIRE( memo.OutputSlots(c) == vector<idx_t> {1, 0} )
+with expansion:
+  { 0, 1 } == { 1, 0 }
+
+
+[21/25] (84%): CBO Memo merge mappings use the argument groups original slots took 0.000s-------------------------------------------------------------------------------
+CBO Memo congruence preserves a nonrepresentative expression layout
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(381)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(400): FAILED:
+  REQUIRE( memo.OutputSlots(p) == memo.OutputSlots(q) )
+with expansion:
+  { 0, 1 } == { 1, 0 }
+
+
+[22/25] (88%): CBO Memo congruence preserves a nonrepresentative expression layout took 0.000s-------------------------------------------------------------------------------
+CBO Memo explicitly rejects table-in-out scan payloads
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(406)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(414): FAILED:
+  REQUIRE_THROWS_WITH( memo.Import(std::move(source)), Catch::Matchers::Contains("table-in-out") )
+because no exception was thrown where one was expected:
+
+
+[23/25] (92%): CBO Memo explicitly rejects table-in-out scan payloads took 0.000s-------------------------------------------------------------------------------
+CBO Memo bounds occurrence traversal on a shared pure DAG
+-------------------------------------------------------------------------------
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(418)
+...............................................................................
+
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(430): FAILED:
+  REQUIRE_THROWS_WITH( memo.Merge(child, other), Catch::Matchers::Contains("occurrence traversal limit") )
+with expansion:
+  "{"exception_type":"Invalid Input","exception_message":"Memo materialization
+  node limit exceeded"}" contains: "occurrence traversal limit"
+
+
+[24/25] (96%): CBO Memo bounds occurrence traversal on a shared pure DAG took 0.000s
+[25/25] (100%): CBO Memo owns native payloads beyond the search session took 0.220s
+===============================================================================
+test cases:  25 |  21 passed | 4 failed
+assertions: 483 | 479 passed | 4 failed
+

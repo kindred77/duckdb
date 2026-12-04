@@ -25,6 +25,11 @@ add_library_unity(
   unchecked_cast.cpp
   union_alls.cpp)
 
+add_library_unity(test_cbo_memo OBJECT cbo_memo.cpp)
+
+set(UNITTEST_OBJECT_FILES
+    ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_cbo_memo>)
+
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_optimizer>
     PARENT_SCOPE)
