@@ -1,0 +1,7 @@
+Filters: test/sql/prepared/prepared_select.test
+
+[0/1] (0%): test/sql/prepared/prepared_select.test
+[1/1] (100%): test/sql/prepared/prepared_select.test took 0.430s
+===============================================================================
+All tests passed (11 assertions in 1 test case)
+

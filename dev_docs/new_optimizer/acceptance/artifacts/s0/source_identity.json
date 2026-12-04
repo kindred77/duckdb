@@ -1,0 +1,17 @@
+{
+  "product_base": "27798ef82f0b356d1f0b8f352e1208db99b99483",
+  "build_head": "fc61e3e74b73244d68c29795d911be62215eeb92",
+  "pathspecs": [
+    "src",
+    "extension",
+    "tools",
+    "third_party",
+    "test",
+    "CMakeLists.txt",
+    "Makefile"
+  ],
+  "committed_product_diff": [],
+  "working_product_diff": [],
+  "untracked_reference_tree": "third_party/my_gporca/ not compiled, not modified by S0",
+  "status": "verified"
+}

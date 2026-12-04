@@ -1,0 +1,27 @@
+{
+  "native_tests_completed_at_utc": "2026-12-04T05:50:56.539372+00:00",
+  "build_completed_exit_code": 0,
+  "own_concurrent_builds": 0,
+  "minimum_post_test_idle_seconds": 60,
+  "idle_started_at_utc": "2026-12-04T05:55:45.789234+00:00",
+  "sampling_status": "complete",
+  "previous_attempt": "runtime_context.json; failed due to HUGEINT JSON representation, excluded from accepted samples",
+  "measurement_started_at_utc": "2026-12-04T05:57:13.998398+00:00",
+  "actual_post_test_idle_seconds": 88.209164,
+  "measurement_completed_at_utc": "2026-12-04T05:57:38.630141+00:00",
+  "collector_exit_code": 0,
+  "argv": [
+    "C:\\software\\python-3.14.3-embed-amd64\\python.exe",
+    "-X",
+    "utf8",
+    "dev_docs/new_optimizer/baseline/run_baseline.py",
+    "--shell",
+    "build/s0-msvc-release/duckdb.exe",
+    "--database",
+    "build/s0-baseline-data/baseline-verified.duckdb",
+    "--output",
+    "dev_docs\\new_optimizer\\acceptance\\artifacts\\s0\\runtime_verified",
+    "--expected-version",
+    "fc61e3e74b"
+  ]
+}

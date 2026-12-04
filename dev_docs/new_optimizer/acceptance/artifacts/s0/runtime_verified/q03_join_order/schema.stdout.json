@@ -1,0 +1,3 @@
+[{"column_name":"region","column_type":"INTEGER","null":"YES","key":null,"default":null,"extra":null},
+{"column_name":"n","column_type":"BIGINT","null":"YES","key":null,"default":null,"extra":null},
+{"column_name":"total","column_type":"HUGEINT","null":"YES","key":null,"default":null,"extra":null}]

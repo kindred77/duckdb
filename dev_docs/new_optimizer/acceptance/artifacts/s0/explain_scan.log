@@ -1,0 +1,7 @@
+Filters: test/sql/explain/test_explain_table_scan.test
+
+[0/1] (0%): test/sql/explain/test_explain_table_scan.test
+[1/1] (100%): test/sql/explain/test_explain_table_scan.test took 1.000s
+===============================================================================
+All tests passed (4 assertions in 1 test case)
+

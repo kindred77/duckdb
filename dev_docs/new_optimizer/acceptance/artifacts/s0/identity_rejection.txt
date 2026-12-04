@@ -1,0 +1,8 @@
+Expected rejection of old binary; no database or output directory created.
+Traceback (most recent call last):
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\run_baseline.py", line 198, in <module>
+    main()
+    ~~~~^^
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\run_baseline.py", line 141, in main
+    raise ValueError(f"Executable version does not match expected source: {version}")
+ValueError: Executable version does not match expected source: v0.0.1 (Unknown Version) e5901e0bba

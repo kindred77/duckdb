@@ -1,0 +1,146 @@
+[
+    {
+        "name": "PROJECTION",
+        "children": [
+            {
+                "name": "ORDER_BY",
+                "children": [
+                    {
+                        "name": "PROJECTION",
+                        "children": [
+                            {
+                                "name": "PROJECTION",
+                                "children": [
+                                    {
+                                        "name": "PERFECT_HASH_GROUP_BY",
+                                        "children": [
+                                            {
+                                                "name": "PROJECTION",
+                                                "children": [
+                                                    {
+                                                        "name": "PROJECTION",
+                                                        "children": [
+                                                            {
+                                                                "name": "HASH_JOIN",
+                                                                "children": [
+                                                                    {
+                                                                        "name": "HASH_JOIN",
+                                                                        "children": [
+                                                                            {
+                                                                                "name": "SEQ_SCAN",
+                                                                                "children": [],
+                                                                                "extra_info": {
+                                                                                    "Table": "\"baseline-verified\".main.fact",
+                                                                                    "Type": "Sequential Scan",
+                                                                                    "Projections": [
+                                                                                        "k",
+                                                                                        "v"
+                                                                                    ],
+                                                                                    "Filters": "(k <= 99)",
+                                                                                    "Estimated Cardinality": "200000"
+                                                                                }
+                                                                            },
+                                                                            {
+                                                                                "name": "SEQ_SCAN",
+                                                                                "children": [],
+                                                                                "extra_info": {
+                                                                                    "Table": "\"baseline-verified\".main.dim",
+                                                                                    "Type": "Sequential Scan",
+                                                                                    "Projections": [
+                                                                                        "id",
+                                                                                        "region"
+                                                                                    ],
+                                                                                    "Filters": "(id <= 99)",
+                                                                                    "Estimated Cardinality": "1000"
+                                                                                }
+                                                                            }
+                                                                        ],
+                                                                        "extra_info": {
+                                                                            "Join Type": "INNER",
+                                                                            "Conditions": "k = id",
+                                                                            "Estimated Cardinality": "200000"
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "name": "SEQ_SCAN",
+                                                                        "children": [],
+                                                                        "extra_info": {
+                                                                            "Table": "\"baseline-verified\".main.small",
+                                                                            "Type": "Sequential Scan",
+                                                                            "Projections": "id",
+                                                                            "Estimated Cardinality": "100"
+                                                                        }
+                                                                    }
+                                                                ],
+                                                                "extra_info": {
+                                                                    "Join Type": "INNER",
+                                                                    "Conditions": "k = id",
+                                                                    "Estimated Cardinality": "200000"
+                                                                }
+                                                            }
+                                                        ],
+                                                        "extra_info": {
+                                                            "Projections": [
+                                                                "#0",
+                                                                "CAST(#1 AS TINYINT)",
+                                                                "#2"
+                                                            ],
+                                                            "Estimated Cardinality": "200000"
+                                                        }
+                                                    }
+                                                ],
+                                                "extra_info": {
+                                                    "Projections": [
+                                                        "region",
+                                                        "v"
+                                                    ],
+                                                    "Estimated Cardinality": "200000"
+                                                }
+                                            }
+                                        ],
+                                        "extra_info": {
+                                            "Groups": "#0",
+                                            "Aggregates": [
+                                                "count_star()",
+                                                "sum_no_overflow(#1)"
+                                            ],
+                                            "Estimated Cardinality": "10"
+                                        }
+                                    }
+                                ],
+                                "extra_info": {
+                                    "Projections": [
+                                        "CAST(#0 AS INTEGER)",
+                                        "#1",
+                                        "#2"
+                                    ],
+                                    "Estimated Cardinality": "10"
+                                }
+                            }
+                        ],
+                        "extra_info": {
+                            "Projections": [
+                                "CAST(#0 AS TINYINT)",
+                                "#1",
+                                "CAST(#2 AS BIGINT)"
+                            ],
+                            "Estimated Cardinality": "10"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Order By": "region ASC",
+                    "Estimated Cardinality": "10"
+                }
+            }
+        ],
+        "extra_info": {
+            "Projections": [
+                "CAST(#0 AS INTEGER)",
+                "#1",
+                "CAST(#2 AS HUGEINT)"
+            ],
+            "Estimated Cardinality": "10"
+        }
+    }
+]

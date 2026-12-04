@@ -1,0 +1,28 @@
+[
+    {
+        "name": "UNGROUPED_AGGREGATE",
+        "children": [
+            {
+                "name": "FILTER",
+                "children": [
+                    {
+                        "name": "UNNEST",
+                        "children": [],
+                        "extra_info": {
+                            "Function": "UNNEST",
+                            "Estimated Cardinality": "1"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Expression": "(x IS NOT NULL)",
+                    "Estimated Cardinality": "1"
+                }
+            }
+        ],
+        "extra_info": {
+            "Aggregates": "count_star()",
+            "Estimated Cardinality": "1"
+        }
+    }
+]

@@ -1,0 +1,23 @@
+[
+  {
+    "file": "build_clean.log.gz",
+    "sha256": "aa61145f56529c84fd473b31d6a653e44b5ea77a330fec60b04cfd1dd8c6b052",
+    "uncompressed_sha256": "8566d6c5a97d1d6e8297113bf4392dc715db790e361a512d2746fb76c4190f93",
+    "bytes": 682099,
+    "uncompressed_bytes": 10546695
+  },
+  {
+    "file": "build_standard_macro.log.gz",
+    "sha256": "9faa85cfa2be076f0b4baf6f71f309a72144303792f049e2d27c975fefb19c7a",
+    "uncompressed_sha256": "f907bcb05e32e9e2611cfceeb8cd2fca0dde27110a83d42fdf021c9b25d33cf1",
+    "bytes": 378254,
+    "uncompressed_bytes": 6009510
+  },
+  {
+    "file": "build_standard_macro_parallel4.log.gz",
+    "sha256": "25703b768002029cc59ae432a47b183cda7b0e2b3b58cbd86ccd9c14efb3d2fd",
+    "uncompressed_sha256": "bc39e49f1d85baa9a4461993c39a119d190c9bb33bad3848a29d04f7c19b9f92",
+    "bytes": 1073522,
+    "uncompressed_bytes": 15842471
+  }
+]

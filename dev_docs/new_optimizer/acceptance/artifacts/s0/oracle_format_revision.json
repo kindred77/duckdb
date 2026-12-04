@@ -1,0 +1,8 @@
+{
+  "reason": "Native CLI encodes HUGEINT values as exact decimal JSON strings; schema is validated before integer normalization.",
+  "original_cases_sha256": "ab6abbf3026e5cb6eb4dfe6fd03789807a45800ada8e4dd7029511fcf1acc345",
+  "updated_cases_sha256": "6ee8d2a4f76c9849fa59887e9d4bf172646b04fde7a8816d767c4178e7b871eb",
+  "sql_and_settings_sha256_before": "91d0a520de1a6b30c1613cc3cee83116e9f975f88a7f8bfbeb31b793ff2c7e4f",
+  "sql_and_settings_sha256_after": "91d0a520de1a6b30c1613cc3cee83116e9f975f88a7f8bfbeb31b793ff2c7e4f",
+  "sql_and_sampling_counts_changed": false
+}

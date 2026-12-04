@@ -1,0 +1,50 @@
+[
+    {
+        "name": "UNGROUPED_AGGREGATE",
+        "children": [
+            {
+                "name": "IE_JOIN",
+                "children": [
+                    {
+                        "name": "SEQ_SCAN",
+                        "children": [],
+                        "extra_info": {
+                            "Table": "\"baseline-verified\".main.intervals",
+                            "Type": "Sequential Scan",
+                            "Projections": [
+                                "lo",
+                                "hi"
+                            ],
+                            "Estimated Cardinality": "1000"
+                        }
+                    },
+                    {
+                        "name": "SEQ_SCAN",
+                        "children": [],
+                        "extra_info": {
+                            "Table": "\"baseline-verified\".main.intervals",
+                            "Type": "Sequential Scan",
+                            "Projections": [
+                                "hi",
+                                "lo"
+                            ],
+                            "Estimated Cardinality": "1000"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Join Type": "INNER",
+                    "Conditions": [
+                        "lo < hi",
+                        "hi > lo"
+                    ],
+                    "Estimated Cardinality": "250000"
+                }
+            }
+        ],
+        "extra_info": {
+            "Aggregates": "count_star()",
+            "Estimated Cardinality": "1"
+        }
+    }
+]

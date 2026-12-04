@@ -1,0 +1,30 @@
+[0/1] Re-running CMake...
+CMake Warning at CMakeLists.txt:436 (message):
+  ENABLE_EXTENSION_AUTOLOADING has no effect: autoload_known_extensions and
+  autoinstall_known_extensions default to true, change them at runtime
+  instead
+
+
+CMake Warning at CMakeLists.txt:436 (message):
+  ENABLE_EXTENSION_AUTOINSTALL has no effect: autoload_known_extensions and
+  autoinstall_known_extensions default to true, change them at runtime
+  instead
+
+
+-- Looking for fdatasync
+CMake Error in C:/mywork/projects/cpp/duckdb/kindred/duckdb/build/CMakeFiles/CMakeScratch/TryCompile-7taw5g/CMakeLists.txt:
+  LINKER_TYPE 'mold' is unknown.  Did you forget to define the
+  'CMAKE_CXX_USING_LINKER_mold' variable?
+
+
+CMake Error at C:/software/cmake-3.30.9-windows-x86_64/share/cmake-3.30/Modules/CheckSymbolExists.cmake:154 (try_compile):
+  Failed to generate test project build system.
+Call Stack (most recent call first):
+  C:/software/cmake-3.30.9-windows-x86_64/share/cmake-3.30/Modules/CheckCXXSymbolExists.cmake:72 (__CHECK_SYMBOL_EXISTS_IMPL)
+  CMakeLists.txt:481 (check_cxx_symbol_exists)
+
+
+-- Configuring incomplete, errors occurred!
+FAILED: [code=1] build.ninja 
+C:\software\cmake-3.30.9-windows-x86_64\bin\cmake.exe --regenerate-during-build -SC:\mywork\projects\cpp\duckdb\kindred\duckdb -BC:\mywork\projects\cpp\duckdb\kindred\duckdb\build
+ninja: error: rebuilding 'build.ninja': subcommand failed

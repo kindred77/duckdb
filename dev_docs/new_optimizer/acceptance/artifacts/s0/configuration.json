@@ -1,0 +1,45 @@
+{
+  "source_head": "fc61e3e74b73244d68c29795d911be62215eeb92",
+  "product_source_base": "27798ef82f0b356d1f0b8f352e1208db99b99483",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "logical_cpus": 18,
+  "build_type": "Release",
+  "cpp_standard": 17,
+  "parallel_jobs": 4,
+  "compiler": "MSVC 19.44.35222",
+  "extensions": [
+    "core_functions"
+  ],
+  "skip_extensions": [
+    "parquet",
+    "json",
+    "icu"
+  ],
+  "sanitizer": false,
+  "ubsan": false,
+  "total_compile_commands": 480,
+  "cpp_compile_commands": 473,
+  "compile_commands_sha256": "667f8dbfd724ee82125a053896d5641b5522734facdd2c14941d7e5a4c1b6831",
+  "baseline_dependency_audit": "no ORCA/GPOS/yihudb/Velox sources or include paths in compile commands; this is not future CBO dependency acceptance",
+  "status": "build_succeeded",
+  "cpp_version_macro_flag": "/Zc:__cplusplus",
+  "targets": [
+    "shell",
+    "unittest"
+  ],
+  "previous_build": "failed with skiplist nullptr macro leakage; no baseline runtime performed",
+  "parallel_jobs_history": [
+    2,
+    4
+  ],
+  "cpu_name": "Intel(R) Core(TM) Ultra 5 125H",
+  "physical_memory_bytes": 33799254016,
+  "resume_note": "Standard-macro build interrupted deliberately after job 177/480 to increase concurrency; existing completed objects reused with identical flags.",
+  "active_build_log": "build_standard_macro_parallel4.log",
+  "build_exit_code": 0,
+  "compiler_flags": {
+    "CMAKE_CXX_FLAGS": "/DWIN32 /D_WINDOWS /EHsc /Zc:__cplusplus",
+    "CMAKE_CXX_FLAGS_RELEASE": "/O2 /Ob2 /DNDEBUG",
+    "CMAKE_EXE_LINKER_FLAGS_RELEASE": "/INCREMENTAL:NO"
+  }
+}

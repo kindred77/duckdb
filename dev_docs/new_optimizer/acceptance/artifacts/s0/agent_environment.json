@@ -1,0 +1,27 @@
+{
+  "environment_forced": {
+    "argv": [
+      "C:\\mywork\\projects\\cpp\\duckdb\\kindred\\duckdb\\build\\s0-msvc-release\\duckdb.exe",
+      ":memory:",
+      "-no-init",
+      "-batch",
+      "-bail",
+      "-json"
+    ],
+    "stdout": "[{\"answer\":42}]\n",
+    "stderr": "duckdb agent mode on (DUCKDB_AGENT_MODE is set); .help agent explains the output\n"
+  },
+  "explicit_off": {
+    "argv": [
+      "C:\\mywork\\projects\\cpp\\duckdb\\kindred\\duckdb\\build\\s0-msvc-release\\duckdb.exe",
+      ":memory:",
+      "-no-init",
+      "-batch",
+      "-bail",
+      "-json",
+      "-no-agent"
+    ],
+    "stdout": "[{\"answer\":42}]\n",
+    "stderr": ""
+  }
+}

@@ -1,0 +1,1722 @@
+{
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 79,
+      "sha256": "1e63580f40b4dd949b9c91e5810915561594175655c975cfa6419e235ff24f6b"
+    },
+    {
+      "path": "agent_environment.json",
+      "bytes": 691,
+      "sha256": "79a61b7f3d9c1249c44eac73901fabfc156aead9addfe5cdf2274b80b0c6d075"
+    },
+    {
+      "path": "analysis.json",
+      "bytes": 9509,
+      "sha256": "787402f62124d8a78606b97b88cc349c7534813ed697a4aa819637dab37784d7"
+    },
+    {
+      "path": "binary_identity.json",
+      "bytes": 467,
+      "sha256": "e737a54d2f99dc358564b7bba804d74616b7eb2b00627eb3cfb6a1a7d782344b"
+    },
+    {
+      "path": "build_clean.log.gz",
+      "bytes": 682099,
+      "sha256": "aa61145f56529c84fd473b31d6a653e44b5ea77a330fec60b04cfd1dd8c6b052"
+    },
+    {
+      "path": "build_msvc.log",
+      "bytes": 1419,
+      "sha256": "3dc19de29782e8b3edf7fbaf286283956c8a56879e869c41399886ac7cf43cf0"
+    },
+    {
+      "path": "build_standard_macro.log.gz",
+      "bytes": 378254,
+      "sha256": "9faa85cfa2be076f0b4baf6f71f309a72144303792f049e2d27c975fefb19c7a"
+    },
+    {
+      "path": "build_standard_macro_parallel4.log.gz",
+      "bytes": 1073522,
+      "sha256": "25703b768002029cc59ae432a47b183cda7b0e2b3b58cbd86ccd9c14efb3d2fd"
+    },
+    {
+      "path": "collector_agent_before.log",
+      "bytes": 773,
+      "sha256": "ab741a233aad637aaf85203bf7a08f13edbe7fb702a99f3214c67171632f3101"
+    },
+    {
+      "path": "collector_integer_before.log",
+      "bytes": 2302,
+      "sha256": "0ce73166beec2718cdce7232dd5e8d73b919ea772730c38a9b4f9483ca6268ca"
+    },
+    {
+      "path": "collector_tests.log",
+      "bytes": 117,
+      "sha256": "25471a7af50e62879dc519e4bd8d264d4061c40ceb9c3b0b067ad8778c6aa4eb"
+    },
+    {
+      "path": "configuration.json",
+      "bytes": 1618,
+      "sha256": "5d498a86f3f961f7bc5a01d91b1acb7d18e1287d2991dec3a04a51f232e7d1f0"
+    },
+    {
+      "path": "configure_clean.log",
+      "bytes": 2364,
+      "sha256": "82ef7960347be14330aaa2791637034d396c4b09ed7fabde4f0ba63fbaf0bf49"
+    },
+    {
+      "path": "configure_release_probe.log",
+      "bytes": 1873,
+      "sha256": "0117352d61505ba54a00bdcc16619df947cc981abebc5dbf1d9749c6cf348fcb"
+    },
+    {
+      "path": "configure_standard_macro.log",
+      "bytes": 745,
+      "sha256": "b674461b3577b6b9d44268ab9cdfef0bbb9b97340f7392f2ecf1943f90def5af"
+    },
+    {
+      "path": "cte.log",
+      "bytes": 265,
+      "sha256": "e7ec21e306aa5a4db402efb55e3b635e1a02830270bcf2d8b9a4872f01af0ec3"
+    },
+    {
+      "path": "cte_list.log",
+      "bytes": 46,
+      "sha256": "ef4e1572cb118aae71a973f294053242b33515e8532d6001e1a1c753c8ea0975"
+    },
+    {
+      "path": "explain_scan.log",
+      "bytes": 321,
+      "sha256": "1a1e15b7a3ed81d9e2f6363ce061b4bd48cc9bfc4f24a2cb9cba2dcb928b41c9"
+    },
+    {
+      "path": "explain_scan_list.log",
+      "bytes": 69,
+      "sha256": "214d9a3d67238465c91655cc6bb592a4d11a08a111a8bab94b413545485abc00"
+    },
+    {
+      "path": "identity_rejection.txt",
+      "bytes": 571,
+      "sha256": "e1a98edf64d398a63887d8c4508ff641a13290b4821805feb5be203596f10fa7"
+    },
+    {
+      "path": "log_archives.json",
+      "bytes": 882,
+      "sha256": "0a09617c97d07043bd037bebd643a9989652ef1b5d24a8c8d36adacf89dd5054"
+    },
+    {
+      "path": "optimizer_cpp.log",
+      "bytes": 1484,
+      "sha256": "88daf1b3f694a5b93ee0e0483f56b8b25a94afa033c667770b4504d07385bb5c"
+    },
+    {
+      "path": "optimizer_cpp_list.log",
+      "bytes": 1204,
+      "sha256": "f37a0ec09ab2c93847ce4b0cc6f8901d03f0b83e3bc46d97bc3b0ef88a1e16d9"
+    },
+    {
+      "path": "oracle_format_revision.json",
+      "bytes": 581,
+      "sha256": "035b5ea889c9ea27ecb4ec42f9b4f7383728bdc0f546d073523edab11020fdff"
+    },
+    {
+      "path": "partial_aggregate.log",
+      "bytes": 326,
+      "sha256": "0f77163b2eeb08f0773dd68f155b50bb075db923993244bdc74cece2629848d8"
+    },
+    {
+      "path": "partial_aggregate_list.log",
+      "bytes": 72,
+      "sha256": "e968ccd01dfed1bd257db55f29b2b340fb7d54d0b0b9c2434a74ca4ab75fd6af"
+    },
+    {
+      "path": "prepared_select.log",
+      "bytes": 301,
+      "sha256": "9d62b78559d071e1a914c4ec7c3b011af8ae4a85461d2569828c14b89378fced"
+    },
+    {
+      "path": "prepared_select_list.log",
+      "bytes": 63,
+      "sha256": "8dae2176fff23c3f7dc42570b5882dbbb05f70c1da473bacc13027234c52d9f8"
+    },
+    {
+      "path": "prepared_statistics.log",
+      "bytes": 331,
+      "sha256": "a18ed40380b882173cc7a22e524decf5b3cc6d0ad22b368e07ef390bde7d4812"
+    },
+    {
+      "path": "prepared_statistics_list.log",
+      "bytes": 73,
+      "sha256": "a884ad1b859a221cbfa2d75685ed13a1c16e2e9d14a3f0b95771b16b0a47b746"
+    },
+    {
+      "path": "README.md",
+      "bytes": 2019,
+      "sha256": "7249668ea1d3318a8c9c0cf4117388c3bd9fd44c64acca86316e55a67d6cc830"
+    },
+    {
+      "path": "runtime/metadata.json",
+      "bytes": 956,
+      "sha256": "4bf067ab09f951306a199913e509919d4227f9a8262884a988fc82ab27d54ed7"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort1_run1.json",
+      "bytes": 4285,
+      "sha256": "53a1252b735d743af8db0f015b0aacbf810390243b4e7c433adbb2919faa2851"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort1_run2.json",
+      "bytes": 4285,
+      "sha256": "61f5d92c1a370afea8fc32ad453a5c0a9f7d9b9af1464d4c81e8e97f1e893223"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort1_run3.json",
+      "bytes": 4298,
+      "sha256": "09afdd993ff4484b677470546153088d9f65237bce46f58c7269f33709f96098"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort1_run4.json",
+      "bytes": 4264,
+      "sha256": "780d59449bc2627d626a3994443e18b4dfc311b24363ce0ea9ea5f4747003e28"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort1_run5.json",
+      "bytes": 4270,
+      "sha256": "12bd23757e1b40bf83da97618759934b36e047c33296f6607155997f91e3c1ff"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort1_run6.json",
+      "bytes": 4278,
+      "sha256": "939d23e8cea4f68f63a977e10329b141d196e424750749609cc6fca1d39bee9c"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort1_run7.json",
+      "bytes": 4262,
+      "sha256": "ad7b075d44a90f31368559c8999883ddeaf947d53f471e4380d092413b688068"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort2_run1.json",
+      "bytes": 4278,
+      "sha256": "7b0638499c6cb4535f407a14e4aae99f8aefd449bcade2f75710d22982ce8efc"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort2_run2.json",
+      "bytes": 4267,
+      "sha256": "1eba3a2dd5150c1c9783c7e1f7250e87d3f29505e3f9dc90a5444d591a013717"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort2_run3.json",
+      "bytes": 4290,
+      "sha256": "5dddcc734d43d7b9f59a4c726c3b46fecdbbeb3df583427c1cbba04b23614a35"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort2_run4.json",
+      "bytes": 4278,
+      "sha256": "bacedf9d4f64745c3d0dd7d935788f0fbb75ca4262e4542511dea44ad3391eff"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort2_run5.json",
+      "bytes": 4309,
+      "sha256": "38720250607928c6ff323d913cce521345b016ddf2dd3bd2664a5ab2ff9d3591"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort2_run6.json",
+      "bytes": 4265,
+      "sha256": "3f9bbeb11ed750633942f529ee769099988507c4e21191d2b5552a1325270f3b"
+    },
+    {
+      "path": "runtime/q01_scalar/cohort2_run7.json",
+      "bytes": 4265,
+      "sha256": "9d5bdf80afc4913aa259f8f7f0a4b7dd0a3eb9d659baf8129a301642138846c6"
+    },
+    {
+      "path": "runtime/q01_scalar/explain.sql",
+      "bytes": 250,
+      "sha256": "5a38a902cf8c420bbb1b482243effc9390b25a5673ea3186a95b5ac20ebad1c5"
+    },
+    {
+      "path": "runtime/q01_scalar/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime/q01_scalar/explain.stdout.json",
+      "bytes": 338,
+      "sha256": "be49966f254f1adcc5efdb2ff1491255427467e33985a891465d10a1eb94e97f"
+    },
+    {
+      "path": "runtime/q01_scalar/measured.sql",
+      "bytes": 3808,
+      "sha256": "4cee288e528975be362a0dbf99d98e9a03f34b16f7be816ad07283b2b9275f95"
+    },
+    {
+      "path": "runtime/q01_scalar/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime/q01_scalar/measured.stdout.json",
+      "bytes": 426,
+      "sha256": "39ca496dcbcbd850814eba3b34db4813bec7f0c00e064b4dd5d115c579b76f4d"
+    },
+    {
+      "path": "runtime/q02_filter/cohort1_run1.json",
+      "bytes": 5734,
+      "sha256": "d66800694565f45205ac9c6ee0819b4769968c7e84663e2089ea3b8bba4442bc"
+    },
+    {
+      "path": "runtime/q02_filter/cohort1_run2.json",
+      "bytes": 5722,
+      "sha256": "53f946d4a3070b592701b34533ba8693e537c217912d47121f19417e69e0a75f"
+    },
+    {
+      "path": "runtime/q02_filter/cohort1_run3.json",
+      "bytes": 5711,
+      "sha256": "60c64fdaf7992118b6f20e224734783875d3287610d4f7c3900605d03f8c0221"
+    },
+    {
+      "path": "runtime/q02_filter/cohort1_run4.json",
+      "bytes": 5712,
+      "sha256": "2e031e57ac921ed6d6d64a1ac37b24eae3f23fb5c017a99f8e76b636868e2862"
+    },
+    {
+      "path": "runtime/q02_filter/cohort1_run5.json",
+      "bytes": 5714,
+      "sha256": "f8dcb43b98a92493b8e41f4ac599bda48cd726cdbabce0afeb179245688232b8"
+    },
+    {
+      "path": "runtime/q02_filter/cohort1_run6.json",
+      "bytes": 5704,
+      "sha256": "d03ce4b60675f296d153728e2db118f8b1804bdf5fc3b30faabac7dc017a55ec"
+    },
+    {
+      "path": "runtime/q02_filter/cohort1_run7.json",
+      "bytes": 5713,
+      "sha256": "02c7efb454f6273b7b546132dee7fe1a0ffc64e1b9e9cc6c31ffaec727ece7d9"
+    },
+    {
+      "path": "runtime/q02_filter/cohort2_run1.json",
+      "bytes": 5712,
+      "sha256": "7424c2d864d9ee3e4510221600011b162d7269abf8c2afe62d4026ca23fae141"
+    },
+    {
+      "path": "runtime/q02_filter/cohort2_run2.json",
+      "bytes": 5722,
+      "sha256": "90775c77bae92f4b4c9788a9719924b7f933ad9bda55e14b22a135a3c126a29a"
+    },
+    {
+      "path": "runtime/q02_filter/cohort2_run3.json",
+      "bytes": 5691,
+      "sha256": "67e9b6080a85bb19649e8c30bf51240595f7538e63880b020f6ef9c12f125faa"
+    },
+    {
+      "path": "runtime/q02_filter/cohort2_run4.json",
+      "bytes": 5714,
+      "sha256": "5dfff598432f041efae81c084e11a549eef65f614855e9024827cf1335bb9205"
+    },
+    {
+      "path": "runtime/q02_filter/cohort2_run5.json",
+      "bytes": 5721,
+      "sha256": "d30599c43e8364660e9444dee95674bb25cc69f4f2686aae0d5b16a7bfd6e02e"
+    },
+    {
+      "path": "runtime/q02_filter/cohort2_run6.json",
+      "bytes": 5693,
+      "sha256": "af2734c708a6aa35416361a966f3056bc99a8244fc9773163c0691f6aa75169c"
+    },
+    {
+      "path": "runtime/q02_filter/cohort2_run7.json",
+      "bytes": 5713,
+      "sha256": "6207dc8ddf020fb71df9c7e51447a7a0846a52a9172f6e3d681a76ba5d26d921"
+    },
+    {
+      "path": "runtime/q02_filter/explain.sql",
+      "bytes": 291,
+      "sha256": "2ba07001d1e4f8df9ca2cd1676333d4b3977f86f35dab29b4260102d0e17958f"
+    },
+    {
+      "path": "runtime/q02_filter/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime/q02_filter/explain.stdout.json",
+      "bytes": 1036,
+      "sha256": "102348a9a36ad567ab1dd0ebf0618a5d8b5bcce9ed5666a2195f16f98b2985f3"
+    },
+    {
+      "path": "runtime/q02_filter/measured.sql",
+      "bytes": 4546,
+      "sha256": "1b4ace860d71385b695458204849b3c3c001456ec1722fbb88c068e00652a4d0"
+    },
+    {
+      "path": "runtime/q02_filter/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime/q02_filter/measured.stdout.json",
+      "bytes": 678,
+      "sha256": "fd753d5b8f87f8c70999963bca63530548b52fbc229caf1a11c19146ef8a497b"
+    },
+    {
+      "path": "runtime/setup.sql",
+      "bytes": 693,
+      "sha256": "049150bd379294c8e9ee877363a150a2da45586bbad1ea915a2680102caf5d63"
+    },
+    {
+      "path": "runtime/setup.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime/setup.stdout.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_attempt1_cases.json",
+      "bytes": 1720,
+      "sha256": "ab6abbf3026e5cb6eb4dfe6fd03789807a45800ada8e4dd7029511fcf1acc345"
+    },
+    {
+      "path": "runtime_collection.log",
+      "bytes": 1413,
+      "sha256": "5b9d6a922a941fecd2d631630986b6557ff73687eb3c6f787d436e0587e4e7de"
+    },
+    {
+      "path": "runtime_context.json",
+      "bytes": 907,
+      "sha256": "5745b2f8ceed072d7761bb9dca2b3b993b558fed8215211fec2cbeab058cd3a6"
+    },
+    {
+      "path": "runtime_verified/metadata.json",
+      "bytes": 956,
+      "sha256": "a724145b7e307168328815b3f85edbb5dc0a388203c56e00b467a6d3422bb3c2"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort1_run1.json",
+      "bytes": 4265,
+      "sha256": "dd005d239d86c111d2206c365569a139e1671eae62766c202c92ef05148f2d36"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort1_run2.json",
+      "bytes": 4260,
+      "sha256": "714e39ebcf50839f631bba9b4a645155c42701776697ed6488fb560187cbf85a"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort1_run3.json",
+      "bytes": 4264,
+      "sha256": "d26f2a2635c82d20e984d7aab4774a192bee83332e6d4033dcdfdef31d4251f2"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort1_run4.json",
+      "bytes": 4259,
+      "sha256": "de9e6b0dddf332417ea41ce26fe3d075710594289ba588b320370c1f7e4cee05"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort1_run5.json",
+      "bytes": 4273,
+      "sha256": "0616b3f6efeede0965e0fbac8f37959bcf93c21f1b764796395fe206be94e2cd"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort1_run6.json",
+      "bytes": 4264,
+      "sha256": "6378d14fe0e68840ba99ed6b72a19ef07823633f2635cebf20c1bb6d63ef4188"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort1_run7.json",
+      "bytes": 4266,
+      "sha256": "727643f35480307a64fe70d93d1bc8b0293767e4dd357847a745790698c3e2c1"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort2_run1.json",
+      "bytes": 4260,
+      "sha256": "f029c133eca4c8885b35afb26ddb5d09ccb1d7c764a4af589ac41ff3945adf8d"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort2_run2.json",
+      "bytes": 4265,
+      "sha256": "780fd3d37ed403ed8a914de003a9b57285a9048b21143d1d819daa332daed064"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort2_run3.json",
+      "bytes": 4260,
+      "sha256": "cab600fcb71de7f7fa92c723e8b6319f2d538fbe65ed6f5a45efb9fe2c6480b3"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort2_run4.json",
+      "bytes": 4278,
+      "sha256": "3ddb6f10fbbdd70e4a3076bfd600982e70bec80f667036a955f7d90c857e879f"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort2_run5.json",
+      "bytes": 4260,
+      "sha256": "3ec76731d96547e7b32509743b6706e87d4c40f05795654994af51a212d4721b"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort2_run6.json",
+      "bytes": 4269,
+      "sha256": "b61448d47ce4bc9f522bf234a9f238eb095840ea1be6c3d119972aef67c55132"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/cohort2_run7.json",
+      "bytes": 4261,
+      "sha256": "99d500e68e80ec71a0705e81bef0f404f0459a5f82d5a48747656ea7ebb11035"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/explain.sql",
+      "bytes": 250,
+      "sha256": "5a38a902cf8c420bbb1b482243effc9390b25a5673ea3186a95b5ac20ebad1c5"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/explain.stdout.json",
+      "bytes": 338,
+      "sha256": "be49966f254f1adcc5efdb2ff1491255427467e33985a891465d10a1eb94e97f"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/measured.sql",
+      "bytes": 3934,
+      "sha256": "536cc947657a48685fec39421562a5daff38b9b99ccc3d1d8c88c732ff90817b"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/measured.stdout.json",
+      "bytes": 426,
+      "sha256": "39ca496dcbcbd850814eba3b34db4813bec7f0c00e064b4dd5d115c579b76f4d"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/schema.sql",
+      "bytes": 237,
+      "sha256": "75e52e34ae7b6b0a0b9e58f239e718516a322f1bdf10fdab9e9a7afcd554f47a"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q01_scalar/schema.stdout.json",
+      "bytes": 104,
+      "sha256": "6bfcfb4e4ce95d330e44b92257531b9c4c9f826cf5f94862ae80e338dca996a3"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort1_run1.json",
+      "bytes": 5726,
+      "sha256": "e424471d11d65390054396a99d8f28805cf70b31a336b35d70ea51120dc9e2b0"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort1_run2.json",
+      "bytes": 5721,
+      "sha256": "1e88b4fbf8fde3f20bd224e8ac09021e0bc0ad0fde09cb2149901adf5b35d8b1"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort1_run3.json",
+      "bytes": 5726,
+      "sha256": "d4a946821704e5cc8b1cc3395c9c594225cd5aa8042ca0dd306873299343f88f"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort1_run4.json",
+      "bytes": 5722,
+      "sha256": "9618f372a0f194b72124d95fde6fd5f9ec8f7e9d0d998c3b022f9589688bf698"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort1_run5.json",
+      "bytes": 5726,
+      "sha256": "21d6e7bf10184075b694f738ed42ce39884063a66b86bee47e63f76cf23c7509"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort1_run6.json",
+      "bytes": 5726,
+      "sha256": "8eb021415ba51c18a47c2361a8e4f12d18108a9d4dc18d010ab9b539a4e460d9"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort1_run7.json",
+      "bytes": 5715,
+      "sha256": "1e0d411c65a4b9b66d178d8be2f7e224a44596bcc5a661484dbbcd009fd99adb"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort2_run1.json",
+      "bytes": 5739,
+      "sha256": "836c08b84566b4f3c98d97bea9c895060258b19c73e5be69f2efdf547eca1657"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort2_run2.json",
+      "bytes": 5726,
+      "sha256": "1463eccf389082b729d8ac90915ce7b2ec3612579469962d55373fc99222b0c9"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort2_run3.json",
+      "bytes": 5732,
+      "sha256": "301fcbefbb622849d9c4d98746bd71dd00cb08381fe6cfc260025cba03d5fcf0"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort2_run4.json",
+      "bytes": 5733,
+      "sha256": "acc9092612ddbb62e4b831562f3de5aee31df779feaaa8c887db32698ab9e0e3"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort2_run5.json",
+      "bytes": 5728,
+      "sha256": "ed628ee29bdbe4d9c6839545cd6637718805111e83c302ea73523e1bcfb79f5f"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort2_run6.json",
+      "bytes": 5732,
+      "sha256": "65256801df90082221a0a94206a00795868c78a76392aa9c3a0c51ffc012c749"
+    },
+    {
+      "path": "runtime_verified/q02_filter/cohort2_run7.json",
+      "bytes": 5706,
+      "sha256": "e5af45e0fbd15fbea841ad95832162d5b2291adbab482429404da0b5181f46cb"
+    },
+    {
+      "path": "runtime_verified/q02_filter/explain.sql",
+      "bytes": 291,
+      "sha256": "2ba07001d1e4f8df9ca2cd1676333d4b3977f86f35dab29b4260102d0e17958f"
+    },
+    {
+      "path": "runtime_verified/q02_filter/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q02_filter/explain.stdout.json",
+      "bytes": 1049,
+      "sha256": "2425a0da3aa27fbb5f6ec6293458eb211df9af5f1a0844f4791871fc3e5d4ba4"
+    },
+    {
+      "path": "runtime_verified/q02_filter/measured.sql",
+      "bytes": 4672,
+      "sha256": "ed8fa046cb33f3bfb048604f1047bc15c7c7738400103b1076c04e276953ccd5"
+    },
+    {
+      "path": "runtime_verified/q02_filter/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q02_filter/measured.stdout.json",
+      "bytes": 678,
+      "sha256": "fd753d5b8f87f8c70999963bca63530548b52fbc229caf1a11c19146ef8a497b"
+    },
+    {
+      "path": "runtime_verified/q02_filter/schema.sql",
+      "bytes": 278,
+      "sha256": "c748c6d43c5ceeed6f475f02157b717d038d747316a0272de47f38a38605da3c"
+    },
+    {
+      "path": "runtime_verified/q02_filter/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q02_filter/schema.stdout.json",
+      "bytes": 200,
+      "sha256": "9e653b7c436040f99595569eb941427ee8be39ea4f9f5159bec7d2f4b9c67ee5"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort1_run1.json",
+      "bytes": 19796,
+      "sha256": "07af787a5d4087ab002b774cca97f2f49effd62aa51ffc1f79c1af6d661b41e0"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort1_run2.json",
+      "bytes": 19832,
+      "sha256": "129c74d0589b242f0f51abf8d292a9d69143603feb59a9a070aa8125f959e453"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort1_run3.json",
+      "bytes": 19784,
+      "sha256": "fdf0bc1994db2a7b263c2292d4bd6a2cd5f2644f2022021ab25e3beb4fb21426"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort1_run4.json",
+      "bytes": 19772,
+      "sha256": "204a881756c7b5c2b3ff3c9cae14acdbc10b33c8b5491ffb908d9b64816c39c6"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort1_run5.json",
+      "bytes": 19793,
+      "sha256": "5733dcfc0d6148ab4d10f46ad5984ad2ce72cb7909410040ff0e1ce5025a4936"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort1_run6.json",
+      "bytes": 19781,
+      "sha256": "201d82272231d6128645aa5af36ba557f824a5dea2dcf7dd8a62626b4f134f51"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort1_run7.json",
+      "bytes": 19788,
+      "sha256": "5fb34633635464a004340ee5b3411f4e9ef6560de35ba0ea28c07f0bf03b7bdc"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort2_run1.json",
+      "bytes": 19795,
+      "sha256": "f19b88f47e6b392bf571147b0474fa736bafaacf087a0094a7d5c141f908eae3"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort2_run2.json",
+      "bytes": 19792,
+      "sha256": "1317545189594950990bb96039a54f644daff105cad663cdb6d120002463a727"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort2_run3.json",
+      "bytes": 19791,
+      "sha256": "47eca4fbc7f8213b192df740dccb10faf27ec21234aebe64fedec5af0ad39471"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort2_run4.json",
+      "bytes": 19812,
+      "sha256": "d455cd86eb46374011c9af783a2203521f22759f76a2281d7d796fe328b7f360"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort2_run5.json",
+      "bytes": 19795,
+      "sha256": "6a93e33dd985a099fb5ca6083304048e69ea0f0728acc512dc9e12fd58b84a6d"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort2_run6.json",
+      "bytes": 19778,
+      "sha256": "9d3c5e362a33f5839a52fa495e5b088b6a6344f18074e7499aa747bd365d7f6c"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/cohort2_run7.json",
+      "bytes": 19829,
+      "sha256": "214d91093cf9952b21501807405ec294d48ae44c86bc08da98815efe8eef00ff"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/explain.sql",
+      "bytes": 381,
+      "sha256": "6929d6e9c270f8aad563fb2734e0eb92ad6b6756a0561e59ea0ae6535f1d8920"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/explain.stdout.json",
+      "bytes": 9333,
+      "sha256": "7e456a280beb27158bafbe39319617bb4b306a00fe1831494892105f38178a25"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/measured.sql",
+      "bytes": 6348,
+      "sha256": "5655d113f5d39c260e8d151b5a18dd5d09b756848ce8cae5416a755a669bbbbf"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/measured.stdout.json",
+      "bytes": 7428,
+      "sha256": "874cf77f7d5ae8a22cd14a4224bbc60e7e92135c5564d7f95091aeb4d617bf56"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/schema.sql",
+      "bytes": 368,
+      "sha256": "4121903dd3d308411643f7cee722300e79a14e529808c0801e0fc318c92b9fd5"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q03_join_order/schema.stdout.json",
+      "bytes": 303,
+      "sha256": "d2b5355f762bff5c20e4025b5aa2f07b9064cfc161d22ba226e73009d1eb0371"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort1_run1.json",
+      "bytes": 16024,
+      "sha256": "59ccf5c09ca6ef8127ee88521db41f98a585c69747c3d37bdc0e5544550134d7"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort1_run2.json",
+      "bytes": 16043,
+      "sha256": "dd14ccf092d3b629a3a9a4bed71cc917472548421195144352b15d8a510258d3"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort1_run3.json",
+      "bytes": 16038,
+      "sha256": "0bea0a04cdd69648b587761deac41b80343b2a0d6ca794be78d4a29b91fa3318"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort1_run4.json",
+      "bytes": 16022,
+      "sha256": "7f33d7340d590ed0bbb731d590a0eec1c0fe54ddc6cc51094443730e841bac7b"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort1_run5.json",
+      "bytes": 16050,
+      "sha256": "23c359196b09ade78432f815a2324d980e2a8e356d8fbe6f522242aed382d6d3"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort1_run6.json",
+      "bytes": 16025,
+      "sha256": "c6f3ee016b963970deb51273af37618b2c6a91c53b4129b6f9cc59c187382cbf"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort1_run7.json",
+      "bytes": 16021,
+      "sha256": "3a118c94ba3b4eff88833f293daca1de84e9187bbf9a77bd9c0156ebb1fc3e15"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort2_run1.json",
+      "bytes": 16037,
+      "sha256": "357e37600368d308c70ef4a5e69c0e116e00e7a24ffd9beaa6f1ff08314bd61f"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort2_run2.json",
+      "bytes": 16049,
+      "sha256": "d6465ff4ed9dafe6e327088a8c6d52d6adfd38e0103ca35e853c3164e9c80aac"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort2_run3.json",
+      "bytes": 16053,
+      "sha256": "94473f91c67cff991f8833b7f81b230bfff93439961d3442be1e94fe99cc3ffa"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort2_run4.json",
+      "bytes": 16030,
+      "sha256": "ae2e40bca1ab84b23ad5b184291a890ca3a9d716d4233f22cae17b62af8410a4"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort2_run5.json",
+      "bytes": 16026,
+      "sha256": "14a1acb1db103e2c0ec063ae2c018c4823fc5faf43abf4d41332cfb457497da5"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort2_run6.json",
+      "bytes": 16041,
+      "sha256": "47461529b50ee7aed654bf368bfede631e79a061a80af036f388e80e5e08e3ea"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/cohort2_run7.json",
+      "bytes": 16034,
+      "sha256": "1485c81d398ba141c87fa5bc495af1ac9a0a3cb336ade05e62b24abbff78f242"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/explain.sql",
+      "bytes": 353,
+      "sha256": "70952abe10b4aa87dd69fcf457848793c9863a5e9aa0063ccfa9bd9b6ef731de"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/explain.stdout.json",
+      "bytes": 7149,
+      "sha256": "5efacb82a30a2c1a24c14c88afc7814ee94826ce3d1be6ece16d123a5b774d8d"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/measured.sql",
+      "bytes": 5830,
+      "sha256": "3a16f8868c9f147aa774ae9ef09b10dbcc51951bc1099127a390f54c87f799df"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/measured.stdout.json",
+      "bytes": 7698,
+      "sha256": "c312a0f3a5f865c8fe1a28106c0747430b99994f6d77f294fd7d46c91900c9c8"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/schema.sql",
+      "bytes": 340,
+      "sha256": "7824f44e5f29977f3967e637526e9c4bb1943b001c7e7b1b4ba6b584ea619b4b"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q04_aggregate/schema.stdout.json",
+      "bytes": 303,
+      "sha256": "d2b5355f762bff5c20e4025b5aa2f07b9064cfc161d22ba226e73009d1eb0371"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort1_run1.json",
+      "bytes": 6702,
+      "sha256": "d57c6870600b590ecc80eacbc4b9d28bf86ffe8bee01e46ca5365dcf1492f1d0"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort1_run2.json",
+      "bytes": 6699,
+      "sha256": "2eedc68c8b663495ae78cc499b49930915962d2a17392c367d93cec3dd9c3395"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort1_run3.json",
+      "bytes": 6685,
+      "sha256": "2e931bf446ff16aa28108b999e40c04ce8b3431a6e47e82c1dca504880df20eb"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort1_run4.json",
+      "bytes": 6665,
+      "sha256": "efeed94f407c51e0f93e4d8b22bfc61044f03066be134e6e4e02095a5f263ddc"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort1_run5.json",
+      "bytes": 6677,
+      "sha256": "e7f25da6af6e59ee0201fd5008860b671d89e2fc97358771248b3b061b827652"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort1_run6.json",
+      "bytes": 6686,
+      "sha256": "f630d758396a89d7eea85ba71b6de97dd7fca985c1d95f702df50cd184cab5c3"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort1_run7.json",
+      "bytes": 6667,
+      "sha256": "67bccdbaf81466a2a5bb20b058b7b8c9dfa8f13e64a562e477d6224f905ef90f"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort2_run1.json",
+      "bytes": 6675,
+      "sha256": "b77085ea4681231f2e8c57d7b1ab8e8fe86d9199fb7f53069d7759ccdb0dbfcb"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort2_run2.json",
+      "bytes": 6660,
+      "sha256": "79744095679f919b501214f2fe3fffdb51a3439552def48ace907daee39ea0a8"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort2_run3.json",
+      "bytes": 6661,
+      "sha256": "a7017aa109d4c9cd43fb0256e5c853ee7da4b2a5df5d1c193d3c6fa5deb68765"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort2_run4.json",
+      "bytes": 6682,
+      "sha256": "9e34273551de2afe540860fd121567b12ee857bf63da5455fceacba076cde348"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort2_run5.json",
+      "bytes": 6698,
+      "sha256": "2779dfd3b4bd5d69ba060e1a4cecab3b8c541c468d5b1aa629eb1b2b9b384816"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort2_run6.json",
+      "bytes": 6688,
+      "sha256": "8b7639183fcc00d21567e1ee81304554f3ae544906683177e54764115320b1f4"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/cohort2_run7.json",
+      "bytes": 6703,
+      "sha256": "f8cb3dbbc0ecf897b47210f68857a0e2ee94fd26b02b01691be82872ea034068"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/explain.sql",
+      "bytes": 290,
+      "sha256": "1de6cf98351a509ea346af6aa910e2b4dcc92eb8e46b551bb1c41c89a77b6d7b"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/explain.stdout.json",
+      "bytes": 1416,
+      "sha256": "b398dd25ef3960de8705f2782338b44e2a51d7343d754a9bed9d5abe46466df1"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/measured.sql",
+      "bytes": 4794,
+      "sha256": "92c9445b661dc08ca7ab0666873cd297f6377bcab72b3522d72fd0fe6083c78e"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/measured.stdout.json",
+      "bytes": 354,
+      "sha256": "69904325d95e5d2191389b51138e512999d0a7f021267933fa97e748af594db9"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/schema.sql",
+      "bytes": 277,
+      "sha256": "90c87887863e7172abdc104856210a00d601243e99979132f6f443716062aa45"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q05_small_range_join/schema.stdout.json",
+      "bytes": 98,
+      "sha256": "ec891ef64fb77d9efc1171849c98533b27c650e4a88186e640bef8091bdc2af5"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort1_run1.json",
+      "bytes": 7359,
+      "sha256": "a4949b6e4654cd18af1bf976bfefc2cf208b5da297df208064829e501cdabe13"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort1_run2.json",
+      "bytes": 7340,
+      "sha256": "46b53f94dffbeefc2ccd5839605f83033927bfc2ed0fbfbc6092b32e8e4fba1e"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort1_run3.json",
+      "bytes": 7349,
+      "sha256": "bc6736282f324f9842312ccd9f97ce3582128b75da42dc76b0da5102a1fef47b"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort1_run4.json",
+      "bytes": 7354,
+      "sha256": "5ddc44795300e99a27382f897144d5f029bb7b6c9c949087e327d550be54b323"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort1_run5.json",
+      "bytes": 7356,
+      "sha256": "7e4e71cdf2e1196826959afc3266763a7c043ea614d96d6cab9408e38980dc3f"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort1_run6.json",
+      "bytes": 7346,
+      "sha256": "58a49c63f49a7e36d3b88f89770889243d189cfdb4240752ef6aa4567209df4f"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort1_run7.json",
+      "bytes": 7372,
+      "sha256": "542aaedef476d43191596f9709fc63beeff65f122e4bfd1ea78b8919797f924b"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort2_run1.json",
+      "bytes": 7319,
+      "sha256": "703f29ae857160672592cf8eb76283e3d4f654d87e3410b8836e2325b19ac3a4"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort2_run2.json",
+      "bytes": 7350,
+      "sha256": "e167029bf52a6bd35087f7e85d964f2125d56bb5095540cb6333925e1ac0f026"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort2_run3.json",
+      "bytes": 7341,
+      "sha256": "c0cb36aada2926fa70665f86c6303640801f685542efaeeb4c23bab057838db3"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort2_run4.json",
+      "bytes": 7354,
+      "sha256": "2cd85a10e7dab2ce0a4f801403233318e6267cf4deebf630f35e1319c64a1eb9"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort2_run5.json",
+      "bytes": 7348,
+      "sha256": "94da04084d8f4afcf1cef5321a26706819b546ad99a2c08a33c52a7a6c00d246"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort2_run6.json",
+      "bytes": 7349,
+      "sha256": "21f52e3c90e3fb71b6ff1a69cfe34206abca6e596ec459106a859d4e95df7599"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/cohort2_run7.json",
+      "bytes": 7354,
+      "sha256": "9502392894cf51c4e661030bc79bd95e83b8872faad8f1e70a0d605fd7913daa"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/explain.sql",
+      "bytes": 316,
+      "sha256": "e9ea82708118cd21bd527b96e399aed5cf6f055a63172b5e8985f137f1ef176b"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/explain.stdout.json",
+      "bytes": 1716,
+      "sha256": "18452206073b3dbe621eaf6a9ad8f7c47b1cb4bbe8cb2e6a4540b3cd3db50244"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/measured.sql",
+      "bytes": 5220,
+      "sha256": "1217472787e588c42244567ee38116315153fbbc82e1f127eacdf0fede253011"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/measured.stdout.json",
+      "bytes": 372,
+      "sha256": "62662d62408ba016b2143e8aab59b04ad39e53c0f010a036162f2010cb84b922"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/schema.sql",
+      "bytes": 303,
+      "sha256": "8974b647550cae65562cd86ad40049a3d4c853443c7baf84a84cc6583288d10f"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q06_interval_join/schema.stdout.json",
+      "bytes": 98,
+      "sha256": "ec891ef64fb77d9efc1171849c98533b27c650e4a88186e640bef8091bdc2af5"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort1_run1.json",
+      "bytes": 5273,
+      "sha256": "310aaa083aa0fb4cdf6666f03f39ae09740764e53f970c2b1934727a78435076"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort1_run2.json",
+      "bytes": 5282,
+      "sha256": "f69b26160134a389b8c3ed002c1a12c7096dc36e91e745d9fb7894bb96eb03ab"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort1_run3.json",
+      "bytes": 5270,
+      "sha256": "ed81b851432c9406a5fc099efb759861c176717c67fd197815798a4547c6d35f"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort1_run4.json",
+      "bytes": 5271,
+      "sha256": "7aad5070bc6a6d2c252dbed248d4a49279fbdc0a3172b6eb2715d477e0603122"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort1_run5.json",
+      "bytes": 5281,
+      "sha256": "17943281f255a92b02a939141fbd27d9c3921b992e51dcb6b7e4d1b13693af9f"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort1_run6.json",
+      "bytes": 5252,
+      "sha256": "383c913ff963c70200fa06ddf10ed5caa8da979378bbf22298e8e0bd273d2cb2"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort1_run7.json",
+      "bytes": 5264,
+      "sha256": "d52ad0d1c53922d67e822af825e252fdfda4454e228b527205b150b92cc62295"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort2_run1.json",
+      "bytes": 5254,
+      "sha256": "0d3263238e50a9d5a66d9ffc6881e6c572ee6e23d8ce4411069dd14524aa2b84"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort2_run2.json",
+      "bytes": 5253,
+      "sha256": "b78e3e759dd3a8021e347c155c55d2ad61559c7735b00f048da954be54158fa4"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort2_run3.json",
+      "bytes": 5281,
+      "sha256": "43a849beb9f65740f28a7e456d504b1467f6b5650da695a1e0b8469d0230a165"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort2_run4.json",
+      "bytes": 5266,
+      "sha256": "ad108c76b591b2129f06698bb44bf160a071ef4646c09224cddcb4cb180e57f1"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort2_run5.json",
+      "bytes": 5282,
+      "sha256": "4894bbb109c8437031133d244a940b956387f72c122553014d677248484925bd"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort2_run6.json",
+      "bytes": 5269,
+      "sha256": "196ce9e6a63acad1bc9f0a02be91d6cbf3917d3ec94377ea9c30fa74f90efead"
+    },
+    {
+      "path": "runtime_verified/q07_topn/cohort2_run7.json",
+      "bytes": 5277,
+      "sha256": "b1968caba93c4c0b45bed9b76693e779c3c092dc4ce0ea9e879f504def1366e2"
+    },
+    {
+      "path": "runtime_verified/q07_topn/explain.sql",
+      "bytes": 282,
+      "sha256": "d9750c79acad34276fefd36033af6f0b9e887d99261cd16c0e92498972ee93bb"
+    },
+    {
+      "path": "runtime_verified/q07_topn/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q07_topn/explain.stdout.json",
+      "bytes": 788,
+      "sha256": "c920abcb8d4d9b6f9fe2a4035bb13e286b20f99658078f26adcd31e3345ccfd6"
+    },
+    {
+      "path": "runtime_verified/q07_topn/measured.sql",
+      "bytes": 4482,
+      "sha256": "92d86adac3361a41c696a72734268f3748fb1805ea4adc9c17d7e30bd94fef34"
+    },
+    {
+      "path": "runtime_verified/q07_topn/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q07_topn/measured.stdout.json",
+      "bytes": 3936,
+      "sha256": "037feb65c9b35359fbdd4e13a85b43b7f574c1397658426a54d985fe39204e4d"
+    },
+    {
+      "path": "runtime_verified/q07_topn/schema.sql",
+      "bytes": 269,
+      "sha256": "6fbf88c1e6c2bb590209bf292381465ec191e7bb9b590f4f2075e26091012fc3"
+    },
+    {
+      "path": "runtime_verified/q07_topn/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q07_topn/schema.stdout.json",
+      "bytes": 198,
+      "sha256": "8f502238aadabe95adbfda461c55d32552feb3711d5e107a340a5c7f4ba9ffce"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort1_run1.json",
+      "bytes": 13386,
+      "sha256": "62bedccea320c1da3695de080d313e6858e6f8312c6655f1d0a62fb0132f8c7b"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort1_run2.json",
+      "bytes": 13340,
+      "sha256": "2fd14794ce1269f843c1c1af5292d9bb828d967ffdcf8c63b6bf96475d497694"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort1_run3.json",
+      "bytes": 13354,
+      "sha256": "e443527c97b7fdadca615098a56bb32b907e4c22704031ea4c4b44502e2b45e4"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort1_run4.json",
+      "bytes": 13379,
+      "sha256": "15ee3b984ced353766286cb36ee81dffe0e1cd74693285e2b6fcd1d3a914cf7f"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort1_run5.json",
+      "bytes": 13341,
+      "sha256": "dfbceb6505410fc30df1a7ef6e591c2508df4023ed8c53e24ca9524584e3f5f8"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort1_run6.json",
+      "bytes": 13399,
+      "sha256": "77a8e547ec67479a692eddbd1e4902f4c26f14ac3eee3f956f218150adf10e17"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort1_run7.json",
+      "bytes": 13397,
+      "sha256": "129d172b3129371d2de03e03be223d79b840c2afe3a9d6557db5652425587e85"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort2_run1.json",
+      "bytes": 13383,
+      "sha256": "b22d39fb764a6c8635d57a15a6f8ea2b1a612d17582791a6174d716db480b463"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort2_run2.json",
+      "bytes": 13397,
+      "sha256": "d4dffef3b663e783d3faf2287e2ba271e90924825999f1cff1ff23132d9ce75a"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort2_run3.json",
+      "bytes": 13356,
+      "sha256": "99fea3f63f26fe43effafb36a84df6abbaa435be6dc1817dc3187671045bd59e"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort2_run4.json",
+      "bytes": 13365,
+      "sha256": "26b3007b6e8fe25a2da31555c22a6dd8d6bfd2c41bf45a0501e7f214580ae498"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort2_run5.json",
+      "bytes": 13368,
+      "sha256": "e7ed4394c39f1abc77308f0872f857e1a4f22df7a8ff120a8cc2fb576841bb1c"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort2_run6.json",
+      "bytes": 13343,
+      "sha256": "8c6ad3bd2288f7d65447f4d860c4251535211f2920163c3dcee2bda2d2273656"
+    },
+    {
+      "path": "runtime_verified/q08_cte/cohort2_run7.json",
+      "bytes": 13369,
+      "sha256": "299653e4a146c624680a935f1debd3372630cca71ec74558a125b2bfa1decc7c"
+    },
+    {
+      "path": "runtime_verified/q08_cte/explain.sql",
+      "bytes": 387,
+      "sha256": "3ceefee18821ee5e22979f45f9167ed7de30708839c4e988b0b9ffafdfe1bd89"
+    },
+    {
+      "path": "runtime_verified/q08_cte/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q08_cte/explain.stdout.json",
+      "bytes": 5167,
+      "sha256": "62f39d2566950d7c92fa3332b9725024437d7cb01eee1bfadf27b8d3f1f6c336"
+    },
+    {
+      "path": "runtime_verified/q08_cte/measured.sql",
+      "bytes": 6358,
+      "sha256": "5ce25efd3e84df1c1688de81addcba173f9a951cbb8cf0686e7d9795e3977eed"
+    },
+    {
+      "path": "runtime_verified/q08_cte/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q08_cte/measured.stdout.json",
+      "bytes": 714,
+      "sha256": "647e04505bca7d1ef68b992bae3b92f8ff13a2e83e225f7b7425d65e9f832f69"
+    },
+    {
+      "path": "runtime_verified/q08_cte/schema.sql",
+      "bytes": 374,
+      "sha256": "2773fa4f3c9b440c87648b036cb666de87ffcc047dad0e82e57bdcc74df58dae"
+    },
+    {
+      "path": "runtime_verified/q08_cte/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q08_cte/schema.stdout.json",
+      "bytes": 200,
+      "sha256": "9e653b7c436040f99595569eb941427ee8be39ea4f9f5159bec7d2f4b9c67ee5"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort1_run1.json",
+      "bytes": 4604,
+      "sha256": "734e1b6a75a5e700d7b1378de8dc78243ec00f9469b31bef3458d98b4a39c194"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort1_run2.json",
+      "bytes": 4616,
+      "sha256": "196feea2c6a662b1cc1f0ad22461f61b1a562e0276b294479482688f4e80775c"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort1_run3.json",
+      "bytes": 4598,
+      "sha256": "963f0ecaee951b49d8a7ec875cabbed71cbafb543b84559e3bf7d8e16a5c6ce3"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort1_run4.json",
+      "bytes": 4611,
+      "sha256": "6e49525d18534e547faaeb85cb7e3b43e921fb09f6c2b8f2c025bfbea21270cc"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort1_run5.json",
+      "bytes": 4601,
+      "sha256": "6dd9108f7e2108838770130a6c5b9a9439c9618ff642d6d4db284c9720b0ca64"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort1_run6.json",
+      "bytes": 4597,
+      "sha256": "891893ba9ca453f2ffbda0709376c2219c23aabec716428c605c91d67dea6231"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort1_run7.json",
+      "bytes": 4617,
+      "sha256": "4aff72a3b9612599d5adbc385d317f78e42179444010115b38e21f78be7bea53"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort2_run1.json",
+      "bytes": 4603,
+      "sha256": "5bce1972f9ce34ab5fb4439241360fc97e0b85f861aa88cb203395b137ff62fc"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort2_run2.json",
+      "bytes": 4615,
+      "sha256": "1aff11dd8869f4fc7dececf2c5c9342370c0fc98e4ba57eba52c592f2a3ed400"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort2_run3.json",
+      "bytes": 4619,
+      "sha256": "80d57b9199cb450c9d2278473e7025e764ae2ddb6f5150626db2a9296d55e143"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort2_run4.json",
+      "bytes": 4624,
+      "sha256": "a05469d7782df45ad34bb1dfc105aa1c388a584b1413aca69671f8c196de5ce7"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort2_run5.json",
+      "bytes": 4603,
+      "sha256": "828807b173eb18a309a9424b539bbc8dcebfaacbe989afb96d1b4ceb51f7045f"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort2_run6.json",
+      "bytes": 4617,
+      "sha256": "58311275f907a1c53202ee5e025f437dc90b9b19ea25206949dd928680b9f3fa"
+    },
+    {
+      "path": "runtime_verified/q09_nested/cohort2_run7.json",
+      "bytes": 4604,
+      "sha256": "17aac754cb42ab89de474ad25af85d3b6bc58e492f9292c71b329166eb695886"
+    },
+    {
+      "path": "runtime_verified/q09_nested/explain.sql",
+      "bytes": 312,
+      "sha256": "43c352b4b4e1f1c73d2c1eb28867cd8be078ea7c3e0680272be3fc68a636a17b"
+    },
+    {
+      "path": "runtime_verified/q09_nested/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q09_nested/explain.stdout.json",
+      "bytes": 402,
+      "sha256": "e117c9e8a9811722872d8afae4397fee21eb9663123d8b35f31e0c97976f9029"
+    },
+    {
+      "path": "runtime_verified/q09_nested/measured.sql",
+      "bytes": 5050,
+      "sha256": "45283920bc63030cb3c71fda518e79140cd32a4a06a72cf03df8ccc5fa404583"
+    },
+    {
+      "path": "runtime_verified/q09_nested/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q09_nested/measured.stdout.json",
+      "bytes": 696,
+      "sha256": "824d15eb27d2aa257b7f09abbdc4d6edebdc6c7f630ce1d71ea36337f8071d0f"
+    },
+    {
+      "path": "runtime_verified/q09_nested/schema.sql",
+      "bytes": 299,
+      "sha256": "90579803383ceb8b6d377e31a7876ead3596a7637003d7fc6e9b4334dcc02b93"
+    },
+    {
+      "path": "runtime_verified/q09_nested/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q09_nested/schema.stdout.json",
+      "bytes": 210,
+      "sha256": "0ebdc52a0a00b5919a2bd926fe7cb5f79e15151622f7b8aee0faf02ac6299236"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort1_run1.json",
+      "bytes": 5500,
+      "sha256": "1ae625b0d3768f43cd7739f4dbf7633b25352f0e0afca66e08b40daea2139831"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort1_run2.json",
+      "bytes": 5503,
+      "sha256": "dc25c51829d5747e15addb38cea7123306132e246d9cef22572e7d6e275a162a"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort1_run3.json",
+      "bytes": 5506,
+      "sha256": "20d3e00f05599f0db4d077cb1c4946dfdafde7abb9bb4f4ce986a7c03c1a6423"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort1_run4.json",
+      "bytes": 5487,
+      "sha256": "573f150e5516342bae9df7e2a394f0d7ba9ee4086d01d5d29db999e28d3d322b"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort1_run5.json",
+      "bytes": 5494,
+      "sha256": "e727cb67d0c36db1eb1f135b1a1b3b78d40e065384cb6aae9035d2787f9e1764"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort1_run6.json",
+      "bytes": 5496,
+      "sha256": "edbbe1a8cd096e77d36aa5699bd6a127c1286fb3bcb056fd8cfc054c5b529c23"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort1_run7.json",
+      "bytes": 5489,
+      "sha256": "f7156067a7ce74a2b757178759547ce7eb22e3033fb2cdf95f44133d43404876"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort2_run1.json",
+      "bytes": 5492,
+      "sha256": "5a2852bc3d3edc780be4e0e0ba10e884aac9fcf5db5f5642238b52f1c7454b8d"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort2_run2.json",
+      "bytes": 5513,
+      "sha256": "757663086c31d926cbb06e8bdf38b0c09bb717f72e7bfbaf72338d0d94df7746"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort2_run3.json",
+      "bytes": 5503,
+      "sha256": "71212c61218e734f2699ce0de57ee92a7ca346d932b5ee0d5caa0c83cf227f64"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort2_run4.json",
+      "bytes": 5493,
+      "sha256": "d38482891813ed27a1f2b397899e4f81fc3852039fd09b700f38b588e5f4f1f5"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort2_run5.json",
+      "bytes": 5493,
+      "sha256": "f02a6dc6040d078aa35df056edbcf2c6122b5a7d1b98cac9eb01323dc97f8f93"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort2_run6.json",
+      "bytes": 5495,
+      "sha256": "a159bb8c644688d755ec3296a117d85933fb0985bd6d44e85bd131bd876adce1"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/cohort2_run7.json",
+      "bytes": 5493,
+      "sha256": "705234b193a49dca50007cb34a59cb11d5c1bdb7ea24efb7942bd3c9c12c130e"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/explain.sql",
+      "bytes": 308,
+      "sha256": "1201654aa0dd33a5c50efabb54931302282fe0e2eebb8ca8f7db01fb7a91b60c"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/explain.stdout.json",
+      "bytes": 795,
+      "sha256": "431e9649217cc522bb1ea7a6c1f6adf518c92173a12082bdef18426e6bd71d99"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/measured.sql",
+      "bytes": 5090,
+      "sha256": "834d2c3f2047e61d55e86029d99fca047aad02b285ecb79c8236d9218c796070"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/measured.stdout.json",
+      "bytes": 318,
+      "sha256": "fccfaeba7802bf42468232ffbac67b90fa3b948f7760b9d799926c4480ad14cc"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/schema.sql",
+      "bytes": 295,
+      "sha256": "94d2c781fcaef8bcbea6aa316b07921eeb940a6d9db3ec190e7de00682b6b043"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q10_table_function/schema.stdout.json",
+      "bytes": 98,
+      "sha256": "ec891ef64fb77d9efc1171849c98533b27c650e4a88186e640bef8091bdc2af5"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort1_run1.json",
+      "bytes": 19990,
+      "sha256": "659fe1a8486877e41a0a5aaaca3be37b597104d540b48cef41a81ab387a3e233"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort1_run2.json",
+      "bytes": 19994,
+      "sha256": "04984fb948f5095257c084f39bf36c25b50ed90d9f6e55db3d64f780077d0474"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort1_run3.json",
+      "bytes": 19989,
+      "sha256": "9e687d5fdb3e4d0e132cbb9d8f5f8d0d6b4ebe668a0c09d735029530a64731cc"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort1_run4.json",
+      "bytes": 20006,
+      "sha256": "da48ef03e7259ed8d74ec477572d6910f09c1ff838c83a219a24fb9b2845ca00"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort1_run5.json",
+      "bytes": 19973,
+      "sha256": "945e2f61515c657af7c08f41ccebe79f27bab104a1e927f063378f071667326d"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort1_run6.json",
+      "bytes": 19985,
+      "sha256": "2fca0aef465037951672e3490dbd759a58a8d6179383a8fd96c1d6a886727a13"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort1_run7.json",
+      "bytes": 20005,
+      "sha256": "b6e891dc2c4e06801cd636ff7d8dcf3ee8bb8285b73871a0dce02f5d797e4ee4"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort2_run1.json",
+      "bytes": 19990,
+      "sha256": "acd223bf84d9175fd63818a0f4847e32fd479203b6be29e25dc1f6777c2d29fc"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort2_run2.json",
+      "bytes": 19982,
+      "sha256": "4a485d0cbff6441ce1cecdc5cea31885ff80d494134e50bbf43aa1f36fed964d"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort2_run3.json",
+      "bytes": 19993,
+      "sha256": "bfaafeccd63a8112762a1f0d26c131ffe85804c29813beb6f2b8861053837526"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort2_run4.json",
+      "bytes": 20005,
+      "sha256": "7e8b935ea8008380ed4285c90c2aa51d54eaf8502144d4df6cc017ef466b2951"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort2_run5.json",
+      "bytes": 19980,
+      "sha256": "470939a938031b4048ece469c2ef87f0d788d930b07606f62c5b525e944df995"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort2_run6.json",
+      "bytes": 20020,
+      "sha256": "b14ad4064337e6bb277c28814022336d51989de0f9001fcbfaaa1c137e0fd995"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/cohort2_run7.json",
+      "bytes": 19974,
+      "sha256": "89e74e43e44ff486ef44d7bb86099454d4ab0b2b415725ab2ed4390ed07ce649"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/explain.sql",
+      "bytes": 442,
+      "sha256": "58eeabc7330b205e9a966d16db1da38e7aa984a66ea61a13c2ab3b3419f6b843"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/explain.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/explain.stdout.json",
+      "bytes": 9442,
+      "sha256": "2f697f482886b75050880f927f61af08390bcce06b0bfa995a766997db9bd24f"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/measured.sql",
+      "bytes": 6521,
+      "sha256": "a03f67aa88be6b44a004693ac6fa3bfb60f1bfd05f37b0409f7ecb5d2849b5c8"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/measured.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/measured.stdout.json",
+      "bytes": 7428,
+      "sha256": "874cf77f7d5ae8a22cd14a4224bbc60e7e92135c5564d7f95091aeb4d617bf56"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/schema.sql",
+      "bytes": 429,
+      "sha256": "24071622f02e38385e992203d185a5a4d2c6ec9fa52550b721c424f4f8ce4e8a"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/schema.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/q11_join_order_control/schema.stdout.json",
+      "bytes": 303,
+      "sha256": "d2b5355f762bff5c20e4025b5aa2f07b9064cfc161d22ba226e73009d1eb0371"
+    },
+    {
+      "path": "runtime_verified/setup.sql",
+      "bytes": 693,
+      "sha256": "049150bd379294c8e9ee877363a150a2da45586bbad1ea915a2680102caf5d63"
+    },
+    {
+      "path": "runtime_verified/setup.stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/setup.stdout.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "runtime_verified/summary.json",
+      "bytes": 66277,
+      "sha256": "b4f20eb771be20b5aae44c7a3471ebe5029d63dfc43c513ca5f3f92845afd35c"
+    },
+    {
+      "path": "runtime_verified_collection.log",
+      "bytes": 751,
+      "sha256": "3bad4eb8bbd7fd84561044cd3f040f1311ed3c14a4070cd038acbf850d74a3f0"
+    },
+    {
+      "path": "runtime_verified_context.json",
+      "bytes": 1048,
+      "sha256": "e1e32d2bd3d22e2ef97ca5d089f5c4f7c475209369d1c36a5f6fbba5d28d4054"
+    },
+    {
+      "path": "source_identity.json",
+      "bytes": 446,
+      "sha256": "e5c40ca3127c345ba47046224d30dd1a7113dd450ec0f69edb1f74e077b20548"
+    },
+    {
+      "path": "standard_probe_after.log",
+      "bytes": 25,
+      "sha256": "1528d025c5d53f42567728c768a228a89d62d4dd503c718458d3677904c3ecba"
+    },
+    {
+      "path": "standard_probe_before.log",
+      "bytes": 290,
+      "sha256": "b2169555dc23152bc46add2945afd16ee19650412c22e827a4cd1c5cf75cf55a"
+    },
+    {
+      "path": "tests.json",
+      "bytes": 2391,
+      "sha256": "747322df14fb30cd6e4c9f1ac6e08ba9eec37f7b8ebfac149742ac795d1ff8ff"
+    },
+    {
+      "path": "verification.json",
+      "bytes": 596,
+      "sha256": "aa32e7847deb3c22faf3767f107e7569850db6262807ce145203ed5d23a5f32a"
+    }
+  ],
+  "total_files": 343,
+  "total_bytes": 4050239,
+  "excluded": "manifest itself; three uncompressed build logs retained locally and ignored"
+}

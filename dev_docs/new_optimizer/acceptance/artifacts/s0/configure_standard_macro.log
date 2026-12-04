@@ -1,0 +1,9 @@
+-- git hash fc61e3e74b, version v2.1.0-dev95016, extension folder fc61e3e74b
+-- Build workers: compile= link_release=4 link_non_release=2
+-- Extensions will be deployed to: C:/mywork/projects/cpp/duckdb/kindred/duckdb/build/s0-msvc-release/repository
+-- Load extension 'core_functions' from 'C:/mywork/projects/cpp/duckdb/kindred/duckdb/extensions' @ fc61e3e74b
+-- Linked into DuckDB: extensions [core_functions], capabilities [httplib, loadable_extensions, local_extension_repository]
+-- MSVC does not support the DuckDB architecture profile; keeping baseline code generation
+-- Configuring done (82.0s)
+-- Generating done (25.5s)
+-- Build files have been written to: C:/mywork/projects/cpp/duckdb/kindred/duckdb/build/s0-msvc-release

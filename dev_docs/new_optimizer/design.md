@@ -2,7 +2,7 @@
 
 - 日期：2026-12-04
 - 分支：`cbo_20261204`
-- 状态：按用户已确认方向整理，供 review；未实施。
+- 状态：架构方向已确认；2026-12-04 用户授权开始 S0，未实施新 CBO 产品代码。
 - 关联：[专项入口](README.md)、[实施方案](implementation_plan.md)
 
 ## 1. 目标与最终边界
@@ -30,7 +30,7 @@
 | C5 | 新 CBO 统一负责逻辑候选、物理实现、属性与成本决策，并直接产出原生物理计划。 |
 | C6 | 迁入代码以 C++17 为基线，遵循 DuckDB 风格，优先复用 DuckDB 基础设施并逐步移除 GPOS。 |
 | C7 | 预留分布式属性、拓扑和执行能力合同；没有运行时支持的候选不得进入可执行计划。 |
-| C8 | 本轮仅保存设计和实施计划；实施须在用户 review 后开始。 |
+| C8 | 按用户授权阶段执行；当前授权范围仅限 S0，不自动启动 S1–S7 产品代码实施。 |
 
 允许新增优化器内部的 Group ID、候选记录、属性集合和成本记录。这些是搜索数据结构，不构成另一套 operator 或 Catalog。允许按需扩展 DuckDB 原生算子的规划接口，但不以复制 ORCA 类层次代替适配。
 
@@ -42,7 +42,7 @@
 | --- | --- |
 | DuckDB 已有 Join CBO | [join_order_optimizer.cpp](../../src/optimizer/join_order/join_order_optimizer.cpp)、[cost_model.cpp](../../src/optimizer/join_order/cost_model.cpp)：已有基数、成本、枚举，部分递归场景考虑内存。目标是统一搜索，不是从零增加成本判断。 |
 | Join DP 按关系集合保存较优节点 | [plan_enumerator.cpp](../../src/optimizer/join_order/plan_enumerator.cpp) 的 `EmitPair`：需要适配为在属性上下文下保留候选，不能只包装其最终结果。 |
-| 聚合已有成本回调 | [multi_stage_aggregate_rewriter.cpp](../../src/optimizer/multi_stage_aggregate_rewriter.cpp) 的 `ShouldRewrite`：现为 bool 门控，应拆开合法性、候选生成与统一择优。 |
+| 聚合已有成本回调接口 | [multi_stage_aggregate_rewriter.cpp](../../src/optimizer/multi_stage_aggregate_rewriter.cpp) 的 `ShouldRewrite` 支持 bool 成本门控；S0 注册审计发现当前内置 mode/entropy/histogram 使用 MANDATORY，尚无内置 COST_BASED/UNCONDITIONAL 注册。该接口可复用，但不能把框架入口当成已有产品成本改写案例。 |
 | 规则不是统一接口 | [rule.hpp](../../src/include/duckdb/optimizer/rule.hpp)、[expression_rewriter.cpp](../../src/optimizer/expression_rewriter.cpp)、[optimizer.cpp](../../src/optimizer/optimizer.cpp)：表达式 matcher、可变树 pass 和整树流程并存。 |
 | 物理选择仍在生成器内 | [plan_comparison_join.cpp](../../src/execution/physical_plan/plan_comparison_join.cpp)、[plan_aggregate.cpp](../../src/execution/physical_plan/plan_aggregate.cpp)：要提取原生 implementation 候选及构造服务。 |
 | 物理对象带具体子节点和计划归属 | [physical_operator.hpp](../../src/include/duckdb/execution/physical_operator.hpp)、[physical_plan_generator.hpp](../../src/include/duckdb/execution/physical_plan_generator.hpp)：不可把运行时物理对象直接当可共享、反复改写的 Memo payload。 |
@@ -80,7 +80,7 @@ flowchart TD
     D --> S
 ```
 
-入口建议为 `CostBasedOptimizer(Binder &, ClientContext &)`，主方法为 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan)`。这是待 S0 冻结的内部接口提案，不代表当前已有 API。输入初期承接现有 FULL planner 完成 trigger/dependent join 处理和去相关化后的原生逻辑树；绑定前的 statement 优化及 BIND_ONLY 行为保留在各自原生阶段。
+入口为 `CostBasedOptimizer(Binder &, ClientContext &)`，主方法为 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan)`。S0 已在 [接口合同](interface_contracts.md) 中明确该内部边界，不代表当前已有 API。输入初期承接现有 FULL planner 完成 trigger/dependent join 处理和去相关化后的原生逻辑树；绑定前的 statement 优化及 BIND_ONLY 行为保留在各自原生阶段。
 
 框架还提供共享同一规则和搜索服务的逻辑诊断入口，支持 `ExtractPlan`、EXPLAIN 和优化器扩展。其具体签名在 S0 根据全部调用点冻结；不能为诊断另建一套独立决策逻辑，也不能为导出逻辑计划提前构造或执行有副作用的物理计划。
 
@@ -174,7 +174,7 @@ Implementation 生成物理候选，属性和成本搜索确定子计划及 enfo
 
 EXPLAIN 保留原生逻辑/优化逻辑/物理计划视图；诊断快照不可二次执行 volatile 表函数或 DML。EXPLAIN SQL、ANALYZE、输出模式及 prepared variants 分别验证，最终原生物理计划保留 root Verify 和 debug vector wrapper 等校验。
 
-保留现有扩展与 Catalog 的 C++ 合同。`OptimizerExtensionInput` 引用 `Optimizer &`，扩展算子 `CreatePlan` 和 Catalog 的 DML 构造接口引用 `PhysicalPlanGenerator &`；可保留这些类型作为原生上下文/构造 facade，复用底层服务，不保留第二个独立优化决策器。原有优化前后 hook 各调用一次。后置 hook 接收初次完整搜索胜者的原生逻辑表示，调用发生在物理节点最终构造前；如有改写，则验证并重新导入，只执行必需 lowering、implementation、属性补齐和成本搜索，不重新开放一般关系 exploration，也不再触发同一后置 hook。该边界保留扩展对最终逻辑形态的控制。没有改写时复用已有搜索结果。EXPLAIN/ExtractPlan 使用同一胜者及 hook 后逻辑表示。不能在已构造物理方案上直接替换逻辑节点。具有自定义构造接口的扩展作为原生固定实现候选，其属性只采纳已声明且可保证的能力。
+保留现有扩展与 Catalog 的 C++ 合同。`OptimizerExtensionInput` 引用 `Optimizer &`，扩展算子 `CreatePlan` 和 Catalog 的 DML 构造接口引用 `PhysicalPlanGenerator &`；可保留这些类型作为原生上下文/构造 facade，复用底层服务，不保留第二个独立优化决策器。原有优化前后 hook 各调用一次。后置 hook 接收初次完整搜索胜者的原生逻辑表示，调用发生在物理节点最终构造前。现有 void hook 可能修改 opaque 状态或非语义但影响构造的字段，因此调用后保守验证并重新导入，只执行必需 lowering、implementation、属性补齐和成本搜索，不重新开放一般关系 exploration，也不再触发同一后置 hook。无 post hook 时复用已有搜索结果。EXPLAIN/ExtractPlan 使用同一胜者及 hook 后逻辑表示。不能在已构造物理方案上直接替换逻辑节点。自定义原生构造与 adaptive 策略的 child context、能力、属性及成本合同见 [S0 接口合同](interface_contracts.md)。
 
 复用 profiler，展示规划阶段耗时、Memo/上下文/候选数量、预算耗尽原因、估计与实测差异。运行时成本校准与诊断默认不产生警告，不在普通 SQL 结果中泄漏内部调试信息。
 

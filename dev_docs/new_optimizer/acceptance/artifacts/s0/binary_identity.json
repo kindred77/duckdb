@@ -1,0 +1,9 @@
+{
+  "shell": "C:\\mywork\\projects\\cpp\\duckdb\\kindred\\duckdb\\build\\s0-msvc-release\\duckdb.exe",
+  "version": "v2.1.0-dev95016 (Development Version) fc61e3e74b",
+  "sha256": "67043397b3670e55da839df026f8a50da92f4e67621066eea3cb6390595f8b6d",
+  "bytes": 42491392,
+  "linkage": "native duckdb_static; no DuckDB runtime DLL required",
+  "unittest_sha256": "9e25c1aaaecccc744c79c7661cdb9b46f50f1116765d9a263cca30bdfc96f8f1",
+  "unittest_bytes": 63788032
+}

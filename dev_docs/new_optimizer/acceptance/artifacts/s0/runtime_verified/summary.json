@@ -1,0 +1,1964 @@
+{
+  "version": "v2.1.0-dev95016 (Development Version) fc61e3e74b",
+  "shell": "C:\\mywork\\projects\\cpp\\duckdb\\kindred\\duckdb\\build\\s0-msvc-release\\duckdb.exe",
+  "shell_sha256": "67043397b3670e55da839df026f8a50da92f4e67621066eea3cb6390595f8b6d",
+  "fixture_sha256": "5e6d395d0d2fd5088e75ae4bc4994d217a9d835cad47a6b85b6f72d1c530ae55",
+  "cases_sha256": "6ee8d2a4f76c9849fa59887e9d4bf172646b04fde7a8816d767c4178e7b871eb",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel",
+  "logical_cpus": 18,
+  "settings": "SET threads=2;\nSET memory_limit='1GB';\nSET autoload_known_extensions=false;\nSET autoinstall_known_extensions=false;\nSET enable_logging=true;\nSET warnings_as_errors=true;\nSET max_execution_time=5000;\n",
+  "warmups_per_cohort": 2,
+  "runs_per_cohort": 7,
+  "cohorts": 2,
+  "rss": "not collected; buffer-manager memory is reported separately",
+  "cases": [
+    {
+      "id": "q01_scalar",
+      "results_verified": 18,
+      "shell_wall_seconds": 0.18446159999803058,
+      "result_types": {
+        "answer": "INTEGER"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0001927,
+            "mad": 2.6999999999999843e-06
+          },
+          "planner.total_time": {
+            "median": 2.11e-05,
+            "mad": 2.0000000000000147e-07
+          },
+          "optimizer.total_time": {
+            "median": 9.69e-05,
+            "mad": 9.999999999999972e-07
+          },
+          "physical_planner.total_time": {
+            "median": 4.4e-06,
+            "mad": 0.0
+          },
+          "system.peak_buffer_memory": {
+            "median": 262144.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.000194,
+            "mad": 4.199999999999994e-06
+          },
+          "planner.total_time": {
+            "median": 2.1e-05,
+            "mad": 9.999999999999904e-08
+          },
+          "optimizer.total_time": {
+            "median": 9.64e-05,
+            "mad": 8.999999999999948e-07
+          },
+          "physical_planner.total_time": {
+            "median": 4.3e-06,
+            "mad": 0.0
+          },
+          "system.peak_buffer_memory": {
+            "median": 262144.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0002124,
+          "planner.total_time": 2.15e-05,
+          "optimizer.total_time": 0.0001037,
+          "physical_planner.total_time": 4.2e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0001972,
+          "planner.total_time": 2.13e-05,
+          "optimizer.total_time": 9.69e-05,
+          "physical_planner.total_time": 4.4e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0002047,
+          "planner.total_time": 2.13e-05,
+          "optimizer.total_time": 9.71e-05,
+          "physical_planner.total_time": 4.4e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.00019,
+          "planner.total_time": 2.09e-05,
+          "optimizer.total_time": 9.58e-05,
+          "physical_planner.total_time": 4.4e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0001914,
+          "planner.total_time": 2.07e-05,
+          "optimizer.total_time": 9.62e-05,
+          "physical_planner.total_time": 4.2e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.000192,
+          "planner.total_time": 2.04e-05,
+          "optimizer.total_time": 9.57e-05,
+          "physical_planner.total_time": 4.2e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0001927,
+          "planner.total_time": 2.11e-05,
+          "optimizer.total_time": 9.79e-05,
+          "physical_planner.total_time": 4.4e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0001911,
+          "planner.total_time": 2.09e-05,
+          "optimizer.total_time": 9.37e-05,
+          "physical_planner.total_time": 4.3e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0001898,
+          "planner.total_time": 2.09e-05,
+          "optimizer.total_time": 9.73e-05,
+          "physical_planner.total_time": 4.3e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0001982,
+          "planner.total_time": 2.1e-05,
+          "optimizer.total_time": 9.78e-05,
+          "physical_planner.total_time": 4.3e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.000194,
+          "planner.total_time": 2.1e-05,
+          "optimizer.total_time": 9.62e-05,
+          "physical_planner.total_time": 4.2e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0001896,
+          "planner.total_time": 2.1e-05,
+          "optimizer.total_time": 9.55e-05,
+          "physical_planner.total_time": 4.2e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0002249,
+          "planner.total_time": 1.99e-05,
+          "optimizer.total_time": 9.69e-05,
+          "physical_planner.total_time": 4.2e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.000221,
+          "planner.total_time": 2.17e-05,
+          "optimizer.total_time": 9.64e-05,
+          "physical_planner.total_time": 4.3e-06,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q02_filter",
+      "results_verified": 18,
+      "shell_wall_seconds": 0.21373490000041784,
+      "result_types": {
+        "n": "BIGINT",
+        "total": "HUGEINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0010694,
+            "mad": 4.079999999999991e-05
+          },
+          "planner.total_time": {
+            "median": 9.72e-05,
+            "mad": 3.000000000000005e-06
+          },
+          "optimizer.total_time": {
+            "median": 0.0002022,
+            "mad": 6.200000000000015e-06
+          },
+          "physical_planner.total_time": {
+            "median": 1.07e-05,
+            "mad": 1.0000000000000074e-07
+          },
+          "system.peak_buffer_memory": {
+            "median": 819200.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0011356,
+            "mad": 8.100000000000034e-06
+          },
+          "planner.total_time": {
+            "median": 0.0001138,
+            "mad": 1.3999999999999934e-06
+          },
+          "optimizer.total_time": {
+            "median": 0.0002332,
+            "mad": 4.999999999999986e-06
+          },
+          "physical_planner.total_time": {
+            "median": 1.18e-05,
+            "mad": 5.999999999999993e-07
+          },
+          "system.peak_buffer_memory": {
+            "median": 819200.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0033805,
+          "planner.total_time": 0.0001195,
+          "optimizer.total_time": 0.0002146,
+          "physical_planner.total_time": 1.06e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0010694,
+          "planner.total_time": 9.72e-05,
+          "optimizer.total_time": 0.0002022,
+          "physical_planner.total_time": 1.08e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0011102,
+          "planner.total_time": 0.0001022,
+          "optimizer.total_time": 0.0002118,
+          "physical_planner.total_time": 1.2e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0010278,
+          "planner.total_time": 9.42e-05,
+          "optimizer.total_time": 0.000196,
+          "physical_planner.total_time": 1.07e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0010355,
+          "planner.total_time": 9.43e-05,
+          "optimizer.total_time": 0.0001976,
+          "physical_planner.total_time": 1.06e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0010328,
+          "planner.total_time": 9.28e-05,
+          "optimizer.total_time": 0.0001925,
+          "physical_planner.total_time": 1.03e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0011277,
+          "planner.total_time": 9.95e-05,
+          "optimizer.total_time": 0.0002076,
+          "physical_planner.total_time": 1.19e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0011506,
+          "planner.total_time": 0.0001152,
+          "optimizer.total_time": 0.0002382,
+          "physical_planner.total_time": 1.16e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0011311,
+          "planner.total_time": 0.0001138,
+          "optimizer.total_time": 0.0002332,
+          "physical_planner.total_time": 1.29e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.001233,
+          "planner.total_time": 0.0001228,
+          "optimizer.total_time": 0.000244,
+          "physical_planner.total_time": 1.38e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0011356,
+          "planner.total_time": 0.0001135,
+          "optimizer.total_time": 0.0002283,
+          "physical_planner.total_time": 1.24e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0011356,
+          "planner.total_time": 0.0001147,
+          "optimizer.total_time": 0.0002171,
+          "physical_planner.total_time": 1.18e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0011275,
+          "planner.total_time": 0.000109,
+          "optimizer.total_time": 0.0002374,
+          "physical_planner.total_time": 1.16e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0010962,
+          "planner.total_time": 9.92e-05,
+          "optimizer.total_time": 0.0002047,
+          "physical_planner.total_time": 1.1e-05,
+          "system.peak_buffer_memory": 819200,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q03_join_order",
+      "results_verified": 18,
+      "shell_wall_seconds": 0.25602680000156397,
+      "result_types": {
+        "region": "INTEGER",
+        "n": "BIGINT",
+        "total": "HUGEINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0030464,
+            "mad": 0.00018290000000000016
+          },
+          "planner.total_time": {
+            "median": 0.0001793,
+            "mad": 8.300000000000012e-06
+          },
+          "optimizer.total_time": {
+            "median": 0.0006602,
+            "mad": 4.3599999999999976e-05
+          },
+          "physical_planner.total_time": {
+            "median": 3.61e-05,
+            "mad": 2.9000000000000027e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 9502720.0,
+            "mad": 18432.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0029014,
+            "mad": 0.00024510000000000027
+          },
+          "planner.total_time": {
+            "median": 0.0001744,
+            "mad": 7.600000000000022e-06
+          },
+          "optimizer.total_time": {
+            "median": 0.0006534,
+            "mad": 5.6600000000000075e-05
+          },
+          "physical_planner.total_time": {
+            "median": 3.4e-05,
+            "mad": 2.3000000000000017e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 9524360.0,
+            "mad": 10240.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0030464,
+          "planner.total_time": 0.0002119,
+          "optimizer.total_time": 0.0007099,
+          "physical_planner.total_time": 3.85e-05,
+          "system.peak_buffer_memory": 9502720,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0031197,
+          "planner.total_time": 0.0001793,
+          "optimizer.total_time": 0.0006383,
+          "physical_planner.total_time": 3.43e-05,
+          "system.peak_buffer_memory": 9500672,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.002723,
+          "planner.total_time": 0.0001682,
+          "optimizer.total_time": 0.0006166,
+          "physical_planner.total_time": 3.29e-05,
+          "system.peak_buffer_memory": 9478952,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0032293,
+          "planner.total_time": 0.0003304,
+          "optimizer.total_time": 0.0007733,
+          "physical_planner.total_time": 4.04e-05,
+          "system.peak_buffer_memory": 9484288,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0028832,
+          "planner.total_time": 0.0001744,
+          "optimizer.total_time": 0.0007519,
+          "physical_planner.total_time": 4.11e-05,
+          "system.peak_buffer_memory": 9525248,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0035003,
+          "planner.total_time": 0.0001717,
+          "optimizer.total_time": 0.0006602,
+          "physical_planner.total_time": 3.61e-05,
+          "system.peak_buffer_memory": 9528456,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.002779,
+          "planner.total_time": 0.0001876,
+          "optimizer.total_time": 0.0006324,
+          "physical_planner.total_time": 3.32e-05,
+          "system.peak_buffer_memory": 9508864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0034296,
+          "planner.total_time": 0.000158,
+          "optimizer.total_time": 0.0007965,
+          "physical_planner.total_time": 5.51e-05,
+          "system.peak_buffer_memory": 9525248,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0026563,
+          "planner.total_time": 0.0001674,
+          "optimizer.total_time": 0.000612,
+          "physical_planner.total_time": 3.17e-05,
+          "system.peak_buffer_memory": 9533440,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0025789,
+          "planner.total_time": 0.0001668,
+          "optimizer.total_time": 0.0005968,
+          "physical_planner.total_time": 3.21e-05,
+          "system.peak_buffer_memory": 9534600,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0029014,
+          "planner.total_time": 0.0001889,
+          "optimizer.total_time": 0.0006534,
+          "physical_planner.total_time": 3.4e-05,
+          "system.peak_buffer_memory": 9513232,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0030136,
+          "planner.total_time": 0.0001792,
+          "optimizer.total_time": 0.0008032,
+          "physical_planner.total_time": 4.2e-05,
+          "system.peak_buffer_memory": 9524360,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0026471,
+          "planner.total_time": 0.0001744,
+          "optimizer.total_time": 0.0006344,
+          "physical_planner.total_time": 3.31e-05,
+          "system.peak_buffer_memory": 9505040,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0029919,
+          "planner.total_time": 0.000195,
+          "optimizer.total_time": 0.0007265,
+          "physical_planner.total_time": 3.66e-05,
+          "system.peak_buffer_memory": 9513232,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q04_aggregate",
+      "results_verified": 18,
+      "shell_wall_seconds": 0.45100019999881624,
+      "result_types": {
+        "region": "INTEGER",
+        "n": "BIGINT",
+        "total": "HUGEINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0050536,
+            "mad": 9.8e-05
+          },
+          "planner.total_time": {
+            "median": 0.000251,
+            "mad": 1.7599999999999967e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0009128,
+            "mad": 7.390000000000001e-05
+          },
+          "physical_planner.total_time": {
+            "median": 4.92e-05,
+            "mad": 3.5000000000000038e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 5335208.0,
+            "mad": 18464.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0057756,
+            "mad": 0.0003617000000000004
+          },
+          "planner.total_time": {
+            "median": 0.0003022,
+            "mad": 1.8800000000000023e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0010389,
+            "mad": 0.00013309999999999993
+          },
+          "physical_planner.total_time": {
+            "median": 5.7e-05,
+            "mad": 5.700000000000003e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 5341192.0,
+            "mad": 16760.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0050511,
+          "planner.total_time": 0.0002763,
+          "optimizer.total_time": 0.0009516,
+          "physical_planner.total_time": 7.24e-05,
+          "system.peak_buffer_memory": 5286080,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0055232,
+          "planner.total_time": 0.0003419,
+          "optimizer.total_time": 0.0010211,
+          "physical_planner.total_time": 5.52e-05,
+          "system.peak_buffer_memory": 5286088,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0046751,
+          "planner.total_time": 0.0002341,
+          "optimizer.total_time": 0.0008159,
+          "physical_planner.total_time": 4.52e-05,
+          "system.peak_buffer_memory": 5335208,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0052642,
+          "planner.total_time": 0.0002302,
+          "optimizer.total_time": 0.0010806,
+          "physical_planner.total_time": 5.16e-05,
+          "system.peak_buffer_memory": 5353672,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0050536,
+          "planner.total_time": 0.0002561,
+          "optimizer.total_time": 0.0009128,
+          "physical_planner.total_time": 4.92e-05,
+          "system.peak_buffer_memory": 5316800,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0050318,
+          "planner.total_time": 0.000251,
+          "optimizer.total_time": 0.0008389,
+          "physical_planner.total_time": 4.67e-05,
+          "system.peak_buffer_memory": 5349568,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0051516,
+          "planner.total_time": 0.0002334,
+          "optimizer.total_time": 0.000847,
+          "physical_planner.total_time": 4.57e-05,
+          "system.peak_buffer_memory": 5374336,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0051763,
+          "planner.total_time": 0.0002393,
+          "optimizer.total_time": 0.0012117,
+          "physical_planner.total_time": 6.39e-05,
+          "system.peak_buffer_memory": 5382528,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0057756,
+          "planner.total_time": 0.000321,
+          "optimizer.total_time": 0.0009058,
+          "physical_planner.total_time": 5.13e-05,
+          "system.peak_buffer_memory": 5345656,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0061373,
+          "planner.total_time": 0.0003022,
+          "optimizer.total_time": 0.0010389,
+          "physical_planner.total_time": 5.7e-05,
+          "system.peak_buffer_memory": 5341192,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0059137,
+          "planner.total_time": 0.0003071,
+          "optimizer.total_time": 0.0011036,
+          "physical_planner.total_time": 5.99e-05,
+          "system.peak_buffer_memory": 5331144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0056624,
+          "planner.total_time": 0.0002892,
+          "optimizer.total_time": 0.0010368,
+          "physical_planner.total_time": 5.67e-05,
+          "system.peak_buffer_memory": 5357952,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0049822,
+          "planner.total_time": 0.0002455,
+          "optimizer.total_time": 0.0008385,
+          "physical_planner.total_time": 4.69e-05,
+          "system.peak_buffer_memory": 5278072,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0063803,
+          "planner.total_time": 0.0005165,
+          "optimizer.total_time": 0.0012538,
+          "physical_planner.total_time": 6.65e-05,
+          "system.peak_buffer_memory": 5271928,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q05_small_range_join",
+      "results_verified": 18,
+      "shell_wall_seconds": 0.5184430000008433,
+      "result_types": {
+        "n": "BIGINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0023553,
+            "mad": 0.00027329999999999976
+          },
+          "planner.total_time": {
+            "median": 0.0002259,
+            "mad": 7.099999999999983e-06
+          },
+          "optimizer.total_time": {
+            "median": 0.0006625,
+            "mad": 2.5900000000000033e-05
+          },
+          "physical_planner.total_time": {
+            "median": 4.05e-05,
+            "mad": 7.999999999999991e-07
+          },
+          "system.peak_buffer_memory": {
+            "median": 1572864.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0021678,
+            "mad": 0.0001020000000000001
+          },
+          "planner.total_time": {
+            "median": 0.0002248,
+            "mad": 1.1499999999999981e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.000623,
+            "mad": 2.6199999999999986e-05
+          },
+          "physical_planner.total_time": {
+            "median": 3.7e-05,
+            "mad": 1.4000000000000001e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 1572864.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0094991,
+          "planner.total_time": 0.0002553,
+          "optimizer.total_time": 0.0006884,
+          "physical_planner.total_time": 3.98e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0022629,
+          "planner.total_time": 0.0002273,
+          "optimizer.total_time": 0.0006707,
+          "physical_planner.total_time": 3.93e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0023541,
+          "planner.total_time": 0.0002259,
+          "optimizer.total_time": 0.0006346,
+          "physical_planner.total_time": 4.05e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0023553,
+          "planner.total_time": 0.0002398,
+          "optimizer.total_time": 0.0006625,
+          "physical_planner.total_time": 4.17e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.002082,
+          "planner.total_time": 0.0002175,
+          "optimizer.total_time": 0.0006515,
+          "physical_planner.total_time": 4.03e-05,
+          "system.peak_buffer_memory": 1606144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0027113,
+          "planner.total_time": 0.0002188,
+          "optimizer.total_time": 0.0008677,
+          "physical_planner.total_time": 4.32e-05,
+          "system.peak_buffer_memory": 1606144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0027242,
+          "planner.total_time": 0.0002236,
+          "optimizer.total_time": 0.0006307,
+          "physical_planner.total_time": 4.13e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0021678,
+          "planner.total_time": 0.0002113,
+          "optimizer.total_time": 0.0005949,
+          "physical_planner.total_time": 3.56e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0019927,
+          "planner.total_time": 0.0002133,
+          "optimizer.total_time": 0.0006029,
+          "physical_planner.total_time": 3.56e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0020658,
+          "planner.total_time": 0.0002248,
+          "optimizer.total_time": 0.0006247,
+          "physical_planner.total_time": 3.7e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0020583,
+          "planner.total_time": 0.0002089,
+          "optimizer.total_time": 0.0005968,
+          "physical_planner.total_time": 3.6e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0022473,
+          "planner.total_time": 0.0002412,
+          "optimizer.total_time": 0.0007266,
+          "physical_planner.total_time": 4.09e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0022291,
+          "planner.total_time": 0.000225,
+          "optimizer.total_time": 0.000623,
+          "physical_planner.total_time": 3.78e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0024091,
+          "planner.total_time": 0.0002257,
+          "optimizer.total_time": 0.0008109,
+          "physical_planner.total_time": 4.06e-05,
+          "system.peak_buffer_memory": 1572864,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q06_interval_join",
+      "results_verified": 18,
+      "shell_wall_seconds": 1.1226433999981964,
+      "result_types": {
+        "n": "BIGINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0074259,
+            "mad": 0.0004499999999999999
+          },
+          "planner.total_time": {
+            "median": 0.0004338,
+            "mad": 1.1800000000000016e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.001354,
+            "mad": 8.949999999999995e-05
+          },
+          "physical_planner.total_time": {
+            "median": 7.37e-05,
+            "mad": 8.000000000000059e-07
+          },
+          "system.peak_buffer_memory": {
+            "median": 3262208.0,
+            "mad": 7424.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0079604,
+            "mad": 0.0008770999999999996
+          },
+          "planner.total_time": {
+            "median": 0.0004771,
+            "mad": 4.159999999999998e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.001691,
+            "mad": 0.00020969999999999995
+          },
+          "physical_planner.total_time": {
+            "median": 9.05e-05,
+            "mad": 1.6399999999999992e-05
+          },
+          "system.peak_buffer_memory": {
+            "median": 3328128.0,
+            "mad": 32384.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0234611,
+          "planner.total_time": 0.0004796,
+          "optimizer.total_time": 0.0019999,
+          "physical_planner.total_time": 8.37e-05,
+          "system.peak_buffer_memory": 3254784,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0080967,
+          "planner.total_time": 0.000429,
+          "optimizer.total_time": 0.001354,
+          "physical_planner.total_time": 0.000195,
+          "system.peak_buffer_memory": 3254784,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0078759,
+          "planner.total_time": 0.0004338,
+          "optimizer.total_time": 0.0016091,
+          "physical_planner.total_time": 0.000102,
+          "system.peak_buffer_memory": 3254784,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.007323,
+          "planner.total_time": 0.0004492,
+          "optimizer.total_time": 0.0013707,
+          "physical_planner.total_time": 7.29e-05,
+          "system.peak_buffer_memory": 3294976,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0069544,
+          "planner.total_time": 0.0004262,
+          "optimizer.total_time": 0.0012645,
+          "physical_planner.total_time": 7.31e-05,
+          "system.peak_buffer_memory": 3262208,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0074259,
+          "planner.total_time": 0.0004126,
+          "optimizer.total_time": 0.0012597,
+          "physical_planner.total_time": 7.36e-05,
+          "system.peak_buffer_memory": 3298304,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0074035,
+          "planner.total_time": 0.0004456,
+          "optimizer.total_time": 0.0012727,
+          "physical_planner.total_time": 7.37e-05,
+          "system.peak_buffer_memory": 3331072,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0070833,
+          "planner.total_time": 0.0004207,
+          "optimizer.total_time": 0.0012439,
+          "physical_planner.total_time": 7.14e-05,
+          "system.peak_buffer_memory": 3251456,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0079604,
+          "planner.total_time": 0.0004521,
+          "optimizer.total_time": 0.0014813,
+          "physical_planner.total_time": 8.11e-05,
+          "system.peak_buffer_memory": 3255552,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0097414,
+          "planner.total_time": 0.0005187,
+          "optimizer.total_time": 0.0018274,
+          "physical_planner.total_time": 0.0001158,
+          "system.peak_buffer_memory": 3518080,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0089835,
+          "planner.total_time": 0.0009655,
+          "optimizer.total_time": 0.0020507,
+          "physical_planner.total_time": 9.05e-05,
+          "system.peak_buffer_memory": 3295744,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0078374,
+          "planner.total_time": 0.0004771,
+          "optimizer.total_time": 0.001548,
+          "physical_planner.total_time": 8.43e-05,
+          "system.peak_buffer_memory": 3328128,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0079385,
+          "planner.total_time": 0.0004599,
+          "optimizer.total_time": 0.001691,
+          "physical_planner.total_time": 0.0001069,
+          "system.peak_buffer_memory": 3331840,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0089576,
+          "planner.total_time": 0.0006956,
+          "optimizer.total_time": 0.0020791,
+          "physical_planner.total_time": 0.0001111,
+          "system.peak_buffer_memory": 3339264,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q07_topn",
+      "results_verified": 18,
+      "shell_wall_seconds": 1.5485203999996884,
+      "result_types": {
+        "id": "INTEGER",
+        "v": "INTEGER"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0088241,
+            "mad": 0.0008701999999999998
+          },
+          "planner.total_time": {
+            "median": 0.000501,
+            "mad": 5.3600000000000056e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0010561,
+            "mad": 4.989999999999986e-05
+          },
+          "physical_planner.total_time": {
+            "median": 7.23e-05,
+            "mad": 1.7000000000000007e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 2781184.0,
+            "mad": 4096.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0070294,
+            "mad": 0.0003820999999999998
+          },
+          "planner.total_time": {
+            "median": 0.0004351,
+            "mad": 2.189999999999999e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0009327,
+            "mad": 3.6199999999999904e-05
+          },
+          "physical_planner.total_time": {
+            "median": 6.89e-05,
+            "mad": 8.000000000000059e-07
+          },
+          "system.peak_buffer_memory": {
+            "median": 2752512.0,
+            "mad": 32768.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0088241,
+          "planner.total_time": 0.0004566,
+          "optimizer.total_time": 0.001063,
+          "physical_planner.total_time": 7.06e-05,
+          "system.peak_buffer_memory": 2785280,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0078524,
+          "planner.total_time": 0.000501,
+          "optimizer.total_time": 0.0010062,
+          "physical_planner.total_time": 7.83e-05,
+          "system.peak_buffer_memory": 2752512,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0092542,
+          "planner.total_time": 0.0008768,
+          "optimizer.total_time": 0.001552,
+          "physical_planner.total_time": 0.0001236,
+          "system.peak_buffer_memory": 2719744,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0090559,
+          "planner.total_time": 0.000572,
+          "optimizer.total_time": 0.0010561,
+          "physical_planner.total_time": 7.3e-05,
+          "system.peak_buffer_memory": 2752512,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0076626,
+          "planner.total_time": 0.0005756,
+          "optimizer.total_time": 0.0009645,
+          "physical_planner.total_time": 7.23e-05,
+          "system.peak_buffer_memory": 2781184,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0079539,
+          "planner.total_time": 0.0004474,
+          "optimizer.total_time": 0.0011,
+          "physical_planner.total_time": 7.21e-05,
+          "system.peak_buffer_memory": 2785280,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0107988,
+          "planner.total_time": 0.0004763,
+          "optimizer.total_time": 0.0009518,
+          "physical_planner.total_time": 7.02e-05,
+          "system.peak_buffer_memory": 2785280,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.007864,
+          "planner.total_time": 0.000457,
+          "optimizer.total_time": 0.0008965,
+          "physical_planner.total_time": 6.91e-05,
+          "system.peak_buffer_memory": 2736128,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0067639,
+          "planner.total_time": 0.0004096,
+          "optimizer.total_time": 0.0008419,
+          "physical_planner.total_time": 6.81e-05,
+          "system.peak_buffer_memory": 2785280,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0066473,
+          "planner.total_time": 0.0004311,
+          "optimizer.total_time": 0.0009631,
+          "physical_planner.total_time": 6.97e-05,
+          "system.peak_buffer_memory": 2703360,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0074026,
+          "planner.total_time": 0.0005043,
+          "optimizer.total_time": 0.0009811,
+          "physical_planner.total_time": 6.8e-05,
+          "system.peak_buffer_memory": 2785280,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0066032,
+          "planner.total_time": 0.0004351,
+          "optimizer.total_time": 0.0009364,
+          "physical_planner.total_time": 7.1e-05,
+          "system.peak_buffer_memory": 2752512,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.008615,
+          "planner.total_time": 0.000439,
+          "optimizer.total_time": 0.0009327,
+          "physical_planner.total_time": 6.89e-05,
+          "system.peak_buffer_memory": 2752512,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0070294,
+          "planner.total_time": 0.0004085,
+          "optimizer.total_time": 0.0008498,
+          "physical_planner.total_time": 6.76e-05,
+          "system.peak_buffer_memory": 2670592,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q08_cte",
+      "results_verified": 18,
+      "shell_wall_seconds": 1.4837522999987414,
+      "result_types": {
+        "n": "BIGINT",
+        "total": "HUGEINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0106451,
+            "mad": 0.00046619999999999995
+          },
+          "planner.total_time": {
+            "median": 0.0009658,
+            "mad": 3.739999999999993e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0026762,
+            "mad": 0.0003143
+          },
+          "physical_planner.total_time": {
+            "median": 0.0001614,
+            "mad": 1.2199999999999998e-05
+          },
+          "system.peak_buffer_memory": {
+            "median": 5308600.0,
+            "mad": 4280.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0110274,
+            "mad": 0.0009420000000000001
+          },
+          "planner.total_time": {
+            "median": 0.0011064,
+            "mad": 9.719999999999998e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.00278,
+            "mad": 0.0004153999999999998
+          },
+          "physical_planner.total_time": {
+            "median": 0.0001732,
+            "mad": 1.6800000000000002e-05
+          },
+          "system.peak_buffer_memory": {
+            "median": 5276200.0,
+            "mad": 4280.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0268377,
+          "planner.total_time": 0.0009284,
+          "optimizer.total_time": 0.0047971,
+          "physical_planner.total_time": 0.0001565,
+          "system.peak_buffer_memory": 5312512,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0103666,
+          "planner.total_time": 0.0009658,
+          "optimizer.total_time": 0.0023961,
+          "physical_planner.total_time": 0.000213,
+          "system.peak_buffer_memory": 5312512,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0105661,
+          "planner.total_time": 0.0009711,
+          "optimizer.total_time": 0.0033651,
+          "physical_planner.total_time": 0.0001492,
+          "system.peak_buffer_memory": 5275832,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0106451,
+          "planner.total_time": 0.0009175,
+          "optimizer.total_time": 0.0024515,
+          "physical_planner.total_time": 0.0001616,
+          "system.peak_buffer_memory": 5308600,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0117725,
+          "planner.total_time": 0.0009619,
+          "optimizer.total_time": 0.0021777,
+          "physical_planner.total_time": 0.0001407,
+          "system.peak_buffer_memory": 5271920,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0101789,
+          "planner.total_time": 0.0010038,
+          "optimizer.total_time": 0.0029905,
+          "physical_planner.total_time": 0.0001614,
+          "system.peak_buffer_memory": 5271920,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0115571,
+          "planner.total_time": 0.0012814,
+          "optimizer.total_time": 0.0026762,
+          "physical_planner.total_time": 0.0001901,
+          "system.peak_buffer_memory": 5312880,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0101609,
+          "planner.total_time": 0.0010092,
+          "optimizer.total_time": 0.0023646,
+          "physical_planner.total_time": 0.0001387,
+          "system.peak_buffer_memory": 5276200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0100854,
+          "planner.total_time": 0.0009349,
+          "optimizer.total_time": 0.0038256,
+          "physical_planner.total_time": 0.0001564,
+          "system.peak_buffer_memory": 5276200,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0152137,
+          "planner.total_time": 0.0015696,
+          "optimizer.total_time": 0.0036773,
+          "physical_planner.total_time": 0.0002125,
+          "system.peak_buffer_memory": 5312880,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0108083,
+          "planner.total_time": 0.0010748,
+          "optimizer.total_time": 0.00278,
+          "physical_planner.total_time": 0.0001732,
+          "system.peak_buffer_memory": 5275832,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0150146,
+          "planner.total_time": 0.0017446,
+          "optimizer.total_time": 0.0034383,
+          "physical_planner.total_time": 0.0001759,
+          "system.peak_buffer_memory": 5316792,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0122657,
+          "planner.total_time": 0.0011571,
+          "optimizer.total_time": 0.0025079,
+          "physical_planner.total_time": 0.000218,
+          "system.peak_buffer_memory": 5312880,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0110274,
+          "planner.total_time": 0.0011064,
+          "optimizer.total_time": 0.0024906,
+          "physical_planner.total_time": 0.0001609,
+          "system.peak_buffer_memory": 5271920,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q09_nested",
+      "results_verified": 18,
+      "shell_wall_seconds": 1.09031479999976,
+      "result_types": {
+        "field": "INTEGER",
+        "list_total": "HUGEINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0022814,
+            "mad": 8.320000000000029e-05
+          },
+          "planner.total_time": {
+            "median": 0.000839,
+            "mad": 4.2400000000000055e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0007867,
+            "mad": 2.1900000000000044e-05
+          },
+          "physical_planner.total_time": {
+            "median": 2.5e-05,
+            "mad": 7.000000000000001e-07
+          },
+          "system.peak_buffer_memory": {
+            "median": 262144.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0021552,
+            "mad": 8.360000000000008e-05
+          },
+          "planner.total_time": {
+            "median": 0.0008099,
+            "mad": 5.899999999999981e-06
+          },
+          "optimizer.total_time": {
+            "median": 0.0007849,
+            "mad": 2.689999999999995e-05
+          },
+          "physical_planner.total_time": {
+            "median": 2.53e-05,
+            "mad": 2.9999999999999713e-07
+          },
+          "system.peak_buffer_memory": {
+            "median": 262144.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0022814,
+          "planner.total_time": 0.0008301,
+          "optimizer.total_time": 0.0008086,
+          "physical_planner.total_time": 2.5e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0023646,
+          "planner.total_time": 0.0007916,
+          "optimizer.total_time": 0.0009666,
+          "physical_planner.total_time": 3.05e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0020652,
+          "planner.total_time": 0.000839,
+          "optimizer.total_time": 0.0007415,
+          "physical_planner.total_time": 2.43e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0020695,
+          "planner.total_time": 0.0008497,
+          "optimizer.total_time": 0.000789,
+          "physical_planner.total_time": 2.43e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0021114,
+          "planner.total_time": 0.0007966,
+          "optimizer.total_time": 0.0007841,
+          "physical_planner.total_time": 2.53e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0023476,
+          "planner.total_time": 0.0010141,
+          "optimizer.total_time": 0.0007867,
+          "physical_planner.total_time": 2.48e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0023059,
+          "planner.total_time": 0.0010552,
+          "optimizer.total_time": 0.0007502,
+          "physical_planner.total_time": 2.61e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0021552,
+          "planner.total_time": 0.0008099,
+          "optimizer.total_time": 0.0008118,
+          "physical_planner.total_time": 2.5e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0022666,
+          "planner.total_time": 0.0008575,
+          "optimizer.total_time": 0.0007453,
+          "physical_planner.total_time": 2.53e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0027601,
+          "planner.total_time": 0.0009642,
+          "optimizer.total_time": 0.0010944,
+          "physical_planner.total_time": 4.05e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0022258,
+          "planner.total_time": 0.0008061,
+          "optimizer.total_time": 0.0007849,
+          "physical_planner.total_time": 2.41e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0020538,
+          "planner.total_time": 0.0007971,
+          "optimizer.total_time": 0.000782,
+          "physical_planner.total_time": 2.54e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0020733,
+          "planner.total_time": 0.0008158,
+          "optimizer.total_time": 0.0007924,
+          "physical_planner.total_time": 2.53e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0020716,
+          "planner.total_time": 0.0008075,
+          "optimizer.total_time": 0.0007429,
+          "physical_planner.total_time": 2.42e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q10_table_function",
+      "results_verified": 18,
+      "shell_wall_seconds": 0.8957751999987522,
+      "result_types": {
+        "n": "BIGINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0017314,
+            "mad": 4.8799999999999885e-05
+          },
+          "planner.total_time": {
+            "median": 0.0004858,
+            "mad": 2.45e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0006379,
+            "mad": 1.6400000000000073e-05
+          },
+          "physical_planner.total_time": {
+            "median": 4.04e-05,
+            "mad": 1.4000000000000001e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 262144.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0021955,
+            "mad": 0.0001115999999999999
+          },
+          "planner.total_time": {
+            "median": 0.0005318,
+            "mad": 6.000000000000005e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0007063,
+            "mad": 9.969999999999998e-05
+          },
+          "physical_planner.total_time": {
+            "median": 4.43e-05,
+            "mad": 4.9999999999999996e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 262144.0,
+            "mad": 0.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0130024,
+          "planner.total_time": 0.0005045,
+          "optimizer.total_time": 0.0006379,
+          "physical_planner.total_time": 3.77e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0017189,
+          "planner.total_time": 0.0005401,
+          "optimizer.total_time": 0.0006094,
+          "physical_planner.total_time": 3.86e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0016136,
+          "planner.total_time": 0.0004613,
+          "optimizer.total_time": 0.0005932,
+          "physical_planner.total_time": 3.95e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0025105,
+          "planner.total_time": 0.0005155,
+          "optimizer.total_time": 0.0006176,
+          "physical_planner.total_time": 0.0002999,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0016826,
+          "planner.total_time": 0.0004669,
+          "optimizer.total_time": 0.0006445,
+          "physical_planner.total_time": 4.08e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0017314,
+          "planner.total_time": 0.0004567,
+          "optimizer.total_time": 0.0006523,
+          "physical_planner.total_time": 4.04e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0017604,
+          "planner.total_time": 0.0004858,
+          "optimizer.total_time": 0.0006543,
+          "physical_planner.total_time": 4.18e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.001864,
+          "planner.total_time": 0.0004176,
+          "optimizer.total_time": 0.0007107,
+          "physical_planner.total_time": 3.75e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0021955,
+          "planner.total_time": 0.0005318,
+          "optimizer.total_time": 0.0008163,
+          "physical_planner.total_time": 5.76e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0019618,
+          "planner.total_time": 0.0005485,
+          "optimizer.total_time": 0.0007063,
+          "physical_planner.total_time": 4.43e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.002413,
+          "planner.total_time": 0.0005196,
+          "optimizer.total_time": 0.0008315,
+          "physical_planner.total_time": 0.0001682,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0021735,
+          "planner.total_time": 0.0004718,
+          "optimizer.total_time": 0.0006066,
+          "physical_planner.total_time": 3.93e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0022063,
+          "planner.total_time": 0.000875,
+          "optimizer.total_time": 0.0006408,
+          "physical_planner.total_time": 4.48e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0023071,
+          "planner.total_time": 0.0006374,
+          "optimizer.total_time": 0.0006034,
+          "physical_planner.total_time": 4.02e-05,
+          "system.peak_buffer_memory": 262144,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    },
+    {
+      "id": "q11_join_order_control",
+      "results_verified": 18,
+      "shell_wall_seconds": 1.2186523999989731,
+      "result_types": {
+        "region": "INTEGER",
+        "n": "BIGINT",
+        "total": "HUGEINT"
+      },
+      "cohorts": [
+        {
+          "query.total_time": {
+            "median": 0.0111172,
+            "mad": 0.000603900000000001
+          },
+          "planner.total_time": {
+            "median": 0.0006576,
+            "mad": 2.0700000000000015e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0021292,
+            "mad": 8.44000000000001e-05
+          },
+          "physical_planner.total_time": {
+            "median": 0.0001272,
+            "mad": 3.299999999999999e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 9528456.0,
+            "mad": 15496.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        },
+        {
+          "query.total_time": {
+            "median": 0.0104334,
+            "mad": 0.00047019999999999874
+          },
+          "planner.total_time": {
+            "median": 0.0006386,
+            "mad": 1.0800000000000046e-05
+          },
+          "optimizer.total_time": {
+            "median": 0.0019887,
+            "mad": 5.9400000000000034e-05
+          },
+          "physical_planner.total_time": {
+            "median": 0.0001236,
+            "mad": 2.3999999999999906e-06
+          },
+          "system.peak_buffer_memory": {
+            "median": 9557208.0,
+            "mad": 27352.0
+          },
+          "system.peak_temp_dir_size": {
+            "median": 0.0,
+            "mad": 0.0
+          }
+        }
+      ],
+      "measurements": [
+        {
+          "query.total_time": 0.0126454,
+          "planner.total_time": 0.0012435,
+          "optimizer.total_time": 0.0026944,
+          "physical_planner.total_time": 0.0001248,
+          "system.peak_buffer_memory": 9525248,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0111172,
+          "planner.total_time": 0.0008616,
+          "optimizer.total_time": 0.0024328,
+          "physical_planner.total_time": 0.0001272,
+          "system.peak_buffer_memory": 9512960,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0105133,
+          "planner.total_time": 0.0006558,
+          "optimizer.total_time": 0.0021292,
+          "physical_planner.total_time": 0.0001294,
+          "system.peak_buffer_memory": 9533440,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0105103,
+          "planner.total_time": 0.0006576,
+          "optimizer.total_time": 0.0020448,
+          "physical_planner.total_time": 0.000176,
+          "system.peak_buffer_memory": 9528456,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0098259,
+          "planner.total_time": 0.0006369,
+          "optimizer.total_time": 0.0019741,
+          "physical_planner.total_time": 0.0001239,
+          "system.peak_buffer_memory": 9567640,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0115983,
+          "planner.total_time": 0.000692,
+          "optimizer.total_time": 0.0020552,
+          "physical_planner.total_time": 0.0001233,
+          "system.peak_buffer_memory": 9567368,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0112159,
+          "planner.total_time": 0.0006414,
+          "optimizer.total_time": 0.0021732,
+          "physical_planner.total_time": 0.0001339,
+          "system.peak_buffer_memory": 9497576,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.010811,
+          "planner.total_time": 0.0006716,
+          "optimizer.total_time": 0.0020035,
+          "physical_planner.total_time": 0.0002513,
+          "system.peak_buffer_memory": 9549128,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0100023,
+          "planner.total_time": 0.0007332,
+          "optimizer.total_time": 0.0019887,
+          "physical_planner.total_time": 0.0001267,
+          "system.peak_buffer_memory": 9596312,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0099442,
+          "planner.total_time": 0.0006278,
+          "optimizer.total_time": 0.002115,
+          "physical_planner.total_time": 0.0001235,
+          "system.peak_buffer_memory": 9593104,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0115241,
+          "planner.total_time": 0.0006386,
+          "optimizer.total_time": 0.0019293,
+          "physical_planner.total_time": 0.000121,
+          "system.peak_buffer_memory": 9592296,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0109036,
+          "planner.total_time": 0.0006381,
+          "optimizer.total_time": 0.0019399,
+          "physical_planner.total_time": 0.0001236,
+          "system.peak_buffer_memory": 9549744,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0104334,
+          "planner.total_time": 0.0007072,
+          "optimizer.total_time": 0.0024487,
+          "physical_planner.total_time": 0.0001255,
+          "system.peak_buffer_memory": 9529856,
+          "system.peak_temp_dir_size": 0
+        },
+        {
+          "query.total_time": 0.0094712,
+          "planner.total_time": 0.0006383,
+          "optimizer.total_time": 0.0019217,
+          "physical_planner.total_time": 0.0001212,
+          "system.peak_buffer_memory": 9557208,
+          "system.peak_temp_dir_size": 0
+        }
+      ]
+    }
+  ],
+  "status": "complete"
+}

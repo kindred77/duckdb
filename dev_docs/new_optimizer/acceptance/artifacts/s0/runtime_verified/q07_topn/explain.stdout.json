@@ -1,0 +1,29 @@
+[
+    {
+        "name": "TOP_N",
+        "children": [
+            {
+                "name": "SEQ_SCAN",
+                "children": [],
+                "extra_info": {
+                    "Table": "\"baseline-verified\".main.fact",
+                    "Type": "Sequential Scan",
+                    "Projections": [
+                        "id",
+                        "v"
+                    ],
+                    "Filters": "optional: Dynamic Filter (v)",
+                    "Estimated Cardinality": "200000"
+                }
+            }
+        ],
+        "extra_info": {
+            "Top": "10",
+            "Order By": [
+                "v DESC",
+                "id ASC"
+            ],
+            "Estimated Cardinality": "10"
+        }
+    }
+]

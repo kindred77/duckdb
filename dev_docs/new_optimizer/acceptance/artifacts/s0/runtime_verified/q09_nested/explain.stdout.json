@@ -1,0 +1,19 @@
+[
+    {
+        "name": "PROJECTION",
+        "children": [
+            {
+                "name": "DUMMY_SCAN",
+                "children": [],
+                "extra_info": {}
+            }
+        ],
+        "extra_info": {
+            "Projections": [
+                "field",
+                "list_total"
+            ],
+            "Estimated Cardinality": "1"
+        }
+    }
+]

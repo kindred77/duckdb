@@ -1,0 +1,12 @@
+q01_scalar: 18 result sets and 14 profiles verified
+q02_filter: 18 result sets and 14 profiles verified
+q03_join_order: 18 result sets and 14 profiles verified
+q04_aggregate: 18 result sets and 14 profiles verified
+q05_small_range_join: 18 result sets and 14 profiles verified
+q06_interval_join: 18 result sets and 14 profiles verified
+q07_topn: 18 result sets and 14 profiles verified
+q08_cte: 18 result sets and 14 profiles verified
+q09_nested: 18 result sets and 14 profiles verified
+q10_table_function: 18 result sets and 14 profiles verified
+q11_join_order_control: 18 result sets and 14 profiles verified
+Baseline complete: C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\acceptance\artifacts\s0\runtime_verified

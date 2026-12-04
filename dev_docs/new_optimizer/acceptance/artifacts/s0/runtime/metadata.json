@@ -1,0 +1,16 @@
+{
+  "version": "v2.1.0-dev95016 (Development Version) fc61e3e74b",
+  "shell": "C:\\mywork\\projects\\cpp\\duckdb\\kindred\\duckdb\\build\\s0-msvc-release\\duckdb.exe",
+  "shell_sha256": "67043397b3670e55da839df026f8a50da92f4e67621066eea3cb6390595f8b6d",
+  "fixture_sha256": "5e6d395d0d2fd5088e75ae4bc4994d217a9d835cad47a6b85b6f72d1c530ae55",
+  "cases_sha256": "ab6abbf3026e5cb6eb4dfe6fd03789807a45800ada8e4dd7029511fcf1acc345",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel",
+  "logical_cpus": 18,
+  "settings": "SET threads=2;\nSET memory_limit='1GB';\nSET autoload_known_extensions=false;\nSET autoinstall_known_extensions=false;\nSET enable_logging=true;\nSET warnings_as_errors=true;\nSET max_execution_time=5000;\n",
+  "warmups_per_cohort": 2,
+  "runs_per_cohort": 7,
+  "cohorts": 2,
+  "rss": "not collected; buffer-manager memory is reported separately",
+  "cases": []
+}

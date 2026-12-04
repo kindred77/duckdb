@@ -1,0 +1,386 @@
+{
+  "accepted_runtime": "runtime_verified",
+  "failed_runtime_excluded": "runtime",
+  "version": "v2.1.0-dev95016 (Development Version) fc61e3e74b",
+  "cases": 11,
+  "verified_result_sets": 198,
+  "verified_profiles": 154,
+  "planning_definition": "sum three non-overlapping top-level timers per run, then median/MAD per cohort",
+  "metrics": [
+    {
+      "id": "q01_scalar",
+      "planning_seconds": [
+        {
+          "median": 0.0001226,
+          "mad": 1.4999999999999958e-06
+        },
+        {
+          "median": 0.0001214,
+          "mad": 9.999999999999972e-07
+        }
+      ],
+      "planning_noise_seconds": 1.4999999999999958e-06,
+      "query_seconds": [
+        {
+          "median": 0.0001927,
+          "mad": 2.6999999999999843e-06
+        },
+        {
+          "median": 0.000194,
+          "mad": 4.199999999999994e-06
+        }
+      ],
+      "query_noise_seconds": 4.199999999999994e-06,
+      "peak_buffer_bytes_max": 262144,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q02_filter",
+      "planning_seconds": [
+        {
+          "median": 0.0003102,
+          "mad": 9.30000000000001e-06
+        },
+        {
+          "median": 0.00035800000000000003,
+          "mad": 6.999999999999953e-06
+        }
+      ],
+      "planning_noise_seconds": 4.7800000000000023e-05,
+      "query_seconds": [
+        {
+          "median": 0.0010694,
+          "mad": 4.079999999999991e-05
+        },
+        {
+          "median": 0.0011356,
+          "mad": 8.100000000000034e-06
+        }
+      ],
+      "query_noise_seconds": 6.619999999999998e-05,
+      "peak_buffer_bytes_max": 819200,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q03_join_order",
+      "planning_seconds": [
+        {
+          "median": 0.000868,
+          "mad": 5.0299999999999976e-05
+        },
+        {
+          "median": 0.0008763000000000001,
+          "mad": 8.060000000000012e-05
+        }
+      ],
+      "planning_noise_seconds": 8.060000000000012e-05,
+      "query_seconds": [
+        {
+          "median": 0.0030464,
+          "mad": 0.00018290000000000016
+        },
+        {
+          "median": 0.0029014,
+          "mad": 0.00024510000000000027
+        }
+      ],
+      "query_noise_seconds": 0.00024510000000000027,
+      "peak_buffer_bytes_max": 9534600,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q04_aggregate",
+      "planning_seconds": [
+        {
+          "median": 0.0012181,
+          "mad": 9.199999999999985e-05
+        },
+        {
+          "median": 0.0013981,
+          "mad": 0.00011680000000000002
+        }
+      ],
+      "planning_noise_seconds": 0.00018000000000000004,
+      "query_seconds": [
+        {
+          "median": 0.0050536,
+          "mad": 9.8e-05
+        },
+        {
+          "median": 0.0057756,
+          "mad": 0.0003617000000000004
+        }
+      ],
+      "query_noise_seconds": 0.0007219999999999996,
+      "peak_buffer_bytes_max": 5382528,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q05_small_range_join",
+      "planning_seconds": [
+        {
+          "median": 0.0009373,
+          "mad": 3.629999999999996e-05
+        },
+        {
+          "median": 0.0008858,
+          "mad": 4.3999999999999985e-05
+        }
+      ],
+      "planning_noise_seconds": 5.1500000000000005e-05,
+      "query_seconds": [
+        {
+          "median": 0.0023553,
+          "mad": 0.00027329999999999976
+        },
+        {
+          "median": 0.0021678,
+          "mad": 0.0001020000000000001
+        }
+      ],
+      "query_noise_seconds": 0.00027329999999999976,
+      "peak_buffer_bytes_max": 1606144,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q06_interval_join",
+      "planning_seconds": [
+        {
+          "median": 0.0018928,
+          "mad": 0.000129
+        },
+        {
+          "median": 0.0022578,
+          "mad": 0.00024329999999999968
+        }
+      ],
+      "planning_noise_seconds": 0.0003649999999999999,
+      "query_seconds": [
+        {
+          "median": 0.0074259,
+          "mad": 0.0004499999999999999
+        },
+        {
+          "median": 0.0079604,
+          "mad": 0.0008770999999999996
+        }
+      ],
+      "query_noise_seconds": 0.0008770999999999996,
+      "peak_buffer_bytes_max": 3518080,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q07_topn",
+      "planning_seconds": [
+        {
+          "median": 0.0016124,
+          "mad": 2.689999999999984e-05
+        },
+        {
+          "median": 0.0014406,
+          "mad": 2.329999999999997e-05
+        }
+      ],
+      "planning_noise_seconds": 0.00017179999999999995,
+      "query_seconds": [
+        {
+          "median": 0.0088241,
+          "mad": 0.0008701999999999998
+        },
+        {
+          "median": 0.0070294,
+          "mad": 0.0003820999999999998
+        }
+      ],
+      "query_noise_seconds": 0.0017946999999999998,
+      "peak_buffer_bytes_max": 2785280,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q08_cte",
+      "planning_seconds": [
+        {
+          "median": 0.0041477,
+          "mad": 0.0005728
+        },
+        {
+          "median": 0.004028,
+          "mad": 0.0005155000000000003
+        }
+      ],
+      "planning_noise_seconds": 0.0005728,
+      "query_seconds": [
+        {
+          "median": 0.0106451,
+          "mad": 0.00046619999999999995
+        },
+        {
+          "median": 0.0110274,
+          "mad": 0.0009420000000000001
+        }
+      ],
+      "query_noise_seconds": 0.0009420000000000001,
+      "peak_buffer_bytes_max": 5316792,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q09_nested",
+      "planning_seconds": [
+        {
+          "median": 0.0016637,
+          "mad": 5.889999999999997e-05
+        },
+        {
+          "median": 0.0016281,
+          "mad": 1.8600000000000127e-05
+        }
+      ],
+      "planning_noise_seconds": 5.889999999999997e-05,
+      "query_seconds": [
+        {
+          "median": 0.0022814,
+          "mad": 8.320000000000029e-05
+        },
+        {
+          "median": 0.0021552,
+          "mad": 8.360000000000008e-05
+        }
+      ],
+      "query_noise_seconds": 0.00012619999999999992,
+      "peak_buffer_bytes_max": 262144,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q10_table_function",
+      "planning_seconds": [
+        {
+          "median": 0.0011801,
+          "mad": 2.7899999999999973e-05
+        },
+        {
+          "median": 0.0012991,
+          "mad": 0.00013330000000000004
+        }
+      ],
+      "planning_noise_seconds": 0.00013330000000000004,
+      "query_seconds": [
+        {
+          "median": 0.0017314,
+          "mad": 4.8799999999999885e-05
+        },
+        {
+          "median": 0.0021955,
+          "mad": 0.0001115999999999999
+        }
+      ],
+      "query_noise_seconds": 0.00046410000000000006,
+      "peak_buffer_bytes_max": 262144,
+      "peak_temp_bytes_max": 0
+    },
+    {
+      "id": "q11_join_order_control",
+      "planning_seconds": [
+        {
+          "median": 0.0029144,
+          "mad": 4.389999999999993e-05
+        },
+        {
+          "median": 0.0028485999999999997,
+          "mad": 0.00014699999999999956
+        }
+      ],
+      "planning_noise_seconds": 0.00014699999999999956,
+      "query_seconds": [
+        {
+          "median": 0.0111172,
+          "mad": 0.000603900000000001
+        },
+        {
+          "median": 0.0104334,
+          "mad": 0.00047019999999999874
+        }
+      ],
+      "query_noise_seconds": 0.0006838,
+      "peak_buffer_bytes_max": 9596312,
+      "peak_temp_bytes_max": 0
+    }
+  ],
+  "plan_comparison": {
+    "q03_join_order": {
+      "join_tree": [
+        "HASH_JOIN",
+        "INNER",
+        "k = id",
+        [
+          "scan",
+          "fact"
+        ],
+        [
+          "HASH_JOIN",
+          "INNER",
+          "id = id",
+          [
+            "scan",
+            "dim"
+          ],
+          [
+            "scan",
+            "small"
+          ]
+        ]
+      ],
+      "all_14_profile_join_trees_match_explain": true,
+      "representative_join_rows": [
+        {
+          "name": "HASH_JOIN",
+          "condition": "k = id",
+          "rows": 20000
+        },
+        {
+          "name": "HASH_JOIN",
+          "condition": "id = id",
+          "rows": 100
+        }
+      ]
+    },
+    "q11_join_order_control": {
+      "join_tree": [
+        "HASH_JOIN",
+        "INNER",
+        "k = id",
+        [
+          "HASH_JOIN",
+          "INNER",
+          "k = id",
+          [
+            "scan",
+            "fact"
+          ],
+          [
+            "scan",
+            "dim"
+          ]
+        ],
+        [
+          "scan",
+          "small"
+        ]
+      ],
+      "all_14_profile_join_trees_match_explain": true,
+      "representative_join_rows": [
+        {
+          "name": "HASH_JOIN",
+          "condition": "k = id",
+          "rows": 20000
+        },
+        {
+          "name": "HASH_JOIN",
+          "condition": "k = id",
+          "rows": 20000
+        }
+      ]
+    }
+  },
+  "rss": "not collected",
+  "performance_comparison": "A/A only; q03/q11 sequential control is plan-feasibility evidence, not randomized ABBA proof of speedup"
+}

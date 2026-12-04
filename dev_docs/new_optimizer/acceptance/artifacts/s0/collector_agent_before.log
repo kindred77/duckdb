@@ -1,0 +1,14 @@
+.F........
+======================================================================
+FAIL: test_cli_does_not_load_user_init (__main__.CollectorTests.test_cli_does_not_load_user_init)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\test_runner.py", line 62, in test_cli_does_not_load_user_init
+    self.assertIn("-no-agent", run.call_args.args[0])
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: '-no-agent' not found in ['duckdb.exe', 'db', '-no-init', '-batch', '-bail', '-json']
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.128s
+
+FAILED (failures=1)

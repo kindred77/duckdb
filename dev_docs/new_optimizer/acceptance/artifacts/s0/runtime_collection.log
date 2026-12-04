@@ -1,0 +1,11 @@
+q01_scalar: 18 result sets and 14 profiles verified
+Traceback (most recent call last):
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\run_baseline.py", line 198, in <module>
+    main()
+    ~~~~^^
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\run_baseline.py", line 171, in main
+    verify_results(results, expected_rows(case["oracle"]), 18)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\run_baseline.py", line 88, in verify_results
+    raise ValueError(f"Result oracle failed: expected {count} matching result sets, got {query_results}")
+ValueError: Result oracle failed: expected 18 matching result sets, got [[{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}], [{'n': 2000, 'total': '100610'}]]

@@ -1,0 +1,7 @@
+Filters: test/sql/cte/test_cte.test
+
+[0/1] (0%): test/sql/cte/test_cte.test
+[1/1] (100%): test/sql/cte/test_cte.test took 1.240s
+===============================================================================
+All tests passed (46 assertions in 1 test case)
+

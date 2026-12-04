@@ -1,0 +1,32 @@
+...EE..E.....
+======================================================================
+ERROR: test_hugeint_json_string_is_compared_as_exact_integer (__main__.CollectorTests.test_hugeint_json_string_is_compared_as_exact_integer)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\test_runner.py", line 46, in test_hugeint_json_string_is_compared_as_exact_integer
+    verify_results([[{"total": "100610"}]], [{"total": 100610}], 1, {"total"})
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: verify_results() takes 3 positional arguments but 4 were given
+
+======================================================================
+ERROR: test_integer_string_conversion_is_not_applied_to_other_columns (__main__.CollectorTests.test_integer_string_conversion_is_not_applied_to_other_columns)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\test_runner.py", line 53, in test_integer_string_conversion_is_not_applied_to_other_columns
+    verify_results([[{"total": value}]], [{"total": 1}], 1, {"total"})
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: verify_results() takes 3 positional arguments but 4 were given
+
+======================================================================
+ERROR: test_native_schema_must_match_before_integer_conversion (__main__.CollectorTests.test_native_schema_must_match_before_integer_conversion)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\mywork\projects\cpp\duckdb\kindred\duckdb\dev_docs\new_optimizer\baseline\test_runner.py", line 57, in test_native_schema_must_match_before_integer_conversion
+    self.assertEqual(collector.verify_schema(rows, {"total": "HUGEINT"}), {"total"})
+                     ^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'run_baseline' has no attribute 'verify_schema'
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.139s
+
+FAILED (errors=3)

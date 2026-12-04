@@ -1,0 +1,101 @@
+[
+  {
+    "id": "q01_scalar",
+    "sql": "SELECT 42 AS answer;",
+    "oracle": "scalar",
+    "result_types": {
+      "answer": "INTEGER"
+    }
+  },
+  {
+    "id": "q02_filter",
+    "sql": "SELECT count(*) AS n, sum(v) AS total FROM fact WHERE k < 10;",
+    "oracle": "filter",
+    "result_types": {
+      "n": "BIGINT",
+      "total": "HUGEINT"
+    }
+  },
+  {
+    "id": "q03_join_order",
+    "sql": "SELECT d.region, count(*) AS n, sum(f.v) AS total FROM fact f JOIN dim d ON f.k = d.id JOIN small s ON d.id = s.id GROUP BY d.region ORDER BY d.region;",
+    "oracle": "restricted_groups",
+    "result_types": {
+      "region": "INTEGER",
+      "n": "BIGINT",
+      "total": "HUGEINT"
+    }
+  },
+  {
+    "id": "q04_aggregate",
+    "sql": "SELECT d.region, count(*) AS n, sum(f.v) AS total FROM fact f JOIN dim d ON f.k = d.id GROUP BY d.region ORDER BY d.region;",
+    "oracle": "groups",
+    "result_types": {
+      "region": "INTEGER",
+      "n": "BIGINT",
+      "total": "HUGEINT"
+    }
+  },
+  {
+    "id": "q05_small_range_join",
+    "sql": "SELECT count(*) AS n FROM tiny a JOIN tiny b ON a.id < b.id;",
+    "oracle": "small_range",
+    "result_types": {
+      "n": "BIGINT"
+    }
+  },
+  {
+    "id": "q06_interval_join",
+    "sql": "SELECT count(*) AS n FROM intervals a JOIN intervals b ON a.lo < b.hi AND a.hi > b.lo;",
+    "oracle": "interval",
+    "result_types": {
+      "n": "BIGINT"
+    }
+  },
+  {
+    "id": "q07_topn",
+    "sql": "SELECT id, v FROM fact ORDER BY v DESC, id LIMIT 10;",
+    "oracle": "topn",
+    "result_types": {
+      "id": "INTEGER",
+      "v": "INTEGER"
+    }
+  },
+  {
+    "id": "q08_cte",
+    "sql": "WITH c AS MATERIALIZED (SELECT k, sum(v) AS total FROM fact GROUP BY k) SELECT count(*) AS n, sum(a.total + b.total) AS total FROM c a JOIN c b ON a.k = b.k;",
+    "oracle": "cte",
+    "result_types": {
+      "n": "BIGINT",
+      "total": "HUGEINT"
+    }
+  },
+  {
+    "id": "q09_nested",
+    "sql": "SELECT ({'id': 7, 'name': 'x'}).id AS field, list_sum([1, 2, NULL]) AS list_total;",
+    "oracle": "nested",
+    "result_types": {
+      "field": "INTEGER",
+      "list_total": "HUGEINT"
+    }
+  },
+  {
+    "id": "q10_table_function",
+    "sql": "SELECT count(*) AS n FROM unnest([1, 2, 2, NULL]) AS t(x) WHERE x IS NOT NULL;",
+    "oracle": "table_function",
+    "result_types": {
+      "n": "BIGINT"
+    }
+  },
+  {
+    "id": "q11_join_order_control",
+    "sql": "SELECT d.region, count(*) AS n, sum(f.v) AS total FROM fact f JOIN dim d ON f.k = d.id JOIN small s ON d.id = s.id GROUP BY d.region ORDER BY d.region;",
+    "oracle": "restricted_groups",
+    "settings": "SET disabled_optimizers = 'join_order,build_side_probe_side';",
+    "result_types": {
+      "region": "INTEGER",
+      "n": "BIGINT",
+      "total": "HUGEINT"
+    }
+  }
+]

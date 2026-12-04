@@ -1,0 +1,20 @@
+Filters: [optimizer][aggregate_rewrite],[optimizer][join_order]
+
+[0/14] (0%): Aggregate rewrite plans support fan-out and branch joins
+[1/14] (7%): Aggregate rewrite plans support fan-out and branch joins took 0.284s
+[2/14] (14%): Aggregate rewrite policies own strategy selection took 0.411s
+[3/14] (21%): CD-C honors conditional SEMI join associativity took 0.000s
+[4/14] (28%): CD-C expands TES for a conflicting non-inner descendant took 0.000s
+[5/14] (35%): CD-C preserves operator ownership after simplifying absorbed conflicts took 0.000s
+[6/14] (42%): CD-C tests conditional associativity against the shared input took 0.000s
+[7/14] (50%): CD-C implements the supported associativity matrix took 0.000s
+[8/14] (57%): CD-C implements the supported right associative-commutative matrix took 0.000s
+[9/14] (64%): CD-C preserves explicit cross-product sides took 0.000s
+[10/14] (71%): Query graph distinguishes generated cross products took 0.000s
+[11/14] (78%): Connected hypergraphs can require original cross products took 0.394s
+[12/14] (85%): Equivalent LEFT candidates share logical estimates in both cache orders took 0.389s
+[13/14] (92%): Equivalent mixed join plans share estimates and the cheapest plan survives took 0.408s
+[14/14] (100%): Selected costs remain current across exact and greedy enumeration took 0.481s
+===============================================================================
+All tests passed (354 assertions in 14 test cases)
+

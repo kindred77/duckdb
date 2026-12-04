@@ -12,7 +12,7 @@
 
 - 日期：2026-12-04
 - 分支：`cbo_20261204`
-- 状态：待用户 review；S0–S7 全部未启动。本轮只创建文档，不执行下列实施任务。
+- 状态：S0 已完成验收，S1–S7 未启动。阶段证据见 [S0 验收](acceptance/s0_baseline.md) 和 [执行记录](acceptance/s0_progress.md)。
 - 计划粒度：按大阶段和可独立评审的工作包制定；每阶段开始前细化其测试、签名和提交切片，不预写全部实现代码。
 
 ## Global Constraints
@@ -24,7 +24,7 @@
 - C5：新 CBO 统一负责逻辑候选、物理实现、属性与成本决策，并直接产出原生物理计划。
 - C6：迁入代码以 C++17 为基线，遵循 DuckDB 风格，优先复用 DuckDB 基础设施并逐步移除 GPOS。
 - C7：预留分布式属性、拓扑和执行能力合同；没有运行时支持的候选不得进入可执行计划。
-- C8：本轮仅保存设计和实施计划；实施须在用户 review 后开始。
+- C8：按用户授权阶段执行；当前授权范围仅限 S0，不自动启动 S1–S7 产品代码实施。
 - 文档统一保存在 `dev_docs/new_optimizer/`，不另建平行专项目录。
 - 既有 `third_party/my_gporca/` 作为现场资料保留；不整体纳入新框架构建，不修改用户既有内容。
 - 不修改存储格式、C API 和解析器语义；确有跨界需求先明确影响并更新设计。
@@ -86,15 +86,15 @@ S4 是第一个有限范围的可执行新 CBO，不等于产品替换完成。S
 
 **工作包：**
 
-- [ ] 核实分支、源码版本、构建目标和支持平台。当前源码已默认 C++17；当前 `build/` 是 Ninja Release 现场，不能把它称为 `build/reldebug`，也不能宣称其结果已验证。
-- [ ] 审计 `RunBuiltInOptimizers`、matcher/rewriter、Join 枚举、聚合回调及全部 `CreatePlan` 分支；建立规则和物理能力清单，记录合法性、统计依赖、禁用选项、原生构造和测试。
-- [ ] 审计普通查询、`Planner::Optimize`、`CreatePreparedStatementInternal`、`ExtractPlan`、BIND_ONLY、绑定前 statement 优化、EXPLAIN 各模式、扩展、Catalog 构造回调、嵌套规划、CTE/递归及非查询命令；记录 SQL PREPARE 的独立子计划入口 `plan_prepare.cpp`。
-- [ ] 冻结原生 payload 的节点级复制、列映射、Group 身份、候选提交、属性/统计/成本、预算和最终构造合同。
-- [ ] 冻结主入口提案 `CostBasedOptimizer(Binder &, ClientContext &)` 和 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator>)`；输入承接现有 FULL planner 去相关化后的原生树，单独定义共享搜索服务的逻辑诊断接口。
-- [ ] 冻结现有 `Optimizer &`/`PhysicalPlanGenerator &` callback 的原生上下文 facade；后置 hook 接收初次完整搜索胜者的原生逻辑表示，只触发一次。有改写时重新导入，仅运行必需 lowering、implementation、属性和成本搜索，不重新开启一般关系 exploration，最终再构造执行节点。
-- [ ] 制定 GPOS/ORCA 依赖替换清单，标明每项机制的原源码、复用部分、去耦修改及验证方法；排除 ORCA operator/MD/DXL 和项目特定依赖。
-- [ ] 选择最小 SQL 语料及规模，记录当前结果、物理形态、规划/执行时间和内存；冻结机器、数据、线程和内存设置。
-- [ ] 在基线报告中确定规划耗时、峰值内存、执行时间的允许退化范围和噪声判断方法，后续不得为适配结果临时改口径。
+- [x] 核实分支、源码版本、构建目标和支持平台。当前源码已默认 C++17；以独立 `build/s0-msvc-release` 验证 MSVC Release，不把历史 `build/` 缓存当验证证据，也不称为 `build/reldebug`。
+- [x] 审计 `RunBuiltInOptimizers`、matcher/rewriter、Join 枚举、聚合回调及全部 `CreatePlan` 分支；建立规则和物理能力清单，记录合法性、统计依赖、禁用选项、原生构造和测试。
+- [x] 审计普通查询、`Planner::Optimize`、`CreatePreparedStatementInternal`、`ExtractPlan`、BIND_ONLY、绑定前 statement 优化、EXPLAIN 各模式、扩展、Catalog 构造回调、嵌套规划、CTE/递归及非查询命令；记录 SQL PREPARE 的独立子计划入口 `plan_prepare.cpp`。
+- [x] 冻结原生 payload 的节点级复制、列映射、Group 身份、候选提交、属性/统计/成本、预算和最终构造合同。
+- [x] 冻结主入口提案 `CostBasedOptimizer(Binder &, ClientContext &)` 和 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator>)`；输入承接现有 FULL planner 去相关化后的原生树，单独定义共享搜索服务的逻辑诊断接口。
+- [x] 冻结现有 `Optimizer &`/`PhysicalPlanGenerator &` callback 的原生上下文 facade；后置 hook 接收初次完整搜索胜者的原生逻辑表示，只触发一次。由于旧接口无法证明 opaque 状态未修改，调用后保守重新导入，仅运行必需 lowering、implementation、属性和成本搜索，不重新开启一般关系 exploration，最终再构造执行节点。
+- [x] 制定 GPOS/ORCA 依赖替换清单，标明每项机制的原源码、复用部分、去耦修改及验证方法；排除 ORCA operator/MD/DXL 和项目特定依赖。
+- [x] 选择最小 SQL 语料及规模，记录当前结果、物理形态、规划/总查询时间和 buffer 内存；冻结机器、数据、线程和内存设置。11 case、198 次结果及 154 份 profile 已验证；RSS 与纯执行墙钟未采集，见 S0 验收。
+- [x] 在基线报告中确定规划耗时、峰值内存、执行时间的允许退化范围和噪声判断方法，后续不得为适配结果临时改口径。
 
 **交付：** `acceptance/s0_baseline.md`、`rule_inventory.md`、`physical_capabilities.md`、`interface_contracts.md`、`migration_map.md`；记录真实命令、版本和测试覆盖。
 
@@ -184,7 +184,7 @@ S4 是第一个有限范围的可执行新 CBO，不等于产品替换完成。S
 - [ ] 处理列裁剪、列生命周期、投影放置、build/probe、动态过滤、公共子表达式及物化决策的相互依赖；凡改变成本的后处理进入搜索或触发明确重估。
 - [ ] 将现有 `Planner::Optimize` 与物理生成职责接入统一服务，避免重复运行旧 pass；关闭 optimizer 时仍执行 mandatory lowering 和原生合法 implementation。
 - [ ] 保留 `ExtractPlan` 与 EXPLAIN 的逻辑/物理视图、SQL export 和 profiler 语义；验证 SQL/ANALYZE/JSON/WEB 及 prepared variants。BIND_ONLY 与未绑定参数不提前生成物理计划；API prepare 和 `plan_prepare.cpp` 的 SQL PREPARE 子入口使用同一优化策略，EXECUTE/rebind 正确传递元数据和依赖。
-- [ ] 适配现有优化器扩展输入、hook 时机、Catalog DML 构造回调与嵌套规划，保留必要的原生上下文 facade 和表函数专用能力。后置逻辑 hook 对初次完整胜者只调用一次，有修改时验证/重新导入，只运行必需 lowering 与物理属性/成本搜索；测试不重新开启关系 exploration、修改实际进入物理输出、无修改时复用搜索结果。EXPLAIN/ExtractPlan 使用同一逻辑表示。未知扩展算子通过其原生固定实现合同处理，不凭不完整能力强行探索。
+- [ ] 适配现有优化器扩展输入、hook 时机、Catalog DML 构造回调与嵌套规划，保留必要的原生上下文 facade 和表函数专用能力。后置逻辑 hook 对初次完整胜者只调用一次，调用后保守验证/重新导入，只运行必需 lowering 与物理属性/成本搜索；测试 opaque 状态和估计字段修改不漏检、不重新开启关系 exploration、修改实际进入物理输出、无 hook 时复用搜索结果，以及预算耗尽后的 mandatory reseed。EXPLAIN/ExtractPlan 使用同一逻辑表示。未知扩展算子通过其原生固定实现合同处理，不凭不完整能力强行探索。
 - [ ] 接入 DML/DDL/事务/固定命令及副作用 CTE；验证取消、失败清理、计划复用和并发连接隔离。
 - [ ] 逐项关闭规则/能力清单，标明哪些是规范化、哪些参与搜索、哪些原生固定实现；分别记录归属、实现状态、验证状态和证据，不得遗漏既有本地增强规则。
 
@@ -230,7 +230,7 @@ S4 是第一个有限范围的可执行新 CBO，不等于产品替换完成。S
 
 ## 11. 验证执行口径
 
-测试执行前核实实际 runner。仓库建议使用 `make reldebug` 与 `build/reldebug/test/unittest`；当前 Windows 现场已有 `build/` Ninja Release 配置。不能在未核实工具链时机械套用路径或重配现有构建。本轮不执行构建。
+测试执行前核实实际 runner。仓库建议使用 `make reldebug` 与 `build/reldebug/test/unittest`；当前 Windows 现场已有 `build/` Ninja Release 配置。不能在未核实工具链时机械套用路径或重配现有构建。S0 使用独立构建目录验证当前源码，实际配置、失败记录与运行范围见 [S0 验收](acceptance/s0_baseline.md)。
 
 以下是实施后的定向验证入口。新增测试文件需先接入现有 CMake/SQL runner；首轮确认列表发现测试，避免空匹配被误报为通过。
 
@@ -249,7 +249,7 @@ S4 是第一个有限范围的可执行新 CBO，不等于产品替换完成。S
 
 ## 12. 阶段证据、状态和 review
 
-阶段验收记录至少包含：源码/分支/构建身份、变更范围、语料与数据设置、实际命令及用例数、失败与修复、结果/计划比较、性能与资源数据、未决项和退出条件逐项结论。所有实施阶段目前均未执行，不存在已通过验收成果。
+阶段验收记录至少包含：源码/分支/构建身份、变更范围、语料与数据设置、实际命令及用例数、失败与修复、结果/计划比较、性能与资源数据、未决项和退出条件逐项结论。S0 的实际进展与退出判定见 [S0 验收](acceptance/s0_baseline.md)；S1–S7 尚未启动。
 
 Review 优先核对：
 
@@ -258,4 +258,4 @@ Review 优先核对：
 3. 固定原生实现、逻辑诊断入口、扩展兼容及开发期旧路径对照的边界是否清楚。
 4. 默认切换是否严格依赖完整覆盖、产品正确性、预先冻结的性能门及新 CBO 依赖审计，切换后旧流程/选项的清理条件是否清楚。
 
-当前交付到此为止，等待用户 review；不自动开始 S0，也不创建产品代码骨架。
+S0 综合验收已完成，阶段状态已更新；后续从 S1 开始细化并实施。本次未创建新优化器产品代码骨架，不自动进入 S1。

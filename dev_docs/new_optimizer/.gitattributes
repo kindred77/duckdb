@@ -1,0 +1,2 @@
+baseline/* -text whitespace=cr-at-eol
+acceptance/artifacts/s0/** -text -whitespace

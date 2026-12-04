@@ -1,0 +1,7 @@
+Filters: test/optimizer/partial_aggregate_pushdown.test
+
+[0/1] (0%): test/optimizer/partial_aggregate_pushdown.test
+[1/1] (100%): test/optimizer/partial_aggregate_pushdown.test took 1.876s
+===============================================================================
+All tests passed (324 assertions in 1 test case)
+

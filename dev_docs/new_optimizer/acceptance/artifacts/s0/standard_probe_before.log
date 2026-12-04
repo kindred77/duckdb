@@ -1,0 +1,3 @@
+msvc_standard_probe.cpp
+dev_docs/new_optimizer/baseline/msvc_standard_probe.cpp(9): error C2338: static_assert failed: 'C++17 version macro is required'
+dev_docs/new_optimizer/baseline/msvc_standard_probe.cpp(10): error C2338: static_assert failed: 'nullptr must retain its native type'

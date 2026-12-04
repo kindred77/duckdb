@@ -1,0 +1,21 @@
+{
+  "status": "passed",
+  "markdown_files": 15,
+  "valid_local_links": 617,
+  "reference_sha256_files": 56,
+  "pass_scope": "Optimizer::RunBuiltInOptimizers",
+  "pass_calls": 59,
+  "pass_types": 53,
+  "expression_scope": "ExpressionRewriter::GetRules",
+  "expression_rules": 39,
+  "physical_cases": 67,
+  "plan_files": 54,
+  "compile_commands": 480,
+  "cpp_commands": 473,
+  "committed_product_changes": 0,
+  "working_product_changes": 0,
+  "sql_settings_unchanged": true,
+  "accepted_result_sets": 198,
+  "accepted_profiles": 154,
+  "final_status_documents_checked": true
+}

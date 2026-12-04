@@ -1,0 +1,41 @@
+[
+    {
+        "name": "UNGROUPED_AGGREGATE",
+        "children": [
+            {
+                "name": "PIECEWISE_MERGE_JOIN",
+                "children": [
+                    {
+                        "name": "SEQ_SCAN",
+                        "children": [],
+                        "extra_info": {
+                            "Table": "\"baseline-verified\".main.tiny",
+                            "Type": "Sequential Scan",
+                            "Projections": "id",
+                            "Estimated Cardinality": "32"
+                        }
+                    },
+                    {
+                        "name": "SEQ_SCAN",
+                        "children": [],
+                        "extra_info": {
+                            "Table": "\"baseline-verified\".main.tiny",
+                            "Type": "Sequential Scan",
+                            "Projections": "id",
+                            "Estimated Cardinality": "32"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Join Type": "INNER",
+                    "Conditions": "id < id",
+                    "Estimated Cardinality": "512"
+                }
+            }
+        ],
+        "extra_info": {
+            "Aggregates": "count_star()",
+            "Estimated Cardinality": "1"
+        }
+    }
+]
