@@ -1,0 +1,515 @@
+[0/1] Re-running CMake...
+-- git hash 174e633a58, version v2.1.0-dev95017, extension folder 174e633a58
+-- Build workers: compile= link_release=4 link_non_release=2
+-- Extensions will be deployed to: C:/mywork/projects/cpp/duckdb/kindred/duckdb/build/s0-msvc-release/repository
+-- Load extension 'core_functions' from 'C:/mywork/projects/cpp/duckdb/kindred/duckdb/extensions' @ 174e633a58
+-- Linked into DuckDB: extensions [core_functions], capabilities [httplib, loadable_extensions, local_extension_repository]
+-- MSVC does not support the DuckDB architecture profile; keeping baseline code generation
+-- Configuring done (235.9s)
+-- Generating done (66.3s)
+-- Build files have been written to: C:/mywork/projects/cpp/duckdb/kindred/duckdb/build/s0-msvc-release
+[1/2] Building CXX object test\optimizer\CMakeFiles\test_cbo_memo.dir\ub_test_cbo_memo.cpp.obj
+FAILED: [code=2] test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.obj 
+C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\cl.exe  /nologo /TP -DDUCKDB_BUILD_LIBRARY -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -D_SILENCE_ALL_MS_EXT_DEPRECATION_WARNINGS=1 -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\test\include -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\fsst -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\fmt\include -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\hyperloglog -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\fastpforlib -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\skiplist -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\ska_sort -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\fast_float -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\re2 -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\miniz -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\utf8proc\include -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\concurrentqueue -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\pcg -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\pdqsort -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\tdigest -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\mbedtls\include -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\httplib -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\jaro_winkler -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\vergesort -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\yyjson\include -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\third_party\zstd\include -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\test\..\third_party\catch -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\test\..\third_party\sqlite\include -IC:\mywork\projects\cpp\duckdb\kindred\duckdb\test\extension\debug_fs\include /DWIN32 /D_WINDOWS /EHsc /Zc:__cplusplus /wd4244 /wd4267 /wd4200 /wd26451 /wd26495 /D_CRT_SECURE_NO_WARNINGS /utf-8 /O2 /Ob2 /DNDEBUG /Gy /Gw -std:c++17 -MT /bigobj /showIncludes /Fotest\optimizer\CMakeFiles\test_cbo_memo.dir\ub_test_cbo_memo.cpp.obj /Fdtest\optimizer\CMakeFiles\test_cbo_memo.dir\ /FS -c C:\mywork\projects\cpp\duckdb\kindred\duckdb\build\s0-msvc-release\test\optimizer\ub_test_cbo_memo.cpp
+注意: 包含文件:   C:\mywork\projects\cpp\duckdb\kindred\duckdb\test\include\catch.hpp
+注意: 包含文件:    C:\mywork\projects\cpp\duckdb\kindred\duckdb\test\include\../../third_party/catch/catch.hpp
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\memory
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\yvals_core.h
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vcruntime.h
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\sal.h
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\concurrencysal.h
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vadefs.h
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xkeycheck.h
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\exception
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\yvals.h
+注意: 包含文件:        C:\Windows Kits\10\include\10.0.26100.0\ucrt\crtdbg.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt.h
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vcruntime_new_debug.h
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vcruntime_new.h
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\crtdefs.h
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\use_ansi.h
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cstdlib
+注意: 包含文件:        C:\Windows Kits\10\include\10.0.26100.0\ucrt\math.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_math.h
+注意: 包含文件:        C:\Windows Kits\10\include\10.0.26100.0\ucrt\stdlib.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_malloc.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_search.h
+注意: 包含文件:          C:\Windows Kits\10\include\10.0.26100.0\ucrt\stddef.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wstdlib.h
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\limits.h
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\type_traits
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cstddef
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xtr1common
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cstdint
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\stdint.h
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cstring
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\string.h
+注意: 包含文件:          C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_memory.h
+注意: 包含文件:           C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_memcpy_s.h
+注意: 包含文件:            C:\Windows Kits\10\include\10.0.26100.0\ucrt\errno.h
+注意: 包含文件:            C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vcruntime_string.h
+注意: 包含文件:          C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wstring.h
+注意: 包含文件:       C:\Windows Kits\10\include\10.0.26100.0\ucrt\malloc.h
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vcruntime_exception.h
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\eh.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_terminate.h
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\iosfwd
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cstdio
+注意: 包含文件:        C:\Windows Kits\10\include\10.0.26100.0\ucrt\stdio.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wstdio.h
+注意: 包含文件:          C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_stdio_config.h
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cwchar
+注意: 包含文件:        C:\Windows Kits\10\include\10.0.26100.0\ucrt\wchar.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wconio.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wctype.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wdirect.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wio.h
+注意: 包含文件:          C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_share.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wprocess.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_wtime.h
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\sys/stat.h
+注意: 包含文件:          C:\Windows Kits\10\include\10.0.26100.0\ucrt\sys/types.h
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\intrin.h
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\intrin0.inl.h
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\setjmp.h
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\immintrin.h
+注意: 包含文件:           C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\wmmintrin.h
+注意: 包含文件:            C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\nmmintrin.h
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\smmintrin.h
+注意: 包含文件:              C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\tmmintrin.h
+注意: 包含文件:               C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\pmmintrin.h
+注意: 包含文件:                C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\emmintrin.h
+注意: 包含文件:                 C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xmmintrin.h
+注意: 包含文件:                  C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\mmintrin.h
+注意: 包含文件:           C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\zmmintrin.h
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\ammintrin.h
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\typeinfo
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vcruntime_typeinfo.h
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xmemory
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\limits
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cfloat
+注意: 包含文件:         C:\Windows Kits\10\include\10.0.26100.0\ucrt\float.h
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\climits
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\intrin0.h
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\new
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xatomic.h
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xutility
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_iter_core.hpp
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\utility
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\initializer_list
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\sstream
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\istream
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_ostream.hpp
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\ios
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xlocnum
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cmath
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\iterator
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\streambuf
+注意: 包含文件:           C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xiosbase
+注意: 包含文件:            C:\Windows Kits\10\include\10.0.26100.0\ucrt\share.h
+注意: 包含文件:            C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\system_error
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_system_error_abi.hpp
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cerrno
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\stdexcept
+注意: 包含文件:              C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xstring
+注意: 包含文件:               C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_sanitizer_annotate_container.hpp
+注意: 包含文件:               C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_string_view.hpp
+注意: 包含文件:               C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xpolymorphic_allocator.h
+注意: 包含文件:                C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\tuple
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xcall_once.h
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xerrc.h
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\atomic
+注意: 包含文件:              C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xthreads.h
+注意: 包含文件:               C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_threads_core.hpp
+注意: 包含文件:               C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xtimec.h
+注意: 包含文件:                C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\ctime
+注意: 包含文件:                 C:\Windows Kits\10\include\10.0.26100.0\ucrt\time.h
+注意: 包含文件:            C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xlocale
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xfacet
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xlocinfo
+注意: 包含文件:              C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_xlocinfo_types.hpp
+注意: 包含文件:              C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cctype
+注意: 包含文件:               C:\Windows Kits\10\include\10.0.26100.0\ucrt\ctype.h
+注意: 包含文件:              C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\clocale
+注意: 包含文件:               C:\Windows Kits\10\include\10.0.26100.0\ucrt\locale.h
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\string
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vector
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_bit_utils.hpp
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\locale
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xlocbuf
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xlocmes
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xlocmon
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xloctime
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cassert
+注意: 包含文件:      C:\Windows Kits\10\include\10.0.26100.0\ucrt\assert.h
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\ostream
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\string_view
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\chrono
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_chrono.hpp
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\ratio
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xfilesystem_abi.h
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\map
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xtree
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xnode_handle.h
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\functional
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\unordered_map
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xhash
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\list
+注意: 包含文件:        C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xbit_ops.h
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\algorithm
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_heap_algorithms.hpp
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_minmax.hpp
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\cassert
+注意: 包含文件:      C:\Windows Kits\10\include\10.0.26100.0\ucrt\assert.h
+注意: 包含文件:     C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\random
+注意: 包含文件:      C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\__msvc_int128.hpp
+注意: 包含文件:    C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/exception.hpp
+注意: 包含文件:     C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/assert.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/winapi.hpp
+注意: 包含文件:      C:\Windows Kits\10\include\10.0.26100.0\ucrt\assert.h
+注意: 包含文件:     C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/exception_format_value.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/string.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/original/std/sstream.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/hugeint.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/typedefs.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/sql_identifier.hpp
+注意: 包含文件:     C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/unordered_map.hpp
+注意: 包含文件:   C:\mywork\projects\cpp\duckdb\kindred\duckdb\test\include\test_helpers.hpp
+注意: 包含文件:    C:\mywork\projects\cpp\duckdb\kindred\duckdb\test\include\compare_result.hpp
+注意: 包含文件:     C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/string_util.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/constants.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/unique_ptr.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/likely.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/memory_safety.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/original/std/memory.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/numeric_utils.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/limits.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/uhugeint.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/optional_ptr.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/shared_ptr.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/compatible_with_ipp.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/shared_ptr_ipp.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/weak_ptr_ipp.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enable_shared_from_this_ipp.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/identifier.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/unordered_set.hpp
+注意: 包含文件:           C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\unordered_set
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/map.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/helper.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/bswap.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/atomic.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/pair.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/set.hpp
+注意: 包含文件:       C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\set
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/exception/parser_exception.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/optional_idx.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/optional.hpp
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\optional
+注意: 包含文件:          C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\xsmf_control.h
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/query_location.hpp
+注意: 包含文件:     C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/connection.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/profiler/profiler_print_format.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/serializer/buffered_file_writer.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/serializer/write_stream.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/common.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/file_system.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/file_compression_type.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/file_glob_options.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/file_write_mode.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/error_data.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/file_buffer.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/debug_initialize.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/file_open_flags.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/caching_mode.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/open_file_info.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/value.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/timestamp.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/datetime.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/timestamp_base.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/date.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/string_type.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/hash.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/projection_index.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/table_index.hpp
+注意: 包含文件:               C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/typed_index.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/interval.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/insertion_order_preserving_map.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/case_insensitive_map.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/path.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/query_context.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/context.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/setting_info.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/set_scope.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/client_context.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/catalog_entry/schema_catalog_entry.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/catalog_entry.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/catalog_type.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/exception/catalog_exception.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/query_error_context.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/catalog_set.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/default/default_generator.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/mutex.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/thread_annotation.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/thread_annotation/thread_annotation.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/thread_annotation/mutex.hpp
+注意: 包含文件:            C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\mutex
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\thread
+注意: 包含文件:              C:\Windows Kits\10\include\10.0.26100.0\ucrt\process.h
+注意: 包含文件:               C:\Windows Kits\10\include\10.0.26100.0\ucrt\corecrt_startup.h
+注意: 包含文件:                C:\Windows Kits\10\include\10.0.26100.0\ucrt\math.h
+注意: 包含文件:                C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\vcruntime_startup.h
+注意: 包含文件:            C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\shared_mutex
+注意: 包含文件:             C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\condition_variable
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/column_definition.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_expression.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/base_expression.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/expression_type.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/qualified_name.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/keyword_helper.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/simplified_token.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/compression_type.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/catalog_entry/table_column_type.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/transaction/transaction.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/standard_entry.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/dependency_list.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/catalog_entry_map.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/dependency.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/create_sequence_info.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/create_info.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/database_modification_type.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/parse_info.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enum_util.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/on_create_conflict.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/alter_table_info.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/alter_info.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/on_entry_not_found.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/constraint.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/result_modifier.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/order_type.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/data_chunk.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/allocator.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/vector.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector/unified_vector_format.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/bitset.hpp
+注意: 包含文件:               C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\bitset
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/vector_type.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/selection_vector.hpp
+注意: 包含文件:               C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/array_ptr.hpp
+注意: 包含文件:               C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_size.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/validity_mask.hpp
+注意: 包含文件:               C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/to_string.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/type_util.hpp
+注意: 包含文件:               C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/interval_no_normalize.hpp
+注意: 包含文件:               C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/double_na_equal.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/vector_buffer.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/string_heap.hpp
+注意: 包含文件:               C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/arena_allocator.hpp
+注意: 包含文件:                C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/string.hpp
+注意: 包含文件:                C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/arena_containers/arena_ptr.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/buffer/buffer_handle.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/size.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector/vector_iterator.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/transaction/transaction_data.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/catalog_transaction.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/similar_catalog_entry.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/catalog/entry_lookup_info.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/deque.hpp
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\deque
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/query_result_state.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/metric_type.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/prepared_statement_mode.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/connection_type.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/result_lifetime.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/logging/logging.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/client_config.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/output_type.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/progress_bar/progress_bar.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/executor.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/reference_map.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/query_result.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/statement_type.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/column/column_data_collection.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/column/column_data_collection_iterators.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/column/column_data_scan_states.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/client_properties.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/arrow_format_version.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/result_format.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/query_result_memory_type.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/result_ordering.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/result_unit.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/retained_result_collection.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/algorithm.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/task_error_manager.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/progress_data.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parallel/pipeline.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/pipeline_execution_order.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/physical_operator.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/arena_linked_list.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/operator_result_type.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/order_preservation_type.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/physical_operator_type.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/execution_context.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/partition_info.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/physical_operator_states.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parallel/interrupt.hpp
+注意: 包含文件:               C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parallel/task.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parallel/task_scheduler.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/array.hpp
+注意: 包含文件:              C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\array
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/task_scheduler_type.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parallel/task_scheduler_token.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parallel/executor_task.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parallel/pipeline_schedule.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/profiler.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/time_point.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/chrono.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/progress_bar/progress_bar_display.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/profiling_coverage.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/user_settings.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/client_context_state.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/exception/transaction_exception.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/valid_checker.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/planner/expression/bound_parameter_data.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/external_dependencies.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/table_description.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/transaction/transaction_context.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/transaction_info.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/query_parameters.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/prepared_statement.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/query_result_stream.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/sql_statement.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/printer.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/named_parameter_map.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/database.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/capi/extension_api.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb.h
+注意: 包含文件:         C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\stdbool.h
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/capi_v2/extension_load_v2.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/config.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/storage_info.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/cgroups.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/access_mode.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/cache_validation_mode.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/thread_pin_mode.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/optimizer_type.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/cast/default_casts.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/scalar_function.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_operations/binary_executor.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/operator/comparison_operators.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/hugeint.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/smaller_binary.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_operations/scalar_executor.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector/constant_vector.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector/flat_vector.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector/vector_writer.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_operations/selection_helpers.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_operations/vector_operations.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_operations/ternary_executor.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_operations/variadic_executor.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_operations/unary_executor.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/function_errors.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector/dictionary_vector.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/once_flag.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector/string_vector.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/expression_executor_state.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/function.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/cow_ptr.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/arg_properties.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/filter_propagate_result.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/replacement_scan.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/compression/bitpacking.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/extension/linked_extension_registry.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb_static_extension.h
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/index/index_type_set.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/index/index_type.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/type_manager.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/storage_compatibility.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/debug_verification_mode.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/debug_order_verification.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/extension.hpp
+注意: 包含文件:       C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/extension/extension_loader.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/cast/cast_function_set.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/combine_types_rule.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/function_set.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/function_set_base.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/aggregate_function.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/vector_operations/aggregate_executor.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/bit_utils.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/aggregate_state.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/base_statistics.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/storage_index.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/column_index.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/numeric_stats.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/operator/aggregate_operators.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/numeric_stats_union.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/string_stats.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/stats_merge_type.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/list_stats.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/geometry_stats.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/geometry.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/variant_stats.hpp
+注意: 包含文件:              C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/variant.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/bignum_stats.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/clustered_aggregate.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/statistics/node_statistics.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/aggregate_state_layout.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/list_segment.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/planner/bound_result_modifier.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/group_by_node.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/planner/bound_statement.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/set_operation_type.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/planner/expression.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/table_function.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/table_column.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parallel/async_result.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/exception/binder_exception.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/pragma_function.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/pragma_info.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/window_function.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/profiler/metric_info.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/secret/secret.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/serializer/deserializer.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/serializer/deserialization_policy.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/literal.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/serializer/serialization_data.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/stack.hpp
+注意: 包含文件:            C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\stack
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/planner/bound_parameter_map.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/logical_operator_type.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/serializer/serialization_traits.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/queue.hpp
+注意: 包含文件:            C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\queue
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/optionally_owned_ptr.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/execution/operator/csv_scanner/csv_option.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/scalar/strftime_format.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/storage/table/per_column_metadata_blocks.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/serializer/serializer.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/uhugeint.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/value_operations/value_operations.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/create_type_info.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/statement/select_statement.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/query_node.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/common_table_expression_info.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/cte_materialize.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/tableref.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/tableref_type.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/parser/parsed_data/sample_options.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/function/type_constructor.hpp
+注意: 包含文件:          C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/decimal.hpp
+注意: 包含文件:           C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/bignum.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/types/null_value.hpp
+注意: 包含文件:             C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/windows_undefs.hpp
+注意: 包含文件:            C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/bignum_limbs.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/extension_install_info.hpp
+注意: 包含文件:        C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/extension_manager.hpp
+注意: 包含文件:         C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/extension_load_options.hpp
+注意: 包含文件:      C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/main/appender.hpp
+注意: 包含文件:    C:\mywork\projects\cpp\duckdb\kindred\duckdb\test\include\test_config.hpp
+注意: 包含文件:     C:\mywork\projects\cpp\duckdb\kindred\duckdb\src\include\duckdb/common/enums/debug_vector_verification.hpp
+注意: 包含文件:    C:\software\vs2022\Professional\VC\Tools\MSVC\14.44.35207\include\iostream
+C:/mywork/projects/cpp/duckdb/kindred/duckdb/test/optimizer/cbo_memo.cpp(3): fatal error C1083: 无法打开包括文件: “duckdb/optimizer/cbo/memo.hpp”: No such file or directory
+ninja: build stopped: subcommand failed.

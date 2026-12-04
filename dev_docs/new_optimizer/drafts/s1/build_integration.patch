@@ -1,0 +1,23 @@
+diff --git a/src/optimizer/CMakeLists.txt b/src/optimizer/CMakeLists.txt
+--- a/src/optimizer/CMakeLists.txt
++++ b/src/optimizer/CMakeLists.txt
+@@ -1,3 +1,4 @@
++add_subdirectory(cbo)
+ add_subdirectory(compressed_materialization)
+ add_subdirectory(join_order)
+ add_subdirectory(matcher)
+diff --git a/test/optimizer/CMakeLists.txt b/test/optimizer/CMakeLists.txt
+--- a/test/optimizer/CMakeLists.txt
++++ b/test/optimizer/CMakeLists.txt
+@@ -25,6 +25,11 @@ add_library_unity(
+   unchecked_cast.cpp
+   union_alls.cpp)
+ 
++add_library_unity(test_cbo_memo OBJECT cbo_memo.cpp)
++
++set(UNITTEST_OBJECT_FILES
++    ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_cbo_memo>)
++
+ set(UNITTEST_OBJECT_FILES
+     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_optimizer>
+     PARENT_SCOPE)
