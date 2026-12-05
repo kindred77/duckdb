@@ -47,7 +47,7 @@ bool StatisticsVersion::operator==(const StatisticsVersion &other) const {
 }
 
 idx_t NativeStatisticsView::GetEstimatedRows() const {
-	return relation.cardinality;
+	return relation.cardinality.GetIndex();
 }
 
 NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, const Memo &memo_p, SearchBudget &budget_p,
@@ -55,7 +55,7 @@ NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, con
     : context(context_p), memo(memo_p), budget(budget_p) {
 	static std::atomic<idx_t> next_session {1};
 	auto &transaction = MetaTransaction::Get(context);
-	version = {next_session.fetch_add(1), transaction.global_transaction_id, transaction.GetActiveQuery(),
+	version = {next_session.fetch_add(1), transaction.global_transaction_id, context.transaction.GetActiveQuery(),
 	           parameter_version, memo.GetVersion()};
 	CaptureCatalogs();
 }
@@ -88,7 +88,8 @@ void NativeStatisticsProvider::CheckCurrent() {
 		throw InternalException("stale CBO statistics: transaction ended");
 	}
 	auto &transaction = MetaTransaction::Get(context);
-	if (transaction.global_transaction_id != version.transaction || transaction.GetActiveQuery() != version.query) {
+	if (transaction.global_transaction_id != version.transaction ||
+	    context.transaction.GetActiveQuery() != version.query) {
 		throw InternalException("stale CBO statistics: query or transaction changed");
 	}
 	for (auto &entry : catalogs) {
@@ -135,7 +136,7 @@ NativeStatisticsView NativeStatisticsProvider::DeriveGroup(GroupId group, idx_t 
 		result.relation.columns.push_back(std::move(column));
 	}
 	// Key positions can change under group equivalence; do not retain positional evidence.
-	result.relation.unique_key.clear();
+	result.relation.unique_keys.clear();
 	return result;
 }
 
@@ -233,7 +234,7 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 		result.source = known_rows ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
 	}
 	if (known_rows) {
-		result.rows = result.relation.cardinality;
+		result.rows = result.relation.cardinality.GetIndex();
 		if (result.source == StatisticsSource::UNKNOWN) {
 			result.source = StatisticsSource::NATIVE_ESTIMATE;
 		}
@@ -244,7 +245,7 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 		column.type = snapshot.GetOperator().types[i];
 		auto &domain = result.relation.columns[i].current_domain;
 		if (domain.source != DistinctCountSource::CARDINALITY) {
-			column.distinct_count = domain.distinct_count;
+			column.distinct_count = domain.distinct_count.GetIndex();
 		}
 		if (node->type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = node->Cast<LogicalGet>();
@@ -293,7 +294,8 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 				if (column.type.EqualsIncludingCollation(source.type)) {
 					column.statistics = source.statistics;
 					if (!column.distinct_count.IsValid() && source.distinct_count.IsValid()) {
-						column.distinct_count = MinValue(source.distinct_count.GetIndex(), result.relation.cardinality);
+						column.distinct_count =
+						    MinValue(source.distinct_count.GetIndex(), result.relation.cardinality.GetIndex());
 					}
 				}
 				break;

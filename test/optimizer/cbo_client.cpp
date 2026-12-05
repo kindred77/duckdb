@@ -8,11 +8,34 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
+#include "duckdb/execution/column_binding_resolver.hpp"
+#include "duckdb/planner/logical_plan_verifier.hpp"
 
 using namespace duckdb;
 
 namespace {
 idx_t client_dependency_calls = 0;
+
+unique_ptr<LogicalOperator> ClientInspectLogicalPlan(Connection &con, const string &query) {
+	unique_ptr<LogicalOperator> result;
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery(query);
+		REQUIRE(parser.statements.size() == 1);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		result = optimizer.OptimizeLogicalForInspection(std::move(planner.plan));
+		LogicalPlanVerifier::Verify(*con.context, *result);
+		result->ResolveOperatorTypes();
+		ColumnBindingResolver resolver;
+		resolver.VisitOperator(*result);
+	});
+	return result;
+}
 struct ClientOptimizerHookInfo : OptimizerExtensionInfo {
 	idx_t calls = 0;
 };
@@ -111,13 +134,13 @@ TEST_CASE("CBO client rebinds data source prepares and supports logical inspecti
 	auto next = con.Query("EXECUTE cc_data");
 	REQUIRE_NO_FAIL(*next);
 	REQUIRE(next->Collection().GetValue(0, 0) == Value::BIGINT(3));
-	auto logical = con.ExtractPlan("SELECT k FROM cc_rebind ORDER BY k LIMIT 2");
+	auto logical = ClientInspectLogicalPlan(con, "SELECT k FROM cc_rebind ORDER BY k LIMIT 2");
 	REQUIRE(logical);
 	REQUIRE(logical->types == vector<LogicalType> {LogicalType::INTEGER});
 	REQUIRE_NO_FAIL(con.Query("SELECT row_number() OVER () FROM cc_rebind"));
 }
 
-TEST_CASE("CBO logical EXPLAIN and ExtractPlan avoid query physical construction", "[cbo][cbo_client]") {
+TEST_CASE("CBO logical EXPLAIN and inspection avoid query physical construction", "[cbo][cbo_client]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_factory(k INTEGER); INSERT INTO cc_factory VALUES(1)"));
@@ -147,7 +170,7 @@ TEST_CASE("CBO logical EXPLAIN and ExtractPlan avoid query physical construction
 	REQUIRE_NO_FAIL(con.Query("SET explain_output='optimized_only'"));
 	REQUIRE_NO_FAIL(con.Query("EXPLAIN SELECT k FROM cc_factory"));
 	REQUIRE_NO_FAIL(con.Query("EXPLAIN (SQL) SELECT k FROM cc_factory"));
-	REQUIRE(con.ExtractPlan("SELECT k FROM cc_factory"));
+	REQUIRE(ClientInspectLogicalPlan(con, "SELECT k FROM cc_factory"));
 	REQUIRE(client_dependency_calls == 0);
 	REQUIRE_NO_FAIL(con.Query("SET explain_output='physical_only'"));
 	auto explain = con.Query("EXPLAIN SELECT k FROM cc_factory");

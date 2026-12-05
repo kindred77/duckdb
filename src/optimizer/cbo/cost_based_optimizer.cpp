@@ -2,7 +2,7 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
-#include "duckdb/optimizer/cte_filter_pusher.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
@@ -259,7 +259,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	SearchBudget budget(context, options.optional_work_limit);
 	Optimizer native(binder, context);
 	plan = native.LowerMandatoryAggregateRewrites(std::move(plan));
-	CTEFilterPusher::ClearDependencies(*plan);
+	CTEFilterDependency::Clear(*plan);
 	if (policy.enabled) {
 		plan = NativeRuleAdapter::NormalizeInput(native, std::move(plan), budget);
 	}

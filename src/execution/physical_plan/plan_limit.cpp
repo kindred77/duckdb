@@ -8,7 +8,6 @@
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
-#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 
@@ -173,17 +172,13 @@ static PhysicalOperator *TryCreateLimitedDistinct(PhysicalPlanGenerator &generat
 void PhysicalPlanGenerator::ValidateLimitOffsetOrder(ClientContext &context, LogicalLimit &op, PhysicalOperator &plan) {
 	bool zero_offset = op.offset_val.Type() == LimitNodeType::CONSTANT_VALUE && op.offset_val.GetConstantValue() == 0;
 	if (op.offset_val.Type() != LimitNodeType::UNSET && !zero_offset && !PreserveInsertionOrder(context, plan)) {
-		DUCKDB_LOG_WARNING(context,
-		                   "OFFSET is applied to a query whose row order is not guaranteed - the result may "
-		                   "differ between runs. This happens when the query contains order-breaking operators (e.g. "
-		                   "hash joins or aggregations), reads from a source that does not preserve order, or when "
-		                   "preserve_insertion_order=false. Add an ORDER BY to make the result deterministic.");
+		LogicalLimit::WarnUnorderedOffset(context);
 	}
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalLimit &op) {
 	D_ASSERT(op.children.size() == 1);
-	auto &plan = CreatePlan(*op.children[0]);
+	auto &plan = CreatePlanRecursive(*op.children[0]);
 	auto *limit_child = &plan;
 	auto total_limit = GetLimit(op.limit_val, op.offset_val);
 	ValidateLimitOffsetOrder(context, op, plan);

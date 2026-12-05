@@ -112,6 +112,7 @@ public:
 	                          statistics_map_t &statistics_map,
 	                          CompressedMaterializationMode mode = CompressedMaterializationMode::NATIVE_HEURISTICS);
 
+	//! Compress an operator after statistics propagation has resolved its input and output types.
 	void Compress(unique_ptr<LogicalOperator> &op);
 
 private:
