@@ -1,0 +1,73 @@
+Filters: [cbo],test/optimizer/partial_aggregate*.test
+
+[0/66] (0%): CBO Memo deduplicates native semantics independently of estimates
+[1/66] (1%): CBO Memo deduplicates native semantics independently of estimates took 0.001s
+[2/66] (3%): CBO Memo preserves ordered inputs and distinct relation identities took 0.000s
+[3/66] (4%): CBO Memo merges canonical groups and preserves output mappings took 0.000s
+[4/66] (6%): CBO Memo rejects merging an ancestor with its input took 0.000s
+[5/66] (7%): CBO Memo copies scan bind data without serialization or mutable sharing took 0.000s
+[6/66] (9%): CBO Memo preserves repeated filter outputs took 0.000s
+[7/66] (10%): CBO Memo distinguishes correlated reference depth took 0.000s
+[8/66] (12%): CBO Memo validates mappings even for an already canonical group took 0.000s
+[9/66] (13%): CBO Memo closes congruence through parents after merging inputs took 0.000s
+[10/66] (15%): CBO Memo preserves typed slot permutations in parent references took 0.000s
+[11/66] (16%): CBO Memo rejects incompatible correlation scopes took 0.000s
+[12/66] (18%): CBO Memo returns stable expression IDs from insertion took 0.000s
+[13/66] (19%): CBO Memo insertion checks input types as well as binding names took 0.000s
+[14/66] (21%): CBO Memo refuses an uncopyable payload without retaining partial groups took 0.000s
+[15/66] (22%): CBO Memo enforces import and expansion limits atomically took 0.000s
+[16/66] (24%): CBO Memo keeps IDs valid through allocations and rejected merges took 0.011s
+[17/66] (25%): CBO Memo does not merge independent source occurrences took 0.000s
+[18/66] (27%): CBO Memo composes output mappings through multiple unions took 0.000s
+[19/66] (28%): CBO Memo refuses opaque mutable scan state took 0.000s
+[20/66] (30%): CBO Memo preserves independent volatile evaluation occurrences took 0.043s
+[21/66] (31%): CBO Memo merge mappings use the argument groups original slots took 0.000s
+[22/66] (33%): CBO Memo congruence preserves a nonrepresentative expression layout took 0.000s
+[23/66] (34%): CBO Memo explicitly rejects table-in-out scan payloads took 0.000s
+[24/66] (36%): CBO Memo bounds occurrence traversal on a shared pure DAG took 0.000s
+[25/66] (37%): CBO Memo owns native payloads beyond the search session took 0.039s
+[26/66] (39%): CBO aggregate snapshots preserve grouping semantics and ownership took 0.000s
+[27/66] (40%): CBO order and limit snapshots distinguish all modifiers took 0.000s
+[28/66] (42%): CBO aggregate order and limit round trips retain SQL results took 0.045s
+[29/66] (43%): CBO search shares an exact optional budget across work kinds took 0.024s
+[30/66] (45%): CBO scheduler completes dependencies before their parent took 0.018s
+[31/66] (46%): CBO scheduler coalesces work and revisits new revisions took 0.028s
+[32/66] (48%): CBO scheduler wakes a suspended task after late child insertion took 0.018s
+[33/66] (50%): CBO scheduler rejects dependency cycles without damaging queued work took 0.016s
+[34/66] (51%): CBO scheduler bounds yielding tasks and does not reset the budget took 0.019s
+[35/66] (53%): CBO search propagates interruption even with no optional budget took 0.024s
+[36/66] (54%): CBO scheduler propagates internal errors instead of reporting budget exhaustion took 0.018s
+[37/66] (56%): CBO scheduler bounds task allocation while retaining deduplication took 0.019s
+[38/66] (57%): CBO dependency traversal consumes the shared search budget took 0.017s
+[39/66] (59%): CBO native matcher enumerates the child alternative product took 0.017s
+[40/66] (60%): CBO native matcher preserves requested alias boundaries took 0.022s
+[41/66] (62%): CBO group patterns remain opaque and native matching does not copy scans took 0.015s
+[42/66] (63%): CBO native matcher rejects incompatible types and arities took 0.022s
+[43/66] (65%): CBO native matcher bounds partial binding work took 0.018s
+[44/66] (66%): CBO native matcher supports early stop and propagates cancellation took 0.023s
+[45/66] (68%): CBO native matcher rejects mutation during a binding enumeration took 0.024s
+[46/66] (69%): CBO native matcher bounds nesting and retains callback errors took 0.019s
+[47/66] (71%): CBO candidate submission retains alternatives and deduplicates repeated work took 0.018s
+[48/66] (72%): CBO candidate submission rolls back invalid output mappings took 0.017s
+[49/66] (74%): CBO candidate submission enforces source and child boundaries took 0.025s
+[50/66] (75%): CBO candidate submission cannot replace a scan occurrence took 0.019s
+[51/66] (77%): CBO candidate submission leaves the Memo unchanged after budget exhaustion took 0.018s
+[52/66] (78%): CBO rule registry validates unique names and freezes before search took 0.001s
+[53/66] (80%): CBO registered exploration converges without replacing the original took 0.018s
+[54/66] (81%): CBO rule scheduling revisits work after late alternatives took 0.018s
+[55/66] (83%): CBO registered rules respect the existing disabled optimizer option took 0.019s
+[56/66] (84%): CBO optional exploration stays disabled when optimization is off took 0.019s
+[57/66] (86%): CBO rule emission is bounded by the same query budget took 0.016s
+[58/66] (87%): CBO rule errors propagate before staged candidates enter the Memo took 0.016s
+[59/66] (89%): CBO rule search revisits disabled work when query options change took 0.017s
+[60/66] (90%): CBO rule search rejects reentrant execution took 0.019s
+[61/66] (92%): CBO rule search revisits groups after an external merge took 0.017s
+[62/66] (93%): CBO native scalar preparation respects query options without optional quota took 0.049s
+[63/66] (95%): CBO scalar preparation freezes secure view statistics before simplification took 0.018s
+[64/66] (96%): CBO one-sided aggregate generation bypasses only profitability thresholds took 0.032s
+[65/66] (98%): CBO one-sided aggregate generation retains native semantic barriers took 0.034s
+[66/66] (100%): CBO aggregate candidate generation respects the native optimizer option took 0.024s
+No test cases matched 'test/optimizer/partial_aggregate*.test'
+===============================================================================
+All tests passed (785 assertions in 66 test cases)
+

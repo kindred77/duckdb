@@ -1,0 +1,111 @@
+Filters: [cbo_cost_search]
+
+[0/9] (0%): CBO native cost records work bytes and additive child costs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO native cost records work bytes and additive child costs
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:27
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:27: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"Invalid Input","exception_message":"CBO cost values must
+  be non-negative finite numbers"}
+
+
+[1/9] (11%): CBO native cost records work bytes and additive child costs took 0.000s-------------------------------------------------------------------------------
+CBO hash cost retains fixed build direction and group state
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:49
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:49: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"Invalid Input","exception_message":"CBO cost values must
+  be non-negative finite numbers"}
+
+
+[2/9] (22%): CBO hash cost retains fixed build direction and group state took 0.000s-------------------------------------------------------------------------------
+CBO cost never silently divides rows by hosts or workers
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:78
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:78: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"Invalid Input","exception_message":"CBO cost values must
+  be non-negative finite numbers"}
+
+
+[3/9] (33%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[4/9] (44%): CBO cost resource rejection and spill remain explicit took 0.000s-------------------------------------------------------------------------------
+CBO cost marks unknown statistics without inventing zero NDV
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:129
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:129: FAILED:
+  {Unknown expression after the reported line}
+due to unexpected exception with message:
+  {"exception_type":"Invalid Input","exception_message":"CBO cost values must
+  be non-negative finite numbers"}
+
+
+[5/9] (55%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s-------------------------------------------------------------------------------
+CBO cost lower bounds are monotone for fixed resources
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:145
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:145: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"Invalid Input","exception_message":"CBO cost values must
+  be non-negative finite numbers"}
+
+
+[6/9] (66%): CBO cost lower bounds are monotone for fixed resources took 0.000s-------------------------------------------------------------------------------
+CBO cost rejects invalid numbers and malformed implementation inputs
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:165
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:175: FAILED:
+  REQUIRE_THROWS_WITH( model.Estimate(input, resources, {}), Catch::Contains("arity") )
+with expansion:
+  "{"exception_type":"Invalid Input","exception_message":"CBO cost values must
+  be non-negative finite numbers"}" contains: "arity"
+
+
+[7/9] (77%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s-------------------------------------------------------------------------------
+CBO cost cannot spill mandatory resident state
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:181
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:191: FAILED:
+  REQUIRE_FALSE( model.Estimate(sort, resources, {CostEstimate()}).feasible )
+with expansion:
+  !true
+
+
+[8/9] (88%): CBO cost cannot spill mandatory resident state took 0.000s-------------------------------------------------------------------------------
+CBO nested-loop cost includes materialized build rows
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:198
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:198: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"Invalid Input","exception_message":"CBO cost values must
+  be non-negative finite numbers"}
+
+
+[9/9] (100%): CBO nested-loop cost includes materialized build rows took 0.000s
+===============================================================================
+test cases:  9 |  1 passed | 8 failed
+assertions: 20 | 12 passed | 8 failed
+

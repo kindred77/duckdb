@@ -302,6 +302,15 @@ bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, Lo
 	return true;
 }
 
+bool QueryGraphManager::BuildForEnumeration(RelationStatsExtractor &extractor, LogicalOperator &op) {
+	if (!BuildForEstimation(extractor, op)) {
+		return false;
+	}
+	BuildInnerCompanionSets();
+	CreateHyperGraphEdges();
+	return true;
+}
+
 void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
 	// extract the edges of the hypergraph, creating a list of filters and their associated bindings.
 	auto extraction = relation_manager.ExtractEdges(op, filter_operators, set_manager);

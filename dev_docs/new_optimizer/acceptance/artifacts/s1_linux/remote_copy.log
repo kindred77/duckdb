@@ -1,0 +1,7 @@
+Filters: COPY to remote storage does not check whether each output file exists
+
+[0/1] (0%): COPY to remote storage does not check whether each output file exists
+[1/1] (100%): COPY to remote storage does not check whether each output file exists took 0.053s
+===============================================================================
+All tests passed (10 assertions in 1 test case)
+

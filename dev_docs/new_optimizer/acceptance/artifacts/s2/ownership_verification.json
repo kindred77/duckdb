@@ -1,0 +1,42 @@
+{
+  "scope": "noncopyable/nonmovable query budget and scheduler ownership contract",
+  "sources": [
+    {
+      "path": "src/include/duckdb/optimizer/cbo/search_scheduler.hpp",
+      "sha256": "66e2faa53ac00dd4fc023f380bca86c130ed86b24edf0375f1abe081d1f0ab35"
+    },
+    {
+      "path": "src/optimizer/cbo/search_scheduler.cpp",
+      "sha256": "b980747439ca37f1fd05465c9c69200025504e31aca5c4d1d4c3d63518fb9a60"
+    },
+    {
+      "path": "test/optimizer/cbo_scheduler.cpp",
+      "sha256": "953994c8df2a0d13413c09391eeba5f9a64c16e9bee50f82536d33ceda221098"
+    },
+    {
+      "path": "src/optimizer/cbo/CMakeLists.txt",
+      "sha256": "5eee0fb743b5306d5e57a91ee5904c231867a098e193f5b89a63a24c24258dba"
+    },
+    {
+      "path": "test/optimizer/CMakeLists.txt",
+      "sha256": "da0cbdbd7ac57621a3f8b6f832f739ca2a55012ff7cb66668acad459ca0ee900"
+    }
+  ],
+  "binary_sha256": "46134903614b23a8f4dbeb00de1f6c72be7c9df5b41ea0b2b0f163c3c449a7a0",
+  "compile_time_red": "ownership_red.log",
+  "build_exit_code": 0,
+  "cbo_cases": 35,
+  "cbo_assertions": 536,
+  "cbo_exit_code": 0,
+  "cbo_log": "ownership_green.log",
+  "format_check_exit_code": 0,
+  "typos_check": "not_run_tool_unavailable",
+  "previous_runtime_regression": {
+    "manifest": "scheduler_verification.json",
+    "passed": 9319,
+    "require_skipped": 218,
+    "partially_skipped": 19,
+    "elapsed_seconds_rounded": 126
+  },
+  "verification_scope": "Full regression preceded the compile-time ownership restriction; after it, rebuilt all unittest dependencies and reran CBO tests. Final S2 integration regression still required."
+}

@@ -27,6 +27,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
@@ -359,8 +360,12 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		return result;
 	}
 
+	bool use_cbo = false;
 	if (logical_planner.properties.bound_all_parameters) {
-		logical_planner.Optimize();
+		use_cbo = CostBasedOptimizer::ShouldOptimize(*this, *logical_planner.plan);
+		if (!use_cbo) {
+			logical_planner.Optimize();
+		}
 	}
 	auto logical_plan = std::move(logical_planner.plan);
 	// extract the result column names from the plan
@@ -376,8 +381,15 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 	// Convert the logical query plan into a physical query plan.
 	{
 		auto physical_timer = profiler.StartTimer<MetricPhysicalPlannerTotalTime>();
-		PhysicalPlanGenerator physical_planner(*this);
-		result->physical_plan = physical_planner.Plan(std::move(logical_plan));
+		if (use_cbo) {
+			CostBasedOptimizerOptions options;
+			options.optional_work_limit = Settings::Get<DebugCboBudgetSetting>(*this);
+			CostBasedOptimizer optimizer(*logical_planner.binder, *this, options);
+			result->physical_plan = optimizer.Optimize(std::move(logical_plan));
+		} else {
+			PhysicalPlanGenerator physical_planner(*this);
+			result->physical_plan = physical_planner.Plan(std::move(logical_plan));
+		}
 	}
 	D_ASSERT(result->physical_plan);
 	return result;
@@ -524,8 +536,15 @@ unique_ptr<LogicalOperator> ClientContext::ExtractPlan(const string &query) {
 
 		plan = std::move(planner.plan);
 
-		Optimizer optimizer(*planner.binder, *this);
-		plan = optimizer.Optimize(std::move(plan));
+		if (CostBasedOptimizer::ShouldOptimize(*this, *plan)) {
+			CostBasedOptimizerOptions options;
+			options.optional_work_limit = Settings::Get<DebugCboBudgetSetting>(*this);
+			CostBasedOptimizer optimizer(*planner.binder, *this, options);
+			plan = optimizer.OptimizeLogicalForInspection(std::move(plan));
+		} else {
+			Optimizer optimizer(*planner.binder, *this);
+			plan = optimizer.Optimize(std::move(plan));
+		}
 
 		LogicalPlanVerifier::Verify(*this, *plan);
 		// the resolver checks the column references against the operator types, which the optimizer leaves stale

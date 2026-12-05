@@ -1,0 +1,10 @@
+Filters: [cbo_statistics]
+
+[0/4] (0%): CBO statistics retain unknown NDV and cache immutable source estimates
+[1/4] (25%): CBO statistics retain unknown NDV and cache immutable source estimates took 0.027s
+[2/4] (50%): CBO missing statistics remain unknown with a native fallback estimate took 0.014s
+[3/4] (75%): CBO statistics invalidate on Memo changes and respect stable group slots took 0.015s
+[4/4] (100%): CBO native statistics are query owned across transactions and data changes took 0.023s
+===============================================================================
+All tests passed (29 assertions in 4 test cases)
+

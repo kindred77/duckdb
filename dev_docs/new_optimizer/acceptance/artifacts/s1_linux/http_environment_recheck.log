@@ -1,0 +1,40 @@
+Filters: [http],[http_transport_manager],test/sql/logging/http_url_log_redaction.test,test/sql/logging/http_response_log_redaction.test
+
+[0/34] (0%): PUT requests retain their content type
+[1/34] (2%): PUT requests retain their content type took 0.000s
+[2/34] (5%): HTTP transport manager capacity and provider contracts took 0.068s
+[3/34] (8%): HTTP transport manager synchronous session API took 0.053s
+[4/34] (11%): Core extension downloads use managed HTTP transports took 9.759s
+[5/34] (14%): UPDATE EXTENSIONS does not send an etag to a moved repository took 4.751s
+[6/34] (17%): HTTP retries classify serialized errors without exception RTTI took 0.000s
+[7/34] (20%): A linked httplib client is the default HTTP provider took 0.015s
+[8/34] (23%): Extension downloads without an HTTP client took 0.016s
+[9/34] (26%): HTTP transport manager enforces enable_external_access took 0.044s
+[10/34] (29%): Extension downloads respect enable_external_access took 0.066s
+[11/34] (32%): HTTP retry back-off uses full jitter with a cap took 0.000s
+[12/34] (35%): Throttled HTTP retries keep at least half the back-off window took 0.000s
+[13/34] (38%): Retry-After header values parse as seconds or HTTP-dates took 0.000s
+[14/34] (41%): Retryable HTTP statuses are the transient ones took 0.000s
+[15/34] (44%): HTTP retry quota charges retries and refunds successes took 0.000s
+[16/34] (47%): HTTP retry quota is full again after the host was left alone took 0.000s
+[17/34] (50%): HTTP retry budget stops when the host quota is exhausted took 0.000s
+[18/34] (52%): HTTP retry quota is not drained by requests that get through after being throttled took 0.001s
+[19/34] (55%): HTTP retry budget charges the host of the request being retried took 0.000s
+[20/34] (58%): HTTP retry budget grants extra throttled retries unless retries are off took 0.000s
+[21/34] (61%): HTTP retry budget numbers every send of the operation took 0.000s
+[22/34] (64%): Core retries a final-looking status only when the provider says so took 0.000s
+[23/34] (67%): The coordinator's explicit outcome settles the host quota took 0.000s
+[24/34] (70%): An explicit outcome is settled once took 0.000s
+[25/34] (73%): A coordinator that validates after its loop owns the settlement took 0.000s
+[26/34] (76%): Corrected re-sends are bounded and stay within the advertised attempt bound took 0.000s
+[27/34] (79%): A returned transport error carries the quota exhaustion note where GetError reads it took 0.000s
+[28/34] (82%): A returned HTTP error with the quota exhaustion note still parses as the HTTP error took 0.000s
+[29/34] (85%): HTTPUtil hands out one retry quota per host and forgets the quietest took 0.001s
+[30/34] (88%): An empty quota does not refuse throttled retries when http_retry_quota_throttled is off took 0.000s
+[31/34] (91%): Throttled HTTP retries back off from http_retry_throttled_wait_ms took 0.125s
+[32/34] (94%): HTTP params take the throttled retry settings of the session took 0.019s
+[33/34] (97%): test/sql/logging/http_url_log_redaction.test took 7.080s
+[34/34] (100%): test/sql/logging/http_response_log_redaction.test took 1.676s
+===============================================================================
+All tests passed (2959 assertions in 34 test cases)
+

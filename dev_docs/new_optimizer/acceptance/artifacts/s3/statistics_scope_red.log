@@ -1,0 +1,34 @@
+Filters: [cbo_statistics]
+
+[0/11] (0%): CBO statistics retain unknown NDV and cache immutable source estimates
+[1/11] (9%): CBO statistics retain unknown NDV and cache immutable source estimates took 0.027s
+[2/11] (18%): CBO missing statistics remain unknown with a native fallback estimate took 0.015s
+[3/11] (27%): CBO statistics invalidate on Memo changes and respect stable group slots took 0.014s
+[4/11] (36%): CBO native statistics are query owned across transactions and data changes took 0.024s
+[5/11] (45%): CBO statistics reject Memo mutation inside a native metadata callback took 0.016s
+[6/11] (54%): CBO statistics preserve native internal metadata errors took 0.016s
+[7/11] (63%): CBO statistics reject changed native catalog snapshots took 0.018s
+[8/11] (72%): CBO statistics isolate real parameter queries and expire at query end took 0.022s
+[9/11] (81%): CBO native statistics respect transaction-local metadata visibility took 0.019s
+[10/11] (90%): CBO local statistics derive aggregate and order without estimating layout carriers took 0.020s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO width estimates include nested struct storage
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:315
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:329: FAILED:
+  REQUIRE( view.width_bytes >= 20 )
+with expansion:
+  0.0 >= 20
+
+
+[11/11] (100%): CBO width estimates include nested struct storage took 0.015s
+===============================================================================
+test cases: 11 | 10 passed | 1 failed
+assertions: 59 | 58 passed | 1 failed
+

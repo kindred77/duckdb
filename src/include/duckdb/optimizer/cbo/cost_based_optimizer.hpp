@@ -1,0 +1,66 @@
+#pragma once
+
+#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+
+namespace duckdb {
+class Binder;
+class PhysicalPlan;
+
+struct CostBasedOptimizerOptions {
+	idx_t optional_work_limit = 300000;
+	SearchEnvironment environment;
+	bool enable_pruning = true;
+};
+
+struct CostBasedOptimizerInfo {
+	bool had_incumbent = false;
+	bool search_finished = false;
+	bool physical_built = false;
+	SearchOutcome outcome = SearchOutcome::NO_FEASIBLE_PLAN;
+	idx_t logical_candidates = 0;
+	idx_t aggregate_candidates = 0;
+	idx_t join_candidates = 0;
+	idx_t selected_aggregate_alternatives = 0;
+	idx_t selected_join_alternatives = 0;
+	idx_t groups = 0;
+	idx_t expressions = 0;
+	idx_t contexts = 0;
+	idx_t initial_contexts = 0;
+	idx_t pruned_candidates = 0;
+	idx_t optional_work = 0;
+	idx_t mandatory_work = 0;
+	double incumbent_cost = 0;
+	double selected_cost = 0;
+	double planning_time_ms = 0;
+	double native_build_time_ms = 0;
+	vector<NativePhysicalImplementation> implementations;
+};
+
+//! One native bound tree to one fixed native execution plan.
+class CostBasedOptimizer {
+public:
+	CostBasedOptimizer(Binder &binder, ClientContext &context);
+	CostBasedOptimizer(Binder &binder, ClientContext &context, CostBasedOptimizerOptions options);
+	CostBasedOptimizer(const CostBasedOptimizer &) = delete;
+	CostBasedOptimizer &operator=(const CostBasedOptimizer &) = delete;
+	static bool CanOptimize(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth = 0);
+	static bool ShouldOptimize(ClientContext &context, const LogicalOperator &plan);
+	unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan);
+	unique_ptr<LogicalOperator> OptimizeLogicalForInspection(unique_ptr<LogicalOperator> plan);
+	const CostBasedOptimizerInfo &GetInfo() const;
+
+private:
+	NativeSelectedPlan SelectPlan(unique_ptr<LogicalOperator> plan);
+	NativeSelectedPlan SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth);
+	void CheckCurrent() const;
+
+private:
+	Binder &binder;
+	ClientContext &context;
+	CostBasedOptimizerOptions options;
+	CostBasedOptimizerInfo info;
+	bool running = false;
+	bool failed = false;
+	std::function<void()> validate_configuration;
+};
+} // namespace duckdb

@@ -1,7 +1,7 @@
 # S1：DuckDB 原生 Memo 验收
 
 - 分支：`cbo_20261204`；实施起点：`5d5214a88542edb39e3221dfb77829907ef682fc`。
-- 状态：实现、专项测试及独立整体审查完成；用户要求停止广泛回归并换机，阶段验收仍待回归。
+- 状态：阶段验收完成；已在 Linux 补齐 C++17 reldebug 构建、专项及完整默认回归。原 Windows 中断记录保留。
 - 范围：原生 Memo、快照、身份/输出映射和受控物化；生产优化链未切换，S2 未启动。
 - [执行记录](s1_progress.md)、[阶段计划](../implementation_plan.md)、[接口合同](../interface_contracts.md)。
 
@@ -9,7 +9,7 @@
 
 新增模块位于 `src/include/duckdb/optimizer/cbo/` 和 `src/optimizer/cbo/`；通过现有 object/unity 构建接入。表达式、逻辑节点、FunctionData、Catalog 引用、LogicalType、ColumnBinding、容器和所有权设施全部使用 DuckDB，未复制 ORCA operator/MD/GPOS 代码。
 
-`NativeOperatorSnapshot` 消费原生节点，保留局部参数并拆出 children；通过逐字段构造和原生 Expression/FunctionData/TableFilter Copy 获得独占物化节点，不调用 LogicalOperator 的序列化 Copy。Capture 先验证局部复制可用性，不能复制的 bind data 原样报错，Import 回滚本次已插入内容。
+`NativeOperatorSnapshot` 消费原生节点，保留局部参数并拆出 children；通过逐字段构造和原生 Expression/FunctionData/TableFilter Copy 获得独占物化节点，不调用 LogicalOperator 的序列化 Copy。CaptureOperator 先验证局部复制可用性，不能复制的 bind data 原样报错，InsertLogicalPlan 回滚本次已插入内容。
 
 已支持 dummy scan、projection、filter、cross product、普通 comparison join 和安全叶扫描。缺少 traits 的类型、join filter 构造状态、表入表出 GET 及含 opaque/live 状态的扫描明确拒绝；这不表示其余算子已完成迁移。scan 和 volatile/side effect 局部节点保留独立 occurrence，Merge 不得改变求值 occurrence 集合或相关引用作用域。
 
@@ -18,18 +18,18 @@
 | API | 当前语义 |
 | --- | --- |
 | `Memo(maximum_depth, maximum_nodes)` | 默认深度 1000、组/单次物化节点上限 100000；都是显式边界，不能当 S2 搜索预算或墙钟 deadline。 |
-| `Import(unique_ptr<LogicalOperator>) -> GroupId` | 输入为一个查询作用域内、尚未 positional binding 的合法原生树；检查支持范围、解析类型，再按语义导入。失败撤销本次新增组/表达式及索引。 |
-| `NativeOperatorSnapshot::Capture(...)` | 输入须已解析类型；返回只读局部快照与独占 native children，便于适配器分开提交。 |
-| `Insert(snapshot, child_groups) -> MemoInsertion` | 同时返回 canonical GroupId 和稳定 GroupExpressionId；输入 child ID 的原边界须与快照的 bindings/types 一致。 |
-| `Canonical(group)` | 返回当前代表组；ID 是会话内强类型索引，不跨 Memo/查询复用。 |
-| `Merge(left, right, right_to_left_slots)` | 调用方已证明关系等价；映射按两个参数 ID 的原始逻辑 slot 给出，空映射表示原始 slot 恒等对应。内部转换至 canonical 当前布局后再合并；重复合并须与已建立的列关系一致。验证类型、双射、重复绑定、scope、occurrence、循环；失败恢复别名/映射/索引。 |
-| `OutputBindings(group)` / `OutputSlots(group)` | 前者为 canonical 实际原生输出；后者将所请求原始组的 slot 映射到该输出，涵盖别名链及子组布局变化。 |
-| `Materialize(group)` | 物化 canonical 组自身的原始代表表达式及其子组，返回独占原生树，按映射改写本层深度零引用/投影 map；不进行成本选择。 |
-| `Expressions(group)` / `Snapshot(id)` / `Children(id)` | 取得组内稳定表达式 ID、只读局部 payload 和原边界 child ID；快照不是可供旧 mutable pass 操作的完整树。 |
-| `Version()` | 插入或成功合并后递增；失败合并不改变逻辑版本。内部 binding epoch 单独控制布局缓存失效。 |
-| `GroupCount()` / `ExpressionCount()` | 已分配稳定 ID 的数量；合并后保留旧组作为别名，不代表 canonical 组数量。 |
+| `InsertLogicalPlan(unique_ptr<LogicalOperator>) -> GroupId` | 输入为一个查询作用域内、尚未 positional binding 的合法原生树；检查支持范围、解析类型，再按语义导入。失败撤销本次新增组/表达式及索引。 |
+| `NativeOperatorSnapshot::CaptureOperator(...)` | 输入须已解析类型；返回只读局部快照与独占 native children，便于适配器分开提交。 |
+| `InsertGroupExpression(snapshot, child_groups) -> MemoInsertion` | 同时返回 canonical GroupId 和稳定 GroupExpressionId；输入 child ID 的原边界须与快照的 bindings/types 一致。 |
+| `ResolveGroup(group)` | 返回当前代表组；ID 是会话内强类型索引，不跨 Memo/查询复用。 |
+| `MergeGroups(left, right, right_to_left_slots)` | 调用方已证明关系等价；映射按两个参数 ID 的原始逻辑 slot 给出，空映射表示原始 slot 恒等对应。内部转换至 canonical 当前布局后再合并；重复合并须与已建立的列关系一致。验证类型、双射、重复绑定、scope、occurrence、循环；失败恢复别名/映射/索引。 |
+| `GetOutputBindings(group)` / `GetOutputSlotMapping(group)` | 前者为 canonical 实际原生输出；后者将所请求原始组的 slot 映射到该输出，涵盖别名链及子组布局变化。 |
+| `ExtractLogicalPlan(group)` | 物化 canonical 组自身的原始代表表达式及其子组，返回独占原生树，按映射改写本层深度零引用/投影 map；不进行成本选择。 |
+| `GetGroupExpressions(group)` / `GetOperatorSnapshot(id)` / `GetChildGroups(id)` | 取得组内稳定表达式 ID、只读局部 payload 和原边界 child ID；快照不是可供旧 mutable pass 操作的完整树。 |
+| `GetVersion()` | 插入或成功合并后递增；失败合并不改变逻辑版本。内部 binding epoch 单独控制布局缓存失效。 |
+| `GetGroupCount()` / `GetExpressionCount()` | 已分配稳定 ID 的数量；合并后保留旧组作为别名，不代表 canonical 组数量。 |
 
-S2 使用表达式 ID 枚举、原生视图、child ID 及显式输出映射，不依赖 vector 地址或树指针。对外结果 names/types 仍由原生 Planner 保留；Materialize 的 canonical 输出与原输入不同时，调用方必须使用 OutputSlots，不把映射丢掉。
+S2 使用表达式 ID 枚举、原生视图、child ID 及显式输出映射，不依赖 vector 地址或树指针。对外结果 names/types 仍由原生 Planner 保留；ExtractLogicalPlan 的 canonical 输出与原输入不同时，调用方必须使用 GetOutputSlotMapping，不把映射丢掉。
 
 ## 验证
 
@@ -52,8 +52,18 @@ S2 使用表达式 ID 枚举、原生视图、child ID 及显式输出映射，�
 - [x] Memo 不变量和原生往返测试通过且有最终日志。
 - [x] 源码格式与增量依赖检查通过。
 - [x] 独立整体审查的重要问题关闭。
-- [ ] 广泛回归实际执行并记录完整结论。
-- [ ] 文档、源文件/二进制身份和未测范围一致。
+- [x] 广泛回归实际执行并记录完整结论。
+- [x] 文档、源文件/二进制身份和未测范围一致。
+
+## Linux 续做验收
+
+新机器在 `build/reldebug` 使用 GCC 13、C++17、RelWithDebInfo 和 core_functions/parquet/json/icu 构建，692 步编译及默认 all 测试扩展目标均退出 0。交接中的 8 个源码/构建文件哈希全部相同；615 条 C++ 命令都使用 C++17，真实 Memo 源码/头文件依赖和临时修改源文件 mtime 的干跑重编译已核实。
+
+`[cbo]` 25 用例/487 断言通过；历史 remote COPY、旧格式 metadata、malformed RLE 三项分别以 10、240、75 断言通过。仅说明本机未复现，不据此判断 Windows 失败归因。
+
+默认回归最终退出码 0，9309 个用例通过、218 个 require 跳过、19 个部分跳过，耗时 124 秒；8 workers、每批 10、600 秒超时视为失败、零重试。原首次失败暴露缺少测试扩展和继承代理 URL 的环境问题，完整保留失败记录；补齐默认 all 目标，在任务子进程中移除代理变量后，34 个 HTTP 定向用例/2959 断言以及全量默认回归通过。未修改产品 HTTP 行为或放宽测试。
+
+原始日志、命令、编译/二进制身份、跳过明细和失败记录见 [Linux 证据](artifacts/s1_linux/README.md)。该验收覆盖当前 Linux 配置和历史 MSVC 专项范围，不外推 sanitizer、强制断言、全部扩展或其他平台通过。用户已授权后续按顺序推进至 S4。
 
 ## 换机续做
 

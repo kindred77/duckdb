@@ -1,0 +1,40 @@
+Filters: [cbo_cost_search]
+
+[0/15] (0%): CBO native cost records work bytes and additive child costs
+[1/15] (6%): CBO native cost records work bytes and additive child costs took 0.000s
+[2/15] (13%): CBO hash cost retains fixed build direction and group state took 0.000s
+[3/15] (20%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[4/15] (26%): CBO cost resource rejection and spill remain explicit took 0.000s
+[5/15] (33%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s
+[6/15] (40%): CBO cost lower bounds are monotone for fixed resources took 0.000s
+[7/15] (46%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s
+[8/15] (53%): CBO cost cannot spill mandatory resident state took 0.000s
+[9/15] (60%): CBO nested-loop cost includes materialized build rows took 0.000s
+[10/15] (66%): CBO cost arithmetic saturates without infinite estimates took 0.000s
+[11/15] (73%): CBO aggregate cost requires explicit nonempty group state took 0.000s
+[12/15] (80%): CBO blocking startup includes completed child work and data movement took 0.000s
+[13/15] (86%): CBO unary cost profiles preserve lower bounds and child feasibility took 0.000s
+[14/15] (93%): CBO repeated work scales local work once and preserves peak state took 0.000s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO zero estimated rows do not prove unknown retained state is empty
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:305
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:325: FAILED:
+  REQUIRE_FALSE( unknown.feasible )
+with expansion:
+  !true
+with message:
+  operation := 3
+
+
+[15/15] (100%): CBO zero estimated rows do not prove unknown retained state is empty took 0.000s
+===============================================================================
+test cases:  15 |  14 passed | 1 failed
+assertions: 108 | 107 passed | 1 failed
+

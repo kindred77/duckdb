@@ -1,0 +1,55 @@
+{
+  "status": "passed",
+  "binary_sha256": "4c9be65cbd708fcba2f83763b554fb8e9539aae87eb73aa86aa8309bc32511bf",
+  "sources": {
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp": "cd2bcedc2a682a101688fd9494a71ea77c5468381f9dee87038511cfc519aa33",
+    "src/include/duckdb/optimizer/cbo/search_scheduler.hpp": "0dcfc2339c2d7f13c873924d791eee01d8ca9900a8fcad5dd18e5ab57e5490cc",
+    "src/include/duckdb/optimizer/cbo/rule_registry.hpp": "8ec540e02b8864073c641b5df315ee4a7dca6c4d043d4a5485f63ba3e6dd131c",
+    "src/include/duckdb/optimizer/cbo/memo.hpp": "c9ae5a9167f9e4975c17a6b3ab8c41edaae663bbf7ceb594125a2d363db539fd",
+    "src/include/duckdb/optimizer/cbo/native_operator_view.hpp": "3b9cab386bb951dabd5bf4692a89dbbebac1c04141870b9f0d5c3a7c5c76a919",
+    "src/optimizer/cbo/memo.cpp": "b1c72e8d21f770b5e9586c5d5e7d86efada34a5774b236a903f4c053d31b9fee",
+    "src/optimizer/cbo/rule_registry.cpp": "20be6fb4003d9e44b87644ec2b9a2c2b0ffdf37da5bfcbd7640aa1f4464c669c",
+    "src/optimizer/cbo/native_operator_view.cpp": "99283828db13ff8533ad6b6a332edfaf3618bac13cbeabafec9ee29c20df6d60",
+    "src/optimizer/cbo/search_scheduler.cpp": "e998ef797ea8594ecbb611948fb1ca7bfc6ce57340d31907ec6e57552e2e85f0",
+    "src/optimizer/cbo/native_rule_adapter.cpp": "c457d0c5c1c19578454b4abe45166a7b189586a461eb0c14ade3b02998a5ff23",
+    "src/optimizer/cbo/CMakeLists.txt": "79aa3f29fc769f899f359fe8ecfcafe5cefbe22a6e43fd348111bf0b802ae5c7",
+    "test/optimizer/CMakeLists.txt": "3bb2a0829e5dfe7252b1e59bdcdd183e282010a16c5a2e95e7158ea9cbcffb5c",
+    "test/optimizer/cbo_scheduler.cpp": "5b0af1bc901dd1b051fb0125936dec1b7f8c6b0a8e311b080d66aa737443d884",
+    "test/optimizer/cbo_memo.cpp": "b1417c506bb769f9fba296ab4e52b8c27be79e8dfee5e81eba036809abb884c9",
+    "test/optimizer/cbo_rules.cpp": "1ed19e5bc4f3b40123d4eafde0a940d5ea420bba4dbb695adff96bfb3efeffc0"
+  },
+  "cbo": {
+    "cases": 63,
+    "assertions": 736,
+    "exit_code": 0,
+    "log": "registry_final_green.log"
+  },
+  "excluded_test_source": false,
+  "command": [
+    "python3",
+    "scripts/ci/run_tests.py",
+    "--workers",
+    "8",
+    "--batch-size",
+    "10",
+    "--batch-timeout",
+    "600",
+    "--timeout-policy",
+    "fail",
+    "--max-retries",
+    "0",
+    "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest"
+  ],
+  "removed_proxy_env_names": [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY"
+  ],
+  "exit_code": 0,
+  "elapsed_seconds": 131.211,
+  "sources_unchanged": true,
+  "binary_unchanged": true
+}

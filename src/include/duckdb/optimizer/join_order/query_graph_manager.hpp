@@ -45,6 +45,8 @@ public:
 	bool Build(JoinOrderOptimizer &optimizer, LogicalOperator &op);
 	//! Prepare an inner-join region without mutating or enumerating its plan.
 	bool BuildForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op);
+	//! Prepare native edges and conflict rules without rewriting or selecting a winner.
+	bool BuildForEnumeration(RelationStatsExtractor &extractor, LogicalOperator &op);
 	optional<RelationStats> CombineRelationStats(const vector<ColumnBinding> &bindings,
 	                                             const vector<RelationStats> &relation_stats,
 	                                             idx_t root_cardinality) const;

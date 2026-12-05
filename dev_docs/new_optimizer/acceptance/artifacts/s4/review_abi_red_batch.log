@@ -1,0 +1,26 @@
+Filters: "test/sql/index/art/scan/test_art_prepared_scan.test","test/sql/extensions/quack_peeling.test","test/sql/extensions/sqlite_alter_table_add_pk.test","test/sql/extensions/load_use_extension_one_query.test","test/fuzzer/sqlsmith/window-rows-overflow.test","test/extension/test_table_in_out_named_args.test","test/extension/consistent_semicolon_extension_parse.test","test/extension/load_extension.test","test/extension/test_loadable_grammar_extension.test","test/extension/local_extension_coverage.test"
+
+[0/10] (0%): test/sql/index/art/scan/test_art_prepared_scan.test
+[1/10] (10%): test/sql/index/art/scan/test_art_prepared_scan.test took 0.039s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/sql/extensions/quack_peeling.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46: FAILED:
+  {Unknown expression after the reported line}
+due to a fatal error condition:
+  SIGSEGV - Segmentation violation signal
+  
+build/reldebug/test/unittest(+0x18d617d) [0x5c3f6022117d]
+  /lib/x86_64-linux-gnu/libc.so.6(+0x45330) [0x7e27b4445330]
+
+===============================================================================
+test cases:  2 |  1 passed | 1 failed
+assertions: 12 | 11 passed | 1 failed
+

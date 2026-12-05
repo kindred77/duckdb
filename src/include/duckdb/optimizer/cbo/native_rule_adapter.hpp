@@ -1,0 +1,82 @@
+#pragma once
+
+#include "duckdb/common/optional.hpp"
+#include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
+#include "duckdb/optimizer/cbo/search_scheduler.hpp"
+
+namespace duckdb {
+
+class Optimizer;
+
+struct RuleId : public TypedIndex<RuleId> {
+	using TypedIndex::TypedIndex;
+};
+
+class MemoPattern {
+public:
+	static MemoPattern CreateGroupPattern();
+	static MemoPattern CreateJoinRegionPattern();
+	bool IsFullySpecified() const;
+	static MemoPattern CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children = {});
+
+private:
+	friend class NativeMemoMatcher;
+	bool group_leaf = true;
+	bool join_region = false;
+	bool allow_scan = false;
+	LogicalOperatorType type = LogicalOperatorType::LOGICAL_INVALID;
+	vector<MemoPattern> children;
+};
+
+struct MemoBinding {
+	GroupId group;
+	GroupExpressionId expression;
+	idx_t memo_version = 0;
+	vector<MemoBinding> children;
+};
+
+enum class MemoMatchResult : uint8_t { COMPLETED, STOPPED, BUDGET_EXHAUSTED };
+
+class NativeRuleAdapter {
+public:
+	//! Prepare an owned, fresh input after mandatory lowering and pre-optimizer hooks.
+	static unique_ptr<LogicalOperator> NormalizeInput(Optimizer &optimizer, unique_ptr<LogicalOperator> plan,
+	                                                  SearchBudget &budget);
+	//! Callbacks may stage candidates, but must not mutate the Memo during enumeration.
+	static MemoMatchResult EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
+	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,
+	                                         idx_t maximum_depth = 1000);
+};
+
+struct NativeCandidateRecord {
+	RuleId rule;
+	GroupExpressionId source;
+	GroupId target;
+	MemoInsertion insertion;
+	vector<idx_t> output_mapping;
+	idx_t memo_version;
+	bool invalidates_all;
+};
+
+class NativeCandidateSink {
+public:
+	NativeCandidateSink(Memo &memo, SearchBudget &budget);
+	NativeCandidateSink(const NativeCandidateSink &) = delete;
+	NativeCandidateSink &operator=(const NativeCandidateSink &) = delete;
+	NativeCandidateSink(NativeCandidateSink &&) = delete;
+	NativeCandidateSink &operator=(NativeCandidateSink &&) = delete;
+	optional<MemoInsertion> InsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+	                                        unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
+	                                        vector<idx_t> output_mapping = {});
+	optional<MemoInsertion> InsertPlanCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+	                                            NativeCandidatePlan candidate, vector<idx_t> output_mapping = {});
+	const vector<NativeCandidateRecord> &GetCandidateRecords() const;
+
+private:
+	Memo &memo;
+	SearchBudget &budget;
+	vector<NativeCandidateRecord> records;
+};
+
+} // namespace duckdb

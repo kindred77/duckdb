@@ -1,0 +1,5 @@
+Checking files listed in /home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s4/collation_format_files.txt
+src/optimizer/cbo/physical_candidate.cpp
+src/optimizer/cbo/native_plan_selection.cpp
+test/optimizer/cbo_plan_selection.cpp
+Passed format-check

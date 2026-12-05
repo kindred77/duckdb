@@ -1,0 +1,31 @@
+-- Found Python3: /usr/bin/python3 (found version "3.12.3") found components: Interpreter 
+-- The C compiler identification is GNU 13.3.0
+-- The CXX compiler identification is GNU 13.3.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE  
+-- Looking for fdatasync
+-- Looking for fdatasync - found
+-- Found Git: /usr/bin/git (found version "2.43.0") 
+-- git hash 5d895fe822, version v2.1.0-dev95019, extension folder 5d895fe822
+-- Build workers: compile= link_release=4 link_non_release=2
+-- Extensions will be deployed to: /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/repository
+-- Load extension 'core_functions' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 5d895fe822
+-- Load extension 'parquet' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 5d895fe822
+-- Load extension 'json' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 5d895fe822
+-- Load extension 'icu' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 5d895fe822
+-- Linked into DuckDB: extensions [core_functions, parquet, json, icu], capabilities [httplib, loadable_extensions, local_extension_repository]
+-- DuckDB CLI Release architecture flags: -march=x86-64-v3 -mtune=generic
+-- Configuring done (2.9s)
+-- Generating done (0.1s)
+-- Build files have been written to: /home/kindred/mywork/projects/cpp/duckdb/build/reldebug

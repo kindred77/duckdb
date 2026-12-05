@@ -1,0 +1,7 @@
+Filters: [cbo_sql_driver]
+
+[0/1] (0%): CBO native rule SQL corpus executes selected complete plans
+[1/1] (100%): CBO native rule SQL corpus executes selected complete plans took 0.064s
+===============================================================================
+All tests passed (71 assertions in 1 test case)
+

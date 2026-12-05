@@ -1,0 +1,58 @@
+//===----------------------------------------------------------------------===//
+//                         DuckDB
+//
+// duckdb/execution/native_physical_plan_builder.hpp
+//
+//===----------------------------------------------------------------------===//
+
+#pragma once
+
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/planner/logical_operator.hpp"
+
+namespace duckdb {
+class ClientContext;
+class LogicalDependencyList;
+class PhysicalOperator;
+class PhysicalPlan;
+class PhysicalPlanGenerator;
+
+enum class NativePhysicalImplementation : uint8_t {
+	TABLE_SCAN,
+	DUMMY_SCAN,
+	FILTER,
+	PROJECTION,
+	HASH_JOIN,
+	NESTED_LOOP_JOIN,
+	HASH_AGGREGATE,
+	UNGROUPED_AGGREGATE,
+	ORDER,
+	EXPLAIN,
+	PREPARE,
+	COLUMN_DATA_SCAN,
+	STREAMING_LIMIT
+};
+
+struct NativePhysicalPlanRecipe {
+	vector<idx_t> path;
+	NativePhysicalImplementation implementation;
+};
+
+//! Constructs an already selected graph using the native planner's arena and lifecycle.
+class NativePhysicalPlanBuilder {
+	friend class PhysicalPlanGenerator;
+
+public:
+	static bool IsSupported(const LogicalOperator &op, NativePhysicalImplementation implementation, idx_t child_count);
+	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<LogicalOperator> logical,
+	                                     const vector<NativePhysicalPlanRecipe> &recipes,
+	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);
+
+private:
+	reference_map_t<LogicalOperator, NativePhysicalImplementation> implementations;
+
+private:
+	void Validate(ClientContext &context, LogicalOperator &logical, const vector<NativePhysicalPlanRecipe> &recipes);
+	PhysicalOperator &CreatePlan(PhysicalPlanGenerator &generator, LogicalOperator &op) const;
+};
+} // namespace duckdb

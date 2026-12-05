@@ -1,0 +1,24 @@
+Filters: CBO nested width overflow*
+
+[0/1] (0%): CBO nested width overflow saturates to a finite estimate
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO nested width overflow saturates to a finite estimate
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:339
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:359: FAILED:
+  REQUIRE( std::isfinite(view.width_bytes) )
+with expansion:
+  false
+
+
+[1/1] (100%): CBO nested width overflow saturates to a finite estimate took 0.028s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 1 | 1 failed
+

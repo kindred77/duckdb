@@ -1,0 +1,14 @@
+Filters: [cbo_physical_candidates]
+
+[0/8] (0%): CBO native candidate legality agrees with fixed construction
+[1/8] (12%): CBO native candidate legality agrees with fixed construction took 0.031s
+[2/8] (25%): CBO native seed is registered before optional quota and survives zero budget took 0.023s
+[3/8] (37%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.015s
+[4/8] (50%): CBO native join cost selection changes with source cardinality took 0.018s
+[5/8] (62%): CBO native registration preserves a seed at optional budget boundaries took 0.016s
+[6/8] (75%): CBO native recipe identity is immutable and rejects stale Memo versions took 0.019s
+[7/8] (87%): CBO native canonical output columns survive typed slot permutations took 0.015s
+[8/8] (100%): CBO native ordered child requests map projection output slots took 0.018s
+===============================================================================
+All tests passed (408 assertions in 8 test cases)
+

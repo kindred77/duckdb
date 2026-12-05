@@ -16,8 +16,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExplain &op) {
 	bool single_plan = renderer && renderer->RendersSinglePlan();
 	bool analyze = op.explain_type == ExplainType::EXPLAIN_ANALYZE;
 	// render the optimized logical plan before physical planning consumes it - but only when it will be shown
-	string logical_plan_opt;
-	if (!analyze && !single_plan) {
+	string logical_plan_opt = op.logical_plan_opt;
+	if (!analyze && !single_plan && logical_plan_opt.empty()) {
 		logical_plan_opt = op.children[0]->ToString(context, op.format);
 	}
 	auto &plan = CreatePlan(*op.children[0]);

@@ -1,0 +1,8 @@
+Filters: [cbo_physical_builder]
+
+[0/2] (0%): CBO builder constructs the fixed join algorithm without legacy reselection
+[1/2] (50%): CBO builder constructs the fixed join algorithm without legacy reselection took 0.030s
+[2/2] (100%): CBO builder rejects incomplete or mismatched recipes before construction took 0.016s
+===============================================================================
+All tests passed (7 assertions in 2 test cases)
+

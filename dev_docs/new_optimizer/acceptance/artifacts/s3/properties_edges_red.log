@@ -1,0 +1,43 @@
+Filters: [cbo_properties]
+
+[0/8] (0%): CBO properties require available typed output slots
+[1/8] (12%): CBO properties require available typed output slots took 0.000s
+[2/8] (25%): CBO order properties compare prefix direction nulls collation and scope took 0.000s
+[3/8] (37%): CBO correlation and rescan properties retain independent capabilities took 0.000s
+[4/8] (50%): CBO topology distinguishes hosts from workers and distribution identities took 0.000s
+[5/8] (62%): CBO property enforcement needs registered local capabilities took 0.000s
+[6/8] (75%): CBO property enforcement never invents a remote exchange took 0.000s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO sort enforcement derives its own replay capabilities
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_properties.cpp:149
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_properties.cpp:158: FAILED:
+  REQUIRE_FALSE( EnforceProperties(required, derived, topology, capabilities).feasible )
+with expansion:
+  !true
+
+
+[7/8] (87%): CBO sort enforcement derives its own replay capabilities took 0.000s-------------------------------------------------------------------------------
+CBO order enforcement cannot synthesize a missing key
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_properties.cpp:161
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_properties.cpp:168: FAILED:
+  REQUIRE_FALSE( EnforceProperties(required, derived, topology, capabilities).feasible )
+due to unexpected exception with message:
+  {"exception_type":"Invalid Input","exception_message":"Derived order refers
+  to a missing output slot"}
+
+
+[8/8] (100%): CBO order enforcement cannot synthesize a missing key took 0.000s
+===============================================================================
+test cases:  8 |  6 passed | 2 failed
+assertions: 40 | 38 passed | 2 failed
+

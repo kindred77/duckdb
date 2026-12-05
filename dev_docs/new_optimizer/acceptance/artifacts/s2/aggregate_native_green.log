@@ -1,0 +1,22 @@
+Filters: *
+
+[0/12] (0%): test/optimizer/partial_aggregate_precomputation.test
+[1/12] (8%): test/optimizer/partial_aggregate_precomputation.test took 0.155s
+[2/12] (16%): test/optimizer/partial_aggregate_pushdown.test took 0.978s
+[3/12] (25%): test/optimizer/partial_aggregate_pushdown_exported_state.test took 0.630s
+[4/12] (33%): test/optimizer/partial_aggregate_pushdown_exported_state_overflow.test took 0.038s
+[5/12] (41%): test/optimizer/partial_aggregate_pushdown_exported_state_star_join.test took 0.020s
+[6/12] (50%): test/optimizer/partial_aggregate_pushdown_serialized_plan.test took 0.026s
+[7/12] (58%): test/optimizer/partial_aggregate_pushdown_throwing_argument.test took 0.100s
+[8/12] (66%): test/optimizer/partial_aggregate_pushdown_wide_decimal.test took 0.035s
+[9/12] (75%): test/optimizer/partial_aggregate_selective_join.test took 0.036s
+[10/12] (83%): test/optimizer/partial_aggregate_selective_join_plan.test took 0.033s
+[11/12] (91%): test/optimizer/partial_aggregate_uncertain_domain.test took 0.186s
+[12/12] (100%): test/optimizer/partial_aggregate_uncertain_domain_plan.test took 0.116s
+=========================================================================
+All tests passed (1 skipped test, 2725 assertions in 11 test cases)
+
+
+Skipped tests for the following reasons:
+mode skip "This optimization is currently disabled due to issues with rowgroup reordering": 2
+require tpcds: 1

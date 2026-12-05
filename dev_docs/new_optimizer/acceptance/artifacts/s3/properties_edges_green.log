@@ -1,0 +1,14 @@
+Filters: [cbo_properties]
+
+[0/8] (0%): CBO properties require available typed output slots
+[1/8] (12%): CBO properties require available typed output slots took 0.000s
+[2/8] (25%): CBO order properties compare prefix direction nulls collation and scope took 0.000s
+[3/8] (37%): CBO correlation and rescan properties retain independent capabilities took 0.000s
+[4/8] (50%): CBO topology distinguishes hosts from workers and distribution identities took 0.000s
+[5/8] (62%): CBO property enforcement needs registered local capabilities took 0.000s
+[6/8] (75%): CBO property enforcement never invents a remote exchange took 0.000s
+[7/8] (87%): CBO sort enforcement derives its own replay capabilities took 0.000s
+[8/8] (100%): CBO order enforcement cannot synthesize a missing key took 0.000s
+===============================================================================
+All tests passed (40 assertions in 8 test cases)
+

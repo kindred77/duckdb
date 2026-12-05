@@ -1,0 +1,10 @@
+Filters: [cbo_extraction]
+
+[0/4] (0%): CBO representative IDs follow merged group identity
+[1/4] (25%): CBO representative IDs follow merged group identity took 0.000s
+[2/4] (50%): CBO final logical extraction does not require optional quota took 0.028s
+[3/4] (75%): CBO final extraction rejects a selection from a foreign equivalence group took 0.017s
+[4/4] (100%): CBO full-query extraction composes aggregate and join alternatives took 0.036s
+===============================================================================
+All tests passed (30 assertions in 4 test cases)
+

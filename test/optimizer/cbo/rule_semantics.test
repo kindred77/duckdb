@@ -1,0 +1,145 @@
+# name: test/optimizer/cbo/rule_semantics.test
+# description: Native CBO rule composition, also run by the CBO SQL integration driver
+# group: [optimizer]
+
+statement ok
+CREATE TABLE cf(k INTEGER,v INTEGER,s VARCHAR,p STRUCT(a INTEGER,b INTEGER[]));
+
+statement ok
+INSERT INTO cf VALUES (1,10,'10',{'a':1,'b':[1,NULL]}),(1,20,'20',{'a':2,'b':[2]}),(2,NULL,NULL,NULL),(NULL,7,'7',{'a':7,'b':[]}),(99,100,'bad',NULL);
+
+statement ok
+CREATE TABLE cd(k INTEGER);
+
+statement ok
+INSERT INTO cd VALUES (1),(1),(2),(NULL);
+
+statement ok
+CREATE TABLE cr(k INTEGER,v VARCHAR);
+
+statement ok
+INSERT INTO cr VALUES (1,'x'),(2,'y');
+
+statement ok
+CREATE TABLE cs(k INTEGER);
+
+statement ok
+INSERT INTO cs VALUES (1),(1),(2);
+
+query II
+SELECT d.k,sum(f.v) FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k ORDER BY 1;
+----
+1	60
+2	NULL
+
+query I
+SELECT count(*) FROM cf f JOIN cd d ON f.k=d.k;
+----
+5
+
+query IIT
+SELECT q.k,q.total,r.v FROM (SELECT d.k,sum(f.v) total FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k) q JOIN (SELECT a.k,a.v FROM cr a JOIN cs b ON a.k=b.k) r ON q.k=r.k ORDER BY ALL;
+----
+1	60	x
+1	60	x
+2	NULL	y
+
+query II
+SELECT d.k,list_sum(list_transform(list(f.p),lambda x: x.a)) FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k ORDER BY 1;
+----
+1	6
+2	NULL
+
+query II
+SELECT d.k,sum(CAST(f.s AS INTEGER)) FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k ORDER BY 1;
+----
+1	60
+2	NULL
+
+query II
+SELECT d.k,sum(DISTINCT f.v) FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k ORDER BY 1;
+----
+1	30
+2	NULL
+
+query II
+SELECT d.k,sum(f.v) FILTER (WHERE f.v>10) FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k ORDER BY 1;
+----
+1	40
+2	NULL
+
+query I
+SELECT count(*) FROM cf a JOIN cf b ON a.k=b.k;
+----
+6
+
+query II
+SELECT f.k,(SELECT sum(d.k) FROM cd d WHERE d.k=f.k) FROM cf f ORDER BY f.k NULLS LAST,f.v;
+----
+1	2
+1	2
+2	2
+99	NULL
+NULL	NULL
+
+query II
+SELECT sum(abs(f.v)),sum(sign(f.v)) FROM cf f JOIN cd d ON f.k=d.k;
+----
+60	4
+
+query III
+SELECT count(*),min(r)>=0,max(r)<1 FROM (SELECT random() r FROM cf f JOIN cd d ON f.k=d.k) t;
+----
+5	true	true
+
+statement ok
+CREATE TABLE cwa(k VARCHAR,v INTEGER);
+
+statement ok
+INSERT INTO cwa VALUES ('A',5),('b',7),(NULL,9);
+
+statement ok
+CREATE TABLE cwb(k VARCHAR);
+
+statement ok
+INSERT INTO cwb VALUES ('a'),('B');
+
+query TI
+SELECT a.k,sum(a.v) FROM cwa a JOIN cwb b ON a.k COLLATE nocase=b.k COLLATE nocase GROUP BY a.k ORDER BY a.k;
+----
+A	5
+b	7
+
+query II
+SELECT d.k,sum(f.v) FROM cf f JOIN cd d ON f.k IS NOT DISTINCT FROM d.k GROUP BY d.k ORDER BY 1 NULLS LAST;
+----
+1	60
+2	NULL
+NULL	7
+
+query II
+SELECT d.k,sum(f.v) FROM cf f JOIN cd d ON f.k<d.k GROUP BY d.k ORDER BY 1;
+----
+2	30
+
+statement ok
+SET disabled_optimizers='partial_aggregate_pushdown,join_order';
+
+query II
+SELECT d.k,sum(f.v) FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k ORDER BY 1;
+----
+1	60
+2	NULL
+
+statement ok
+RESET disabled_optimizers;
+
+query II
+SELECT d.k,sum(f.v) FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k ORDER BY 1 LIMIT 1 OFFSET 1;
+----
+2	NULL
+
+statement error
+SELECT sum(CAST(s AS INTEGER)) FROM cf;
+----
+Could not convert string

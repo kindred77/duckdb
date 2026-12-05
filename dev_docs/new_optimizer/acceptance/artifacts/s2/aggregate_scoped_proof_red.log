@@ -1,0 +1,31 @@
+Filters: CBO aggregate generation does not expose overflow*
+
+[0/1] (0%): CBO aggregate generation does not expose overflow from rows discarded by the join
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO aggregate generation does not expose overflow from rows discarded by the
+join
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:135
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:161: FAILED:
+  CHECK( search.GetCandidateRecords().empty() )
+with expansion:
+  false
+
+Query failed with message: Out of Range Error: Overflow in HUGEINT addition: 170141183460469231731687303715884105727 + 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:166: FAILED:
+  REQUIRE( NO_FAIL((*result)) )
+with expansion:
+  false
+
+
+[1/1] (100%): CBO aggregate generation does not expose overflow from rows discarded by the join took 0.096s
+===============================================================================
+test cases:  1 |  0 passed | 1 failed
+assertions: 16 | 14 passed | 2 failed
+

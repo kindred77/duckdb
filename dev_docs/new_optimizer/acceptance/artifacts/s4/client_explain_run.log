@@ -1,0 +1,48 @@
+Filters: [cbo_client]
+
+[0/4] (0%): CBO development setting selects the actual client compiler before legacy RBO
+[1/4] (25%): CBO development setting selects the actual client compiler before legacy RBO took 0.037s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO client EXPLAIN reports the same selected physical algorithm
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:48
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:58: FAILED:
+  REQUIRE( plan.find("NESTED_LOOP_JOIN") != string::npos )
+with expansion:
+  18446744073709551615 (0xffffffffffffffff)
+  !=
+  18446744073709551615 (0xffffffffffffffff)
+with message:
+  ╭─ Nested Loop Join ────────────╮
+  │ Join Type: INNER              │
+  │ Conditions: k = k             │
+  │ ~0 rows                       │
+  ╰───────────────┬────────�-
+  ��──────╯
+                  ├───────────────────-
+  ───────────────╮
+  ╭─ Seq Scan
+  ────┴───────────────╮  ╭─ Seq
+  Scan ────┴───────────────╮
+  │ Table: memory.main.cc_explain │  │ Table: memory.main.cc_explain │
+  │ Type: Sequential Scan         │  │ Type: Sequential Scan         │
+  │ ~0 rows                       │  │ ~0 rows                       │
+  ╰────────────────────────�-
+  ��──────╯
+  ╰────────────────────────�-
+  ��──────╯
+
+
+[2/4] (50%): CBO client EXPLAIN reports the same selected physical algorithm took 0.021s
+[3/4] (75%): CBO client cached PREPARE keeps the chosen algorithm and parameter values took 0.018s
+[4/4] (100%): CBO client rebinds data source prepares and supports logical inspection took 0.020s
+===============================================================================
+test cases:  4 |  3 passed | 1 failed
+assertions: 42 | 41 passed | 1 failed
+

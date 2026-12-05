@@ -1,0 +1,45 @@
+Filters: [cbo_physical_candidates]
+
+[0/11] (0%): CBO native candidate legality agrees with fixed construction
+[1/11] (9%): CBO native candidate legality agrees with fixed construction took 0.032s
+[2/11] (18%): CBO native seed is registered before optional quota and survives zero budget took 0.021s
+[3/11] (27%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.014s
+[4/11] (36%): CBO native join cost selection changes with source cardinality took 0.021s
+[5/11] (45%): CBO native registration preserves a seed at optional budget boundaries took 0.020s
+[6/11] (54%): CBO native recipe identity is immutable and rejects stale Memo versions took 0.016s
+[7/11] (63%): CBO native canonical output columns survive typed slot permutations took 0.016s
+[8/11] (72%): CBO native ordered child requests map projection output slots took 0.015s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO native candidates accept unused available outer bindings
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:262
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:276: FAILED:
+  REQUIRE( plan )
+with expansion:
+  {?}
+
+
+[9/11] (81%): CBO native candidates accept unused available outer bindings took 0.014s-------------------------------------------------------------------------------
+CBO native ordered seed uses an already registered logical order
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:282
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:298: FAILED:
+  REQUIRE_FALSE( plan->enforcer )
+with expansion:
+  !true
+
+
+[10/11] (90%): CBO native ordered seed uses an already registered logical order took 0.016s
+[11/11] (100%): CBO native unknown memory and interruption cannot turn into fallback success took 0.019s
+===============================================================================
+test cases:  11 |   9 passed | 2 failed
+assertions: 415 | 413 passed | 2 failed
+

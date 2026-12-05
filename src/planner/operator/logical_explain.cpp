@@ -60,15 +60,29 @@ unique_ptr<LogicalOperator> LogicalExplain::CreateSQLResult(ClientContext &conte
 			throw NotImplementedException({{"sql_export_unsupported", "true"}}, message);
 		}
 	}
+	vector<pair<string, string>> entries;
+	if (exported.IsSuccess()) {
+		entries.emplace_back("sql", FormatSQL(exported.GetValue().query->ToString()));
+	}
+	return CreateResult(context, table_index, entries);
+}
+
+unique_ptr<LogicalOperator> LogicalExplain::CreateResult(ClientContext &context, TableIndex table_index,
+                                                         const vector<pair<string, string>> &entries) {
 	vector<LogicalType> result_types {LogicalType::VARCHAR, LogicalType::VARCHAR};
 	auto collection =
 	    make_uniq<ColumnDataCollection>(context, result_types, ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR);
-	if (exported.IsSuccess()) {
-		auto sql = FormatSQL(exported.GetValue().query->ToString());
-		DataChunk chunk;
-		chunk.Initialize(Allocator::Get(context), result_types);
-		chunk.data[0].Append(Value("sql"));
-		chunk.data[1].Append(Value(sql));
+	DataChunk chunk;
+	chunk.Initialize(Allocator::Get(context), result_types);
+	for (auto &entry : entries) {
+		chunk.data[0].Append(Value(entry.first));
+		chunk.data[1].Append(Value(entry.second));
+		if (chunk.size() == STANDARD_VECTOR_SIZE) {
+			collection->Append(chunk);
+			chunk.Reset();
+		}
+	}
+	if (chunk.size()) {
 		collection->Append(chunk);
 	}
 	return make_uniq<LogicalColumnDataGet>(table_index, std::move(result_types), std::move(collection));

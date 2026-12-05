@@ -1,0 +1,35 @@
+[0/1] Re-running CMake...
+-- git hash 5d895fe822, version v2.1.0-dev95019, extension folder 5d895fe822
+-- Build workers: compile= link_release=4 link_non_release=2
+-- Extensions will be deployed to: /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/repository
+-- Load extension 'core_functions' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 5d895fe822
+-- Load extension 'parquet' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 5d895fe822
+-- Load extension 'json' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 5d895fe822
+-- Load extension 'icu' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 5d895fe822
+-- Linked into DuckDB: extensions [core_functions, parquet, json, icu], capabilities [httplib, loadable_extensions, local_extension_repository]
+-- DuckDB CLI Release architecture flags: -march=x86-64-v3 -mtune=generic
+-- Configuring done (2.2s)
+-- Generating done (0.1s)
+-- Build files have been written to: /home/kindred/mywork/projects/cpp/duckdb/build/reldebug
+[1/9] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_candidates.dir/ub_test_cbo_physical_candidates.cpp.o
+[2/9] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_builder.dir/ub_test_cbo_physical_builder.cpp.o
+[3/9] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+FAILED: src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o 
+/usr/bin/c++ -DDUCKDB -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAIN_LIBRARY -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -MD -MT src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o -MF src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o.d -o src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/types/string_type.hpp:17,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/types/date.hpp:13,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/type_util.hpp:12,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/types/hugeint.hpp:12,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/operator/comparison_operators.hpp:14,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/storage/statistics/base_statistics.hpp:12,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/planner/operator/logical_aggregate.hpp:14,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo.cpp:3,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/types/hash.hpp: In instantiation of ‘duckdb::hash_t duckdb::Hash(T) [with T = std::__cxx11::basic_string<char>; hash_t = long unsigned int]’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:102:33:   required from here
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/types/hash.hpp:53:29: error: invalid ‘static_cast’ from type ‘std::__cxx11::basic_string<char>’ to type ‘uint32_t’ {aka ‘unsigned int’}
+   53 |         return MurmurHash32(static_cast<uint32_t>(value));
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+[4/9] Building CXX object src/execution/physical_plan/CMakeFiles/duckdb_physical_plan.dir/ub_duckdb_physical_plan.cpp.o
+[5/9] Building CXX object src/execution/CMakeFiles/duckdb_execution.dir/ub_duckdb_execution.cpp.o
+ninja: build stopped: subcommand failed.

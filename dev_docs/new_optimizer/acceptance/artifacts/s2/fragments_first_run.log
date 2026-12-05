@@ -1,0 +1,10 @@
+Filters: [cbo_fragments]
+
+[0/4] (0%): CBO owned fragments copy only explicit bindings and reuse leaf groups
+[1/4] (25%): CBO owned fragments copy only explicit bindings and reuse leaf groups took 0.038s
+[2/4] (50%): CBO owned fragments preserve aliases and permuted output coordinates took 0.024s
+[3/4] (75%): CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction took 0.018s
+[4/4] (100%): CBO owned fragments reject stale state and replaced native boundaries took 0.048s
+===============================================================================
+All tests passed (32 assertions in 4 test cases)
+

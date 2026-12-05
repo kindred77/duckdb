@@ -21,6 +21,9 @@ public:
 	explicit PartialAggregatePushdown(Optimizer &optimizer);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
+	//! Transform one owned aggregate-over-join fragment without profitability thresholds.
+	//! The caller discards the fragment if generation fails.
+	bool TryGenerateSingleSideCandidate(unique_ptr<LogicalOperator> &op);
 
 private:
 	//! Inline projection chains between the aggregate and comparison join.
@@ -31,7 +34,7 @@ private:
 	//! Pre-aggregate count on the non-preserved side of a LEFT or RIGHT join.
 	bool TryOwnerOuterCountPushdown(unique_ptr<LogicalOperator> &op);
 	//! One-sided eager group-by: push a partial aggregate (via state export) below the join on one side only.
-	bool TryPushdownAggregate(unique_ptr<LogicalOperator> &op);
+	bool TryPushdownAggregate(unique_ptr<LogicalOperator> &op, bool apply_heuristics = true);
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override;
 
 private:

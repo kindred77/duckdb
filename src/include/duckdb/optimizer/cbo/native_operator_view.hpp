@@ -13,14 +13,14 @@ struct CapturedNativeOperator {
 
 class NativeOperatorSnapshot {
 public:
-	static CapturedNativeOperator Capture(unique_ptr<LogicalOperator> node);
-	static void Validate(const LogicalOperator &node);
-	unique_ptr<LogicalOperator> CloneForMaterialization() const;
-	const LogicalOperator &Operator() const;
-	const vector<ColumnBinding> &Bindings() const;
-	const vector<vector<ColumnBinding>> &ChildBindings() const;
-	const vector<vector<LogicalType>> &ChildTypes() const;
-	bool RequiresOccurrence() const;
+	static CapturedNativeOperator CaptureOperator(unique_ptr<LogicalOperator> node);
+	static void ValidateSupportedOperator(const LogicalOperator &node);
+	unique_ptr<LogicalOperator> CopyOperatorWithoutChildren() const;
+	const LogicalOperator &GetOperator() const;
+	const vector<ColumnBinding> &GetOutputBindings() const;
+	const vector<vector<ColumnBinding>> &GetChildOutputBindings() const;
+	const vector<vector<LogicalType>> &GetChildOutputTypes() const;
+	bool RequiresSeparateEvaluation() const;
 
 private:
 	unique_ptr<LogicalOperator> node;

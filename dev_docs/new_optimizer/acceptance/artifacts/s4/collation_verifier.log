@@ -1,0 +1,72 @@
+{
+  "status": "passed",
+  "binary_sha256": "932e129cfd3c215473a32c3450317474df91a8dc02bfa67d346abee7bc8e321e",
+  "removed_proxy_env_names": [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY"
+  ],
+  "checks": {
+    "format": {
+      "command": [
+        "/home/kindred/mywork/projects/cpp/duckdb/.cache/prepare-venv/bin/python",
+        "scripts/format.py",
+        "--noconfirm",
+        "--skip-typos",
+        "--files-from",
+        "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s4/collation_format_files.txt"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.19,
+      "summaries": []
+    },
+    "diff": {
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.02,
+      "summaries": []
+    },
+    "cbo": {
+      "command": [
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+        "[cbo]"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 3.08,
+      "summaries": [
+        "All tests passed (3753 assertions in 199 test cases)"
+      ]
+    },
+    "default": {
+      "command": [
+        "python3",
+        "scripts/ci/run_tests.py",
+        "--workers",
+        "8",
+        "--batch-size",
+        "10",
+        "--batch-timeout",
+        "600",
+        "--timeout-policy",
+        "fail",
+        "--max-retries",
+        "0",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 122.88,
+      "summaries": [
+        "ran tests: 9483 passed, 218 skipped (19 partially) in 123s"
+      ]
+    }
+  },
+  "sources_unchanged": true,
+  "binary_unchanged": true
+}

@@ -1,0 +1,42 @@
+Filters: [cbo_physical_candidates],[cbo_optimizer]
+
+[0/19] (0%): CBO native candidate legality agrees with fixed construction
+[1/19] (5%): CBO native candidate legality agrees with fixed construction took 0.029s
+[2/19] (10%): CBO native seed is registered before optional quota and survives zero budget took 0.022s
+[3/19] (15%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.017s
+[4/19] (21%): CBO native join cost selection changes with source cardinality took 0.020s
+[5/19] (26%): CBO native registration preserves a seed at optional budget boundaries took 0.018s
+[6/19] (31%): CBO native recipe identity is immutable and rejects stale Memo versions took 0.018s
+[7/19] (36%): CBO native canonical output columns survive typed slot permutations took 0.016s
+[8/19] (42%): CBO native ordered child requests map projection output slots took 0.014s
+[9/19] (47%): CBO native candidates accept unused available outer bindings took 0.017s
+[10/19] (52%): CBO native ordered seed uses an already registered logical order took 0.015s
+[11/19] (57%): CBO native unknown memory and interruption cannot turn into fallback success took 0.023s
+[12/19] (63%): CBO native recipes expire with their query statistics took 0.016s
+[13/19] (68%): CBO native aggregate profiles size declared state without constructing operators took 0.020s
+[14/19] (73%): CBO native projection registration work grows linearly with column count took 0.016s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO native comparison key work charges both input cardinalities
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:427
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:447: FAILED:
+  REQUIRE( candidate.cost.extra_cpu_work == 33 )
+with expansion:
+  2.0 == 33
+
+
+[15/19] (78%): CBO native comparison key work charges both input cardinalities took 0.018s
+[16/19] (84%): CBO unified native optimizer returns an executable zero quota incumbent took 0.014s
+[17/19] (89%): CBO unified search compares aggregate transformations with physical implementations took 0.023s
+[18/19] (94%): CBO unified optimizer distinguishes budget without plan from complete infeasibility took 0.019s
+[19/19] (100%): CBO unsupported native input is rejected before entering search took 0.016s
+===============================================================================
+test cases:  19 |  18 passed | 1 failed
+assertions: 487 | 486 passed | 1 failed
+

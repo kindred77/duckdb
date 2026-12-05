@@ -1,0 +1,9 @@
+Filters: [cbo_traits]
+
+[0/3] (0%): CBO aggregate snapshots preserve grouping semantics and ownership
+[1/3] (33%): CBO aggregate snapshots preserve grouping semantics and ownership took 0.001s
+[2/3] (66%): CBO order and limit snapshots distinguish all modifiers took 0.000s
+[3/3] (100%): CBO aggregate order and limit round trips retain SQL results took 0.064s
+===============================================================================
+All tests passed (64 assertions in 3 test cases)
+

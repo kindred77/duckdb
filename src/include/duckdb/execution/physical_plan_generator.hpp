@@ -21,6 +21,7 @@
 
 namespace duckdb {
 class ClientContext;
+class NativePhysicalPlanBuilder;
 class ColumnDataCollection;
 class PipelineBroadcastExchange;
 class PhysicalRecursiveCTEStateScan;
@@ -79,8 +80,11 @@ private:
 
 //! The physical plan generator generates a physical execution plan from a logical query plan.
 class PhysicalPlanGenerator {
+	friend class NativePhysicalPlanBuilder;
+
 public:
 	explicit PhysicalPlanGenerator(ClientContext &context);
+	PhysicalPlanGenerator(ClientContext &context, const NativePhysicalPlanBuilder &builder);
 	~PhysicalPlanGenerator();
 
 	LogicalDependencyList dependencies;
@@ -111,6 +115,7 @@ public:
 	static bool UseBatchIndex(ClientContext &context, PhysicalOperator &plan);
 	//! Whether or not we should preserve insertion order for executing the given sink
 	static bool PreserveInsertionOrder(ClientContext &context, PhysicalOperator &plan);
+	static void ValidateLimitOffsetOrder(ClientContext &context, LogicalLimit &op, PhysicalOperator &plan);
 	//! The order preservation type of the given operator decided by recursively looking at its children
 	static OrderPreservationType OrderPreservationRecursive(PhysicalOperator &op);
 	//! Determine whether a child has a single value partitioning for the given expressions.
@@ -209,6 +214,7 @@ protected:
 
 private:
 	ClientContext &context;
+	optional_ptr<const NativePhysicalPlanBuilder> selected_builder;
 	unique_ptr<PhysicalPlan> physical_plan;
 	reference_set_t<const PhysicalOperator> non_repeatable_operators;
 

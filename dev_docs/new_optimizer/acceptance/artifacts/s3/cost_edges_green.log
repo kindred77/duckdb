@@ -1,0 +1,27 @@
+Filters: [cbo_cost_search],[cbo_statistics]
+
+[0/21] (0%): CBO statistics retain unknown NDV and cache immutable source estimates
+[1/21] (4%): CBO statistics retain unknown NDV and cache immutable source estimates took 0.027s
+[2/21] (9%): CBO missing statistics remain unknown with a native fallback estimate took 0.016s
+[3/21] (14%): CBO statistics invalidate on Memo changes and respect stable group slots took 0.015s
+[4/21] (19%): CBO native statistics are query owned across transactions and data changes took 0.023s
+[5/21] (23%): CBO statistics reject Memo mutation inside a native metadata callback took 0.014s
+[6/21] (28%): CBO statistics preserve native internal metadata errors took 0.019s
+[7/21] (33%): CBO statistics reject changed native catalog snapshots took 0.017s
+[8/21] (38%): CBO statistics isolate real parameter queries and expire at query end took 0.025s
+[9/21] (42%): CBO native statistics respect transaction-local metadata visibility took 0.018s
+[10/21] (47%): CBO local statistics derive aggregate and order without estimating layout carriers took 0.021s
+[11/21] (52%): CBO width estimates include nested struct storage took 0.015s
+[12/21] (57%): CBO nested width overflow saturates to a finite estimate took 0.017s
+[13/21] (61%): CBO native cost records work bytes and additive child costs took 0.000s
+[14/21] (66%): CBO hash cost retains fixed build direction and group state took 0.000s
+[15/21] (71%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[16/21] (76%): CBO cost resource rejection and spill remain explicit took 0.000s
+[17/21] (80%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s
+[18/21] (85%): CBO cost lower bounds are monotone for fixed resources took 0.000s
+[19/21] (90%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s
+[20/21] (95%): CBO cost cannot spill mandatory resident state took 0.000s
+[21/21] (100%): CBO nested-loop cost includes materialized build rows took 0.000s
+===============================================================================
+All tests passed (129 assertions in 21 test cases)
+

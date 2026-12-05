@@ -1,0 +1,25 @@
+Filters: CBO incumbent construction keeps*
+
+[0/1] (0%): CBO incumbent construction keeps its registered child seed after optional optimization
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO incumbent construction keeps its registered child seed after optional
+optimization
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:684
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:720: FAILED:
+  REQUIRE( incumbent )
+with expansion:
+  {?}
+
+
+[1/1] (100%): CBO incumbent construction keeps its registered child seed after optional optimization took 0.027s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 2 | 1 passed | 1 failed
+

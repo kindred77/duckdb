@@ -1,0 +1,7 @@
+Checking files listed in build/s2_format_files.txt
+src/include/duckdb/optimizer/cbo/search_scheduler.hpp
+src/optimizer/cbo/search_scheduler.cpp
+test/optimizer/cbo_scheduler.cpp
+src/optimizer/cbo/CMakeLists.txt
+test/optimizer/CMakeLists.txt
+Passed format-check

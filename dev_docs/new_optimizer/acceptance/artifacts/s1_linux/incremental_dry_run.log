@@ -1,0 +1,2 @@
+ninja: Entering directory `build/reldebug'
+[1/1] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o

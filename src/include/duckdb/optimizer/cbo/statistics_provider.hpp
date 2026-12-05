@@ -1,0 +1,71 @@
+#pragma once
+
+#include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cbo/search_scheduler.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+
+namespace duckdb {
+
+class Catalog;
+
+enum class StatisticsSource : uint8_t { UNKNOWN, NATIVE_SOURCE, NATIVE_ESTIMATE };
+
+struct StatisticsVersion {
+	idx_t session;
+	idx_t transaction;
+	idx_t query;
+	idx_t parameters;
+	idx_t memo;
+	bool operator==(const StatisticsVersion &other) const;
+};
+
+struct NativeColumnStatistics {
+	LogicalType type;
+	optional_idx distinct_count;
+	//! Query-owned immutable native NULL/range/nested metadata, when supplied.
+	shared_ptr<const BaseStatistics> statistics;
+};
+
+struct NativeStatisticsView {
+	StatisticsSource source = StatisticsSource::UNKNOWN;
+	optional_idx rows;
+	//! Inline tuple storage estimate; variable payload bytes are not known from type alone.
+	double width_bytes = 0;
+	bool has_variable_width = false;
+	RelationStats relation;
+	vector<NativeColumnStatistics> columns;
+	idx_t GetEstimatedRows() const;
+};
+
+//! Synchronous query-scoped estimates. No cross-query cache or mutable Memo payload access.
+class NativeStatisticsProvider {
+public:
+	NativeStatisticsProvider(ClientContext &context, const Memo &memo, SearchBudget &budget,
+	                         idx_t parameter_version = 0);
+	NativeStatisticsProvider(const NativeStatisticsProvider &) = delete;
+	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
+	StatisticsVersion GetVersion();
+	NativeStatisticsView GetGroupStatistics(GroupId group);
+	NativeStatisticsView GetExpressionStatistics(GroupExpressionId expression);
+
+private:
+	struct CatalogVersion {
+		reference<Catalog> catalog;
+		optional_idx version;
+	};
+	void CheckCurrent();
+	NativeStatisticsView DeriveExpression(GroupExpressionId expression, idx_t depth);
+	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
+	void CaptureCatalogs();
+
+private:
+	ClientContext &context;
+	const Memo &memo;
+	SearchBudget &budget;
+	StatisticsVersion version;
+	vector<CatalogVersion> catalogs;
+	unordered_map<idx_t, NativeStatisticsView> cache;
+};
+
+} // namespace duckdb

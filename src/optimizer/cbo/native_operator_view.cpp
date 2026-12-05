@@ -1,5 +1,8 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -8,7 +11,7 @@
 
 namespace duckdb {
 
-static vector<unique_ptr<Expression>> CopyMemoExpressions(const vector<unique_ptr<Expression>> &source) {
+static vector<unique_ptr<Expression>> CopyExpressions(const vector<unique_ptr<Expression>> &source) {
 	vector<unique_ptr<Expression>> result;
 	for (auto &expression : source) {
 		result.push_back(expression->Copy());
@@ -16,12 +19,15 @@ static vector<unique_ptr<Expression>> CopyMemoExpressions(const vector<unique_pt
 	return result;
 }
 
-void NativeOperatorSnapshot::Validate(const LogicalOperator &node) {
+void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &node) {
 	switch (node.type) {
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+	case LogicalOperatorType::LOGICAL_LIMIT:
 		return;
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = node.Cast<LogicalGet>();
@@ -43,8 +49,8 @@ void NativeOperatorSnapshot::Validate(const LogicalOperator &node) {
 	}
 }
 
-CapturedNativeOperator NativeOperatorSnapshot::Capture(unique_ptr<LogicalOperator> node) {
-	Validate(*node);
+CapturedNativeOperator NativeOperatorSnapshot::CaptureOperator(unique_ptr<LogicalOperator> node) {
+	ValidateSupportedOperator(*node);
 	CapturedNativeOperator result;
 	result.snapshot = make_uniq<NativeOperatorSnapshot>();
 	result.snapshot->bindings = node->GetColumnBindings();
@@ -54,11 +60,28 @@ CapturedNativeOperator NativeOperatorSnapshot::Capture(unique_ptr<LogicalOperato
 	}
 	result.children = std::move(node->children);
 	result.snapshot->node = std::move(node);
-	result.snapshot->CloneForMaterialization();
+	result.snapshot->CopyOperatorWithoutChildren();
 	return result;
 }
 
-unique_ptr<LogicalOperator> NativeOperatorSnapshot::CloneForMaterialization() const {
+static BoundLimitNode CopyLimitNode(const BoundLimitNode &source) {
+	switch (source.Type()) {
+	case LimitNodeType::UNSET:
+		return BoundLimitNode();
+	case LimitNodeType::CONSTANT_VALUE:
+		return BoundLimitNode::ConstantValue(source.GetConstantValue());
+	case LimitNodeType::CONSTANT_PERCENTAGE:
+		return BoundLimitNode::ConstantPercentage(source.GetConstantPercentage());
+	case LimitNodeType::EXPRESSION_VALUE:
+		return BoundLimitNode::ExpressionValue(source.GetValueExpression().Copy());
+	case LimitNodeType::EXPRESSION_PERCENTAGE:
+		return BoundLimitNode::ExpressionPercentage(source.GetPercentageExpression().Copy());
+	default:
+		throw InternalException("Unknown limit node type in Memo snapshot");
+	}
+}
+
+unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren() const {
 	unique_ptr<LogicalOperator> result;
 	switch (node->type) {
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
@@ -76,6 +99,40 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CloneForMaterialization() co
 		result = make_uniq<LogicalCrossProduct>(nullptr, nullptr);
 		result->children.clear();
 		break;
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+		auto &source = node->Cast<LogicalAggregate>();
+		auto aggregate =
+		    make_uniq<LogicalAggregate>(source.group_index, source.aggregate_index, vector<unique_ptr<Expression>> {});
+		aggregate->groupings_index = source.groupings_index;
+		aggregate->groups = CopyExpressions(source.groups);
+		aggregate->grouping_sets = source.grouping_sets;
+		aggregate->grouping_functions = source.grouping_functions;
+		for (auto &stats : source.group_stats) {
+			aggregate->group_stats.push_back(stats ? make_uniq<BaseStatistics>(stats->Copy()) : nullptr);
+		}
+		aggregate->distinct_validity = source.distinct_validity;
+		aggregate->preserve_input_order = source.preserve_input_order;
+		result = std::move(aggregate);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_ORDER_BY: {
+		auto &source = node->Cast<LogicalOrder>();
+		vector<BoundOrderByNode> orders;
+		for (auto &order : source.orders) {
+			orders.push_back(order.Copy());
+		}
+		auto order = make_uniq<LogicalOrder>(std::move(orders));
+		order->projection_map = source.projection_map;
+		result = std::move(order);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_LIMIT: {
+		auto &source = node->Cast<LogicalLimit>();
+		auto limit = make_uniq<LogicalLimit>(CopyLimitNode(source.limit_val), CopyLimitNode(source.offset_val));
+		limit->unpruned_offset = source.unpruned_offset;
+		result = std::move(limit);
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &source = node->Cast<LogicalComparisonJoin>();
 		auto join = make_uniq<LogicalComparisonJoin>(source.join_type);
@@ -83,7 +140,7 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CloneForMaterialization() co
 		join->left_projection_map = source.left_projection_map;
 		join->right_projection_map = source.right_projection_map;
 		join->mark_types = source.mark_types;
-		join->duplicate_eliminated_columns = CopyMemoExpressions(source.duplicate_eliminated_columns);
+		join->duplicate_eliminated_columns = CopyExpressions(source.duplicate_eliminated_columns);
 		join->delim_flipped = source.delim_flipped;
 		for (auto &condition : source.conditions) {
 			join->conditions.push_back(condition.Copy());
@@ -113,7 +170,7 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CloneForMaterialization() co
 		get->extra_info.total_files = source.extra_info.total_files;
 		get->extra_info.filtered_files = source.extra_info.filtered_files;
 		if (source.extra_info.file_filter_expressions) {
-			get->extra_info.file_filter_expressions = CopyMemoExpressions(*source.extra_info.file_filter_expressions);
+			get->extra_info.file_filter_expressions = CopyExpressions(*source.extra_info.file_filter_expressions);
 		}
 		if (source.extra_info.sample_options) {
 			get->extra_info.sample_options = source.extra_info.sample_options->Copy();
@@ -134,30 +191,30 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CloneForMaterialization() co
 	default:
 		throw InternalException("Unsupported captured Memo node");
 	}
-	result->expressions = CopyMemoExpressions(node->expressions);
+	result->expressions = CopyExpressions(node->expressions);
 	result->types = node->types;
 	result->estimated_cardinality = node->estimated_cardinality;
 	result->has_estimated_cardinality = node->has_estimated_cardinality;
 	return result;
 }
 
-const LogicalOperator &NativeOperatorSnapshot::Operator() const {
+const LogicalOperator &NativeOperatorSnapshot::GetOperator() const {
 	return *node;
 }
 
-const vector<ColumnBinding> &NativeOperatorSnapshot::Bindings() const {
+const vector<ColumnBinding> &NativeOperatorSnapshot::GetOutputBindings() const {
 	return bindings;
 }
 
-const vector<vector<ColumnBinding>> &NativeOperatorSnapshot::ChildBindings() const {
+const vector<vector<ColumnBinding>> &NativeOperatorSnapshot::GetChildOutputBindings() const {
 	return child_bindings;
 }
 
-const vector<vector<LogicalType>> &NativeOperatorSnapshot::ChildTypes() const {
+const vector<vector<LogicalType>> &NativeOperatorSnapshot::GetChildOutputTypes() const {
 	return child_types;
 }
 
-bool NativeOperatorSnapshot::RequiresOccurrence() const {
+bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
 	return node->type == LogicalOperatorType::LOGICAL_GET || node->HasVolatileExpressions() || node->HasSideEffects();
 }
 

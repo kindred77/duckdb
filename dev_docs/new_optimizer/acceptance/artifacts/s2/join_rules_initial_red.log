@@ -1,0 +1,20 @@
+In file included from /home/kindred/mywork/projects/cpp/duckdb/test/include/catch.hpp:11,
+                 from /home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp:1:
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____0()’:
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp:51:23: error: ‘class duckdb::QueryGraphManager’ has no member named ‘BuildForEnumeration’; did you mean ‘BuildForEstimation’?
+   51 |         REQUIRE(graph.BuildForEnumeration(extractor, *plan));
+      |                       ^~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp:51:23: error: ‘class duckdb::QueryGraphManager’ has no member named ‘BuildForEnumeration’; did you mean ‘BuildForEstimation’?
+   51 |         REQUIRE(graph.BuildForEnumeration(extractor, *plan));
+      |                       ^~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp:51:23: error: ‘class duckdb::QueryGraphManager’ has no member named ‘BuildForEnumeration’; did you mean ‘BuildForEstimation’?
+   51 |         REQUIRE(graph.BuildForEnumeration(extractor, *plan));
+      |                       ^~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____2()’:
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp:77:9: error: ‘RegisterNativeJoinRules’ was not declared in this scope
+   77 |         RegisterNativeJoinRules(registry);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____4()’:
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_join_rules.cpp:144:9: error: ‘RegisterNativeJoinRules’ was not declared in this scope
+  144 |         RegisterNativeJoinRules(registry);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~

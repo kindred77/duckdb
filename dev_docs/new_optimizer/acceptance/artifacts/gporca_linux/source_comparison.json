@@ -1,0 +1,366 @@
+[
+  {
+    "file": "CMakeLists.txt",
+    "expected": "5b8f57e44a4532576e63a9b77b7262fe260c010b5943b25f752bf28bc3ce74f8",
+    "actual": "5b8f57e44a4532576e63a9b77b7262fe260c010b5943b25f752bf28bc3ce74f8",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/CMakeLists.txt",
+    "expected": "62dbf027ebe6464fb286774955d2b94b0fcff02bdd7bbaf27be495a8d7cfacf9",
+    "actual": "4abf9699f20a5fdfe42e0ea5a759c3a2a0b741cd364d83e775537b3768bb39f2",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/include/gpopt/base/CFunctionCapability.h",
+    "expected": "9715ba6732891e90f5d9ae6ba688fea1bbd114cf28c80c894b27c4425ef1bbda",
+    "actual": null,
+    "matches": false
+  },
+  {
+    "file": "libgpopt/include/gpopt/base/COptCtxt.h",
+    "expected": "5defc7811553e76ff24c7bc2c56f974c07bcdb63cb95d7827abc4258007539c9",
+    "actual": "5defc7811553e76ff24c7bc2c56f974c07bcdb63cb95d7827abc4258007539c9",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/include/gpopt/base/CTypeCapability.h",
+    "expected": "e48e3c961601139d95fe219f55e92bf88e62c6119191a75505638137e18d855e",
+    "actual": "9b2a81bb0d49e4be75f85cc811d763068e6a616c89020639e36d77ed73d30524",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/include/gpopt/optimizer/COptimizerConfig.h",
+    "expected": "9833478ecb2fcf633150df015e393a79f80fd4f0931d9fd6ae920f0ac2ab9eb4",
+    "actual": "01617281116a7d922be77d5cf0f9a23b0dc74bd32eca3ab93451976906ec5010",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/include/gpopt/optimizer/CPhysicalPlanContract.h",
+    "expected": "00c894847a4cc12fc042ed81e5677fef7352648029295b3315fc3f3ba9bb16d5",
+    "actual": "b1ed8b92fcfbcdfc380f9e39ed03c7b964c0c1bf212592646e5fe3957c5a8ce0",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/include/gpopt/search/CGroup.h",
+    "expected": "9949757c55bfcc21c675df4c29b45190a8a8da1d3e49104c51bf92733ee9eee5",
+    "actual": "d7f536d99c5dbf8d3dc8c803740da2d4a91457e270ea2ebd37f7bdc42c1da889",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/include/gpopt/search/CGroupExpression.h",
+    "expected": "8cbcf43e53af08d98a101bcaca6fbbfc98d44ec0508a11e605b9cc7133e88321",
+    "actual": "f8b3d16d61ab74e49426862da053a51a063bcceeb46d9857adde997d592a1122",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/base/CAutoOptCtxt.cpp",
+    "expected": "688ac84387ba76cf6dfc18d65557cec3da33fc595d4f873867066838cfe8b643",
+    "actual": "688ac84387ba76cf6dfc18d65557cec3da33fc595d4f873867066838cfe8b643",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/src/base/CCostContext.cpp",
+    "expected": "36811b3bb816620aeb9bae6742dcbd1f26f7710622db19cc3842c434d277e1f7",
+    "actual": "79610d1b2edb2bbf233c2b1bad06a37f7894cbc688366fafebcdb6b67a4fe65d",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/base/CDrvdPropPlan.cpp",
+    "expected": "b0e048445e279c4b556fc70d4a3f914aef4dbad67734194cde463ca68e033ddb",
+    "actual": "925ddb64a68d9c684ec1c691a0fd415136e217668ad4a57702becda8ee8f9052",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/base/CDrvdPropRelational.cpp",
+    "expected": "461bd1cb3ee9100440a828b9ee1d55a80de1d8295fff3f8dafa6a41b5e721ed7",
+    "actual": "461bd1cb3ee9100440a828b9ee1d55a80de1d8295fff3f8dafa6a41b5e721ed7",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/src/base/CDrvdPropScalar.cpp",
+    "expected": "f1a4a0865deb0bcd7ef12b8360557e897dd056dcf5d24c3b556b8f32dbb544ba",
+    "actual": "f1a4a0865deb0bcd7ef12b8360557e897dd056dcf5d24c3b556b8f32dbb544ba",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/src/base/CEnfdDistribution.cpp",
+    "expected": "86878c96d720b768c15889545f8ab89998fd53fad2d5b2e9f3378878bacbfced",
+    "actual": "86878c96d720b768c15889545f8ab89998fd53fad2d5b2e9f3378878bacbfced",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/src/base/CEnfdOrder.cpp",
+    "expected": "6ed5a8b5f22cb347c3f3b65970a85d6ccb8bdb9159abcb17102422983ca869ce",
+    "actual": "0d5da2e5770ca091856fc40f49ec1c91c493c5c487e5c166f833ce8c7bd31f23",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/base/CEnfdRewindability.cpp",
+    "expected": "d8b8e56b3a904bb892e51bf9c85b961fae6954716dd1c85160fd43463e7c6a64",
+    "actual": "d8b8e56b3a904bb892e51bf9c85b961fae6954716dd1c85160fd43463e7c6a64",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/src/base/CFunctionCapability.cpp",
+    "expected": "a0e4cbd5354c755bbf6c9841b22ac5f2af340b2e1bc80bccef460f64a2fe33ec",
+    "actual": null,
+    "matches": false
+  },
+  {
+    "file": "libgpopt/src/base/COptimizationContext.cpp",
+    "expected": "8009e672e47457396d1c8c903b917c8becc8434f1fab8498b0eb73b77c0ca40c",
+    "actual": "e2d658e0f359ce195ba69f3574a30c9c3290c29d1cbb0d8256544396671136f7",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/base/CReqdPropPlan.cpp",
+    "expected": "25f405235eca67ce0a4c525a96aedd6eb2a09c54fc0fe584203f53c8dc3d563c",
+    "actual": "25f405235eca67ce0a4c525a96aedd6eb2a09c54fc0fe584203f53c8dc3d563c",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/src/base/CTypeCapability.cpp",
+    "expected": "cef7d5c2a2ec419c78c0386d85797643794c1e47e8a52bec8a6873edb556a25f",
+    "actual": "87e6687d25f859b95bb519d8d36230ef581fdadbd980b8efc85eb8f46613d3f7",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/cost/CCostModelGPDB.cpp",
+    "expected": "521459b3308878ed7d9bc9d8e27a6273ba47eccb1cb626dd97644066b487aebf",
+    "actual": "50760ac2d6aa9d902df591fa179bd24f21d2ee373f5fbd4abbb84bdd025df388",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/engine/CEngine.cpp",
+    "expected": "e5914f3a5499931b280008d8f4cab9def0f9f8abd6b4c5a5d27c7e666ca2bcba",
+    "actual": "4a357fce71932bb2880902b5cfa524e958e31585717b8857708547409ff92e01",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/engine/CPartialPlan.cpp",
+    "expected": "593befecd3daae279b5106d44b7a37e5e2168b25b0d0088a52c4019d9f357cfd",
+    "actual": "fac95ca48f34d441dca036be865f5e1167ea06552a7a5f3fc518b0e683f4115b",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/metadata/CPlanningFacts.cpp",
+    "expected": "4939ac883cd1cc84f371447d5fc019c2b4bfcf7f3def6756817960786c2bb546",
+    "actual": "aa86e8a7e0dbdf586797d73e3262af0c782cd948b742853e677511f1a6adbda6",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/optimizer/COptimizerConfig.cpp",
+    "expected": "73ec1b2b1e4d746552a8b2409120cf3ec6e10fc7fd099800fbcdad6736e3c892",
+    "actual": "6f4eb5eb69f0ec26dddee1ffd6ff936bda3b531737725062780cd04e4f0ff58e",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/optimizer/CPlanningSession.cpp",
+    "expected": "3a068e155e463cbd214914528c4238401de5f85f8b5866901088c6e58404290d",
+    "actual": "9ab5347e86208fb6e1bb2651f4a1a6458b67c1cee872b4d3c517426e211728e1",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/search/CBinding.cpp",
+    "expected": "08154f419e9a33e69a39805056c819a35ceae3e152f673d00f4778b85a4f41f4",
+    "actual": "b7be201a86adcde56ebd9a19107742f8160013d80b4760a92218e8289b9e6466",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/search/CGroup.cpp",
+    "expected": "4995b5954bb24ed5f9ed9097bac50f536cde6bb5fd389520a4a54b05c6f7a1e6",
+    "actual": "c1fde3fb2cfe0087c0e92603a75c8f6ef26c2b424f2569eed22c1271b3e3a509",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/search/CGroupExpression.cpp",
+    "expected": "8acb20c361421489b29eabbca4a689eef08653a3cd346fa9f17e0b9ca03c345a",
+    "actual": "8d7d3dd865b3c8fce543c0bcdca8859aa6419b3a7640fb22b0a8744153cd5cf0",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/search/CJob.cpp",
+    "expected": "f1613a6da12549573f0f3f4bd4a9979961f1d208b7eaaea9eb8c2d267f2660f1",
+    "actual": "f1613a6da12549573f0f3f4bd4a9979961f1d208b7eaaea9eb8c2d267f2660f1",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/src/search/CJobQueue.cpp",
+    "expected": "f3b08c4e53e5fb685082c2536f42c1497987043d37b2a0279464bb7b9d239914",
+    "actual": "e91cff5dac6cd622e8e9fd1cbb85a2e8a60e7b8f494c04cfcf900bd5fb5e519a",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/search/CMemo.cpp",
+    "expected": "b2c8df38424f105170ebf570557ebb44b0f2a7b8db41b4992371a32ca1efc039",
+    "actual": "c4fb4015039c7f01f2ddea449a865151b4f904e1e563ff2045758ee3d4b15d1f",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/search/CScheduler.cpp",
+    "expected": "fa1c8fed97b736683008c143e09b8cdd2904c73db8bdd46188362a3917a681ff",
+    "actual": "79b9ccaf73a29d1672f17145081278865192701b861bae79cc609cb53bd98e22",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpopt/src/xforms/CXform.cpp",
+    "expected": "9730ea6b97a1c1ec4caaecc11c66cbc76925dea7f93ecb5129f2364f31dd8a5c",
+    "actual": "9730ea6b97a1c1ec4caaecc11c66cbc76925dea7f93ecb5129f2364f31dd8a5c",
+    "matches": true
+  },
+  {
+    "file": "libgpopt/src/xforms/CXformFactory.cpp",
+    "expected": "a618e455115ba177293d71a7d5c14548d3fa46f027d9f31d8454ebcf54412b0a",
+    "actual": "ba106ecdea61520aaff5aee546e0be19e991e225cfc1052ed4c91c3d62ba3165",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpos/CMakeLists.txt",
+    "expected": "d7287447dbbea68edf75bb5e852ec33822262043e9b760dcd7c0af69afd28600",
+    "actual": "d7287447dbbea68edf75bb5e852ec33822262043e9b760dcd7c0af69afd28600",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/common/CDynamicPtrArray.h",
+    "expected": "bd6deb76b6cde6fe65a74dcf30d975fb21e6e3dbb50d8ad241ef60c5fc0e77d4",
+    "actual": "bd6deb76b6cde6fe65a74dcf30d975fb21e6e3dbb50d8ad241ef60c5fc0e77d4",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/common/CHashMap.h",
+    "expected": "3dade3fa0eec55dce15b60c5045b5629969889f843807bb63a6d8456fc21c2ab",
+    "actual": "3dade3fa0eec55dce15b60c5045b5629969889f843807bb63a6d8456fc21c2ab",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/common/CRefCount.h",
+    "expected": "8e8c192cfe045667eba8d3218d9fb3678667908ad59d278ae7d93a84048d7fb9",
+    "actual": "8e8c192cfe045667eba8d3218d9fb3678667908ad59d278ae7d93a84048d7fb9",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/common/CSyncHashtable.h",
+    "expected": "4db265232b6ff55324d45597e74708ea3d21eef7df2d2b0594cfed04c0da99b1",
+    "actual": "4db265232b6ff55324d45597e74708ea3d21eef7df2d2b0594cfed04c0da99b1",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/common/CSyncHashtableAccessorBase.h",
+    "expected": "9667df66b6afb0ab579079efa78b2f4ee9a397d5ff51a614bc52c5d9cf11053e",
+    "actual": "9667df66b6afb0ab579079efa78b2f4ee9a397d5ff51a614bc52c5d9cf11053e",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/common/CSyncList.h",
+    "expected": "ed20f74c97c0b4fb1060e6928213d89c50904c9ca7a95e32a59198fc5fa21a7d",
+    "actual": "ed20f74c97c0b4fb1060e6928213d89c50904c9ca7a95e32a59198fc5fa21a7d",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/common/CSyncPool.h",
+    "expected": "88b410d122656d2c394fe340b9f815585b952827a961104ec0993f5fc8c9c34d",
+    "actual": "9232cfbc34494f467d3b7841355637715bdd0848b7d4edd71ea5cb48720d7ec4",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libgpos/include/gpos/error/CException.h",
+    "expected": "b7497eb8a0bd18f6381dabf68b46d5a94370f01ad3519102abf3bf934dddabb2",
+    "actual": "b7497eb8a0bd18f6381dabf68b46d5a94370f01ad3519102abf3bf934dddabb2",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/memory/CMemoryPool.h",
+    "expected": "a4a9844bda9f03d94131a16ffe4c6f30c30bbdc31e9259e7eac31bc206383eab",
+    "actual": "a4a9844bda9f03d94131a16ffe4c6f30c30bbdc31e9259e7eac31bc206383eab",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/task/CTask.h",
+    "expected": "e78a4ef66e1b7cbd65933c38ad3472c07c8fed7175f9ba1216400618b3494c66",
+    "actual": "e78a4ef66e1b7cbd65933c38ad3472c07c8fed7175f9ba1216400618b3494c66",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/task/ITask.h",
+    "expected": "68c6293b9ad32ca9ee052bf3477c1a9567cebd3fb85b2734a2f3507e3d839723",
+    "actual": "68c6293b9ad32ca9ee052bf3477c1a9567cebd3fb85b2734a2f3507e3d839723",
+    "matches": true
+  },
+  {
+    "file": "libgpos/include/gpos/task/IWorker.h",
+    "expected": "fd6744e709af48e15eb11d5f4695f17df9807134532bb9da3a7aa841fe7b50b3",
+    "actual": "fd6744e709af48e15eb11d5f4695f17df9807134532bb9da3a7aa841fe7b50b3",
+    "matches": true
+  },
+  {
+    "file": "libgpos/src/task/CTaskLocalStorage.cpp",
+    "expected": "990fd0d0dffe8be9bcefbe7fa292311e0e7d0f0c2491b2534d684b13b7430e78",
+    "actual": "990fd0d0dffe8be9bcefbe7fa292311e0e7d0f0c2491b2534d684b13b7430e78",
+    "matches": true
+  },
+  {
+    "file": "libnaucrates/CMakeLists.txt",
+    "expected": "32a85595703fe421eff7e1b3bd17fa8519deadbe516d74569c5b8e4414fb7526",
+    "actual": "32a85595703fe421eff7e1b3bd17fa8519deadbe516d74569c5b8e4414fb7526",
+    "matches": true
+  },
+  {
+    "file": "libnaucrates/include/naucrates/statistics/IStatistics.h",
+    "expected": "450e5227b8c0c335d49268daeb35e132836fd8c8912569aa3a3bd55619696151",
+    "actual": "450e5227b8c0c335d49268daeb35e132836fd8c8912569aa3a3bd55619696151",
+    "matches": true
+  },
+  {
+    "file": "libnaucrates/src/md/CMDTypeGenericGPDB.cpp",
+    "expected": "4d1d9d70781bcd8c1d349f9ab5151e49106134b2d76b97aaa0d846ba492f8e4f",
+    "actual": "e5b44c58dcb5ff6343ff7a6a5526ec0f903ac8ebf9481db82afa823c752c36a1",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libnaucrates/src/statistics/CStatistics.cpp",
+    "expected": "f57871bd51a1efe0b6f060a06de0ddc9b1ce74f167553e265fd3d8b2e9bd1d35",
+    "actual": "fd0ada6336ee3a89777c3b3f7313f466819c67e1c1e4a86bc545c900ea470da9",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libnaucrates/src/xml/PlanningFactsXml.cpp",
+    "expected": "4d182092672855509571b6f935a00036519d3169d153cdee3852f2165d23730e",
+    "actual": "cf35327320af9574834d398614e7cb1aa715db7cca4194dad95c8a5e830c8c8f",
+    "matches": false,
+    "matches_as_crlf": false
+  },
+  {
+    "file": "libnaucrates/src/xml/ReplayExecutionPayload.cpp",
+    "expected": "cf56de5dc504e5e85a78f94a08d3f20d1c8163a872b29f8202fc0ab8e288dd2b",
+    "actual": "cf56de5dc504e5e85a78f94a08d3f20d1c8163a872b29f8202fc0ab8e288dd2b",
+    "matches": true
+  }
+]

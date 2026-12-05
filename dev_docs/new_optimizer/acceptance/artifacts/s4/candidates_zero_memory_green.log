@@ -1,0 +1,35 @@
+Filters: [cbo_cost_search],[cbo_physical_candidates]
+
+[0/29] (0%): CBO native cost records work bytes and additive child costs
+[1/29] (3%): CBO native cost records work bytes and additive child costs took 0.000s
+[2/29] (6%): CBO hash cost retains fixed build direction and group state took 0.000s
+[3/29] (10%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[4/29] (13%): CBO cost resource rejection and spill remain explicit took 0.000s
+[5/29] (17%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s
+[6/29] (20%): CBO cost lower bounds are monotone for fixed resources took 0.000s
+[7/29] (24%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s
+[8/29] (27%): CBO cost cannot spill mandatory resident state took 0.000s
+[9/29] (31%): CBO nested-loop cost includes materialized build rows took 0.000s
+[10/29] (34%): CBO cost arithmetic saturates without infinite estimates took 0.000s
+[11/29] (37%): CBO aggregate cost requires explicit nonempty group state took 0.000s
+[12/29] (41%): CBO blocking startup includes completed child work and data movement took 0.000s
+[13/29] (44%): CBO unary cost profiles preserve lower bounds and child feasibility took 0.000s
+[14/29] (48%): CBO repeated work scales local work once and preserves peak state took 0.000s
+[15/29] (51%): CBO zero estimated rows do not prove unknown retained state is empty took 0.000s
+[16/29] (55%): CBO native candidate legality agrees with fixed construction took 0.032s
+[17/29] (58%): CBO native seed is registered before optional quota and survives zero budget took 0.022s
+[18/29] (62%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.014s
+[19/29] (65%): CBO native join cost selection changes with source cardinality took 0.018s
+[20/29] (68%): CBO native registration preserves a seed at optional budget boundaries took 0.017s
+[21/29] (72%): CBO native recipe identity is immutable and rejects stale Memo versions took 0.018s
+[22/29] (75%): CBO native canonical output columns survive typed slot permutations took 0.017s
+[23/29] (79%): CBO native ordered child requests map projection output slots took 0.015s
+[24/29] (82%): CBO native candidates accept unused available outer bindings took 0.015s
+[25/29] (86%): CBO native ordered seed uses an already registered logical order took 0.015s
+[26/29] (89%): CBO native unknown memory and interruption cannot turn into fallback success took 0.019s
+[27/29] (93%): CBO native recipes expire with their query statistics took 0.017s
+[28/29] (96%): CBO native aggregate profiles size declared state without constructing operators took 0.022s
+[29/29] (100%): CBO native projection registration work grows linearly with column count took 0.016s
+===============================================================================
+All tests passed (584 assertions in 29 test cases)
+

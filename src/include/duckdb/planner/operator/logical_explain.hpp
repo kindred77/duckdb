@@ -36,6 +36,8 @@ public:
 	static unique_ptr<LogicalOperator> Deserialize(Deserializer &deserializer);
 
 	unique_ptr<LogicalOperator> CreateSQLResult(ClientContext &context, TableIndex table_index);
+	static unique_ptr<LogicalOperator> CreateResult(ClientContext &context, TableIndex table_index,
+	                                                const vector<pair<string, string>> &entries);
 
 	idx_t EstimateCardinality(ClientContext &context) override;
 	bool SupportSerialization() const override;

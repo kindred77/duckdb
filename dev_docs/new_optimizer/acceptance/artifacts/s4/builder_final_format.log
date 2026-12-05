@@ -1,0 +1,7 @@
+Checking files listed in /home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s4/builder_format_files.txt
+src/include/duckdb/execution/native_physical_plan_builder.hpp
+src/include/duckdb/execution/physical_plan_generator.hpp
+src/execution/physical_plan_generator.cpp
+src/execution/physical_plan/native_physical_plan_builder.cpp
+test/optimizer/cbo_physical_builder.cpp
+Passed format-check

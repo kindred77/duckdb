@@ -1,0 +1,19 @@
+Filters: "test/sql/index/art/scan/test_art_prepared_scan.test","test/sql/extensions/quack_peeling.test","test/sql/extensions/sqlite_alter_table_add_pk.test","test/sql/extensions/load_use_extension_one_query.test","test/fuzzer/sqlsmith/window-rows-overflow.test","test/extension/test_table_in_out_named_args.test","test/extension/consistent_semicolon_extension_parse.test","test/extension/load_extension.test","test/extension/test_loadable_grammar_extension.test","test/extension/local_extension_coverage.test"
+
+[0/10] (0%): test/sql/index/art/scan/test_art_prepared_scan.test
+[1/10] (10%): test/sql/index/art/scan/test_art_prepared_scan.test took 0.037s
+[2/10] (20%): test/sql/extensions/quack_peeling.test took 0.022s
+[3/10] (30%): test/sql/extensions/sqlite_alter_table_add_pk.test took 0.013s
+[4/10] (40%): test/sql/extensions/load_use_extension_one_query.test took 0.017s
+[5/10] (50%): test/fuzzer/sqlsmith/window-rows-overflow.test took 0.023s
+[6/10] (60%): test/extension/test_table_in_out_named_args.test took 0.028s
+[7/10] (70%): test/extension/consistent_semicolon_extension_parse.test took 0.015s
+[8/10] (80%): test/extension/load_extension.test took 0.017s
+[9/10] (90%): test/extension/test_loadable_grammar_extension.test took 0.034s
+[10/10] (100%): test/extension/local_extension_coverage.test took 4.243s
+========================================================================
+All tests passed (1 skipped test, 139 assertions in 9 test cases)
+
+
+Skipped tests for the following reasons:
+require-env LOCAL_EXTENSION_REPO: 1

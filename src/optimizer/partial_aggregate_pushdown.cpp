@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
+#include "duckdb/main/client_context.hpp"
 
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -441,7 +442,8 @@ static bool JoinPreservesAggregateSide(const LogicalComparisonJoin &join, const 
 	}
 }
 
-static bool AnalyzePushdown(LogicalAggregate &aggr, LogicalComparisonJoin &join, PartialAggregatePushdownInfo &info) {
+static bool AnalyzePushdown(LogicalAggregate &aggr, LogicalComparisonJoin &join, PartialAggregatePushdownInfo &info,
+                            bool apply_heuristics) {
 	LogicalJoin::GetTableReferences(*join.children[0], info.side_bindings[0]);
 	LogicalJoin::GetTableReferences(*join.children[1], info.side_bindings[1]);
 	if (!FindAggregateSide(aggr, info)) {
@@ -456,7 +458,7 @@ static bool AnalyzePushdown(LogicalAggregate &aggr, LogicalComparisonJoin &join,
 	if (info.side_bindings[info.dimension_side].empty()) {
 		return false;
 	}
-	if (!PassesCardinalityHeuristic(join, info)) {
+	if (apply_heuristics && !PassesCardinalityHeuristic(join, info)) {
 		return false;
 	}
 	if (!ValidateJoinConditions(join, info)) {
@@ -1305,7 +1307,69 @@ unique_ptr<Expression> PartialAggregatePushdown::VisitReplace(BoundColumnRefExpr
 	return nullptr;
 }
 
-bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> &op) {
+bool PartialAggregatePushdown::TryGenerateSingleSideCandidate(unique_ptr<LogicalOperator> &op) {
+	optimizer.context.InterruptCheck();
+	if (optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) || !op ||
+	    op->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		return false;
+	}
+	auto &aggregate = op->Cast<LogicalAggregate>();
+	if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
+		return false;
+	}
+	for (auto &expression : aggregate.expressions) {
+		if (expression->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
+			return false;
+		}
+		auto &function = expression->Cast<BoundAggregateExpression>().Function();
+		auto &definition = function.GetDefinition();
+		if (!definition || definition->GetErrorMode() != FunctionErrors::CANNOT_ERROR ||
+		    function.GetErrorMode() != FunctionErrors::CANNOT_ERROR) {
+			return false;
+		}
+		auto declared = BoundAggregateFunction(definition);
+		declared.GetArguments() = function.GetArguments();
+		declared.SetReturnType(function.GetReturnType());
+		if (function != declared) {
+			return false;
+		}
+	}
+	vector<pair<reference<const LogicalOperator>, idx_t>> pending;
+	pending.emplace_back(*op, 0);
+	idx_t nodes = 0;
+	while (!pending.empty()) {
+		optimizer.context.InterruptCheck();
+		auto entry = pending.back();
+		pending.pop_back();
+		if (entry.second >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("Partial aggregate candidate traversal limit exceeded");
+		}
+		bool invalid_scope = false;
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    entry.first.get(), [&](optional_ptr<const unique_ptr<Expression>> expr) {
+			    ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+			        **expr,
+			        [&](const BoundColumnRefExpression &ref) { invalid_scope = invalid_scope || ref.Depth() != 0; });
+			    for (auto type : {ExpressionClass::BOUND_REF, ExpressionClass::BOUND_SUBQUERY}) {
+				    ExpressionIterator::VisitExpressionClass(**expr, type,
+				                                             [&](const Expression &) { invalid_scope = true; });
+			    }
+		    });
+		if (invalid_scope) {
+			return false;
+		}
+		for (auto &child : entry.first.get().children) {
+			pending.emplace_back(*child, entry.second + 1);
+		}
+	}
+	if (op->HasVolatileExpressions() || op->HasSideEffects()) {
+		return false;
+	}
+	replacement_map.clear();
+	return TryPushdownAggregate(op, false);
+}
+
+bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {
 	LogicalAggregate *aggr;
 	LogicalComparisonJoin *join;
 	if (!GetPushdownOperators(*op, aggr, join)) {
@@ -1313,7 +1377,7 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 	}
 
 	PartialAggregatePushdownInfo info;
-	if (!AnalyzePushdown(*aggr, *join, info)) {
+	if (!AnalyzePushdown(*aggr, *join, info, apply_heuristics)) {
 		return false;
 	}
 	info.lower_group_index = optimizer.binder.GenerateTableIndex();
@@ -1321,7 +1385,7 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 	info.upper_group_index = optimizer.binder.GenerateTableIndex();
 	info.upper_aggregate_index = optimizer.binder.GenerateTableIndex();
 	BuildLowerGroupMap(*aggr, *join, info);
-	if (!PassesLowerGroupHeuristic(*aggr, info)) {
+	if (apply_heuristics && !PassesLowerGroupHeuristic(*aggr, info)) {
 		return false;
 	}
 	// A preserved side of an outer join keeps every row, so the argument is evaluated on all of them either way.

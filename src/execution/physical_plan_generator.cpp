@@ -1,4 +1,5 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_physical_plan_builder.hpp"
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
@@ -16,6 +17,10 @@
 namespace duckdb {
 
 PhysicalPlanGenerator::PhysicalPlanGenerator(ClientContext &context) : context(context) {
+}
+
+PhysicalPlanGenerator::PhysicalPlanGenerator(ClientContext &context, const NativePhysicalPlanBuilder &builder)
+    : context(context), selected_builder(builder) {
 }
 
 PhysicalPlanGenerator::~PhysicalPlanGenerator() {
@@ -74,7 +79,7 @@ unique_ptr<PhysicalPlan> PhysicalPlanGenerator::PlanInternal(LogicalOperator &op
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalOperator &op) {
 	const auto repeatable = ClassifyLogicalOperatorRepeatability(op) == LogicalOperatorRepeatability::REPEATABLE;
-	auto &result = CreatePlanInternal(op);
+	auto &result = selected_builder ? selected_builder->CreatePlan(*this, op) : CreatePlanInternal(op);
 	if (!repeatable) {
 		non_repeatable_operators.insert(result);
 	}

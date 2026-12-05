@@ -1,0 +1,34 @@
+Filters: [cbo_physical_candidates]
+
+[0/12] (0%): CBO native candidate legality agrees with fixed construction
+[1/12] (8%): CBO native candidate legality agrees with fixed construction took 0.032s
+[2/12] (16%): CBO native seed is registered before optional quota and survives zero budget took 0.023s
+[3/12] (25%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.015s
+[4/12] (33%): CBO native join cost selection changes with source cardinality took 0.018s
+[5/12] (41%): CBO native registration preserves a seed at optional budget boundaries took 0.017s
+[6/12] (50%): CBO native recipe identity is immutable and rejects stale Memo versions took 0.019s
+[7/12] (58%): CBO native canonical output columns survive typed slot permutations took 0.015s
+[8/12] (66%): CBO native ordered child requests map projection output slots took 0.014s
+[9/12] (75%): CBO native candidates accept unused available outer bindings took 0.014s
+[10/12] (83%): CBO native ordered seed uses an already registered logical order took 0.015s
+[11/12] (91%): CBO native unknown memory and interruption cannot turn into fallback success took 0.018s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO native recipes expire with their query statistics
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:328
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:342: FAILED:
+  REQUIRE_THROWS_WITH( provider.GetRecipe(seed->implementation), Catch::Contains("stale CBO statistics") )
+because no exception was thrown where one was expected:
+
+
+[12/12] (100%): CBO native recipes expire with their query statistics took 0.018s
+===============================================================================
+test cases:  12 |  11 passed | 1 failed
+assertions: 421 | 420 passed | 1 failed
+

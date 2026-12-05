@@ -1,0 +1,13 @@
+Filters: [cbo_plan_selection]
+
+[0/7] (0%): CBO full native selection constructs the actual searched join winner
+[1/7] (14%): CBO full native selection constructs the actual searched join winner took 0.035s
+[2/7] (28%): CBO selected sort enforcer extracts and builds with zero optional quota took 0.017s
+[3/7] (42%): CBO extraction rejects a selection registered by another native provider took 0.015s
+[4/7] (57%): CBO selected enforcer and root layout respect typed group aliases took 0.015s
+[5/7] (71%): CBO logical inspection does not run final native dependency callbacks took 0.018s
+[6/7] (85%): CBO native selection rejects malformed or stale graphs and preserves cancellation took 0.019s
+[7/7] (100%): CBO searched native graphs execute after Memo and Binder destruction took 0.036s
+===============================================================================
+All tests passed (229 assertions in 7 test cases)
+

@@ -1,0 +1,7 @@
+Filters: CBO aggregate generation preserves inequality*
+
+[0/1] (0%): CBO aggregate generation preserves inequality and null-safe join predicates
+[1/1] (100%): CBO aggregate generation preserves inequality and null-safe join predicates took 0.077s
+===============================================================================
+All tests passed (18 assertions in 1 test case)
+

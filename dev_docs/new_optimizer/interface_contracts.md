@@ -1,12 +1,12 @@
 # S0 接口与生命周期合同
 
 - 日期：2026-12-04；分支：`cbo_20261204`
-- 状态：S0 合同已验收；S1 原生 Memo 已实施并在验收，后续入口/搜索/物理计划合同仍属于 S2–S5，不能视为已实现。
+- 状态：S0 合同及 S1 Memo 已验收；S2 预算/调度首个切片已实现，规则/搜索/物理计划合同仍须在 S2–S5 逐项验收。
 - 依据：[设计](design.md)、[实施方案](implementation_plan.md)、[规则清单](rule_inventory.md)、[物理能力](physical_capabilities.md)
 
 ## 1. 边界与原生入口
 
-主入口固定为 `CostBasedOptimizer(Binder &, ClientContext &)`，方法为 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan)`。名称位于 `duckdb` namespace，建议头文件 `duckdb/optimizer/cbo/cost_based_optimizer.hpp`。本阶段不创建该头文件。
+主入口固定为 `CostBasedOptimizer(Binder &, ClientContext &)`，方法为 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan)`。名称位于 `duckdb` namespace，建议头文件 `duckdb/optimizer/cbo/cost_based_optimizer.hpp`。S4 已实现该原生编译 API；有限客户端受控接入与S4退出门已完成验收，见 [S4 验收记录](acceptance/s4_native_physical.md)。
 
 入参是所有权转移后的 DuckDB 原生逻辑树；返回值是完整拥有执行节点的原生 `PhysicalPlan`。新框架不是独立服务，不接收 SQL 文本、DXL 或外部 Catalog。当前 `StatementProperties`、结果 names/types、参数 map 仍由原生 Planner/PreparedStatementData 管理，不改成另一套 CBO 结果元数据。
 
@@ -67,7 +67,7 @@
 
 `GroupId`、`GroupExpressionId`、`ImplementationId` 为不同的强类型索引，底层计数使用 `idx_t`；无效值/可选值使用 DuckDB 约定，不互相隐式转换。ID 在当前 Session 内稳定，不跨查询持久化。
 
-`NativeOperatorSnapshot` 是原生节点局部参数的稳定、只读快照，child Group ID 单独保存。它复用 DuckDB 字段类型、原生 Expression 和已绑定函数，不引入 ORCA operator，也不建立平行的逻辑类继承树。S1 的节点 traits 提供 Capture/CloneForMaterialization；没有安全节点级复制能力时必须明确返回“不支持该适配”，不能偷偷改用整树序列化。
+`NativeOperatorSnapshot` 是原生节点局部参数的稳定、只读快照，child Group ID 单独保存。它复用 DuckDB 字段类型、原生 Expression 和已绑定函数，不引入 ORCA operator，也不建立平行的逻辑类继承树。S1 的节点 traits 提供 CaptureOperator/CopyOperatorWithoutChildren；没有安全节点级复制能力时必须明确返回“不支持该适配”，不能偷偷改用整树序列化。
 
 快照只通过已注册的节点局部访问器使用，不假设它可以调用任意要求完整 children 的原生 LogicalOperator 方法。原生整树 pass 需要独占、边界明确的物化片段；其新绑定和输出映射必须随结果提交。
 
@@ -75,16 +75,16 @@ Memo 的核心语义操作：
 
 | 操作 | 必须满足的合同 |
 | --- | --- |
-| `Insert(snapshot, child_groups, output_mapping)` | 标准化 child ID；依据节点语义 hash/equals 去重；返回稳定表达式与所属组 ID。 |
-| `AddEquivalent(target_group, candidate, output_mapping)` | 规则证明语义等价且输出可映射；有 volatile/side effect/相关性限制时保留其身份。 |
-| `Merge(left, right, mapping)` | 验证输出类型、scope 与映射；更新 canonical ID、索引、任务和缓存版本；不遗留旧哈希键。 |
-| `MaterializeLogical(selected_or_bounded_fragment)` | 重新取得独占原生树，显式应用 ColumnBinding 映射；不把共享 payload 交给 mutable pass。 |
+| `InsertGroupExpression(snapshot, child_groups)` | 标准化 child ID；依据节点语义 hash/equals 去重；返回稳定表达式与所属组 ID。 |
+| `InsertEquivalentExpression(target_group, candidate, output_mapping)` | 规则证明语义等价且输出可映射；有 volatile/side effect/相关性限制时保留其身份。 |
+| `MergeGroups(left, right, mapping)` | 验证输出类型、scope 与映射；更新 canonical ID、索引、任务和缓存版本；不遗留旧哈希键。 |
+| `ExtractLogicalPlan(selected_or_bounded_fragment)` | 重新取得独占原生树，显式应用 ColumnBinding 映射；不把共享 payload 交给 mutable pass。 |
 
 哈希至少覆盖影响语义的节点参数、比较/NULL/排序规则、函数身份、输入顺序及引用作用域；不包含成本、估计基数或打印 alias 等纯诊断项。alias/输出名字由展示和最终结果合同单独保留，不能因语义去重丢失公开名字。
 
 同 schema 的自连接扫描仍有不同关系身份；相关列 depth/scope 和外部引用是语义的一部分。volatile 表达式、不可重复数据源与副作用节点还需保留求值 occurrence/来源身份，不能仅因函数及参数相同就合并两个求值位置；来源 token 也不构成允许规则复制或折叠求值的授权。Group 的输出关系由稳定输出 slot 与原生 ColumnBinding 映射定义，最后才能降为执行位置。组合并后的缓存 key 以 canonical ID 和版本为准。
 
-S1 的实际声明、Merge 原始 slot 坐标、canonical 物化及只读表达式访问，见 [S1 API 合同](acceptance/s1_memo.md)。本节列举的任务/缓存联动是长期框架合同；S1 通过 Version/布局缓存失效提供后续接入点，未实现搜索调度。
+S1 的实际声明、Merge 原始 slot 坐标、canonical 物化及只读表达式访问，见 [S1 API 合同](acceptance/s1_memo.md)。本节列举的任务/缓存联动是长期框架合同；S1 通过 GetVersion/布局缓存失效提供后续接入点，未实现搜索调度。
 
 ## 6. 规则与候选提交
 
@@ -95,6 +95,23 @@ S1 的实际声明、Merge 原始 slot 坐标、canonical 物化及只读表达�
 候选结果包含原生快照/子组、目标等价组、完整输出映射、来源规则以及派生缓存失效范围。Normalize 只在确定允许的独占输入上运行；Explore 保留原方案。经验收益阈值与语义合法性拆开，合法性失败不被低成本覆盖。
 
 `StatisticsPropagator` 会改变树/表达式的行为不能在只读派生接口中发生。规则修改/新绑定可使已有缓存失效，不能仅将旧 estimated_cardinality 原样复制后视作最新事实。
+
+### S2 当前适配接口
+
+多节点候选以 `NativeCandidatePlan` 的拓扑序表达：`CandidateExpressionId` 与稳定 GroupId 区分，子节点引用已有组或较早候选表达式，最后节点为根，不复制已有扫描为新 occurrence。`InsertPlanCandidate` 对每个新表达式计 INSERT 工作，通过 `Memo::InsertEquivalentPlan` 原子插入及合并。无效映射、预算失败、取消和原生异常均撤销此前新节点；不会只撤销根而留下前缀。规则来源、输出映射和版本只在整体成功后进入候选记录。
+
+
+`NativeRuleRegistry` 在搜索开始冻结，稳定 RuleId 按注册顺序分配；活动搜索借用注册表，禁止复制/移动。规则带原生 pattern、类别、合法性/生成回调及可选 OptimizerType，探索遵循全局和逐项开关。`NativeRuleContext::memo` 只读，候选在完整绑定枚举之后才提交；回调不能直接修改 Memo。
+
+`NativeRuleSearch` 以共享 SearchBudget 和 FIFO SearchScheduler 驱动，Memo 版本和规则启用集合变化后重新触发任务；完成标志不跨版本屏蔽新候选。触发记录中的 completed 只表示绑定的合法性/生成回调已完成，不等同候选已提交。生成抛错或枚举耗尽时丢弃本任务暂存内容；真正提交及失效以 candidate records 为准。
+
+`NativeRuleAdapter::NormalizeInput` 接收 mandatory lowering 和 pre hook 之后的独占新输入，先做 secure view 统计权限分析，再调用原生 ExpressionRewriter/ConstantOrNullSimplification。它不调用整套旧 optimizer，不占可选预算；其固定输入遍历计 mandatory 工作。不得将此新输入分析当作 post hook 后放宽既有统计边界权限的工具。
+
+S2 已提供搜索结束后的整查询固定逻辑抽取：`NativeRuleFragment::ExtractLogicalPlan(memo, root_or_binding, ..., budget, binder)`。选择回调返回显式表达式 ID，默认代表为 O(1) 读取；最终抽取计 mandatory 工作，不重置可选配额。非恒等根输出布局由当前 Binder 分配 TableIndex 的显式投影恢复。该接口不负责成本选优；后续 BestPlan 必须提供固定 child binding。
+
+S2 已扩充 aggregate/order/limit 的节点级快照。分组集合、分组函数、输入顺序/validity、排序方向/NULL 和 projection map、limit/offset/percentage/expression 及 unpruned offset 分别保留；估计和复制的统计不作为语义等价证据。复制全部使用原生字段和表达式服务。
+
+`PartialAggregatePushdown::TryGenerateSingleSideCandidate` 提供一次原生单侧候选生成，调用方持有和最终丢弃失败片段；不遍历并替换整个查询。它跳过既有两个收益阈值，其余语义约束保留；新服务还拒绝原始定义可抛错、仅上层 bound metadata 被标为不报错、或已经统计特化的实现；下推后输入范围更宽，不能沿用原上层证明。已有完整绑定片段和多节点 emitter/sink 连接，普通安全 SUM 的原位置与下推形态可共存并实际执行；仍需整查询级组合验收。
 
 ## 7. 物理候选、属性与最终构造
 
@@ -118,13 +135,25 @@ ImplementationId 可以标识已登记的原生 adaptive 策略，例如 TABLE_S
 
 `NativeStatisticsView` 提供来自 DuckDB 的 rows、width、NDV、NULL、范围及可用的相关/倾斜信息，连同来源、可信程度、作用域和版本。使用查询级拥有的统计副本或有明确有效期的原生引用；不引入 `IStatistics`、直方图/DXL 元数据闭包。
 
+S3.1 已实现 `NativeStatisticsProvider(context, memo, budget, parameter_version)`。GetGroupStatistics/GetExpressionStatistics 返回 query-owned 只读 metadata view 的值副本；GetVersion 包含唯一 session、原生 transaction/query、参数及 Memo 版本。Catalog 变化明确报 stale，未知 Catalog version 不产生跨查询缓存。Memo 变化清缓存；源 callback 内部改变 Memo 在结果入缓存前拒绝。稳定 group slots 用 GetOriginalOutputBindings/GetGroupSlotMapping 重绑，不展开完整逻辑树。
+
+rows/NDV 的未知状态与原生 fallback 分开；NULL/range/nested metadata 保存为 shared const BaseStatistics。width_bytes 是递归类型 inline storage 估计，has_variable_width 明确尚无 heap payload 平均字节数。源和派生数值均为原生估计，不当作精确 MVCC 行数或语义证明。只在 owned 局部副本上调用已审计的 node-local 原生估算服务，结构统计细化尚未接入时保守省略；不运行共享树 StatisticsPropagator。
+
 `CostInput` 显式区分 global/local rows、host/worker scope、输入/输出 width、组数/状态、重复执行、子成本、资源/并行能力。`CostEstimate` 提供用于排序的非负标量及 startup、total、内存和工作量解释项；相同请求下的选择以预期完成时延为目标，真实不可执行的资源形态必须排除。
+
+S3.2 成本基础已实现 `NativeCostModel::Estimate/GetLowerBound`：profile 显式提供每 host 处理行数、全局行数、宽度、算法、build side、聚合状态、threads 与 spill 能力，模型不隐式按 hosts/workers 缩放行数。当前相加 relative-work 单位为 CPU operation/threads 加数据移动 bytes/4096，再加固定 child cost；不是毫秒标定，也没有 pipeline overlap。startup 记录阻塞子计划完成关系。peak memory 是 profile 的增量状态估计和保守子状态组合，不是执行器全部缓冲区/heap 的精确上界；源行数/宽度仍具估计和未知状态，runtime MemoryManager 合同保持原生。固定 resident floor 不能 spill；未知状态的严格资源拒绝可显式开启。
+
+所有成本数值要求非负有限，算术使用有限最大值饱和；DuckDB NumericLimits<double>::Maximum 具有 infinity 语义，因此不作此处的有限上限。下界省略非负 child work，只对当前相加模型成立；SearchEngine的context/incumbent搜索及小空间穷举、剪枝对照已在S3完成，并由S4原生执行闭环联验。
 
 未知统计采用原生估算与保守路径；不得把未知 NDV 当零。spill 只在原生实现支持且可计价时使用，不能将“超预算”一律视作算法非法或一律视作免费 spill。基数传播与可行性必须区分。
 
 S3 先用非负、单调的成本组合验证搜索；剪枝下界必须在该模型下成立。改变为 pipeline overlap、关键路径或复杂资源合成时，同时改上下文状态和下界验证，不能沿用不再可靠的剪枝。
 
 ## 9. 调度、预算与失败
+
+S2 的首个调度切片已实现 `SearchBudget` 与 `SearchScheduler`。预算在查询内共享，匹配、生成、插入、上下文、依赖遍历和任务执行分别计数；mandatory 工作独立计数，不重置可选额度。依赖验证预算不足时 `AddDependency` 返回 false，不添加未经验证的边；预算耗尽的回调不能使任务被错误标为完成。
+
+调度器自身只报告 `COMPLETED` / `BUDGET_EXHAUSTED`，不持有可行计划。它的预算结果不能当作查询已获得 `BudgetExhaustedWithPlan`；后续搜索引擎仍须按照下述 incumbent 合同判断是否能返回计划。任务以查询内稳定 ID 和 `(type, object, request, revision)` 合并；新 revision 不被旧完成标志屏蔽。
 
 任务类型 Explore/Implement/Optimize/Enforce/Extract；首期单线程确定性调度。状态推进只依赖已完成前置任务，组变化可使相关任务重新就绪，作用过的规则不能被一个永久 bool 错误屏蔽后续新增候选。
 

@@ -1,0 +1,102 @@
+# name: test/optimizer/cbo/physical_selection.test
+# description: Native CBO client path, layouts, ordering, budgets and prepared statements
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE cp_scan(k INTEGER,v VARCHAR,p INTEGER[]);
+
+statement ok
+INSERT INTO cp_scan VALUES(1,'a',[1,NULL]),(1,'b',[]),(2,NULL,NULL),(3,'c',[3]),(NULL,'n',[NULL]);
+
+statement ok
+CREATE TABLE cp_dim(k INTEGER);
+
+statement ok
+INSERT INTO cp_dim VALUES(1),(1),(2),(3),(NULL);
+
+query IIT
+SELECT a.k,b.k,a.v FROM cp_scan a JOIN cp_dim b ON a.k=b.k ORDER BY a.k,a.v LIMIT 4;
+----
+1	1	a
+1	1	a
+1	1	b
+1	1	b
+
+query IT
+SELECT k,p FROM cp_scan WHERE k>1 ORDER BY k DESC NULLS FIRST;
+----
+3	[3]
+2	NULL
+
+query I
+SELECT count(*) FROM cp_scan a JOIN cp_dim b ON a.k<b.k;
+----
+5
+
+statement ok
+SET debug_cbo_budget=0;
+
+query I
+SELECT count(*) FROM cp_scan a JOIN cp_dim b ON a.k=b.k;
+----
+6
+
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+PREPARE cp_argument AS SELECT $1::INTEGER+1 answer;
+
+query I
+EXECUTE cp_argument(8);
+----
+9
+
+query I
+EXECUTE cp_argument(40);
+----
+41
+
+statement ok
+PREPARE cp_data AS SELECT count(*) n FROM cp_dim;
+
+query I
+EXECUTE cp_data;
+----
+5
+
+statement ok
+INSERT INTO cp_dim VALUES(4);
+
+query I
+EXECUTE cp_data;
+----
+6
+
+# Window remains on the existing native path before CBO entry.
+query I
+SELECT row_number() OVER () FROM range(3);
+----
+1
+2
+3
+
+statement ok
+CREATE TABLE cp_offset_warning(k INTEGER);
+
+statement ok
+INSERT INTO cp_offset_warning VALUES (1),(2),(3);
+
+statement ok
+SET enable_logging=true;
+
+statement ok
+SET warnings_as_errors=true;
+
+statement error
+SELECT k FROM cp_offset_warning GROUP BY k LIMIT 1 OFFSET 1;
+----
+OFFSET is applied to a query whose row order is not guaranteed

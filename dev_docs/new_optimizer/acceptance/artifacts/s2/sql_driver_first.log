@@ -1,0 +1,40 @@
+Filters: [cbo_sql_driver]
+
+[0/1] (0%): CBO native rule SQL corpus executes selected complete plans
+1. test/optimizer/cbo/rule_semantics.test:71
+================================================================================
+Wrong result in query! (test/optimizer/cbo/rule_semantics.test:71)!
+================================================================================
+SELECT count(*) FROM cf a JOIN cf b ON a.k=b.k;
+================================================================================
+Mismatch on row 1, column count_star()(index 1)
+6 <> 7
+================================================================================
+Expected result:
+================================================================================
+7
+
+================================================================================
+Actual result:
+================================================================================
+6
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO native rule SQL corpus executes selected complete plans
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_sql_driver.cpp:98
+...............................................................................
+
+test/optimizer/cbo/rule_semantics.test:71: FAILED:
+
+
+[1/1] (100%): CBO native rule SQL corpus executes selected complete plans took 0.102s
+===============================================================================
+test cases:  1 |  0 passed | 1 failed
+assertions: 39 | 38 passed | 1 failed
+

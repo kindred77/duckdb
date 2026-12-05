@@ -1,0 +1,29 @@
+Filters: *normalized type ordering*
+
+[0/1] (0%): CBO selected enforcers preserve native normalized type ordering
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO selected enforcers preserve native normalized type ordering
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:411
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:469: FAILED:
+  REQUIRE( Value::NotDistinctFrom(result->Collection().GetValue(0, row), expected->Collection().GetValue(0, row)) )
+with expansion:
+  false
+with messages:
+  input.first := "INTERVAL"
+  row := 0
+  result->Collection().GetValue(0, row).ToString() := "31 days"
+  expected->Collection().GetValue(0, row).ToString() := "1 month"
+
+
+[1/1] (100%): CBO selected enforcers preserve native normalized type ordering took 0.037s
+===============================================================================
+test cases:  1 |  0 passed | 1 failed
+assertions: 11 | 10 passed | 1 failed
+

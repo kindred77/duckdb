@@ -1,0 +1,14 @@
+Filters: [cbo_statistics]
+
+[0/8] (0%): CBO statistics retain unknown NDV and cache immutable source estimates
+[1/8] (12%): CBO statistics retain unknown NDV and cache immutable source estimates took 0.028s
+[2/8] (25%): CBO missing statistics remain unknown with a native fallback estimate took 0.015s
+[3/8] (37%): CBO statistics invalidate on Memo changes and respect stable group slots took 0.019s
+[4/8] (50%): CBO native statistics are query owned across transactions and data changes took 0.022s
+[5/8] (62%): CBO statistics reject Memo mutation inside a native metadata callback took 0.017s
+[6/8] (75%): CBO statistics preserve native internal metadata errors took 0.017s
+[7/8] (87%): CBO statistics reject changed native catalog snapshots took 0.017s
+[8/8] (100%): CBO statistics isolate real parameter queries and expire at query end took 0.022s
+===============================================================================
+All tests passed (47 assertions in 8 test cases)
+

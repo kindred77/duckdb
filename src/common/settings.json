@@ -333,6 +333,14 @@
         "is_debug": true
     },
     {
+        "name": "debug_cbo_budget",
+        "description": "Optional planning work budget for the native cost based optimizer.",
+        "type": "UBIGINT",
+        "default_scope": "local",
+        "default_value": "300000",
+        "is_debug": true
+    },
+    {
         "name": "debug_checkpoint_abort",
         "description": "Trigger an abort while checkpointing.",
         "type": "ENUM<CheckpointAbort>",
@@ -391,6 +399,14 @@
             "enable_caching_operators"
         ],
         "struct": "EnableCachingOperatorsSetting"
+    },
+    {
+        "name": "debug_enable_cbo",
+        "description": "Use the experimental native cost based optimizer for supported queries.",
+        "type": "BOOLEAN",
+        "default_scope": "local",
+        "default_value": "false",
+        "is_debug": true
     },
     {
         "name": "debug_eviction_queue_sleep_micro_seconds",

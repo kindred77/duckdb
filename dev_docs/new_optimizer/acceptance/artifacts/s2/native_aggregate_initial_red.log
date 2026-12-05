@@ -1,0 +1,4 @@
+/home/kindred/mywork/projects/cpp/duckdb/test/optimizer/cbo_native_rules.cpp:3:10: fatal error: duckdb/optimizer/cbo/native_rules.hpp: No such file or directory
+    3 | #include "duckdb/optimizer/cbo/native_rules.hpp"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.

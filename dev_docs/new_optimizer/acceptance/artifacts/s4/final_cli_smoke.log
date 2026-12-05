@@ -1,0 +1,36 @@
+╭─ Projection ──────────╮
+│ Projections: k        │
+│ ~1 row                │
+╰───────────┬───────────╯
+╭─ Nested Loop Join ────╮
+│ Join Type: INNER      │
+│ Conditions: k = k     │
+│ ~1 row                │
+╰───────────┬───────────╯
+            ├──────────────────────────╮
+╭─ Seq Scan ┴───────────╮  ╭─ Seq Scan ┴───────────╮
+│ Table: memory.main.c  │  │ Table: memory.main.c  │
+│ Type: Sequential Scan │  │ Type: Sequential Scan │
+│ ~1 row                │  │ ~1 row                │
+╰───────────────────────╯  ╰───────────────────────╯
+╭─ Projection ──────────╮
+│ Projections: k        │
+│ ~1 row                │
+╰───────────┬───────────╯
+╭─ Hash Join ───────────╮
+│ Join Type: INNER      │
+│ Conditions: k = k     │
+│ ~1 row                │
+╰───────────┬───────────╯
+            ├──────────────────────────╮
+╭─ Seq Scan ┴───────────╮  ╭─ Seq Scan ┴───────────╮
+│ Table: memory.main.c  │  │ Table: memory.main.c  │
+│ Type: Sequential Scan │  │ Type: Sequential Scan │
+│ ~1 row                │  │ ~1 row                │
+╰───────────────────────╯  ╰───────────────────────╯
+┌────────┐
+│ sum(i) │
+│ int128 │
+├────────┤
+│ 499500 │
+└────────┘

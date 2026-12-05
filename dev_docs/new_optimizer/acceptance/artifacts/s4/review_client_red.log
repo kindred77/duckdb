@@ -1,0 +1,82 @@
+Filters: [cbo_client]
+
+[0/9] (0%): CBO development setting selects the actual client compiler before legacy RBO
+[1/9] (11%): CBO development setting selects the actual client compiler before legacy RBO took 0.036s
+[2/9] (22%): CBO client EXPLAIN reports the same selected physical algorithm took 0.028s
+[3/9] (33%): CBO client cached PREPARE keeps the chosen algorithm and parameter values took 0.018s
+[4/9] (44%): CBO client rebinds data source prepares and supports logical inspection took 0.023s
+[5/9] (55%): CBO logical EXPLAIN and ExtractPlan avoid query physical construction took 0.023s
+[6/9] (66%): CBO client executes the jointly selected aggregate alternative took 0.022s
+[7/9] (77%): CBO client chooses the native extension path before entering search took 0.020sQuery failed with message: INTERNAL Error: Copy not supported for TableFunctionData
+
+Stack Trace:
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::ToJSON(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x6d) [0x7f56c39181ed]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::Exception(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x28) [0x7f56c3918268]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::InternalException::InternalException(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x15) [0x7f56c391c335]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::TableFunctionData::Copy() const+0x48) [0x7f56c20eb41a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeOperatorSnapshot::CopyOperatorWithoutChildren() const+0x4db) [0x7f56c242077b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeOperatorSnapshot::CaptureOperator(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0x3ee) [0x7f56c243278e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0x5d) [0x7f56c2432a1d]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0xe8) [0x7f56c2432aa8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0xe8) [0x7f56c2432aa8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0xe8) [0x7f56c2432aa8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlan(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0xe3) [0x7f56c2432d23]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectPlan(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0x53f) [0x7f56c2447f9f]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectStatement(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0x2fd) [0x7f56c244965d]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::Optimize(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0x104) [0x7f56c2449fb4]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0xc76) [0x7f56c3fe8686]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x31a) [0x7f56c3fe918a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x7a) [0x7f56c4018a4a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x5e5) [0x7f56c401f3a5]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x7e) [0x7f56c401fd1e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::QueryInternal(duckdb::ClientContextLock&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x1af) [0x7f56c402538f]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::Query(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x76) [0x7f56c4025b06]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Connection::Query(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x3d) [0x7f56c4025dfd]
+build/reldebug/test/unittest(+0x15effa2) [0x59a707bc0fa2]
+build/reldebug/test/unittest(Catch::RunContext::invokeActiveTestCase()+0xf3) [0x59a707e9fbb3]
+build/reldebug/test/unittest(Catch::RunContext::runCurrentTest(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&)+0x3c8) [0x59a707ec7bd8]
+build/reldebug/test/unittest(Catch::Session::runInternal()+0xcaf) [0x59a707ee53cf]
+build/reldebug/test/unittest(Catch::Session::run()+0x1e) [0x59a707ee603e]
+build/reldebug/test/unittest(main+0x19a0) [0x59a706c66610]
+/lib/x86_64-linux-gnu/libc.so.6(+0x2a1ca) [0x7f56c0e2a1ca]
+/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x8b) [0x7f56c0e2a28b]
+build/reldebug/test/unittest(_start+0x25) [0x59a706c68555]
+
+This error signals an assertion failure within DuckDB. This usually occurs due to unexpected conditions or errors in the program's logic.
+For more information, see https://duckdb.org/docs/current/dev/internal_errors
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO client rejects scans without registered bind data copy support before entry
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:208
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:215: FAILED:
+  REQUIRE( NO_FAIL((*result)) )
+with expansion:
+  false
+
+
+[8/9] (88%): CBO client rejects scans without registered bind data copy support before entry took 0.061sQuery failed with message: Not implemented Error: CBO prepared input is outside the registered native capability domain
+-------------------------------------------------------------------------------
+CBO client routes mandatory aggregate DAG lowering before entry
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:219
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:228: FAILED:
+  REQUIRE( NO_FAIL((*result)) )
+with expansion:
+  false
+
+
+[9/9] (100%): CBO client routes mandatory aggregate DAG lowering before entry took 0.022s
+===============================================================================
+test cases:  9 |  7 passed | 2 failed
+assertions: 76 | 74 passed | 2 failed
+

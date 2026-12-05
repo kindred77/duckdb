@@ -1,0 +1,49 @@
+Filters: [cbo_traits]
+
+[0/3] (0%): CBO aggregate snapshots preserve grouping semantics and ownership
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO aggregate snapshots preserve grouping semantics and ownership
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:510
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:510: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"Not implemented","exception_message":"Memo has no native
+  snapshot trait for AGGREGATE"}
+
+
+[1/3] (33%): CBO aggregate snapshots preserve grouping semantics and ownership took 0.000s-------------------------------------------------------------------------------
+CBO order and limit snapshots distinguish all modifiers
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:539
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:539: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"Not implemented","exception_message":"Memo has no native
+  snapshot trait for ORDER_BY"}
+
+
+[2/3] (66%): CBO order and limit snapshots distinguish all modifiers took 0.000sQuery failed with message: Not implemented Error: Memo has no native snapshot trait for LIMIT
+-------------------------------------------------------------------------------
+CBO aggregate order and limit round trips retain SQL results
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:556
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:580: FAILED:
+  REQUIRE( NO_FAIL((*result)) )
+with expansion:
+  false
+
+
+[3/3] (100%): CBO aggregate order and limit round trips retain SQL results took 0.064s
+===============================================================================
+test cases: 3 | 3 failed
+assertions: 9 | 6 passed | 3 failed
+

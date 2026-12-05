@@ -1,0 +1,25 @@
+Filters: [cbo_plan_selection]
+
+[0/3] (0%): CBO full native selection constructs the actual searched join winner
+[1/3] (33%): CBO full native selection constructs the actual searched join winner took 0.033s
+[2/3] (66%): CBO selected sort enforcer extracts and builds with zero optional quota took 0.014s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO extraction rejects a selection registered by another native provider
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:102
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:120: FAILED:
+  REQUIRE_THROWS_WITH( NativePlanSelection::Extract(memo, root, *best, other, budget, *binder), Catch::Contains("provider") )
+because no exception was thrown where one was expected:
+
+
+[3/3] (100%): CBO extraction rejects a selection registered by another native provider took 0.016s
+===============================================================================
+test cases:  3 |  2 passed | 1 failed
+assertions: 19 | 18 passed | 1 failed
+

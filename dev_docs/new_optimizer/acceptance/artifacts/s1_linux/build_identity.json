@@ -1,0 +1,27 @@
+{
+  "head": "5d895fe8229152204e51a5eeb8523586deea83bd",
+  "platform": "Linux-6.17.0-20-generic-x86_64-with-glibc2.39",
+  "compiler": "c++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "configuration": "RelWithDebInfo",
+  "cpp_commands": 615,
+  "non_cpp17_commands": [],
+  "compile_commands_sha256": "52820001280d1c4f774ef2c1e5f7c027face633d35bd652c499f20c80a9e28ff",
+  "memo_dependencies": {
+    "src/optimizer/cbo/memo.cpp": true,
+    "src/optimizer/cbo/native_operator_view.cpp": true,
+    "src/include/duckdb/optimizer/cbo/memo.hpp": true,
+    "src/include/duckdb/optimizer/cbo/native_operator_view.hpp": true
+  },
+  "build_status": "passed",
+  "tests_status": "passed",
+  "build_exit_code": 0,
+  "incremental_source_dry_run": "passed",
+  "all_targets_build_status": "passed",
+  "version": "v2.1.0-dev95019",
+  "default_regression": {
+    "passed": 9309,
+    "require_skipped": 218,
+    "partially_skipped": 19,
+    "elapsed_seconds_rounded": 124
+  }
+}

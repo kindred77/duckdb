@@ -1,0 +1,7 @@
+Filters: *normalized type ordering*
+
+[0/1] (0%): CBO selected enforcers preserve native normalized type ordering
+[1/1] (100%): CBO selected enforcers preserve native normalized type ordering took 0.133s
+===============================================================================
+All tests passed (136 assertions in 1 test case)
+

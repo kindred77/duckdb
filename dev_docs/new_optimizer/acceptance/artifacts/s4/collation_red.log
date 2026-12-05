@@ -1,0 +1,26 @@
+Filters: CBO selected collation enforcers*
+
+[0/1] (0%): CBO selected collation enforcers execute native string ordering
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO selected collation enforcers execute native string ordering
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:347
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:373: FAILED:
+  REQUIRE( best )
+with expansion:
+  {?}
+with message:
+  collation := "nocase"
+
+
+[1/1] (100%): CBO selected collation enforcers execute native string ordering took 0.033s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 4 | 3 passed | 1 failed
+

@@ -1,0 +1,36 @@
+Filters: [cbo_extraction],[cbo_sql_driver]
+
+[0/7] (0%): CBO representative IDs follow merged group identity
+[1/7] (14%): CBO representative IDs follow merged group identity took 0.000s
+[2/7] (28%): CBO final logical extraction does not require optional quota took 0.028s
+[3/7] (42%): CBO final extraction rejects a selection from a foreign equivalence group took 0.015s
+[4/7] (57%): CBO full-query extraction composes aggregate and join alternatives took 0.030scol0	col1	
+INTEGER	INTEGER	
+[ Rows: 1]
+9	7
+
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO final extraction restores the requested root output order
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_extraction.cpp:125
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_extraction.cpp:149: FAILED:
+  REQUIRE( CHECK_COLUMN(result, 0, {7}) )
+with expansion:
+  false
+
+
+[5/7] (71%): CBO final extraction restores the requested root output order took 0.017s
+[6/7] (85%): CBO final extraction rejects changing selection state took 0.018s
+[7/7] (100%): CBO native rule SQL corpus executes selected complete plans took 0.052s
+===============================================================================
+test cases:   7 |   6 passed | 1 failed
+assertions: 124 | 123 passed | 1 failed
+

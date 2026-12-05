@@ -1,6 +1,9 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -31,55 +34,55 @@ TEST_CASE("CBO Memo deduplicates native semantics independently of estimates", "
 	Memo memo;
 	auto first = MemoConstant(1, 42);
 	first->SetEstimatedCardinality(7);
-	auto a = memo.Import(std::move(first));
+	auto a = memo.InsertLogicalPlan(std::move(first));
 	auto second = MemoConstant(1, 42);
 	second->SetEstimatedCardinality(999);
-	auto b = memo.Import(std::move(second));
+	auto b = memo.InsertLogicalPlan(std::move(second));
 	REQUIRE(a == b);
-	REQUIRE(memo.GroupCount() == 2);
-	REQUIRE(memo.ExpressionCount() == 2);
-	REQUIRE(memo.Import(MemoConstant(1, 43)) != a);
-	auto materialized = memo.Materialize(a);
+	REQUIRE(memo.GetGroupCount() == 2);
+	REQUIRE(memo.GetExpressionCount() == 2);
+	REQUIRE(memo.InsertLogicalPlan(MemoConstant(1, 43)) != a);
+	auto materialized = memo.ExtractLogicalPlan(a);
 	REQUIRE(materialized->expressions[0]->Cast<BoundConstantExpression>().GetValue() == Value::INTEGER(42));
 	materialized->expressions.clear();
-	REQUIRE(memo.Materialize(a)->expressions.size() == 1);
+	REQUIRE(memo.ExtractLogicalPlan(a)->expressions.size() == 1);
 }
 
 TEST_CASE("CBO Memo preserves ordered inputs and distinct relation identities", "[cbo]") {
 	Memo memo;
 	auto left = MemoConstant(1, 7);
 	auto right = MemoConstant(2, 9);
-	auto a = memo.Import(make_uniq<LogicalCrossProduct>(std::move(left), std::move(right)));
-	auto b = memo.Import(make_uniq<LogicalCrossProduct>(MemoConstant(2, 9), MemoConstant(1, 7)));
+	auto a = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(std::move(left), std::move(right)));
+	auto b = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(MemoConstant(2, 9), MemoConstant(1, 7)));
 	REQUIRE(a != b);
-	REQUIRE(memo.Import(MemoConstant(3, 7)) != memo.Import(MemoConstant(4, 7)));
+	REQUIRE(memo.InsertLogicalPlan(MemoConstant(3, 7)) != memo.InsertLogicalPlan(MemoConstant(4, 7)));
 }
 
 TEST_CASE("CBO Memo merges canonical groups and preserves output mappings", "[cbo]") {
 	Memo memo;
-	auto a = memo.Import(MemoConstant(1, 42));
-	auto b = memo.Import(MemoConstant(2, 42));
-	auto version = memo.Version();
-	memo.Merge(a, b);
-	REQUIRE(memo.Canonical(a) == memo.Canonical(b));
-	REQUIRE(memo.Version() > version);
-	REQUIRE(memo.OutputBindings(b)[0] == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
-	REQUIRE(memo.OutputSlots(b) == vector<idx_t> {0});
-	REQUIRE(memo.Import(MemoConstant(2, 42)) == memo.Canonical(a));
+	auto a = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto b = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	auto version = memo.GetVersion();
+	memo.MergeGroups(a, b);
+	REQUIRE(memo.ResolveGroup(a) == memo.ResolveGroup(b));
+	REQUIRE(memo.GetVersion() > version);
+	REQUIRE(memo.GetOutputBindings(b)[0] == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	REQUIRE(memo.GetOutputSlotMapping(b) == vector<idx_t> {0});
+	REQUIRE(memo.InsertLogicalPlan(MemoConstant(2, 42)) == memo.ResolveGroup(a));
 }
 
 TEST_CASE("CBO Memo rejects merging an ancestor with its input", "[cbo]") {
 	Memo memo;
-	auto leaf = memo.Import(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto leaf = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	vector<unique_ptr<Expression>> expressions;
 	expressions.push_back(
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(0), ProjectionIndex(0))));
 	auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
 	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
-	auto parent = memo.Import(std::move(projection));
-	REQUIRE_THROWS(memo.Merge(parent, leaf));
-	REQUIRE(memo.Canonical(parent) != memo.Canonical(leaf));
-	REQUIRE(memo.Materialize(parent)->children.size() == 1);
+	auto parent = memo.InsertLogicalPlan(std::move(projection));
+	REQUIRE_THROWS(memo.MergeGroups(parent, leaf));
+	REQUIRE(memo.ResolveGroup(parent) != memo.ResolveGroup(leaf));
+	REQUIRE(memo.ExtractLogicalPlan(parent)->children.size() == 1);
 }
 
 namespace {
@@ -114,13 +117,13 @@ TEST_CASE("CBO Memo copies scan bind data without serialization or mutable shari
 	Memo memo;
 	auto scan = MemoScan(5);
 	REQUIRE_FALSE(scan->Cast<LogicalGet>().function.HasSerializationCallbacks());
-	auto group = memo.Import(std::move(scan));
-	auto first = memo.Materialize(group);
+	auto group = memo.InsertLogicalPlan(std::move(scan));
+	auto first = memo.ExtractLogicalPlan(group);
 	first->Cast<LogicalGet>().bind_data.write().Cast<MemoBindData>().value = 99;
-	auto second = memo.Materialize(group);
+	auto second = memo.ExtractLogicalPlan(group);
 	REQUIRE(second->Cast<LogicalGet>().bind_data.read().Cast<MemoBindData>().value == 42);
-	REQUIRE(memo.Import(MemoScan(5)) != group);
-	REQUIRE(memo.Import(MemoScan(6)) != group);
+	REQUIRE(memo.InsertLogicalPlan(MemoScan(5)) != group);
+	REQUIRE(memo.InsertLogicalPlan(MemoScan(6)) != group);
 }
 
 TEST_CASE("CBO Memo preserves repeated filter outputs", "[cbo]") {
@@ -133,8 +136,8 @@ TEST_CASE("CBO Memo preserves repeated filter outputs", "[cbo]") {
 	auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
 	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	filter->children.push_back(std::move(projection));
-	auto group = memo.Import(std::move(filter));
-	auto copy = memo.Materialize(group);
+	auto group = memo.InsertLogicalPlan(std::move(filter));
+	auto copy = memo.ExtractLogicalPlan(group);
 	REQUIRE(copy->GetColumnBindings() == vector<ColumnBinding> {ColumnBinding(TableIndex(1), ProjectionIndex(1)),
 	                                                            ColumnBinding(TableIndex(1), ProjectionIndex(0)),
 	                                                            ColumnBinding(TableIndex(1), ProjectionIndex(1))});
@@ -149,33 +152,35 @@ TEST_CASE("CBO Memo distinguishes correlated reference depth", "[cbo]") {
 		    LogicalType::INTEGER, ColumnBinding(TableIndex(9), ProjectionIndex(0)), depth));
 		auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
 		projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
-		groups.push_back(memo.Import(std::move(projection)));
+		groups.push_back(memo.InsertLogicalPlan(std::move(projection)));
 	}
 	REQUIRE(groups[0] != groups[1]);
-	REQUIRE(memo.Materialize(groups[1])->expressions[0]->Cast<BoundColumnRefExpression>().Depth() == 1);
+	REQUIRE(memo.ExtractLogicalPlan(groups[1])->expressions[0]->Cast<BoundColumnRefExpression>().Depth() == 1);
 }
 
 TEST_CASE("CBO Memo validates mappings even for an already canonical group", "[cbo]") {
 	Memo memo;
-	auto group = memo.Import(MemoConstant(1, 42));
-	REQUIRE_THROWS(memo.Merge(group, group, {99}));
-	REQUIRE(memo.Materialize(group)->expressions[0]->Cast<BoundConstantExpression>().GetValue() == Value::INTEGER(42));
+	auto group = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	REQUIRE_THROWS(memo.MergeGroups(group, group, {99}));
+	REQUIRE(memo.ExtractLogicalPlan(group)->expressions[0]->Cast<BoundConstantExpression>().GetValue() ==
+	        Value::INTEGER(42));
 }
 
 TEST_CASE("CBO Memo closes congruence through parents after merging inputs", "[cbo]") {
 	Memo memo;
-	auto a = memo.Import(MemoConstant(1, 42));
-	auto b = memo.Import(MemoConstant(2, 42));
+	auto a = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto b = memo.InsertLogicalPlan(MemoConstant(2, 42));
 	vector<GroupId> parents;
 	for (idx_t table = 1; table <= 2; table++) {
 		auto filter = make_uniq<LogicalFilter>();
 		filter->children.push_back(MemoConstant(table, 42));
-		parents.push_back(memo.Import(std::move(filter)));
+		parents.push_back(memo.InsertLogicalPlan(std::move(filter)));
 	}
 	REQUIRE(parents[0] != parents[1]);
-	memo.Merge(a, b);
-	REQUIRE(memo.Canonical(parents[0]) == memo.Canonical(parents[1]));
-	REQUIRE(memo.Materialize(parents[1])->GetColumnBindings()[0] == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	memo.MergeGroups(a, b);
+	REQUIRE(memo.ResolveGroup(parents[0]) == memo.ResolveGroup(parents[1]));
+	REQUIRE(memo.ExtractLogicalPlan(parents[1])->GetColumnBindings()[0] ==
+	        ColumnBinding(TableIndex(1), ProjectionIndex(0)));
 }
 
 TEST_CASE("CBO Memo preserves typed slot permutations in parent references", "[cbo]") {
@@ -185,17 +190,17 @@ TEST_CASE("CBO Memo preserves typed slot permutations in parent references", "[c
 		return node;
 	};
 	Memo memo;
-	auto a = memo.Import(pair(1, 10, 20));
-	auto b = memo.Import(pair(2, 20, 10));
+	auto a = memo.InsertLogicalPlan(pair(1, 10, 20));
+	auto b = memo.InsertLogicalPlan(pair(2, 20, 10));
 	vector<unique_ptr<Expression>> expressions;
 	expressions.push_back(
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex(0))));
 	auto parent = make_uniq<LogicalProjection>(TableIndex(3), std::move(expressions));
 	parent->children.push_back(pair(2, 20, 10));
-	auto group = memo.Import(std::move(parent));
-	memo.Merge(a, b, {1, 0});
-	REQUIRE(memo.OutputSlots(b) == vector<idx_t> {1, 0});
-	auto materialized = memo.Materialize(group);
+	auto group = memo.InsertLogicalPlan(std::move(parent));
+	memo.MergeGroups(a, b, {1, 0});
+	REQUIRE(memo.GetOutputSlotMapping(b) == vector<idx_t> {1, 0});
+	auto materialized = memo.ExtractLogicalPlan(group);
 	REQUIRE(materialized->expressions[0]->Cast<BoundColumnRefExpression>().Binding() ==
 	        ColumnBinding(TableIndex(1), ProjectionIndex(1)));
 	REQUIRE(materialized->children[0]->expressions[1]->Cast<BoundConstantExpression>().GetValue() ==
@@ -211,39 +216,40 @@ TEST_CASE("CBO Memo rejects incompatible correlation scopes", "[cbo]") {
 		    LogicalType::INTEGER, ColumnBinding(TableIndex(9), ProjectionIndex(0)), depth));
 		auto node = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
 		node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
-		groups.push_back(memo.Import(std::move(node)));
+		groups.push_back(memo.InsertLogicalPlan(std::move(node)));
 	}
-	REQUIRE_THROWS(memo.Merge(groups[0], groups[1]));
-	REQUIRE(memo.Canonical(groups[0]) != memo.Canonical(groups[1]));
+	REQUIRE_THROWS(memo.MergeGroups(groups[0], groups[1]));
+	REQUIRE(memo.ResolveGroup(groups[0]) != memo.ResolveGroup(groups[1]));
 }
 
 TEST_CASE("CBO Memo returns stable expression IDs from insertion", "[cbo]") {
 	Memo memo;
-	auto child = memo.Import(make_uniq<LogicalDummyScan>(TableIndex(0)));
-	auto capture = NativeOperatorSnapshot::Capture(MemoConstant(1, 42));
-	auto first = memo.Insert(std::move(capture.snapshot), {child});
-	auto other = NativeOperatorSnapshot::Capture(MemoConstant(1, 42));
-	auto repeated = memo.Insert(std::move(other.snapshot), {child});
+	auto child = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto capture = NativeOperatorSnapshot::CaptureOperator(MemoConstant(1, 42));
+	auto first = memo.InsertGroupExpression(std::move(capture.snapshot), {child});
+	auto other = NativeOperatorSnapshot::CaptureOperator(MemoConstant(1, 42));
+	auto repeated = memo.InsertGroupExpression(std::move(other.snapshot), {child});
 	REQUIRE(first.group == repeated.group);
 	REQUIRE(first.expression == repeated.expression);
-	REQUIRE(memo.Expressions(first.group) == vector<GroupExpressionId> {first.expression});
-	REQUIRE(memo.Snapshot(first.expression).Bindings()[0] == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
-	REQUIRE(memo.Children(first.expression) == vector<GroupId> {child});
+	REQUIRE(memo.GetGroupExpressions(first.group) == vector<GroupExpressionId> {first.expression});
+	REQUIRE(memo.GetOperatorSnapshot(first.expression).GetOutputBindings()[0] ==
+	        ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	REQUIRE(memo.GetChildGroups(first.expression) == vector<GroupId> {child});
 }
 
 TEST_CASE("CBO Memo insertion checks input types as well as binding names", "[cbo]") {
 	Memo memo;
 	auto string_child = MemoConstant(1, 42);
 	string_child->expressions[0] = make_uniq<BoundConstantExpression>(Value("text"));
-	auto child = memo.Import(std::move(string_child));
+	auto child = memo.InsertLogicalPlan(std::move(string_child));
 	vector<unique_ptr<Expression>> expressions;
 	expressions.push_back(
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
 	auto parent = make_uniq<LogicalProjection>(TableIndex(2), std::move(expressions));
 	parent->children.push_back(MemoConstant(1, 42));
 	parent->ResolveOperatorTypes();
-	auto captured = NativeOperatorSnapshot::Capture(std::move(parent));
-	REQUIRE_THROWS(memo.Insert(std::move(captured.snapshot), {child}));
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(parent));
+	REQUIRE_THROWS(memo.InsertGroupExpression(std::move(captured.snapshot), {child}));
 }
 
 namespace {
@@ -261,22 +267,23 @@ TEST_CASE("CBO Memo refuses an uncopyable payload without retaining partial grou
 	Memo memo;
 	auto scan = MemoScan(5);
 	scan->Cast<LogicalGet>().bind_data = cow_ptr<FunctionData>(make_uniq<UncopyableMemoData>());
-	REQUIRE_THROWS_WITH(memo.Import(std::move(scan)), Catch::Matchers::Contains("This source cannot be copied"));
-	REQUIRE(memo.GroupCount() == 0);
-	REQUIRE(memo.ExpressionCount() == 0);
+	REQUIRE_THROWS_WITH(memo.InsertLogicalPlan(std::move(scan)),
+	                    Catch::Matchers::Contains("This source cannot be copied"));
+	REQUIRE(memo.GetGroupCount() == 0);
+	REQUIRE(memo.GetExpressionCount() == 0);
 }
 
 TEST_CASE("CBO Memo enforces import and expansion limits atomically", "[cbo]") {
 	Memo shallow(1);
-	REQUIRE_THROWS(shallow.Import(MemoConstant(1, 42)));
-	REQUIRE(shallow.GroupCount() == 0);
+	REQUIRE_THROWS(shallow.InsertLogicalPlan(MemoConstant(1, 42)));
+	REQUIRE(shallow.GetGroupCount() == 0);
 	Memo small(100, 1);
-	REQUIRE_THROWS(small.Import(MemoConstant(1, 42)));
-	REQUIRE(small.GroupCount() == 0);
+	REQUIRE_THROWS(small.InsertLogicalPlan(MemoConstant(1, 42)));
+	REQUIRE(small.GetGroupCount() == 0);
 	Memo expansion(100, 3);
-	auto group = expansion.Import(make_uniq<LogicalCrossProduct>(MemoConstant(1, 42), MemoConstant(1, 42)));
-	REQUIRE(expansion.GroupCount() == 3);
-	REQUIRE_THROWS(expansion.Materialize(group));
+	auto group = expansion.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(MemoConstant(1, 42), MemoConstant(1, 42)));
+	REQUIRE(expansion.GetGroupCount() == 3);
+	REQUIRE_THROWS(expansion.ExtractLogicalPlan(group));
 }
 
 TEST_CASE("CBO Memo keeps IDs valid through allocations and rejected merges", "[cbo]") {
@@ -284,32 +291,32 @@ TEST_CASE("CBO Memo keeps IDs valid through allocations and rejected merges", "[
 	vector<GroupId> groups;
 	vector<GroupExpressionId> ids;
 	for (idx_t i = 1; i <= 128; i++) {
-		auto group = memo.Import(MemoConstant(i, 42));
+		auto group = memo.InsertLogicalPlan(MemoConstant(i, 42));
 		groups.push_back(group);
-		ids.push_back(memo.Expressions(group)[0]);
+		ids.push_back(memo.GetGroupExpressions(group)[0]);
 	}
-	auto version = memo.Version();
-	REQUIRE_THROWS(memo.Merge(groups[0], groups[1], {1}));
-	REQUIRE(memo.Version() == version);
-	REQUIRE(memo.Canonical(groups[0]) != memo.Canonical(groups[1]));
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS(memo.MergeGroups(groups[0], groups[1], {1}));
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(memo.ResolveGroup(groups[0]) != memo.ResolveGroup(groups[1]));
 	for (idx_t i = 1; i < groups.size(); i++) {
-		memo.Merge(groups[0], groups[i]);
+		memo.MergeGroups(groups[0], groups[i]);
 	}
-	auto expressions = memo.Expressions(groups[0]);
+	auto expressions = memo.GetGroupExpressions(groups[0]);
 	for (idx_t i = 0; i < groups.size(); i++) {
-		REQUIRE(memo.Canonical(groups[i]) == memo.Canonical(groups[0]));
+		REQUIRE(memo.ResolveGroup(groups[i]) == memo.ResolveGroup(groups[0]));
 		REQUIRE(std::find(expressions.begin(), expressions.end(), ids[i]) != expressions.end());
-		REQUIRE(memo.Materialize(groups[i])->expressions[0]->Cast<BoundConstantExpression>().GetValue() ==
+		REQUIRE(memo.ExtractLogicalPlan(groups[i])->expressions[0]->Cast<BoundConstantExpression>().GetValue() ==
 		        Value::INTEGER(42));
 	}
 }
 
 TEST_CASE("CBO Memo does not merge independent source occurrences", "[cbo]") {
 	Memo memo;
-	auto a = memo.Import(MemoScan(1));
-	auto b = memo.Import(MemoScan(2));
-	REQUIRE_THROWS(memo.Merge(a, b));
-	REQUIRE(memo.Canonical(a) != memo.Canonical(b));
+	auto a = memo.InsertLogicalPlan(MemoScan(1));
+	auto b = memo.InsertLogicalPlan(MemoScan(2));
+	REQUIRE_THROWS(memo.MergeGroups(a, b));
+	REQUIRE(memo.ResolveGroup(a) != memo.ResolveGroup(b));
 }
 
 TEST_CASE("CBO Memo composes output mappings through multiple unions", "[cbo]") {
@@ -319,23 +326,23 @@ TEST_CASE("CBO Memo composes output mappings through multiple unions", "[cbo]") 
 		return node;
 	};
 	Memo memo;
-	auto a = memo.Import(pair(1, 10, 20));
-	auto b = memo.Import(pair(2, 20, 10));
-	auto c = memo.Import(pair(3, 10, 20));
-	memo.Merge(a, b, {1, 0});
-	memo.Merge(c, a);
-	REQUIRE(memo.Canonical(b) == c);
-	REQUIRE(memo.OutputSlots(b) == vector<idx_t> {1, 0});
-	REQUIRE(memo.OutputBindings(b) == vector<ColumnBinding> {ColumnBinding(TableIndex(3), ProjectionIndex(0)),
-	                                                         ColumnBinding(TableIndex(3), ProjectionIndex(1))});
+	auto a = memo.InsertLogicalPlan(pair(1, 10, 20));
+	auto b = memo.InsertLogicalPlan(pair(2, 20, 10));
+	auto c = memo.InsertLogicalPlan(pair(3, 10, 20));
+	memo.MergeGroups(a, b, {1, 0});
+	memo.MergeGroups(c, a);
+	REQUIRE(memo.ResolveGroup(b) == c);
+	REQUIRE(memo.GetOutputSlotMapping(b) == vector<idx_t> {1, 0});
+	REQUIRE(memo.GetOutputBindings(b) == vector<ColumnBinding> {ColumnBinding(TableIndex(3), ProjectionIndex(0)),
+	                                                            ColumnBinding(TableIndex(3), ProjectionIndex(1))});
 }
 
 TEST_CASE("CBO Memo refuses opaque mutable scan state", "[cbo]") {
 	Memo memo;
 	auto source = MemoScan(1);
 	source->Cast<LogicalGet>().bind_info = make_shared_ptr<TableFunctionInfo>();
-	REQUIRE_THROWS(memo.Import(std::move(source)));
-	REQUIRE(memo.GroupCount() == 0);
+	REQUIRE_THROWS(memo.InsertLogicalPlan(std::move(source)));
+	REQUIRE(memo.GetGroupCount() == 0);
 }
 
 TEST_CASE("CBO Memo preserves independent volatile evaluation occurrences", "[cbo]") {
@@ -355,10 +362,10 @@ TEST_CASE("CBO Memo preserves independent volatile evaluation occurrences", "[cb
 	repeated->children.push_back(
 	    make_uniq<LogicalDummyScan>(original.children[0]->Cast<LogicalDummyScan>().table_index));
 	Memo memo;
-	auto a = memo.Import(std::move(planner.plan));
-	auto b = memo.Import(std::move(repeated));
+	auto a = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto b = memo.InsertLogicalPlan(std::move(repeated));
 	REQUIRE(a != b);
-	REQUIRE_THROWS(memo.Merge(a, b));
+	REQUIRE_THROWS(memo.MergeGroups(a, b));
 	connection.Rollback();
 }
 
@@ -369,13 +376,13 @@ TEST_CASE("CBO Memo merge mappings use the argument groups original slots", "[cb
 		return node;
 	};
 	Memo memo;
-	auto a = memo.Import(pair(1, 10, 20));
-	auto b = memo.Import(pair(2, 20, 10));
-	auto c = memo.Import(pair(3, 20, 10));
-	memo.Merge(a, b, {1, 0});
-	memo.Merge(b, c, {0, 1});
-	REQUIRE(memo.OutputSlots(c) == vector<idx_t> {1, 0});
-	REQUIRE_NOTHROW(memo.Merge(a, b, {1, 0}));
+	auto a = memo.InsertLogicalPlan(pair(1, 10, 20));
+	auto b = memo.InsertLogicalPlan(pair(2, 20, 10));
+	auto c = memo.InsertLogicalPlan(pair(3, 20, 10));
+	memo.MergeGroups(a, b, {1, 0});
+	memo.MergeGroups(b, c, {0, 1});
+	REQUIRE(memo.GetOutputSlotMapping(c) == vector<idx_t> {1, 0});
+	REQUIRE_NOTHROW(memo.MergeGroups(a, b, {1, 0}));
 }
 
 TEST_CASE("CBO Memo congruence preserves a nonrepresentative expression layout", "[cbo]") {
@@ -388,19 +395,19 @@ TEST_CASE("CBO Memo congruence preserves a nonrepresentative expression layout",
 		return node;
 	};
 	Memo memo;
-	auto a = memo.Import(make_uniq<LogicalDummyScan>(TableIndex(10)));
-	auto b = memo.Import(make_uniq<LogicalDummyScan>(TableIndex(11)));
-	auto p = memo.Import(projection(1, 10, 10, 20));
-	auto q = memo.Import(projection(1, 11, 10, 20));
-	auto x = memo.Import(projection(2, 11, 20, 10));
-	memo.Merge(x, q, {1, 0});
-	memo.Merge(a, b);
-	REQUIRE(memo.Canonical(p) == memo.Canonical(q));
-	REQUIRE(memo.Canonical(q) == memo.Canonical(x));
-	REQUIRE(memo.OutputSlots(p) == memo.OutputSlots(q));
-	auto reversed = memo.OutputSlots(p);
+	auto a = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(10)));
+	auto b = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(11)));
+	auto p = memo.InsertLogicalPlan(projection(1, 10, 10, 20));
+	auto q = memo.InsertLogicalPlan(projection(1, 11, 10, 20));
+	auto x = memo.InsertLogicalPlan(projection(2, 11, 20, 10));
+	memo.MergeGroups(x, q, {1, 0});
+	memo.MergeGroups(a, b);
+	REQUIRE(memo.ResolveGroup(p) == memo.ResolveGroup(q));
+	REQUIRE(memo.ResolveGroup(q) == memo.ResolveGroup(x));
+	REQUIRE(memo.GetOutputSlotMapping(p) == memo.GetOutputSlotMapping(q));
+	auto reversed = memo.GetOutputSlotMapping(p);
 	std::reverse(reversed.begin(), reversed.end());
-	REQUIRE(memo.OutputSlots(x) == reversed);
+	REQUIRE(memo.GetOutputSlotMapping(x) == reversed);
 }
 
 TEST_CASE("CBO Memo explicitly rejects table-in-out scan payloads", "[cbo]") {
@@ -411,24 +418,24 @@ TEST_CASE("CBO Memo explicitly rejects table-in-out scan payloads", "[cbo]") {
 	get.input_table_names = {"input"};
 	get.projected_input = {0};
 	get.children.push_back(MemoConstant(1, 42));
-	REQUIRE_THROWS_WITH(memo.Import(std::move(source)), Catch::Matchers::Contains("table-in-out"));
-	REQUIRE(memo.GroupCount() == 0);
+	REQUIRE_THROWS_WITH(memo.InsertLogicalPlan(std::move(source)), Catch::Matchers::Contains("table-in-out"));
+	REQUIRE(memo.GetGroupCount() == 0);
 }
 
 TEST_CASE("CBO Memo bounds occurrence traversal on a shared pure DAG", "[cbo]") {
 	Memo memo(100, 64);
-	auto child = memo.Import(MemoConstant(1, 42));
+	auto child = memo.InsertLogicalPlan(MemoConstant(1, 42));
 	for (idx_t layer = 0; layer < 8; layer++) {
 		auto node = make_uniq<LogicalComparisonJoin>(JoinType::SEMI);
 		node->children.push_back(MemoConstant(1, 42));
 		node->children.push_back(MemoConstant(1, 42));
 		node->ResolveOperatorTypes();
-		auto captured = NativeOperatorSnapshot::Capture(std::move(node));
-		child = memo.Insert(std::move(captured.snapshot), {child, child}).group;
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
+		child = memo.InsertGroupExpression(std::move(captured.snapshot), {child, child}).group;
 	}
-	auto other = memo.Import(MemoConstant(2, 42));
-	REQUIRE_THROWS_WITH(memo.Merge(child, other), Catch::Matchers::Contains("occurrence traversal limit"));
-	REQUIRE(memo.Canonical(child) != memo.Canonical(other));
+	auto other = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	REQUIRE_THROWS_WITH(memo.MergeGroups(child, other), Catch::Matchers::Contains("occurrence traversal limit"));
+	REQUIRE(memo.ResolveGroup(child) != memo.ResolveGroup(other));
 }
 
 TEST_CASE("CBO Memo owns native payloads beyond the search session", "[cbo]") {
@@ -441,10 +448,10 @@ TEST_CASE("CBO Memo owns native payloads beyond the search session", "[cbo]") {
 	extension.optimizer_info = info;
 	extension.pre_optimize_function = [](OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
 		Memo memo;
-		plan = memo.Materialize(memo.Import(std::move(plan)));
+		plan = memo.ExtractLogicalPlan(memo.InsertLogicalPlan(std::move(plan)));
 		auto &info = static_cast<MemoRoundTripInfo &>(*input.info);
 		info.calls++;
-		info.groups += memo.GroupCount();
+		info.groups += memo.GetGroupCount();
 	};
 	OptimizerExtension::Register(DBConfig::GetConfig(*connection.context), std::move(extension));
 	for (idx_t repeat = 0; repeat < 3; repeat++) {
@@ -466,4 +473,119 @@ TEST_CASE("CBO Memo owns native payloads beyond the search session", "[cbo]") {
 	}
 	REQUIRE(info->calls == 9);
 	REQUIRE(info->groups > 0);
+}
+
+namespace {
+unique_ptr<LogicalOperator> MemoGroupingPlan() {
+	auto aggregate = make_uniq<LogicalAggregate>(TableIndex(10), TableIndex(11), vector<unique_ptr<Expression>> {});
+	aggregate->groups.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+	aggregate->grouping_sets.push_back({ProjectionIndex(0)});
+	aggregate->children.push_back(MemoConstant(1, 42));
+	aggregate->ResolveOperatorTypes();
+	return std::move(aggregate);
+}
+
+unique_ptr<LogicalOperator> MemoOrderedPlan(OrderType direction = OrderType::ASCENDING,
+                                            OrderByNullType null_order = OrderByNullType::NULLS_LAST) {
+	vector<BoundOrderByNode> orders;
+	orders.emplace_back(
+	    direction, null_order,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+	auto order = make_uniq<LogicalOrder>(std::move(orders));
+	order->children.push_back(MemoConstant(1, 42));
+	order->ResolveOperatorTypes();
+	return std::move(order);
+}
+
+unique_ptr<LogicalOperator> MemoLimitedPlan(idx_t count, idx_t offset) {
+	auto limit = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(count), BoundLimitNode::ConstantValue(offset));
+	limit->unpruned_offset = offset + 7;
+	limit->children.push_back(MemoOrderedPlan());
+	limit->ResolveOperatorTypes();
+	return std::move(limit);
+}
+} // namespace
+
+TEST_CASE("CBO aggregate snapshots preserve grouping semantics and ownership", "[cbo][cbo_traits]") {
+	Memo memo;
+	auto original = MemoGroupingPlan();
+	auto &aggregate = original->Cast<LogicalAggregate>();
+	aggregate.groupings_index = TableIndex(12);
+	aggregate.grouping_functions.push_back({ProjectionIndex(0)});
+	aggregate.preserve_input_order = true;
+	aggregate.ResolveOperatorTypes();
+	auto group = memo.InsertLogicalPlan(std::move(original));
+	auto copy = memo.ExtractLogicalPlan(group);
+	auto &restored = copy->Cast<LogicalAggregate>();
+	REQUIRE(restored.group_index == TableIndex(10));
+	REQUIRE(restored.aggregate_index == TableIndex(11));
+	REQUIRE(restored.groupings_index == TableIndex(12));
+	REQUIRE(restored.grouping_sets.size() == 1);
+	REQUIRE(restored.grouping_functions[0][0] == ProjectionIndex(0));
+	REQUIRE(restored.preserve_input_order);
+	restored.groups.clear();
+	REQUIRE(memo.ExtractLogicalPlan(group)->Cast<LogicalAggregate>().groups.size() == 1);
+	auto a = memo.InsertLogicalPlan(MemoGroupingPlan());
+	REQUIRE(a == memo.InsertLogicalPlan(MemoGroupingPlan()));
+	auto other = MemoGroupingPlan();
+	other->Cast<LogicalAggregate>().preserve_input_order = true;
+	REQUIRE(a != memo.InsertLogicalPlan(std::move(other)));
+	other = MemoGroupingPlan();
+	other->Cast<LogicalAggregate>().grouping_sets.push_back({});
+	REQUIRE(a != memo.InsertLogicalPlan(std::move(other)));
+}
+
+TEST_CASE("CBO order and limit snapshots distinguish all modifiers", "[cbo][cbo_traits]") {
+	Memo memo;
+	auto ascending = memo.InsertLogicalPlan(MemoOrderedPlan());
+	REQUIRE(ascending == memo.InsertLogicalPlan(MemoOrderedPlan()));
+	REQUIRE(ascending != memo.InsertLogicalPlan(MemoOrderedPlan(OrderType::DESCENDING)));
+	REQUIRE(ascending != memo.InsertLogicalPlan(MemoOrderedPlan(OrderType::ASCENDING, OrderByNullType::NULLS_FIRST)));
+	auto limited = memo.InsertLogicalPlan(MemoLimitedPlan(3, 2));
+	REQUIRE(limited == memo.InsertLogicalPlan(MemoLimitedPlan(3, 2)));
+	REQUIRE(limited != memo.InsertLogicalPlan(MemoLimitedPlan(4, 2)));
+	REQUIRE(limited != memo.InsertLogicalPlan(MemoLimitedPlan(3, 1)));
+	auto restored = memo.ExtractLogicalPlan(limited);
+	REQUIRE(restored->Cast<LogicalLimit>().limit_val.GetConstantValue() == 3);
+	REQUIRE(restored->Cast<LogicalLimit>().offset_val.GetConstantValue() == 2);
+	REQUIRE(restored->Cast<LogicalLimit>().unpruned_offset.GetIndex() == 9);
+	REQUIRE(restored->children[0]->Cast<LogicalOrder>().orders[0].null_order == OrderByNullType::NULLS_LAST);
+}
+
+TEST_CASE("CBO aggregate order and limit round trips retain SQL results", "[cbo][cbo_traits]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE memo_groups(i INTEGER, s VARCHAR)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO memo_groups VALUES (1,'a'),(1,'a'),(NULL,'z'),(2,NULL)"));
+	vector<string> queries {
+	    "SELECT i,sum(i),count(*) FROM memo_groups GROUP BY i ORDER BY i NULLS LAST LIMIT 2 OFFSET 1",
+	    "SELECT s COLLATE nocase,count(*) FROM memo_groups GROUP BY s COLLATE nocase ORDER BY 1 NULLS LAST",
+	    "SELECT i,count(*) FROM memo_groups GROUP BY GROUPING SETS ((i),()) ORDER BY 1 NULLS FIRST,2",
+	    "SELECT sum(i) FILTER (WHERE s='a'),count(DISTINCT s) FROM memo_groups"};
+	vector<unique_ptr<QueryResult>> expected;
+	for (auto &query : queries) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		expected.push_back(std::move(result));
+	}
+	OptimizerExtension extension;
+	extension.pre_optimize_function = [](OptimizerExtensionInput &, unique_ptr<LogicalOperator> &plan) {
+		Memo memo;
+		plan = memo.ExtractLogicalPlan(memo.InsertLogicalPlan(std::move(plan)));
+	};
+	OptimizerExtension::Register(DBConfig::GetConfig(*connection.context), std::move(extension));
+	for (idx_t q = 0; q < queries.size(); q++) {
+		auto result = connection.Query(queries[q]);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->GetNames() == expected[q]->GetNames());
+		REQUIRE(result->GetTypes() == expected[q]->GetTypes());
+		REQUIRE(result->Collection().Count() == expected[q]->Collection().Count());
+		for (idx_t row = 0; row < result->Collection().Count(); row++) {
+			for (idx_t col = 0; col < result->GetTypes().size(); col++) {
+				REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                               expected[q]->Collection().GetValue(col, row)));
+			}
+		}
+	}
 }

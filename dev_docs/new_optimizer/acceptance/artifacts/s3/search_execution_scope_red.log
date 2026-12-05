@@ -1,0 +1,108 @@
+[1/2] Building CXX object test/optimizer/CMakeFiles/test_cbo_cost_search.dir/ub_test_cbo_cost_search.cpp.o
+FAILED: test/optimizer/CMakeFiles/test_cbo_cost_search.dir/ub_test_cbo_cost_search.cpp.o 
+/usr/bin/c++ -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/test/include -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/catch -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/sqlite/include -I/home/kindred/mywork/projects/cpp/duckdb/test/extension/debug_fs/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -MD -MT test/optimizer/CMakeFiles/test_cbo_cost_search.dir/ub_test_cbo_cost_search.cpp.o -MF test/optimizer/CMakeFiles/test_cbo_cost_search.dir/ub_test_cbo_cost_search.cpp.o.d -o test/optimizer/CMakeFiles/test_cbo_cost_search.dir/ub_test_cbo_cost_search.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_cost_search.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_cost_search.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____26()’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:286:15: error: ‘struct duckdb::CostInput’ has no member named ‘executions’
+  286 |         input.executions = 3;
+      |               ^~~~~~~~~~
+In file included from /home/kindred/mywork/projects/cpp/duckdb/test/include/catch.hpp:11,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:1:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:292:26: error: ‘struct duckdb::CostEstimate’ has no member named ‘executions’
+  292 |         REQUIRE(repeated.executions == 3);
+      |                          ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:292:26: error: ‘struct duckdb::CostEstimate’ has no member named ‘executions’
+  292 |         REQUIRE(repeated.executions == 3);
+      |                          ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:292:26: error: ‘struct duckdb::CostEstimate’ has no member named ‘executions’
+  292 |         REQUIRE(repeated.executions == 3);
+      |                          ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:298:16: error: ‘struct duckdb::CostInput’ has no member named ‘executions’
+  298 |         parent.executions = 2;
+      |                ^~~~~~~~~~
+[2/2] Building CXX object test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o
+FAILED: test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o 
+/usr/bin/c++ -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/test/include -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/catch -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/sqlite/include -I/home/kindred/mywork/projects/cpp/duckdb/test/extension/debug_fs/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -MD -MT test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o -MF test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o.d -o test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_search_engine.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_search_engine.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp: In lambda function:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:514:17: error: ‘ChildOptimizationRequest’ was not declared in this scope
+  514 |                 ChildOptimizationRequest request(FrameworkRequest());
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:517:29: error: ‘struct duckdb::SearchEnvironment’ has no member named ‘executions’
+  517 |                 environment.executions = 3;
+      |                             ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:518:17: error: ‘request’ was not declared in this scope
+  518 |                 request.environment = environment;
+      |                 ^~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____27()’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:520:9: error: no match for ‘operator=’ (operand types are ‘std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>’ and ‘____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>’)
+  520 |         };
+      |         ^
+In file included from /usr/include/c++/13/functional:59,
+                 from /home/kindred/mywork/projects/cpp/duckdb/test/include/../../third_party/catch/catch.hpp:3518,
+                 from /home/kindred/mywork/projects/cpp/duckdb/test/include/catch.hpp:11,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1:
+/usr/include/c++/13/bits/std_function.h:531:9: note: candidate: ‘template<class _Functor> std::function<_Res(_ArgTypes ...)>::_Requires<std::function<_Res(_ArgTypes ...)>::_Callable<_Functor>, std::function<_Res(_ArgTypes ...)>&> std::function<_Res(_ArgTypes ...)>::operator=(_Functor&&) [with _Res = duckdb::RequiredProperties; _ArgTypes = {long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties>, true, std::allocator<std::reference_wrapper<const duckdb::DerivedProperties> > >&}]’
+  531 |         operator=(_Functor&& __f)
+      |         ^~~~~~~~
+/usr/include/c++/13/bits/std_function.h:531:9: note:   template argument deduction/substitution failed:
+In file included from /usr/include/c++/13/bits/move.h:37,
+                 from /usr/include/c++/13/bits/new_allocator.h:36,
+                 from /usr/include/x86_64-linux-gnu/c++/13/bits/c++allocator.h:33,
+                 from /usr/include/c++/13/bits/allocator.h:46,
+                 from /usr/include/c++/13/memory:65,
+                 from /home/kindred/mywork/projects/cpp/duckdb/test/include/../../third_party/catch/catch.hpp:15:
+/usr/include/c++/13/type_traits: In substitution of ‘template<bool _Cond, class _Tp> using std::__enable_if_t = typename std::enable_if::type [with bool _Cond = false; _Tp = std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>&]’:
+/usr/include/c++/13/bits/std_function.h:353:8:   required by substitution of ‘template<class _Res, class ... _ArgTypes> template<class _Cond, class _Tp> using std::function<_Res(_ArgTypes ...)>::_Requires = std::__enable_if_t<_Cond::value, _Tp> [with _Cond = std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>::_Callable<____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>, ____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>, std::__invoke_result<____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>&, long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties>, true, std::allocator<std::reference_wrapper<const duckdb::DerivedProperties> > >&> >; _Tp = std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>&; _Res = duckdb::RequiredProperties; _ArgTypes = {long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties>, true, std::allocator<std::reference_wrapper<const duckdb::DerivedProperties> > >&}]’
+/usr/include/c++/13/bits/std_function.h:531:2:   required by substitution of ‘template<class _Functor> std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>::_Requires<std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>::_Callable<_Functor, typename std::enable_if<(! std::is_same<typename std::remove_cv<typename std::remove_reference<_Tp>::type>::type, std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)> >::value), std::decay<_Ex> >::type::type, std::__invoke_result<typename std::enable_if<(! std::is_same<typename std::remove_cv<typename std::remove_reference<_Tp>::type>::type, std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)> >::value), std::decay<_Ex> >::type::type&, long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties>, true, std::allocator<std::reference_wrapper<const duckdb::DerivedProperties> > >&> >, std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>&> std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>::operator=(_Functor&&) [with _Functor = ____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>]’
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:520:2:   required from here
+/usr/include/c++/13/type_traits:116:11: error: no type named ‘type’ in ‘struct std::enable_if<false, std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>&>’
+  116 |     using __enable_if_t = typename enable_if<_Cond, _Tp>::type;
+      |           ^~~~~~~~~~~~~
+/usr/include/c++/13/bits/std_function.h:541:9: note: candidate: ‘template<class _Functor> std::function<_Res(_ArgTypes ...)>& std::function<_Res(_ArgTypes ...)>::operator=(std::reference_wrapper<_Functor>) [with _Res = duckdb::RequiredProperties; _ArgTypes = {long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties>, true, std::allocator<std::reference_wrapper<const duckdb::DerivedProperties> > >&}]’
+  541 |         operator=(reference_wrapper<_Functor> __f) noexcept
+      |         ^~~~~~~~
+/usr/include/c++/13/bits/std_function.h:541:9: note:   template argument deduction/substitution failed:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:520:9: note:   ‘____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>’ is not derived from ‘std::reference_wrapper<_Tp>’
+  520 |         };
+      |         ^
+/usr/include/c++/13/bits/std_function.h:469:7: note: candidate: ‘std::function<_Res(_ArgTypes ...)>& std::function<_Res(_ArgTypes ...)>::operator=(const std::function<_Res(_ArgTypes ...)>&) [with _Res = duckdb::RequiredProperties; _ArgTypes = {long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties>, true, std::allocator<std::reference_wrapper<const duckdb::DerivedProperties> > >&}]’
+  469 |       operator=(const function& __x)
+      |       ^~~~~~~~
+/usr/include/c++/13/bits/std_function.h:469:33: note:   no known conversion for argument 1 from ‘____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>’ to ‘const std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>&’
+  469 |       operator=(const function& __x)
+      |                 ~~~~~~~~~~~~~~~~^~~
+/usr/include/c++/13/bits/std_function.h:487:7: note: candidate: ‘std::function<_Res(_ArgTypes ...)>& std::function<_Res(_ArgTypes ...)>::operator=(std::function<_Res(_ArgTypes ...)>&&) [with _Res = duckdb::RequiredProperties; _ArgTypes = {long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties>, true, std::allocator<std::reference_wrapper<const duckdb::DerivedProperties> > >&}]’
+  487 |       operator=(function&& __x) noexcept
+      |       ^~~~~~~~
+/usr/include/c++/13/bits/std_function.h:487:28: note:   no known conversion for argument 1 from ‘____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>’ to ‘std::function<duckdb::RequiredProperties(long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>&&’
+  487 |       operator=(function&& __x) noexcept
+      |                 ~~~~~~~~~~~^~~
+/usr/include/c++/13/bits/std_function.h:501:7: note: candidate: ‘std::function<_Res(_ArgTypes ...)>& std::function<_Res(_ArgTypes ...)>::operator=(std::nullptr_t) [with _Res = duckdb::RequiredProperties; _ArgTypes = {long unsigned int, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties>, true, std::allocator<std::reference_wrapper<const duckdb::DerivedProperties> > >&}; std::nullptr_t = std::nullptr_t]’
+  501 |       operator=(nullptr_t) noexcept
+      |       ^~~~~~~~
+/usr/include/c++/13/bits/std_function.h:501:17: note:   no known conversion for argument 1 from ‘____C_A_T_C_H____T_E_S_T____27()::<lambda(idx_t, const duckdb::RequiredProperties&, const duckdb::vector<std::reference_wrapper<const duckdb::DerivedProperties> >&)>’ to ‘std::nullptr_t’
+  501 |       operator=(nullptr_t) noexcept
+      |                 ^~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:524:21: error: ‘struct duckdb::SearchEnvironment’ has no member named ‘executions’
+  524 |         environment.executions = 2;
+      |                     ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:529:35: error: ‘const struct duckdb::CostEstimate’ has no member named ‘executions’
+  529 |         REQUIRE(result.best->cost.executions == 2);
+      |                                   ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:529:35: error: ‘const struct duckdb::CostEstimate’ has no member named ‘executions’
+  529 |         REQUIRE(result.best->cost.executions == 2);
+      |                                   ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:529:35: error: ‘const struct duckdb::CostEstimate’ has no member named ‘executions’
+  529 |         REQUIRE(result.best->cost.executions == 2);
+      |                                   ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:531:59: error: ‘const struct duckdb::SearchEnvironment’ has no member named ‘executions’
+  531 |         REQUIRE(result.best->children[0]->key.environment.executions == 3);
+      |                                                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:531:59: error: ‘const struct duckdb::SearchEnvironment’ has no member named ‘executions’
+  531 |         REQUIRE(result.best->children[0]->key.environment.executions == 3);
+      |                                                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:531:59: error: ‘const struct duckdb::SearchEnvironment’ has no member named ‘executions’
+  531 |         REQUIRE(result.best->children[0]->key.environment.executions == 3);
+      |                                                           ^~~~~~~~~~
+ninja: build stopped: subcommand failed.

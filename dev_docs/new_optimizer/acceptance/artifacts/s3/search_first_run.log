@@ -1,0 +1,12 @@
+Filters: [cbo_search_engine]
+
+[0/6] (0%): CBO context search separates Any and ordered winners
+[1/6] (16%): CBO context search separates Any and ordered winners took 0.028s
+[2/6] (33%): CBO context search fixes complete child requests and selected implementations took 0.016s
+[3/6] (50%): CBO context cache isolates environments and invalidates new candidates and merges took 0.015s
+[4/6] (66%): CBO zero optional quota preserves only a verified framework incumbent took 0.032s
+[5/6] (83%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.015s
+[6/6] (100%): CBO context search propagates cancellation and native callback errors took 0.052s
+===============================================================================
+All tests passed (48 assertions in 6 test cases)
+

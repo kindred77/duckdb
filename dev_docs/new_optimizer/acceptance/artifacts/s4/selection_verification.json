@@ -1,0 +1,132 @@
+{
+  "status": "passed",
+  "sources": {
+    "src/include/duckdb/optimizer/cbo/cost_model.hpp": "5b28d00930711a46729b0c05042da00c7147c0d2bb2caed615f7232f8f1b1805",
+    "src/include/duckdb/optimizer/cbo/memo.hpp": "f8d3e59a055008c1363ee21ef0359a84dff610eb1e95bc073d76ad8ee0fb9941",
+    "src/include/duckdb/optimizer/cbo/native_candidate_plan.hpp": "5e6a6bd2ebe81b41bb8b5481817421b57c20deb611e54d05891bab136ba7fda1",
+    "src/include/duckdb/optimizer/cbo/native_operator_view.hpp": "3b9cab386bb951dabd5bf4692a89dbbebac1c04141870b9f0d5c3a7c5c76a919",
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp": "78269c72ae5481fd2ff26ef16d0ca2139d96e30b4c638a47a56fd751971ee38b",
+    "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp": "54b8d3eb2e6f6c3f4b92ac75d602b5964c32b03ebc26a395c55675a651e50735",
+    "src/include/duckdb/optimizer/cbo/native_rules.hpp": "096f4265650658389ecb239c980e3e76721af06177e4655607a53b5f2740e353",
+    "src/include/duckdb/optimizer/cbo/properties.hpp": "1d59df10e6a95632e9d87c40510c3113887f54c429e7696331c63b06facf8b36",
+    "src/include/duckdb/optimizer/cbo/rule_registry.hpp": "2f9a3111f4173c178b79a6e96f5678759f31aa756b89abeb88fbabd2112deb29",
+    "src/include/duckdb/optimizer/cbo/search_engine.hpp": "94a464c1f6bd32f33a1648751f7903f36adbbb2f97a094e43f8f63a3f2803582",
+    "src/include/duckdb/optimizer/cbo/search_scheduler.hpp": "0dcfc2339c2d7f13c873924d791eee01d8ca9900a8fcad5dd18e5ab57e5490cc",
+    "src/include/duckdb/optimizer/cbo/statistics_provider.hpp": "3415853560b33195be98961953930e11794aaa8cb97aeccc380c4d4c10d3aced",
+    "src/include/duckdb/optimizer/join_order/query_graph_manager.hpp": "ed8bc0a1d5d603ff145b45544818ed21c3b81a7236c3aa63629e338ea567b517",
+    "src/include/duckdb/optimizer/partial_aggregate_pushdown.hpp": "9afd1e24f41c255cdc39381f20eb55773df3bc00a1cd1434714f2f56eb105e38",
+    "src/optimizer/cbo/CMakeLists.txt": "984f179e14ec42f389acb78ff44cdd5a8845696f232529bafd23ad3778db95f9",
+    "src/optimizer/cbo/cost_model.cpp": "2dd92f65db12a333672fb11fd2860b8141de195f57490206905516283d6087d1",
+    "src/optimizer/cbo/memo.cpp": "1f1077bc339df1d079186d6c31c186af5a205c3557aa236dd423cf58570dcfec",
+    "src/optimizer/cbo/native_candidate_plan.cpp": "6d11482b0a9db600dc5d12164c014ab6a196f0598159cc896dc849aa9999216f",
+    "src/optimizer/cbo/native_join_rules.cpp": "97f41266bcf5c47badfdd61a07e36be5db10957b5ce14a66c60d6acc54be663c",
+    "src/optimizer/cbo/native_operator_view.cpp": "99283828db13ff8533ad6b6a332edfaf3618bac13cbeabafec9ee29c20df6d60",
+    "src/optimizer/cbo/native_rule_adapter.cpp": "e4f4f2445c4681d2656afbb953d85b97ba70c71ff691a841fdb51d056390ee2c",
+    "src/optimizer/cbo/native_rule_fragment.cpp": "b49ac559e8803d58ffdad168fa876a40f8bbec5cabae7195a3d9d4689d1defd1",
+    "src/optimizer/cbo/native_rules.cpp": "a541e8d3388e50654a93f881b3a7a20ca74a916293d406810b323585a1a6df68",
+    "src/optimizer/cbo/properties.cpp": "135f1a4d51d8b51a3047793c26e7100789997d4bb3b81da6f5156e7ba36b407e",
+    "src/optimizer/cbo/rule_registry.cpp": "56548f2307a68b69bca75f0e5353b2cff9969cad89cc96644bdadf28bf9e4a7f",
+    "src/optimizer/cbo/search_engine.cpp": "c256d7602a6e998b96c4951408713d3ab2f34671bf60386229cd40a3b0a161cd",
+    "src/optimizer/cbo/search_scheduler.cpp": "e998ef797ea8594ecbb611948fb1ca7bfc6ce57340d31907ec6e57552e2e85f0",
+    "src/optimizer/cbo/statistics_provider.cpp": "47efb4883efefc69be28584a9b72a8c272d71cdf262efd88c621822dde6473f5",
+    "src/optimizer/join_order/query_graph_manager.cpp": "bfde109c6085ee20b876d0ad0e77f03706b08f484b146b0389b9ff689a955963",
+    "src/optimizer/partial_aggregate_pushdown.cpp": "fc4b6a09efffe58e3519700b42e0c89c7c67cb7c83ce7885740d640f2d677b43",
+    "test/optimizer/CMakeLists.txt": "e7c1bba99664bd1c7ee89235228d474cbbc4eabe7fffcf84ee07277bf8c9ba42",
+    "test/optimizer/cbo/rule_semantics.test": "d8f398bcc770539b111301c3db0369ab5739256cdc8d9bae8322ad6c8aec5e05",
+    "test/optimizer/cbo_aggregate.cpp": "d66f62fbe02b055c6cdd68eb818377072048d26fa4eb8b1083f51d06d846d5ee",
+    "test/optimizer/cbo_candidate_plan.cpp": "86cc9e9e1272eb0d0e2d294815439cf6151254858c3e8a4f8d79afda4a101e77",
+    "test/optimizer/cbo_cost_search.cpp": "797c8ae703a23151e38c95d4690045ce59aabbded64143bff254529862021d63",
+    "test/optimizer/cbo_extraction.cpp": "db739d03755226a298d57a938a85ea08682f809cbfc99d52cde1bb7b503116aa",
+    "test/optimizer/cbo_fragments.cpp": "4ee27059a2bf3732b06e0312e129845954eda0f83712eade8c7dd95968e4a01f",
+    "test/optimizer/cbo_join_rules.cpp": "0f4aaa90801151eb97289d9ef3407b7abc475d14b0e6ec6d67ada2cf80216f5e",
+    "test/optimizer/cbo_memo.cpp": "b1417c506bb769f9fba296ab4e52b8c27be79e8dfee5e81eba036809abb884c9",
+    "test/optimizer/cbo_native_rules.cpp": "377cd6e12aac7e51ac72a2056a074028989144f1267105ce7e8ba2f8c69cae0d",
+    "test/optimizer/cbo_properties.cpp": "40aae74a36533f2c00fe51ffa28969e6d38c05902e83fba913d59c8f474dc905",
+    "test/optimizer/cbo_rules.cpp": "573448871fe357ff94292cca3b45a66f6e1dd18a828176d4ab8e1a645e31a4b0",
+    "test/optimizer/cbo_scheduler.cpp": "5b0af1bc901dd1b051fb0125936dec1b7f8c6b0a8e311b080d66aa737443d884",
+    "test/optimizer/cbo_search_engine.cpp": "58d01f9a0e19f88e5429246647c290a17334faa72f9b75245cb56e7842a231e8",
+    "test/optimizer/cbo_sql_driver.cpp": "9f926349089a5f3511255f372a397b39593163a26ab19e05de8685e428ffccdc",
+    "test/optimizer/cbo_statistics.cpp": "24e43b1d08f16c06200e44a3edcf6c38012881990c3fdd432e4af66e593b00a7",
+    "src/include/duckdb/execution/native_physical_plan_builder.hpp": "4850a261cc1f7da6c88e6de9257fb3e037d660bb0761c3ef0be7a45ab88a7d53",
+    "src/include/duckdb/execution/physical_plan_generator.hpp": "5b2b99aa16048f0f939ff5fc72f4f8c98d0fa796febc1b2ca05584e9ca24af7a",
+    "src/execution/physical_plan_generator.cpp": "1069cd3529f020010ca629f09a943801dfa217b4e0930fd2f0840382571190a5",
+    "src/execution/physical_plan/native_physical_plan_builder.cpp": "611dacc7377fcab4071afb098bc87972f612ea29cd436a210c9b005094c9e85b",
+    "src/execution/physical_plan/CMakeLists.txt": "b9bb5f7bcc76246b891ea6398d0f6328054655d86e06fa6dbc6d4ed6cd619d97",
+    "test/optimizer/cbo_physical_builder.cpp": "569f811eb512e0310cdd84511503f0a285e78ff57eb8a0005d4aa3002b333f5f",
+    "src/include/duckdb/optimizer/cbo/physical_candidate.hpp": "bd3887321afd5b26396a49fd8fb38bfe5b11b87fe6622740845e0a6a9058155e",
+    "src/optimizer/cbo/physical_candidate.cpp": "8af365d08520bcfc2b785d7c51e1e71e5510334a75afeb089602f60a3d4b87d3",
+    "test/optimizer/cbo_physical_candidates.cpp": "1f6f8193a0346023e3eb03f8042ce99040d08995ba6dbb9a5d0389829f263ee3",
+    "src/include/duckdb/optimizer/cbo/native_plan_selection.hpp": "665ec98ec4ee87f80746f70714a515ec4588ea0bdb8f4d7b5129eb1cf79c2cff",
+    "src/optimizer/cbo/native_plan_selection.cpp": "9dfc8277212837031398779e9860dc8ad645820fa553f077ec4924557a216d91",
+    "test/optimizer/cbo_plan_selection.cpp": "3fe91d9a3efdcf21ff429cc811fd71afb1aa1f609fece03e97bee0d1083404b8"
+  },
+  "binary_sha256": "d964404b23216aad0165052d0b85b773159e88f8b1ffab72d7893ffe2c16de2d",
+  "removed_proxy_env_names": [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY"
+  ],
+  "checks": {
+    "format": {
+      "command": [
+        "/home/kindred/mywork/projects/cpp/duckdb/.cache/prepare-venv/bin/python",
+        "scripts/format.py",
+        "--noconfirm",
+        "--skip-typos",
+        "--files-from",
+        "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s4/selection_format_files.txt"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.21,
+      "summaries": []
+    },
+    "diff": {
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.01,
+      "summaries": []
+    },
+    "cbo": {
+      "command": [
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+        "[cbo]"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 2.57,
+      "summaries": [
+        "All tests passed (3270 assertions in 177 test cases)"
+      ]
+    },
+    "default": {
+      "command": [
+        "python3",
+        "scripts/ci/run_tests.py",
+        "--workers",
+        "8",
+        "--batch-size",
+        "10",
+        "--batch-timeout",
+        "600",
+        "--timeout-policy",
+        "fail",
+        "--max-retries",
+        "0",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 121.82,
+      "summaries": [
+        "ran tests: 9461 passed, 218 skipped (19 partially) in 122s"
+      ]
+    }
+  },
+  "sources_unchanged": true,
+  "binary_unchanged": true
+}

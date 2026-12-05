@@ -1,0 +1,7 @@
+{
+  "status": "passed",
+  "function_data_header_identical_to_head": true,
+  "function_data_header_sha256": "31e04c8718a0773714bf65d05dfd560b0507aaf8c1b765f2761b6a5d4528caf0",
+  "native_scan_change": "static SupportsBindDataCopy method only; no object layout or virtual method changes",
+  "scan_header_diff": "diff --git a/src/include/duckdb/function/table/table_scan.hpp b/src/include/duckdb/function/table/table_scan.hpp\nindex 377d348270c..581cb53f4e2 100644\n--- a/src/include/duckdb/function/table/table_scan.hpp\n+++ b/src/include/duckdb/function/table/table_scan.hpp\n@@ -57,6 +57,8 @@ public:\n struct TableScanFunction {\n \tstatic void RegisterFunction(BuiltinFunctions &set);\n \tstatic TableFunction GetFunction();\n+\t//! Whether the native scan callbacks use independently copyable TableScanBindData.\n+\tstatic bool SupportsBindDataCopy(const BaseTableFunction &function);\n };\n \n } // namespace duckdb\n"
+}

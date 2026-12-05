@@ -1,0 +1,9 @@
+Filters: [cbo_physical_candidates]
+
+[0/3] (0%): CBO native candidate legality agrees with fixed construction
+[1/3] (33%): CBO native candidate legality agrees with fixed construction took 0.032s
+[2/3] (66%): CBO native seed is registered before optional quota and survives zero budget took 0.023s
+[3/3] (100%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.016s
+===============================================================================
+All tests passed (57 assertions in 3 test cases)
+

@@ -1,0 +1,23 @@
+Filters: CBO scheduler bounds task allocation while retaining deduplication
+
+[0/1] (0%): CBO scheduler bounds task allocation while retaining deduplication
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO scheduler bounds task allocation while retaining deduplication
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_scheduler.cpp:169
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_scheduler.cpp:181: FAILED:
+  REQUIRE_THROWS_WITH( scheduler.AddTask({SearchTaskType::EXPLORE, 1, 0, 0}, callback), Catch::Contains("CBO task limit exceeded") )
+because no exception was thrown where one was expected:
+
+
+[1/1] (100%): CBO scheduler bounds task allocation while retaining deduplication took 0.026s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 2 | 1 passed | 1 failed
+

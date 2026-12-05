@@ -1,6 +1,8 @@
 #pragma once
 
 #include "duckdb/common/typed_index.hpp"
+#include "duckdb/common/optional.hpp"
+#include <functional>
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 
@@ -19,26 +21,45 @@ struct MemoInsertion {
 	GroupExpressionId expression;
 };
 
+class NativeCandidatePlan;
+
 class Memo {
 public:
 	explicit Memo(idx_t maximum_depth = 1000, idx_t maximum_nodes = 100000);
-	GroupId Import(unique_ptr<LogicalOperator> plan);
-	MemoInsertion Insert(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
-	void Merge(GroupId left, GroupId right, vector<idx_t> right_to_left_slots = {});
-	GroupId Canonical(GroupId group) const;
-	vector<idx_t> OutputSlots(GroupId group) const;
-	vector<ColumnBinding> OutputBindings(GroupId group) const;
-	unique_ptr<LogicalOperator> Materialize(GroupId group) const;
-	vector<GroupExpressionId> Expressions(GroupId group) const;
-	const NativeOperatorSnapshot &Snapshot(GroupExpressionId expression) const;
-	const vector<GroupId> &Children(GroupExpressionId expression) const;
-	idx_t GroupCount() const;
-	idx_t ExpressionCount() const;
-	idx_t Version() const;
+	GroupId InsertLogicalPlan(unique_ptr<LogicalOperator> plan);
+	MemoInsertion InsertGroupExpression(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
+	MemoInsertion InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,
+	                                         vector<GroupId> children, vector<idx_t> output_mapping = {});
+	optional<MemoInsertion> InsertEquivalentPlan(GroupId target, NativeCandidatePlan candidate,
+	                                             vector<idx_t> output_mapping = {},
+	                                             const std::function<bool()> &permit_insert = {},
+	                                             const std::function<void()> &check_interrupt = {});
+	void MergeGroups(GroupId left, GroupId right, vector<idx_t> right_to_left_slots = {});
+	//! Follow group merges to find the current representative group.
+	GroupId ResolveGroup(GroupId group) const;
+	vector<idx_t> GetOutputSlotMapping(GroupId group) const;
+	vector<idx_t> GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {}) const;
+	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
+	//! Stable coordinates at group creation; does not materialize any logical plan.
+	const vector<ColumnBinding> &GetOriginalOutputBindings(GroupId group) const;
+	//! Extract the representative logical plan without cost-based selection.
+	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupId group) const;
+	//! Extract this expression with representative children, without cost-based selection.
+	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupExpressionId expression) const;
+	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
+	GroupExpressionId GetRepresentativeExpressionId(GroupId group) const;
+	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
+	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
+	//! Return the original owning group; use ResolveGroup to follow later merges.
+	GroupId GetExpressionGroup(GroupExpressionId expression) const;
+	idx_t GetGroupCount() const;
+	idx_t GetExpressionCount() const;
+	idx_t GetVersion() const;
 
 private:
 	struct Group {
 		GroupId parent;
+		GroupExpressionId representative;
 		vector<idx_t> parent_slots;
 		vector<ColumnBinding> original_bindings;
 		vector<LogicalType> types;
@@ -53,24 +74,24 @@ private:
 		vector<GroupId> children;
 		idx_t occurrence;
 	};
-	GroupId ImportInternal(unique_ptr<LogicalOperator> plan, idx_t depth);
-	MemoInsertion InsertInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
-	unique_ptr<LogicalOperator> Normalize(const GroupExpression &expression) const;
-	hash_t Hash(const GroupExpression &expression) const;
-	bool Equals(const GroupExpression &left, const GroupExpression &right) const;
-	unique_ptr<LogicalOperator> Build(GroupId group, idx_t depth, idx_t &remaining) const;
-	unique_ptr<LogicalOperator> BuildExpression(const GroupExpression &expression, idx_t depth, idx_t &remaining,
-	                                            vector<idx_t> &slots) const;
-	void RemapInputs(const GroupExpression &expression, LogicalOperator &node) const;
-	const GroupExpression &Representative(GroupId group) const;
-	void ValidateTree(const LogicalOperator &node, idx_t depth) const;
-	void CheckDepth(idx_t depth) const;
-	bool Reaches(GroupId from, GroupId target, vector<bool> &visited, idx_t depth) const;
-	void Union(GroupId left, GroupId right, const vector<idx_t> &mapping);
-	void UnionMapped(GroupId left, GroupId right, vector<idx_t> mapping);
-	void RebuildIndex();
-	vector<idx_t> Occurrences(GroupId group, idx_t depth) const;
-	vector<reference<const Expression>> Correlations(GroupId group) const;
+	GroupId InsertLogicalPlanInternal(unique_ptr<LogicalOperator> plan, idx_t depth);
+	MemoInsertion InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
+	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
+	hash_t HashGroupExpression(const GroupExpression &expression) const;
+	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
+	unique_ptr<LogicalOperator> ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining) const;
+	unique_ptr<LogicalOperator> ExtractExpressionPlan(const GroupExpression &expression, idx_t depth, idx_t &remaining,
+	                                                  vector<idx_t> &slots) const;
+	void RemapInputBindings(const GroupExpression &expression, LogicalOperator &node) const;
+	const GroupExpression &GetRepresentativeExpression(GroupId group) const;
+	void ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const;
+	void CheckDepthLimit(idx_t depth) const;
+	bool CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth) const;
+	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping);
+	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);
+	void RebuildExpressionIndex();
+	vector<idx_t> CollectEvaluationOccurrences(GroupId group, idx_t depth) const;
+	vector<reference<const Expression>> CollectCorrelatedReferences(GroupId group) const;
 
 private:
 	vector<unique_ptr<Group>> groups;

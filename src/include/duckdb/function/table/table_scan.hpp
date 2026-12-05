@@ -57,6 +57,8 @@ public:
 struct TableScanFunction {
 	static void RegisterFunction(BuiltinFunctions &set);
 	static TableFunction GetFunction();
+	//! Whether the native scan callbacks use independently copyable TableScanBindData.
+	static bool SupportsBindDataCopy(const BaseTableFunction &function);
 };
 
 } // namespace duckdb

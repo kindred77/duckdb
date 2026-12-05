@@ -1,0 +1,54 @@
+Filters: [cbo_search_engine]
+
+[0/16] (0%): CBO context search separates Any and ordered winners
+[1/16] (6%): CBO context search separates Any and ordered winners took 0.028s
+[2/16] (12%): CBO context search fixes complete child requests and selected implementations took 0.015s
+[3/16] (18%): CBO context cache isolates environments and invalidates new candidates and merges took 0.015s
+[4/16] (25%): CBO zero optional quota preserves only a verified framework incumbent took 0.029s
+[5/16] (31%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.017s
+[6/16] (37%): CBO context search propagates cancellation and native callback errors took 0.048s
+[7/16] (43%): CBO parent resource feasibility retains a slower smaller child took 0.015s
+[8/16] (50%): CBO dependent child requests retain useful stronger properties took 0.015s
+[9/16] (56%): CBO resource frontiers match a complete Cartesian enumeration took 0.015s
+[10/16] (62%): CBO memory frontiers preserve deterministic ties when both children fit took 0.016s
+[11/16] (68%): CBO callback cannot conceal a rejected search reentry took 0.016s
+[12/16] (75%): CBO fixed child environments isolate correlation and repeated execution took 0.015s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO budget boundaries preserve valid incumbents without masking infeasibility
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:541
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:541: FAILED:
+  {Unknown expression after the reported line}
+due to unexpected exception with message:
+  {"exception_type":"INTERNAL","exception_message":"Incomplete CBO candidate
+  enumeration without exhausted budget","stack_trace_pointers":
+  "126247253286061;126247253286184;126247253302773;126247231469510;
+  126247231301417;126247231459179;101112923386273;101112926382979;
+  101112926546856;101112926667679;101112926670862;101112907580800;
+  126247208395210;126247208395403;101112907588805"}
+
+
+[13/16] (81%): CBO budget boundaries preserve valid incumbents without masking infeasibility took 0.015s
+[14/16] (87%): CBO context search normalizes aliased output slots before matching order took 0.018s
+[15/16] (93%): CBO context task dependencies reject cyclic implementations took 0.016s-------------------------------------------------------------------------------
+CBO search does not turn invalid execution profiles into finite work
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:657
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:671: FAILED:
+  REQUIRE_THROWS_WITH( engine.Optimize(root, FrameworkRequest()), Catch::Contains("positive finite executions") )
+because no exception was thrown where one was expected:
+
+
+[16/16] (100%): CBO search does not turn invalid execution profiles into finite work took 0.016s
+===============================================================================
+test cases:  16 |  14 passed | 2 failed
+assertions: 137 | 135 passed | 2 failed
+

@@ -1,0 +1,34 @@
+Filters: test/optimizer/cbo/rule_semantics.test
+
+[0/1] (0%): test/optimizer/cbo/rule_semantics.test
+1. test/optimizer/cbo/rule_semantics.test:47
+================================================================================
+Query unexpectedly failed (test/optimizer/cbo/rule_semantics.test:47)
+ (test/optimizer/cbo/rule_semantics.test:47)!
+================================================================================
+SELECT d.k,list_sum(list_transform(list(f.p),x->x.a)) FROM cf f JOIN cd d ON f.k=d.k GROUP BY d.k ORDER BY 1;
+================================================================================
+Actual result:
+================================================================================
+Binder Error: Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax, i.e.., lambda x, i: x + i, before DuckDB's next release.
+Use SET lambda_syntax='ENABLE_SINGLE_ARROW' to revert to the deprecated behavior.
+For more information, see https://duckdb.org/docs/current/sql/functions/lambda.html.
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/optimizer/cbo/rule_semantics.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/cbo/rule_semantics.test:47: FAILED:
+
+
+[1/1] (100%): test/optimizer/cbo/rule_semantics.test took 0.045s
+===============================================================================
+test cases:  1 |  0 passed | 1 failed
+assertions: 23 | 22 passed | 1 failed
+

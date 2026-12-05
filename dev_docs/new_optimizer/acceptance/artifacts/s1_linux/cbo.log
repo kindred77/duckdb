@@ -1,0 +1,31 @@
+Filters: [cbo]
+
+[0/25] (0%): CBO Memo deduplicates native semantics independently of estimates
+[1/25] (4%): CBO Memo deduplicates native semantics independently of estimates took 0.000s
+[2/25] (8%): CBO Memo preserves ordered inputs and distinct relation identities took 0.000s
+[3/25] (12%): CBO Memo merges canonical groups and preserves output mappings took 0.000s
+[4/25] (16%): CBO Memo rejects merging an ancestor with its input took 0.000s
+[5/25] (20%): CBO Memo copies scan bind data without serialization or mutable sharing took 0.000s
+[6/25] (24%): CBO Memo preserves repeated filter outputs took 0.000s
+[7/25] (28%): CBO Memo distinguishes correlated reference depth took 0.000s
+[8/25] (32%): CBO Memo validates mappings even for an already canonical group took 0.000s
+[9/25] (36%): CBO Memo closes congruence through parents after merging inputs took 0.000s
+[10/25] (40%): CBO Memo preserves typed slot permutations in parent references took 0.000s
+[11/25] (44%): CBO Memo rejects incompatible correlation scopes took 0.000s
+[12/25] (48%): CBO Memo returns stable expression IDs from insertion took 0.000s
+[13/25] (52%): CBO Memo insertion checks input types as well as binding names took 0.000s
+[14/25] (56%): CBO Memo refuses an uncopyable payload without retaining partial groups took 0.000s
+[15/25] (60%): CBO Memo enforces import and expansion limits atomically took 0.000s
+[16/25] (64%): CBO Memo keeps IDs valid through allocations and rejected merges took 0.011s
+[17/25] (68%): CBO Memo does not merge independent source occurrences took 0.000s
+[18/25] (72%): CBO Memo composes output mappings through multiple unions took 0.000s
+[19/25] (76%): CBO Memo refuses opaque mutable scan state took 0.000s
+[20/25] (80%): CBO Memo preserves independent volatile evaluation occurrences took 0.029s
+[21/25] (84%): CBO Memo merge mappings use the argument groups original slots took 0.000s
+[22/25] (88%): CBO Memo congruence preserves a nonrepresentative expression layout took 0.000s
+[23/25] (92%): CBO Memo explicitly rejects table-in-out scan payloads took 0.000s
+[24/25] (96%): CBO Memo bounds occurrence traversal on a shared pure DAG took 0.000s
+[25/25] (100%): CBO Memo owns native payloads beyond the search session took 0.026s
+===============================================================================
+All tests passed (487 assertions in 25 test cases)
+

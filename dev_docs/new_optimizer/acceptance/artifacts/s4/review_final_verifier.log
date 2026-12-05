@@ -1,0 +1,85 @@
+{
+  "status": "passed",
+  "binary_sha256": "78a09164a93ee50716c485007f53361b150631192581168987ab2856391c861b",
+  "removed_proxy_env_names": [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY"
+  ],
+  "checks": {
+    "format": {
+      "command": [
+        "/home/kindred/mywork/projects/cpp/duckdb/.cache/prepare-venv/bin/python",
+        "scripts/format.py",
+        "--noconfirm",
+        "--skip-typos",
+        "--files-from",
+        "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s4/review_format_files.txt"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.22,
+      "summaries": []
+    },
+    "diff": {
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.02,
+      "summaries": []
+    },
+    "cbo": {
+      "command": [
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+        "[cbo]"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 3.24,
+      "summaries": [
+        "All tests passed (3905 assertions in 202 test cases)"
+      ]
+    },
+    "warnings": {
+      "command": [
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+        "test/optimizer/cbo/*",
+        "--test-config",
+        "test/configs/warnings_as_errors.json"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.19,
+      "summaries": [
+        "All tests passed (170 assertions in 3 test cases)"
+      ]
+    },
+    "default": {
+      "command": [
+        "python3",
+        "scripts/ci/run_tests.py",
+        "--workers",
+        "8",
+        "--batch-size",
+        "10",
+        "--batch-timeout",
+        "600",
+        "--timeout-policy",
+        "fail",
+        "--max-retries",
+        "0",
+        "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 126.09,
+      "summaries": [
+        "ran tests: 9486 passed, 218 skipped (19 partially) in 126s"
+      ]
+    }
+  },
+  "sources_unchanged": true,
+  "binary_unchanged": true
+}

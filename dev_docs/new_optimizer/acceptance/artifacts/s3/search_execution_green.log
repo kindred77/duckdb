@@ -1,0 +1,32 @@
+Filters: [cbo_search_engine],[cbo_cost_search]
+
+[0/26] (0%): CBO native cost records work bytes and additive child costs
+[1/26] (3%): CBO native cost records work bytes and additive child costs took 0.000s
+[2/26] (7%): CBO hash cost retains fixed build direction and group state took 0.000s
+[3/26] (11%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[4/26] (15%): CBO cost resource rejection and spill remain explicit took 0.000s
+[5/26] (19%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s
+[6/26] (23%): CBO cost lower bounds are monotone for fixed resources took 0.000s
+[7/26] (26%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s
+[8/26] (30%): CBO cost cannot spill mandatory resident state took 0.000s
+[9/26] (34%): CBO nested-loop cost includes materialized build rows took 0.000s
+[10/26] (38%): CBO cost arithmetic saturates without infinite estimates took 0.000s
+[11/26] (42%): CBO aggregate cost requires explicit nonempty group state took 0.000s
+[12/26] (46%): CBO blocking startup includes completed child work and data movement took 0.000s
+[13/26] (50%): CBO unary cost profiles preserve lower bounds and child feasibility took 0.000s
+[14/26] (53%): CBO repeated work scales local work once and preserves peak state took 0.000s
+[15/26] (57%): CBO context search separates Any and ordered winners took 0.027s
+[16/26] (61%): CBO context search fixes complete child requests and selected implementations took 0.015s
+[17/26] (65%): CBO context cache isolates environments and invalidates new candidates and merges took 0.016s
+[18/26] (69%): CBO zero optional quota preserves only a verified framework incumbent took 0.030s
+[19/26] (73%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.016s
+[20/26] (76%): CBO context search propagates cancellation and native callback errors took 0.050s
+[21/26] (80%): CBO parent resource feasibility retains a slower smaller child took 0.015s
+[22/26] (84%): CBO dependent child requests retain useful stronger properties took 0.015s
+[23/26] (88%): CBO resource frontiers match a complete Cartesian enumeration took 0.016s
+[24/26] (92%): CBO memory frontiers preserve deterministic ties when both children fit took 0.018s
+[25/26] (96%): CBO callback cannot conceal a rejected search reentry took 0.017s
+[26/26] (100%): CBO fixed child environments isolate correlation and repeated execution took 0.014s
+===============================================================================
+All tests passed (226 assertions in 26 test cases)
+

@@ -1,0 +1,232 @@
+#include "duckdb/optimizer/cbo/search_scheduler.hpp"
+
+#include "duckdb/common/types/hash.hpp"
+#include "duckdb/main/client_context.hpp"
+
+namespace duckdb {
+
+SearchBudget::SearchBudget(ClientContext &context_p, idx_t optional_limit_p)
+    : context(context_p), optional_limit(optional_limit_p) {
+}
+
+void SearchBudget::CheckInterrupt() const {
+	context.InterruptCheck();
+}
+
+bool SearchBudget::TryConsumeWork(SearchWork kind) {
+	CheckInterrupt();
+	if (kind >= SearchWork::COUNT) {
+		throw InternalException("Invalid CBO search work kind");
+	}
+	if (used >= optional_limit) {
+		exhausted = true;
+		return false;
+	}
+	used++;
+	work[static_cast<idx_t>(kind)]++;
+	return true;
+}
+
+void SearchBudget::RecordMandatoryWork() {
+	CheckInterrupt();
+	if (mandatory_used == DConstants::INVALID_INDEX) {
+		throw InternalException("CBO mandatory work counter overflow");
+	}
+	mandatory_used++;
+}
+
+idx_t SearchBudget::GetConsumedWork() const {
+	return used;
+}
+
+idx_t SearchBudget::GetConsumedWork(SearchWork kind) const {
+	if (kind >= SearchWork::COUNT) {
+		throw InternalException("Invalid CBO search work kind");
+	}
+	return work[static_cast<idx_t>(kind)];
+}
+
+idx_t SearchBudget::GetMandatoryWorkCount() const {
+	return mandatory_used;
+}
+
+bool SearchBudget::IsExhausted() const {
+	return exhausted;
+}
+
+bool SearchTaskKey::operator==(const SearchTaskKey &other) const {
+	return type == other.type && object == other.object && request == other.request && revision == other.revision;
+}
+
+idx_t SearchTaskKeyHash::operator()(const SearchTaskKey &key) const {
+	auto hash = CombineHash(static_cast<hash_t>(key.type), key.object);
+	return CombineHash(CombineHash(hash, key.request), key.revision);
+}
+
+struct SearchScheduler::Task {
+	std::function<bool()> callback;
+	vector<SearchTaskId> dependencies;
+	vector<SearchTaskId> waiters;
+	idx_t pending = 0;
+	bool complete = false;
+	bool queued = false;
+	bool running = false;
+};
+
+SearchScheduler::SearchScheduler(SearchBudget &budget_p, idx_t maximum_tasks_p)
+    : budget(budget_p), maximum_tasks(maximum_tasks_p) {
+	if (!maximum_tasks) {
+		throw InvalidInputException("CBO task limit must be positive");
+	}
+}
+
+SearchScheduler::~SearchScheduler() = default;
+
+SearchScheduler::Task &SearchScheduler::GetTask(SearchTaskId id) {
+	if (!id.IsValid() || id.index >= tasks.size()) {
+		throw InternalException("Task ID does not belong to this CBO scheduler");
+	}
+	return *tasks[id.index];
+}
+
+void SearchScheduler::EnqueueReadyTask(SearchTaskId id) {
+	auto &task = GetTask(id);
+	if (!task.complete && !task.queued && !task.running && !task.pending) {
+		ready.push_back(id);
+		task.queued = true;
+	}
+}
+
+SearchTaskId SearchScheduler::ScheduleTask(SearchTaskKey key, std::function<bool()> callback) {
+	budget.CheckInterrupt();
+	if (failed) {
+		throw InternalException("Cannot extend a failed CBO scheduler");
+	}
+	auto existing = task_index.find(key);
+	if (existing != task_index.end()) {
+		return existing->second;
+	}
+	if (!callback) {
+		throw InternalException("CBO task has no callback");
+	}
+	if (tasks.size() >= maximum_tasks) {
+		throw InvalidInputException("CBO task limit exceeded");
+	}
+	auto task = make_uniq<Task>();
+	task->callback = std::move(callback);
+	auto id = SearchTaskId(tasks.size());
+	tasks.push_back(std::move(task));
+	task_index.emplace(key, id);
+	EnqueueReadyTask(id);
+	return id;
+}
+
+SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTaskId from, SearchTaskId target) {
+	vector<SearchTaskId> stack {from};
+	vector<bool> visited(tasks.size(), false);
+	while (!stack.empty()) {
+		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
+			return DependencyCheck::BUDGET_EXHAUSTED;
+		}
+		auto current = stack.back();
+		stack.pop_back();
+		if (current == target) {
+			return DependencyCheck::CYCLE;
+		}
+		if (visited[current.index]) {
+			continue;
+		}
+		visited[current.index] = true;
+		for (auto dependency : GetTask(current).dependencies) {
+			stack.push_back(dependency);
+		}
+	}
+	return DependencyCheck::ACYCLIC;
+}
+
+bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId dependency_id) {
+	budget.CheckInterrupt();
+	auto &parent = GetTask(parent_id);
+	auto &dependency = GetTask(dependency_id);
+	if (std::find(parent.dependencies.begin(), parent.dependencies.end(), dependency_id) != parent.dependencies.end()) {
+		return true;
+	}
+	auto check = CheckDependencyCycle(dependency_id, parent_id);
+	if (check == DependencyCheck::BUDGET_EXHAUSTED) {
+		return false;
+	}
+	if (check == DependencyCheck::CYCLE) {
+		throw InvalidInputException("CBO task dependency would create a cycle");
+	}
+	if (parent.complete || failed) {
+		throw InternalException("Cannot change dependencies of a completed or failed CBO task");
+	}
+	parent.dependencies.push_back(dependency_id);
+	if (!dependency.complete) {
+		dependency.waiters.push_back(parent_id);
+		parent.pending++;
+	}
+	return true;
+}
+
+SchedulerResult SearchScheduler::ExecuteTasks() {
+	if (failed || running) {
+		throw InternalException("Cannot resume a failed or running CBO scheduler");
+	}
+	budget.CheckInterrupt();
+	if (budget.IsExhausted() && completed != tasks.size()) {
+		return SchedulerResult::BUDGET_EXHAUSTED;
+	}
+	running = true;
+	try {
+		while (!ready.empty()) {
+			auto id = ready.front();
+			auto &task = GetTask(id);
+			if (task.complete || task.pending) {
+				ready.pop_front();
+				task.queued = false;
+				continue;
+			}
+			if (!budget.TryConsumeWork(SearchWork::SCHEDULE)) {
+				running = false;
+				return SchedulerResult::BUDGET_EXHAUSTED;
+			}
+			ready.pop_front();
+			task.queued = false;
+			task.running = true;
+			auto done = task.callback();
+			task.running = false;
+			if (budget.IsExhausted()) {
+				EnqueueReadyTask(id);
+				running = false;
+				return SchedulerResult::BUDGET_EXHAUSTED;
+			}
+			if (done) {
+				if (task.pending) {
+					throw InternalException("CBO task completed with unresolved dependencies");
+				}
+				task.complete = true;
+				completed++;
+				for (auto waiter : task.waiters) {
+					auto &parent = GetTask(waiter);
+					D_ASSERT(parent.pending);
+					parent.pending--;
+					EnqueueReadyTask(waiter);
+				}
+			} else {
+				EnqueueReadyTask(id);
+			}
+		}
+		if (completed != tasks.size()) {
+			throw InternalException("CBO scheduler has unresolved tasks without runnable work");
+		}
+	} catch (...) {
+		failed = true;
+		running = false;
+		throw;
+	}
+	running = false;
+	return SchedulerResult::COMPLETED;
+}
+
+} // namespace duckdb

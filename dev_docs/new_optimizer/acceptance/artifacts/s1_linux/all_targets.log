@@ -1,0 +1,47 @@
+[1/47] Building C object test/CMakeFiles/static_link_smoke.dir/static_link_smoke_static_extension_loader.c.o
+[2/47] Building CXX object test/CMakeFiles/static_link_smoke.dir/__/extension/loader/static_extension_autoregister.cpp.o
+[3/47] Updating .cache/clangd (reldebug)
+[4/47] Building C object test/CMakeFiles/static_link_smoke.dir/static_link/static_link_smoke.c.o
+[5/47] Building C object test/CMakeFiles/static_link_explicit_smoke.dir/static_link_explicit_smoke_static_extension_loader.c.o
+[6/47] Building C object test/CMakeFiles/static_link_explicit_smoke.dir/static_link/static_link_smoke.c.o
+[7/47] Building CXX object CMakeFiles/duckdb_platform_binary.dir/tools/utils/test_platform.cpp.o
+[8/47] Building CXX object tools/CMakeFiles/plan_serializer.dir/utils/plan_serializer.cpp.o
+[9/47] Building CXX object tools/cpp/CMakeFiles/duckdb_cpp_api_loadable.dir/duckdb_cpp.cpp.o
+[10/47] Linking CXX executable test/static_link_smoke
+[11/47] Linking CXX executable duckdb_platform_binary
+[12/47] Generating duckdb_platform_out
+[13/47] Building CXX object extension/core_functions/CMakeFiles/core_functions_loadable_extension.dir/__/__/codegen/loadable_from_archive.cpp.o
+[14/47] Building CXX object extension/parquet/CMakeFiles/parquet_loadable_extension.dir/__/__/codegen/loadable_from_archive.cpp.o
+[15/47] Building CXX object extension/json/CMakeFiles/json_loadable_extension.dir/__/__/codegen/loadable_from_archive.cpp.o
+[16/47] Building CXX object extension/icu/CMakeFiles/icu_loadable_extension.dir/__/__/codegen/loadable_from_archive.cpp.o
+[17/47] Linking CXX executable test/static_link_explicit_smoke
+[18/47] Linking CXX executable tools/plan_serializer
+[19/47] Building CXX object test/extension/CMakeFiles/debug_fs_loadable_extension.dir/debug_fs/io_latency_model.cpp.o
+[20/47] Building CXX object test/extension/CMakeFiles/debug_fs_loadable_extension.dir/debug_fs/debug_file_system.cpp.o
+[21/47] Building CXX object test/extension/CMakeFiles/debug_fs_loadable_extension.dir/debug_fs/debug_fs_extension.cpp.o
+[22/47] Building CXX object test/extension/CMakeFiles/loadable_dialect_extension_demo_loadable_extension.dir/loadable_dialect_extension_demo.cpp.o
+[23/47] Building CXX object test/extension/CMakeFiles/loadable_grammar_extension_demo_loadable_extension.dir/loadable_grammar_extension_demo.cpp.o
+[24/47] Building CXX object test/extension/CMakeFiles/cpp_api_demo_loadable_extension.dir/cpp_api_demo.cpp.o
+[25/47] Building CXX object test/extension/CMakeFiles/cpp_api_demo_fail_loadable_extension.dir/cpp_api_demo_fail.cpp.o
+[26/47] Building CXX object test/extension/CMakeFiles/explicit_extension_schema_loadable_extension.dir/explicit_extension_schema.cpp.o
+[27/47] Linking CXX shared library extension/core_functions/core_functions.duckdb_extension
+[28/47] Linking CXX shared library extension/parquet/parquet.duckdb_extension
+[29/47] Building CXX object test/extension/CMakeFiles/explicit_extension_schema_alias_loadable_extension.dir/explicit_extension_schema_alias.cpp.o
+[30/47] Building CXX object test/extension/CMakeFiles/loadable_extension_demo_double_loadable_extension.dir/loadable_extension_demo_alt.cpp.o
+[31/47] Building CXX object test/extension/CMakeFiles/loadable_extension_optimizer_demo_loadable_extension.dir/loadable_extension_optimizer_demo.cpp.o
+[32/47] Building CXX object test/extension/CMakeFiles/loadable_extension_demo_loadable_extension.dir/loadable_extension_demo.cpp.o
+[33/47] Linking CXX shared library extension/icu/icu.duckdb_extension
+[34/47] Linking CXX static library tools/cpp/libduckdb_cpp_api_loadable.a
+[35/47] Linking CXX shared library extension/json/json.duckdb_extension
+[36/47] Building CXX object extension/json/json_functions/CMakeFiles/duckdb_json_functions.dir/ub_duckdb_json_functions.cpp.o
+[37/47] Linking CXX shared library test/extension/debug_fs.duckdb_extension
+[38/47] Linking CXX shared library test/extension/loadable_extension_demo.duckdb_extension
+[39/47] Linking CXX shared library test/extension/loadable_grammar_extension_demo.duckdb_extension
+[40/47] Linking CXX shared library test/extension/loadable_dialect_extension_demo.duckdb_extension
+[41/47] Linking CXX shared library test/extension/explicit_extension_schema.duckdb_extension
+[42/47] Linking CXX shared library test/extension/explicit_extension_schema_alias.duckdb_extension
+[43/47] Linking CXX shared library test/extension/cpp_api_demo.duckdb_extension
+[44/47] Linking CXX shared library test/extension/cpp_api_demo_fail.duckdb_extension
+[45/47] Linking CXX shared library test/extension/loadable_extension_demo_double.duckdb_extension
+[46/47] Linking CXX shared library test/extension/loadable_extension_optimizer_demo.duckdb_extension
+[47/47] repository

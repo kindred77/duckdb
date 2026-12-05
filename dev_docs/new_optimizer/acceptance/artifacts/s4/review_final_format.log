@@ -1,0 +1,14 @@
+Checking files listed in /home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s4/review_format_files.txt
+src/include/duckdb/function/function.hpp
+src/include/duckdb/function/table/table_scan.hpp
+src/include/duckdb/execution/physical_plan_generator.hpp
+src/include/duckdb/optimizer/cbo/physical_candidate.hpp
+src/execution/physical_plan/plan_limit.cpp
+src/execution/physical_plan/native_physical_plan_builder.cpp
+src/optimizer/cbo/cost_based_optimizer.cpp
+src/optimizer/cbo/physical_candidate.cpp
+src/optimizer/cbo/native_plan_selection.cpp
+test/optimizer/cbo_client.cpp
+test/optimizer/cbo_plan_selection.cpp
+test/optimizer/cbo/physical_selection.test
+Passed format-check

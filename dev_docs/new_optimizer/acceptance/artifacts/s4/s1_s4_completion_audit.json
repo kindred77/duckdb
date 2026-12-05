@@ -1,0 +1,103 @@
+{
+  "status": "passed",
+  "goal": "开始按优先级推进到s4",
+  "changed_product_test_files": 78,
+  "checks": [
+    {
+      "requirement": "S1 native identity/mapping/ownership",
+      "evidence": "s1_linux/verification.json; current CBO Memo tests",
+      "status": "passed"
+    },
+    {
+      "requirement": "S2 native candidates/rules/shared bounded scheduling",
+      "evidence": "s2/s2_final_verification.json; current CBO registry/scheduler/rules/SQL tests",
+      "status": "passed"
+    },
+    {
+      "requirement": "S3 typed properties/stats/cost/context/cache/incumbent/pruning",
+      "evidence": "s3/s3_final_verification.json; current CBO statistics/properties/cost/search tests",
+      "status": "passed"
+    },
+    {
+      "requirement": "S4 native fixed implementations and complete selection graph",
+      "evidence": "current physical candidates/builder/selection/optimizer tests; final_source_manifest.json",
+      "status": "passed"
+    },
+    {
+      "requirement": "Executable seed before optional search, zero/no plan/cancel",
+      "evidence": "current CBO physical candidate and optimizer tests",
+      "status": "passed"
+    },
+    {
+      "requirement": "Logical diagnostics without query factories",
+      "evidence": "CBO client/native dependency fault injection; final_client_boundaries.log",
+      "status": "passed"
+    },
+    {
+      "requirement": "Real client metadata/prepare/execute/hooks/preflight",
+      "evidence": "current client9 tests; final_cli_gate.log; final_client_boundaries.log",
+      "status": "passed"
+    },
+    {
+      "requirement": "Joint aggregate and physical competition, multi-size/selectivity/types/null/layout/reuse",
+      "evidence": "physical_selection.test; aggregate_alternatives.test; normalized type ordering; native_measurements.json",
+      "status": "passed"
+    },
+    {
+      "requirement": "Planning/execution/candidate/context/memory/resource release records",
+      "evidence": "native_measurements.json:6processesx100executions, graph identity and results checked, buffer after release baseline",
+      "status": "passed"
+    },
+    {
+      "requirement": "Native root Verify/debug wrapper/arena/dependencies",
+      "evidence": "current cbo_physical_builder and selection tests; native builder source",
+      "status": "passed"
+    },
+    {
+      "requirement": "Formatting/stage regression/compiler dependency/native-only scope",
+      "evidence": "review_final_verification.json; client_dependency_audit.json; no forbidden ORCA identifiers",
+      "status": "passed"
+    },
+    {
+      "requirement": "Fresh whole-branch review and Important fixes",
+      "evidence": "final_review.md; red/green logs; ABI red batch then9passed/139assertions; full default9486passed",
+      "status": "passed"
+    },
+    {
+      "requirement": "All named deliverables and original S2-S4 checklists",
+      "evidence": "required file list present; both execution and implementation checklists closed",
+      "status": "passed"
+    },
+    {
+      "requirement": "Experimental scope and deferred stages accurately recorded",
+      "evidence": "S4 acceptance/README/implementation status; default settingfalse, S5-S7 not marked implemented",
+      "status": "passed"
+    }
+  ],
+  "named_deliverables": [
+    "src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp",
+    "src/optimizer/cbo/cost_based_optimizer.cpp",
+    "src/include/duckdb/optimizer/cbo/physical_candidate.hpp",
+    "src/optimizer/cbo/physical_candidate.cpp",
+    "src/include/duckdb/execution/native_physical_plan_builder.hpp",
+    "src/execution/physical_plan/native_physical_plan_builder.cpp",
+    "test/optimizer/cbo/physical_selection.test",
+    "test/optimizer/cbo/aggregate_alternatives.test",
+    "test/optimizer/cbo_physical_builder.cpp",
+    "dev_docs/new_optimizer/acceptance/s2_rules_search.md",
+    "dev_docs/new_optimizer/acceptance/s3_properties_cost.md",
+    "dev_docs/new_optimizer/acceptance/s4_native_physical.md"
+  ],
+  "final_verification": "review_final_verification.json",
+  "source_manifest": "final_source_manifest.json",
+  "library_sha256": "a9b806f57f3b9c51f0471d5eed3f29b19165dea176f4271f379b2db00ddd3071",
+  "unittest_sha256": "78a09164a93ee50716c485007f53361b150631192581168987ab2856391c861b",
+  "no_commit_or_push": true,
+  "remaining_required_S1_S4_items": [],
+  "deferred_scope": [
+    "S5 full coverage/TopN/extended spill and parallel implementations",
+    "S6 time calibration/default switch",
+    "actual multi-host execution"
+  ],
+  "goal_status": "complete"
+}

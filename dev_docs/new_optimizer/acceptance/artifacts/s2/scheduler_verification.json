@@ -1,0 +1,77 @@
+{
+  "scope": "S2 budget and task scheduler kernel; not complete S2",
+  "status": "passed",
+  "source_base": "5d895fe8229",
+  "sources": [
+    {
+      "path": "src/include/duckdb/optimizer/cbo/search_scheduler.hpp",
+      "sha256": "a8a2176d30d63535aee30d66990964d199b49ae0172b0328bdc1a2f984d23b62"
+    },
+    {
+      "path": "src/optimizer/cbo/search_scheduler.cpp",
+      "sha256": "b980747439ca37f1fd05465c9c69200025504e31aca5c4d1d4c3d63518fb9a60"
+    },
+    {
+      "path": "src/optimizer/cbo/CMakeLists.txt",
+      "sha256": "5eee0fb743b5306d5e57a91ee5904c231867a098e193f5b89a63a24c24258dba"
+    },
+    {
+      "path": "test/optimizer/cbo_scheduler.cpp",
+      "sha256": "eb222fbff2bf08385af6f08fa80521f11d6878b093c42741ca1a4b13905abd7f"
+    },
+    {
+      "path": "test/optimizer/CMakeLists.txt",
+      "sha256": "da0cbdbd7ac57621a3f8b6f832f739ca2a55012ff7cb66668acad459ca0ee900"
+    }
+  ],
+  "binary_sha256": "be2e396e952e5fd84e6b90a4e42bf9434ff1115b4483ba9755f780da2a26ec39",
+  "cbo_tests": {
+    "cases": 35,
+    "assertions": 536,
+    "exit_code": 0,
+    "log": "scheduler_green.log"
+  },
+  "format_check": {
+    "exit_code": 0,
+    "typos_check": "not_run_tool_unavailable"
+  },
+  "task_limit_mutation": {
+    "test_exit_code": 1,
+    "restored": true,
+    "log": "scheduler_task_limit_red.log"
+  },
+  "dependency_budget_red": {
+    "test_exit_code": 1,
+    "log": "dependency_budget_red.log"
+  },
+  "removed_environment_variables_for_test_subprocess": [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY"
+  ],
+  "regression": {
+    "command": [
+      "python3",
+      "scripts/ci/run_tests.py",
+      "--workers",
+      "8",
+      "--batch-size",
+      "10",
+      "--batch-timeout",
+      "600",
+      "--timeout-policy",
+      "fail",
+      "--max-retries",
+      "0",
+      "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest"
+    ],
+    "started_at_utc": "2026-12-04T12:23:29.859190+00:00",
+    "log": "scheduler_default_regression.log",
+    "exit_code": 0,
+    "elapsed_seconds": 125.82592591999946,
+    "finished_at_utc": "2026-12-04T12:25:35.685411+00:00"
+  }
+}

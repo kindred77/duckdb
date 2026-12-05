@@ -1,0 +1,23 @@
+Filters: [cbo_plan_selection],[cbo_physical_candidates]
+
+[0/17] (0%): CBO native candidate legality agrees with fixed construction
+[1/17] (5%): CBO native candidate legality agrees with fixed construction took 0.029s
+[2/17] (11%): CBO native seed is registered before optional quota and survives zero budget took 0.021s
+[3/17] (17%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.015s
+[4/17] (23%): CBO native join cost selection changes with source cardinality took 0.019s
+[5/17] (29%): CBO native registration preserves a seed at optional budget boundaries took 0.017s
+[6/17] (35%): CBO native recipe identity is immutable and rejects stale Memo versions took 0.020s
+[7/17] (41%): CBO native canonical output columns survive typed slot permutations took 0.017s
+[8/17] (47%): CBO native ordered child requests map projection output slots took 0.014s
+[9/17] (52%): CBO native candidates accept unused available outer bindings took 0.017s
+[10/17] (58%): CBO native ordered seed uses an already registered logical order took 0.015s
+[11/17] (64%): CBO native unknown memory and interruption cannot turn into fallback success took 0.020s
+[12/17] (70%): CBO native recipes expire with their query statistics took 0.016s
+[13/17] (76%): CBO native aggregate profiles size declared state without constructing operators took 0.018s
+[14/17] (82%): CBO native projection registration work grows linearly with column count took 0.016s
+[15/17] (88%): CBO full native selection constructs the actual searched join winner took 0.020s
+[16/17] (94%): CBO selected sort enforcer extracts and builds with zero optional quota took 0.015s
+[17/17] (100%): CBO extraction rejects a selection registered by another native provider took 0.015s
+===============================================================================
+All tests passed (471 assertions in 17 test cases)
+

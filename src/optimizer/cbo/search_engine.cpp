@@ -1,0 +1,651 @@
+#include "duckdb/optimizer/cbo/search_engine.hpp"
+#include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/unordered_set.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace duckdb {
+
+bool SearchEnvironment::operator==(const SearchEnvironment &other) const {
+	return topology == other.topology && resources == other.resources && correlation == other.correlation &&
+	       configuration == other.configuration && capabilities == other.capabilities &&
+	       resource_version == other.resource_version && executions == other.executions;
+}
+
+bool OptimizationContextKey::operator==(const OptimizationContextKey &other) const {
+	return group == other.group && required == other.required && statistics == other.statistics &&
+	       implementations == other.implementations && environment == other.environment;
+}
+
+namespace {
+hash_t MixContextHash(hash_t seed, hash_t value) {
+	return CombineHash(Hash(seed), value);
+}
+
+hash_t HashContextKey(const OptimizationContextKey &key) {
+	auto hash = Hash(key.group.index);
+	for (auto &column : key.required.columns) {
+		hash = MixContextHash(MixContextHash(hash, Hash(column.slot)), column.type.Hash());
+	}
+	for (auto &order : key.required.order.keys) {
+		hash = MixContextHash(hash, Hash(order.slot));
+		hash = MixContextHash(hash, Hash(static_cast<uint8_t>(order.direction)));
+		hash = MixContextHash(hash, Hash(static_cast<uint8_t>(order.null_order)));
+		hash = MixContextHash(hash, Hash(order.collation.c_str(), order.collation.size()));
+	}
+	if (!key.required.order.keys.empty()) {
+		hash = MixContextHash(hash, Hash(static_cast<uint8_t>(key.required.order.scope)));
+	}
+	auto &distribution = key.required.distribution;
+	hash = MixContextHash(hash, Hash(static_cast<uint8_t>(distribution.type)));
+	if (distribution.type != DistributionType::ANY) {
+		hash = MixContextHash(hash, Hash(static_cast<uint8_t>(distribution.scope)));
+		for (auto slot : distribution.keys) {
+			hash = MixContextHash(hash, Hash(slot));
+		}
+		for (auto placement : distribution.placements) {
+			hash = MixContextHash(hash, Hash(placement));
+		}
+		hash = MixContextHash(hash, Hash(distribution.hash_function.c_str(), distribution.hash_function.size()));
+		hash = MixContextHash(hash, Hash(distribution.nulls_colocated));
+	}
+	auto &rewind = key.required.rewindability;
+	hash = MixContextHash(hash, Hash(rewind.rescan + 2 * rewind.replay + 4 * rewind.mark_restore));
+	for (auto &column : key.required.correlations) {
+		hash = MixContextHash(hash, Hash(column.binding.table_index));
+		hash = MixContextHash(hash, Hash(column.binding.column_index));
+		hash = MixContextHash(hash, Hash(column.depth));
+		hash = MixContextHash(hash, column.type.Hash());
+	}
+	auto &env = key.environment;
+	for (auto value :
+	     {key.statistics.session, key.statistics.transaction, key.statistics.query, key.statistics.parameters,
+	      key.statistics.memo, key.implementations, env.topology.hosts, env.topology.workers_per_host,
+	      env.resources.max_threads, env.correlation, env.configuration, env.capabilities, env.resource_version}) {
+		hash = MixContextHash(hash, Hash(value));
+	}
+	hash = MixContextHash(hash, Hash(env.resources.memory_limit_bytes));
+	hash = MixContextHash(hash, Hash(env.executions));
+	return MixContextHash(hash, Hash(env.resources.require_known_memory));
+}
+
+vector<reference<const DerivedProperties>> ChildPropertyReferences(const vector<shared_ptr<const BestPlan>> &plans) {
+	vector<reference<const DerivedProperties>> result;
+	for (auto &plan : plans) {
+		result.push_back(plan->properties);
+	}
+	return result;
+}
+} // namespace
+
+struct SearchEngine::State {
+	struct Evaluation {
+		struct Choice {
+			OptimizationContextId context;
+			idx_t position = 0;
+		};
+		SearchCandidate candidate;
+		SearchTaskId task;
+		bool initialized = false;
+		bool complete = false;
+		vector<Choice> choices;
+		vector<shared_ptr<const BestPlan>> children;
+	};
+	struct Context {
+		OptimizationContextKey key;
+		shared_ptr<const BestPlan> best;
+		shared_ptr<const BestPlan> seed_plan;
+		vector<shared_ptr<const BestPlan>> frontier;
+		bool seeded = false;
+		bool seed_active = false;
+		bool initialized = false;
+		bool complete = false;
+		bool batch_complete = true;
+		idx_t current = 0;
+		idx_t task_run = DConstants::INVALID_INDEX;
+		SearchTaskId task;
+		vector<unique_ptr<Evaluation>> evaluations;
+	};
+
+	State(const Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum)
+	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
+	      maximum(maximum) {
+		if (!maximum || maximum > 100000) {
+			throw InvalidInputException("CBO context limit must be between 1 and 100000");
+		}
+	}
+	const Memo &memo;
+	NativeStatisticsProvider &statistics;
+	SearchBudget &budget;
+	PhysicalCandidateProvider &implementations;
+	NativeCostModel costs;
+	bool pruning;
+	idx_t maximum;
+	bool running = false;
+	bool failed = false;
+	optional<StatisticsVersion> statistics_version;
+	idx_t implementation_version = 0;
+	idx_t run = 0;
+	idx_t selection = 0;
+	idx_t pruned = 0;
+	idx_t frontier_comparisons = 0;
+	vector<unique_ptr<Context>> contexts;
+	unordered_map<hash_t, vector<OptimizationContextId>> index;
+	unique_ptr<SearchScheduler> scheduler;
+
+	void CheckStable() {
+		if (failed || !running) {
+			throw InternalException("Cannot continue a failed CBO search");
+		}
+		budget.CheckInterrupt();
+		if (!statistics_version || !(statistics.GetVersion() == *statistics_version) ||
+		    implementation_version != implementations.GetVersion()) {
+			throw InternalException("Inputs changed during CBO search");
+		}
+	}
+
+	void Synchronize() {
+		auto version = statistics.GetVersion();
+		auto provider_version = implementations.GetVersion();
+		if (!statistics_version || !(version == *statistics_version) || provider_version != implementation_version) {
+			contexts.clear();
+			index.clear();
+			scheduler.reset();
+			statistics_version = version;
+			implementation_version = provider_version;
+		}
+	}
+
+	OptimizationContextKey MakeKey(GroupId group, RequiredProperties required, const SearchEnvironment &environment) {
+		budget.RecordMandatoryWork();
+		environment.topology.Validate();
+		if (!std::isfinite(environment.executions) || environment.executions <= 0) {
+			throw InvalidInputException("CBO execution context needs positive finite executions");
+		}
+		if (!std::isfinite(environment.resources.memory_limit_bytes) || environment.resources.memory_limit_bytes < 0) {
+			throw InvalidInputException("CBO memory limit must be non-negative finite");
+		}
+		required.Validate(environment.topology);
+		auto canonical = memo.ResolveGroup(group);
+		auto mapping = memo.GetGroupSlotMapping(group, canonical, [&]() { budget.RecordMandatoryWork(); });
+		auto remap = [&](idx_t slot) {
+			if (slot >= mapping.size()) {
+				throw InvalidInputException("CBO request refers to an invalid output slot");
+			}
+			return mapping[slot];
+		};
+		for (auto &column : required.columns) {
+			column.slot = remap(column.slot);
+		}
+		for (auto &order : required.order.keys) {
+			order.slot = remap(order.slot);
+		}
+		for (auto &slot : required.distribution.keys) {
+			slot = remap(slot);
+		}
+		return {canonical, std::move(required), *statistics_version, implementation_version, environment};
+	}
+
+	optional<OptimizationContextId> GetContext(OptimizationContextKey key, bool mandatory) {
+		auto hash = HashContextKey(key);
+		auto &bucket = index[hash];
+		for (auto id : bucket) {
+			budget.RecordMandatoryWork();
+			if (contexts[id.index]->key == key) {
+				return id;
+			}
+		}
+		if (contexts.size() >= maximum) {
+			throw InvalidInputException("CBO context limit exceeded");
+		}
+		if (!mandatory && !budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return nullopt;
+		}
+		budget.RecordMandatoryWork();
+		auto context = make_uniq<Context>();
+		context->key = std::move(key);
+		auto id = OptimizationContextId(contexts.size());
+		contexts.push_back(std::move(context));
+		bucket.push_back(id);
+		return id;
+	}
+
+	void ValidateCandidate(const Context &context, const SearchCandidate &candidate) {
+		budget.RecordMandatoryWork();
+		if (!candidate.implementation.IsValid() || !candidate.expression.IsValid() || !candidate.derive ||
+		    (!candidate.children.empty() && !candidate.child_request) ||
+		    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != context.key.group) {
+			throw InternalException("Invalid CBO implementation descriptor");
+		}
+		if (candidate.children.size() != candidate.cost.inputs.size()) {
+			throw InternalException("CBO implementation child arity mismatch");
+		}
+	}
+
+	CostInput CostForContext(const SearchCandidate &candidate, const OptimizationContextKey &key) {
+		auto input = candidate.cost;
+		if (!std::isfinite(input.executions) || input.executions <= 0) {
+			throw InvalidInputException("CBO implementation needs positive finite executions");
+		}
+		input.topology = key.environment.topology;
+		input.executions = MinValue(std::numeric_limits<double>::max(), input.executions * key.environment.executions);
+		return input;
+	}
+
+	bool PreferPlan(const shared_ptr<const BestPlan> &left, const shared_ptr<const BestPlan> &right, bool mandatory) {
+		if (!right || left->cost.total != right->cost.total) {
+			return !right || left->cost.total < right->cost.total;
+		}
+		vector<pair<shared_ptr<const BestPlan>, shared_ptr<const BestPlan>>> pending {{left, right}};
+		unordered_map<idx_t, unordered_set<idx_t>> visited;
+		idx_t compared = 0;
+		while (!pending.empty()) {
+			if (mandatory) {
+				budget.RecordMandatoryWork();
+			} else if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			auto plans = std::move(pending.back());
+			pending.pop_back();
+			if (plans.first == plans.second ||
+			    !visited[plans.first->selection].insert(plans.second->selection).second) {
+				continue;
+			}
+			if (++compared > 100000) {
+				throw InvalidInputException("CBO selection comparison limit exceeded");
+			}
+			if (plans.first->implementation != plans.second->implementation) {
+				return plans.first->implementation.index < plans.second->implementation.index;
+			}
+			if (plans.first->expression != plans.second->expression) {
+				return plans.first->expression.index < plans.second->expression.index;
+			}
+			if (plans.first->children.size() != plans.second->children.size()) {
+				return plans.first->children.size() < plans.second->children.size();
+			}
+			for (idx_t i = plans.first->children.size(); i > 0; i--) {
+				pending.emplace_back(plans.first->children[i - 1], plans.second->children[i - 1]);
+			}
+		}
+		return false;
+	}
+
+	bool Dominates(const shared_ptr<const BestPlan> &left, const shared_ptr<const BestPlan> &right, bool mandatory) {
+		if (!(left->properties == right->properties) || left->cost.total > right->cost.total ||
+		    left->cost.peak_memory_bytes > right->cost.peak_memory_bytes ||
+		    (left->cost.memory_is_estimate && !right->cost.memory_is_estimate)) {
+			return false;
+		}
+		return left->cost.total < right->cost.total || !PreferPlan(right, left, mandatory);
+	}
+
+	bool VisitFrontier(bool mandatory) {
+		if (mandatory) {
+			budget.RecordMandatoryWork();
+			return true;
+		}
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return false;
+		}
+		frontier_comparisons++;
+		return true;
+	}
+
+	void Submit(Context &context, OptimizationContextId id, const SearchCandidate &candidate,
+	            const vector<shared_ptr<const BestPlan>> &children, bool initial = false) {
+		auto properties = candidate.derive(context.key.required, ChildPropertyReferences(children));
+		CheckStable();
+		properties.Validate(context.key.environment.topology);
+		auto &types =
+		    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(context.key.group)).GetOperator().types;
+		for (auto &column : properties.columns) {
+			if (column.slot >= types.size() || !column.type.EqualsIncludingCollation(types[column.slot])) {
+				throw InternalException("CBO implementation derived an invalid output schema");
+			}
+		}
+		if (!properties.Satisfies(context.key.required, context.key.environment.topology)) {
+			return;
+		}
+		vector<CostEstimate> child_costs;
+		for (auto &child : children) {
+			child_costs.push_back(child->cost);
+		}
+		auto input = CostForContext(candidate, context.key);
+		if (pruning && !initial) {
+			auto lower = costs.GetLowerBound(input, context.key.environment.resources);
+			for (auto &incumbent : context.frontier) {
+				if (!VisitFrontier(false)) {
+					return;
+				}
+				if (incumbent->properties == properties && incumbent->cost.total < lower.total &&
+				    incumbent->cost.peak_memory_bytes <= lower.peak_memory_bytes &&
+				    (!incumbent->cost.memory_is_estimate || lower.memory_is_estimate)) {
+					pruned++;
+					return;
+				}
+			}
+		}
+		auto cost = costs.Estimate(input, context.key.environment.resources, child_costs);
+		if (!cost.feasible) {
+			return;
+		}
+		if (selection >= 100000) {
+			throw InvalidInputException("CBO selection limit exceeded");
+		}
+		auto plan = make_shared_ptr<BestPlan>();
+		plan->context = id;
+		plan->key = context.key;
+		plan->implementation = candidate.implementation;
+		plan->expression = candidate.expression;
+		plan->enforcer = candidate.enforcer;
+		plan->properties = std::move(properties);
+		plan->cost = cost;
+		plan->children = children;
+		plan->selection = ++selection;
+		if (initial) {
+			context.seed_plan = plan;
+		}
+		if (PreferPlan(plan, context.best, initial)) {
+			context.best = plan;
+		}
+		if (!initial && budget.IsExhausted()) {
+			return;
+		}
+		for (auto &incumbent : context.frontier) {
+			if (!VisitFrontier(initial)) {
+				return;
+			}
+			if (Dominates(incumbent, plan, initial) || (!initial && budget.IsExhausted())) {
+				return;
+			}
+		}
+		vector<shared_ptr<const BestPlan>> retained;
+		for (auto &other : context.frontier) {
+			if (!VisitFrontier(initial)) {
+				return;
+			}
+			auto dominated = Dominates(plan, other, initial);
+			if (!initial && budget.IsExhausted()) {
+				return;
+			}
+			if (!dominated) {
+				retained.push_back(other);
+			}
+		}
+		retained.push_back(std::move(plan));
+		context.frontier = std::move(retained);
+	}
+
+	void Seed(OptimizationContextId id, bool mandatory, idx_t depth = 0) {
+		CheckStable();
+		budget.RecordMandatoryWork();
+		if (depth >= 1000) {
+			throw InvalidInputException("CBO incumbent dependency depth exceeded");
+		}
+		auto &context = *contexts[id.index];
+		if (context.seeded) {
+			return;
+		}
+		if (context.seed_active) {
+			throw InternalException("CBO incumbent has cyclic child contexts");
+		}
+		context.seed_active = true;
+		auto candidate =
+		    implementations.GetSeedCandidate(context.key.group, context.key.required, context.key.environment, budget);
+		CheckStable();
+		if (candidate && candidate->executable) {
+			ValidateCandidate(context, *candidate);
+			vector<shared_ptr<const BestPlan>> children;
+			bool feasible = true;
+			for (idx_t i = 0; i < candidate->children.size(); i++) {
+				auto request = candidate->child_request(i, context.key.required, ChildPropertyReferences(children));
+				CheckStable();
+				auto child = GetContext(MakeKey(candidate->children[i], std::move(request.required),
+				                                request.environment ? *request.environment : context.key.environment),
+				                        mandatory);
+				if (!child) {
+					context.seed_active = false;
+					return;
+				}
+				Seed(*child, mandatory, depth + 1);
+				auto &child_context = *contexts[child->index];
+				auto child_plan = child_context.seed_plan ? child_context.seed_plan : child_context.best;
+				if (!child_plan) {
+					feasible = false;
+					break;
+				}
+				children.push_back(std::move(child_plan));
+			}
+			if (feasible) {
+				Submit(context, id, *candidate, children, true);
+			}
+		}
+		context.seed_active = false;
+		context.seeded = !budget.IsExhausted() || mandatory;
+	}
+
+	SearchTaskId EnsureContextTask(OptimizationContextId id) {
+		auto &context = *contexts[id.index];
+		if (context.task_run == run) {
+			return context.task;
+		}
+		context.task_run = run;
+		context.task = scheduler->ScheduleTask({SearchTaskType::OPTIMIZE, id.index, 0, run},
+		                                       [this, id]() { return StepContext(id); });
+		return context.task;
+	}
+
+	bool StepEvaluation(OptimizationContextId id, idx_t ordinal) {
+		CheckStable();
+		auto &context = *contexts[id.index];
+		auto &evaluation = *context.evaluations[ordinal];
+		auto &candidate = evaluation.candidate;
+		if (!evaluation.initialized) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			evaluation.initialized = true;
+			if (!candidate.executable) {
+				evaluation.complete = true;
+				return true;
+			}
+			ValidateCandidate(context, candidate);
+			auto input = CostForContext(candidate, context.key);
+			auto lower = costs.GetLowerBound(input, context.key.environment.resources);
+			if (!lower.feasible) {
+				pruned++;
+				evaluation.complete = true;
+				return true;
+			}
+		}
+		while (true) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			auto depth = evaluation.children.size();
+			if (depth == candidate.children.size()) {
+				Submit(context, id, candidate, evaluation.children);
+				if (!depth) {
+					evaluation.complete = true;
+					return true;
+				}
+				evaluation.children.pop_back();
+				evaluation.choices.back().position++;
+				continue;
+			}
+			if (evaluation.choices.size() == depth) {
+				auto request =
+				    candidate.child_request(depth, context.key.required, ChildPropertyReferences(evaluation.children));
+				CheckStable();
+				auto child = GetContext(MakeKey(candidate.children[depth], std::move(request.required),
+				                                request.environment ? *request.environment : context.key.environment),
+				                        false);
+				if (!child) {
+					return false;
+				}
+				evaluation.choices.push_back({*child, 0});
+				Seed(*child, false);
+				if (budget.IsExhausted()) {
+					return false;
+				}
+			}
+			auto &choice = evaluation.choices[depth];
+			auto child_id = choice.context;
+			auto &child = *contexts[child_id.index];
+			if (!child.complete) {
+				auto task = EnsureContextTask(child_id);
+				if (!scheduler->AddDependency(evaluation.task, task)) {
+					return false;
+				}
+				return false;
+			}
+			if (choice.position >= child.frontier.size()) {
+				evaluation.choices.pop_back();
+				if (!depth) {
+					evaluation.complete = true;
+					return true;
+				}
+				evaluation.children.pop_back();
+				evaluation.choices.back().position++;
+				continue;
+			}
+			evaluation.children.push_back(child.frontier[choice.position]);
+		}
+	}
+
+	bool StepContext(OptimizationContextId id) {
+		CheckStable();
+		auto &context = *contexts[id.index];
+		if (context.complete) {
+			return true;
+		}
+		if (!context.initialized) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return false;
+			}
+			auto batch =
+			    implementations.GetCandidates(context.key.group, context.key.required, context.key.environment, budget);
+			CheckStable();
+			if (batch.candidates.size() > 100000) {
+				throw InvalidInputException("CBO implementation candidate limit exceeded");
+			}
+			std::sort(batch.candidates.begin(), batch.candidates.end(),
+			          [](const SearchCandidate &left, const SearchCandidate &right) {
+				          return left.implementation != right.implementation
+				                     ? left.implementation.index < right.implementation.index
+				                     : left.expression.index < right.expression.index;
+			          });
+			for (auto &candidate : batch.candidates) {
+				budget.RecordMandatoryWork();
+				if (!context.evaluations.empty()) {
+					auto &last = context.evaluations.back()->candidate;
+					if (last.implementation == candidate.implementation && last.expression == candidate.expression) {
+						throw InternalException("Duplicate CBO implementation candidate");
+					}
+				}
+				auto evaluation = make_uniq<Evaluation>();
+				evaluation->candidate = std::move(candidate);
+				context.evaluations.push_back(std::move(evaluation));
+			}
+			context.initialized = true;
+			context.batch_complete = batch.complete;
+		}
+		while (context.current < context.evaluations.size()) {
+			auto ordinal = context.current;
+			auto &evaluation = *context.evaluations[ordinal];
+			if (evaluation.complete) {
+				context.current++;
+				continue;
+			}
+			if (!evaluation.task.IsValid()) {
+				auto type = evaluation.candidate.enforcer ? SearchTaskType::ENFORCE : SearchTaskType::OPTIMIZE;
+				evaluation.task = scheduler->ScheduleTask(
+				    {type, id.index, ordinal + 1, run}, [this, id, ordinal]() { return StepEvaluation(id, ordinal); });
+			}
+			if (!scheduler->AddDependency(context.task, evaluation.task)) {
+				return false;
+			}
+			return false;
+		}
+		if (!context.batch_complete) {
+			if (budget.IsExhausted()) {
+				return false;
+			}
+			throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
+		}
+		context.complete = true;
+		return true;
+	}
+
+	OptimizationContextId Begin(GroupId group, RequiredProperties required, const SearchEnvironment &environment) {
+		if (failed || running) {
+			throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
+		}
+		running = true;
+		Synchronize();
+		auto id = *GetContext(MakeKey(group, std::move(required), environment), true);
+		Seed(id, true);
+		return id;
+	}
+};
+
+SearchEngine::SearchEngine(const Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+                           PhysicalCandidateProvider &implementations, bool enable_pruning, idx_t maximum_contexts)
+    : state(make_uniq<State>(memo, statistics, budget, implementations, enable_pruning, maximum_contexts)) {
+}
+
+SearchEngine::~SearchEngine() = default;
+
+shared_ptr<const BestPlan> SearchEngine::CreateIncumbent(GroupId group, RequiredProperties required,
+                                                         SearchEnvironment environment) {
+	try {
+		auto id = state->Begin(group, std::move(required), environment);
+		state->running = false;
+		return state->contexts[id.index]->best;
+	} catch (...) {
+		state->failed = true;
+		state->running = false;
+		throw;
+	}
+}
+
+SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment) {
+	try {
+		auto id = state->Begin(group, std::move(required), environment);
+		auto &context = *state->contexts[id.index];
+		if (!context.complete) {
+			state->scheduler = make_uniq<SearchScheduler>(state->budget);
+			state->run++;
+			state->EnsureContextTask(id);
+			auto result = state->scheduler->ExecuteTasks();
+			if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+				state->running = false;
+				return {context.best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN,
+				        context.best};
+			}
+		}
+		state->CheckStable();
+		state->running = false;
+		return {context.best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, context.best};
+	} catch (...) {
+		state->failed = true;
+		state->running = false;
+		throw;
+	}
+}
+
+idx_t SearchEngine::GetContextCount() const {
+	return state->contexts.size();
+}
+
+idx_t SearchEngine::GetPrunedCandidateCount() const {
+	return state->pruned;
+}
+
+idx_t SearchEngine::GetFrontierComparisonCount() const {
+	return state->frontier_comparisons;
+}
+
+} // namespace duckdb

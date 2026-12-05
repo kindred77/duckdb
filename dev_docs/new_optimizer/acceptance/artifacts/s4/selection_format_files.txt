@@ -1,0 +1,15 @@
+src/include/duckdb/execution/native_physical_plan_builder.hpp
+src/include/duckdb/execution/physical_plan_generator.hpp
+src/execution/physical_plan_generator.cpp
+src/execution/physical_plan/native_physical_plan_builder.cpp
+test/optimizer/cbo_physical_builder.cpp
+src/include/duckdb/optimizer/cbo/physical_candidate.hpp
+src/optimizer/cbo/physical_candidate.cpp
+test/optimizer/cbo_physical_candidates.cpp
+src/optimizer/cbo/cost_model.cpp
+test/optimizer/cbo_cost_search.cpp
+src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp
+src/optimizer/cbo/native_rule_fragment.cpp
+src/include/duckdb/optimizer/cbo/native_plan_selection.hpp
+src/optimizer/cbo/native_plan_selection.cpp
+test/optimizer/cbo_plan_selection.cpp

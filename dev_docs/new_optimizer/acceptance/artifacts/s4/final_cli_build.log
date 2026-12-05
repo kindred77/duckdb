@@ -1,0 +1,25 @@
+[1/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_helpers.cpp.o
+[2/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_command_line_option.cpp.o
+[3/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_grammar_extension.cpp.o
+[4/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_prompt.cpp.o
+[5/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_manual.cpp.o
+[6/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_metadata_command.cpp.o
+[7/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_extension.cpp.o
+[8/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_highlight.cpp.o
+[9/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_profiler_renderer.cpp.o
+[10/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell.cpp.o
+/home/kindred/mywork/projects/cpp/duckdb/tools/shell/shell.cpp: In member function ‘std::string duckdb_shell::ShellState::ReadFileContents(const std::string&)’:
+/home/kindred/mywork/projects/cpp/duckdb/tools/shell/shell.cpp:3221:43: warning: ignoring attributes on template argument ‘int (*)(FILE*)’ [-Wignored-attributes]
+ 3221 |         unique_ptr<FILE, decltype(&fclose)> f(fopen(filename.c_str(), "rb"), fclose);
+      |                                           ^
+[11/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_progress_bar.cpp.o
+[12/21] Building CXX object tools/shell/CMakeFiles/shell.dir/shell_main.cpp.o
+[13/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_renderer.cpp.o
+[14/21] Building CXX object tools/shell/linenoise/CMakeFiles/duckdb_linenoise.dir/highlighting.cpp.o
+[15/21] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_render_table_metadata.cpp.o
+[16/21] Building CXX object tools/shell/linenoise/CMakeFiles/duckdb_linenoise.dir/history.cpp.o
+[17/21] Building CXX object tools/shell/linenoise/CMakeFiles/duckdb_linenoise.dir/linenoise-c.cpp.o
+[18/21] Building CXX object tools/shell/linenoise/CMakeFiles/duckdb_linenoise.dir/linenoise.cpp.o
+[19/21] Building CXX object tools/shell/linenoise/CMakeFiles/duckdb_linenoise.dir/rendering.cpp.o
+[20/21] Linking CXX static library src/libduckdb_shell.a
+[21/21] Linking CXX executable duckdb

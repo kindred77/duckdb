@@ -1,0 +1,17 @@
+Filters: [cbo_join_rules],[cbo_fragments],[cbo_native_rules]
+
+[0/11] (0%): CBO owned fragments copy only explicit bindings and reuse leaf groups
+[1/11] (9%): CBO owned fragments copy only explicit bindings and reuse leaf groups took 0.036s
+[2/11] (18%): CBO owned fragments preserve aliases and permuted output coordinates took 0.018s
+[3/11] (27%): CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction took 0.015s
+[4/11] (36%): CBO owned fragments reject stale state and replaced native boundaries took 0.032s
+[5/11] (45%): CBO fragment roots report mappings in requested group coordinates took 0.018s
+[6/11] (54%): CBO registered aggregate alternatives converge and execute with original scans took 0.027s
+[7/11] (63%): CBO registered aggregates preserve semantic barriers took 0.020s
+[8/11] (72%): CBO registered aggregate generation obeys native disabled options at zero quota took 0.019s
+[9/11] (81%): CBO native query-graph preparation retains the input and builds enumeration edges took 0.026s
+[10/11] (90%): CBO native query graph submits multiple executable join orders took 0.047s
+[11/11] (100%): CBO join generation preserves outer joins and respects disabled options took 0.043s
+===============================================================================
+All tests passed (393 assertions in 11 test cases)
+

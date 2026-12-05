@@ -1,0 +1,17 @@
+{
+  "status": "passed",
+  "source_scope": [
+    "src/optimizer/cbo",
+    "src/include/duckdb/optimizer/cbo",
+    "src/execution/physical_plan/native_physical_plan_builder.cpp"
+  ],
+  "forbidden_orca_dependency_matches": 0,
+  "command": [
+    "rg",
+    "-n",
+    "gpopt|gpos|gpmd|naucrates|CDXL",
+    "src/optimizer/cbo",
+    "src/include/duckdb/optimizer/cbo",
+    "src/execution/physical_plan/native_physical_plan_builder.cpp"
+  ]
+}

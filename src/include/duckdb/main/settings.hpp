@@ -758,6 +758,18 @@ struct DebugAsofIejoinSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct DebugCboBudgetSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "debug_cbo_budget";
+	static constexpr const char *Description = "Optional planning work budget for the native cost based optimizer.";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "300000";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct DebugCheckpointAbortSetting {
 	using RETURN_TYPE = CheckpointAbort;
 	static constexpr const char *Name = "debug_checkpoint_abort";
@@ -829,6 +841,19 @@ struct EnableCachingOperatorsSetting {
 	static constexpr bool IsDebug = true;
 	static constexpr bool IsDeprecated = false;
 	static constexpr const char *DefaultValue = "true";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
+struct DebugEnableCboSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "debug_enable_cbo";
+	static constexpr const char *Description =
+	    "Use the experimental native cost based optimizer for supported queries.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "false";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };

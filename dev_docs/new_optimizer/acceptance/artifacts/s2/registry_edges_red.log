@@ -1,0 +1,65 @@
+Filters: [cbo_rules]
+
+[0/23] (0%): CBO native matcher enumerates the child alternative product
+[1/23] (4%): CBO native matcher enumerates the child alternative product took 0.037s
+[2/23] (8%): CBO native matcher preserves requested alias boundaries took 0.023s
+[3/23] (13%): CBO group patterns remain opaque and native matching does not copy scans took 0.022s
+[4/23] (17%): CBO native matcher rejects incompatible types and arities took 0.016s
+[5/23] (21%): CBO native matcher bounds partial binding work took 0.017s
+[6/23] (26%): CBO native matcher supports early stop and propagates cancellation took 0.016s
+[7/23] (30%): CBO native matcher rejects mutation during a binding enumeration took 0.020s
+[8/23] (34%): CBO native matcher bounds nesting and retains callback errors took 0.016s
+[9/23] (39%): CBO candidate submission retains alternatives and deduplicates repeated work took 0.017s
+[10/23] (43%): CBO candidate submission rolls back invalid output mappings took 0.015s
+[11/23] (47%): CBO candidate submission enforces source and child boundaries took 0.018s
+[12/23] (52%): CBO candidate submission cannot replace a scan occurrence took 0.016s
+[13/23] (56%): CBO candidate submission leaves the Memo unchanged after budget exhaustion took 0.016s
+[14/23] (60%): CBO rule registry validates unique names and freezes before search took 0.000s
+[15/23] (65%): CBO registered exploration converges without replacing the original took 0.016s
+[16/23] (69%): CBO rule scheduling revisits work after late alternatives took 0.017s
+[17/23] (73%): CBO registered rules respect the existing disabled optimizer option took 0.023s
+[18/23] (78%): CBO optional exploration stays disabled when optimization is off took 0.021s
+[19/23] (82%): CBO rule emission is bounded by the same query budget took 0.022s
+[20/23] (86%): CBO rule errors propagate before staged candidates enter the Memo took 0.017s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO rule search revisits disabled work when query options change
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:511
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:527: FAILED:
+  REQUIRE( memo.GetGroupExpressions(root).size() == 2 )
+with expansion:
+  1 == 2
+
+
+[21/23] (91%): CBO rule search revisits disabled work when query options change took 0.020s-------------------------------------------------------------------------------
+CBO rule search rejects reentrant execution
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:530
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:545: FAILED:
+  REQUIRE_THROWS_WITH( search.Explore(), Catch::Contains("running native rule search") )
+with expansion:
+  "{"exception_type":"INTERNAL","exception_message":"Cannot resume a failed or
+  running CBO scheduler","stack_trace_pointers":"124549855987725;
+  124549855987848;124549856004437;124549829262645;124549834154543;
+  124549834115717;124549834063112;124549834164399;124549834102030;
+  124549834104083;124549834102787;124549834103725;124549834151390;
+  124549834098713;124549834154543;105184515244816;105184518289107;
+  105184518452984;105184518573807;105184518576990;105184499936112;
+  124549811315146;124549811315339;105184499944117"}" contains: "running native
+  rule search"
+
+
+[22/23] (95%): CBO rule search rejects reentrant execution took 0.023s
+[23/23] (100%): CBO rule search revisits groups after an external merge took 0.023s
+===============================================================================
+test cases:  23 |  21 passed | 2 failed
+assertions: 113 | 111 passed | 2 failed
+

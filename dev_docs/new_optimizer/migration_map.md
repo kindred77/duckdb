@@ -7,6 +7,14 @@
 
 ## 1. 来源与判定口径
 
+### Linux 续做核对
+
+用户指定本机参考根为 `/home/kindred/mywork/projects/cpp/yihudb/optimizer`。父仓库当前 HEAD 为 `f5c4417fa73826bd8e9b3f1f11b44a7d88d62af3`，`git status --short -- optimizer` 无输出；这是本地 YihuDB 身份，不是可靠的上游 ORCA commit。
+
+对下列原 56 个来源文件重新计算原始字节 SHA-256，26 项相同、30 项不同；把本机 LF 转 CRLF 后，30 项仍未匹配，不能将差异仅归于换行。逐文件结果见 [本机指纹对照](acceptance/artifacts/gporca_linux/source_comparison.json)。机制迁入前逐项复核当前源码，不沿用旧行号作为新证据。原历史表及 hash 保留。
+
+本机核心目录未找到 LICENSE/NOTICE/COPYING；继续检查父仓库后发现根 `COPYRIGHT` 明确声明 GPORCA 使用 Apache License 2.0，已保存声明和官方完整许可文本，见 [本机来源记录](acceptance/artifacts/gporca_linux/README.md)。实际迁入仍须逐文件登记、保留适用原始版权和修改声明；不能据此把周边项目定制或其他第三方代码整体纳入。
+
 本文用“事实”描述当前读到的源码，用“目标/提案/待验收”描述后续工作，不能把可参考机制理解为已经可直接链接的库。
 
 | 输入 | 本轮确认 |

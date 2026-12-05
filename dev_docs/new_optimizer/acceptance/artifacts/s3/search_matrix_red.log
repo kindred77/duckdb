@@ -1,0 +1,33 @@
+Filters: [cbo_search_engine]
+
+[0/11] (0%): CBO context search separates Any and ordered winners
+[1/11] (9%): CBO context search separates Any and ordered winners took 0.030s
+[2/11] (18%): CBO context search fixes complete child requests and selected implementations took 0.015s
+[3/11] (27%): CBO context cache isolates environments and invalidates new candidates and merges took 0.014s
+[4/11] (36%): CBO zero optional quota preserves only a verified framework incumbent took 0.030s
+[5/11] (45%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.014s
+[6/11] (54%): CBO context search propagates cancellation and native callback errors took 0.047s
+[7/11] (63%): CBO parent resource feasibility retains a slower smaller child took 0.015s
+[8/11] (72%): CBO dependent child requests retain useful stronger properties took 0.016s
+[9/11] (81%): CBO resource frontiers match a complete Cartesian enumeration took 0.015s
+[10/11] (90%): CBO memory frontiers preserve deterministic ties when both children fit took 0.018s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO callback cannot conceal a rejected search reentry
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:472
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:490: FAILED:
+  REQUIRE_THROWS_WITH( engine.Optimize(root, FrameworkRequest()), Catch::Contains("failed CBO search") )
+because no exception was thrown where one was expected:
+
+
+[11/11] (100%): CBO callback cannot conceal a rejected search reentry took 0.015s
+===============================================================================
+test cases:  11 |  10 passed | 1 failed
+assertions: 111 | 110 passed | 1 failed
+

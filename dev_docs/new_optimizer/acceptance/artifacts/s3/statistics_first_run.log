@@ -1,0 +1,27 @@
+Filters: [cbo_statistics]
+
+[0/4] (0%): CBO statistics retain unknown NDV and cache immutable source estimates
+[1/4] (25%): CBO statistics retain unknown NDV and cache immutable source estimates took 0.027s
+[2/4] (50%): CBO missing statistics remain unknown with a native fallback estimate took 0.015s
+[3/4] (75%): CBO statistics invalidate on Memo changes and respect stable group slots took 0.015s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO native statistics are query owned across transactions and data changes
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:126
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:153: FAILED:
+  REQUIRE( first.first.columns[0].statistics )
+with expansion:
+  {?}
+
+
+[4/4] (100%): CBO native statistics are query owned across transactions and data changes took 0.025s
+===============================================================================
+test cases:  4 |  3 passed | 1 failed
+assertions: 28 | 27 passed | 1 failed
+

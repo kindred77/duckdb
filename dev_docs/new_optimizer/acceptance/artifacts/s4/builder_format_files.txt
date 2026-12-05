@@ -1,0 +1,5 @@
+src/include/duckdb/execution/native_physical_plan_builder.hpp
+src/include/duckdb/execution/physical_plan_generator.hpp
+src/execution/physical_plan_generator.cpp
+src/execution/physical_plan/native_physical_plan_builder.cpp
+test/optimizer/cbo_physical_builder.cpp

@@ -1,0 +1,17 @@
+Filters: [cbo_cost_search]
+
+[0/11] (0%): CBO native cost records work bytes and additive child costs
+[1/11] (9%): CBO native cost records work bytes and additive child costs took 0.000s
+[2/11] (18%): CBO hash cost retains fixed build direction and group state took 0.000s
+[3/11] (27%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[4/11] (36%): CBO cost resource rejection and spill remain explicit took 0.000s
+[5/11] (45%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s
+[6/11] (54%): CBO cost lower bounds are monotone for fixed resources took 0.000s
+[7/11] (63%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s
+[8/11] (72%): CBO cost cannot spill mandatory resident state took 0.000s
+[9/11] (81%): CBO nested-loop cost includes materialized build rows took 0.000s
+[10/11] (90%): CBO cost arithmetic saturates without infinite estimates took 0.000s
+[11/11] (100%): CBO aggregate cost requires explicit nonempty group state took 0.000s
+===============================================================================
+All tests passed (73 assertions in 11 test cases)
+

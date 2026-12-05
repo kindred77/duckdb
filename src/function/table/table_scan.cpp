@@ -1363,6 +1363,10 @@ static TableFunctionToSQLResult TableScanToSQL(ClientContext &, const LogicalGet
 	return {std::move(table), {}};
 }
 
+bool TableScanFunction::SupportsBindDataCopy(const BaseTableFunction &function) {
+	return function.function == TableScanFunc && function.get_table_entry == TableScanGetTableEntry;
+}
+
 TableFunction TableScanFunction::GetFunction() {
 	TableFunction scan_function("seq_scan", {}, TableScanFunc);
 	scan_function.init_local = TableScanInitLocal;

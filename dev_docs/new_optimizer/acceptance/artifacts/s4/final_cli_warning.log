@@ -1,0 +1,1 @@
+Invalid Input Error: OFFSET is applied to a query whose row order is not guaranteed - the result may differ between runs. This happens when the query contains order-breaking operators (e.g. hash joins or aggregations), reads from a source that does not preserve order, or when preserve_insertion_order=false. Add an ORDER BY to make the result deterministic.

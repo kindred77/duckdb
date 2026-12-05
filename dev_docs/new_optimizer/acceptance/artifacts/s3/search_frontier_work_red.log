@@ -1,0 +1,24 @@
+Filters: CBO optional frontier comparisons*
+
+[0/1] (0%): CBO optional frontier comparisons consume query work
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO optional frontier comparisons consume query work
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:795
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:814: FAILED:
+  REQUIRE( budget.GetConsumedWork(SearchWork::GENERATE) >= engine.GetFrontierComparisonCount() )
+with expansion:
+  60 >= 572 (0x23c)
+
+
+[1/1] (100%): CBO optional frontier comparisons consume query work took 0.027s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 3 | 2 passed | 1 failed
+

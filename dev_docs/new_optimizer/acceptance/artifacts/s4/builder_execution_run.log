@@ -1,0 +1,31 @@
+Filters: [cbo_physical_builder]
+
+[0/4] (0%): CBO builder constructs the fixed join algorithm without legacy reselection
+[1/4] (25%): CBO builder constructs the fixed join algorithm without legacy reselection took 0.029s
+[2/4] (50%): CBO builder rejects incomplete or mismatched recipes before construction took 0.015s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO fixed native graphs execute and reuse after binder destruction
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_builder.cpp:109
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_builder.cpp:147: FAILED:
+  REQUIRE( data.physical_plan.get() == selected.get() )
+with expansion:
+  0x00005aa21c1aab10 == 0x00005aa21cdc2ec0
+with messages:
+  sql := "SELECT a.k,a.p FROM cb_exec_left a JOIN cb_exec_right b ON a.k=b.k
+  ORDER BY a.k,a.p NULLS LAST LIMIT 4"
+  implementation := 4
+
+
+[3/4] (75%): CBO fixed native graphs execute and reuse after binder destruction took 0.028s
+[4/4] (100%): CBO fixed native builder rejects illegal join algorithms and paths took 0.019s
+===============================================================================
+test cases:  4 |  3 passed | 1 failed
+assertions: 28 | 27 passed | 1 failed
+

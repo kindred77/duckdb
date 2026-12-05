@@ -1,0 +1,3 @@
+[1/3] Building CXX object tools/shell/CMakeFiles/duckdb_shell.dir/shell_extension.cpp.o
+[2/3] Linking CXX static library src/libduckdb_shell.a
+[3/3] Linking CXX executable duckdb

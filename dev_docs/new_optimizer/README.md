@@ -2,7 +2,7 @@
 
 - 日期：2026-12-04
 - 工作分支：`cbo_20261204`
-- 状态：S0 已完成验收；S1 实现、专项测试及代码审查已完成，默认测试集按用户要求中止，换机后继续；S2–S7 未启动。当前没有新 CBO 生产策略接入。
+- 状态：S0–S4 已完成有限范围验收；最新默认回归9486通过、218跳过（19部分），CBO202用例/3905断言。真实开发入口已接入且默认关闭；S5–S7未实施，尚非产品默认替换。
 - 文档归属：本目录是本专项设计、计划、评审及验收材料的统一存放位置。
 
 ## 阅读入口
@@ -21,6 +21,7 @@
 | [静态复核](reviews/s0_static_review.md)、[运行复核](reviews/s0_runtime_review.md) | 独立审查结果及已修正问题 |
 | [证据索引](acceptance/artifacts/s0/README.md) | 原始计划、profile、测试与构建身份、失败记录 |
 | [S1 验收](acceptance/s1_memo.md)、[执行记录](acceptance/s1_progress.md) | 原生 Memo、公开合同、往返与回归证据 |
+| [S2 验收](acceptance/s2_rules_search.md)、[S3 验收](acceptance/s3_properties_cost.md)、[S4 验收](acceptance/s4_native_physical.md) | 规则、上下文搜索及原生执行闭环证据 |
 
 ## 已确认的方向
 
@@ -35,16 +36,20 @@ GPORCA 仅提供 Memo、匹配与变换调度、搜索、implementation、属性
 | 阶段 | 核心交付 | 状态 |
 | --- | --- | --- |
 | S0 | 源码基线、规则与能力清单、接口和验收基线 | 已完成，见综合验收 |
-| S1 | DuckDB 原生 Memo、身份与所有权合同 | 实现及专项验证完成；换机后补回归验收 |
-| S2 | 原生规则适配、候选提交与有界任务调度 | 未启动 |
-| S3 | 属性、统计、成本及上下文搜索 | 未启动 |
-| S4 | Implementation 到原生物理计划的可执行闭环 | 未启动 |
+| S1 | DuckDB 原生 Memo、身份与所有权合同 | 已完成验收；本机广泛回归通过 |
+| S2 | 原生规则适配、候选提交与有界任务调度 | 已完成验收 |
+| S3 | 属性、统计、成本及上下文搜索 | 已完成验收 |
+| S4 | Implementation 到原生物理计划的可执行闭环 | 已完成有限范围验收；开发开关默认关闭 |
 | S5 | 规则/算子覆盖与全部规划入口接入 | 未启动 |
 | S6 | 成本校准、产品验收、默认切换与依赖清理 | 未启动 |
 | S7 | 分布式规划合同验收及后续运行时工作边界 | 未启动 |
 
 ## 文档维护
 
+本机已按用户授权推进并验收至S4。持续记录见 [本机 S1–S4 推进](acceptance/s1_s4_progress.md)。本机 GPORCA 参考根为 `/home/kindred/mywork/projects/cpp/yihudb/optimizer`；旧 Windows 路径属于历史分析现场。
+
 架构约束以 `design.md` 为准，实施顺序和阶段状态以 `implementation_plan.md` 为准。本文件仅提供入口，不复制详细待办。实施后逐阶段在本目录的 `acceptance/` 中保存验收记录，在 `reviews/` 中保存评审；本轮不预建空的验收成果。
 
 源码分析基线为 DuckDB `27798ef82f0b356d1f0b8f352e1208db99b99483`。既有未跟踪目录 `third_party/my_gporca/` 不属于本轮文档变更，不改动、不整体纳入构建或提交。
+
+函数命名约定、GPORCA 语义对照和本轮改名表见 [命名约定](naming_conventions.md)。

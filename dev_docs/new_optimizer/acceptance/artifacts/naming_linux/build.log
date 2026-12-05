@@ -1,0 +1,4 @@
+[1/4] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+[2/4] Building CXX object test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o
+[3/4] Linking CXX static library src/libduckdb_static.a
+[4/4] Linking CXX executable duckdb

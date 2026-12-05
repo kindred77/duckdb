@@ -1,0 +1,195 @@
+Filters: [cbo]
+
+[0/189] (0%): CBO Memo deduplicates native semantics independently of estimates
+[1/189] (0%): CBO Memo deduplicates native semantics independently of estimates took 0.000s
+[2/189] (1%): CBO Memo preserves ordered inputs and distinct relation identities took 0.000s
+[3/189] (1%): CBO Memo merges canonical groups and preserves output mappings took 0.000s
+[4/189] (2%): CBO Memo rejects merging an ancestor with its input took 0.000s
+[5/189] (2%): CBO Memo copies scan bind data without serialization or mutable sharing took 0.000s
+[6/189] (3%): CBO Memo preserves repeated filter outputs took 0.000s
+[7/189] (3%): CBO Memo distinguishes correlated reference depth took 0.000s
+[8/189] (4%): CBO Memo validates mappings even for an already canonical group took 0.000s
+[9/189] (4%): CBO Memo closes congruence through parents after merging inputs took 0.000s
+[10/189] (5%): CBO Memo preserves typed slot permutations in parent references took 0.000s
+[11/189] (5%): CBO Memo rejects incompatible correlation scopes took 0.000s
+[12/189] (6%): CBO Memo returns stable expression IDs from insertion took 0.000s
+[13/189] (6%): CBO Memo insertion checks input types as well as binding names took 0.000s
+[14/189] (7%): CBO Memo refuses an uncopyable payload without retaining partial groups took 0.000s
+[15/189] (7%): CBO Memo enforces import and expansion limits atomically took 0.000s
+[16/189] (8%): CBO Memo keeps IDs valid through allocations and rejected merges took 0.011s
+[17/189] (8%): CBO Memo does not merge independent source occurrences took 0.000s
+[18/189] (9%): CBO Memo composes output mappings through multiple unions took 0.000s
+[19/189] (10%): CBO Memo refuses opaque mutable scan state took 0.000s
+[20/189] (10%): CBO Memo preserves independent volatile evaluation occurrences took 0.029s
+[21/189] (11%): CBO Memo merge mappings use the argument groups original slots took 0.000s
+[22/189] (11%): CBO Memo congruence preserves a nonrepresentative expression layout took 0.000s
+[23/189] (12%): CBO Memo explicitly rejects table-in-out scan payloads took 0.000s
+[24/189] (12%): CBO Memo bounds occurrence traversal on a shared pure DAG took 0.000s
+[25/189] (13%): CBO Memo owns native payloads beyond the search session took 0.025s
+[26/189] (13%): CBO aggregate snapshots preserve grouping semantics and ownership took 0.000s
+[27/189] (14%): CBO order and limit snapshots distinguish all modifiers took 0.000s
+[28/189] (14%): CBO aggregate order and limit round trips retain SQL results took 0.026s
+[29/189] (15%): CBO search shares an exact optional budget across work kinds took 0.015s
+[30/189] (15%): CBO scheduler completes dependencies before their parent took 0.016s
+[31/189] (16%): CBO scheduler coalesces work and revisits new revisions took 0.015s
+[32/189] (16%): CBO scheduler wakes a suspended task after late child insertion took 0.016s
+[33/189] (17%): CBO scheduler rejects dependency cycles without damaging queued work took 0.014s
+[34/189] (17%): CBO scheduler bounds yielding tasks and does not reset the budget took 0.014s
+[35/189] (18%): CBO search propagates interruption even with no optional budget took 0.016s
+[36/189] (19%): CBO scheduler propagates internal errors instead of reporting budget exhaustion took 0.015s
+[37/189] (19%): CBO scheduler bounds task allocation while retaining deduplication took 0.015s
+[38/189] (20%): CBO dependency traversal consumes the shared search budget took 0.017s
+[39/189] (20%): CBO native matcher enumerates the child alternative product took 0.014s
+[40/189] (21%): CBO native matcher preserves requested alias boundaries took 0.014s
+[41/189] (21%): CBO group patterns remain opaque and native matching does not copy scans took 0.014s
+[42/189] (22%): CBO native matcher rejects incompatible types and arities took 0.018s
+[43/189] (22%): CBO native matcher bounds partial binding work took 0.017s
+[44/189] (23%): CBO native matcher supports early stop and propagates cancellation took 0.018s
+[45/189] (23%): CBO native matcher rejects mutation during a binding enumeration took 0.017s
+[46/189] (24%): CBO native matcher bounds nesting and retains callback errors took 0.017s
+[47/189] (24%): CBO candidate submission retains alternatives and deduplicates repeated work took 0.015s
+[48/189] (25%): CBO candidate submission rolls back invalid output mappings took 0.016s
+[49/189] (25%): CBO candidate submission enforces source and child boundaries took 0.015s
+[50/189] (26%): CBO candidate submission cannot replace a scan occurrence took 0.016s
+[51/189] (26%): CBO candidate submission leaves the Memo unchanged after budget exhaustion took 0.016s
+[52/189] (27%): CBO rule registry validates unique names and freezes before search took 0.000s
+[53/189] (28%): CBO registered exploration converges without replacing the original took 0.015s
+[54/189] (28%): CBO rule scheduling revisits work after late alternatives took 0.015s
+[55/189] (29%): CBO registered rules respect the existing disabled optimizer option took 0.015s
+[56/189] (29%): CBO optional exploration stays disabled when optimization is off took 0.015s
+[57/189] (30%): CBO rule emission is bounded by the same query budget took 0.015s
+[58/189] (30%): CBO rule errors propagate before staged candidates enter the Memo took 0.018s
+[59/189] (31%): CBO rule search revisits disabled work when query options change took 0.015s
+[60/189] (31%): CBO rule search rejects reentrant execution took 0.015s
+[61/189] (32%): CBO rule search revisits groups after an external merge took 0.017s
+[62/189] (32%): CBO native scalar preparation respects query options without optional quota took 0.050s
+[63/189] (33%): CBO scalar preparation freezes secure view statistics before simplification took 0.017s
+[64/189] (33%): CBO binding-only rules require complete patterns took 0.000s
+[65/189] (34%): CBO one-sided aggregate generation bypasses only profitability thresholds took 0.024s
+[66/189] (34%): CBO one-sided aggregate generation retains native semantic barriers took 0.019s
+[67/189] (35%): CBO aggregate candidate generation respects the native optimizer option took 0.019s
+[68/189] (35%): CBO multi-node candidate submission retains originals and deduplicates took 0.016s
+[69/189] (36%): CBO multi-node submission rolls back all prefixes on quota or invalid mapping took 0.032s
+[70/189] (37%): CBO candidate plans reject forward references and unused expressions took 0.000s
+[71/189] (37%): CBO multi-node submission rolls back after native cancellation and errors took 0.032s
+[72/189] (38%): CBO owned fragments copy only explicit bindings and reuse leaf groups took 0.015s
+[73/189] (38%): CBO owned fragments preserve aliases and permuted output coordinates took 0.015s
+[74/189] (39%): CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction took 0.018s
+[75/189] (39%): CBO owned fragments reject stale state and replaced native boundaries took 0.032s
+[76/189] (40%): CBO fragment roots report mappings in requested group coordinates took 0.015s
+[77/189] (40%): CBO registered aggregate alternatives converge and execute with original scans took 0.022s
+[78/189] (41%): CBO registered aggregates preserve semantic barriers took 0.019s
+[79/189] (41%): CBO registered aggregate generation obeys native disabled options at zero quota took 0.023s
+[80/189] (42%): CBO aggregate rules preserve correlated expression scope took 0.020s
+[81/189] (42%): CBO aggregate generation does not expose overflow from rows discarded by the join took 0.040s
+[82/189] (43%): CBO aggregate generation preserves inequality and null-safe join predicates took 0.047s
+[83/189] (43%): CBO native query-graph preparation retains the input and builds enumeration edges took 0.020s
+[84/189] (44%): CBO native query graph submits multiple executable join orders took 0.087s
+[85/189] (44%): CBO join generation preserves outer joins and respects disabled options took 0.038s
+[86/189] (45%): CBO join enumeration keeps budget exhaustion distinct from query cancellation took 0.019s
+[87/189] (46%): CBO representative IDs follow merged group identity took 0.000s
+[88/189] (46%): CBO final logical extraction does not require optional quota took 0.014s
+[89/189] (47%): CBO final extraction rejects a selection from a foreign equivalence group took 0.019s
+[90/189] (47%): CBO full-query extraction composes aggregate and join alternatives took 0.025s
+[91/189] (48%): CBO final extraction restores the requested root output order took 0.016s
+[92/189] (48%): CBO final extraction rejects changing selection state took 0.015s
+[93/189] (49%): CBO native rule SQL corpus executes selected complete plans took 0.053s
+[94/189] (49%): CBO properties require available typed output slots took 0.000s
+[95/189] (50%): CBO order properties compare prefix direction nulls collation and scope took 0.000s
+[96/189] (50%): CBO correlation and rescan properties retain independent capabilities took 0.000s
+[97/189] (51%): CBO topology distinguishes hosts from workers and distribution identities took 0.000s
+[98/189] (51%): CBO property enforcement needs registered local capabilities took 0.000s
+[99/189] (52%): CBO property enforcement never invents a remote exchange took 0.000s
+[100/189] (52%): CBO sort enforcement derives its own replay capabilities took 0.000s
+[101/189] (53%): CBO order enforcement cannot synthesize a missing key took 0.000s
+[102/189] (53%): CBO statistics retain unknown NDV and cache immutable source estimates took 0.016s
+[103/189] (54%): CBO missing statistics remain unknown with a native fallback estimate took 0.016s
+[104/189] (55%): CBO statistics invalidate on Memo changes and respect stable group slots took 0.015s
+[105/189] (55%): CBO native statistics are query owned across transactions and data changes took 0.019s
+[106/189] (56%): CBO statistics reject Memo mutation inside a native metadata callback took 0.018s
+[107/189] (56%): CBO statistics preserve native internal metadata errors took 0.015s
+[108/189] (57%): CBO statistics reject changed native catalog snapshots took 0.016s
+[109/189] (57%): CBO statistics isolate real parameter queries and expire at query end took 0.021s
+[110/189] (58%): CBO native statistics respect transaction-local metadata visibility took 0.018s
+[111/189] (58%): CBO local statistics derive aggregate and order without estimating layout carriers took 0.018s
+[112/189] (59%): CBO width estimates include nested struct storage took 0.017s
+[113/189] (59%): CBO nested width overflow saturates to a finite estimate took 0.015s
+[114/189] (60%): CBO native cost records work bytes and additive child costs took 0.000s
+[115/189] (60%): CBO hash cost retains fixed build direction and group state took 0.000s
+[116/189] (61%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[117/189] (61%): CBO cost resource rejection and spill remain explicit took 0.000s
+[118/189] (62%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s
+[119/189] (62%): CBO cost lower bounds are monotone for fixed resources took 0.000s
+[120/189] (63%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s
+[121/189] (64%): CBO cost cannot spill mandatory resident state took 0.000s
+[122/189] (64%): CBO nested-loop cost includes materialized build rows took 0.000s
+[123/189] (65%): CBO cost arithmetic saturates without infinite estimates took 0.000s
+[124/189] (65%): CBO aggregate cost requires explicit nonempty group state took 0.000s
+[125/189] (66%): CBO blocking startup includes completed child work and data movement took 0.000s
+[126/189] (66%): CBO unary cost profiles preserve lower bounds and child feasibility took 0.000s
+[127/189] (67%): CBO repeated work scales local work once and preserves peak state took 0.000s
+[128/189] (67%): CBO zero estimated rows do not prove unknown retained state is empty took 0.000s
+[129/189] (68%): CBO context search separates Any and ordered winners took 0.016s
+[130/189] (68%): CBO context search fixes complete child requests and selected implementations took 0.015s
+[131/189] (69%): CBO context cache isolates environments and invalidates new candidates and merges took 0.016s
+[132/189] (69%): CBO zero optional quota preserves only a verified framework incumbent took 0.029s
+[133/189] (70%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.019s
+[134/189] (70%): CBO context search propagates cancellation and native callback errors took 0.047s
+[135/189] (71%): CBO parent resource feasibility retains a slower smaller child took 0.015s
+[136/189] (71%): CBO dependent child requests retain useful stronger properties took 0.015s
+[137/189] (72%): CBO resource frontiers match a complete Cartesian enumeration took 0.017s
+[138/189] (73%): CBO memory frontiers preserve deterministic ties when both children fit took 0.015s
+[139/189] (73%): CBO callback cannot conceal a rejected search reentry took 0.015s
+[140/189] (74%): CBO fixed child environments isolate correlation and repeated execution took 0.015s
+[141/189] (74%): CBO budget boundaries preserve valid incumbents without masking infeasibility took 0.030s
+[142/189] (75%): CBO context search normalizes aliased output slots before matching order took 0.018s
+[143/189] (75%): CBO context task dependencies reject cyclic implementations took 0.015s
+[144/189] (76%): CBO search does not turn invalid execution profiles into finite work took 0.014s
+[145/189] (76%): CBO incumbent construction keeps its registered child seed after optional optimization took 0.018s
+[146/189] (77%): CBO registered order enforcement is selected with a fixed Any child took 0.014s
+[147/189] (77%): CBO context identity includes complete request and planning environment values took 0.015s
+[148/189] (78%): CBO optional frontier comparisons consume query work took 0.014s
+[149/189] (78%): CBO builder constructs the fixed join algorithm without legacy reselection took 0.018s
+[150/189] (79%): CBO builder rejects incomplete or mismatched recipes before construction took 0.015s
+[151/189] (79%): CBO fixed native graphs execute and reuse after binder destruction took 0.039s
+[152/189] (80%): CBO fixed native builder rejects illegal join algorithms and paths took 0.017s
+[153/189] (80%): CBO native builder validates all recipes before dependency callbacks took 0.015s
+[154/189] (81%): CBO native builder retains the native debug vector wrapper took 0.017s
+[155/189] (82%): CBO native candidate legality agrees with fixed construction took 0.016s
+[156/189] (82%): CBO native seed is registered before optional quota and survives zero budget took 0.018s
+[157/189] (83%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.015s
+[158/189] (83%): CBO native join cost selection changes with source cardinality took 0.021s
+[159/189] (84%): CBO native registration preserves a seed at optional budget boundaries took 0.016s
+[160/189] (84%): CBO native recipe identity is immutable and rejects stale Memo versions took 0.017s
+[161/189] (85%): CBO native canonical output columns survive typed slot permutations took 0.015s
+[162/189] (85%): CBO native ordered child requests map projection output slots took 0.017s
+[163/189] (86%): CBO native candidates accept unused available outer bindings took 0.015s
+[164/189] (86%): CBO native ordered seed uses an already registered logical order took 0.015s
+[165/189] (87%): CBO native unknown memory and interruption cannot turn into fallback success took 0.018s
+[166/189] (87%): CBO native recipes expire with their query statistics took 0.017s
+[167/189] (88%): CBO native aggregate profiles size declared state without constructing operators took 0.018s
+[168/189] (88%): CBO native projection registration work grows linearly with column count took 0.016s
+[169/189] (89%): CBO native comparison key work charges both input cardinalities took 0.018s
+[170/189] (89%): CBO full native selection constructs the actual searched join winner took 0.019s
+[171/189] (90%): CBO selected sort enforcer extracts and builds with zero optional quota took 0.015s
+[172/189] (91%): CBO extraction rejects a selection registered by another native provider took 0.018s
+[173/189] (91%): CBO selected enforcer and root layout respect typed group aliases took 0.015s
+[174/189] (92%): CBO logical inspection does not run final native dependency callbacks took 0.015s
+[175/189] (92%): CBO native selection rejects malformed or stale graphs and preserves cancellation took 0.015s
+[176/189] (93%): CBO searched native graphs execute after Memo and Binder destruction took 0.034s
+[177/189] (93%): CBO final extraction callbacks preserve output types and the immutable Memo took 0.016s
+[178/189] (94%): CBO unified native optimizer returns an executable zero quota incumbent took 0.015s
+[179/189] (94%): CBO unified search compares aggregate transformations with physical implementations took 0.021s
+[180/189] (95%): CBO unified optimizer distinguishes budget without plan from complete infeasibility took 0.018s
+[181/189] (95%): CBO unsupported native input is rejected before entering search took 0.017s
+[182/189] (96%): CBO unified aggregate winners execute and reuse without the search session took 0.031s
+[183/189] (96%): CBO unified logical inspection does not instantiate final native operators took 0.015s
+[184/189] (97%): CBO unified query rejects configuration changes from native metadata callbacks took 0.018s
+[185/189] (97%): CBO frozen rule policy is independent of subsequent global disable changes took 0.017s
+[186/189] (98%): CBO disabled logical rules leave native physical competition available took 0.022s
+[187/189] (98%): CBO capability gate leaves optimizer extension callbacks to the native path took 0.016s
+[188/189] (99%): CBO unified optimizer propagates native cancellation took 0.018s
+[189/189] (100%): test/optimizer/cbo/rule_semantics.test took 0.042s
+===============================================================================
+All tests passed (3495 assertions in 189 test cases)
+

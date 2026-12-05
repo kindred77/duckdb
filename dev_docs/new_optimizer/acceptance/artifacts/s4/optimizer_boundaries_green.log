@@ -1,0 +1,17 @@
+Filters: [cbo_optimizer]
+
+[0/11] (0%): CBO unified native optimizer returns an executable zero quota incumbent
+[1/11] (9%): CBO unified native optimizer returns an executable zero quota incumbent took 0.029s
+[2/11] (18%): CBO unified search compares aggregate transformations with physical implementations took 0.027s
+[3/11] (27%): CBO unified optimizer distinguishes budget without plan from complete infeasibility took 0.022s
+[4/11] (36%): CBO unsupported native input is rejected before entering search took 0.018s
+[5/11] (45%): CBO unified aggregate winners execute and reuse without the search session took 0.037s
+[6/11] (54%): CBO unified logical inspection does not instantiate final native operators took 0.016s
+[7/11] (63%): CBO unified query rejects configuration changes from native metadata callbacks took 0.022s
+[8/11] (72%): CBO frozen rule policy is independent of subsequent global disable changes took 0.018s
+[9/11] (81%): CBO disabled logical rules leave native physical competition available took 0.017s
+[10/11] (90%): CBO capability gate leaves optimizer extension callbacks to the native path took 0.015s
+[11/11] (100%): CBO unified optimizer propagates native cancellation took 0.019s
+===============================================================================
+All tests passed (218 assertions in 11 test cases)
+

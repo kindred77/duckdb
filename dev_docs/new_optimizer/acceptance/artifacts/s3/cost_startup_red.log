@@ -1,0 +1,36 @@
+Filters: [cbo_cost_search]
+
+[0/13] (0%): CBO native cost records work bytes and additive child costs
+[1/13] (7%): CBO native cost records work bytes and additive child costs took 0.000s
+[2/13] (15%): CBO hash cost retains fixed build direction and group state took 0.000s
+[3/13] (23%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[4/13] (30%): CBO cost resource rejection and spill remain explicit took 0.000s
+[5/13] (38%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s
+[6/13] (46%): CBO cost lower bounds are monotone for fixed resources took 0.000s
+[7/13] (53%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s
+[8/13] (61%): CBO cost cannot spill mandatory resident state took 0.000s
+[9/13] (69%): CBO nested-loop cost includes materialized build rows took 0.000s
+[10/13] (76%): CBO cost arithmetic saturates without infinite estimates took 0.000s
+[11/13] (84%): CBO aggregate cost requires explicit nonempty group state took 0.000s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO blocking startup includes completed child work and data movement
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:235
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_cost_search.cpp:246: FAILED:
+  REQUIRE( result.startup == result.total )
+with expansion:
+  664.3856189775 == 764.7762439775
+
+
+[12/13] (92%): CBO blocking startup includes completed child work and data movement took 0.000s
+[13/13] (100%): CBO unary cost profiles preserve lower bounds and child feasibility took 0.000s
+===============================================================================
+test cases: 13 | 12 passed | 1 failed
+assertions: 95 | 94 passed | 1 failed
+

@@ -1,0 +1,10 @@
+Filters: [cbo_physical_builder]
+
+[0/4] (0%): CBO builder constructs the fixed join algorithm without legacy reselection
+[1/4] (25%): CBO builder constructs the fixed join algorithm without legacy reselection took 0.032s
+[2/4] (50%): CBO builder rejects incomplete or mismatched recipes before construction took 0.016s
+[3/4] (75%): CBO fixed native graphs execute and reuse after binder destruction took 0.047s
+[4/4] (100%): CBO fixed native builder rejects illegal join algorithms and paths took 0.018s
+===============================================================================
+All tests passed (198 assertions in 4 test cases)
+

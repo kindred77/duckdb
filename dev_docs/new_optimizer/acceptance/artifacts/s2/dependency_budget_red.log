@@ -1,0 +1,24 @@
+Filters: CBO dependency traversal consumes the shared search budget
+
+[0/1] (0%): CBO dependency traversal consumes the shared search budget
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO dependency traversal consumes the shared search budget
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_scheduler.cpp:187
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_scheduler.cpp:200: FAILED:
+  REQUIRE( budget.Used() == 1 )
+with expansion:
+  0 == 1
+
+
+[1/1] (100%): CBO dependency traversal consumes the shared search budget took 0.027s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 1 | 1 failed
+

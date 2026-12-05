@@ -1,0 +1,13 @@
+Filters: [cbo_client]
+
+[0/7] (0%): CBO development setting selects the actual client compiler before legacy RBO
+[1/7] (14%): CBO development setting selects the actual client compiler before legacy RBO took 0.037s
+[2/7] (28%): CBO client EXPLAIN reports the same selected physical algorithm took 0.022s
+[3/7] (42%): CBO client cached PREPARE keeps the chosen algorithm and parameter values took 0.018s
+[4/7] (57%): CBO client rebinds data source prepares and supports logical inspection took 0.022s
+[5/7] (71%): CBO logical EXPLAIN and ExtractPlan avoid query physical construction took 0.020s
+[6/7] (85%): CBO client executes the jointly selected aggregate alternative took 0.024s
+[7/7] (100%): CBO client chooses the native extension path before entering search took 0.020s
+===============================================================================
+All tests passed (69 assertions in 7 test cases)
+

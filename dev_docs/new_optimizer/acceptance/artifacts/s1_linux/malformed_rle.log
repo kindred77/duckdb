@@ -1,0 +1,7 @@
+Filters: Malformed RLE batches fail before unchecked run access
+
+[0/1] (0%): Malformed RLE batches fail before unchecked run access
+[1/1] (100%): Malformed RLE batches fail before unchecked run access took 1.249s
+===============================================================================
+All tests passed (75 assertions in 1 test case)
+
