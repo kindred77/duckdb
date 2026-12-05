@@ -78,7 +78,8 @@ if(TARGET shell)
 endif()
 
 if(${ENABLE_UNITTEST_CPP_TESTS})
-  duckdb_add_test_bundle(duckdb_tests SOURCES ${UNITTEST_OBJECT_FILES})
+  duckdb_add_test_bundle(duckdb_tests SOURCES ${UNITTEST_OBJECT_FILES}
+                         $<TARGET_OBJECTS:test_sqlite_runner>)
   target_compile_definitions(duckdb_tests_loadable_extension
                              PRIVATE DUCKDB_TEST_BUNDLE_DEBUG_FS)
   if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MUSL_ENABLED) OR APPLE)
@@ -89,7 +90,7 @@ if(${ENABLE_UNITTEST_CPP_TESTS})
     duckdb_tests_loadable_extension
     PRIVATE "${PROJECT_SOURCE_DIR}/test/extension/debug_fs/include")
   target_link_libraries(duckdb_tests_loadable_extension duckdb_fsst
-                        duckdb_mbedtls)
+                        duckdb_mbedtls duckdb_re2)
   if(WIN32)
     link_extension_libraries(duckdb_tests_loadable_extension "")
   endif()
