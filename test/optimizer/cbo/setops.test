@@ -1,0 +1,139 @@
+# name: test/optimizer/cbo/setops.test
+# description: CBO set operations preserve bag counts, collations, nested types and evaluation counts
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE cs_a(k INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO cs_a VALUES(1,'a'),(1,'a'),(NULL,'n');
+
+statement ok
+CREATE TABLE cs_b(k INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO cs_b VALUES(1,'a'),(2,'b'),(NULL,'n');
+
+query IT rowsort
+SELECT * FROM cs_a UNION ALL SELECT * FROM cs_b UNION ALL SELECT 3,'c';
+----
+1	a
+1	a
+1	a
+2	b
+3	c
+NULL	n
+NULL	n
+
+query IT rowsort
+SELECT * FROM cs_a UNION SELECT * FROM cs_b;
+----
+1	a
+2	b
+NULL	n
+
+query IT rowsort
+SELECT * FROM cs_a EXCEPT ALL SELECT * FROM cs_b;
+----
+1	a
+
+query IT rowsort
+SELECT * FROM cs_a INTERSECT ALL SELECT * FROM cs_b;
+----
+1	a
+NULL	n
+
+query IT
+SELECT * FROM cs_a EXCEPT SELECT * FROM cs_b;
+----
+
+query IT rowsort
+SELECT * FROM cs_a INTERSECT SELECT * FROM cs_b;
+----
+1	a
+NULL	n
+
+query I
+SELECT count(*) FROM (SELECT s COLLATE NOCASE FROM cs_a EXCEPT ALL SELECT upper(s) FROM cs_b);
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT s COLLATE NOCASE FROM cs_a INTERSECT ALL SELECT upper(s) FROM cs_b);
+----
+2
+
+query T rowsort
+SELECT [1,NULL] UNION ALL SELECT [2,3];
+----
+[1, NULL]
+[2, 3]
+
+query T
+SELECT {'x': [1,NULL]} INTERSECT ALL SELECT {'x': [1,NULL]};
+----
+{'x': [1, NULL]}
+
+query IT rowsort
+SELECT * FROM cs_a WHERE false UNION ALL SELECT * FROM cs_b;
+----
+1	a
+2	b
+NULL	n
+
+query IT
+SELECT * FROM cs_a INTERSECT ALL SELECT * FROM cs_b WHERE false;
+----
+
+statement ok
+CREATE SEQUENCE cs_seq;
+
+query I rowsort
+SELECT nextval('cs_seq') FROM cs_a UNION ALL SELECT nextval('cs_seq') FROM cs_b;
+----
+1
+2
+3
+4
+5
+6
+
+query I
+SELECT currval('cs_seq');
+----
+6
+
+statement ok
+SET debug_cbo_budget=0;
+
+query IT rowsort
+SELECT * FROM cs_a EXCEPT ALL SELECT * FROM cs_b;
+----
+1	a
+
+query IT rowsort
+SELECT * FROM cs_a UNION SELECT * FROM cs_b;
+----
+1	a
+2	b
+NULL	n
+
+query I
+SELECT NULL EXCEPT SELECT NULL;
+----
+
+query I
+SELECT NULL INTERSECT SELECT NULL;
+----
+NULL
+
+query I
+SELECT 42 WHERE false EXCEPT SELECT 42 WHERE false;
+----
+
+query I
+SELECT k FROM cs_a WHERE false EXCEPT SELECT k FROM cs_b WHERE false;
+----

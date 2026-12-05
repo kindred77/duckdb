@@ -1,0 +1,71 @@
+[1/71] Updating .cache/clangd (reldebug)
+[2/71] Building CXX object extension/json/CMakeFiles/json_extension.dir/json_functions/read_single_json_file.cpp.o
+[3/71] Building CXX object extension/json/CMakeFiles/json_extension.dir/json_functions/copy_json.cpp.o
+[4/71] Building CXX object extension/parquet/CMakeFiles/parquet_extension.dir/parquet_multi_file_info.cpp.o
+[5/71] Building CXX object extension/parquet/CMakeFiles/parquet_extension.dir/read_single_parquet_file.cpp.o
+[6/71] Building CXX object extension/parquet/CMakeFiles/parquet_extension.dir/parquet_extension.cpp.o
+[7/71] Building CXX object src/optimizer/relation_statistics/CMakeFiles/duckdb_optimizer_relation_statistics.dir/ub_duckdb_optimizer_relation_statistics.cpp.o
+[8/71] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+[9/71] Building CXX object src/planner/operator/CMakeFiles/duckdb_planner_operator.dir/ub_duckdb_planner_operator.cpp.o
+[10/71] Building CXX object extension/json/json_functions/CMakeFiles/duckdb_json_functions.dir/ub_duckdb_json_functions.cpp.o
+[11/71] Building CXX object src/planner/binder/query_node/CMakeFiles/duckdb_bind_query_node.dir/ub_duckdb_bind_query_node.cpp.o
+[12/71] Building CXX object src/optimizer/join_order/CMakeFiles/duckdb_optimizer_join_order.dir/ub_duckdb_optimizer_join_order.cpp.o
+[13/71] Building CXX object src/planner/subquery/CMakeFiles/duckdb_planner_subquery.dir/ub_duckdb_planner_subquery.cpp.o
+[14/71] Building CXX object src/planner/CMakeFiles/duckdb_planner.dir/ub_duckdb_planner.cpp.o
+[15/71] Building CXX object src/execution/operator/csv_scanner/table_function/CMakeFiles/duckdb_operator_csv_table_function.dir/ub_duckdb_operator_csv_table_function.cpp.o
+[16/71] Building CXX object src/common/multi_file/CMakeFiles/duckdb_common_multi_file.dir/ub_duckdb_common_multi_file.cpp.o
+[17/71] Building CXX object src/planner/sql_export/CMakeFiles/duckdb_planner_sql_export.dir/ub_duckdb_planner_sql_export.cpp.o
+[18/71] Building CXX object src/execution/operator/helper/CMakeFiles/duckdb_operator_helper.dir/ub_duckdb_operator_helper.cpp.o
+[19/71] Building CXX object src/execution/operator/projection/CMakeFiles/duckdb_operator_projection.dir/ub_duckdb_operator_projection.cpp.o
+[20/71] Building CXX object src/function/table/CMakeFiles/duckdb_func_table.dir/ub_duckdb_func_table.cpp.o
+[21/71] Building CXX object src/function/table/system/CMakeFiles/duckdb_table_func_system.dir/ub_duckdb_table_func_system.cpp.o
+[22/71] Building CXX object src/execution/CMakeFiles/duckdb_execution.dir/ub_duckdb_execution.cpp.o
+[23/71] Building CXX object test/api/CMakeFiles/test_api.dir/test_multi_file_lazy_initialization.cpp.o
+[24/71] Building CXX object src/execution/operator/join/CMakeFiles/duckdb_operator_join.dir/ub_duckdb_operator_join.cpp.o
+[25/71] Building CXX object test/api/CMakeFiles/test_api.dir/test_config.cpp.o
+[26/71] Building CXX object src/execution/physical_plan/CMakeFiles/duckdb_physical_plan.dir/ub_duckdb_physical_plan.cpp.o
+[27/71] Building CXX object test/api/CMakeFiles/test_api.dir/test_copy_output_lifecycle.cpp.o
+[28/71] Building CXX object test/api/CMakeFiles/test_api.dir/test_results.cpp.o
+[29/71] Building CXX object test/api/CMakeFiles/test_api.dir/test_plan_serialization.cpp.o
+[30/71] Building CXX object src/optimizer/CMakeFiles/duckdb_optimizer.dir/ub_duckdb_optimizer.cpp.o
+[31/71] Building CXX object test/api/CMakeFiles/test_api.dir/test_read_ahead_progress.cpp.o
+[32/71] Building CXX object test/api/CMakeFiles/test_api.dir/test_threads.cpp.o
+[33/71] Building CXX object src/execution/operator/persistent/CMakeFiles/duckdb_operator_persistent.dir/ub_duckdb_operator_persistent.cpp.o
+[34/71] Building CXX object test/optimizer/CMakeFiles/test_cbo_properties.dir/ub_test_cbo_properties.cpp.o
+[35/71] Building CXX object test/optimizer/CMakeFiles/test_cbo_cost_search.dir/ub_test_cbo_cost_search.cpp.o
+[36/71] Building CXX object src/storage/serialization/CMakeFiles/duckdb_storage_serialization.dir/ub_duckdb_storage_serialization.cpp.o
+[37/71] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_builder.dir/ub_test_cbo_physical_builder.cpp.o
+[38/71] Building CXX object test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o
+[39/71] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_candidates.dir/ub_test_cbo_physical_candidates.cpp.o
+[40/71] Building CXX object src/main/capi/v2/CMakeFiles/duckdb_main_capi_v2.dir/ub_duckdb_main_capi_v2.cpp.o
+[41/71] Building CXX object src/main/CMakeFiles/duckdb_main.dir/ub_duckdb_main.cpp.o
+[42/71] Building CXX object test/optimizer/CMakeFiles/test_cbo_client.dir/ub_test_cbo_client.cpp.o
+[43/71] Building CXX object test/optimizer/CMakeFiles/test_cbo_plan_selection.dir/ub_test_cbo_plan_selection.cpp.o
+[44/71] Linking CXX static library src/libduckdb_static.a
+[45/71] Linking CXX static library extension/parquet/libparquet_extension.a
+[46/71] Linking CXX static library extension/json/libjson_extension.a
+[47/71] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[48/71] Linking CXX shared library extension/core_functions/core_functions.duckdb_extension
+[49/71] Linking CXX shared library extension/parquet/parquet.duckdb_extension
+[50/71] Linking CXX shared library extension/json/json.duckdb_extension
+[51/71] Linking CXX shared library extension/icu/icu.duckdb_extension
+[52/71] Linking CXX shared library src/libduckdb.so
+[53/71] Linking CXX executable duckdb
+[54/71] Linking CXX executable tools/plan_serializer
+[55/71] Building CXX object test/sql_export/CMakeFiles/test_sql_export.dir/ub_test_sql_export.cpp.o
+[56/71] Linking CXX executable test/static_link_smoke
+[57/71] Linking CXX executable test/block_allocator_fault_injection
+[58/71] Linking CXX executable test/static_link_explicit_smoke
+[59/71] Building CXX object test/optimizer/CMakeFiles/test_optimizer.dir/ub_test_optimizer.cpp.o
+[60/71] Linking CXX shared library test/extension/debug_fs.duckdb_extension
+[61/71] Linking CXX shared library test/extension/loadable_extension_demo.duckdb_extension
+[62/71] Building CXX object test/api/capi/v2/CMakeFiles/test_sql_capi_v2.dir/ub_test_sql_capi_v2.cpp.o
+[63/71] Linking CXX shared library test/extension/loadable_grammar_extension_demo.duckdb_extension
+[64/71] Linking CXX shared library test/extension/loadable_dialect_extension_demo.duckdb_extension
+[65/71] Linking CXX shared library test/extension/explicit_extension_schema.duckdb_extension
+[66/71] Linking CXX shared library test/extension/explicit_extension_schema_alias.duckdb_extension
+[67/71] Linking CXX shared library test/extension/loadable_extension_demo_double.duckdb_extension
+[68/71] Linking CXX shared library test/extension/loadable_extension_optimizer_demo.duckdb_extension
+[69/71] repository
+[70/71] Building CXX object test/common/CMakeFiles/test_common.dir/ub_test_common.cpp.o
+[71/71] Linking CXX executable test/unittest

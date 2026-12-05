@@ -1,0 +1,8 @@
+[1/8] Building CXX object test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o
+[2/8] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[3/8] Building CXX object src/execution/physical_plan/CMakeFiles/duckdb_physical_plan.dir/ub_duckdb_physical_plan.cpp.o
+[4/8] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+[5/8] Linking CXX static library src/libduckdb_static.a
+[6/8] Linking CXX shared library src/libduckdb.so
+[7/8] Linking CXX executable test/block_allocator_fault_injection
+[8/8] Linking CXX executable test/unittest

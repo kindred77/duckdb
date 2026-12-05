@@ -1,0 +1,1 @@
+{'case': {'rows': 5, 'strings': 2}, 'wall_seconds': 0.16560763800225686, 'raw_sha256': '021647834cbe40c92da520ef9ce79f06d93e15b57ba55b5a5903735ba5d50d45', 'plain_cost': 186.79256580399723, 'compressed_cost': 183.46586298012363, 'auto_choice': 'compressed', 'auto_cost': 183.46586298012363, 'plain_width': 48, 'compressed_width': 7}

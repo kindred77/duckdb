@@ -1,0 +1,7 @@
+Filters: test/optimizer/cbo/join_types.test
+
+[0/1] (0%): test/optimizer/cbo/join_types.test
+[1/1] (100%): test/optimizer/cbo/join_types.test took 0.099s
+===============================================================================
+All tests passed (117 assertions in 1 test case)
+

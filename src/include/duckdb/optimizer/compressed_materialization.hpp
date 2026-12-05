@@ -31,6 +31,8 @@ enum class CompressedMaterializationType : uint8_t {
 	CAST = 2
 };
 
+enum class CompressedMaterializationMode : uint8_t { NATIVE_HEURISTICS, ALL_LEGAL };
+
 struct CMChildInfo {
 public:
 	CMChildInfo(LogicalOperator &op, const column_binding_set_t &referenced_bindings);
@@ -107,7 +109,8 @@ private:
 public:
 	CompressedMaterialization(Optimizer &optimizer, LogicalOperator &root,
 	                          const vector<reference<unique_ptr<LogicalOperator>>> &ancestors,
-	                          statistics_map_t &statistics_map);
+	                          statistics_map_t &statistics_map,
+	                          CompressedMaterializationMode mode = CompressedMaterializationMode::NATIVE_HEURISTICS);
 
 	void Compress(unique_ptr<LogicalOperator> &op);
 
@@ -172,6 +175,7 @@ private:
 	                                            const BaseStatistics &stats);
 
 private:
+	CompressedMaterializationMode mode;
 	Optimizer &optimizer;
 	ClientContext &context;
 	//! The root of the query plan

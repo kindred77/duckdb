@@ -1,0 +1,8 @@
+Filters: test/sql/topn/test_top_n_lists.test,test/sql/topn/test_top_n_nulls_small.test
+
+[0/2] (0%): test/sql/topn/test_top_n_nulls_small.test
+[1/2] (50%): test/sql/topn/test_top_n_nulls_small.test took 0.052s
+[2/2] (100%): test/sql/topn/test_top_n_lists.test took 0.034s
+===============================================================================
+All tests passed (292 assertions in 2 test cases)
+

@@ -1,0 +1,10 @@
+duckdb agent mode on: CODEX_CI is set and stdout is not a terminal; -no-agent turns it off, .help agent explains the output
+ORDER_BY (est=10) Order By: key_name ASC
+  PROJECTION (est=10) Projections: #0, finalize(#1)
+    HASH_GROUP_BY (est=10) Groups: #0; Aggregates: combine_aggr(#1)
+      PROJECTION (est=11) Projections: k, #1
+        HASH_JOIN (est=11) Join Type: INNER; Conditions: #0 = k
+          PERFECT_HASH_GROUP_BY (est=11) Groups: #0; Aggregates: sum(#1) EXPORT_STATE
+            PROJECTION (est=1000) Projections: #0, v
+              SEQ_SCAN (est=1000) Table: memory.main.cc_fact; Type: Sequential Scan
+          SEQ_SCAN (est=10) Table: memory.main.cc_dim; Type: Sequential Scan

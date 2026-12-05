@@ -1,0 +1,425 @@
+Filters: [cbo]
+
+[0/259] (0%): CBO Memo preserves TopN limits offsets direction and null placement
+[1/259] (0%): CBO Memo preserves TopN limits offsets direction and null placement took 0.000s
+[2/259] (0%): CBO Memo deduplicates native semantics independently of estimates took 0.000s
+[3/259] (1%): CBO Memo preserves ordered inputs and distinct relation identities took 0.000s
+[4/259] (1%): CBO Memo merges canonical groups and preserves output mappings took 0.000s
+[5/259] (1%): CBO Memo rejects merging an ancestor with its input took 0.000s
+[6/259] (2%): CBO Memo copies scan bind data without serialization or mutable sharing took 0.000s
+[7/259] (2%): CBO Memo preserves repeated filter outputs took 0.000s
+[8/259] (3%): CBO Memo distinguishes correlated reference depth took 0.000s
+[9/259] (3%): CBO Memo validates mappings even for an already canonical group took 0.000s
+[10/259] (3%): CBO Memo closes congruence through parents after merging inputs took 0.000s
+[11/259] (4%): CBO Memo preserves typed slot permutations in parent references took 0.000s
+[12/259] (4%): CBO Memo rejects incompatible correlation scopes took 0.000s
+[13/259] (5%): CBO Memo returns stable expression IDs from insertion took 0.000s
+[14/259] (5%): CBO Memo insertion checks input types as well as binding names took 0.000s
+[15/259] (5%): CBO Memo refuses an uncopyable payload without retaining partial groups took 0.000s
+[16/259] (6%): CBO Memo enforces import and expansion limits atomically took 0.000s
+[17/259] (6%): CBO Memo keeps IDs valid through allocations and rejected merges took 0.011s
+[18/259] (6%): CBO Memo does not merge independent source occurrences took 0.000s
+[19/259] (7%): CBO Memo composes output mappings through multiple unions took 0.000s
+[20/259] (7%): CBO Memo refuses opaque mutable scan state took 0.000s
+[21/259] (8%): CBO Memo preserves independent volatile evaluation occurrences took 0.029s
+[22/259] (8%): CBO Memo merge mappings use the argument groups original slots took 0.000s
+[23/259] (8%): CBO Memo congruence preserves a nonrepresentative expression layout took 0.000s
+[24/259] (9%): CBO Memo explicitly rejects table-in-out scan payloads took 0.000s
+[25/259] (9%): CBO Memo bounds occurrence traversal on a shared pure DAG took 0.000s
+[26/259] (10%): CBO Memo owns native payloads beyond the search session took 0.027s
+[27/259] (10%): CBO aggregate snapshots preserve grouping semantics and ownership took 0.000s
+[28/259] (10%): CBO order and limit snapshots distinguish all modifiers took 0.000s
+[29/259] (11%): CBO aggregate order and limit round trips retain SQL results took 0.028s
+[30/259] (11%): CBO registered scan variants preserve lineage without merging independent invocations took 0.000s
+[31/259] (11%): CBO set operation snapshots distinguish comparison and execution semantics took 0.000s
+[32/259] (12%): CBO empty result identity retains independent output bindings took 0.000s
+[33/259] (12%): CBO search shares an exact optional budget across work kinds took 0.015s
+[34/259] (13%): CBO scheduler completes dependencies before their parent took 0.017s
+[35/259] (13%): CBO scheduler coalesces work and revisits new revisions took 0.017s
+[36/259] (13%): CBO scheduler wakes a suspended task after late child insertion took 0.015s
+[37/259] (14%): CBO scheduler rejects dependency cycles without damaging queued work took 0.015s
+[38/259] (14%): CBO scheduler bounds yielding tasks and does not reset the budget took 0.016s
+[39/259] (15%): CBO search propagates interruption even with no optional budget took 0.017s
+[40/259] (15%): CBO scheduler propagates internal errors instead of reporting budget exhaustion took 0.016s
+[41/259] (15%): CBO scheduler bounds task allocation while retaining deduplication took 0.015s
+[42/259] (16%): CBO dependency traversal consumes the shared search budget took 0.015s
+[43/259] (16%): CBO native matcher enumerates the child alternative product took 0.015s
+[44/259] (16%): CBO native matcher preserves requested alias boundaries took 0.016s
+[45/259] (17%): CBO group patterns remain opaque and native matching does not copy scans took 0.015s
+[46/259] (17%): CBO native matcher rejects incompatible types and arities took 0.016s
+[47/259] (18%): CBO native matcher bounds partial binding work took 0.016s
+[48/259] (18%): CBO native matcher supports early stop and propagates cancellation took 0.015s
+[49/259] (18%): CBO native matcher rejects mutation during a binding enumeration took 0.015s
+[50/259] (19%): CBO native matcher bounds nesting and retains callback errors took 0.015s
+[51/259] (19%): CBO candidate submission retains alternatives and deduplicates repeated work took 0.015s
+[52/259] (20%): CBO candidate submission rolls back invalid output mappings took 0.014s
+[53/259] (20%): CBO candidate submission enforces source and child boundaries took 0.015s
+[54/259] (20%): CBO candidate submission cannot replace a scan occurrence took 0.017s
+[55/259] (21%): CBO candidate submission leaves the Memo unchanged after budget exhaustion took 0.015s
+[56/259] (21%): CBO rule registry validates unique names and freezes before search took 0.000s
+[57/259] (22%): CBO registered exploration converges without replacing the original took 0.015s
+[58/259] (22%): CBO rule scheduling revisits work after late alternatives took 0.015s
+[59/259] (22%): CBO registered rules respect the existing disabled optimizer option took 0.018s
+[60/259] (23%): CBO optional exploration stays disabled when optimization is off took 0.017s
+[61/259] (23%): CBO rule emission is bounded by the same query budget took 0.017s
+[62/259] (23%): CBO rule errors propagate before staged candidates enter the Memo took 0.017s
+[63/259] (24%): CBO rule search revisits disabled work when query options change took 0.016s
+[64/259] (24%): CBO rule search rejects reentrant execution took 0.014s
+[65/259] (25%): CBO rule search revisits groups after an external merge took 0.017s
+[66/259] (25%): CBO native scalar preparation respects query options without optional quota took 0.050s
+[67/259] (25%): CBO scalar preparation freezes secure view statistics before simplification took 0.015s
+[68/259] (26%): CBO binding-only rules require complete patterns took 0.000s
+[69/259] (26%): CBO one-sided aggregate generation bypasses only profitability thresholds took 0.023s
+[70/259] (27%): CBO one-sided aggregate generation retains native semantic barriers took 0.019s
+[71/259] (27%): CBO aggregate candidate generation respects the native optimizer option took 0.018s
+[72/259] (27%): CBO multi-node candidate submission retains originals and deduplicates took 0.018s
+[73/259] (28%): CBO multi-node submission rolls back all prefixes on quota or invalid mapping took 0.028s
+[74/259] (28%): CBO candidate plans reject forward references and unused expressions took 0.000s
+[75/259] (28%): CBO multi-node submission rolls back after native cancellation and errors took 0.031s
+[76/259] (29%): CBO owned fragments copy only explicit bindings and reuse leaf groups took 0.017s
+[77/259] (29%): CBO owned fragments preserve aliases and permuted output coordinates took 0.016s
+[78/259] (30%): CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction took 0.016s
+[79/259] (30%): CBO owned fragments retain opaque child groups without materializing them took 0.014s
+[80/259] (30%): CBO opaque fragment layouts preserve permuted group aliases took 0.015s
+[81/259] (31%): CBO owned fragments reject stale state and replaced native boundaries took 0.030s
+[82/259] (31%): CBO fragment roots report mappings in requested group coordinates took 0.016s
+[83/259] (32%): CBO registered aggregate alternatives converge and execute with original scans took 0.023s
+[84/259] (32%): CBO registered aggregates preserve semantic barriers took 0.019s
+[85/259] (32%): CBO registered aggregate generation obeys native disabled options at zero quota took 0.021s
+[86/259] (33%): CBO aggregate rules preserve correlated expression scope took 0.018s
+[87/259] (33%): CBO aggregate generation does not expose overflow from rows discarded by the join took 0.042s
+[88/259] (33%): CBO aggregate generation preserves inequality and null-safe join predicates took 0.043s
+[89/259] (34%): CBO native query-graph preparation retains the input and builds enumeration edges took 0.019s
+[90/259] (34%): CBO native query graph submits multiple executable join orders took 0.090s
+[91/259] (35%): CBO join generation preserves outer joins and respects disabled options took 0.037s
+[92/259] (35%): CBO join enumeration keeps budget exhaustion distinct from query cancellation took 0.022s
+[93/259] (35%): CBO representative IDs follow merged group identity took 0.000s
+[94/259] (36%): CBO final logical extraction does not require optional quota took 0.015s
+[95/259] (36%): CBO final extraction rejects a selection from a foreign equivalence group took 0.018s
+[96/259] (37%): CBO full-query extraction composes aggregate and join alternatives took 0.025s
+[97/259] (37%): CBO final extraction restores the requested root output order took 0.015s
+[98/259] (37%): CBO final extraction rejects changing selection state took 0.016s
+[99/259] (38%): CBO native rule SQL corpus executes selected complete plans took 0.054s
+[100/259] (38%): CBO properties require available typed output slots took 0.000s
+[101/259] (38%): CBO order properties compare prefix direction nulls collation and scope took 0.000s
+[102/259] (39%): CBO correlation and rescan properties retain independent capabilities took 0.000s
+[103/259] (39%): CBO topology distinguishes hosts from workers and distribution identities took 0.000s
+[104/259] (40%): CBO property enforcement needs registered local capabilities took 0.000s
+[105/259] (40%): CBO property enforcement never invents a remote exchange took 0.000s
+[106/259] (40%): CBO sort enforcement derives its own replay capabilities took 0.000s
+[107/259] (41%): CBO order enforcement cannot synthesize a missing key took 0.000s
+[108/259] (41%): CBO native single value batches are independent of hash distribution took 0.000s
+[109/259] (42%): CBO statistics retain unknown NDV and cache immutable source estimates took 0.015s
+[110/259] (42%): CBO missing statistics remain unknown with a native fallback estimate took 0.014s
+[111/259] (42%): CBO statistics invalidate on Memo changes and respect stable group slots took 0.018s
+[112/259] (43%): CBO native statistics are query owned across transactions and data changes took 0.019s
+[113/259] (43%): CBO statistics reject Memo mutation inside a native metadata callback took 0.015s
+[114/259] (44%): CBO statistics preserve native internal metadata errors took 0.019s
+[115/259] (44%): CBO statistics reject changed native catalog snapshots took 0.016s
+[116/259] (44%): CBO statistics isolate real parameter queries and expire at query end took 0.019s
+[117/259] (45%): CBO native statistics respect transaction-local metadata visibility took 0.019s
+[118/259] (45%): CBO local statistics derive aggregate and order without estimating layout carriers took 0.018s
+[119/259] (45%): CBO width estimates include nested struct storage took 0.017s
+[120/259] (46%): CBO nested width overflow saturates to a finite estimate took 0.015s
+[121/259] (46%): CBO TopN cost accounts for offset heap state and blocking startup took 0.000s
+[122/259] (47%): CBO native cost records work bytes and additive child costs took 0.000s
+[123/259] (47%): CBO hash cost retains fixed build direction and group state took 0.000s
+[124/259] (47%): CBO cost never silently divides rows by hosts or workers took 0.000s
+[125/259] (48%): CBO cost resource rejection and spill remain explicit took 0.000s
+[126/259] (48%): CBO cost marks unknown statistics without inventing zero NDV took 0.000s
+[127/259] (49%): CBO cost lower bounds are monotone for fixed resources took 0.000s
+[128/259] (49%): CBO cost rejects invalid numbers and malformed implementation inputs took 0.000s
+[129/259] (49%): CBO cost cannot spill mandatory resident state took 0.000s
+[130/259] (50%): CBO nested-loop cost includes materialized build rows took 0.000s
+[131/259] (50%): CBO cost arithmetic saturates without infinite estimates took 0.000s
+[132/259] (50%): CBO aggregate cost requires explicit nonempty group state took 0.000s
+[133/259] (51%): CBO blocking startup includes completed child work and data movement took 0.000s
+[134/259] (51%): CBO unary cost profiles preserve lower bounds and child feasibility took 0.000s
+[135/259] (52%): CBO repeated work scales local work once and preserves peak state took 0.000s
+[136/259] (52%): CBO zero estimated rows do not prove unknown retained state is empty took 0.000s
+[137/259] (52%): CBO perfect hash cost accounts for unoccupied dense slots and initialization took 0.000s
+[138/259] (53%): CBO set operation costs retain compound state and nary routing took 0.000s
+[139/259] (53%): CBO context search separates Any and ordered winners took 0.015s
+[140/259] (54%): CBO context search fixes complete child requests and selected implementations took 0.015s
+[141/259] (54%): CBO context cache isolates environments and invalidates new candidates and merges took 0.016s
+[142/259] (54%): CBO zero optional quota preserves only a verified framework incumbent took 0.035s
+[143/259] (55%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.016s
+[144/259] (55%): CBO context search propagates cancellation and native callback errors took 0.046s
+[145/259] (55%): CBO parent resource feasibility retains a slower smaller child took 0.016s
+[146/259] (56%): CBO dependent child requests retain useful stronger properties took 0.016s
+[147/259] (56%): CBO resource frontiers match a complete Cartesian enumeration took 0.017s
+[148/259] (57%): CBO memory frontiers preserve deterministic ties when both children fit took 0.015s
+[149/259] (57%): CBO callback cannot conceal a rejected search reentry took 0.017s
+[150/259] (57%): CBO fixed child environments isolate correlation and repeated execution took 0.014s
+[151/259] (58%): CBO budget boundaries preserve valid incumbents without masking infeasibility took 0.030s
+[152/259] (58%): CBO context search normalizes aliased output slots before matching order took 0.016s
+[153/259] (59%): CBO context task dependencies reject cyclic implementations took 0.015s
+[154/259] (59%): CBO search does not turn invalid execution profiles into finite work took 0.016s
+[155/259] (59%): CBO incumbent construction keeps its registered child seed after optional optimization took 0.014s
+[156/259] (60%): CBO registered order enforcement is selected with a fixed Any child took 0.015s
+[157/259] (60%): CBO context identity includes complete request and planning environment values took 0.016s
+[158/259] (61%): CBO optional frontier comparisons consume query work took 0.015s
+[159/259] (61%): CBO builder constructs the fixed join algorithm without legacy reselection took 0.018s
+[160/259] (61%): CBO builder rejects incomplete or mismatched recipes before construction took 0.015s
+[161/259] (62%): CBO fixed native graphs execute and reuse after binder destruction took 0.037s
+[162/259] (62%): CBO fixed native builder rejects illegal join algorithms and paths took 0.016s
+[163/259] (62%): CBO native builder validates all recipes before dependency callbacks took 0.015s
+[164/259] (63%): CBO native builder retains the native debug vector wrapper took 0.017s
+[165/259] (63%): CBO native candidate legality agrees with fixed construction took 0.016s
+[166/259] (64%): CBO native seed is registered before optional quota and survives zero budget took 0.018s
+[167/259] (64%): CBO native sort recipes enforce order without claiming rewind or remote execution took 0.015s
+[168/259] (64%): CBO native join cost selection changes with source cardinality took 0.018s
+[169/259] (65%): CBO native registration preserves a seed at optional budget boundaries took 0.017s
+[170/259] (65%): CBO native recipe identity is immutable and rejects stale Memo versions took 0.017s
+[171/259] (66%): CBO native canonical output columns survive typed slot permutations took 0.016s
+[172/259] (66%): CBO native ordered child requests map projection output slots took 0.015s
+[173/259] (66%): CBO native candidates accept unused available outer bindings took 0.014s
+[174/259] (67%): CBO native ordered seed uses an already registered logical order took 0.014s
+[175/259] (67%): CBO native unknown memory and interruption cannot turn into fallback success took 0.019s
+[176/259] (67%): CBO native recipes expire with their query statistics took 0.018s
+[177/259] (68%): CBO native aggregate profiles size declared state without constructing operators took 0.017s
+[178/259] (68%): CBO native projection registration work grows linearly with column count took 0.017s
+[179/259] (69%): CBO native comparison key work charges both input cardinalities took 0.018s
+[180/259] (69%): CBO perfect hash recipe freezes native range statistics without changing Memo took 0.017s
+[181/259] (69%): CBO full native selection constructs the actual searched join winner took 0.018s
+[182/259] (70%): CBO selected sort enforcer extracts and builds with zero optional quota took 0.018s
+[183/259] (70%): CBO extraction rejects a selection registered by another native provider took 0.016s
+[184/259] (71%): CBO selected enforcer and root layout respect typed group aliases took 0.016s
+[185/259] (71%): CBO logical inspection does not run final native dependency callbacks took 0.016s
+[186/259] (71%): CBO native selection rejects malformed or stale graphs and preserves cancellation took 0.016s
+[187/259] (72%): CBO searched native graphs execute after Memo and Binder destruction took 0.030s
+[188/259] (72%): CBO final extraction callbacks preserve output types and the immutable Memo took 0.016s
+[189/259] (72%): CBO selected collation enforcers execute native string ordering took 0.025s
+[190/259] (73%): CBO selected enforcers preserve native normalized type ordering took 0.099s
+[191/259] (73%): CBO unified native optimizer returns an executable zero quota incumbent took 0.014s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO unified search compares aggregate transformations with physical
+implementations
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:86
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:86: FAILED:
+  {Unknown expression after the reported line}
+due to unexpected exception with message:
+  {"exception_type":"INTERNAL","exception_message":"Memo child output boundary
+  mismatch","stack_trace_pointers":"129748398413485;129748398413608;
+  129748398430197;129748371365152;129748376446764;129748376448135;
+  129748376605723;129748376325417;129748376468093;129748376597126;
+  129748376601565;129748376603956;110012888119253;110012891285139;
+  110012891449016;110012891569839;110012891573022;110012871940224;
+  129748353327562;129748353327755;110012871948229"}
+
+
+[192/259] (74%): CBO unified search compares aggregate transformations with physical implementations took 0.023s
+[193/259] (74%): CBO unified optimizer distinguishes budget without plan from complete infeasibility took 0.018s
+[194/259] (74%): CBO unsupported native input is rejected before entering search took 0.019s-------------------------------------------------------------------------------
+CBO unified aggregate winners execute and reuse without the search session
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:149
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:149: FAILED:
+  {Unknown expression after the reported line}
+due to unexpected exception with message:
+  {"exception_type":"INTERNAL","exception_message":"Memo child output boundary
+  mismatch","stack_trace_pointers":"129748398413485;129748398413608;
+  129748398430197;129748371365152;129748376446764;129748376448135;
+  129748376605723;129748376325417;129748376468093;129748376597126;
+  129748376601565;129748376603956;110012888153536;110012891285139;
+  110012891449016;110012891569839;110012891573022;110012871940224;
+  129748353327562;129748353327755;110012871948229"}
+
+
+[195/259] (75%): CBO unified aggregate winners execute and reuse without the search session took 0.030s
+[196/259] (75%): CBO unified logical inspection does not instantiate final native operators took 0.015s
+[197/259] (76%): CBO unified query rejects configuration changes from native metadata callbacks took 0.019s
+[198/259] (76%): CBO frozen rule policy is independent of subsequent global disable changes took 0.017s-------------------------------------------------------------------------------
+CBO disabled logical rules leave native physical competition available
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:286
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:298: FAILED:
+  REQUIRE( optimizer.GetInfo().logical_candidates == 0 )
+with expansion:
+  1 == 0
+
+
+[199/259] (76%): CBO disabled logical rules leave native physical competition available took 0.021s
+[200/259] (77%): CBO capability gate leaves optimizer extension callbacks to the native path took 0.015s
+[201/259] (77%): CBO unified optimizer propagates native cancellation took 0.014s
+[202/259] (77%): CBO compares TopN with its executable sort limit incumbent took 0.020s
+[203/259] (78%): CBO TopN rule respects the native optimizer setting took 0.017s
+[204/259] (78%): CBO TopN retains hidden ordering columns below the output projection took 0.020s
+[205/259] (79%): CBO TopN rejects an overflowing heap size before native construction took 0.016s
+[206/259] (79%): CBO full sorting remains competitive with a large TopN heap took 0.018s
+[207/259] (79%): CBO TopN selected through the client executes and reuses its fixed plan took 0.021s
+[208/259] (80%): CBO constructs the native cross product with a zero budget took 0.019s
+[209/259] (80%): CBO constructs an empty native relation without scanning took 0.014s
+[210/259] (81%): CBO TopN restores a pruned ordering output layout took 0.027s
+[211/259] (81%): CBO TopN explores through pure projections above ordering took 0.022s
+[212/259] (81%): CBO TopN preserves volatile and throwing projection barriers took 0.018s
+[213/259] (82%): CBO native hash recipes cover outer semi and anti join semantics took 0.098s
+[214/259] (82%): CBO outer join can choose a legal native nested loop implementation took 0.022s
+[215/259] (83%): CBO ordinary MARK joins enter native physical search took 0.017s
+[216/259] (83%): CBO native UNNEST retains input columns with a zero budget took 0.019s
+[217/259] (83%): CBO competes native perfect hash aggregation against hash aggregation took 0.023s
+[218/259] (84%): CBO perfect hash eligibility keeps sparse distinct and grouping sets on hash took 0.019s
+[219/259] (84%): CBO perfect hash winner executes ordered aggregate state after search destruction took 0.036s
+[220/259] (84%): CBO searches and executes native partitioned aggregation from Hive files took 0.043s
+[221/259] (85%): CBO copyable Parquet bind data retains source column statistics took 0.018s
+[222/259] (85%): CBO parameter scan pushdown rebinds cached plans without freezing values took 0.020s
+[223/259] (86%): CBO scan pushdown competes with the original and honors quota and disabled rules took 0.049s
+[224/259] (86%): CBO native scan rewriting leaves the original Memo scan immutable took 0.019s
+[225/259] (86%): CBO set operations have a fixed zero quota implementation took 0.020s
+[226/259] (87%): CBO fixed set operation recipes execute every bag and distinct variant took 0.037s
+[227/259] (87%): CBO fixed UNION accepts more than two children and rejects recipe mismatches took 0.016s
+[228/259] (88%): CBO explores bag set operation aggregation over opaque child groups took 0.017s
+[229/259] (88%): CBO bag aggregate alternatives execute blocked copy expansion took 0.118s
+[230/259] (88%): CBO bag aggregate alternatives retain native equal-value legality took 0.021s
+[231/259] (89%): CBO bag aggregate exploration honors quota and the disabled rule took 0.030s
+[232/259] (89%): CBO transmits set operation filters to both source scans took 0.026s
+[233/259] (89%): CBO filter regions retain original scans and obey nested optimizer policy took 0.075s
+[234/259] (90%): CBO filter regions reject native pruning that loses source boundaries took 0.020s
+[235/259] (90%): CBO explores native compression around a materializing order took 0.019s
+[236/259] (91%): CBO compressed alternatives restore order aggregate join and collated outputs took 0.035s
+[237/259] (91%): CBO compression exploration obeys quota and native disabled options took 0.036s
+[238/259] (91%): CBO development setting selects the actual client compiler before legacy RBO took 0.019s
+[239/259] (92%): CBO client EXPLAIN reports the same selected physical algorithm took 0.025s
+[240/259] (92%): CBO client cached PREPARE keeps the chosen algorithm and parameter values took 0.021s
+[241/259] (93%): CBO client rebinds data source prepares and supports logical inspection took 0.022s
+[242/259] (93%): CBO logical EXPLAIN and ExtractPlan avoid query physical construction took 0.020sQuery failed with message: INTERNAL Error: Memo child output boundary mismatch
+
+Stack Trace:
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::ToJSON(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x6d) [0x7601673296ad]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::Exception(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x28) [0x760167329728]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::InternalException::InternalException(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x15) [0x76016732d7f5]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(+0x95dd20) [0x76016595dd20]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertEquivalentPlan(duckdb::GroupId, duckdb::NativeCandidatePlan, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, std::function<bool ()> const&, std::function<void ()> const&)+0x8bc) [0x760165e3672c]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeCandidateSink::InsertPlanCandidate(duckdb::RuleId, duckdb::GroupExpressionId, duckdb::GroupId, duckdb::NativeCandidatePlan, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >)+0x247) [0x760165e36c87]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupId, duckdb::RuleId)+0x27b) [0x760165e5d41b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::SearchScheduler::ExecuteTasks()+0x129) [0x760165e18d29]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeRuleSearch::Explore()+0x3fd) [0x760165e3ba7d]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectPlan(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0xa76) [0x760165e5b286]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectStatement(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0x2fd) [0x760165e5c3dd]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::Optimize(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0x104) [0x760165e5cd34]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0xc76) [0x7601679f97a6]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x31a) [0x7601679fa2aa]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x7a) [0x760167a29b6a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x5e5) [0x760167a304c5]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x7e) [0x760167a30e3e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::QueryInternal(duckdb::ClientContextLock&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x1af) [0x760167a364af]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::Query(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x76) [0x760167a36c26]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Connection::Query(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x3d) [0x760167a36f1d]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(+0x163b603) [0x640e5f209603]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::RunContext::invokeActiveTestCase()+0xf3) [0x640e5f4e4693]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::RunContext::runCurrentTest(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&)+0x3c8) [0x640e5f50c6b8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::Session::runInternal()+0xcaf) [0x640e5f529eaf]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::Session::run()+0x1e) [0x640e5f52ab1e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(main+0x19a0) [0x640e5e271880]
+/lib/x86_64-linux-gnu/libc.so.6(+0x2a1ca) [0x76016482a1ca]
+/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x8b) [0x76016482a28b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(_start+0x25) [0x640e5e2737c5]
+
+This error signals an assertion failure within DuckDB. This usually occurs due to unexpected conditions or errors in the program's logic.
+For more information, see https://duckdb.org/docs/current/dev/internal_errors
+-------------------------------------------------------------------------------
+CBO client executes the jointly selected aggregate alternative
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:159
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:177: FAILED:
+  REQUIRE( NO_FAIL((*result)) )
+with expansion:
+  false
+
+
+[243/259] (93%): CBO client executes the jointly selected aggregate alternative took 0.036s
+[244/259] (94%): CBO client chooses the native extension path before entering search took 0.019s
+[245/259] (94%): CBO client rejects scans without registered bind data copy support before entry took 0.022s
+[246/259] (94%): CBO client routes mandatory aggregate DAG lowering before entry took 0.021s
+[247/259] (95%): test/optimizer/cbo/physical_selection.test took 0.033s
+[248/259] (95%): test/optimizer/cbo/compression.test took 0.034s
+1. test/optimizer/cbo/aggregate_alternatives.test:26
+================================================================================
+Query unexpectedly failed (test/optimizer/cbo/aggregate_alternatives.test:26)
+ (test/optimizer/cbo/aggregate_alternatives.test:26)!
+================================================================================
+SELECT d.k,sum(f.v) total FROM ca_fact f JOIN ca_dim d ON f.k=d.k GROUP BY d.k ORDER BY d.k;
+================================================================================
+Actual result:
+================================================================================
+INTERNAL Error: Memo child output boundary mismatch
+
+Stack Trace:
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::ToJSON(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x6d) [0x7601673296ad]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::Exception(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x28) [0x760167329728]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::InternalException::InternalException(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x15) [0x76016732d7f5]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(+0x95dd20) [0x76016595dd20]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertEquivalentPlan(duckdb::GroupId, duckdb::NativeCandidatePlan, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, std::function<bool ()> const&, std::function<void ()> const&)+0x8bc) [0x760165e3672c]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeCandidateSink::InsertPlanCandidate(duckdb::RuleId, duckdb::GroupExpressionId, duckdb::GroupId, duckdb::NativeCandidatePlan, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >)+0x247) [0x760165e36c87]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupId, duckdb::RuleId)+0x27b) [0x760165e5d41b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::SearchScheduler::ExecuteTasks()+0x129) [0x760165e18d29]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeRuleSearch::Explore()+0x3fd) [0x760165e3ba7d]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectPlan(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0xa76) [0x760165e5b286]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectStatement(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0x2fd) [0x760165e5c3dd]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::Optimize(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0x104) [0x760165e5cd34]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0xc76) [0x7601679f97a6]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x31a) [0x7601679fa2aa]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x7a) [0x760167a29b6a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x5e5) [0x760167a304c5]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x7e) [0x760167a30e3e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::QueryInternal(duckdb::ClientContextLock&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x1af) [0x760167a364af]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::Query(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x76) [0x760167a36c26]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Command::ExecuteQuery(duckdb::ExecuteContext&, std::reference_wrapper<duckdb::Connection>, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, unsigned long) const+0x1ce) [0x640e5f4bdf1e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Query::ExecuteInternal(duckdb::ExecuteContext&) const+0xb4) [0x640e5f4c26d4]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Command::Execute(duckdb::ExecuteContext&) const+0x104) [0x640e5f4bd474]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteCommand(duckdb::unique_ptr<duckdb::Command, std::default_delete<duckdb::Command>, true>)+0xe9) [0x640e5f4bda69]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteScript(duckdb::SQLLogicParser&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x1c46) [0x640e5f4c6516]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteInternal(duckdb::SQLLogicParser&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x281) [0x640e5f4c9001]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteFile(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)+0x183) [0x640e5f4c9573]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(+0x18fc912) [0x640e5f4ca912]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(+0x18fccfb) [0x640e5f4cacfb]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::RunContext::invokeActiveTestCase()+0xf3) [0x640e5f4e4693]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::RunContext::runCurrentTest(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&)+0x3c8) [0x640e5f50c6b8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::Session::runInternal()+0xcaf) [0x640e5f529eaf]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::Session::run()+0x1e) [0x640e5f52ab1e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(main+0x19a0) [0x640e5e271880]
+/lib/x86_64-linux-gnu/libc.so.6(+0x2a1ca) [0x76016482a1ca]
+/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x8b) [0x76016482a28b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(_start+0x25) [0x640e5e2737c5]
+
+This error signals an assertion failure within DuckDB. This usually occurs due to unexpected conditions or errors in the program's logic.
+For more information, see https://duckdb.org/docs/current/dev/internal_errors
+-------------------------------------------------------------------------------
+test/optimizer/cbo/aggregate_alternatives.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/cbo/aggregate_alternatives.test:26: FAILED:
+
+
+[249/259] (96%): test/optimizer/cbo/aggregate_alternatives.test took 0.035s
+[250/259] (96%): test/optimizer/cbo/unnest.test took 0.023s
+[251/259] (96%): test/optimizer/cbo/perfect_aggregate.test took 0.035s
+[252/259] (97%): test/optimizer/cbo/fixed_relations.test took 0.023s
+[253/259] (97%): test/optimizer/cbo/filter_region.test took 0.156s
+[254/259] (98%): test/optimizer/cbo/scan_pushdown.test took 0.029s
+[255/259] (98%): test/optimizer/cbo/partitioned_aggregate.test took 0.054s
+[256/259] (98%): test/optimizer/cbo/join_types.test took 0.034s
+[257/259] (99%): test/optimizer/cbo/rule_semantics.test took 0.043s
+[258/259] (99%): test/optimizer/cbo/setops.test took 0.043s
+[259/259] (100%): test/optimizer/cbo/topn.test took 0.030s
+===============================================================================
+test cases:   259 |   254 passed | 5 failed
+assertions: 15210 | 15205 passed | 5 failed
+

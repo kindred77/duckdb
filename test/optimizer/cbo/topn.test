@@ -1,0 +1,91 @@
+# name: test/optimizer/cbo/topn.test
+# description: CBO TopN ordering, offsets, collation and hidden sort columns
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE ct_topn(id INTEGER, s VARCHAR, iv INTERVAL, a INTEGER[]);
+
+statement ok
+INSERT INTO ct_topn VALUES
+(1,'b',INTERVAL '31 days',[2]),
+(2,'A',INTERVAL '1 month',[1,NULL]),
+(3,'a',INTERVAL '1 day',[]),
+(4,NULL,NULL,NULL),
+(5,'B',INTERVAL '2 days',[1,2]);
+
+query IT
+SELECT id,s FROM ct_topn ORDER BY s COLLATE nocase ASC NULLS FIRST,id DESC LIMIT 3 OFFSET 1;
+----
+3	a
+2	A
+5	B
+
+query I
+SELECT id FROM ct_topn ORDER BY iv,id LIMIT 2 OFFSET 2;
+----
+2
+1
+
+query I
+SELECT id FROM ct_topn ORDER BY a NULLS FIRST,id LIMIT 3 OFFSET 1;
+----
+3
+5
+2
+
+query T
+SELECT s FROM ct_topn ORDER BY id DESC LIMIT 2;
+----
+B
+NULL
+
+query I
+SELECT id FROM (SELECT id FROM ct_topn ORDER BY id DESC) q LIMIT 2 OFFSET 1;
+----
+4
+3
+
+query I
+SELECT id FROM ct_topn ORDER BY id LIMIT 0;
+----
+
+query I
+SELECT id FROM ct_topn ORDER BY id LIMIT 2 OFFSET 100;
+----
+
+statement ok
+CREATE TABLE ct_empty(k INTEGER);
+
+query I
+SELECT k FROM ct_empty ORDER BY k LIMIT 1;
+----
+
+statement ok
+PREPARE ct_param AS SELECT id FROM ct_topn ORDER BY id DESC LIMIT $1 OFFSET $2;
+
+query I
+EXECUTE ct_param(2,1);
+----
+4
+3
+
+query I
+EXECUTE ct_param(1,4);
+----
+1
+
+statement ok
+SET debug_cbo_budget=0;
+
+query IT
+SELECT id,s FROM ct_topn ORDER BY s COLLATE nocase ASC NULLS FIRST,id DESC LIMIT 3 OFFSET 1;
+----
+3	a
+2	A
+5	B
+
+statement ok
+RESET debug_cbo_budget;

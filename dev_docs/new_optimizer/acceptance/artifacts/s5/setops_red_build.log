@@ -1,0 +1,30 @@
+[1/2] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+FAILED: test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o 
+/usr/bin/c++ -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/test/include -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/catch -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/sqlite/include -I/home/kindred/mywork/projects/cpp/duckdb/test/extension/debug_fs/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -MD -MT test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o -MF test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o.d -o test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_optimizer.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/test/include/catch.hpp:11,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_optimizer.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____258()’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1023:56: error: no matching function for call to ‘duckdb::CostBasedOptimizer::CanOptimize(duckdb::LogicalOperator&)’
+ 1023 |                 REQUIRE(CostBasedOptimizer::CanOptimize(*logical));
+      |                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3:
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp:46:21: note: candidate: ‘static bool duckdb::CostBasedOptimizer::CanOptimize(duckdb::ClientContext&, const duckdb::LogicalOperator&, duckdb::idx_t)’
+   46 |         static bool CanOptimize(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth = 0);
+      |                     ^~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp:46:21: note:   candidate expects 3 arguments, 1 provided
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1023:56: error: no matching function for call to ‘duckdb::CostBasedOptimizer::CanOptimize(duckdb::LogicalOperator&)’
+ 1023 |                 REQUIRE(CostBasedOptimizer::CanOptimize(*logical));
+      |                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp:46:21: note: candidate: ‘static bool duckdb::CostBasedOptimizer::CanOptimize(duckdb::ClientContext&, const duckdb::LogicalOperator&, duckdb::idx_t)’
+   46 |         static bool CanOptimize(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth = 0);
+      |                     ^~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp:46:21: note:   candidate expects 3 arguments, 1 provided
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1023:56: error: no matching function for call to ‘duckdb::CostBasedOptimizer::CanOptimize(duckdb::LogicalOperator&)’
+ 1023 |                 REQUIRE(CostBasedOptimizer::CanOptimize(*logical));
+      |                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp:46:21: note: candidate: ‘static bool duckdb::CostBasedOptimizer::CanOptimize(duckdb::ClientContext&, const duckdb::LogicalOperator&, duckdb::idx_t)’
+   46 |         static bool CanOptimize(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth = 0);
+      |                     ^~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp:46:21: note:   candidate expects 3 arguments, 1 provided
+ninja: build stopped: subcommand failed.

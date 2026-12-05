@@ -1,0 +1,17 @@
+Filters: test/sql/aggregate/aggregates/test_perfect_ht.test,test/sql/aggregate/group/perfect_hash_max_values.test,test/sql/aggregate/aggregates/test_order_by_aggregate.test,test/sql/aggregate/aggregates/test_filter_clause_sharing.test,test/sql/topn/test_top_n_lists.test,test/sql/topn/test_top_n_nulls_small.test,test/sql/types/list/recursive_unnest.test,test/sql/types/list/unnest_array.test,test/sql/types/list/unnest_null_empty.test,test/sql/join/full_outer/test_full_outer_join.test,test/sql/join/full_outer/test_full_outer_join_inequality.test
+
+[0/11] (0%): test/sql/topn/test_top_n_nulls_small.test
+[1/11] (9%): test/sql/topn/test_top_n_nulls_small.test took 0.053s
+[2/11] (18%): test/sql/topn/test_top_n_lists.test took 0.034s
+[3/11] (27%): test/sql/aggregate/group/perfect_hash_max_values.test took 0.018s
+[4/11] (36%): test/sql/aggregate/aggregates/test_perfect_ht.test took 0.064s
+[5/11] (45%): test/sql/aggregate/aggregates/test_order_by_aggregate.test took 0.028s
+[6/11] (54%): test/sql/aggregate/aggregates/test_filter_clause_sharing.test took 0.302s
+[7/11] (63%): test/sql/join/full_outer/test_full_outer_join.test took 0.022s
+[8/11] (72%): test/sql/join/full_outer/test_full_outer_join_inequality.test took 0.019s
+[9/11] (81%): test/sql/types/list/unnest_array.test took 0.018s
+[10/11] (90%): test/sql/types/list/recursive_unnest.test took 0.024s
+[11/11] (100%): test/sql/types/list/unnest_null_empty.test took 0.033s
+===============================================================================
+All tests passed (2925 assertions in 11 test cases)
+

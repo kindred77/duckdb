@@ -1,0 +1,8 @@
+quiet window: 60 seconds
+{'case': {'rows': 5, 'strings': 0}, 'wall_seconds': 0.11497922700073104, 'raw_sha256': '9906fea49179971366180cb126198d7a2e569e35a028436c3671e840bac7fcc8', 'plain_cost': 41.66823422443681, 'compressed_cost': 91.67311703693682, 'auto_choice': 'plain', 'auto_cost': 41.66823422443681, 'plain_width': 16, 'compressed_width': 2, 'analysis': {'plain': {'median': 0.125132, 'mad': 0.006070999999999993, 'cohorts': [{'median': 0.1228985, 'mad': 0.005945999999999993}, {'median': 0.1251425, 'mad': 0.003686999999999989}], 'noise_ms': 0.006070999999999993}, 'compressed': {'median': 0.13257649999999999, 'mad': 0.0051694999999999935, 'cohorts': [{'median': 0.13512600000000002, 'mad': 0.00939749999999999}, {'median': 0.13129400000000002, 'mad': 0.0028954999999999675}], 'noise_ms': 0.0051694999999999935}, 'difference_gate_ms': 2.0, 'faster': 'unresolved', 'compressed_over_plain': 1.0594931752069814, 'model_misrank': False}}
+Traceback (most recent call last):
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s6/run_compression_oracle.py", line 170, in <module>
+    main()
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s6/run_compression_oracle.py", line 134, in main
+    raise RuntimeError(f"probe failed: {target}")
+RuntimeError: probe failed: /home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s6/compression_before/rows_50000_strings_0

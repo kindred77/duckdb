@@ -1,0 +1,27 @@
+Filters: [cbo_partitioned_aggregate]
+
+[0/2] (0%): CBO native single value batches are independent of hash distribution
+[1/2] (50%): CBO native single value batches are independent of hash distribution took 0.000s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO searches and executes native partitioned aggregation from Hive files
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:706
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:767: FAILED:
+  REQUIRE( OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PARTITIONED_AGGREGATE) == (quota ? 1 : 0) )
+with expansion:
+  0 == 1
+with message:
+  incumbent=263170 selected=263170
+
+
+[2/2] (100%): CBO searches and executes native partitioned aggregation from Hive files took 0.047s
+===============================================================================
+test cases:  2 |  1 passed | 1 failed
+assertions: 31 | 30 passed | 1 failed
+

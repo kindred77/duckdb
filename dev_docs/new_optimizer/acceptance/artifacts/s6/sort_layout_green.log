@@ -1,0 +1,7 @@
+Filters: CBO sort cost responds to packed key width
+
+[0/1] (0%): CBO sort cost responds to packed key width
+[1/1] (100%): CBO sort cost responds to packed key width took 0.076s
+===============================================================================
+All tests passed (10 assertions in 1 test case)
+

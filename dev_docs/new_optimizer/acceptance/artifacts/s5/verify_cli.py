@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Exercise the rebuilt static CLI as well as the shared unittest runtime."""
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+
+ROOT = Path(__file__).resolve().parents[5]
+OUTPUT = Path(__file__).resolve().parent
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    target = OUTPUT / "coverage_cli_verification.json"
+    if target.exists():
+        raise SystemExit("Preserving previous CLI verification")
+    accepted = json.loads((OUTPUT / "coverage_verification.json").read_text())
+    assert accepted["status"] == "passed"
+    assert all(digest(ROOT / path) == expected for path, expected in accepted["sources"].items())
+    binaries = ["build/reldebug/duckdb", "build/reldebug/src/libduckdb.so", "build/reldebug/test/unittest"]
+    record = {"status": "running", "binaries": {path: digest(ROOT / path) for path in binaries}, "checks": {}}
+    setups = {
+        "topn": "CREATE TABLE t AS SELECT i::INTEGER k FROM range(10000) r(i);",
+        "unnest": "CREATE TABLE t(k INTEGER,a INTEGER[]); INSERT INTO t VALUES(1,[10,NULL]),(2,[20]);",
+        "outer": "CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(1),(2); CREATE TABLE r(k INTEGER); INSERT INTO r VALUES(2);",
+    }
+    cases = [
+        ("values", setups["topn"] + "SELECT k FROM t ORDER BY k DESC LIMIT 3 OFFSET 1;", "9998\n9997\n9996\n"),
+        ("unnest", setups["unnest"] + "SELECT k,coalesce(unnest(a),-1) v FROM t ORDER BY k,v;", "1,-1\n1,10\n2,20\n"),
+        (
+            "outer",
+            setups["outer"] + "SELECT t.k,coalesce(r.k,-1) FROM t LEFT JOIN r ON t.k=r.k ORDER BY t.k;",
+            "1,-1\n2,2\n",
+        ),
+        (
+            "prepared",
+            setups["topn"] + "PREPARE p AS SELECT k FROM t ORDER BY k DESC LIMIT $1; EXECUTE p(2);",
+            "9999\n9998\n",
+        ),
+        ("topn_plan", setups["topn"] + "EXPLAIN SELECT k FROM t ORDER BY k DESC LIMIT 3;", None),
+        (
+            "zero_plan",
+            setups["topn"] + "SET debug_cbo_budget=0; EXPLAIN SELECT k FROM t ORDER BY k DESC LIMIT 3;",
+            None,
+        ),
+    ]
+    for name, sql, expected in cases:
+        sql = "SET debug_enable_cbo=true;" + sql
+        (OUTPUT / f"coverage_cli_{name}.sql").write_text(sql + "\n")
+        command = [str(ROOT / binaries[0]), "-no-init", "-no-agent", "-csv", "-noheader", "-c", sql]
+        result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
+        (OUTPUT / f"coverage_cli_{name}.log").write_text(result.stdout + result.stderr)
+        passed = result.returncode == 0 and (expected is None or result.stdout == expected)
+        if name.endswith("plan"):
+            topn = "Top N" in result.stdout or "TOP_N" in result.stdout
+            order = "Order By" in result.stdout or "ORDER_BY" in result.stdout
+            passed = passed and (topn if name == "topn_plan" else order and not topn)
+        record["checks"][name] = {"exit_code": result.returncode, "passed": passed}
+        print(name, record["checks"][name], flush=True)
+    record["sources_unchanged"] = all(digest(ROOT / path) == expected for path, expected in accepted["sources"].items())
+    record["binaries_unchanged"] = all(digest(ROOT / path) == expected for path, expected in record["binaries"].items())
+    passed = all(check["passed"] for check in record["checks"].values())
+    passed = passed and record["sources_unchanged"] and record["binaries_unchanged"]
+    record["status"] = "passed" if passed else "failed"
+    target.write_text(json.dumps(record, indent=2) + "\n")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

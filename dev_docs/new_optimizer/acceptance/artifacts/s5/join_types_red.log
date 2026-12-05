@@ -1,0 +1,73 @@
+Filters: [cbo_join_types]
+
+[0/1] (0%): CBO native hash recipes cover outer semi and anti join semantics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO native hash recipes cover outer semi and anti join semantics
+  LEFT
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:552
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:557: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+-------------------------------------------------------------------------------
+CBO native hash recipes cover outer semi and anti join semantics
+  RIGHT
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:552
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:557: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+-------------------------------------------------------------------------------
+CBO native hash recipes cover outer semi and anti join semantics
+  FULL OUTER
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:552
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:557: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+-------------------------------------------------------------------------------
+CBO native hash recipes cover outer semi and anti join semantics
+  SEMI
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:552
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:557: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+-------------------------------------------------------------------------------
+CBO native hash recipes cover outer semi and anti join semantics
+  ANTI
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:552
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:557: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+
+[1/1] (100%): CBO native hash recipes cover outer semi and anti join semantics took 0.302s
+===============================================================================
+test cases:  1 | 1 failed
+assertions: 11 | 6 passed | 5 failed
+

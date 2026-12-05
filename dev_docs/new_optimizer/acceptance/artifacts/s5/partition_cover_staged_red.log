@@ -1,0 +1,26 @@
+Filters: CBO partition covers reject invalid provenance and preserve atomic insertion
+
+[0/1] (0%): CBO partition covers reject invalid provenance and preserve atomic insertion
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO partition covers reject invalid provenance and preserve atomic insertion
+  staged covers survive earlier insertion
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:149
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:153: FAILED:
+  REQUIRE( memo.InsertEquivalentPlan(target, std::move(second)) )
+due to unexpected exception with message:
+  {"exception_type":"Invalid Input","exception_message":"Native partition cover
+  has a stale source, different target or changed root"}
+
+
+[1/1] (100%): CBO partition covers reject invalid provenance and preserve atomic insertion took 0.053s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 4 | 3 passed | 1 failed
+

@@ -1,0 +1,30 @@
+Filters: [cbo_compression]
+
+[0/2] (0%): CBO explores native compression around a materializing order
+[1/2] (50%): CBO explores native compression around a materializing order took 0.036s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO compressed alternatives restore order aggregate join and collated outputs
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1379
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1432: FAILED:
+  REQUIRE( result->Collection().GetValue(col, row) == expected->Collection().GetValue(col, row) )
+due to unexpected exception with messages:
+  SELECT s,k FROM cc_fixed ORDER BY k
+  {"exception_type":"INTERNAL","exception_message":"Comparison on NULL values",
+  "stack_trace_pointers":"126092743710381;126092743710504;126092743727093;
+  126092718819929;102411025796922;102411028880947;102411029044824;
+  102411029165647;102411029168830;102411009541280;126092698624458;
+  126092698624651;102411009549285"}
+
+
+[2/2] (100%): CBO compressed alternatives restore order aggregate join and collated outputs took 0.024s
+===============================================================================
+test cases:  2 |  1 passed | 1 failed
+assertions: 15 | 14 passed | 1 failed
+

@@ -1,0 +1,9 @@
+Filters: [cbo_join_types]
+
+[0/3] (0%): CBO native hash recipes cover outer semi and anti join semantics
+[1/3] (33%): CBO native hash recipes cover outer semi and anti join semantics took 0.243s
+[2/3] (66%): CBO outer join can choose a legal native nested loop implementation took 0.045s
+[3/3] (100%): CBO ordinary MARK joins enter native physical search took 0.052s
+===============================================================================
+All tests passed (25 assertions in 3 test cases)
+

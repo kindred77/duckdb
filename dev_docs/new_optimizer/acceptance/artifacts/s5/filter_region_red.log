@@ -1,0 +1,26 @@
+Filters: [cbo_filter_region]
+
+[0/1] (0%): CBO transmits set operation filters to both source scans
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO transmits set operation filters to both source scans
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1253
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1280: FAILED:
+  REQUIRE( filtered == 2 )
+with expansion:
+  1 == 2
+with message:
+  SELECT i FROM cf_a WHERE i=7 INTERSECT ALL SELECT i FROM cf_b
+
+
+[1/1] (100%): CBO transmits set operation filters to both source scans took 0.078s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 2 | 1 passed | 1 failed
+

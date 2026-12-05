@@ -1,0 +1,70 @@
+{
+  "status": "passed",
+  "binaries": {
+    "build/reldebug/duckdb": "ad9ef3933a0be8e843ddca09bb1fd70cc1fd81cf24d890ba5bed52cb298691e1",
+    "build/reldebug/src/libduckdb.so": "5f38e165ce876d3fd8901d2f62a3ce237e77a40701e69f2710ab448dc6ba0d7f",
+    "build/reldebug/test/unittest": "caa31ed1f306b0b9cbf8403679a4d0a4668359b8c4d37da5456f66b71110fa49"
+  },
+  "checks": {
+    "values": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "unnest": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "outer": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "prepared": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "topn_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "zero_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "perfect_values": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "perfect_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "perfect_zero_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "partitioned_values": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "partitioned_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "partitioned_zero_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "file_filter_values": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "file_filter_plan": {
+      "exit_code": 0,
+      "passed": true
+    }
+  },
+  "coverage_status": "failed",
+  "native_compatibility_exit_code": 1,
+  "sources_unchanged": true,
+  "binaries_unchanged": true
+}

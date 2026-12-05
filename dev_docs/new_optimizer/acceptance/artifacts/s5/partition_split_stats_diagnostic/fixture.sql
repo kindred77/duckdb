@@ -1,0 +1,1 @@
+SET threads=1; CREATE TABLE split_stats AS SELECT i::INTEGER k FROM range(5000000) t(i); CHECKPOINT;

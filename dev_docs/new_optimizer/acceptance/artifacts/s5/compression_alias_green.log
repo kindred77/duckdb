@@ -1,0 +1,15 @@
+Filters: [cbo_compression],CBO unified search compares aggregate transformations with physical implementations,CBO unified aggregate winners execute and reuse without the search session,CBO disabled logical rules leave native physical competition available,CBO client executes the jointly selected aggregate alternative,test/optimizer/cbo/aggregate_alternatives.test
+
+[0/9] (0%): CBO deduplication preserves raw child layouts after equivalent inputs merge
+[1/9] (11%): CBO deduplication preserves raw child layouts after equivalent inputs merge took 0.001s
+[2/9] (22%): CBO unified search compares aggregate transformations with physical implementations took 0.053s
+[3/9] (33%): CBO unified aggregate winners execute and reuse without the search session took 0.047s
+[4/9] (44%): CBO disabled logical rules leave native physical competition available took 0.021s
+[5/9] (55%): CBO explores native compression around a materializing order took 0.018s
+[6/9] (66%): CBO compressed alternatives restore order aggregate join and collated outputs took 0.033s
+[7/9] (77%): CBO compression exploration obeys quota and native disabled options took 0.034s
+[8/9] (88%): CBO client executes the jointly selected aggregate alternative took 0.036s
+[9/9] (100%): test/optimizer/cbo/aggregate_alternatives.test took 0.042s
+===============================================================================
+All tests passed (398 assertions in 9 test cases)
+

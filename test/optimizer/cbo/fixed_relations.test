@@ -1,0 +1,49 @@
+# name: test/optimizer/cbo/fixed_relations.test
+# description: CBO native Cartesian products retain duplicates NULLs and empty inputs
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE cf_left(k INTEGER);
+
+statement ok
+INSERT INTO cf_left VALUES (1),(2),(NULL),(1);
+
+statement ok
+CREATE TABLE cf_right(s VARCHAR);
+
+statement ok
+INSERT INTO cf_right VALUES ('a'),('b');
+
+query IT
+SELECT k,s FROM cf_left CROSS JOIN cf_right ORDER BY k,s;
+----
+1	a
+1	a
+1	b
+1	b
+2	a
+2	b
+NULL	a
+NULL	b
+
+statement ok
+CREATE TABLE cf_empty(k INTEGER);
+
+query I
+SELECT count(*) FROM cf_left CROSS JOIN cf_empty;
+----
+0
+
+statement ok
+SET debug_cbo_budget=0;
+
+query I
+SELECT sum(k) FROM cf_left CROSS JOIN cf_right;
+----
+8
+
+statement ok
+RESET debug_cbo_budget;

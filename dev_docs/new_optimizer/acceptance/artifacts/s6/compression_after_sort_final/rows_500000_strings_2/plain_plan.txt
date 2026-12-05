@@ -1,0 +1,9 @@
+╭─ Order By ─────────────────────╮
+│ Order By: k ASC, id ASC        │
+│ ~500,000 rows                  │
+╰────────────────┬───────────────╯
+╭─ Seq Scan ─────┴───────────────╮
+│ Table: memory.main.calibration │
+│ Type: Sequential Scan          │
+│ ~500,000 rows                  │
+╰────────────────────────────────╯

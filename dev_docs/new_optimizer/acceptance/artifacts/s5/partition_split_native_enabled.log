@@ -1,0 +1,70 @@
+Filters: test/optimizer/partitioned_execution_coverage.test
+
+[0/1] (0%): test/optimizer/partitioned_execution_coverage.test
+1. test/optimizer/partitioned_execution_coverage.test:44
+================================================================================
+Wrong result in query! (test/optimizer/partitioned_execution_coverage.test:44)!
+================================================================================
+EXPLAIN SELECT i, recurring, count(*) FROM test GROUP BY i, recurring;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ PROJECTION ───────────────╮
+│ Expressions: i, recurring, │
+│              count_star()  │
+│ ~4,754,010 rows            │
+╰──────────────┬─────────────╯
+╭─ AGGREGATE ──┴─────────────╮
+│ Groups: i, recurring       │
+│ Expressions: count_star()  │
+│ ~4,754,010 rows            │
+╰──────────────┬─────────────╯
+╭─ SEQ_SCAN ───┴─────────────╮
+│ Table: memory.main.test    │
+│ Type: Sequential Scan      │
+│ ~5,000,000 rows            │
+╰────────────────────────────╯
+ <> <REGEX>:.*UNION.*
+================================================================================
+Expected result:
+================================================================================
+logical_opt	<REGEX>:.*UNION.*
+
+================================================================================
+Actual result:
+================================================================================
+logical_opt	╭─ PROJECTION ───────────────╮
+│ Expressions: i, recurring, │
+│              count_star()  │
+│ ~4,754,010 rows            │
+╰──────────────┬─────────────╯
+╭─ AGGREGATE ──┴─────────────╮
+│ Groups: i, recurring       │
+│ Expressions: count_star()  │
+│ ~4,754,010 rows            │
+╰──────────────┬─────────────╯
+╭─ SEQ_SCAN ───┴─────────────╮
+│ Table: memory.main.test    │
+│ Type: Sequential Scan      │
+│ ~5,000,000 rows            │
+╰────────────────────────────╯
+
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/optimizer/partitioned_execution_coverage.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/partitioned_execution_coverage.test:44: FAILED:
+
+
+[1/1] (100%): test/optimizer/partitioned_execution_coverage.test took 0.365s
+===============================================================================
+test cases:  1 |  0 passed | 1 failed
+assertions: 12 | 11 passed | 1 failed
+

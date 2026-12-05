@@ -1,0 +1,48 @@
+Filters: test/optimizer/cbo/perfect_aggregate.test
+
+[0/1] (0%): test/optimizer/cbo/perfect_aggregate.test
+1. test/optimizer/cbo/perfect_aggregate.test:17
+================================================================================
+Wrong result in query! (test/optimizer/cbo/perfect_aggregate.test:17)!
+================================================================================
+SELECT k,sum(v),count(v),count(*) FROM cpa GROUP BY k ORDER BY k NULLS FIRST;
+================================================================================
+Mismatch on row 2, column sum(v)(index 2)
+12497 <> 12498
+================================================================================
+Expected result:
+================================================================================
+NULL	12	1	2
+-2	12498	2500	2501
+-1	12501	2500	2500
+0	12504	2500	2500
+1	12492	2500	2500
+
+================================================================================
+Actual result:
+================================================================================
+NULL	12	1	2
+-2	12497	2500	2501
+-1	12500	2500	2500
+0	12503	2500	2500
+1	12495	2500	2500
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/optimizer/cbo/perfect_aggregate.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/cbo/perfect_aggregate.test:17: FAILED:
+
+
+[1/1] (100%): test/optimizer/cbo/perfect_aggregate.test took 0.035s
+===============================================================================
+test cases:  1 | 1 failed
+assertions: 10 | 9 passed | 1 failed
+

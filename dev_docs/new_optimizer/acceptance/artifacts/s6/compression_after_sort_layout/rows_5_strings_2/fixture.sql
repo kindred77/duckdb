@@ -1,0 +1,1 @@
+CREATE TABLE calibration AS SELECT (i*7919)%5 AS k,i AS id,CASE WHEN i%17=0 THEN NULL ELSE lpad((i%10)::VARCHAR,1,'0') END AS s1,CASE WHEN i%18=0 THEN NULL ELSE lpad((i%1000)::VARCHAR,3,'0') END AS s2 FROM range(5) t(i); ANALYZE calibration;

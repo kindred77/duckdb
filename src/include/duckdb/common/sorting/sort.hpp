@@ -50,6 +50,8 @@ class Sort {
 public:
 	Sort(ClientContext &client_context, const vector<BoundOrderByNode> &orders, const vector<LogicalType> &input_types,
 	     vector<idx_t> projection_map, bool is_index_sort = false);
+	const TupleDataLayout &GetKeyLayout() const;
+	const TupleDataLayout &GetPayloadLayout() const;
 
 public:
 	//! The client context

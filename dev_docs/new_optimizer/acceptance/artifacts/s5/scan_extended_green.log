@@ -1,0 +1,10 @@
+Filters: [cbo_scan_pushdown]
+
+[0/4] (0%): CBO registered scan variants preserve lineage without merging independent invocations
+[1/4] (25%): CBO registered scan variants preserve lineage without merging independent invocations took 0.001s
+[2/4] (50%): CBO parameter scan pushdown rebinds cached plans without freezing values took 0.033s
+[3/4] (75%): CBO scan pushdown competes with the original and honors quota and disabled rules took 0.056s
+[4/4] (100%): CBO native scan rewriting leaves the original Memo scan immutable took 0.023s
+===============================================================================
+All tests passed (44 assertions in 4 test cases)
+

@@ -1,0 +1,132 @@
+[1/39] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+FAILED: src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o 
+/usr/bin/c++ -DDUCKDB -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAIN_LIBRARY -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -MD -MT src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o -MF src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o.d -o src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp:14:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp: In member function ‘std::optional<duckdb::SearchCandidate> duckdb::NativePhysicalCandidateProvider::State::Build(duckdb::GroupExpressionId, duckdb::NativePhysicalImplementation, const duckdb::SearchEnvironment&, duckdb::{anonymous}::NativeCandidateWork&)’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:399:134: error: no match for ‘operator=’ (operand types are ‘__gnu_cxx::__alloc_traits<std::allocator<duckdb::unique_ptr<duckdb::BaseStatistics> >, duckdb::unique_ptr<duckdb::BaseStatistics> >::value_type’ {aka ‘duckdb::unique_ptr<duckdb::BaseStatistics>’} and ‘duckdb::BaseStatistics’)
+  399 |                                                         aggregate.group_stats[group_idx] = child_view.columns[slot].statistics->Copy();
+      |                                                                                                                                      ^
+In file included from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/constants.hpp:14,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/typed_index.hpp:11,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/memo.hpp:3,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo.cpp:1,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/unique_ptr.hpp:14:7: note: candidate: ‘duckdb::unique_ptr<duckdb::BaseStatistics>& duckdb::unique_ptr<duckdb::BaseStatistics>::operator=(duckdb::unique_ptr<duckdb::BaseStatistics>&&)’
+   14 | class unique_ptr : public duckdb_base_std::unique_ptr<DATA_TYPE, DELETER> { // NOLINT: naming
+      |       ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/unique_ptr.hpp:14:7: note:   no known conversion for argument 1 from ‘duckdb::BaseStatistics’ to ‘duckdb::unique_ptr<duckdb::BaseStatistics>&&’
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:438:114: error: no matching function for call to ‘duckdb::shared_ptr<const duckdb::BaseStatistics, true>::shared_ptr(duckdb::BaseStatistics)’
+  438 |                                         group_statistics.push_back(shared_ptr<const BaseStatistics>(stats->Copy()));
+      |                                                                                                                  ^
+In file included from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr.hpp:12,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/helper.hpp:13,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/common.hpp:12,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/planner/logical_operator.hpp:11,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/native_operator_view.hpp:3,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/memo.hpp:7:
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:118:9: note: candidate: ‘template<class U, class DELETER, bool SAFE_P, typename std::enable_if<(duckdb::compatible_with_t<U, const duckdb::BaseStatistics>::value && std::is_convertible<typename duckdb::unique_ptr<U, DELETER, true>::pointer, const duckdb::BaseStatistics*>::value), int>::type <anonymous> > duckdb::shared_ptr<T, SAFE>::shared_ptr(duckdb::unique_ptr<U, DELETER, SAFE_P>&&) [with DELETER = U; bool SAFE_P = DELETER; typename std::enable_if<(duckdb::compatible_with_t<U, T>::value && std::is_convertible<typename duckdb::unique_ptr<U, DELETER>::pointer, T*>::value), int>::type <anonymous> = SAFE_P; T = const duckdb::BaseStatistics; bool SAFE = true]’
+  118 |         shared_ptr(unique_ptr<U, DELETER, SAFE_P> &&other) // NOLINT: not marked as explicit
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:118:9: note:   template argument deduction/substitution failed:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:438:114: note:   ‘duckdb::BaseStatistics’ is not derived from ‘duckdb::unique_ptr<U, DELETER, SAFE_P>’
+  438 |                                         group_statistics.push_back(shared_ptr<const BaseStatistics>(stats->Copy()));
+      |                                                                                                                  ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:107:18: note: candidate: ‘template<class U> duckdb::shared_ptr<T, SAFE>::shared_ptr(const duckdb::weak_ptr<U>&) [with T = const duckdb::BaseStatistics; bool SAFE = true]’
+  107 |         explicit shared_ptr(const weak_ptr<U> &other) : internal(other.internal) {
+      |                  ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:107:18: note:   template argument deduction/substitution failed:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:438:114: note:   ‘duckdb::BaseStatistics’ is not derived from ‘const duckdb::weak_ptr<T>’
+  438 |                                         group_statistics.push_back(shared_ptr<const BaseStatistics>(stats->Copy()));
+      |                                                                                                                  ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:87:9: note: candidate: ‘template<class U, typename std::enable_if<duckdb::compatible_with_t<U, const duckdb::BaseStatistics>::value, int>::type <anonymous> > duckdb::shared_ptr<T, SAFE>::shared_ptr(duckdb::shared_ptr<U>&&) [with typename std::enable_if<duckdb::compatible_with_t<U, T>::value, int>::type <anonymous> = U; T = const duckdb::BaseStatistics; bool SAFE = true]’
+   87 |         shared_ptr(shared_ptr<U> &&ref) noexcept // NOLINT: not marked as explicit
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:87:9: note:   template argument deduction/substitution failed:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:438:114: note:   ‘duckdb::BaseStatistics’ is not derived from ‘duckdb::shared_ptr<T>’
+  438 |                                         group_statistics.push_back(shared_ptr<const BaseStatistics>(stats->Copy()));
+      |                                                                                                                  ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:78:9: note: candidate: ‘template<class U, typename std::enable_if<duckdb::compatible_with_t<U, const duckdb::BaseStatistics>::value, int>::type <anonymous> > duckdb::shared_ptr<T, SAFE>::shared_ptr(const duckdb::shared_ptr<U>&) [with typename std::enable_if<duckdb::compatible_with_t<U, T>::value, int>::type <anonymous> = U; T = const duckdb::BaseStatistics; bool SAFE = true]’
+   78 |         shared_ptr(const shared_ptr<U> &ref) noexcept : internal(ref.internal) { // NOLINT: not marked as explicit
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:78:9: note:   template argument deduction/substitution failed:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:438:114: note:   ‘duckdb::BaseStatistics’ is not derived from ‘const duckdb::shared_ptr<T>’
+  438 |                                         group_statistics.push_back(shared_ptr<const BaseStatistics>(stats->Copy()));
+      |                                                                                                                  ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:68:9: note: candidate: ‘template<class U> duckdb::shared_ptr<T, SAFE>::shared_ptr(const duckdb::shared_ptr<U>&, T*) [with T = const duckdb::BaseStatistics; bool SAFE = true]’
+   68 |         shared_ptr(const shared_ptr<U> &ref, T *ptr) noexcept : internal(ref.internal, ptr) {
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:68:9: note:   template argument deduction/substitution failed:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:438:114: note:   ‘duckdb::BaseStatistics’ is not derived from ‘const duckdb::shared_ptr<T>’
+  438 |                                         group_statistics.push_back(shared_ptr<const BaseStatistics>(stats->Copy()));
+      |                                                                                                                  ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:62:9: note: candidate: ‘template<class DELETER> duckdb::shared_ptr<T, SAFE>::shared_ptr(T*, DELETER) [with T = const duckdb::BaseStatistics; bool SAFE = true]’
+   62 |         shared_ptr(T *ptr, DELETER deleter) : internal(ptr, std::move(deleter)) {
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:62:9: note:   template argument deduction/substitution failed:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:438:114: note:   candidate expects 2 arguments, 1 provided
+  438 |                                         group_statistics.push_back(shared_ptr<const BaseStatistics>(stats->Copy()));
+      |                                                                                                                  ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:57:18: note: candidate: ‘template<class U, typename std::enable_if<duckdb::compatible_with_t<U, const duckdb::BaseStatistics>::value, int>::type <anonymous> > duckdb::shared_ptr<T, SAFE>::shared_ptr(U*) [with typename std::enable_if<duckdb::compatible_with_t<U, T>::value, int>::type <anonymous> = U; T = const duckdb::BaseStatistics; bool SAFE = true]’
+   57 |         explicit shared_ptr(U *ptr) : internal(ptr) {
+      |                  ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:57:18: note:   template argument deduction/substitution failed:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/physical_candidate.cpp:438:114: note:   mismatched types ‘U*’ and ‘duckdb::BaseStatistics’
+  438 |                                         group_statistics.push_back(shared_ptr<const BaseStatistics>(stats->Copy()));
+      |                                                                                                                  ^
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:99:18: note: candidate: ‘duckdb::shared_ptr<T, SAFE>::shared_ptr(std::shared_ptr<_Tp>) [with T = const duckdb::BaseStatistics; bool SAFE = true]’
+   99 |         explicit shared_ptr(std::shared_ptr<T> other) : internal(std::move(other)) {
+      |                  ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:99:48: note:   no known conversion for argument 1 from ‘duckdb::BaseStatistics’ to ‘std::shared_ptr<const duckdb::BaseStatistics>’
+   99 |         explicit shared_ptr(std::shared_ptr<T> other) : internal(std::move(other)) {
+      |                             ~~~~~~~~~~~~~~~~~~~^~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:94:9: note: candidate: ‘duckdb::shared_ptr<T, SAFE>::shared_ptr(duckdb::shared_ptr<T, SAFE>&&) [with T = const duckdb::BaseStatistics; bool SAFE = true]’
+   94 |         shared_ptr(shared_ptr<T, SAFE> &&other) noexcept
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:94:42: note:   no known conversion for argument 1 from ‘duckdb::BaseStatistics’ to ‘duckdb::shared_ptr<const duckdb::BaseStatistics, true>&&’
+   94 |         shared_ptr(shared_ptr<T, SAFE> &&other) noexcept
+      |                    ~~~~~~~~~~~~~~~~~~~~~~^~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:80:9: note: candidate: ‘duckdb::shared_ptr<T, SAFE>::shared_ptr(const duckdb::shared_ptr<T, SAFE>&) [with T = const duckdb::BaseStatistics; bool SAFE = true]’
+   80 |         shared_ptr(const shared_ptr &other) : internal(other.internal) { // NOLINT: not marked as explicit
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:80:38: note:   no known conversion for argument 1 from ‘duckdb::BaseStatistics’ to ‘const duckdb::shared_ptr<const duckdb::BaseStatistics, true>&’
+   80 |         shared_ptr(const shared_ptr &other) : internal(other.internal) { // NOLINT: not marked as explicit
+      |                    ~~~~~~~~~~~~~~~~~~^~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:52:9: note: candidate: ‘duckdb::shared_ptr<T, SAFE>::shared_ptr(std::nullptr_t) [with T = const duckdb::BaseStatistics; bool SAFE = true; std::nullptr_t = std::nullptr_t]’
+   52 |         shared_ptr(std::nullptr_t) : internal(nullptr) { // NOLINT: not marked as explicit
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:52:20: note:   no known conversion for argument 1 from ‘duckdb::BaseStatistics’ to ‘std::nullptr_t’
+   52 |         shared_ptr(std::nullptr_t) : internal(nullptr) { // NOLINT: not marked as explicit
+      |                    ^~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:50:9: note: candidate: ‘duckdb::shared_ptr<T, SAFE>::shared_ptr() [with T = const duckdb::BaseStatistics; bool SAFE = true]’
+   50 |         shared_ptr() : internal() {
+      |         ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/shared_ptr_ipp.hpp:50:9: note:   candidate expects 0 arguments, 1 provided
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp:15:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_plan_selection.cpp: In member function ‘void duckdb::{anonymous}::NativeSelectionExtractor::Attach(const duckdb::MemoBinding&, duckdb::unique_ptr<duckdb::LogicalOperator>&, const duckdb::vector<long unsigned int>&)’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/native_plan_selection.cpp:154:64: error: no matching function for call to ‘duckdb::vector<duckdb::unique_ptr<duckdb::BaseStatistics> >::push_back(duckdb::BaseStatistics)’
+  154 |                                 aggregate.group_stats.push_back(stats->Copy());
+      |                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~
+In file included from /usr/include/c++/13/vector:66,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/exception_format_value.hpp:16,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/exception.hpp:12,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/unique_ptr.hpp:4:
+/usr/include/c++/13/bits/stl_vector.h:1281:7: note: candidate: ‘void std::vector<_Tp, _Alloc>::push_back(const value_type&) [with _Tp = duckdb::unique_ptr<duckdb::BaseStatistics>; _Alloc = std::allocator<duckdb::unique_ptr<duckdb::BaseStatistics> >; value_type = duckdb::unique_ptr<duckdb::BaseStatistics>]’
+ 1281 |       push_back(const value_type& __x)
+      |       ^~~~~~~~~
+/usr/include/c++/13/bits/stl_vector.h:1281:35: note:   no known conversion for argument 1 from ‘duckdb::BaseStatistics’ to ‘const std::vector<duckdb::unique_ptr<duckdb::BaseStatistics>, std::allocator<duckdb::unique_ptr<duckdb::BaseStatistics> > >::value_type&’ {aka ‘const duckdb::unique_ptr<duckdb::BaseStatistics>&’}
+ 1281 |       push_back(const value_type& __x)
+      |                 ~~~~~~~~~~~~~~~~~~^~~
+/usr/include/c++/13/bits/stl_vector.h:1298:7: note: candidate: ‘void std::vector<_Tp, _Alloc>::push_back(value_type&&) [with _Tp = duckdb::unique_ptr<duckdb::BaseStatistics>; _Alloc = std::allocator<duckdb::unique_ptr<duckdb::BaseStatistics> >; value_type = duckdb::unique_ptr<duckdb::BaseStatistics>]’
+ 1298 |       push_back(value_type&& __x)
+      |       ^~~~~~~~~
+/usr/include/c++/13/bits/stl_vector.h:1298:30: note:   no known conversion for argument 1 from ‘duckdb::BaseStatistics’ to ‘std::vector<duckdb::unique_ptr<duckdb::BaseStatistics>, std::allocator<duckdb::unique_ptr<duckdb::BaseStatistics> > >::value_type&&’ {aka ‘duckdb::unique_ptr<duckdb::BaseStatistics>&&’}
+ 1298 |       push_back(value_type&& __x)
+      |                 ~~~~~~~~~~~~~^~~
+[2/39] Building CXX object src/optimizer/relation_statistics/CMakeFiles/duckdb_optimizer_relation_statistics.dir/ub_duckdb_optimizer_relation_statistics.cpp.o
+[3/39] Building CXX object src/planner/operator/CMakeFiles/duckdb_planner_operator.dir/ub_duckdb_planner_operator.cpp.o
+[4/39] Building CXX object src/planner/subquery/CMakeFiles/duckdb_planner_subquery.dir/ub_duckdb_planner_subquery.cpp.o
+[5/39] Building CXX object src/planner/binder/query_node/CMakeFiles/duckdb_bind_query_node.dir/ub_duckdb_bind_query_node.cpp.o
+[6/39] Building CXX object src/optimizer/join_order/CMakeFiles/duckdb_optimizer_join_order.dir/ub_duckdb_optimizer_join_order.cpp.o
+[7/39] Building CXX object src/planner/CMakeFiles/duckdb_planner.dir/ub_duckdb_planner.cpp.o
+[8/39] Building CXX object src/optimizer/CMakeFiles/duckdb_optimizer.dir/ub_duckdb_optimizer.cpp.o
+ninja: build stopped: subcommand failed.

@@ -128,7 +128,8 @@ void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperato
 	// In debug mode, we always apply compressed materialization to joins regardless of cardinalities,
 	// so that it is well-tested. In release mode, we use the thresholds defined in the header
 	// If any of the inputs has VARIANT, we skip these checks: compressing is assumed to always be better
-	if (!HasVariantType(left_child) && !HasVariantType(right_child)) {
+	if (mode == CompressedMaterializationMode::NATIVE_HEURISTICS && !HasVariantType(left_child) &&
+	    !HasVariantType(right_child)) {
 		const auto build_cardinality = right_child.has_estimated_cardinality ? right_child.estimated_cardinality
 		                                                                     : right_child.EstimateCardinality(context);
 		if (build_cardinality < JOIN_BUILD_CARDINALITY_THRESHOLD) {

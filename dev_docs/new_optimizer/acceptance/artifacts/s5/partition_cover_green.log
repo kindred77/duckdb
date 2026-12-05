@@ -1,0 +1,7 @@
+Filters: [cbo_partition_cover]
+
+[0/1] (0%): CBO range partition cover preserves ordered bags and null placement
+[1/1] (100%): CBO range partition cover preserves ordered bags and null placement took 0.041s
+===============================================================================
+All tests passed (81 assertions in 1 test case)
+

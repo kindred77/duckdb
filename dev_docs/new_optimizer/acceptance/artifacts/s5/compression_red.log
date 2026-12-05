@@ -1,0 +1,24 @@
+Filters: [cbo_compression]
+
+[0/1] (0%): CBO explores native compression around a materializing order
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO explores native compression around a materializing order
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1363
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1373: FAILED:
+  REQUIRE( optimizer.GetInfo().logical_candidates > 0 )
+with expansion:
+  0 > 0
+
+
+[1/1] (100%): CBO explores native compression around a materializing order took 0.037s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 2 | 1 passed | 1 failed
+

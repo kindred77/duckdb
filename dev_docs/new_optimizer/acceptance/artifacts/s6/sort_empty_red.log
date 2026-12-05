@@ -1,0 +1,29 @@
+Filters: CBO empty order preserves the native pass through plan
+
+[0/1] (0%): CBO empty order preserves the native pass through plan
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO empty order preserves the native pass through plan
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:170
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:170: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"INTERNAL","exception_message":"Unable to bind
+  create_sort_key in Sort::Sort","stack_trace_pointers":"129077838264189;
+  129077838264312;129077838280901;129077813172405;129077816179365;
+  129077816368112;129077816430759;129077816419298;129077816422494;
+  129077816423355;106203357528027;106203360882019;106203361045896;
+  106203361166719;106203361169902;106203341509136;129077793169866;
+  129077793170059;106203341517141"}
+
+
+[1/1] (100%): CBO empty order preserves the native pass through plan took 0.029s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 1 | 1 failed
+

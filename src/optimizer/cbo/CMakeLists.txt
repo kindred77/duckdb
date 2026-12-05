@@ -8,6 +8,11 @@ add_library_unity(
   native_rule_fragment.cpp
   native_rules.cpp
   native_join_rules.cpp
+  native_topn_rules.cpp
+  native_scan_rules.cpp
+  native_filter_rules.cpp
+  native_compression_rules.cpp
+  native_partition_rules.cpp
   properties.cpp
   statistics_provider.cpp
   cost_model.cpp

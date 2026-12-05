@@ -2,6 +2,8 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/optimizer/set_operation_aggregate.hpp"
 
 namespace duckdb {
 
@@ -35,6 +37,43 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(rule));
+}
+
+void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
+	for (auto type : {LogicalOperatorType::LOGICAL_EXCEPT, LogicalOperatorType::LOGICAL_INTERSECT}) {
+		NativeRuleDefinition bag;
+		bag.name =
+		    type == LogicalOperatorType::LOGICAL_EXCEPT ? "except_all_to_aggregate" : "intersect_all_to_aggregate";
+		bag.category = NativeRuleClass::EXPLORE;
+		bag.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+		bag.option = OptimizerType::SET_OPERATION_AGGREGATE;
+		bag.pattern = MemoPattern::CreateOperatorPattern(
+		    type, {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
+		bag.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+			return context.memo.GetOperatorSnapshot(binding.expression)
+			    .GetOperator()
+			    .Cast<LogicalSetOperation>()
+			    .setop_all;
+		};
+		bag.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+			auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget);
+			if (!fragment) {
+				return;
+			}
+			SetOperationAggregate generator(context.optimizer, true);
+			auto alternative = generator.CreateAggregateAlternative(fragment->GetPlan()->Cast<LogicalSetOperation>());
+			context.budget.CheckInterrupt();
+			if (!alternative) {
+				return;
+			}
+			fragment->GetPlan() = std::move(alternative);
+			auto plan = fragment->CreateCandidatePlan();
+			if (plan) {
+				emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
+			}
+		};
+		registry.RegisterRule(std::move(bag));
+	}
 }
 
 } // namespace duckdb

@@ -1,0 +1,384 @@
+Filters: test/sql/setops/*,test/optimizer/setop_all_aggregate*.test,test/sql/filter/test_throwing_filter_pushdown.test,[multi_file_metadata],[source_cardinality_bounds],Multi-file wrapping*,Resolve partition columns for table functions without projection pushdown,test/optimizer/partitioned_execution_coverage.test,test/sql/copy/parquet/union_by_name_hive_partitioning.test,test/sql/copy/parquet/parquet_hive.test,test/sql/copy/parquet/parquet_hive_column_alias.test,test/sql/copy/parquet/parquet_union_by_name.test,test/sql/aggregate/aggregates/test_perfect_ht.test,test/sql/aggregate/group/perfect_hash_max_values.test,test/sql/aggregate/aggregates/test_order_by_aggregate.test,test/sql/aggregate/aggregates/test_filter_clause_sharing.test,test/sql/topn/test_top_n_lists.test,test/sql/topn/test_top_n_nulls_small.test,test/sql/types/list/recursive_unnest.test,test/sql/types/list/unnest_array.test,test/sql/types/list/unnest_null_empty.test,test/sql/join/full_outer/test_full_outer_join.test,test/sql/join/full_outer/test_full_outer_join_inequality.test
+
+[0/56] (0%): Parquet metadata survives consumption of the initial reader
+[1/56] (1%): Parquet metadata survives consumption of the initial reader took 0.042s
+[2/56] (3%): Parquet row group statistics survive consumption of the initial reader took 0.018s
+[3/56] (5%): Multi-file statistics use the live reader when union metadata has no statistics took 0.016s
+[4/56] (7%): Multi-file wrapping carries the wrapped reader's declared stability took 0.024s
+[5/56] (8%): Multi-file wrapping keeps execution-count-valued reader results correct took 0.025s
+[6/56] (10%): Parquet row bounds survive consuming the initial reader took 0.020s
+[7/56] (12%): Resolve partition columns for table functions without projection pushdown took 0.021s
+[8/56] (14%): test/sql/topn/test_top_n_nulls_small.test took 0.034s
+[9/56] (16%): test/sql/topn/test_top_n_lists.test took 0.030s
+[10/56] (17%): test/sql/aggregate/group/perfect_hash_max_values.test took 0.019s
+[11/56] (19%): test/sql/aggregate/aggregates/test_perfect_ht.test took 0.061s
+[12/56] (21%): test/sql/aggregate/aggregates/test_order_by_aggregate.test took 0.032s
+[13/56] (23%): test/sql/aggregate/aggregates/test_filter_clause_sharing.test took 0.296s
+[14/56] (25%): test/sql/join/full_outer/test_full_outer_join.test took 0.023s
+[15/56] (26%): test/sql/join/full_outer/test_full_outer_join_inequality.test took 0.019s
+[16/56] (28%): test/sql/setops/test_union_by_name.test took 0.044s
+[17/56] (30%): test/sql/setops/test_except.test took 0.026s
+[18/56] (32%): test/sql/setops/test_union_subquery.test took 0.017s
+[19/56] (33%): test/sql/setops/value_union.test took 0.028s
+1. test/sql/setops/compression_expression_collation.test:69
+================================================================================
+Wrong result in query! (test/sql/setops/compression_expression_collation.test:69)!
+================================================================================
+EXPLAIN (FORMAT JSON) SELECT s,rowid FROM l ORDER BY rowid;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+[
+    {
+        "name": "ORDER_BY",
+        "children": [
+            {
+                "name": "SEQ_SCAN",
+                "children": [],
+                "extra_info": {
+                    "Table": "memory.main.l",
+                    "Type": "Sequential Scan",
+                    "Projections": "",
+                    "Estimated Cardinality": "5"
+                }
+            }
+        ],
+        "extra_info": {
+            "Order By": "rowid ASC",
+            "Estimated Cardinality": "5"
+        }
+    }
+] <> <REGEX>:.*ORDER_BY.*__internal_compress_string.*__internal_decompress_string.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<REGEX>:.*ORDER_BY.*__internal_compress_string.*__internal_decompress_string.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	[
+    {
+        "name": "ORDER_BY",
+        "children": [
+            {
+                "name": "SEQ_SCAN",
+                "children": [],
+                "extra_info": {
+                    "Table": "memory.main.l",
+                    "Type": "Sequential Scan",
+                    "Projections": "",
+                    "Estimated Cardinality": "5"
+                }
+            }
+        ],
+        "extra_info": {
+            "Order By": "rowid ASC",
+            "Estimated Cardinality": "5"
+        }
+    }
+]
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/sql/setops/compression_expression_collation.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/compression_expression_collation.test:69: FAILED:
+
+
+[20/56] (35%): test/sql/setops/compression_expression_collation.test took 0.037s
+[21/56] (37%): test/sql/setops/union_limit.test took 0.026s
+[22/56] (39%): test/sql/setops/test_union_staged_types.test took 0.035s
+2. test/sql/setops/except_intersect_collation.test:58
+================================================================================
+Query unexpectedly failed (test/sql/setops/except_intersect_collation.test:58)
+ (test/sql/setops/except_intersect_collation.test:58)!
+================================================================================
+SELECT count(*) FROM (SELECT s FROM a EXCEPT SELECT s FROM b);
+================================================================================
+Actual result:
+================================================================================
+Not implemented Error: Unimplemented comparison type for join!
+-------------------------------------------------------------------------------
+test/sql/setops/except_intersect_collation.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/except_intersect_collation.test:58: FAILED:
+
+
+[23/56] (41%): test/sql/setops/except_intersect_collation.test took 0.027s
+[24/56] (42%): test/sql/setops/union_order_by_expression.test took 0.027s
+[25/56] (44%): test/sql/setops/union_all_projection_pushdown.test took 0.033s
+[26/56] (46%): test/sql/setops/test_parallel_union.test_slow took 0.031s
+[27/56] (48%): test/sql/setops/test_joins_under_setops.test_slow took 0.031s
+[28/56] (50%): test/sql/setops/union_shared_scan.test took 0.020s
+[29/56] (51%): test/sql/setops/test_union_except_empty.test took 0.017s
+[30/56] (53%): test/sql/setops/union_pipeline.test took 0.017s
+[31/56] (55%): test/sql/setops/test_union_error.test took 0.019s
+[32/56] (57%): test/sql/setops/union_all_preserve_insertion_order.test_slow took 0.091s
+[33/56] (58%): test/sql/setops/test_union_all_by_name.test took 0.040s
+3. test/sql/setops/except_intersect_semantics.test:277
+================================================================================
+Query unexpectedly failed (test/sql/setops/except_intersect_semantics.test:277)
+ (test/sql/setops/except_intersect_semantics.test:277)!
+================================================================================
+(SELECT * FROM l EXCEPT ALL SELECT * FROM r) INTERSECT SELECT * FROM l WHERE i > 1 ORDER BY ALL;
+================================================================================
+Actual result:
+================================================================================
+Not implemented Error: Unimplemented comparison type for join!
+-------------------------------------------------------------------------------
+test/sql/setops/except_intersect_semantics.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/except_intersect_semantics.test:277: FAILED:
+
+
+[34/56] (60%): test/sql/setops/except_intersect_semantics.test took 0.076s
+4. test/sql/setops/test_pg_union.test:493
+================================================================================
+Query unexpectedly failed (test/sql/setops/test_pg_union.test:493)
+ (test/sql/setops/test_pg_union.test:493)!
+================================================================================
+SELECT q1 FROM int8_tbl EXCEPT (((SELECT q2 FROM int8_tbl ORDER BY q2 LIMIT 1))) ORDER BY 1;
+================================================================================
+Actual result:
+================================================================================
+Not implemented Error: Unimplemented comparison type for join!
+-------------------------------------------------------------------------------
+test/sql/setops/test_pg_union.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/test_pg_union.test:493: FAILED:
+
+
+[35/56] (62%): test/sql/setops/test_pg_union.test took 0.075s
+5. test/sql/setops/projection_expression_collation.test:76
+================================================================================
+Query unexpectedly failed (test/sql/setops/projection_expression_collation.test:76)
+ (test/sql/setops/projection_expression_collation.test:76)!
+================================================================================
+SELECT count(*) FROM ((SELECT DISTINCT s FROM l) EXCEPT (SELECT s FROM r));
+================================================================================
+Actual result:
+================================================================================
+Not implemented Error: Unimplemented comparison type for join!
+-------------------------------------------------------------------------------
+test/sql/setops/projection_expression_collation.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/projection_expression_collation.test:76: FAILED:
+
+
+[36/56] (64%): test/sql/setops/projection_expression_collation.test took 0.037s
+6. test/sql/setops/test_nested_except.test:23
+================================================================================
+Query unexpectedly failed (test/sql/setops/test_nested_except.test:23)
+ (test/sql/setops/test_nested_except.test:23)!
+================================================================================
+select * from a except select * from b except select * from c;
+================================================================================
+Actual result:
+================================================================================
+Not implemented Error: Unimplemented comparison type for join!
+-------------------------------------------------------------------------------
+test/sql/setops/test_nested_except.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/test_nested_except.test:23: FAILED:
+
+
+[37/56] (66%): test/sql/setops/test_nested_except.test took 0.019s
+[38/56] (67%): test/sql/setops/test_union_order.test took 0.020s
+7. test/sql/setops/test_setops.test:38
+================================================================================
+Query unexpectedly failed (test/sql/setops/test_setops.test:38)
+ (test/sql/setops/test_setops.test:38)!
+================================================================================
+SELECT NULL EXCEPT SELECT NULL;
+================================================================================
+Actual result:
+================================================================================
+Not implemented Error: Unimplemented comparison type for join!
+-------------------------------------------------------------------------------
+test/sql/setops/test_setops.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/test_setops.test:38: FAILED:
+
+
+[39/56] (69%): test/sql/setops/test_setops.test took 0.019s
+8. test/sql/setops/setops_pushdown.test:17
+================================================================================
+Query unexpectedly failed (test/sql/setops/setops_pushdown.test:17)
+ (test/sql/setops/setops_pushdown.test:17)!
+================================================================================
+SELECT 42 WHERE 1=0 EXCEPT SELECT 42 WHERE 1=0;
+================================================================================
+Actual result:
+================================================================================
+INTERNAL Error: Memo child output boundary mismatch
+
+Stack Trace:
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::ToJSON(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x6d) [0x71e999b23ded]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::Exception(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x28) [0x71e999b23e68]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::InternalException::InternalException(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x15) [0x71e999b27f35]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(+0x95db68) [0x71e99815db68]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0x174) [0x71e99863ac44]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0xe8) [0x71e99863abb8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0xe8) [0x71e99863abb8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0xe8) [0x71e99863abb8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlanInternal(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0xe8) [0x71e99863abb8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertLogicalPlan(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0xe3) [0x71e99863ae43]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectPlan(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0x5ec) [0x71e9986550ac]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectStatement(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0x2fd) [0x71e9986566bd]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::Optimize(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0x104) [0x71e998657014]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0xc76) [0x71e99a1f3e26]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x31a) [0x71e99a1f492a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x7a) [0x71e99a2241ea]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x5e5) [0x71e99a22ab45]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x7e) [0x71e99a22b4be]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::QueryInternal(duckdb::ClientContextLock&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x1af) [0x71e99a230b2f]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::Query(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x76) [0x71e99a2312a6]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Command::ExecuteQuery(duckdb::ExecuteContext&, std::reference_wrapper<duckdb::Connection>, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, unsigned long) const+0x1ce) [0x56bfe67d484e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Query::ExecuteInternal(duckdb::ExecuteContext&) const+0xb4) [0x56bfe67d9004]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Command::Execute(duckdb::ExecuteContext&) const+0x104) [0x56bfe67d3da4]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteCommand(duckdb::unique_ptr<duckdb::Command, std::default_delete<duckdb::Command>, true>)+0xe9) [0x56bfe67d4399]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteScript(duckdb::SQLLogicParser&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x1c46) [0x56bfe67dce46]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteInternal(duckdb::SQLLogicParser&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x281) [0x56bfe67df931]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteFile(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)+0x183) [0x56bfe67dfea3]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(+0x18ed242) [0x56bfe67e1242]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(+0x18ed62b) [0x56bfe67e162b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::RunContext::invokeActiveTestCase()+0xf3) [0x56bfe67fafc3]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::RunContext::runCurrentTest(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&)+0x3c8) [0x56bfe6822fe8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::Session::runInternal()+0xcaf) [0x56bfe68407df]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::Session::run()+0x1e) [0x56bfe684144e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(main+0x19a0) [0x56bfe55941c0]
+/lib/x86_64-linux-gnu/libc.so.6(+0x2a1ca) [0x71e99702a1ca]
+/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x8b) [0x71e99702a28b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(_start+0x25) [0x56bfe5596105]
+
+This error signals an assertion failure within DuckDB. This usually occurs due to unexpected conditions or errors in the program's logic.
+For more information, see https://duckdb.org/docs/current/dev/internal_errors
+-------------------------------------------------------------------------------
+test/sql/setops/setops_pushdown.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/setops_pushdown.test:17: FAILED:
+
+
+[40/56] (71%): test/sql/setops/setops_pushdown.test took 0.031s
+[41/56] (73%): test/sql/setops/union_aggregate.test took 0.025s
+[42/56] (75%): test/sql/setops/union_single_dedup.test took 0.026s
+9. test/sql/setops/except_intersect_filter_equal_values.test:148
+================================================================================
+Query unexpectedly failed (test/sql/setops/except_intersect_filter_equal_values.test:148)
+ (test/sql/setops/except_intersect_filter_equal_values.test:148)!
+================================================================================
+SELECT count(*) FROM (SELECT s FROM plain_a EXCEPT SELECT s FROM plain_b) WHERE hex(s) = hex('ABC');
+================================================================================
+Actual result:
+================================================================================
+Not implemented Error: Unimplemented comparison type for join!
+-------------------------------------------------------------------------------
+test/sql/setops/except_intersect_filter_equal_values.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/except_intersect_filter_equal_values.test:148: FAILED:
+
+
+[43/56] (76%): test/sql/setops/except_intersect_filter_equal_values.test took 0.046s
+[44/56] (78%): test/sql/setops/ambiguous_order_by.test took 0.016s
+[45/56] (80%): test/sql/setops/test_union_binding.test took 0.053s
+[46/56] (82%): test/sql/setops/test_full_outer_join_union.test took 0.037s
+[47/56] (83%): test/sql/setops/test_union_type_cast.test took 0.024s
+[48/56] (85%): test/sql/filter/test_throwing_filter_pushdown.test took 0.093s
+[49/56] (87%): test/sql/types/list/unnest_array.test took 0.017s
+[50/56] (89%): test/sql/types/list/recursive_unnest.test took 0.022s
+[51/56] (91%): test/sql/types/list/unnest_null_empty.test took 0.032s
+[52/56] (92%): test/sql/copy/parquet/union_by_name_hive_partitioning.test took 0.037s
+[53/56] (94%): test/sql/copy/parquet/parquet_union_by_name.test took 0.042s
+[54/56] (96%): test/sql/copy/parquet/parquet_hive_column_alias.test took 0.027s
+[55/56] (98%): test/sql/copy/parquet/parquet_hive.test took 0.067s
+10. test/optimizer/partitioned_execution_coverage.test:28
+================================================================================
+Wrong result in query! (test/optimizer/partitioned_execution_coverage.test:28)!
+================================================================================
+EXPLAIN SELECT i FROM test ORDER BY i ASC;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ ORDER_BY ──────────────╮
+│ Order By: i             │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ PROJECTION ────────────╮
+│ Expressions: i          │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ SEQ_SCAN ─┴────────────╮
+│ Table: memory.main.test │
+│ Type: Sequential Scan   │
+│ ~5,000,000 rows         │
+╰─────────────────────────╯
+ <> <REGEX>:.*UNION.*
+================================================================================
+Expected result:
+================================================================================
+logical_opt	<REGEX>:.*UNION.*
+
+================================================================================
+Actual result:
+================================================================================
+logical_opt	╭─ ORDER_BY ──────────────╮
+│ Order By: i             │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ PROJECTION ────────────╮
+│ Expressions: i          │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ SEQ_SCAN ─┴────────────╮
+│ Table: memory.main.test │
+│ Type: Sequential Scan   │
+│ ~5,000,000 rows         │
+╰─────────────────────────╯
+
+
+-------------------------------------------------------------------------------
+test/optimizer/partitioned_execution_coverage.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/partitioned_execution_coverage.test:28: FAILED:
+
+
+[56/56] (100%): test/optimizer/partitioned_execution_coverage.test took 0.353s
+No test cases matched 'test/optimizer/setop_all_aggregate*.test'
+===============================================================================
+test cases:   56 |   46 passed | 10 failed
+assertions: 4739 | 4729 passed | 10 failed
+

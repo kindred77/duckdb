@@ -180,6 +180,8 @@ struct TableFunctionMultiFileData : public TableFunctionData {
 
 //! Settings of a multi-file wrapper - how the wrapped single-file function is exposed as a multi-file function
 struct TableFunctionMultiFileSettings {
+	//! The wrapped reader supports independent bind-data copies for logical planning.
+	bool supports_bind_data_copy = false;
 	//! How the file paths passed to the function are globbed
 	FileGlobInput glob_input = FileGlobOptions::DISALLOW_EMPTY;
 	//! How the files are referred to in error messages (e.g. "Parquet", "JSON") - defaults to the function name
@@ -391,6 +393,8 @@ public:
 	//! The row groups of a scan that reads a single file, as the wrapped function describes them - the files of a
 	//! scan over several files have not been opened at this point, so their row groups are unknown
 	static vector<PartitionStatistics> GetPartitionStats(ClientContext &context, GetPartitionStatsInput &input);
+
+	static bool SupportsBindDataCopy(const BaseTableFunction &function, const FunctionData &bind_data);
 
 	//! Only present to satisfy MultiFileFunction - the wrapper builds its interface from the function info instead
 	static unique_ptr<MultiFileReaderInterface> CreateInterface(ClientContext &context);

@@ -1,0 +1,52 @@
+config: workers=8, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600.0, fail_require_skip=False, timeout_policy=fail
+...........................
+================================================================
+error: [31mFAIL[0m CBO fixed UNION accepts more than two children and rejects recipe mismatches
+
+    [90m1103[0m  auto logical = BindOptimizerQuery(con, "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3", binder);
+    [90m1104[0m  auto &outer = logical->Cast<LogicalSetOperation>();
+    [90m1105[0m  auto inner = std::move(outer.children[0]);
+  [31m>[0m [90m1106[0m  REQUIRE(inner->type == LogicalOperatorType::LOGICAL_UNION);
+    [90m1107[0m  vector<unique_ptr<LogicalOperator>> children;
+    [90m1108[0m  for (auto &child : inner->children) {
+    [90m1109[0m      children.push_back(std::move(child));
+
+FAILED: REQUIRE( inner->type == LogicalOperatorType::LOGICAL_UNION )
+  with expansion:
+1 == 'K'
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest 'CBO fixed UNION accepts more than two children and rejects recipe mismatches'[0m
+
+....................... [ 50%]
+.................................................. [100%]
+
+Skipped tests (218):
+require autocomplete: 80
+require block_size: 2
+require encodings: 1
+require exact_vector_size: 2
+require httpfs: 33
+require inet: 3
+require longdouble: 2
+require quack: 10
+require sqlite_scanner: 3
+require tpcds: 16
+require tpch: 45
+require vacuum_rebuild_indexes: 1
+require windows: 3
+require-env LOCAL_EXTENSION_REPO: 12
+require-env RUN_EXTENSION_UPDATE_TEST: 1
+require-env TEST_PERSISTENT_SECRETS_AVAILABLE: 1
+require-env VALIDATE_TAGS: 3
+
+Partially skipped tests (19):
+mode skip "This optimization is currently disabled due to issues with rowgroup reordering": 1
+mode skip "node-handle ART does not yet unpin clean loaded fixed-size buffers": 1
+mode skip flaky: 4
+mode skip instable: 7
+mode skip unsupported: 6
+❌ ran tests: 9529 passed, 1 failed, 218 skipped (19 partially) in 127s
+
+reproduce all failed tests:
+build/reldebug/test/run '"CBO fixed UNION accepts more than two children and rejects recipe mismatches"'

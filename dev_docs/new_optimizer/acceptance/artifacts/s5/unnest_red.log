@@ -1,0 +1,24 @@
+Filters: [cbo_unnest]
+
+[0/1] (0%): CBO native UNNEST retains input columns with a zero budget
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO native UNNEST retains input columns with a zero budget
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:602
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:610: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+
+[1/1] (100%): CBO native UNNEST retains input columns with a zero budget took 0.080s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 2 | 1 passed | 1 failed
+

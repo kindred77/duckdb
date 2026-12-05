@@ -1,0 +1,25 @@
+[1/26] Updating .cache/clangd (reldebug)
+[2/26] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+FAILED: src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o 
+/usr/bin/c++ -DDUCKDB -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAIN_LIBRARY -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -MD -MT src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o -MF src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o.d -o src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/ub_duckdb_optimizer_cbo.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo.cpp: In member function ‘duckdb::hash_t duckdb::Memo::HashGroupExpression(const GroupExpression&) const’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo.cpp:588:79: error: ‘duckdb::idx_t duckdb::ProjectionIndex::index’ is private within this context
+  588 |                                 hash = CombineHash(hash, binding.column_index.index);
+      |                                                                               ^~~~~
+In file included from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/planner/column_binding.hpp:14,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/planner/logical_operator.hpp:14,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/native_operator_view.hpp:3,
+                 from /home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/optimizer/cbo/memo.hpp:7,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo.cpp:1:
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/common/projection_index.hpp:101:15: note: declared private here
+  101 |         idx_t index;
+      |               ^~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/optimizer/cbo/../../../../../src/optimizer/cbo/memo.cpp:588:79: note: field ‘duckdb::idx_t duckdb::ProjectionIndex::index’ can be accessed via ‘duckdb::idx_t duckdb::ProjectionIndex::GetIndexUnsafe() const’
+  588 |                                 hash = CombineHash(hash, binding.column_index.index);
+      |                                                                               ^~~~~
+      |                                                                               GetIndexUnsafe()
+[3/26] Building CXX object test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o
+[4/26] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[5/26] Building CXX object src/execution/physical_plan/CMakeFiles/duckdb_physical_plan.dir/ub_duckdb_physical_plan.cpp.o
+ninja: build stopped: subcommand failed.

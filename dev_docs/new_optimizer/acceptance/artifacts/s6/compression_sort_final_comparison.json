@@ -1,0 +1,146 @@
+{
+  "status": "local_diagnostic_complete",
+  "protocol_equal": true,
+  "sources_match_final_correctness_verification": true,
+  "nonempty_sort_costs_and_choices_unchanged_by_empty_order_fix": true,
+  "before": "dev_docs/new_optimizer/acceptance/artifacts/s6/compression_before_v2/summary.json",
+  "after": "dev_docs/new_optimizer/acceptance/artifacts/s6/compression_after_sort_final/summary.json",
+  "before_summary_sha256": "fb3ceacde9134ec514a7d142c7c311f340565bcd7dc4e4e27f60e485745f1373",
+  "after_summary_sha256": "558774115d4d1f0f20843ce5237bed20c07f01c3008e580857c6e2e20bdbf12d",
+  "before_misranks": 4,
+  "after_misranks": 0,
+  "cases": [
+    {
+      "case": {
+        "rows": 5,
+        "strings": 0
+      },
+      "before_choice": "plain",
+      "after_choice": "plain",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 0.118638,
+      "after_compressed_ms": 0.12483
+    },
+    {
+      "case": {
+        "rows": 50000,
+        "strings": 0
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "compressed",
+      "after_faster": "compressed",
+      "before_misrank": true,
+      "after_misrank": false,
+      "after_plain_ms": 4.258528,
+      "after_compressed_ms": 1.5118010000000002
+    },
+    {
+      "case": {
+        "rows": 500000,
+        "strings": 0
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "compressed",
+      "after_faster": "compressed",
+      "before_misrank": true,
+      "after_misrank": false,
+      "after_plain_ms": 45.411024499999996,
+      "after_compressed_ms": 24.267799500000002
+    },
+    {
+      "case": {
+        "rows": 5,
+        "strings": 2
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 0.13529449999999998,
+      "after_compressed_ms": 0.1483135
+    },
+    {
+      "case": {
+        "rows": 50000,
+        "strings": 2
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "compressed",
+      "after_faster": "compressed",
+      "before_misrank": true,
+      "after_misrank": false,
+      "after_plain_ms": 6.925019000000001,
+      "after_compressed_ms": 4.395830500000001
+    },
+    {
+      "case": {
+        "rows": 500000,
+        "strings": 2
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "compressed",
+      "after_faster": "compressed",
+      "before_misrank": true,
+      "after_misrank": false,
+      "after_plain_ms": 73.818194,
+      "after_compressed_ms": 51.931118
+    },
+    {
+      "case": {
+        "rows": 5,
+        "strings": 6
+      },
+      "before_choice": "plain",
+      "after_choice": "plain",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 0.1450275,
+      "after_compressed_ms": 0.16996899999999998
+    },
+    {
+      "case": {
+        "rows": 50000,
+        "strings": 6
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 12.425561,
+      "after_compressed_ms": 11.148587
+    },
+    {
+      "case": {
+        "rows": 500000,
+        "strings": 6
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 130.107916,
+      "after_compressed_ms": 118.82122000000001
+    }
+  ],
+  "limitations": [
+    "Fixed A/B execution times; auto choice is inspected, not timed end to end",
+    "Absolute times shift across runs; compare ranks using each run's frozen ABBA gate",
+    "Unresolved cases are not correct ranks or performance wins",
+    "Not full S6 acceptance; no subset-compression enumeration, full workload or platform/spill acceptance"
+  ]
+}

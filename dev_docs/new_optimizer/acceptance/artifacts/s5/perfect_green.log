@@ -1,0 +1,7 @@
+Filters: [cbo_perfect_aggregate]
+
+[0/1] (0%): CBO competes native perfect hash aggregation against hash aggregation
+[1/1] (100%): CBO competes native perfect hash aggregation against hash aggregation took 0.038s
+===============================================================================
+All tests passed (9 assertions in 1 test case)
+

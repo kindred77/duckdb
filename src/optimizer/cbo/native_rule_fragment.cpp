@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -8,10 +9,13 @@
 namespace duckdb {
 namespace {
 struct FragmentBudgetExhausted {};
+struct FragmentCoverageUnavailable {};
 
 bool OwnsFragmentOutputs(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
-	       type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	       type == LogicalOperatorType::LOGICAL_INTERSECT || type == LogicalOperatorType::LOGICAL_GET ||
+	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 }
 } // namespace
 
@@ -44,8 +48,16 @@ void NativeRuleFragment::ConsumeWork() {
 
 optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, const MemoBinding &binding,
                                                              SearchBudget &budget, idx_t maximum_nodes,
-                                                             idx_t maximum_depth) {
+                                                             idx_t maximum_depth, bool rewrite_scans,
+                                                             ExtractNodeCallback on_copy,
+                                                             bool preserve_partition_estimates) {
 	NativeRuleFragment result(memo, budget, maximum_nodes, maximum_depth);
+	result.rewrite_scans = rewrite_scans;
+	result.preserve_partition_estimates = preserve_partition_estimates;
+	if (binding.expression.IsValid()) {
+		result.root_partition_estimate = memo.GetPartitionEstimate(binding.expression);
+	}
+	result.on_extract = std::move(on_copy);
 	try {
 		idx_t nodes = 0;
 		auto copied = result.CopyNode(binding, 0, nodes);
@@ -59,6 +71,8 @@ optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, c
 		result.plan = std::move(copied.plan);
 		return result;
 	} catch (const FragmentBudgetExhausted &) {
+		return nullopt;
+	} catch (const FragmentCoverageUnavailable &) {
 		return nullopt;
 	}
 }
@@ -132,7 +146,29 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		throw InternalException("stale native rule fragment binding");
 	}
 	if (!binding.expression.IsValid()) {
-		throw NotImplementedException("Cannot copy an opaque group as a native rule fragment");
+		if (depth == 0) {
+			throw NotImplementedException("Cannot copy an opaque group as a native rule fragment root");
+		}
+		// This carrier exposes only the group's layout; it is never an executable empty relation.
+		auto representative = memo.GetRepresentativeExpressionId(binding.group);
+		auto &source_types = memo.GetOperatorSnapshot(representative).GetOperator().types;
+		auto slots =
+		    memo.GetGroupSlotMapping(binding.group, memo.GetExpressionGroup(representative), [&]() { ConsumeWork(); });
+		auto bindings = memo.GetOriginalOutputBindings(binding.group);
+		vector<LogicalType> types;
+		vector<idx_t> positions;
+		for (idx_t i = 0; i < slots.size(); i++) {
+			ConsumeWork();
+			types.push_back(source_types[slots[i]]);
+			positions.push_back(i);
+		}
+		auto carrier = make_uniq<LogicalEmptyResult>(types, bindings);
+		carrier->ResolveOperatorTypes();
+		boundaries.push_back({*carrier, binding.group, carrier->type, bindings, types});
+		return {std::move(carrier), std::move(positions)};
+	}
+	if (!mandatory && memo.GetPartitionedOrderSource(binding.expression).IsValid()) {
+		throw FragmentCoverageUnavailable();
 	}
 	auto owner = memo.GetExpressionGroup(binding.expression);
 	auto &snapshot = memo.GetOperatorSnapshot(binding.expression);
@@ -220,7 +256,9 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		positions.push_back(owner_positions[slot]);
 	}
 	if (node->children.empty()) {
-		boundaries.push_back({*node, owner, node->type, actual, node->types});
+		boundaries.push_back({*node, owner, node->type, actual, node->types, false,
+		                      rewrite_scans && node->type == LogicalOperatorType::LOGICAL_GET ? binding.expression
+		                                                                                      : GroupExpressionId()});
 	}
 	if (on_extract) {
 		auto bindings_before = node->GetColumnBindings();
@@ -235,6 +273,12 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			if (!node->types[i].EqualsIncludingCollation(types_before[i])) {
 				throw InternalException("Native extraction callback changed output types");
 			}
+		}
+	}
+	if (preserve_partition_estimates) {
+		auto estimate = memo.GetPartitionEstimate(binding.expression);
+		if (estimate) {
+			partition_nodes.push_back({*node, node->type, *estimate});
 		}
 	}
 	return {std::move(node), std::move(positions)};
@@ -261,6 +305,21 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 	if (!node || depth >= maximum_depth || ++nodes > maximum_nodes * 4) {
 		throw InvalidInputException("Native rule fragment result limit exceeded");
 	}
+	auto inherit_estimate = [&](CandidateExpressionId expression, optional_ptr<LogicalOperator> original,
+	                            LogicalOperatorType type) {
+		if (propagate_partition_to_scan) {
+			candidate.SetPartitionEstimate(expression, *root_partition_estimate, memo);
+		} else {
+			for (auto &entry : partition_nodes) {
+				ConsumeWork();
+				if (entry.node == original && entry.type == type) {
+					candidate.SetPartitionEstimate(expression, entry.estimate, memo);
+					break;
+				}
+			}
+		}
+		return NativeCandidateInput::NewExpression(expression);
+	};
 	for (auto &boundary : boundaries) {
 		ConsumeWork();
 		if (boundary.node == optional_ptr<LogicalOperator>(*node)) {
@@ -269,6 +328,13 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 				throw InternalException("Native pass changed a fragment boundary");
 			}
 			boundary.seen = true;
+			if (boundary.scan_source.IsValid()) {
+				optional_ptr<LogicalOperator> original = *node;
+				auto type = node->type;
+				auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
+				return inherit_estimate(candidate.AddScanExpression(std::move(captured.snapshot), boundary.scan_source),
+				                        original, type);
+			}
 			return NativeCandidateInput::ExistingGroup(boundary.group);
 		}
 	}
@@ -280,23 +346,37 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 			throw InternalException("Native pass left an empty fragment child");
 		}
 	}
+	optional_ptr<LogicalOperator> original = *node;
+	auto type = node->type;
 	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
 	vector<NativeCandidateInput> children;
 	for (auto &child : captured.children) {
 		children.push_back(CaptureNode(std::move(child), candidate, depth + 1, nodes));
 	}
-	return NativeCandidateInput::NewExpression(
-	    candidate.AddExpression(std::move(captured.snapshot), std::move(children)));
+	return inherit_estimate(candidate.AddExpression(std::move(captured.snapshot), std::move(children)), original, type);
 }
 
 optional<NativeCandidatePlan> NativeRuleFragment::CreateCandidatePlan() {
 	CheckCurrent();
 	try {
 		NativeCandidatePlan result;
+		if (rewrite_scans && root_partition_estimate) {
+			optional_ptr<LogicalOperator> current = *plan;
+			while (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
+				ConsumeWork();
+				current = *current->children[0];
+			}
+			propagate_partition_to_scan =
+			    current->type == LogicalOperatorType::LOGICAL_GET && current->children.empty();
+		}
 		idx_t nodes = 0;
 		auto root = CaptureNode(std::move(plan), result, 0, nodes);
 		if (!root.expression.IsValid()) {
 			throw InternalException("A fragment candidate root must contain a new expression");
+		}
+		if (root_partition_estimate &&
+		    result.GetRootSnapshot().GetOperator().type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+			result.SetPartitionEstimate(root.expression, *root_partition_estimate, memo);
 		}
 		for (auto &boundary : boundaries) {
 			if (!boundary.seen) {

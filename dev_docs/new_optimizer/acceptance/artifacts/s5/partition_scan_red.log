@@ -1,0 +1,24 @@
+Filters: [cbo_partition_scan]
+
+[0/1] (0%): CBO partition scan pushdown retains native range cardinalities
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO partition scan pushdown retains native range cardinalities
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1443
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1496: FAILED:
+  REQUIRE( pushed >= 2 )
+with expansion:
+  0 >= 2
+
+
+[1/1] (100%): CBO partition scan pushdown retains native range cardinalities took 0.062s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 5 | 4 passed | 1 failed
+

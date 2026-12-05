@@ -1,0 +1,11 @@
+[1/11] Building CXX object test/optimizer/CMakeFiles/test_cbo_sql_driver.dir/ub_test_cbo_sql_driver.cpp.o
+[2/11] Building CXX object test/optimizer/CMakeFiles/test_cbo_extraction.dir/ub_test_cbo_extraction.cpp.o
+[3/11] Building CXX object test/optimizer/CMakeFiles/test_cbo_native_rules.dir/ub_test_cbo_native_rules.cpp.o
+[4/11] Building CXX object test/optimizer/CMakeFiles/test_cbo_join_rules.dir/ub_test_cbo_join_rules.cpp.o
+[5/11] Building CXX object test/optimizer/CMakeFiles/test_cbo_rules.dir/ub_test_cbo_rules.cpp.o
+[6/11] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[7/11] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+[8/11] Linking CXX static library src/libduckdb_static.a
+[9/11] Linking CXX shared library src/libduckdb.so
+[10/11] Linking CXX executable test/block_allocator_fault_injection
+[11/11] Linking CXX executable test/unittest

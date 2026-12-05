@@ -6,7 +6,7 @@ namespace duckdb {
 
 class Binder;
 
-//! An owned, bounded match. Native passes must preserve its leaf operators unchanged.
+//! An owned, bounded match. Leaves are reused unless scan rewrites are explicitly enabled.
 class NativeRuleFragment {
 public:
 	//! Final extraction may wrap a selected node while preserving its output layout.
@@ -16,7 +16,9 @@ public:
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
 	NativeRuleFragment(NativeRuleFragment &&) = default;
 	static optional<NativeRuleFragment> CopyBinding(const Memo &memo, const MemoBinding &binding, SearchBudget &budget,
-	                                                idx_t maximum_nodes = 64, idx_t maximum_depth = 64);
+	                                                idx_t maximum_nodes = 64, idx_t maximum_depth = 64,
+	                                                bool rewrite_scans = false, ExtractNodeCallback on_copy = {},
+	                                                bool preserve_partition_estimates = false);
 	//! Extract a complete fixed logical selection as mandatory work after search.
 	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, GroupId root,
 	                                                      const std::function<GroupExpressionId(GroupId)> &select,
@@ -37,6 +39,7 @@ private:
 		vector<ColumnBinding> bindings;
 		vector<LogicalType> types;
 		bool seen = false;
+		GroupExpressionId scan_source;
 	};
 	struct CopiedNode {
 		unique_ptr<LogicalOperator> plan;
@@ -57,6 +60,16 @@ private:
 	idx_t maximum_nodes;
 	idx_t maximum_depth;
 	bool mandatory;
+	bool rewrite_scans = false;
+	bool preserve_partition_estimates = false;
+	optional<NativePartitionEstimate> root_partition_estimate;
+	bool propagate_partition_to_scan = false;
+	struct PartitionNode {
+		optional_ptr<LogicalOperator> node;
+		LogicalOperatorType type;
+		NativePartitionEstimate estimate;
+	};
+	vector<PartitionNode> partition_nodes;
 	ExtractNodeCallback on_extract;
 	unique_ptr<LogicalOperator> plan;
 	vector<Boundary> boundaries;

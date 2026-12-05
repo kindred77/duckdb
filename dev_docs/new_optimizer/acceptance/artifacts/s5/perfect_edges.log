@@ -1,0 +1,11 @@
+Filters: [cbo_perfect_aggregate]
+
+[0/5] (0%): CBO perfect hash cost accounts for unoccupied dense slots and initialization
+[1/5] (20%): CBO perfect hash cost accounts for unoccupied dense slots and initialization took 0.000s
+[2/5] (40%): CBO perfect hash recipe freezes native range statistics without changing Memo took 0.036s
+[3/5] (60%): CBO competes native perfect hash aggregation against hash aggregation took 0.022s
+[4/5] (80%): CBO perfect hash eligibility keeps sparse distinct and grouping sets on hash took 0.019s
+[5/5] (100%): CBO perfect hash winner executes ordered aggregate state after search destruction took 0.035s
+===============================================================================
+All tests passed (109 assertions in 5 test cases)
+

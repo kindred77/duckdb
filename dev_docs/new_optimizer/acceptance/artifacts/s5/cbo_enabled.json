@@ -1,0 +1,4 @@
+{
+  "description": "Run existing native SQL regression files through the enabled CBO capability gate.",
+  "on_init": "SET debug_enable_cbo=true;"
+}

@@ -1,0 +1,10 @@
+╭─ Top N ───────────────╮
+│ Top: 3                │
+│ Order By: k DESC      │
+│ ~3 rows               │
+╰───────────┬───────────╯
+╭─ Seq Scan ┴───────────╮
+│ Table: memory.main.t  │
+│ Type: Sequential Scan │
+│ ~10,000 rows          │
+╰───────────────────────╯

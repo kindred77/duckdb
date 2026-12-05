@@ -1,0 +1,11 @@
+Filters: test/optimizer/cbo/*
+
+[0/5] (0%): test/optimizer/cbo/physical_selection.test
+[1/5] (20%): test/optimizer/cbo/physical_selection.test took 0.048s
+[2/5] (40%): test/optimizer/cbo/aggregate_alternatives.test took 0.027s
+[3/5] (60%): test/optimizer/cbo/fixed_relations.test took 0.019s
+[4/5] (80%): test/optimizer/cbo/rule_semantics.test took 0.047s
+[5/5] (100%): test/optimizer/cbo/topn.test took 0.026s
+===============================================================================
+All tests passed (225 assertions in 5 test cases)
+

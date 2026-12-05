@@ -5,6 +5,12 @@
 namespace duckdb {
 
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry);
+void RegisterNativeSetOperationRules(NativeRuleRegistry &registry);
 void RegisterNativeJoinRules(NativeRuleRegistry &registry);
+void RegisterNativeTopNRules(NativeRuleRegistry &registry);
+void RegisterNativeScanRules(NativeRuleRegistry &registry);
+void RegisterNativeFilterRules(NativeRuleRegistry &registry);
+void RegisterNativeCompressionRules(NativeRuleRegistry &registry);
+void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry);
 
 } // namespace duckdb

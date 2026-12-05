@@ -1,8 +1,8 @@
 # DuckDB 新优化器专项
 
-- 日期：2026-12-04
+- 日期：2026-12-05
 - 工作分支：`cbo_20261204`
-- 状态：S0–S4 已完成有限范围验收；最新默认回归9486通过、218跳过（19部分），CBO202用例/3905断言。真实开发入口已接入且默认关闭；S5–S7未实施，尚非产品默认替换。
+- 状态：S0–S4 已完成有限范围验收；S5 实施中，换机检查点默认回归9553通过、218跳过（19部分），CBO269用例/15630断言；扩展规划兼容门仍有3项失败。S6 局部压缩排名诊断与成本修正进行中，完整产品/平台门未完成；S7 未启动；真实开发入口默认关闭，尚非产品默认替换。证据见 [S5 记录](acceptance/s5_coverage_integration.md)。
 - 文档归属：本目录是本专项设计、计划、评审及验收材料的统一存放位置。
 
 ## 阅读入口
@@ -22,6 +22,7 @@
 | [证据索引](acceptance/artifacts/s0/README.md) | 原始计划、profile、测试与构建身份、失败记录 |
 | [S1 验收](acceptance/s1_memo.md)、[执行记录](acceptance/s1_progress.md) | 原生 Memo、公开合同、往返与回归证据 |
 | [S2 验收](acceptance/s2_rules_search.md)、[S3 验收](acceptance/s3_properties_cost.md)、[S4 验收](acceptance/s4_native_physical.md) | 规则、上下文搜索及原生执行闭环证据 |
+| [S5/S6 执行计划](s5_s6_execution_plan.md)、[S5 覆盖记录](acceptance/s5_coverage_integration.md) | 后续完整覆盖、校准、入口切换与实际进展 |
 
 ## 已确认的方向
 
@@ -40,13 +41,13 @@ GPORCA 仅提供 Memo、匹配与变换调度、搜索、implementation、属性
 | S2 | 原生规则适配、候选提交与有界任务调度 | 已完成验收 |
 | S3 | 属性、统计、成本及上下文搜索 | 已完成验收 |
 | S4 | Implementation 到原生物理计划的可执行闭环 | 已完成有限范围验收；开发开关默认关闭 |
-| S5 | 规则/算子覆盖与全部规划入口接入 | 未启动 |
-| S6 | 成本校准、产品验收、默认切换与依赖清理 | 未启动 |
+| S5 | 规则/算子覆盖与全部规划入口接入 | 实施中；推进 TopN、聚合、普通 Join、UNNEST、扫描过滤及集合操作固定配方 |
+| S6 | 成本校准、产品验收、默认切换与依赖清理 | 局部排名校准进行中，完整验收未完成 |
 | S7 | 分布式规划合同验收及后续运行时工作边界 | 未启动 |
 
 ## 文档维护
 
-本机已按用户授权推进并验收至S4。持续记录见 [本机 S1–S4 推进](acceptance/s1_s4_progress.md)。本机 GPORCA 参考根为 `/home/kindred/mywork/projects/cpp/yihudb/optimizer`；旧 Windows 路径属于历史分析现场。
+本机已验收至S4，S5/S6 已实施部分增量；当前按用户换机要求暂停推进，新会话先读 [2026-12-05 交接文档](handoff_20261205.md)。历史记录见 [本机 S1–S4 推进](acceptance/s1_s4_progress.md)。本机 GPORCA 参考根为 `/home/kindred/mywork/projects/cpp/yihudb/optimizer`；旧 Windows 路径属于历史分析现场。
 
 架构约束以 `design.md` 为准，实施顺序和阶段状态以 `implementation_plan.md` 为准。本文件仅提供入口，不复制详细待办。实施后逐阶段在本目录的 `acceptance/` 中保存验收记录，在 `reviews/` 中保存评审；本轮不预建空的验收成果。
 

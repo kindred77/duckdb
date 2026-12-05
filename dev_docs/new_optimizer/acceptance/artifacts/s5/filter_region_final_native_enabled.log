@@ -1,0 +1,258 @@
+Filters: test/sql/setops/*,test/optimizer/setop_all_aggregate.test,test/optimizer/setop_all_aggregate_estimates.test,test/optimizer/setop_all_aggregate_correlated_collation.test,test/sql/filter/test_throwing_filter_pushdown.test,[multi_file_metadata],[source_cardinality_bounds],Multi-file wrapping*,Resolve partition columns for table functions without projection pushdown,test/optimizer/partitioned_execution_coverage.test,test/sql/copy/parquet/union_by_name_hive_partitioning.test,test/sql/copy/parquet/parquet_hive.test,test/sql/copy/parquet/parquet_hive_column_alias.test,test/sql/copy/parquet/parquet_union_by_name.test,test/sql/aggregate/aggregates/test_perfect_ht.test,test/sql/aggregate/group/perfect_hash_max_values.test,test/sql/aggregate/aggregates/test_order_by_aggregate.test,test/sql/aggregate/aggregates/test_filter_clause_sharing.test,test/sql/topn/test_top_n_lists.test,test/sql/topn/test_top_n_nulls_small.test,test/sql/types/list/recursive_unnest.test,test/sql/types/list/unnest_array.test,test/sql/types/list/unnest_null_empty.test,test/sql/join/full_outer/test_full_outer_join.test,test/sql/join/full_outer/test_full_outer_join_inequality.test
+
+[0/59] (0%): Parquet metadata survives consumption of the initial reader
+[1/59] (1%): Parquet metadata survives consumption of the initial reader took 0.042s
+[2/59] (3%): Parquet row group statistics survive consumption of the initial reader took 0.019s
+[3/59] (5%): Multi-file statistics use the live reader when union metadata has no statistics took 0.017s
+[4/59] (6%): Multi-file wrapping carries the wrapped reader's declared stability took 0.023s
+[5/59] (8%): Multi-file wrapping keeps execution-count-valued reader results correct took 0.029s
+[6/59] (10%): Parquet row bounds survive consuming the initial reader took 0.019s
+[7/59] (11%): Resolve partition columns for table functions without projection pushdown took 0.020s
+[8/59] (13%): test/sql/topn/test_top_n_nulls_small.test took 0.041s
+[9/59] (15%): test/sql/topn/test_top_n_lists.test took 0.033s
+[10/59] (16%): test/sql/aggregate/group/perfect_hash_max_values.test took 0.020s
+[11/59] (18%): test/sql/aggregate/aggregates/test_perfect_ht.test took 0.066s
+[12/59] (20%): test/sql/aggregate/aggregates/test_order_by_aggregate.test took 0.032s
+[13/59] (22%): test/sql/aggregate/aggregates/test_filter_clause_sharing.test took 0.304s
+[14/59] (23%): test/sql/join/full_outer/test_full_outer_join.test took 0.026s
+[15/59] (25%): test/sql/join/full_outer/test_full_outer_join_inequality.test took 0.022s
+[16/59] (27%): test/sql/setops/test_union_by_name.test took 0.042s
+[17/59] (28%): test/sql/setops/test_except.test took 0.025s
+[18/59] (30%): test/sql/setops/test_union_subquery.test took 0.021s
+[19/59] (32%): test/sql/setops/value_union.test took 0.027s
+1. test/sql/setops/compression_expression_collation.test:69
+================================================================================
+Wrong result in query! (test/sql/setops/compression_expression_collation.test:69)!
+================================================================================
+EXPLAIN (FORMAT JSON) SELECT s,rowid FROM l ORDER BY rowid;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+[
+    {
+        "name": "ORDER_BY",
+        "children": [
+            {
+                "name": "SEQ_SCAN",
+                "children": [],
+                "extra_info": {
+                    "Table": "memory.main.l",
+                    "Type": "Sequential Scan",
+                    "Projections": "",
+                    "Estimated Cardinality": "5"
+                }
+            }
+        ],
+        "extra_info": {
+            "Order By": "rowid ASC",
+            "Estimated Cardinality": "5"
+        }
+    }
+] <> <REGEX>:.*ORDER_BY.*__internal_compress_string.*__internal_decompress_string.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<REGEX>:.*ORDER_BY.*__internal_compress_string.*__internal_decompress_string.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	[
+    {
+        "name": "ORDER_BY",
+        "children": [
+            {
+                "name": "SEQ_SCAN",
+                "children": [],
+                "extra_info": {
+                    "Table": "memory.main.l",
+                    "Type": "Sequential Scan",
+                    "Projections": "",
+                    "Estimated Cardinality": "5"
+                }
+            }
+        ],
+        "extra_info": {
+            "Order By": "rowid ASC",
+            "Estimated Cardinality": "5"
+        }
+    }
+]
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/sql/setops/compression_expression_collation.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/setops/compression_expression_collation.test:69: FAILED:
+
+
+[20/59] (33%): test/sql/setops/compression_expression_collation.test took 0.038s
+[21/59] (35%): test/sql/setops/union_limit.test took 0.025s
+[22/59] (37%): test/sql/setops/test_union_staged_types.test took 0.041s
+[23/59] (38%): test/sql/setops/except_intersect_collation.test took 0.034s
+[24/59] (40%): test/sql/setops/union_order_by_expression.test took 0.030s
+[25/59] (42%): test/sql/setops/union_all_projection_pushdown.test took 0.041s
+[26/59] (44%): test/sql/setops/test_parallel_union.test_slow took 0.035s
+[27/59] (45%): test/sql/setops/test_joins_under_setops.test_slow took 0.036s
+[28/59] (47%): test/sql/setops/union_shared_scan.test took 0.020s
+[29/59] (49%): test/sql/setops/test_union_except_empty.test took 0.018s
+[30/59] (50%): test/sql/setops/union_pipeline.test took 0.026s
+[31/59] (52%): test/sql/setops/test_union_error.test took 0.018s
+[32/59] (54%): test/sql/setops/union_all_preserve_insertion_order.test_slow took 0.086s
+[33/59] (55%): test/sql/setops/test_union_all_by_name.test took 0.044s
+[34/59] (57%): test/sql/setops/except_intersect_semantics.test took 0.193s
+[35/59] (59%): test/sql/setops/test_pg_union.test took 0.090s
+[36/59] (61%): test/sql/setops/projection_expression_collation.test took 0.051s
+[37/59] (62%): test/sql/setops/test_nested_except.test took 0.021s
+[38/59] (64%): test/sql/setops/test_union_order.test took 0.017s
+[39/59] (66%): test/sql/setops/test_setops.test took 0.038s
+[40/59] (67%): test/sql/setops/setops_pushdown.test took 0.022s
+[41/59] (69%): test/sql/setops/union_aggregate.test took 0.027s
+[42/59] (71%): test/sql/setops/union_single_dedup.test took 0.026s
+[43/59] (72%): test/sql/setops/except_intersect_filter_equal_values.test took 0.085s
+[44/59] (74%): test/sql/setops/ambiguous_order_by.test took 0.018s
+[45/59] (76%): test/sql/setops/test_union_binding.test took 0.052s
+[46/59] (77%): test/sql/setops/test_full_outer_join_union.test took 0.041s
+[47/59] (79%): test/sql/setops/test_union_type_cast.test took 0.026s
+[48/59] (81%): test/sql/filter/test_throwing_filter_pushdown.test took 0.099s
+[49/59] (83%): test/sql/types/list/unnest_array.test took 0.018s
+[50/59] (84%): test/sql/types/list/recursive_unnest.test took 0.027s
+[51/59] (86%): test/sql/types/list/unnest_null_empty.test took 0.036s
+[52/59] (88%): test/sql/copy/parquet/union_by_name_hive_partitioning.test took 0.040s
+[53/59] (89%): test/sql/copy/parquet/parquet_union_by_name.test took 0.049s
+[54/59] (91%): test/sql/copy/parquet/parquet_hive_column_alias.test took 0.031s
+[55/59] (93%): test/sql/copy/parquet/parquet_hive.test took 0.072s
+2. test/optimizer/partitioned_execution_coverage.test:28
+================================================================================
+Wrong result in query! (test/optimizer/partitioned_execution_coverage.test:28)!
+================================================================================
+EXPLAIN SELECT i FROM test ORDER BY i ASC;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ ORDER_BY ──────────────╮
+│ Order By: i             │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ PROJECTION ────────────╮
+│ Expressions: i          │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ SEQ_SCAN ─┴────────────╮
+│ Table: memory.main.test │
+│ Type: Sequential Scan   │
+│ ~5,000,000 rows         │
+╰─────────────────────────╯
+ <> <REGEX>:.*UNION.*
+================================================================================
+Expected result:
+================================================================================
+logical_opt	<REGEX>:.*UNION.*
+
+================================================================================
+Actual result:
+================================================================================
+logical_opt	╭─ ORDER_BY ──────────────╮
+│ Order By: i             │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ PROJECTION ────────────╮
+│ Expressions: i          │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ SEQ_SCAN ─┴────────────╮
+│ Table: memory.main.test │
+│ Type: Sequential Scan   │
+│ ~5,000,000 rows         │
+╰─────────────────────────╯
+
+
+-------------------------------------------------------------------------------
+test/optimizer/partitioned_execution_coverage.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/partitioned_execution_coverage.test:28: FAILED:
+
+
+[56/59] (94%): test/optimizer/partitioned_execution_coverage.test took 0.349s
+[57/59] (96%): test/optimizer/setop_all_aggregate_estimates.test took 0.032s
+[58/59] (98%): test/optimizer/setop_all_aggregate_correlated_collation.test took 0.106s
+3. test/optimizer/setop_all_aggregate.test:43
+================================================================================
+Wrong result in query! (test/optimizer/setop_all_aggregate.test:43)!
+================================================================================
+EXPLAIN SELECT * FROM l EXCEPT ALL SELECT * FROM r;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ Projection ─────────────────────────────────────────────────────────────────────────────────────╮
+│ Projections: #0, #1                                                                              │
+│ ~9 rows                                                                                          │
+╰─────────────────────────────────────────────────┬────────────────────────────────────────────────╯
+╭─ Hash Join ─────────────────────────────────────┴────────────────────────────────────────────────╮
+│ Join Type: ANTI                                                                                  │
+│ Conditions: #0 IS NOT DISTINCT FROM #0, #1 IS NOT DISTINCT FROM #1, #2 IS NOT DISTINCT FROM #2   │
+│ ~9 rows                                                                                          │
+╰─────────────────────────────────────────────────┬────────────────────────────────────────────────╯
+                                                  ├─────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭─ Window ────────────────────────────────────────┴────────────────────────────────────────────────╮  ╭─ Window ────────────────────────────────────────┴────────────────────────────────────────────────╮
+│ Projections:                                                                                     │  │ Projections:                                                                                     │
+│ row_number() OVER (PARTITION BY #0, #1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) │  │ row_number() OVER (PARTITION BY #0, #1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) │
+│ ~9 rows                                                                                          │  │ ~8 rows                                                                                          │
+╰─────────────────────────────────────────────────┬────────────────────────────────────────────────╯  ╰─────────────────────────────────────────────────┬────────────────────────────────────────────────╯
+╭─ Seq Scan ──────────────────────────────────────┴────────────────────────────────────────────────╮  ╭─ Seq Scan ──────────────────────────────────────┴────────────────────────────────────────────────╮
+│ Table: memory.main.l                                                                             │  │ Table: memory.main.r                                                                             │
+│ Type: Sequential Scan                                                                            │  │ Type: Sequential Scan                                                                            │
+│ ~9 rows                                                                                          │  │ ~8 rows                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯  ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ <> <REGEX>:.*Unnest.*Unnest.*Group By.*Union.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<REGEX>:.*Unnest.*Unnest.*Group By.*Union.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	╭─ Projection ─────────────────────────────────────────────────────────────────────────────────────╮
+│ Projections: #0, #1                                                                              │
+│ ~9 rows                                                                                          │
+╰─────────────────────────────────────────────────┬────────────────────────────────────────────────╯
+╭─ Hash Join ─────────────────────────────────────┴────────────────────────────────────────────────╮
+│ Join Type: ANTI                                                                                  │
+│ Conditions: #0 IS NOT DISTINCT FROM #0, #1 IS NOT DISTINCT FROM #1, #2 IS NOT DISTINCT FROM #2   │
+│ ~9 rows                                                                                          │
+╰─────────────────────────────────────────────────┬────────────────────────────────────────────────╯
+                                                  ├─────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭─ Window ────────────────────────────────────────┴────────────────────────────────────────────────╮  ╭─ Window ────────────────────────────────────────┴────────────────────────────────────────────────╮
+│ Projections:                                                                                     │  │ Projections:                                                                                     │
+│ row_number() OVER (PARTITION BY #0, #1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) │  │ row_number() OVER (PARTITION BY #0, #1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) │
+│ ~9 rows                                                                                          │  │ ~8 rows                                                                                          │
+╰─────────────────────────────────────────────────┬────────────────────────────────────────────────╯  ╰─────────────────────────────────────────────────┬────────────────────────────────────────────────╯
+╭─ Seq Scan ──────────────────────────────────────┴────────────────────────────────────────────────╮  ╭─ Seq Scan ──────────────────────────────────────┴────────────────────────────────────────────────╮
+│ Table: memory.main.l                                                                             │  │ Table: memory.main.r                                                                             │
+│ Type: Sequential Scan                                                                            │  │ Type: Sequential Scan                                                                            │
+│ ~9 rows                                                                                          │  │ ~8 rows                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯  ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+-------------------------------------------------------------------------------
+test/optimizer/setop_all_aggregate.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/setop_all_aggregate.test:43: FAILED:
+
+
+[59/59] (100%): test/optimizer/setop_all_aggregate.test took 0.026s
+===============================================================================
+test cases:   59 |   56 passed | 3 failed
+assertions: 5039 | 5036 passed | 3 failed
+

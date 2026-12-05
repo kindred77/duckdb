@@ -1,0 +1,1 @@
+SET debug_enable_cbo=true;CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(1),(2); CREATE TABLE r(k INTEGER); INSERT INTO r VALUES(2);SELECT t.k,coalesce(r.k,-1) FROM t LEFT JOIN r ON t.k=r.k ORDER BY t.k;

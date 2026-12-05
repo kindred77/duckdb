@@ -1,0 +1,64 @@
+[
+    {
+        "name": "UNION",
+        "children": [
+            {
+                "name": "ORDER_BY",
+                "children": [
+                    {
+                        "name": "FILTER",
+                        "children": [
+                            {
+                                "name": "SEQ_SCAN",
+                                "children": [],
+                                "extra_info": {
+                                    "Table": "stats.main.split_stats",
+                                    "Type": "Sequential Scan",
+                                    "Projections": "",
+                                    "Estimated Cardinality": "5000000"
+                                }
+                            }
+                        ],
+                        "extra_info": {
+                            "Expression": "(k < 3932160)",
+                            "Estimated Cardinality": "1000000"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Order By": "k ASC",
+                    "Estimated Cardinality": "1000000"
+                }
+            },
+            {
+                "name": "ORDER_BY",
+                "children": [
+                    {
+                        "name": "FILTER",
+                        "children": [
+                            {
+                                "name": "SEQ_SCAN",
+                                "children": [],
+                                "extra_info": {
+                                    "Table": "stats.main.split_stats",
+                                    "Type": "Sequential Scan",
+                                    "Projections": "",
+                                    "Estimated Cardinality": "5000000"
+                                }
+                            }
+                        ],
+                        "extra_info": {
+                            "Expression": "((k >= 3932160) OR (k IS NULL))",
+                            "Estimated Cardinality": "1000000"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Order By": "k ASC",
+                    "Estimated Cardinality": "1000000"
+                }
+            }
+        ],
+        "extra_info": {}
+    }
+]

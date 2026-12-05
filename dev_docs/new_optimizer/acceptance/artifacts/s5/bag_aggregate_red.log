@@ -1,0 +1,24 @@
+Filters: [cbo_setop_aggregate]
+
+[0/1] (0%): CBO explores bag set operation aggregation over opaque child groups
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO explores bag set operation aggregation over opaque child groups
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1120
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1137: FAILED:
+  REQUIRE_FALSE( rules.GetCandidateRecords().empty() )
+with expansion:
+  !true
+
+
+[1/1] (100%): CBO explores bag set operation aggregation over opaque child groups took 0.032s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 3 | 2 passed | 1 failed
+

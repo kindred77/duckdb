@@ -1,0 +1,7 @@
+Filters: [cbo_scan_pushdown]
+
+[0/1] (0%): CBO parameter scan pushdown rebinds cached plans without freezing values
+[1/1] (100%): CBO parameter scan pushdown rebinds cached plans without freezing values took 0.033s
+===============================================================================
+All tests passed (14 assertions in 1 test case)
+

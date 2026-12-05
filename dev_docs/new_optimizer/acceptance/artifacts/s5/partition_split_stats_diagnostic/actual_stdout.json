@@ -1,0 +1,160 @@
+{
+    "io": {
+        "total_bytes_read": 262144,
+        "total_bytes_written": 0,
+        "total_read_operations": 1,
+        "total_read_time": 0.000023,
+        "total_write_operations": 0,
+        "total_write_time": 0.0
+    },
+    "operator": [
+        {
+            "extra_info": {},
+            "intermediate_rows": 0,
+            "intermediate_size_bytes": 0,
+            "name": "RESULT_COLLECTOR",
+            "timing": 0.0,
+            "type": "RESULT_COLLECTOR",
+            "children": [
+                {
+                    "extra_info": {},
+                    "intermediate_rows": 0,
+                    "intermediate_size_bytes": 0,
+                    "name": "EXPLAIN_ANALYZE",
+                    "timing": 0.00006629600000000002,
+                    "type": "EXPLAIN_ANALYZE",
+                    "children": [
+                        {
+                            "extra_info": {},
+                            "intermediate_rows": 0,
+                            "intermediate_size_bytes": 0,
+                            "name": "UNION",
+                            "timing": 0.0,
+                            "type": "UNION",
+                            "children": [
+                                {
+                                    "extra_info": {
+                                        "Order By": "k ASC",
+                                        "Estimated Cardinality": "1000000"
+                                    },
+                                    "intermediate_rows": 3932160,
+                                    "intermediate_size_bytes": 15728640,
+                                    "name": "ORDER_BY",
+                                    "timing": 0.036730140000000175,
+                                    "type": "ORDER_BY",
+                                    "children": [
+                                        {
+                                            "extra_info": {
+                                                "Expression": "(k < 3932160)",
+                                                "Estimated Cardinality": "1000000"
+                                            },
+                                            "intermediate_rows": 3932160,
+                                            "intermediate_size_bytes": 15728640,
+                                            "name": "FILTER",
+                                            "timing": 0.0026294259999999777,
+                                            "type": "FILTER",
+                                            "children": [
+                                                {
+                                                    "extra_info": {
+                                                        "Table": "stats.main.split_stats",
+                                                        "Type": "Sequential Scan",
+                                                        "Projections": "",
+                                                        "Estimated Cardinality": "5000000"
+                                                    },
+                                                    "intermediate_rows": 5000000,
+                                                    "intermediate_size_bytes": 20000000,
+                                                    "name": "SEQ_SCAN",
+                                                    "row_groups_scanned": 41,
+                                                    "rows_scanned": 5000000,
+                                                    "timing": 0.001855583,
+                                                    "total_row_groups_to_scan": 41,
+                                                    "type": "TABLE_SCAN"
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                },
+                                {
+                                    "extra_info": {
+                                        "Order By": "k ASC",
+                                        "Estimated Cardinality": "1000000"
+                                    },
+                                    "intermediate_rows": 1067840,
+                                    "intermediate_size_bytes": 4271360,
+                                    "name": "ORDER_BY",
+                                    "timing": 0.007938170999999999,
+                                    "type": "ORDER_BY",
+                                    "children": [
+                                        {
+                                            "extra_info": {
+                                                "Expression": "((k >= 3932160) OR (k IS NULL))",
+                                                "Estimated Cardinality": "1000000"
+                                            },
+                                            "intermediate_rows": 1067840,
+                                            "intermediate_size_bytes": 4271360,
+                                            "name": "FILTER",
+                                            "timing": 0.005315231,
+                                            "type": "FILTER",
+                                            "children": [
+                                                {
+                                                    "extra_info": {
+                                                        "Table": "stats.main.split_stats",
+                                                        "Type": "Sequential Scan",
+                                                        "Projections": "",
+                                                        "Estimated Cardinality": "5000000"
+                                                    },
+                                                    "intermediate_rows": 5000000,
+                                                    "intermediate_size_bytes": 20000000,
+                                                    "name": "SEQ_SCAN",
+                                                    "row_groups_scanned": 41,
+                                                    "rows_scanned": 5000000,
+                                                    "timing": 0.0016784820000000052,
+                                                    "total_row_groups_to_scan": 41,
+                                                    "type": "TABLE_SCAN"
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "optimizer": {
+        "deliminator": 8.01e-7
+    },
+    "parser": {
+        "total_time": 0.000041578
+    },
+    "physical_planner": {
+        "column_binding": 0.000002495,
+        "create_plan": 0.000028844,
+        "resolve_types": 4.2e-7,
+        "total_time": 0.001087056
+    },
+    "planner": {
+        "binding_time": 0.001403225,
+        "total_time": 0.001416981
+    },
+    "query": {
+        "cpu_time": 0.05621332900000015,
+        "sql": " EXPLAIN (ANALYZE, FORMAT JSON) SELECT k FROM split_stats ORDER BY k",
+        "total_intermediate_rows": 20000000,
+        "total_intermediate_size_bytes": 80000000,
+        "total_row_groups_scanned": 82,
+        "total_row_groups_to_scan": 82,
+        "total_rows_scanned": 10000000,
+        "total_time": 0.065974778
+    },
+    "system": {
+        "blocked_thread_time": 0.0,
+        "peak_buffer_memory": 33755136,
+        "peak_streaming_buffer_size": 0,
+        "peak_temp_dir_size": 0,
+        "total_bytes_spilled": 0,
+        "total_memory_allocated": 40370176
+    }
+}

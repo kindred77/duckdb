@@ -1,0 +1,25 @@
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp:136:13: error: variable or field ‘Verify’ declared void
+  136 | static void Verify(MaterializedQueryResult &result, idx_t rows, idx_t strings, int64_t inverse) {
+      |             ^~~~~~
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp:136:20: error: ‘MaterializedQueryResult’ was not declared in this scope
+  136 | static void Verify(MaterializedQueryResult &result, idx_t rows, idx_t strings, int64_t inverse) {
+      |                    ^~~~~~~~~~~~~~~~~~~~~~~
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp:136:45: error: ‘result’ was not declared in this scope
+  136 | static void Verify(MaterializedQueryResult &result, idx_t rows, idx_t strings, int64_t inverse) {
+      |                                             ^~~~~~
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp:136:59: error: expected primary-expression before ‘rows’
+  136 | static void Verify(MaterializedQueryResult &result, idx_t rows, idx_t strings, int64_t inverse) {
+      |                                                           ^~~~
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp:136:71: error: expected primary-expression before ‘strings’
+  136 | static void Verify(MaterializedQueryResult &result, idx_t rows, idx_t strings, int64_t inverse) {
+      |                                                                       ^~~~~~~
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp:136:88: error: expected primary-expression before ‘inverse’
+  136 | static void Verify(MaterializedQueryResult &result, idx_t rows, idx_t strings, int64_t inverse) {
+      |                                                                                        ^~~~~~~
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp: In function ‘int main(int, char**)’:
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp:221:41: error: ‘Verify’ was not declared in this scope
+  221 |                                         Verify(*result, rows, strings, inverse);
+      |                                         ^~~~~~
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp:237:41: error: ‘Verify’ was not declared in this scope
+  237 |                                         Verify(*result, rows, strings, inverse);
+      |                                         ^~~~~~

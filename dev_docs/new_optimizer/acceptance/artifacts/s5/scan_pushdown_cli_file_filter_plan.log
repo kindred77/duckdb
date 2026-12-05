@@ -1,0 +1,6 @@
+╭─ Read Parquet ────────────────╮
+│ Function: READ_PARQUET        │
+│ File Filters: region = 'west' │
+│ Scanning Files: 1/2           │
+│ ~5,000 rows                   │
+╰───────────────────────────────╯

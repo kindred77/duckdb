@@ -17,6 +17,8 @@ class MemoPattern {
 public:
 	static MemoPattern CreateGroupPattern();
 	static MemoPattern CreateJoinRegionPattern();
+	static MemoPattern CreateProjectionOrderPattern();
+	static MemoPattern CreateFilterRegionPattern();
 	bool IsFullySpecified() const;
 	static MemoPattern CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children = {});
 
@@ -24,6 +26,8 @@ private:
 	friend class NativeMemoMatcher;
 	bool group_leaf = true;
 	bool join_region = false;
+	bool projection_order = false;
+	bool filter_region = false;
 	bool allow_scan = false;
 	LogicalOperatorType type = LogicalOperatorType::LOGICAL_INVALID;
 	vector<MemoPattern> children;

@@ -5,6 +5,13 @@
 
 namespace duckdb {
 
+bool NativeRuleContext::OptimizerDisabled(OptimizerType type) const {
+	if (policy) {
+		return !policy->enabled || policy->disabled.count(type);
+	}
+	return optimizer.OptimizerDisabled(type);
+}
+
 NativeCandidateEmitter::NativeCandidateEmitter(SearchBudget &budget_p, GroupExpressionId source_p)
     : budget(budget_p), source(source_p) {
 }
@@ -110,9 +117,13 @@ bool NativeRuleSearch::ApplyRule(GroupId group, RuleId rule_id) {
 		return true;
 	}
 	NativeRuleContext context {optimizer, memo, budget};
+	if (policy) {
+		context.policy = *policy;
+	}
 	vector<NativeCandidateEmitter::Candidate> staged;
 	vector<vector<idx_t>> completed_bindings;
-	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS;
+	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
+	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS;
 	auto result =
 	    NativeRuleAdapter::EnumerateBindings(memo, group, rule.pattern, budget, [&](const MemoBinding &binding) {
 		    vector<idx_t> binding_key {rule_id.index};

@@ -1,0 +1,14 @@
+Formatting files listed in /tmp/duckdb-s5-partition-cover-format.txt
+src/include/duckdb/optimizer/cbo/native_candidate_plan.hpp
+src/include/duckdb/optimizer/cbo/memo.hpp
+src/include/duckdb/optimizer/cbo/native_rules.hpp
+src/include/duckdb/optimizer/partitioned_execution.hpp
+src/optimizer/partitioned_execution.cpp
+src/optimizer/cbo/native_candidate_plan.cpp
+src/optimizer/cbo/memo.cpp
+src/optimizer/cbo/native_rule_fragment.cpp
+src/optimizer/cbo/physical_candidate.cpp
+src/optimizer/cbo/native_partition_rules.cpp
+src/optimizer/cbo/cost_based_optimizer.cpp
+test/optimizer/cbo_memo.cpp
+test/optimizer/cbo_optimizer.cpp

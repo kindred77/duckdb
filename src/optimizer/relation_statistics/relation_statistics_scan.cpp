@@ -488,7 +488,8 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 }
 
 RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientContext &context,
-                                                        idx_t base_table_cardinality) {
+                                                        idx_t base_table_cardinality,
+                                                        optional_idx filtered_cardinality) {
 	RelationStats result;
 	result.cardinality = base_table_cardinality;
 	result.row_retention = base_table_cardinality == 0 ? 0 : 1;
@@ -546,7 +547,11 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			}
 		}
 	}
-	ApplyFilterEstimate(result, estimate);
+	if (filtered_cardinality.IsValid()) {
+		ApplyCardinality(result, filtered_cardinality.GetIndex());
+	} else {
+		ApplyFilterEstimate(result, estimate);
+	}
 	for (auto &column : result.columns) {
 		for (auto &entry : get.table_filters) {
 			if (ExpressionFilter::IsOptionalFilter(entry.Filter()) || entry.GetIndex() != column.binding.column_index) {
@@ -569,7 +574,8 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 }
 
 optional<RelationStats> RelationStatisticsHelper::ExtractFilterStats(LogicalFilter &filter,
-                                                                     const RelationStats &child_stats) {
+                                                                     const RelationStats &child_stats,
+                                                                     optional_idx filtered_cardinality) {
 	auto result = ProjectOutputStats(child_stats, filter);
 	if (!result) {
 		return {};
@@ -580,7 +586,11 @@ optional<RelationStats> RelationStatisticsHelper::ExtractFilterStats(LogicalFilt
 	for (auto &expression : filter.expressions) {
 		estimate.Combine(EstimateFilterRows(child_stats.cardinality, *expression, columns, bindings));
 	}
-	ApplyFilterEstimate(*result, estimate);
+	if (filtered_cardinality.IsValid()) {
+		ApplyCardinality(*result, filtered_cardinality.GetIndex());
+	} else {
+		ApplyFilterEstimate(*result, estimate);
+	}
 	for (auto &column : result->columns) {
 		for (auto &expression : filter.expressions) {
 			ApplyDirectFilterDomain(column, *expression, column.binding);

@@ -13,6 +13,7 @@ struct NativePhysicalCandidateRecipe {
 	idx_t memo_version;
 	idx_t estimated_cardinality;
 	vector<BoundOrderByNode> enforced_keys;
+	vector<shared_ptr<const BaseStatistics>> group_statistics;
 };
 
 //! Query-local fixed native implementations. Registration never constructs a physical operator.

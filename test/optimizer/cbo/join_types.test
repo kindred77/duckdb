@@ -1,0 +1,120 @@
+# name: test/optimizer/cbo/join_types.test
+# description: Native CBO outer semi anti and mark joins preserve duplicates and NULL semantics
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE cj_left(k INTEGER,s VARCHAR);
+
+statement ok
+INSERT INTO cj_left VALUES(1,'a'),(2,'b'),(2,'b2'),(NULL,'n');
+
+statement ok
+CREATE TABLE cj_right(k INTEGER,t VARCHAR);
+
+statement ok
+INSERT INTO cj_right VALUES(2,'x'),(2,'y'),(3,'z'),(NULL,'q');
+
+query ITT
+SELECT l.k,l.s,r.t FROM cj_left l LEFT JOIN cj_right r ON l.k=r.k ORDER BY l.k,l.s,r.t;
+----
+1	a	NULL
+2	b	x
+2	b	y
+2	b2	x
+2	b2	y
+NULL	n	NULL
+
+query ITT
+SELECT r.k,l.s,r.t FROM cj_left l RIGHT JOIN cj_right r ON l.k=r.k ORDER BY r.k,l.s,r.t;
+----
+2	b	x
+2	b	y
+2	b2	x
+2	b2	y
+3	NULL	z
+NULL	NULL	q
+
+query TT
+SELECT l.s,r.t FROM cj_left l FULL OUTER JOIN cj_right r ON l.k=r.k ORDER BY l.s,r.t;
+----
+a	NULL
+b	x
+b	y
+b2	x
+b2	y
+n	NULL
+NULL	q
+NULL	z
+
+query I
+SELECT l.k FROM cj_left l SEMI JOIN cj_right r ON l.k=r.k ORDER BY l.k;
+----
+2
+2
+
+query I
+SELECT l.k FROM cj_left l ANTI JOIN cj_right r ON l.k=r.k ORDER BY l.k;
+----
+1
+NULL
+
+query TT
+SELECT l.s,r.t FROM cj_left l LEFT JOIN cj_right r ON l.k IS NOT DISTINCT FROM r.k ORDER BY l.s,r.t;
+----
+a	NULL
+b	x
+b	y
+b2	x
+b2	y
+n	q
+
+query II
+SELECT k,(k IN (SELECT k FROM cj_right))::INTEGER FROM cj_left ORDER BY k;
+----
+1	NULL
+2	1
+2	1
+NULL	NULL
+
+statement ok
+CREATE TABLE cj_empty(k INTEGER);
+
+query II
+SELECT l.k,r.k FROM cj_left l LEFT JOIN cj_empty r ON l.k=r.k ORDER BY l.k;
+----
+1	NULL
+2	NULL
+2	NULL
+NULL	NULL
+
+statement ok
+INSERT INTO cj_empty VALUES(2);
+
+query II
+SELECT l.k,r.k FROM cj_left l LEFT JOIN cj_empty r ON l.k=r.k ORDER BY l.k;
+----
+1	NULL
+2	2
+2	2
+NULL	NULL
+
+statement ok
+SET debug_cbo_budget=0;
+
+query TT
+SELECT l.s,r.t FROM cj_left l FULL OUTER JOIN cj_right r ON l.k=r.k ORDER BY l.s,r.t;
+----
+a	NULL
+b	x
+b	y
+b2	x
+b2	y
+n	NULL
+NULL	q
+NULL	z
+
+statement ok
+RESET debug_cbo_budget;

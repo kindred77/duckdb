@@ -1,0 +1,52 @@
+{
+  "cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "[cbo]"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 4.57,
+    "summaries": [
+      "All tests passed (4032 assertions in 214 test cases)"
+    ]
+  },
+  "warnings": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "test/optimizer/cbo/*",
+      "--test-config",
+      "test/configs/warnings_as_errors.json"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 0.23,
+    "summaries": [
+      "All tests passed (225 assertions in 5 test cases)"
+    ]
+  },
+  "disabled": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "test/optimizer/cbo/*",
+      "--test-config",
+      "test/configs/disable_optimizer.json"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 0.21,
+    "summaries": [
+      "All tests passed (225 assertions in 5 test cases)"
+    ]
+  },
+  "native_topn_enabled": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "test/sql/topn/test_top_n_lists.test,test/sql/topn/test_top_n_nulls_small.test",
+      "--test-config",
+      "dev_docs/new_optimizer/acceptance/artifacts/s5/cbo_enabled.json"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 0.16,
+    "summaries": [
+      "All tests passed (292 assertions in 2 test cases)"
+    ]
+  }
+}

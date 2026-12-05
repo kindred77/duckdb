@@ -72,6 +72,8 @@ struct PlanProperties {
 	OrderSpec order;
 	DistributionSpec distribution;
 	RewindabilitySpec rewindability;
+	//! Native source batches with one value per requested column, independent of hash distribution.
+	vector<idx_t> single_value_partitions;
 	//! Required: available outer bindings. Derived: outer bindings actually used.
 	vector<CorrelatedColumn> correlations;
 	void Validate(const LocalTopology &topology) const;

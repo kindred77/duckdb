@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -142,6 +143,17 @@ private:
 		const auto &base_recipe = provider.GetRecipe(base.get().implementation);
 		logical->estimated_cardinality = base_recipe.estimated_cardinality;
 		logical->has_estimated_cardinality = true;
+		if (base_recipe.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
+			auto &aggregate = logical->Cast<LogicalAggregate>();
+			if (aggregate.groups.size() != base_recipe.group_statistics.size()) {
+				throw InternalException("Selected perfect hash group statistics mismatch");
+			}
+			aggregate.group_stats.clear();
+			for (auto &stats : base_recipe.group_statistics) {
+				budget.RecordMandatoryWork();
+				aggregate.group_stats.push_back(make_uniq<BaseStatistics>(stats->Copy()));
+			}
+		}
 		implementations.emplace(*logical, base_recipe.implementation);
 		for (auto it = enforcers.rbegin(); it != enforcers.rend(); ++it) {
 			budget.RecordMandatoryWork();

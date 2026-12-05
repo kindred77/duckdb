@@ -1,0 +1,24 @@
+Filters: [cbo_partitioned_aggregate]
+
+[0/1] (0%): CBO searches and executes native partitioned aggregation from Hive files
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO searches and executes native partitioned aggregation from Hive files
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:705
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:726: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+
+[1/1] (100%): CBO searches and executes native partitioned aggregation from Hive files took 0.040s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 3 | 2 passed | 1 failed
+

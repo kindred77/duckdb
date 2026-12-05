@@ -1,0 +1,9 @@
+Filters: [cbo_partitioned_aggregate]
+
+[0/3] (0%): CBO native single value batches are independent of hash distribution
+[1/3] (33%): CBO native single value batches are independent of hash distribution took 0.000s
+[2/3] (66%): CBO searches and executes native partitioned aggregation from Hive files took 0.056s
+[3/3] (100%): CBO copyable Parquet bind data retains source column statistics took 0.018s
+===============================================================================
+All tests passed (83 assertions in 3 test cases)
+

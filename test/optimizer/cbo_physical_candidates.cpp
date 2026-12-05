@@ -3,6 +3,10 @@
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 using namespace duckdb;
 
@@ -124,6 +128,70 @@ TEST_CASE("CBO native sort recipes enforce order without claiming rewind or remo
 	REQUIRE_FALSE(provider.GetSeedCandidate(group, required, remote, budget));
 	required.rewindability.mark_restore = true;
 	REQUIRE_FALSE(provider.GetSeedCandidate(group, required, {}, budget));
+	con.Rollback();
+}
+
+TEST_CASE("CBO sort cost responds to packed key width", "[cbo][cbo_physical_candidates]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sort_width AS SELECT i FROM range(1000) t(i)"));
+	con.BeginTransaction();
+	for (bool explicit_order : {false, true}) {
+		vector<double> cpu_costs;
+		for (auto type : {string("SMALLINT"), string("BIGINT")}) {
+			CAPTURE(explicit_order, type);
+			Memo memo;
+			auto group = BindCandidateQuery(con, memo,
+			                                "SELECT i::" + type + " k, i::" + type + " id FROM sort_width" +
+			                                    (explicit_order ? " ORDER BY k,id" : ""));
+			SearchBudget budget(*con.context, 100000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(group, budget);
+			if (!explicit_order) {
+				required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""},
+				                       {1, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
+				required.order.scope = PropertyScope::GLOBAL;
+			}
+			SearchEngine engine(memo, statistics, budget, provider);
+			auto result = engine.Optimize(group, required);
+			REQUIRE(result.best);
+			REQUIRE(result.best->enforcer == !explicit_order);
+			REQUIRE(result.best->properties.Satisfies(required, LocalTopology()));
+			REQUIRE(result.best->children.size() == 1);
+			cpu_costs.push_back(result.best->cost.cpu_work - result.best->children[0]->cost.cpu_work);
+		}
+		REQUIRE(cpu_costs[0] < cpu_costs[1]);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO empty order preserves the native pass through plan", "[cbo][cbo_physical_candidates]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT 42 x");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto order = make_uniq<LogicalOrder>(vector<BoundOrderByNode>());
+	order->children.push_back(std::move(planner.plan));
+	order->ResolveOperatorTypes();
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(std::move(order));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto seed = engine.CreateIncumbent(group, required);
+	REQUIRE(seed);
+	REQUIRE(seed->children.size() == 1);
+	REQUIRE(seed->cost.total == seed->children[0]->cost.total);
+	REQUIRE(seed->cost.startup == seed->children[0]->cost.startup);
+	REQUIRE(seed->cost.peak_memory_bytes == seed->children[0]->cost.peak_memory_bytes);
 	con.Rollback();
 }
 
@@ -448,5 +516,52 @@ TEST_CASE("CBO native comparison key work charges both input cardinalities", "[c
 			REQUIRE(candidate.cost.extra_cpu_work == 33);
 		}
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO perfect hash recipe freezes native range statistics without changing Memo",
+          "[cbo][cbo_physical_candidates][cbo_perfect_aggregate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_perfect(v BIGINT,k INTEGER); "
+	                          "INSERT INTO cp_perfect SELECT i,(i%4)-2 FROM range(10000) t(i)"));
+	con.BeginTransaction();
+	Memo memo;
+	BindCandidateQuery(con, memo, "SELECT sum(v),k FROM (SELECT v,k FROM cp_perfect) p GROUP BY k");
+	GroupExpressionId aggregate_id;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto id = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			aggregate_id = id;
+		}
+	}
+	REQUIRE(aggregate_id.IsValid());
+	const auto &aggregate = memo.GetOperatorSnapshot(aggregate_id).GetOperator().Cast<LogicalAggregate>();
+	REQUIRE(aggregate.group_stats.empty());
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto group = memo.GetExpressionGroup(aggregate_id);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	auto candidates = provider.GetCandidates(group, required, {}, budget);
+	REQUIRE(candidates.complete);
+	bool found = false;
+	for (auto &candidate : candidates.candidates) {
+		const auto &recipe = provider.GetRecipe(candidate.implementation);
+		if (recipe.implementation != NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
+			continue;
+		}
+		found = true;
+		REQUIRE(candidate.cost.allocated_groups == 8);
+		REQUIRE(candidate.cost.group_state_bytes > 1);
+		REQUIRE(recipe.group_statistics.size() == 1);
+		REQUIRE(NumericStats::Min(*recipe.group_statistics[0]) == Value::INTEGER(-2));
+		REQUIRE(NumericStats::Max(*recipe.group_statistics[0]) == Value::INTEGER(1));
+	}
+	REQUIRE(found);
+	REQUIRE(aggregate.group_stats.empty());
+	Settings::Set<PerfectHtThresholdSetting>(*con.context, SetScope::LOCAL, Value::INTEGER(1));
+	REQUIRE_THROWS_WITH(provider.GetVersion(), Catch::Contains("perfect hash threshold changed"));
 	con.Rollback();
 }

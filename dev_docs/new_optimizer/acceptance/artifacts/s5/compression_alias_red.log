@@ -1,0 +1,27 @@
+Filters: CBO deduplication preserves raw child layouts after equivalent inputs merge
+
+[0/1] (0%): CBO deduplication preserves raw child layouts after equivalent inputs merge
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO deduplication preserves raw child layouts after equivalent inputs merge
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:692
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:692: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"INTERNAL","exception_message":"Memo child output boundary
+  mismatch","stack_trace_pointers":"123716959901357;123716959901480;
+  123716959918069;123716932853024;123716937964260;123716937964771;
+  98999036881161;98999040984739;98999041148616;98999041269439;98999041272622;
+  98999021636544;123716914815434;123716914815627;98999021644549"}
+
+
+[1/1] (100%): CBO deduplication preserves raw child layouts after equivalent inputs merge took 0.001s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 1 | 1 failed
+

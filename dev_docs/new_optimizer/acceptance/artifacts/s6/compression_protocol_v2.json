@@ -1,0 +1,81 @@
+{
+  "purpose": "S6 exploratory two-candidate sort compression ranking diagnostic; not the full S6 product corpus or acceptance gate",
+  "frozen_utc": "2026-12-05T06:39:07.928520+00:00",
+  "probe_source_sha256": "cac6755e341a1a5624dff99879b6259beaf778765562e4d5b7e1693d99ff0ae6",
+  "settings": {
+    "threads": 1,
+    "memory_limit": "1GB",
+    "autoload_known_extensions": false,
+    "autoinstall_known_extensions": false,
+    "warnings_as_errors": true,
+    "max_execution_time_ms": 30000
+  },
+  "cases": [
+    {
+      "rows": 5,
+      "strings": 0
+    },
+    {
+      "rows": 50000,
+      "strings": 0
+    },
+    {
+      "rows": 500000,
+      "strings": 0
+    },
+    {
+      "rows": 5,
+      "strings": 2
+    },
+    {
+      "rows": 50000,
+      "strings": 2
+    },
+    {
+      "rows": 500000,
+      "strings": 2
+    },
+    {
+      "rows": 5,
+      "strings": 6
+    },
+    {
+      "rows": 50000,
+      "strings": 6
+    },
+    {
+      "rows": 500000,
+      "strings": 6
+    }
+  ],
+  "fixture": "k=(i*7919)%rows; id=i; payload j has width 2*j-1, zero-padded i%(10**width), NULL when i%(16+j)=0; ANALYZE after CTAS",
+  "query": "SELECT k,id,s1,...,sN FROM calibration ORDER BY k,id",
+  "candidate_A": "raw bound tree, zero optional quota, fixed original native ORDER",
+  "candidate_B": "explicit native compression alternative, then zero optional quota fixed construction",
+  "auto_candidate": "normal CBO with 300000 optional work; must have the same sort input width as A or B",
+  "correctness": "every warm and measured execution verifies all ordered keys, independently inverted row ids, payloads and NULLs; result collector verifies exact fixed root",
+  "quiet_seconds": 60,
+  "warmups_per_candidate_per_cohort": 2,
+  "warmup_order": "AABB",
+  "cohorts": 2,
+  "cycles": 7,
+  "measurement_order": "ABBA",
+  "execution_metric": "steady-clock prepared Execute plus blocking Collection materialization; excludes oracle verification and result destruction",
+  "planning_metric": "one bind/select/build wall sample per candidate; diagnostic only, not a planning regression comparison",
+  "noise": "max(MAD, absolute cohort median difference), conservatively over both candidates",
+  "difference_gate_ms": "max(10% of faster median, 2ms, 3*noise); unresolved below gate",
+  "limitations": [
+    "No latency profiler; profiled and unprofiled results are not mixed",
+    "RSS at result and cumulative process peak are not exclusive per-variant peaks",
+    "Buffer occupancy at result is not peak buffer memory",
+    "OS inblock/outblock counts are not bytes or spill metrics; spill not collected",
+    "No representative full S6 workload/platform/resource acceptance claim",
+    "Two-candidate oracle covers plain and all-eligible compression only; no subset-compression enumeration"
+  ],
+  "driver_sha256": "d107b29fd2e03bc76aba28ab566263f3436e80b681b6a3dfc30d103b65b1accd",
+  "preflight_note": "Preflight is excluded from performance samples; hashing was changed to streaming chunks before measurement to avoid inherited parent RSS contamination. Dataset, candidates, cycles and gates were unchanged.",
+  "freeze_complete_utc": "2026-12-05T06:57:30.279859+00:00",
+  "revision": 2,
+  "supersedes": "compression_protocol.json",
+  "revision_reason": "Outside-timer verification now builds ColumnDataRowCollection once per result; old GetValue rebuilt it for each cell (quadratic). The first measurement run was stopped and excluded. Workloads, candidates, cycles, order and gates unchanged."
+}

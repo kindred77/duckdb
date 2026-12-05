@@ -1,0 +1,7 @@
+Filters: CBO client executes the jointly selected aggregate alternative
+
+[0/1] (0%): CBO client executes the jointly selected aggregate alternative
+[1/1] (100%): CBO client executes the jointly selected aggregate alternative took 0.043s
+===============================================================================
+All tests passed (7 assertions in 1 test case)
+

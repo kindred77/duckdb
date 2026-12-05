@@ -2,12 +2,17 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 
 namespace duckdb {
 
@@ -21,13 +26,23 @@ static vector<unique_ptr<Expression>> CopyExpressions(const vector<unique_ptr<Ex
 
 void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &node) {
 	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+	case LogicalOperatorType::LOGICAL_UNNEST:
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
+		return;
+	case LogicalOperatorType::LOGICAL_TOP_N:
+		if (node.Cast<LogicalTopN>().dynamic_filter) {
+			throw NotImplementedException("Memo cannot snapshot live TopN filter state");
+		}
 		return;
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = node.Cast<LogicalGet>();
@@ -84,8 +99,27 @@ static BoundLimitNode CopyLimitNode(const BoundLimitNode &source) {
 unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren() const {
 	unique_ptr<LogicalOperator> result;
 	switch (node->type) {
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT: {
+		auto &source = node->Cast<LogicalSetOperation>();
+		auto setop = make_uniq<LogicalSetOperation>(source.table_index, source.column_count,
+		                                            vector<unique_ptr<LogicalOperator>> {}, source.type,
+		                                            source.setop_all, source.allow_out_of_order);
+		setop->comparison_types = source.comparison_types;
+		setop->correlated_column_count = source.correlated_column_count;
+		result = std::move(setop);
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		result = make_uniq<LogicalDummyScan>(node->Cast<LogicalDummyScan>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+		result = make_uniq<LogicalEmptyResult>(node->Cast<LogicalEmptyResult>().return_types,
+		                                       node->Cast<LogicalEmptyResult>().bindings);
+		break;
+	case LogicalOperatorType::LOGICAL_UNNEST:
+		result = make_uniq<LogicalUnnest>(node->Cast<LogicalUnnest>().unnest_index);
 		break;
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		result = make_uniq<LogicalProjection>(node->Cast<LogicalProjection>().table_index,
@@ -124,6 +158,17 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(
 		auto order = make_uniq<LogicalOrder>(std::move(orders));
 		order->projection_map = source.projection_map;
 		result = std::move(order);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_TOP_N: {
+		auto &source = node->Cast<LogicalTopN>();
+		vector<BoundOrderByNode> orders;
+		for (auto &order : source.orders) {
+			orders.push_back(order.Copy());
+		}
+		auto topn = make_uniq<LogicalTopN>(std::move(orders), source.limit, source.offset);
+		topn->unpruned_offset = source.unpruned_offset;
+		result = std::move(topn);
 		break;
 	}
 	case LogicalOperatorType::LOGICAL_LIMIT: {

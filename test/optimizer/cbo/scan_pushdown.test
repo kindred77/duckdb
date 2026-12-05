@@ -1,0 +1,92 @@
+# name: test/optimizer/cbo/scan_pushdown.test
+# description: Native CBO scan filtering preserves nested NULL error and parameter evaluation semantics
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE csp(k INTEGER,s VARCHAR,p STRUCT(a INTEGER),a INTEGER[]);
+
+statement ok
+INSERT INTO csp VALUES(1,'10',{'a':1},[1,2]),(2,'20',{'a':2},[3,NULL]),(99,'bad',NULL,[]),(NULL,NULL,{'a':2},NULL);
+
+query IT
+SELECT k,s FROM csp WHERE k>1 AND k<10;
+----
+2	20
+
+query I
+SELECT k FROM csp WHERE p.a=2 ORDER BY k NULLS FIRST;
+----
+NULL
+2
+
+query I
+SELECT k FROM csp WHERE list_contains(a,3);
+----
+2
+
+query I
+SELECT k FROM csp WHERE CASE WHEN k<10 THEN CAST(s AS INTEGER) ELSE 0 END>10;
+----
+2
+
+query I
+SELECT count(*) FROM csp WHERE k IS NOT DISTINCT FROM NULL;
+----
+1
+
+query I
+SELECT count(*) FROM csp WHERE k>10 AND k<10;
+----
+0
+
+statement error
+SELECT count(*) FROM csp WHERE CAST(s AS INTEGER)>10;
+----
+Conversion Error
+
+statement ok
+CREATE SEQUENCE csp_sequence;
+
+query I
+SELECT count(*) FROM csp WHERE nextval('csp_sequence')<=2;
+----
+2
+
+query I
+SELECT currval('csp_sequence');
+----
+4
+
+statement ok
+PREPARE csp_typed AS SELECT k FROM csp WHERE k>CAST($1 AS INTEGER) ORDER BY k;
+
+query I
+EXECUTE csp_typed(2);
+----
+99
+
+query I
+EXECUTE csp_typed(1);
+----
+2
+99
+
+query I
+EXECUTE csp_typed(NULL);
+----
+
+query I
+EXECUTE csp_typed(2);
+----
+99
+
+statement ok
+SET debug_cbo_budget=0;
+
+query IT
+SELECT k,s FROM csp WHERE k>1 AND k<10;
+----
+2	20

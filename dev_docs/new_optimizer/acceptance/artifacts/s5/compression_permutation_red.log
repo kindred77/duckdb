@@ -1,0 +1,24 @@
+Filters: CBO deduplication keeps reordered passthrough values distinct
+
+[0/1] (0%): CBO deduplication keeps reordered passthrough values distinct
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO deduplication keeps reordered passthrough values distinct
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:742
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:766: FAILED:
+  REQUIRE( extracted->expressions[0]->Cast<BoundColumnRefExpression>().Binding() == extracted->children[0]->GetColumnBindings()[1] )
+with expansion:
+  {?} == {?}
+
+
+[1/1] (100%): CBO deduplication keeps reordered passthrough values distinct took 0.000s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 1 | 1 failed
+

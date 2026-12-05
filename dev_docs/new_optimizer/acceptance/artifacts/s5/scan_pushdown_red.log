@@ -1,0 +1,116 @@
+Filters: test/sql/copy/parquet/parquet_hive.test,test/sql/copy/parquet/parquet_hive_column_alias.test
+
+[0/2] (0%): test/sql/copy/parquet/parquet_hive_column_alias.test
+1. test/sql/copy/parquet/parquet_hive_column_alias.test:44
+================================================================================
+Wrong result in query! (test/sql/copy/parquet/parquet_hive_column_alias.test:44)!
+================================================================================
+EXPLAIN SELECT a,b FROM read_parquet('duckdb_unittest_tempdir/7ba5b117-1604-4b79-81dd-8f3a6b3be958/test_sql_copy_parquet_parquet_hive_column_alias_test/aliased_hive/*/*.parquet') AS t(a,b) WHERE b=7;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ Projection ───────────╮
+│ Projections: a, b      │
+│ ~1 row                 │
+╰────────────┬───────────╯
+╭─ Filter ───┴───────────╮
+│ Expression: b = 7      │
+│ ~1 row                 │
+╰────────────┬───────────╯
+╭─ Read Parquet ─────────╮
+│ Function: READ_PARQUET │
+│ ~6 rows                │
+╰────────────────────────╯
+ <> <REGEX>:.*Scanning Files: 1/2.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<REGEX>:.*Scanning Files: 1/2.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	╭─ Projection ───────────╮
+│ Projections: a, b      │
+│ ~1 row                 │
+╰────────────┬───────────╯
+╭─ Filter ───┴───────────╮
+│ Expression: b = 7      │
+│ ~1 row                 │
+╰────────────┬───────────╯
+╭─ Read Parquet ─────────╮
+│ Function: READ_PARQUET │
+│ ~6 rows                │
+╰────────────────────────╯
+
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/sql/copy/parquet/parquet_hive_column_alias.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/copy/parquet/parquet_hive_column_alias.test:44: FAILED:
+
+
+[1/2] (50%): test/sql/copy/parquet/parquet_hive_column_alias.test took 0.042s
+2. test/sql/copy/parquet/parquet_hive.test:83
+================================================================================
+Wrong result in query! (test/sql/copy/parquet/parquet_hive.test:83)!
+================================================================================
+EXPLAIN select id, date from parquet_scan('/home/kindred/mywork/projects/cpp/duckdb/data/parquet-testing/hive-partitioning/different_order/*/*/test.parquet', HIVE_PARTITIONING=1, HIVE_TYPES_AUTOCAST=0) where date = '2013-01-01';
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ PROJECTION ────────────────────╮
+│ Projections: id, date           │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ FILTER ───────┴────────────────╮
+│ Expression: date = '2013-01-01' │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ PARQUET_SCAN ─┴────────────────╮
+│ Function: PARQUET_SCAN          │
+│ ~2 rows                         │
+╰─────────────────────────────────╯
+ <> <REGEX>:.*PARQUET_SCAN.*File Filters:.*date = '2013.*-01.*-01'.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<REGEX>:.*PARQUET_SCAN.*File Filters:.*date = '2013.*-01.*-01'.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	╭─ PROJECTION ────────────────────╮
+│ Projections: id, date           │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ FILTER ───────┴────────────────╮
+│ Expression: date = '2013-01-01' │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ PARQUET_SCAN ─┴────────────────╮
+│ Function: PARQUET_SCAN          │
+│ ~2 rows                         │
+╰─────────────────────────────────╯
+
+
+-------------------------------------------------------------------------------
+test/sql/copy/parquet/parquet_hive.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/copy/parquet/parquet_hive.test:83: FAILED:
+
+
+[2/2] (100%): test/sql/copy/parquet/parquet_hive.test took 0.034s
+===============================================================================
+test cases:  2 |  0 passed | 2 failed
+assertions: 59 | 57 passed | 2 failed
+

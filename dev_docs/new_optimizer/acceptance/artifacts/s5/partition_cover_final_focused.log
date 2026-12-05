@@ -1,0 +1,8 @@
+Filters: [cbo_partition_cover]
+
+[0/2] (0%): CBO range partition cover preserves ordered bags and null placement
+[1/2] (50%): CBO range partition cover preserves ordered bags and null placement took 0.041s
+[2/2] (100%): CBO partition covers reject invalid provenance and preserve atomic insertion took 0.147s
+===============================================================================
+All tests passed (128 assertions in 2 test cases)
+

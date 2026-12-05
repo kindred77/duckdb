@@ -1,0 +1,7 @@
+Filters: test/optimizer/partitioned_execution_coverage.test
+
+[0/1] (0%): test/optimizer/partitioned_execution_coverage.test
+[1/1] (100%): test/optimizer/partitioned_execution_coverage.test took 0.385s
+===============================================================================
+All tests passed (36 assertions in 1 test case)
+

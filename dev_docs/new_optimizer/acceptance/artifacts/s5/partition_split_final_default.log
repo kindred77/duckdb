@@ -1,0 +1,31 @@
+config: workers=8, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600.0, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 159s (218 skipped tests, 19 partially skipped tests)
+
+Skipped tests (218):
+require autocomplete: 80
+require block_size: 2
+require encodings: 1
+require exact_vector_size: 2
+require httpfs: 33
+require inet: 3
+require longdouble: 2
+require quack: 10
+require sqlite_scanner: 3
+require tpcds: 16
+require tpch: 45
+require vacuum_rebuild_indexes: 1
+require windows: 3
+require-env LOCAL_EXTENSION_REPO: 12
+require-env RUN_EXTENSION_UPDATE_TEST: 1
+require-env TEST_PERSISTENT_SECRETS_AVAILABLE: 1
+require-env VALIDATE_TAGS: 3
+
+Partially skipped tests (19):
+mode skip "This optimization is currently disabled due to issues with rowgroup reordering": 1
+mode skip "node-handle ART does not yet unpin clean loaded fixed-size buffers": 1
+mode skip flaky: 4
+mode skip instable: 7
+mode skip unsupported: 6
+ran tests: 9552 passed, 218 skipped (19 partially) in 159s

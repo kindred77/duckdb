@@ -1,0 +1,11 @@
+Filters: [cbo_partition_scan],[cbo_partition_split],[cbo_partition_cover]
+
+[0/5] (0%): CBO range partition cover preserves ordered bags and null placement
+[1/5] (20%): CBO range partition cover preserves ordered bags and null placement took 0.043s
+[2/5] (40%): CBO partition covers reject invalid provenance and preserve atomic insertion took 0.186s
+[3/5] (60%): CBO explores native ordered range splits under the optimizer policy took 0.147s
+[4/5] (80%): CBO partition scan pushdown retains native range cardinalities took 0.050s
+[5/5] (100%): CBO fixed range partitions restore hidden keys and execute repeatedly took 0.024s
+===============================================================================
+All tests passed (241 assertions in 5 test cases)
+

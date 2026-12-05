@@ -58,6 +58,9 @@ hash_t HashContextKey(const OptimizationContextKey &key) {
 		hash = MixContextHash(hash, Hash(column.depth));
 		hash = MixContextHash(hash, column.type.Hash());
 	}
+	for (auto slot : key.required.single_value_partitions) {
+		hash = MixContextHash(hash, Hash(slot));
+	}
 	auto &env = key.environment;
 	for (auto value :
 	     {key.statistics.session, key.statistics.transaction, key.statistics.query, key.statistics.parameters,
@@ -181,6 +184,9 @@ struct SearchEngine::State {
 		}
 		for (auto &order : required.order.keys) {
 			order.slot = remap(order.slot);
+		}
+		for (auto &slot : required.single_value_partitions) {
+			slot = remap(slot);
 		}
 		for (auto &slot : required.distribution.keys) {
 			slot = remap(slot);

@@ -2,6 +2,8 @@
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 
 #include "duckdb/common/types/hash.hpp"
@@ -11,7 +13,11 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 
 namespace duckdb {
 
@@ -205,6 +211,25 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
                                                    const std::function<void()> &check_interrupt) {
 	ResolveGroup(target);
 	candidate.GetRootSnapshot();
+	if (candidate.partitioned_order_source.IsValid()) {
+		if (candidate.partitioned_order_memo != optional_ptr<const Memo>(*this) ||
+		    candidate.partitioned_order_source.index >= expressions.size() ||
+		    candidate.partitioned_order_root.index != candidate.expressions.size() - 1 ||
+		    ResolveGroup(GetExpressionGroup(candidate.partitioned_order_source)) != ResolveGroup(target)) {
+			throw InvalidInputException("Native partition cover has a different Memo, target or changed root");
+		}
+	}
+	for (auto &expression : candidate.expressions) {
+		if (expression.partition_estimate) {
+			if (candidate.partition_statistics_memo != optional_ptr<const Memo>(*this)) {
+				throw InvalidInputException("Native partition estimate belongs to another Memo");
+			}
+			ResolveGroup(expression.partition_estimate->source);
+		}
+		if (expression.scan_source.IsValid() && expression.scan_source.index >= expressions.size()) {
+			throw InvalidInputException("Native scan candidate source is not in the source Memo");
+		}
+	}
 	if (candidate.expressions.size() > maximum_nodes) {
 		throw InvalidInputException("Memo candidate node limit exceeded");
 	}
@@ -265,7 +290,12 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				}
 			}
 			CheckDepthLimit(depth);
-			result = InsertGroupExpressionInternal(std::move(expression.snapshot), std::move(children));
+			auto partition_source = inserted.size() == candidate.partitioned_order_root.index
+			                            ? candidate.partitioned_order_source
+			                            : GroupExpressionId();
+			result =
+			    InsertGroupExpressionInternal(std::move(expression.snapshot), std::move(children),
+			                                  expression.scan_source, partition_source, expression.partition_estimate);
 			inserted.push_back(result.group);
 			depths.push_back(depth);
 		}
@@ -278,8 +308,10 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	}
 }
 
-MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot,
-                                                  vector<GroupId> children) {
+MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
+                                                  GroupExpressionId scan_source,
+                                                  GroupExpressionId partitioned_order_source,
+                                                  optional<NativePartitionEstimate> partition_estimate) {
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
 		throw InternalException("Memo child arity mismatch");
 	}
@@ -292,16 +324,73 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 			throw InternalException("Memo child output type mismatch");
 		}
 	}
+	idx_t source_occurrence = 0;
+	if (scan_source.IsValid()) {
+		if (scan_source.index >= expressions.size() || !children.empty() ||
+		    (snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET &&
+		     snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_EMPTY_RESULT)) {
+			throw InvalidInputException("Native scan candidate has an invalid source expression");
+		}
+		const auto &source = *expressions[scan_source.index];
+		if (source.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET || !source.children.empty() ||
+		    !source.occurrence) {
+			throw InvalidInputException("Native scan candidate source is not a leaf scan");
+		}
+		const auto &original = source.snapshot->GetOperator().Cast<LogicalGet>();
+		if (source.snapshot->GetOutputBindings() != snapshot->GetOutputBindings() ||
+		    original.types != snapshot->GetOperator().types) {
+			throw InvalidInputException("Native scan candidate changes its source output layout");
+		}
+		if (snapshot->GetOperator().type == LogicalOperatorType::LOGICAL_GET) {
+			const auto &replacement = snapshot->GetOperator().Cast<LogicalGet>();
+			if (original.table_index != replacement.table_index || original.function != replacement.function ||
+			    original.returned_types != replacement.returned_types || original.names != replacement.names ||
+			    original.GetColumnIds() != replacement.GetColumnIds() ||
+			    original.projection_ids != replacement.projection_ids ||
+			    original.source_ordinality != replacement.source_ordinality ||
+			    original.ordinality_idx != replacement.ordinality_idx ||
+			    original.parameters != replacement.parameters ||
+			    original.named_parameters != replacement.named_parameters ||
+			    source.snapshot->GetOutputBindings() != snapshot->GetOutputBindings() ||
+			    original.types != replacement.types) {
+				throw InvalidInputException("Native scan candidate changes its source invocation or output layout");
+			}
+		}
+		source_occurrence = source.occurrence;
+	}
 	auto expression = make_uniq<GroupExpression>();
 	expression->snapshot = std::move(snapshot);
 	expression->children = std::move(children);
-	expression->occurrence = expression->snapshot->RequiresSeparateEvaluation() ? expressions.size() + 1 : 0;
+	expression->partitioned_order_source = partitioned_order_source;
+	expression->partition_estimate = partition_estimate;
+	expression->occurrence = source_occurrence
+	                             ? source_occurrence
+	                             : (expression->snapshot->RequiresSeparateEvaluation() ? expressions.size() + 1 : 0);
 	auto hash = HashGroupExpression(*expression);
 	auto bucket = index.find(hash);
 	if (bucket != index.end()) {
 		for (auto id : bucket->second) {
 			if (GroupExpressionsEqual(*expression, *expressions[id.index])) {
-				return {expressions[id.index]->group, id};
+				auto owner = expressions[id.index]->group;
+				const auto &bindings = expression->snapshot->GetOutputBindings();
+				if (groups[owner.index]->original_bindings == bindings) {
+					return {owner, id};
+				}
+				if (groups.size() >= maximum_nodes) {
+					throw InvalidInputException("Memo group limit exceeded");
+				}
+				// Equal normalized expressions share values, while their raw binding names can differ.
+				auto alias = make_uniq<Group>();
+				alias->parent = owner;
+				alias->original_bindings = bindings;
+				alias->types = expression->snapshot->GetOperator().types;
+				for (idx_t i = 0; i < alias->types.size(); i++) {
+					alias->parent_slots.push_back(i);
+				}
+				auto result = GroupId(groups.size());
+				groups.push_back(std::move(alias));
+				version++;
+				return {result, id};
 			}
 		}
 	}
@@ -426,10 +515,31 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		}
 	}
 	switch (left.type) {
+	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+		return left.Cast<LogicalEmptyResult>().bindings == right.Cast<LogicalEmptyResult>().bindings;
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT: {
+		auto &a = left.Cast<LogicalSetOperation>();
+		auto &b = right.Cast<LogicalSetOperation>();
+		if (a.table_index != b.table_index || a.column_count != b.column_count || a.setop_all != b.setop_all ||
+		    a.allow_out_of_order != b.allow_out_of_order || a.correlated_column_count != b.correlated_column_count ||
+		    a.comparison_types.size() != b.comparison_types.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < a.comparison_types.size(); i++) {
+			if (!a.comparison_types[i].EqualsIncludingCollation(b.comparison_types[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return left.Cast<LogicalProjection>().table_index == right.Cast<LogicalProjection>().table_index;
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return left.Cast<LogicalDummyScan>().table_index == right.Cast<LogicalDummyScan>().table_index;
+	case LogicalOperatorType::LOGICAL_UNNEST:
+		return left.Cast<LogicalUnnest>().unnest_index == right.Cast<LogicalUnnest>().unnest_index;
 	case LogicalOperatorType::LOGICAL_FILTER:
 		return left.Cast<LogicalFilter>().projection_map == right.Cast<LogicalFilter>().projection_map;
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
@@ -445,6 +555,20 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		auto &a = left.Cast<LogicalOrder>();
 		auto &b = right.Cast<LogicalOrder>();
 		if (a.projection_map != b.projection_map || a.orders.size() != b.orders.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < a.orders.size(); i++) {
+			if (a.orders[i].type != b.orders[i].type || a.orders[i].null_order != b.orders[i].null_order) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case LogicalOperatorType::LOGICAL_TOP_N: {
+		auto &a = left.Cast<LogicalTopN>();
+		auto &b = right.Cast<LogicalTopN>();
+		if (a.limit != b.limit || a.offset != b.offset || a.unpruned_offset != b.unpruned_offset ||
+		    a.orders.size() != b.orders.size()) {
 			return false;
 		}
 		for (idx_t i = 0; i < a.orders.size(); i++) {
@@ -486,6 +610,17 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 
 hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 	hash_t hash = CombineHash(static_cast<hash_t>(expression.snapshot->GetOperator().type), expression.occurrence);
+	if (expression.partitioned_order_source.IsValid()) {
+		hash = CombineHash(hash, expression.partitioned_order_source.index);
+	}
+	if (expression.partition_estimate) {
+		auto &estimate = *expression.partition_estimate;
+		hash = CombineHash(hash, estimate.source.index);
+		hash = CombineHash(hash, estimate.lower_rows);
+		hash = CombineHash(hash, estimate.upper_rows);
+		hash = CombineHash(hash, estimate.total_rows);
+		hash = CombineHash(hash, estimate.overlap_rows);
+	}
 	for (auto child : expression.children) {
 		hash = CombineHash(hash, ResolveGroup(child).index);
 	}
@@ -495,8 +630,30 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 			hash = CombineHash(hash, normalized->Cast<LogicalProjection>().table_index.index);
 		} else if (normalized->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
 			hash = CombineHash(hash, normalized->Cast<LogicalDummyScan>().table_index.index);
+		} else if (normalized->type == LogicalOperatorType::LOGICAL_UNNEST) {
+			hash = CombineHash(hash, normalized->Cast<LogicalUnnest>().unnest_index.index);
 		}
 		switch (normalized->type) {
+		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+			for (auto binding : normalized->Cast<LogicalEmptyResult>().bindings) {
+				hash = CombineHash(hash, binding.table_index.index);
+				hash = CombineHash(hash, binding.column_index.GetIndex());
+			}
+			break;
+		case LogicalOperatorType::LOGICAL_UNION:
+		case LogicalOperatorType::LOGICAL_EXCEPT:
+		case LogicalOperatorType::LOGICAL_INTERSECT: {
+			auto &setop = normalized->Cast<LogicalSetOperation>();
+			hash = CombineHash(hash, setop.table_index.index);
+			hash = CombineHash(hash, setop.column_count);
+			hash = CombineHash(hash, setop.setop_all);
+			hash = CombineHash(hash, setop.allow_out_of_order);
+			hash = CombineHash(hash, setop.correlated_column_count);
+			for (auto &type : setop.comparison_types) {
+				hash = CombineHash(hash, type.Hash());
+			}
+			break;
+		}
 		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 			auto &aggregate = normalized->Cast<LogicalAggregate>();
 			hash = CombineHash(hash, aggregate.group_index.index);
@@ -530,6 +687,16 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 			}
 			break;
 		}
+		case LogicalOperatorType::LOGICAL_TOP_N: {
+			auto &topn = normalized->Cast<LogicalTopN>();
+			hash = CombineHash(hash, topn.limit);
+			hash = CombineHash(hash, topn.offset);
+			for (auto &key : topn.orders) {
+				hash = CombineHash(hash, static_cast<hash_t>(key.type));
+				hash = CombineHash(hash, static_cast<hash_t>(key.null_order));
+			}
+			break;
+		}
 		case LogicalOperatorType::LOGICAL_LIMIT: {
 			auto &limit = normalized->Cast<LogicalLimit>();
 			for (auto item : {&limit.limit_val, &limit.offset_val}) {
@@ -552,7 +719,50 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 	return hash;
 }
 
+vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &expression) const {
+	auto bindings = expression.snapshot->GetOutputBindings();
+	switch (expression.snapshot->GetOperator().type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_GET:
+	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT:
+		return bindings;
+	default:
+		break;
+	}
+	column_binding_map_t<ColumnBinding> replacements;
+	for (idx_t i = 0; i < expression.children.size(); i++) {
+		auto actual = GetOutputBindings(expression.children[i]);
+		auto slots = GetOutputSlotMapping(expression.children[i]);
+		auto &original = expression.snapshot->GetChildOutputBindings()[i];
+		for (idx_t j = 0; j < original.size(); j++) {
+			auto value = actual[slots[j]];
+			auto inserted = replacements.emplace(original[j], value);
+			if (!inserted.second && inserted.first->second != value) {
+				throw InternalException("Ambiguous Memo output binding mapping");
+			}
+		}
+	}
+	for (auto &binding : bindings) {
+		auto found = replacements.find(binding);
+		if (found != replacements.end()) {
+			binding = found->second;
+		}
+	}
+	return bindings;
+}
+
 bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const {
+	if (bool(left.partition_estimate) != bool(right.partition_estimate) ||
+	    (left.partition_estimate && !(*left.partition_estimate == *right.partition_estimate))) {
+		return false;
+	}
+	if (left.partitioned_order_source != right.partitioned_order_source) {
+		return false;
+	}
 	if (left.occurrence || right.occurrence) {
 		return false;
 	}
@@ -564,7 +774,18 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 			return false;
 		}
 	}
-	return OperatorParametersEqual(*CopyOperatorWithRemappedInputs(left), *CopyOperatorWithRemappedInputs(right));
+	const auto &left_types = left.snapshot->GetOperator().types;
+	const auto &right_types = right.snapshot->GetOperator().types;
+	if (left_types.size() != right_types.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < left_types.size(); i++) {
+		if (!left_types[i].EqualsIncludingCollation(right_types[i])) {
+			return false;
+		}
+	}
+	return OperatorParametersEqual(*CopyOperatorWithRemappedInputs(left), *CopyOperatorWithRemappedInputs(right)) &&
+	       GetNormalizedOutputBindings(left) == GetNormalizedOutputBindings(right);
 }
 
 unique_ptr<LogicalOperator> Memo::ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining) const {
@@ -609,6 +830,8 @@ unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &e
 		auto mapped = replacement.find(binding);
 		if (mapped != replacement.end() && node->type != LogicalOperatorType::LOGICAL_PROJECTION &&
 		    node->type != LogicalOperatorType::LOGICAL_GET && node->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
+		    node->type != LogicalOperatorType::LOGICAL_UNION && node->type != LogicalOperatorType::LOGICAL_EXCEPT &&
+		    node->type != LogicalOperatorType::LOGICAL_INTERSECT &&
 		    node->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			binding = mapped->second;
 		}
@@ -694,9 +917,49 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(GroupId group, idx_t depth) con
 			                          child_summary.occurrences.end());
 		}
 		std::sort(result.occurrences.begin(), result.occurrences.end());
+		if (expression.partitioned_order_source.IsValid()) {
+			const auto &source = *expressions[expression.partitioned_order_source.index];
+			const auto &original = collect(source.children[0], level + 1).occurrences;
+			vector<idx_t> expected;
+			for (auto occurrence : original) {
+				if (expression.children.size() > maximum_nodes - expected.size()) {
+					throw InvalidInputException("Memo partition coverage occurrence limit exceeded");
+				}
+				expected.insert(expected.end(), expression.children.size(), occurrence);
+			}
+			if (expected != result.occurrences) {
+				throw InvalidInputException("Memo partition coverage changed evaluation occurrences");
+			}
+			result.occurrences = original;
+		}
 		return cache.emplace(current.index, std::move(result)).first->second;
 	};
 	return collect(group, depth).occurrences;
+}
+
+GroupExpressionId Memo::GetPartitionedOrderSource(GroupExpressionId expression) const {
+	GetOperatorSnapshot(expression);
+	return expressions[expression.index]->partitioned_order_source;
+}
+
+optional<NativePartitionEstimate> Memo::GetPartitionEstimate(GroupExpressionId expression) const {
+	for (idx_t depth = 0;; depth++) {
+		CheckDepthLimit(depth);
+		GetOperatorSnapshot(expression);
+		if (expressions[expression.index]->partition_estimate) {
+			return expressions[expression.index]->partition_estimate;
+		}
+		const auto &representative = GetRepresentativeExpression(GetExpressionGroup(expression));
+		if (representative.partition_estimate) {
+			return representative.partition_estimate;
+		}
+		auto type = representative.snapshot->GetOperator().type;
+		if (representative.children.size() != 1 ||
+		    (type != LogicalOperatorType::LOGICAL_PROJECTION && type != LogicalOperatorType::LOGICAL_ORDER_BY)) {
+			return nullopt;
+		}
+		expression = GetRepresentativeExpressionId(representative.children[0]);
+	}
 }
 
 vector<reference<const Expression>> Memo::CollectCorrelatedReferences(GroupId group) const {

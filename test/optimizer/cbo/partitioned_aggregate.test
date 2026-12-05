@@ -1,0 +1,119 @@
+# name: test/optimizer/cbo/partitioned_aggregate.test
+# description: Native CBO partitioned aggregation preserves Hive columns NULL filters grouping and side effects
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+COPY (SELECT * FROM (VALUES ('east',2024,1),('east',2024,NULL),('east',2025,3),('east',2025,4),('west',2024,5),('west',2024,6),(NULL,2024,7),(NULL,2024,NULL)) t(region,year,v)) TO '{TEST_DIR}/cbo_partitioned_s5' (FORMAT parquet,PARTITION_BY(region,year),OVERWRITE_OR_IGNORE);
+
+query TII
+SELECT region,sum(v),count(*) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) GROUP BY region ORDER BY region NULLS FIRST;
+----
+NULL	7	2
+east	8	4
+west	11	2
+
+query TIII
+SELECT region,year,sum(v),count(*) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) GROUP BY region,year ORDER BY region NULLS FIRST,year;
+----
+NULL	2024	7	2
+east	2024	1	2
+east	2025	7	2
+west	2024	11	2
+
+query TII
+SELECT region,sum(v),count(*) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) WHERE v>3 GROUP BY region ORDER BY region NULLS FIRST;
+----
+NULL	7	1
+east	4	1
+west	11	2
+
+query IIT
+SELECT sum(v),year,region FROM (SELECT v,year,region FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) WHERE region IS NOT NULL) p GROUP BY region,year ORDER BY year,region;
+----
+1	2024	east
+11	2024	west
+7	2025	east
+
+query TII
+SELECT region,count(DISTINCT v),sum(v) FILTER(WHERE v>3) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) GROUP BY region ORDER BY region NULLS FIRST;
+----
+NULL	1	7
+east	3	4
+west	2	11
+
+query TIT
+SELECT region,sum(v),list(v ORDER BY v NULLS FIRST) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) GROUP BY region ORDER BY region NULLS FIRST;
+----
+NULL	7	[NULL, 7]
+east	8	[NULL, 1, 3, 4]
+west	11	[5, 6]
+
+query TIII
+SELECT region,grouping(region),sum(v),count(*) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) GROUP BY GROUPING SETS((region),()) ORDER BY grouping(region),region NULLS FIRST;
+----
+NULL	0	7	2
+east	0	8	4
+west	0	11	2
+NULL	1	26	8
+
+query I
+SELECT count(*) FROM (SELECT region,sum(v) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) WHERE v<0 GROUP BY region) p;
+----
+0
+
+statement ok
+CREATE SEQUENCE cps_sequence;
+
+query I
+SELECT sum(total) FROM (SELECT region,sum(nextval('cps_sequence')) total FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) GROUP BY region) p;
+----
+36
+
+query I
+SELECT currval('cps_sequence');
+----
+8
+
+statement ok
+PREPARE cps_bound AS SELECT region,sum(v) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) WHERE v>$1 GROUP BY region ORDER BY region NULLS FIRST;
+
+query TI
+EXECUTE cps_bound(3);
+----
+NULL	7
+east	4
+west	11
+
+query TI
+EXECUTE cps_bound(6);
+----
+NULL	7
+
+statement ok
+COPY (SELECT * FROM (VALUES (1,'a'),(2,'b')) t(k,s)) TO '{TEST_DIR}/cps_union_a.parquet' (FORMAT parquet);
+
+statement ok
+COPY (SELECT * FROM (VALUES (3,99),(NULL,100)) t(k,extra)) TO '{TEST_DIR}/cps_union_b.parquet' (FORMAT parquet);
+
+query III
+SELECT k,count(s),sum(extra) FROM read_parquet(['{TEST_DIR}/cps_union_a.parquet','{TEST_DIR}/cps_union_b.parquet'],union_by_name=true) GROUP BY k ORDER BY k NULLS FIRST;
+----
+NULL	0	100
+1	1	NULL
+2	1	NULL
+3	0	99
+
+statement ok
+SET debug_cbo_budget=0;
+
+query TII
+SELECT region,sum(v),count(*) FROM read_parquet('{TEST_DIR}/cbo_partitioned_s5/*/*/*.parquet',hive_partitioning=true) GROUP BY region ORDER BY region NULLS FIRST;
+----
+NULL	7	2
+east	8	4
+west	11	2

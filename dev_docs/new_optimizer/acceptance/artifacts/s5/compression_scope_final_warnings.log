@@ -1,0 +1,19 @@
+Filters: test/optimizer/cbo/*
+
+[0/13] (0%): test/optimizer/cbo/physical_selection.test
+[1/13] (7%): test/optimizer/cbo/physical_selection.test took 0.051s
+[2/13] (15%): test/optimizer/cbo/compression.test took 0.032s
+[3/13] (23%): test/optimizer/cbo/aggregate_alternatives.test took 0.038s
+[4/13] (30%): test/optimizer/cbo/unnest.test took 0.023s
+[5/13] (38%): test/optimizer/cbo/perfect_aggregate.test took 0.034s
+[6/13] (46%): test/optimizer/cbo/fixed_relations.test took 0.020s
+[7/13] (53%): test/optimizer/cbo/filter_region.test took 0.149s
+[8/13] (61%): test/optimizer/cbo/scan_pushdown.test took 0.030s
+[9/13] (69%): test/optimizer/cbo/partitioned_aggregate.test took 0.050s
+[10/13] (76%): test/optimizer/cbo/join_types.test took 0.030s
+[11/13] (84%): test/optimizer/cbo/rule_semantics.test took 0.045s
+[12/13] (92%): test/optimizer/cbo/setops.test took 0.039s
+[13/13] (100%): test/optimizer/cbo/topn.test took 0.028s
+===============================================================================
+All tests passed (845 assertions in 13 test cases)
+

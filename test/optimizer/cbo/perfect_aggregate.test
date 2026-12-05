@@ -1,0 +1,102 @@
+# name: test/optimizer/cbo/perfect_aggregate.test
+# description: Native CBO dense aggregation keeps NULL negative multiple and ordered groups correct
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE cpa(k INTEGER, j SMALLINT, v INTEGER);
+
+statement ok
+INSERT INTO cpa SELECT (i%4)-2,(i%3)::SMALLINT,i%11 FROM range(10000) t(i);
+
+statement ok
+INSERT INTO cpa VALUES(NULL,1,12),(-2,NULL,NULL),(NULL,NULL,NULL);
+
+query IIII
+SELECT k,sum(v),count(v),count(*) FROM cpa GROUP BY k ORDER BY k NULLS FIRST;
+----
+NULL	12	1	2
+-2	12497	2500	2501
+-1	12500	2500	2500
+0	12503	2500	2500
+1	12495	2500	2500
+
+query III
+SELECT k,j,count(*) FROM cpa GROUP BY k,j ORDER BY k NULLS LAST,j NULLS LAST;
+----
+-2	0	834
+-2	1	833
+-2	2	833
+-2	NULL	1
+-1	0	833
+-1	1	834
+-1	2	833
+0	0	833
+0	1	833
+0	2	834
+1	0	834
+1	1	833
+1	2	833
+NULL	1	1
+NULL	NULL	1
+
+query IIII
+SELECT k,count(DISTINCT v),sum(v) FILTER(WHERE v>5),count(*) FILTER(WHERE v IS NULL)
+FROM cpa GROUP BY k ORDER BY k NULLS FIRST;
+----
+NULL	1	12	1
+-2	11	9088	1
+-1	11	9089	0
+0	11	9096	0
+1	11	9087	0
+
+statement ok
+CREATE TABLE cpa_small(k INTEGER,v INTEGER);
+
+statement ok
+INSERT INTO cpa_small VALUES(-1,2),(-1,NULL),(-1,1),(0,7),(NULL,3),(NULL,NULL);
+
+query ITT
+SELECT k,list(v ORDER BY v NULLS FIRST),string_agg(v::VARCHAR,',' ORDER BY v DESC)
+FROM cpa_small GROUP BY k ORDER BY k NULLS FIRST;
+----
+NULL	[NULL, 3]	3
+-1	[NULL, 1, 2]	2,1
+0	[7]	7
+
+query III
+SELECT k,sum(v),count(*) FROM cpa_small GROUP BY GROUPING SETS((k),()) ORDER BY count(*),k;
+----
+0	7	1
+NULL	3	2
+-1	3	3
+NULL	13	6
+
+statement ok
+PREPARE cpa_bound AS SELECT k,sum(v) FROM cpa_small WHERE v>$1 GROUP BY k ORDER BY k NULLS FIRST;
+
+query II
+EXECUTE cpa_bound(1);
+----
+NULL	3
+-1	2
+0	7
+
+query II
+EXECUTE cpa_bound(6);
+----
+0	7
+
+statement ok
+SET debug_cbo_budget=0;
+
+query IIII
+SELECT k,sum(v),count(v),count(*) FROM cpa GROUP BY k ORDER BY k NULLS FIRST;
+----
+NULL	12	1	2
+-2	12497	2500	2501
+-1	12500	2500	2500
+0	12503	2500	2500
+1	12495	2500	2500

@@ -119,7 +119,8 @@ void PlanProperties::Validate(const LocalTopology &topology) const {
 
 bool PlanProperties::operator==(const PlanProperties &other) const {
 	return columns == other.columns && order == other.order && distribution == other.distribution &&
-	       rewindability == other.rewindability && correlations == other.correlations;
+	       rewindability == other.rewindability && single_value_partitions == other.single_value_partitions &&
+	       correlations == other.correlations;
 }
 
 void DerivedProperties::Validate(const LocalTopology &topology) const {
@@ -131,6 +132,11 @@ void DerivedProperties::Validate(const LocalTopology &topology) const {
 	for (auto &key : order.keys) {
 		if (!slots.count(key.slot)) {
 			throw InvalidInputException("Derived order refers to a missing output slot");
+		}
+	}
+	for (auto slot : single_value_partitions) {
+		if (!slots.count(slot)) {
+			throw InvalidInputException("Derived partition refers to a missing output slot");
 		}
 	}
 	for (auto slot : distribution.keys) {
@@ -155,7 +161,8 @@ bool DerivedProperties::Satisfies(const RequiredProperties &required, const Loca
 		}
 	}
 	return order.Satisfies(required.order) && distribution.Satisfies(required.distribution) &&
-	       rewindability.Satisfies(required.rewindability);
+	       rewindability.Satisfies(required.rewindability) &&
+	       (required.single_value_partitions.empty() || single_value_partitions == required.single_value_partitions);
 }
 
 PropertyEnforcement EnforceProperties(const RequiredProperties &required, const DerivedProperties &derived,
@@ -183,6 +190,7 @@ PropertyEnforcement EnforceProperties(const RequiredProperties &required, const 
 			}
 		}
 		result.enforcers.push_back(PropertyEnforcer::SORT);
+		result.properties.single_value_partitions.clear();
 		result.properties.order = required.order;
 		result.properties.rewindability = capabilities.sort_rewindability;
 	}
@@ -191,6 +199,7 @@ PropertyEnforcement EnforceProperties(const RequiredProperties &required, const 
 			return result;
 		}
 		result.enforcers.push_back(PropertyEnforcer::MATERIALIZE);
+		result.properties.single_value_partitions.clear();
 		result.properties.rewindability.rescan = true;
 		result.properties.rewindability.replay = true;
 	}

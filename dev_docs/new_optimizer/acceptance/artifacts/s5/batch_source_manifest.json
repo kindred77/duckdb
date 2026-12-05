@@ -1,0 +1,23 @@
+{
+  "base": "18f5b21a6aa3e381bbc7cf6701700bc86ad69254",
+  "sources": {
+    "src/execution/physical_plan/native_physical_plan_builder.cpp": "37e0f341e7f0681e9c15575964ffb518a706f4ca0374aa06f6c149449eaa95aa",
+    "src/include/duckdb/execution/native_physical_plan_builder.hpp": "3dfa56e51cbc8045b3e25382ac0818ac870cce09e75538e0cf5a31fcd2e05e64",
+    "src/include/duckdb/optimizer/cbo/cost_model.hpp": "14ebe494cd68d218741504664764539d9eb082f18cba8aba40cb34c18296c502",
+    "src/include/duckdb/optimizer/cbo/native_rules.hpp": "2ef13a39a65d57879dca14a2068b44863760229348fc573d18be951613a73d8a",
+    "src/optimizer/cbo/CMakeLists.txt": "58cca13034f8a4e96f7cf7e9c239085f4c9655accf9cc2972cf831927a085cbf",
+    "src/optimizer/cbo/cost_based_optimizer.cpp": "2d70bc3ad42fd04aaa5c7093f1d692603a34524ba4298ef433b52559bc1aecae",
+    "src/optimizer/cbo/cost_model.cpp": "5904d442d39fab5a4344518581990727acb2d50b25d906f8510561d77f672538",
+    "src/optimizer/cbo/memo.cpp": "8cbf230af504282a1d207d28b5f45d99458f8ed59345c22878788bcacbbf5072",
+    "src/optimizer/cbo/native_operator_view.cpp": "e9d3cf87b9eb0fa4d2edc4249400470ebdbd0d7b54890171006110ad8028b5ed",
+    "src/optimizer/cbo/native_topn_rules.cpp": "8f51d30c57a729939b94c98f74f5059da6710a66b2af8d98675c55f7ff9b9d41",
+    "src/optimizer/cbo/physical_candidate.cpp": "5e7d5eda8c6ae90697da876b18e4d00e00d88a3e2fc065045474bed4715d00b3",
+    "src/optimizer/cbo/statistics_provider.cpp": "d0a221c9d263eae168b17088cb8c214e9f5c98883b8e1e1604c35a9d123f9d7e",
+    "test/optimizer/cbo/fixed_relations.test": "a8cc166d856a148494079fe6f262b9b4a31bcbb93a5c85d0701811137d365b87",
+    "test/optimizer/cbo/topn.test": "065bee3cd5eab23b060d84f9e93a255ac714090e24b7d565af5c50f00852f086",
+    "test/optimizer/cbo_cost_search.cpp": "e1d474b477f5dbdbafc3bdb1db105c6f47d1d4182f7e5eef2d3b093e88e18b3b",
+    "test/optimizer/cbo_memo.cpp": "3b424b5d2ecc2a51e81fed8cb6b47a5d3bcec99a1af7cfbc162c43ecd69201ac",
+    "test/optimizer/cbo_optimizer.cpp": "0334ef62c5e012edf9c8b7852c9a61e2dbdf7cb285cdb8045e68a41f55f97718"
+  },
+  "binary_sha256": "39991da6df5564661c374dfd61b998cf9c933aa02dd00c1b4d8490823a8b2317"
+}

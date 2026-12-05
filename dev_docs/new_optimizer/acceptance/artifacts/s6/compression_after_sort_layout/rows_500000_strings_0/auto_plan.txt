@@ -1,0 +1,19 @@
+╭─ Projection ──────────────────────╮
+│ Projections: CAST(#0 AS BIGINT),  │
+│              CAST(#1 AS BIGINT)   │
+│ ~500,000 rows                     │
+╰─────────────────┬─────────────────╯
+╭─ Order By ──────┴─────────────────╮
+│ Order By: k ASC, id ASC           │
+│ ~500,000 rows                     │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Projections: CAST(#0 AS INTEGER), │
+│              CAST(#1 AS INTEGER)  │
+│ ~500,000 rows                     │
+╰─────────────────┬─────────────────╯
+╭─ Seq Scan ──────┴─────────────────╮
+│ Table: memory.main.calibration    │
+│ Type: Sequential Scan             │
+│ ~500,000 rows                     │
+╰───────────────────────────────────╯

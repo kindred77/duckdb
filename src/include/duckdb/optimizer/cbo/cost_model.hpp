@@ -15,9 +15,20 @@ enum class CostOperation : uint8_t {
 	HASH_JOIN,
 	NESTED_LOOP_JOIN,
 	HASH_AGGREGATE,
+	PERFECT_HASH_AGGREGATE,
+	PARTITIONED_AGGREGATE,
 	SORT,
+	TOP_N,
+	UNNEST,
+	UNION_ALL,
+	UNION_DISTINCT,
+	EXCEPT_ALL,
+	EXCEPT_DISTINCT,
+	INTERSECT_ALL,
+	INTERSECT_DISTINCT,
 	LIMIT,
-	MATERIALIZE
+	MATERIALIZE,
+	PASS_THROUGH
 };
 
 enum class CostRejection : uint8_t { NONE, CHILD, THREADS, MEMORY, UNKNOWN_MEMORY };
@@ -49,7 +60,13 @@ struct CostInput {
 	bool can_spill = false;
 	idx_t build_child = 1;
 	double groups = 0;
+	//! Dense perfect hash slots, including unoccupied entries.
+	double allocated_groups = 0;
+	double retained_rows = 0;
 	double group_state_bytes = 0;
+	//! Native packed sort layouts; zero key width uses the relation-width estimate.
+	double sort_key_bytes = 0;
+	double sort_payload_bytes = 0;
 	bool variable_state = false;
 	double fixed_memory_bytes = 0;
 	double extra_cpu_work = 0;

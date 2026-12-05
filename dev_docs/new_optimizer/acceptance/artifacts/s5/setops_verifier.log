@@ -1,0 +1,7 @@
+format 0 []
+diff 0 []
+cbo 1 []
+warnings 0 ['All tests passed (752 assertions in 11 test cases)']
+disabled 0 ['All tests passed (752 assertions in 11 test cases)']
+native_enabled 10 []
+default 1 ['❌ ran tests: 9529 passed, 1 failed, 218 skipped (19 partially) in 127s']

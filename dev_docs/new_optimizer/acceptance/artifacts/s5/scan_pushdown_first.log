@@ -1,0 +1,67 @@
+Filters: test/sql/copy/parquet/parquet_hive.test,test/sql/copy/parquet/parquet_hive_column_alias.test
+
+[0/2] (0%): test/sql/copy/parquet/parquet_hive_column_alias.test
+[1/2] (50%): test/sql/copy/parquet/parquet_hive_column_alias.test took 0.051s
+1. test/sql/copy/parquet/parquet_hive.test:196
+================================================================================
+Wrong result in query! (test/sql/copy/parquet/parquet_hive.test:196)!
+================================================================================
+EXPLAIN select a from parquet_scan('duckdb_unittest_tempdir/1f6cd069-3e1b-45e4-b578-2378941848a1/test_sql_copy_parquet_parquet_hive_test/hive_filters_2/*/*/*.parquet', HIVE_PARTITIONING=1, HIVE_TYPES_AUTOCAST=0) where c::INT > 500 and c::INT < 500;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ PROJECTION ──────────────────────────────────────────────╮
+│ Projections: a                                            │
+│ ~20 rows                                                  │
+╰─────────────────────────────┬─────────────────────────────╯
+╭─ FILTER ────────────────────┴─────────────────────────────╮
+│ Expression:                                               │
+│ (CAST(c AS INTEGER) > 500) AND (CAST(c AS INTEGER) < 500) │
+│ ~20 rows                                                  │
+╰─────────────────────────────┬─────────────────────────────╯
+╭─ PARQUET_SCAN ──────────────┴─────────────────────────────╮
+│ Function: PARQUET_SCAN                                    │
+│ ~100 rows                                                 │
+╰───────────────────────────────────────────────────────────╯
+ <> <REGEX>:.*EMPTY_RESULT.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	╭─ PROJECTION ──────────────────────────────────────────────╮
+│ Projections: a                                            │
+│ ~20 rows                                                  │
+╰─────────────────────────────┬─────────────────────────────╯
+╭─ FILTER ────────────────────┴─────────────────────────────╮
+│ Expression:                                               │
+│ (CAST(c AS INTEGER) > 500) AND (CAST(c AS INTEGER) < 500) │
+│ ~20 rows                                                  │
+╰─────────────────────────────┬─────────────────────────────╯
+╭─ PARQUET_SCAN ──────────────┴─────────────────────────────╮
+│ Function: PARQUET_SCAN                                    │
+│ ~100 rows                                                 │
+╰───────────────────────────────────────────────────────────╯
+
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/sql/copy/parquet/parquet_hive.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/copy/parquet/parquet_hive.test:196: FAILED:
+
+
+[2/2] (100%): test/sql/copy/parquet/parquet_hive.test took 0.073s
+===============================================================================
+test cases:   2 |   1 passed | 1 failed
+assertions: 120 | 119 passed | 1 failed
+

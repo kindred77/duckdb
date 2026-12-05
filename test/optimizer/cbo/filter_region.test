@@ -1,0 +1,122 @@
+# name: test/optimizer/cbo/filter_region.test
+# description: Native CBO relation filter candidates preserve boundaries, collations, errors and parameters
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE cfr_a AS SELECT i::INTEGER i FROM range(100) t(i);
+
+statement ok
+CREATE TABLE cfr_b AS SELECT i::INTEGER i FROM range(50) t(i);
+
+query I
+SELECT i FROM cfr_a WHERE i=7 INTERSECT ALL SELECT i FROM cfr_b;
+----
+7
+
+query I
+SELECT i FROM cfr_a INTERSECT ALL SELECT i FROM cfr_b WHERE i=7;
+----
+7
+
+query I
+SELECT * FROM (SELECT i FROM cfr_a EXCEPT SELECT i FROM cfr_b) t WHERE i=7;
+----
+
+query II
+SELECT count(*),sum(i) FROM (SELECT i FROM cfr_a EXCEPT ALL SELECT i FROM cfr_b) t WHERE i>=48;
+----
+50	3725
+
+query I rowsort
+SELECT * FROM (SELECT i FROM cfr_a UNION ALL SELECT i FROM cfr_b UNION ALL SELECT i FROM cfr_b) t WHERE i=7;
+----
+7
+7
+7
+
+query I
+SELECT i FROM cfr_a WHERE false INTERSECT ALL SELECT i FROM cfr_b;
+----
+
+query I
+SELECT i FROM cfr_a WHERE i=7 INTERSECT ALL SELECT i FROM cfr_b WHERE i=8;
+----
+
+statement ok
+CREATE TABLE cfr_s(s VARCHAR);
+
+statement ok
+INSERT INTO cfr_s VALUES('a'),('bad'),(NULL);
+
+query T
+SELECT * FROM (SELECT s COLLATE NOCASE s FROM cfr_s INTERSECT ALL SELECT 'A' COLLATE NOCASE) t WHERE hex(s)=hex('A');
+----
+
+query T
+SELECT * FROM (SELECT s COLLATE NOCASE s FROM cfr_s INTERSECT ALL SELECT 'A' COLLATE NOCASE) t WHERE s='a';
+----
+a
+
+query T
+SELECT * FROM (SELECT s COLLATE NOCASE s FROM cfr_s INTERSECT ALL SELECT 'A' COLLATE NOCASE) t WHERE hex(s)=hex('a');
+----
+a
+
+query T
+SELECT * FROM (SELECT s FROM cfr_s EXCEPT SELECT s FROM cfr_s WHERE s='bad') t WHERE s='a';
+----
+a
+
+query I
+SELECT cast(s AS INTEGER) FROM cfr_s WHERE false INTERSECT ALL SELECT 1;
+----
+
+statement error
+SELECT * FROM (SELECT cast(s AS INTEGER) x FROM cfr_s EXCEPT ALL SELECT 1) t WHERE x>0;
+----
+Conversion Error
+
+statement ok
+CREATE SEQUENCE cfr_seq;
+
+query I
+SELECT count(*) FROM (SELECT nextval('cfr_seq') k FROM cfr_a EXCEPT ALL SELECT i FROM cfr_b) t WHERE k>49;
+----
+51
+
+query I
+SELECT currval('cfr_seq');
+----
+100
+
+statement ok
+PREPARE cfr_p AS SELECT i FROM cfr_a WHERE i=CAST($1 AS INTEGER) INTERSECT ALL SELECT i FROM cfr_b;
+
+query I
+EXECUTE cfr_p(7);
+----
+7
+
+query I
+EXECUTE cfr_p(70);
+----
+
+query I
+EXECUTE cfr_p(NULL);
+----
+
+query I
+EXECUTE cfr_p(7);
+----
+7
+
+statement ok
+SET debug_cbo_budget=0;
+
+query I
+SELECT i FROM cfr_a WHERE i=7 INTERSECT ALL SELECT i FROM cfr_b;
+----
+7

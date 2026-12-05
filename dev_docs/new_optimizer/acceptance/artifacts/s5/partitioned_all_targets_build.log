@@ -1,0 +1,18 @@
+[1/18] Updating .cache/clangd (reldebug)
+[2/18] Linking CXX shared library extension/icu/icu.duckdb_extension
+[3/18] Linking CXX shared library extension/core_functions/core_functions.duckdb_extension
+[4/18] Linking CXX shared library extension/parquet/parquet.duckdb_extension
+[5/18] Linking CXX executable tools/plan_serializer
+[6/18] Linking CXX shared library extension/json/json.duckdb_extension
+[7/18] Linking CXX executable test/static_link_smoke
+[8/18] Linking CXX executable duckdb
+[9/18] Linking CXX executable test/static_link_explicit_smoke
+[10/18] Linking CXX shared library test/extension/debug_fs.duckdb_extension
+[11/18] Linking CXX shared library test/extension/loadable_extension_demo.duckdb_extension
+[12/18] Linking CXX shared library test/extension/loadable_grammar_extension_demo.duckdb_extension
+[13/18] Linking CXX shared library test/extension/loadable_dialect_extension_demo.duckdb_extension
+[14/18] Linking CXX shared library test/extension/explicit_extension_schema.duckdb_extension
+[15/18] Linking CXX shared library test/extension/explicit_extension_schema_alias.duckdb_extension
+[16/18] Linking CXX shared library test/extension/loadable_extension_demo_double.duckdb_extension
+[17/18] Linking CXX shared library test/extension/loadable_extension_optimizer_demo.duckdb_extension
+[18/18] repository

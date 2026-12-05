@@ -1,0 +1,35 @@
+Filters: [cbo_partition_split]
+
+[0/1] (0%): CBO explores native ordered range splits under the optimizer policy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO explores native ordered range splits under the optimizer policy
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1364
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1401: FAILED:
+  REQUIRE( found == expected )
+with expansion:
+  false == true
+
+-------------------------------------------------------------------------------
+CBO explores native ordered range splits under the optimizer policy
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1364
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1392: FAILED:
+  REQUIRE( rules.Explore() == (quota ? SchedulerResult::COMPLETED : SchedulerResult::BUDGET_EXHAUSTED) )
+with expansion:
+  0 == 1
+
+
+[1/1] (100%): CBO explores native ordered range splits under the optimizer policy took 0.157s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 9 | 7 passed | 2 failed
+

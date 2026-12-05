@@ -1,0 +1,204 @@
+{
+  "status": "passed",
+  "mode": "preflight",
+  "started_utc": "2026-12-05T06:57:31.851928+00:00",
+  "head": "18f5b21a6aa3e381bbc7cf6701700bc86ad69254",
+  "platform": "Linux-6.17.0-20-generic-x86_64-with-glibc2.39",
+  "logical_cpus": 16,
+  "cpu_affinity": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "cpu_model": "AMD Ryzen 7 8840U w/ Radeon 780M Graphics",
+  "fingerprints": {
+    "probe": "f1ba46429cffb4c2f689357915e8b457b93cc19d14187928a583d448cf89369b",
+    "library": "139e10087a1c046a6cafb253a3ecbd8a16e0870c4c1ce85c045d43322b9fb7bb",
+    "probe_source": "cac6755e341a1a5624dff99879b6259beaf778765562e4d5b7e1693d99ff0ae6",
+    "driver": "d107b29fd2e03bc76aba28ab566263f3436e80b681b6a3dfc30d103b65b1accd",
+    "protocol": "31137f826c7391f5d52c846a62452cae6eaf47f51b44eccb19d870d013aa519e",
+    "cmake_cache": "1631ce4b3d1f67f91d7738ff33b88ddc10daa4ea29ffb0e248c9a7b1abdfaef1"
+  },
+  "sources": {
+    "extension/parquet/read_single_parquet_file.cpp": "f6983e4c9ca80383848302a3c0cdff2a87cfce5182653af0adf4f0b4589070c5",
+    "src/common/multi_file/multi_file_reader.cpp": "46bc986ac7f041881430cdef49d3e624ed8e2bef92e01b5860ac0716d78b4fdc",
+    "src/common/multi_file/table_function_multi_file.cpp": "fc01ae96766765d76bf83a2c19dfb9073c6108d10d42898974d7aa7b65029577",
+    "src/execution/physical_plan/native_physical_plan_builder.cpp": "aec860432c55099ba71c8b29dc8c934c961dedd9cfdcca0f2c5e4ae5ffce1e53",
+    "src/execution/physical_plan/plan_aggregate.cpp": "d5e9de70e6bca3f58f6861171b4d9aa6f63ec9b196b327321455ad9afd4d02cb",
+    "src/include/duckdb/common/multi_file/table_function_multi_file.hpp": "8c9c148476202f5a3ac41e89e0e73baad75666d2cb5e6d906729656d4d961873",
+    "src/include/duckdb/execution/native_physical_plan_builder.hpp": "03a8b507c28aed83b581cabb4b4b9964140ef5b5dc3fe68ce794ebcbf5246e46",
+    "src/include/duckdb/execution/physical_plan_generator.hpp": "da289ff46863b3f7f3f88d8bdc4a4c9d6dc04fd470285351d22d3a824f5db70d",
+    "src/include/duckdb/optimizer/cbo/cost_model.hpp": "9b53dc5924da87f3c78e554c4619706ce2986fbf51727ee19a7e7a58c4844783",
+    "src/include/duckdb/optimizer/cbo/memo.hpp": "28e9a7718c6a2bc9b2f00c38e8395b337fd66ba27de86d01562614620e82c6db",
+    "src/include/duckdb/optimizer/cbo/native_candidate_plan.hpp": "206330c54cdf39a3648a9b17302a1c27e29ea24a938a69dc4a181f78db0ce5f4",
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp": "c36f9a92899229b73e36930001fbae364ea7f5b4e26677ec7e3353527a6fc487",
+    "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp": "7ecd2daf16505aaa267fe20586b9cd7c08e34a0d4da33a66999461d97f5240d7",
+    "src/include/duckdb/optimizer/cbo/native_rules.hpp": "9343911697c7e760e400a3ae29d32477ef4c25a65fd93851a43c423451319a56",
+    "src/include/duckdb/optimizer/cbo/physical_candidate.hpp": "7fa450133d7b20fcbfc2bbb9bf129959e1b9d08a8fef87cfff14ac7e39440783",
+    "src/include/duckdb/optimizer/cbo/properties.hpp": "b49b0c1b52dd38893b7a5d4a3982c6714ea1653955a2b89e66d0abbfbc4c33df",
+    "src/include/duckdb/optimizer/cbo/rule_registry.hpp": "9f9edfa8c07bf3046d30581774d15604c0139ffbaccc9970b6e3ab0cfb6e1fa2",
+    "src/include/duckdb/optimizer/compressed_materialization.hpp": "854cef5c89801973e2e792786179bcd75fb44230c62d1e067b6c09a244c99d05",
+    "src/include/duckdb/optimizer/set_operation_aggregate.hpp": "4e1885b591016bbe8f9ac07736966e64fa355b36795a031f6e3a00c9a607ac2f",
+    "src/optimizer/cbo/CMakeLists.txt": "a001886fc3d7564d791d62c0b57608c07243a232a807c503c59be063c3ba52a8",
+    "src/optimizer/cbo/cost_based_optimizer.cpp": "7960c0aaa8f09b80490c283e4e006dfab459070d547824bbec572b0a2f154615",
+    "src/optimizer/cbo/cost_model.cpp": "936e3ac4a5898d50dff7dfed38fdd0b7b47bfbbd9271436c1ae331aef15ca04c",
+    "src/optimizer/cbo/memo.cpp": "184840f92baea952d5f4c718fd5a4acc892ee33db15afd2cb7a849244483148f",
+    "src/optimizer/cbo/native_candidate_plan.cpp": "e28aefcbafbaa373ca0a8be25bca5895c72306b46333b8956c521c93b20ddb7c",
+    "src/optimizer/cbo/native_compression_rules.cpp": "021ada53dcec6dac9612e7d4a4716159f7188710eb6080fd73ad0feb65c96017",
+    "src/optimizer/cbo/native_filter_rules.cpp": "4f7322e3dd7661fadaacd37df6357c0722e6c771434647dfda9e0677e4ec7c82",
+    "src/optimizer/cbo/native_operator_view.cpp": "3a79427faf481008cdca40cb6e691968d053a70e9202ac686773b8ba99dfcb1a",
+    "src/optimizer/cbo/native_plan_selection.cpp": "214408a79066a97309425d3b22ffbe4136511cc40019fc2b40899f4878d1b4be",
+    "src/optimizer/cbo/native_rule_adapter.cpp": "3b651ce399b21400d3aa1584ecf0e510d4d907acaa1c4662f15269e509007101",
+    "src/optimizer/cbo/native_rule_fragment.cpp": "1adadd847db89d0d8cecbfd49159596a88ac214f818ef4d80757e739d9b1f141",
+    "src/optimizer/cbo/native_rules.cpp": "7c127a816e2449a1b106683151ff4454553a915f5e303069b1727e6abe4aa6bd",
+    "src/optimizer/cbo/native_scan_rules.cpp": "c90ef460977891732ddcebd5e60cdb6539b0637d27a054afab7d6e4e4b2d494c",
+    "src/optimizer/cbo/native_topn_rules.cpp": "44745a8eaf7de5750676fc7c0cd49c4ec3e17e060542be87e498d90de8f7bbc1",
+    "src/optimizer/cbo/physical_candidate.cpp": "acda535cd165c770fe8ac11b1e12617c33753e3f94936d3e541b68c1a72f3135",
+    "src/optimizer/cbo/properties.cpp": "4c992ce0097ec1067b08d516229afe30d13a5d56ab31856b61b44e1a3774537c",
+    "src/optimizer/cbo/rule_registry.cpp": "282c78da35eba80ba658cbab28b58d5802d3334792800123884d00eb4821d13d",
+    "src/optimizer/cbo/search_engine.cpp": "314bfc2849a86b42fb8d95c7356056c8ba00c2cbc2a79aa9f8964be582399461",
+    "src/optimizer/cbo/statistics_provider.cpp": "2ec5d454fbb9e71ff54c2302bb878df4e2d37393dd1082cf4925a817b16c83e0",
+    "src/optimizer/compressed_materialization.cpp": "edf103a9d3922ee0156c0467689e4409fb6ac08f71cb49d7afb4bf54ccc86292",
+    "src/optimizer/compressed_materialization/compress_comparison_join.cpp": "b7988d3b037ad0f2526f9bb7e4fb712ac0e9ecb7200e9862cba056fada147b6e",
+    "src/optimizer/set_operation_aggregate.cpp": "2b8baad9605354e92d320d5901a5cf7566ee9bd16509838477f97510347dd363",
+    "test/optimizer/cbo/compression.test": "0e54b861551403fb88b55e56e9137be576220a16915e6db9b7e55ae85acaee5c",
+    "test/optimizer/cbo/filter_region.test": "ef42e24b0a0e596d78ef6a0a4fbd713feed8014e55b15e541ee9fac980f56327",
+    "test/optimizer/cbo/fixed_relations.test": "a8cc166d856a148494079fe6f262b9b4a31bcbb93a5c85d0701811137d365b87",
+    "test/optimizer/cbo/join_types.test": "f72a0a55bd2e09437b6b78b12bf81b23e9a76f2461c1f5c69474bf2a61b87792",
+    "test/optimizer/cbo/partitioned_aggregate.test": "1d919337a22f3c9b9d6b985433fc37c1269558cc11d5b34e03bc6c1e6222787a",
+    "test/optimizer/cbo/perfect_aggregate.test": "0ad37eca2157f41e45585c62a346a01a4bde643a500caab14a3964fff35a5341",
+    "test/optimizer/cbo/scan_pushdown.test": "ae9e0b45feda6cfda2f67e87bae347841639cc1ffd8b676a5762743e118d170b",
+    "test/optimizer/cbo/setops.test": "12bb6391c040fff7c75a44455b0c720fe15a4a6dc5a46662e9be8bbddc3abefd",
+    "test/optimizer/cbo/topn.test": "5b74e6c9f0265dfdfc9bd8b3ed57c6be80608eaa3d5a2e82b53e358ab7489531",
+    "test/optimizer/cbo/unnest.test": "e680f7f01b589bff7ba28931bc04b9de9bfee38dbb4b23df72346c223035866b",
+    "test/optimizer/cbo_client.cpp": "a0b46bb9c834bdd6286295fd25f31ccbce844c8a53bc569349601e8f84eccd9e",
+    "test/optimizer/cbo_cost_search.cpp": "4dde65f107a6f545bac093ccbf179ef9c7e490fc6fec88c4c4b43cb5893b59ba",
+    "test/optimizer/cbo_fragments.cpp": "7649e46339ebff0d4fecc1d2c36fda8d4d0e5978929e85edf225b9c24b2fab6e",
+    "test/optimizer/cbo_memo.cpp": "c3fbd35f200e1c8253e6603e04970535b01a0197c0fe405eb8f3a7a3506ea5df",
+    "test/optimizer/cbo_optimizer.cpp": "afe2ba5a6e067b9925410d5fd1c969d566539bdf2c3fb885ab10a8f27d6e9542",
+    "test/optimizer/cbo_physical_candidates.cpp": "f7e153a0eb7a4fc40a47aa27668e7bfa4ac260aec5c44821183cf767c18b396f",
+    "test/optimizer/cbo_properties.cpp": "9528b4a7b9c842c56a594120966e526911f5644dbbfb4cfc06c99dd4ab475e75",
+    "test/optimizer/source_cardinality_bounds.cpp": "8a663f59cebd08021a7d28b28ee0b27e6618c723cb989d1c30c2570ab04e5745"
+  },
+  "protocol": {
+    "purpose": "S6 exploratory two-candidate sort compression ranking diagnostic; not the full S6 product corpus or acceptance gate",
+    "frozen_utc": "2026-12-05T06:39:07.928520+00:00",
+    "probe_source_sha256": "cac6755e341a1a5624dff99879b6259beaf778765562e4d5b7e1693d99ff0ae6",
+    "settings": {
+      "threads": 1,
+      "memory_limit": "1GB",
+      "autoload_known_extensions": false,
+      "autoinstall_known_extensions": false,
+      "warnings_as_errors": true,
+      "max_execution_time_ms": 30000
+    },
+    "cases": [
+      {
+        "rows": 5,
+        "strings": 0
+      },
+      {
+        "rows": 50000,
+        "strings": 0
+      },
+      {
+        "rows": 500000,
+        "strings": 0
+      },
+      {
+        "rows": 5,
+        "strings": 2
+      },
+      {
+        "rows": 50000,
+        "strings": 2
+      },
+      {
+        "rows": 500000,
+        "strings": 2
+      },
+      {
+        "rows": 5,
+        "strings": 6
+      },
+      {
+        "rows": 50000,
+        "strings": 6
+      },
+      {
+        "rows": 500000,
+        "strings": 6
+      }
+    ],
+    "fixture": "k=(i*7919)%rows; id=i; payload j has width 2*j-1, zero-padded i%(10**width), NULL when i%(16+j)=0; ANALYZE after CTAS",
+    "query": "SELECT k,id,s1,...,sN FROM calibration ORDER BY k,id",
+    "candidate_A": "raw bound tree, zero optional quota, fixed original native ORDER",
+    "candidate_B": "explicit native compression alternative, then zero optional quota fixed construction",
+    "auto_candidate": "normal CBO with 300000 optional work; must have the same sort input width as A or B",
+    "correctness": "every warm and measured execution verifies all ordered keys, independently inverted row ids, payloads and NULLs; result collector verifies exact fixed root",
+    "quiet_seconds": 60,
+    "warmups_per_candidate_per_cohort": 2,
+    "warmup_order": "AABB",
+    "cohorts": 2,
+    "cycles": 7,
+    "measurement_order": "ABBA",
+    "execution_metric": "steady-clock prepared Execute plus blocking Collection materialization; excludes oracle verification and result destruction",
+    "planning_metric": "one bind/select/build wall sample per candidate; diagnostic only, not a planning regression comparison",
+    "noise": "max(MAD, absolute cohort median difference), conservatively over both candidates",
+    "difference_gate_ms": "max(10% of faster median, 2ms, 3*noise); unresolved below gate",
+    "limitations": [
+      "No latency profiler; profiled and unprofiled results are not mixed",
+      "RSS at result and cumulative process peak are not exclusive per-variant peaks",
+      "Buffer occupancy at result is not peak buffer memory",
+      "OS inblock/outblock counts are not bytes or spill metrics; spill not collected",
+      "No representative full S6 workload/platform/resource acceptance claim",
+      "Two-candidate oracle covers plain and all-eligible compression only; no subset-compression enumeration"
+    ],
+    "driver_sha256": "d107b29fd2e03bc76aba28ab566263f3436e80b681b6a3dfc30d103b65b1accd",
+    "preflight_note": "Preflight is excluded from performance samples; hashing was changed to streaming chunks before measurement to avoid inherited parent RSS contamination. Dataset, candidates, cycles and gates were unchanged.",
+    "freeze_complete_utc": "2026-12-05T06:57:30.279859+00:00",
+    "revision": 2,
+    "supersedes": "compression_protocol.json",
+    "revision_reason": "Outside-timer verification now builds ColumnDataRowCollection once per result; old GetValue rebuilt it for each cell (quadratic). The first measurement run was stopped and excluded. Workloads, candidates, cycles, order and gates unchanged."
+  },
+  "cases": [
+    {
+      "case": {
+        "rows": 5,
+        "strings": 2
+      },
+      "wall_seconds": 0.16549881400715094,
+      "raw_sha256": "26e3390ede5f8f297a710934470ef1d74530a1e1b43bce88f0b0a6fce877d3ac",
+      "plain_cost": 51.78542172443681,
+      "compressed_cost": 141.80251156818682,
+      "auto_choice": "plain",
+      "auto_cost": 51.78542172443681,
+      "plain_width": 48,
+      "compressed_width": 7
+    }
+  ],
+  "limitations": [
+    "No latency profiler; profiled and unprofiled results are not mixed",
+    "RSS at result and cumulative process peak are not exclusive per-variant peaks",
+    "Buffer occupancy at result is not peak buffer memory",
+    "OS inblock/outblock counts are not bytes or spill metrics; spill not collected",
+    "No representative full S6 workload/platform/resource acceptance claim",
+    "Two-candidate oracle covers plain and all-eligible compression only; no subset-compression enumeration"
+  ],
+  "sources_unchanged": true,
+  "library_unchanged": true,
+  "probe_unchanged": true
+}

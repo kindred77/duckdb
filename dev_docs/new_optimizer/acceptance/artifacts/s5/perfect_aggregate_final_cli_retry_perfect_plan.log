@@ -1,0 +1,15 @@
+╭─ Perfect Hash Group By ───╮
+│ Groups: #0                │
+│ Aggregates: sum(#1),      │
+│             count_star()  │
+│ ~4 rows                   │
+╰─────────────┬─────────────╯
+╭─ Projection ┴─────────────╮
+│ Projections: k, v         │
+│ ~10,000 rows              │
+╰─────────────┬─────────────╯
+╭─ Seq Scan ──┴─────────────╮
+│ Table: memory.main.pa     │
+│ Type: Sequential Scan     │
+│ ~10,000 rows              │
+╰───────────────────────────╯

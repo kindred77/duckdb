@@ -1,0 +1,11 @@
+Filters: [cbo_setop_aggregate],CBO registered aggregate generation obeys native disabled options at zero quota
+
+[0/5] (0%): CBO registered aggregate generation obeys native disabled options at zero quota
+[1/5] (20%): CBO registered aggregate generation obeys native disabled options at zero quota took 0.079s
+[2/5] (40%): CBO explores bag set operation aggregation over opaque child groups took 0.050s
+[3/5] (60%): CBO bag aggregate alternatives execute blocked copy expansion took 0.235s
+[4/5] (80%): CBO bag aggregate alternatives retain native equal-value legality took 0.050s
+[5/5] (100%): CBO bag aggregate exploration honors quota and the disabled rule took 0.082s
+===============================================================================
+All tests passed (10057 assertions in 5 test cases)
+

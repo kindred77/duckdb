@@ -1,0 +1,108 @@
+config: workers=8, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600.0, fail_require_skip=False, timeout_policy=fail
+..........................
+================================================================
+error: [31mFAIL[0m implementations
+
+    [90m83[0m      con.Rollback();
+    [90m84[0m  }
+    [90m85[0m  
+  [31m>[0m [90m86[0m  TEST_CASE("CBO unified search compares aggregate transformations with physical implementations",
+    [90m87[0m            "[cbo][cbo_optimizer]") {
+    [90m88[0m      DuckDB db(nullptr);
+    [90m89[0m      Connection con(db);
+
+FAILED: {Unknown expression after the reported line}
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest implementations[0m
+
+.
+================================================================
+error: [31mFAIL[0m CBO disabled logical rules leave native physical competition available
+
+    [90m146[0m      con.Rollback();
+    [90m147[0m  }
+    [90m148[0m  
+  [31m>[0m [90m149[0m  TEST_CASE("CBO unified aggregate winners execute and reuse without the search session", "[cbo][cbo_optimizer]") {
+    [90m150[0m      DuckDB db(nullptr);
+    [90m151[0m      Connection con(db);
+    [90m152[0m      REQUIRE_NO_FAIL(
+
+FAILED: {Unknown expression after the reported line}
+  with expansion:
+1 == 0
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest 'CBO disabled logical rules leave native physical competition available'[0m
+
+================================================================
+error: [31mFAIL[0m CBO client executes the jointly selected aggregate alternative
+
+    [90m174[0m  };
+    [90m175[0m  auto result = con.Query(
+    [90m176[0m      "SELECT d.k key_name,sum(f.v) total_name FROM cc_fact f JOIN cc_dim d ON f.k=d.k GROUP BY d.k ORDER BY d.k");
+  [31m>[0m [90m177[0m  REQUIRE_NO_FAIL(*result);
+    [90m178[0m  REQUIRE(aggregates >= 2);
+    [90m179[0m  REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::INTEGER, LogicalType::HUGEINT});
+    [90m180[0m  REQUIRE(result->ColumnName(1) == "total_name");
+
+Query failed with message: INTERNAL Error: Memo child output boundary mismatch
+Stack Trace:
+
+FAILED: REQUIRE( NO_FAIL((*result)) )
+  with expansion:
+false
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest 'CBO client executes the jointly selected aggregate alternative'[0m
+
+....................... [ 50%]
+..........................................
+================================================================
+error: [31mFAIL[0m test/optimizer/cbo/aggregate_alternatives.test
+
+    [90m23[0m  statement ok
+    [90m24[0m  INSERT INTO ca_dim VALUES(1),(NULL);
+    [90m25[0m  
+  [31m>[0m [90m26[0m  query II
+    [90m27[0m  SELECT d.k,sum(f.v) total FROM ca_fact f JOIN ca_dim d ON f.k=d.k GROUP BY d.k ORDER BY d.k;
+    [90m28[0m  ----
+    [90m29[0m  0   49500
+
+INTERNAL Error: Memo child output boundary mismatch
+Stack Trace:
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest test/optimizer/cbo/aggregate_alternatives.test[0m
+
+........ [100%]
+
+Skipped tests (218):
+require autocomplete: 80
+require block_size: 2
+require encodings: 1
+require exact_vector_size: 2
+require httpfs: 33
+require inet: 3
+require longdouble: 2
+require quack: 10
+require sqlite_scanner: 3
+require tpcds: 16
+require tpch: 45
+require vacuum_rebuild_indexes: 1
+require windows: 3
+require-env LOCAL_EXTENSION_REPO: 12
+require-env RUN_EXTENSION_UPDATE_TEST: 1
+require-env TEST_PERSISTENT_SECRETS_AVAILABLE: 1
+require-env VALIDATE_TAGS: 3
+
+Partially skipped tests (19):
+mode skip "This optimization is currently disabled due to issues with rowgroup reordering": 1
+mode skip "node-handle ART does not yet unpin clean loaded fixed-size buffers": 1
+mode skip flaky: 4
+mode skip instable: 7
+mode skip unsupported: 6
+❌ ran tests: 9539 passed, 4 failed, 218 skipped (19 partially) in 128s
+
+reproduce all failed tests:
+build/reldebug/test/run '"CBO unified aggregate winners execute and reuse without the search session","CBO disabled logical rules leave native physical competition available","CBO client executes the jointly selected aggregate alternative","test/optimizer/cbo/aggregate_alternatives.test","implementations"'

@@ -44,10 +44,15 @@ TEST_CASE("Parquet row bounds survive consuming the initial reader", "[optimizer
 	REQUIRE(stats->has_max_cardinality);
 	REQUIRE(stats->max_cardinality == 5);
 
-	// An execution copy has no retained row groups from which to prove a bound.
+	// A copy retains the metadata proof without retaining consumable readers.
 	auto execution_copy = get.bind_data->Copy();
 	auto copied_stats = get.function.cardinality(*con.context, execution_copy.get());
 	REQUIRE(copied_stats);
-	REQUIRE_FALSE(copied_stats->has_max_cardinality);
+	REQUIRE(copied_stats->has_max_cardinality);
+	REQUIRE(copied_stats->max_cardinality == 5);
+	auto &copy = execution_copy->Cast<MultiFileBindData>();
+	REQUIRE_FALSE(copy.initial_reader);
+	REQUIRE(copy.union_readers.size() == 1);
+	REQUIRE_FALSE(copy.union_readers[0]->reader);
 	con.Rollback();
 }

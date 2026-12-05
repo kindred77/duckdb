@@ -1,0 +1,26 @@
+Filters: [cbo_topn]
+
+[0/2] (0%): CBO compares TopN with its executable sort limit incumbent
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO compares TopN with its executable sort limit incumbent
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:324
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:324: FAILED:
+  {Unknown expression after the reported line}
+due to unexpected exception with message:
+  {"exception_type":"Not implemented","exception_message":"No local native
+  statistics service for TOP_N"}
+
+
+[1/2] (50%): CBO compares TopN with its executable sort limit incumbent took 0.042s
+[2/2] (100%): CBO TopN rule respects the native optimizer setting took 0.020s
+===============================================================================
+test cases: 2 | 1 passed | 1 failed
+assertions: 8 | 7 passed | 1 failed
+

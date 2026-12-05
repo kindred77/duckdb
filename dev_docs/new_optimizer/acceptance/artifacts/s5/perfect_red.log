@@ -1,0 +1,24 @@
+Filters: [cbo_perfect_aggregate]
+
+[0/1] (0%): CBO competes native perfect hash aggregation against hash aggregation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO competes native perfect hash aggregation against hash aggregation
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:621
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:637: FAILED:
+  REQUIRE( OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) == (quota ? 1 : 0) )
+with expansion:
+  0 == 1
+
+
+[1/1] (100%): CBO competes native perfect hash aggregation against hash aggregation took 0.037s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 8 | 7 passed | 1 failed
+

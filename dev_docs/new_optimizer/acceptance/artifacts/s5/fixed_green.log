@@ -1,0 +1,8 @@
+Filters: [cbo_fixed_relations]
+
+[0/2] (0%): CBO constructs the native cross product with a zero budget
+[1/2] (50%): CBO constructs the native cross product with a zero budget took 0.067s
+[2/2] (100%): CBO constructs an empty native relation without scanning took 0.034s
+===============================================================================
+All tests passed (9 assertions in 2 test cases)
+

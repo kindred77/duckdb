@@ -1,0 +1,7 @@
+Filters: [cbo_setops]
+
+[0/1] (0%): CBO set operations have a fixed zero quota implementation
+[1/1] (100%): CBO set operations have a fixed zero quota implementation took 0.035s
+===============================================================================
+All tests passed (17 assertions in 1 test case)
+

@@ -1,0 +1,29 @@
+Filters: [cbo_topn]
+
+[0/6] (0%): CBO compares TopN with its executable sort limit incumbent
+[1/6] (16%): CBO compares TopN with its executable sort limit incumbent took 0.040s
+[2/6] (33%): CBO TopN rule respects the native optimizer setting took 0.021s
+[3/6] (50%): CBO TopN retains hidden ordering columns below the output projection took 0.021s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO TopN rejects an overflowing heap size before native construction
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:385
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:396: FAILED:
+  REQUIRE_FALSE( CostBasedOptimizer::CanOptimize(*con.context, *topn) )
+with expansion:
+  !true
+
+
+[4/6] (66%): CBO TopN rejects an overflowing heap size before native construction took 0.017s
+[5/6] (83%): CBO full sorting remains competitive with a large TopN heap took 0.020s
+[6/6] (100%): CBO TopN selected through the client executes and reuses its fixed plan took 0.024s
+===============================================================================
+test cases:  6 |  5 passed | 1 failed
+assertions: 48 | 47 passed | 1 failed
+

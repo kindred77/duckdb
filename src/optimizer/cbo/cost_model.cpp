@@ -30,8 +30,16 @@ void ValidateRelation(const CostRelation &relation, const LocalTopology &topolog
 	}
 }
 
-idx_t CostArity(CostOperation operation) {
+idx_t CostArity(CostOperation operation, idx_t input_count) {
 	switch (operation) {
+	case CostOperation::UNION_ALL:
+	case CostOperation::UNION_DISTINCT:
+		return input_count >= 2 ? input_count : 2;
+	case CostOperation::EXCEPT_ALL:
+	case CostOperation::EXCEPT_DISTINCT:
+	case CostOperation::INTERSECT_ALL:
+	case CostOperation::INTERSECT_DISTINCT:
+		return 2;
 	case CostOperation::SCAN:
 		return 0;
 	case CostOperation::HASH_JOIN:
@@ -40,9 +48,14 @@ idx_t CostArity(CostOperation operation) {
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
 	case CostOperation::HASH_AGGREGATE:
+	case CostOperation::PARTITIONED_AGGREGATE:
+	case CostOperation::PERFECT_HASH_AGGREGATE:
 	case CostOperation::SORT:
+	case CostOperation::TOP_N:
+	case CostOperation::UNNEST:
 	case CostOperation::LIMIT:
 	case CostOperation::MATERIALIZE:
+	case CostOperation::PASS_THROUGH:
 		return 1;
 	default:
 		throw InternalException("Unknown CBO cost operation");
@@ -85,14 +98,19 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	ValidateRelation(input.output, input.topology);
 	ValidateCostNumber(resources.memory_limit_bytes);
 	ValidateCostNumber(input.groups);
+	ValidateCostNumber(input.allocated_groups);
+	ValidateCostNumber(input.retained_rows);
 	ValidateCostNumber(input.group_state_bytes);
+	ValidateCostNumber(input.sort_key_bytes);
+	ValidateCostNumber(input.sort_payload_bytes);
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
 	ValidateCostNumber(input.executions);
 	if (!input.executions) {
 		throw InvalidInputException("CBO executions must be positive");
 	}
-	if (input.inputs.size() != CostArity(input.operation) || (!lower_bound && children.size() != input.inputs.size())) {
+	if (input.inputs.size() != CostArity(input.operation, input.inputs.size()) ||
+	    (!lower_bound && children.size() != input.inputs.size())) {
 		throw InvalidInputException("CBO cost implementation arity mismatch");
 	}
 	for (auto &relation : input.inputs) {
@@ -102,9 +120,14 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	    input.build_child >= 2) {
 		throw InvalidInputException("CBO join cost has an invalid build child");
 	}
-	if (input.operation == CostOperation::HASH_AGGREGATE && input.output.local_rows > 0 &&
-	    (!input.groups || !input.group_state_bytes)) {
+	if ((input.operation == CostOperation::HASH_AGGREGATE || input.operation == CostOperation::PERFECT_HASH_AGGREGATE ||
+	     input.operation == CostOperation::PARTITIONED_AGGREGATE || input.operation == CostOperation::UNION_DISTINCT ||
+	     input.operation == CostOperation::EXCEPT_DISTINCT || input.operation == CostOperation::INTERSECT_DISTINCT) &&
+	    input.output.local_rows > 0 && (!input.groups || !input.group_state_bytes)) {
 		throw InvalidInputException("CBO aggregate state needs explicit groups and state width");
+	}
+	if (input.operation == CostOperation::PERFECT_HASH_AGGREGATE && input.allocated_groups < 1) {
+		throw InvalidInputException("CBO perfect hash aggregate needs explicit dense slots");
 	}
 	CostEstimate result;
 	result.global_rows = input.output.global_rows;
@@ -157,6 +180,52 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		read_bytes = AddCost(read_bytes, MultiplyCost(relation.local_rows, relation.width_bytes));
 	}
 	switch (input.operation) {
+	case CostOperation::PASS_THROUGH:
+		read_bytes = 0;
+		break;
+	case CostOperation::UNION_ALL:
+	case CostOperation::UNION_DISTINCT:
+	case CostOperation::EXCEPT_ALL:
+	case CostOperation::EXCEPT_DISTINCT:
+	case CostOperation::INTERSECT_ALL:
+	case CostOperation::INTERSECT_DISTINCT: {
+		const bool union_all = input.operation == CostOperation::UNION_ALL;
+		const bool union_distinct = input.operation == CostOperation::UNION_DISTINCT;
+		const bool bag_join =
+		    input.operation == CostOperation::EXCEPT_ALL || input.operation == CostOperation::INTERSECT_ALL;
+		double rows = 0;
+		for (auto &relation : input.inputs) {
+			rows = AddCost(rows, relation.local_rows);
+			if (bag_join) {
+				cpu = AddCost(cpu, MultiplyCost(relation.local_rows, std::log2(MaxValue(2.0, relation.local_rows))));
+				memory = AddCost(memory, MultiplyCost(relation.local_rows, AddCost(relation.width_bytes, 8)));
+				write_bytes = AddCost(write_bytes, MultiplyCost(relation.local_rows, AddCost(relation.width_bytes, 8)));
+			}
+			if (!union_all) {
+				variable_memory = variable_memory || relation.has_variable_width || relation.has_unknown_rows;
+				memory_rows_unknown = memory_rows_unknown || relation.has_unknown_rows;
+			}
+		}
+		cpu = AddCost(cpu, AddCost(rows, input.output.local_rows));
+		if (!union_all && !union_distinct) {
+			auto &build = input.inputs[1];
+			result.build_rows = build.local_rows;
+			result.probe_rows = input.inputs[0].local_rows;
+			memory = AddCost(memory, MultiplyCost(build.local_rows, AddCost(build.width_bytes, bag_join ? 8 : 0)));
+		}
+		if (!union_all && !bag_join) {
+			result.groups = input.groups;
+			result.group_state_bytes = input.group_state_bytes;
+			cpu = AddCost(cpu, rows);
+			memory = AddCost(memory, MultiplyCost(input.groups, input.group_state_bytes));
+		}
+		if (!union_all) {
+			startup_cpu = cpu;
+			startup_bytes = read_bytes;
+			child_startup = result.child_cost;
+		}
+		break;
+	}
 	case CostOperation::SCAN:
 		cpu = AddCost(cpu, input.output.local_rows);
 		read_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
@@ -164,6 +233,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
+		break;
+	case CostOperation::UNNEST:
+		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
 		break;
 	case CostOperation::HASH_JOIN:
 	case CostOperation::NESTED_LOOP_JOIN: {
@@ -189,25 +261,53 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		break;
 	}
-	case CostOperation::HASH_AGGREGATE:
+	case CostOperation::PARTITIONED_AGGREGATE:
+	case CostOperation::PERFECT_HASH_AGGREGATE:
+	case CostOperation::HASH_AGGREGATE: {
+		const bool perfect = input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
+		auto slots = perfect ? input.allocated_groups : input.groups;
 		result.groups = input.groups;
 		result.group_state_bytes = input.group_state_bytes;
 		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
-		startup_cpu = AddCost(input.inputs[0].local_rows, input.extra_cpu_work);
+		if (perfect) {
+			cpu = AddCost(cpu, slots);
+		}
+		startup_cpu = AddCost(AddCost(input.inputs[0].local_rows, input.extra_cpu_work), perfect ? slots : 0);
 		startup_bytes = read_bytes;
 		child_startup = result.child_cost;
-		memory = AddCost(memory, MultiplyCost(input.groups, input.group_state_bytes));
+		memory = AddCost(memory, MultiplyCost(slots, input.group_state_bytes));
 		variable_memory = variable_memory || input.output.has_unknown_rows;
 		memory_rows_unknown = input.output.has_unknown_rows;
 		break;
-	case CostOperation::SORT:
-		cpu = AddCost(cpu,
-		              MultiplyCost(input.inputs[0].local_rows, std::log2(MaxValue(2.0, input.inputs[0].local_rows))));
+	}
+	case CostOperation::SORT: {
+		auto rows = input.inputs[0].local_rows;
+		auto row_width = input.sort_key_bytes ? AddCost(input.sort_key_bytes, input.sort_payload_bytes)
+		                                      : input.inputs[0].width_bytes;
+		auto key_words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));
+		cpu = AddCost(cpu, MultiplyCost(MultiplyCost(rows, std::log2(MaxValue(2.0, rows))), key_words));
+		if (input.sort_key_bytes) {
+			// Sink materialization and output gathering touch the packed row once each.
+			cpu = AddCost(cpu, MultiplyCost(MultiplyCost(2, rows), std::ceil(row_width / double(sizeof(uint64_t)))));
+			write_bytes = MultiplyCost(rows, row_width);
+			read_bytes = AddCost(read_bytes, write_bytes);
+		}
 		startup_cpu = cpu;
-		memory = AddCost(memory, MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes));
+		memory = AddCost(memory, MultiplyCost(rows, row_width));
 		variable_memory = variable_memory || input.inputs[0].has_variable_width || input.inputs[0].has_unknown_rows;
 		memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		break;
+	}
+	case CostOperation::TOP_N: {
+		auto retained = MinValue(input.inputs[0].local_rows, input.retained_rows);
+		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, std::log2(MaxValue(2.0, retained))));
+		cpu = AddCost(cpu, MultiplyCost(retained, std::log2(MaxValue(2.0, retained))));
+		startup_cpu = cpu;
+		memory = AddCost(memory, MultiplyCost(retained, input.inputs[0].width_bytes));
+		variable_memory = variable_memory || input.inputs[0].has_variable_width || input.inputs[0].has_unknown_rows;
+		memory_rows_unknown = input.inputs[0].has_unknown_rows;
+		break;
+	}
 	case CostOperation::LIMIT:
 		cpu = AddCost(cpu, MinValue(input.inputs[0].local_rows, input.output.local_rows));
 		break;
@@ -253,7 +353,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	const double bytes_per_unit = 4096;
 	auto byte_cost = AddCost(read_bytes, write_bytes) / bytes_per_unit;
 	result.total = AddCost(result.child_cost, AddCost(cpu / double(input.threads), byte_cost));
-	if (input.operation == CostOperation::SORT || input.operation == CostOperation::MATERIALIZE) {
+	if (input.operation == CostOperation::SORT || input.operation == CostOperation::TOP_N ||
+	    input.operation == CostOperation::MATERIALIZE) {
 		result.startup = result.total;
 	} else {
 		result.startup = MinValue(result.total, AddCost(child_startup, AddCost(startup_cpu / double(input.threads),

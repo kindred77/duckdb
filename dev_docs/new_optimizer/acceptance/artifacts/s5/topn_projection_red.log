@@ -1,0 +1,38 @@
+Filters: CBO TopN explores through pure projections above ordering,CBO owned fragments retain opaque child groups without materializing them,CBO TopN preserves volatile and throwing projection barriers
+
+[0/3] (0%): CBO owned fragments retain opaque child groups without materializing them
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO owned fragments retain opaque child groups without materializing them
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:121
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:121: FAILED:
+  {Unknown expression after the reported line}
+due to unexpected exception with message:
+  {"exception_type":"Not implemented","exception_message":"Cannot copy an
+  opaque group as a native rule fragment"}
+
+
+[1/3] (33%): CBO owned fragments retain opaque child groups without materializing them took 0.039s-------------------------------------------------------------------------------
+CBO TopN explores through pure projections above ordering
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:511
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:522: FAILED:
+  REQUIRE( OptimizerPhysicalCount(plan->Root(), PhysicalOperatorType::TOP_N) == 1 )
+with expansion:
+  0 == 1
+
+
+[2/3] (66%): CBO TopN explores through pure projections above ordering took 0.036s
+[3/3] (100%): CBO TopN preserves volatile and throwing projection barriers took 0.026s
+===============================================================================
+test cases:  3 | 1 passed | 2 failed
+assertions: 10 | 8 passed | 2 failed
+

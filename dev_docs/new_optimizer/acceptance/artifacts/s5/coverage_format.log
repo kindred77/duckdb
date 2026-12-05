@@ -1,0 +1,24 @@
+Checking files listed in /home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/artifacts/s5/coverage_format_files.txt
+src/execution/physical_plan/native_physical_plan_builder.cpp
+src/include/duckdb/execution/native_physical_plan_builder.hpp
+src/include/duckdb/optimizer/cbo/cost_model.hpp
+src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+src/include/duckdb/optimizer/cbo/native_rules.hpp
+src/optimizer/cbo/cost_based_optimizer.cpp
+src/optimizer/cbo/cost_model.cpp
+src/optimizer/cbo/memo.cpp
+src/optimizer/cbo/native_operator_view.cpp
+src/optimizer/cbo/native_rule_adapter.cpp
+src/optimizer/cbo/native_rule_fragment.cpp
+src/optimizer/cbo/native_topn_rules.cpp
+src/optimizer/cbo/physical_candidate.cpp
+src/optimizer/cbo/statistics_provider.cpp
+test/optimizer/cbo/fixed_relations.test
+test/optimizer/cbo/join_types.test
+test/optimizer/cbo/topn.test
+test/optimizer/cbo/unnest.test
+test/optimizer/cbo_cost_search.cpp
+test/optimizer/cbo_fragments.cpp
+test/optimizer/cbo_memo.cpp
+test/optimizer/cbo_optimizer.cpp
+Passed format-check

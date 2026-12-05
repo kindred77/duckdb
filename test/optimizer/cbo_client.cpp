@@ -168,6 +168,7 @@ TEST_CASE("CBO client executes the jointly selected aggregate alternative", "[cb
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		if (data.statement_type == StatementType::SELECT_STATEMENT) {
 			aggregates = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::HASH_GROUP_BY);
+			aggregates += ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY);
 		}
 		return PhysicalResultCollector::GetResultCollector(context, data);
 	};

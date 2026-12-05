@@ -14,6 +14,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 
 namespace duckdb {
 
@@ -31,20 +32,56 @@ hugeint_t GetRangeHugeint(const BaseStatistics &nstats) {
 	return Hugeint::Convert(NumericStats::GetMax<T>(nstats)) - Hugeint::Convert(NumericStats::GetMin<T>(nstats));
 }
 
-static bool CanUsePartitionedAggregate(ClientContext &context, LogicalAggregate &op, PhysicalOperator &child,
-                                       vector<column_t> &partition_columns) {
-	if (op.grouping_sets.size() > 1 || !op.grouping_functions.empty()) {
+bool PhysicalPlanGenerator::CanUsePartitionedAggregate(const LogicalAggregate &op) {
+	if (op.groups.empty() || op.grouping_sets.size() > 1 || !op.grouping_functions.empty()) {
 		return false;
 	}
 	for (auto &expression : op.expressions) {
 		auto &aggregate = expression->Cast<BoundAggregateExpression>();
-		if (aggregate.IsDistinct()) {
-			// distinct aggregates are not supported in partitioned hash aggregates
+		if (aggregate.IsDistinct() || !aggregate.Function().GetStateClusterUpdateCallback()) {
 			return false;
 		}
 	}
+	return true;
+}
 
-	return PhysicalPlanGenerator::HasSingleValuePartitions(context, op.groups, child, partition_columns);
+static bool CheckSingleValuePartitions(ClientContext &context, const BaseTableFunction &function,
+                                       optional_ptr<const FunctionData> bind_data,
+                                       const vector<ColumnIndex> &column_ids, const vector<idx_t> &projection_ids,
+                                       vector<column_t> &partition_columns) {
+	if (!function.get_partition_info) {
+		return false;
+	}
+	vector<column_t> base_columns;
+	if (!function.projection_pushdown) {
+		base_columns = partition_columns;
+	} else {
+		for (auto &column : partition_columns) {
+			if (!projection_ids.empty()) {
+				if (column >= projection_ids.size()) {
+					return false;
+				}
+				column = projection_ids[column];
+			}
+			if (column >= column_ids.size()) {
+				return false;
+			}
+			base_columns.push_back(column_ids[column].GetPrimaryIndex());
+		}
+	}
+	TableFunctionPartitionInput input(bind_data, base_columns);
+	return function.get_partition_info(context, input) == TablePartitionInfo::SINGLE_VALUE_PARTITIONS;
+}
+
+bool PhysicalPlanGenerator::HasSingleValuePartitions(ClientContext &context, const LogicalGet &get,
+                                                     const vector<idx_t> &output_columns) {
+	vector<idx_t> projections;
+	for (auto index : get.projection_ids) {
+		projections.push_back(index.GetIndex());
+	}
+	vector<column_t> columns(output_columns.begin(), output_columns.end());
+	return CheckSingleValuePartitions(context, get.function, get.bind_data.get(), get.GetColumnIds(), projections,
+	                                  columns);
 }
 
 bool PhysicalPlanGenerator::HasSingleValuePartitions(ClientContext &context,
@@ -93,44 +130,14 @@ bool PhysicalPlanGenerator::HasSingleValuePartitions(ClientContext &context,
 		}
 	}
 	auto &table_scan = child_ref.get().Cast<PhysicalTableScan>();
-	if (!table_scan.function.get_partition_info) {
-		// this source does not expose partition information - skip
-		return false;
-	}
-	// get the base columns by projecting over the projection_ids/column_ids
-	vector<column_t> base_columns;
-	if (!table_scan.function.projection_pushdown) {
-		// Non-pushdown scans output every base column in order. Any projection above the scan already maps references
-		// into that base-column space.
-		base_columns = partition_columns;
-	} else {
-		if (!table_scan.projection_ids.empty()) {
-			for (auto &partition_col : partition_columns) {
-				if (partition_col >= table_scan.projection_ids.size()) {
-					return false;
-				}
-				partition_col = table_scan.projection_ids[partition_col];
-			}
-		}
-		for (const auto &partition_idx : partition_columns) {
-			if (partition_idx >= table_scan.column_ids.size()) {
-				return false;
-			}
-			base_columns.push_back(table_scan.column_ids[partition_idx].GetPrimaryIndex());
-		}
-	}
-	// check if the source operator is partitioned by the grouping columns
-	TableFunctionPartitionInput input(table_scan.bind_data.get(), base_columns);
-	auto partition_info = table_scan.function.get_partition_info(context, input);
-	if (partition_info != TablePartitionInfo::SINGLE_VALUE_PARTITIONS) {
-		// we only support single-value partitions currently
-		return false;
-	}
-	// we have single value partitions!
-	return true;
+	return CheckSingleValuePartitions(context, table_scan.function, table_scan.bind_data.get(), table_scan.column_ids,
+	                                  table_scan.projection_ids, partition_columns);
 }
 
-static bool CanUsePerfectHashAggregate(ClientContext &context, LogicalAggregate &op, vector<idx_t> &bits_per_group) {
+bool PhysicalPlanGenerator::CanUsePerfectHashAggregate(ClientContext &context, LogicalAggregate &op,
+                                                       vector<idx_t> &bits_per_group) {
+	op.group_stats.resize(op.groups.size());
+	bits_per_group.clear();
 	if (op.grouping_sets.size() > 1 || !op.grouping_functions.empty()) {
 		return false;
 	}
@@ -256,16 +263,6 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 	const bool ungrouped = op.groups.empty() && op.grouping_sets.size() <= 1;
 	plan = ExtractAggregateExpressions(plan, op.expressions, op.groups, op.grouping_sets, !ungrouped);
 
-	bool can_use_simple_aggregation = true;
-	for (auto &expression : op.expressions) {
-		auto &aggregate = expression->Cast<BoundAggregateExpression>();
-		if (!aggregate.Function().GetStateClusterUpdateCallback()) {
-			// unsupported aggregate for simple aggregation: use hash aggregation
-			can_use_simple_aggregation = false;
-			break;
-		}
-	}
-
 	// Check if all groups are valid
 	if (op.group_stats.empty()) {
 		op.group_stats.resize(op.groups.size());
@@ -291,7 +288,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 	// use a partitioned or perfect hash aggregate if possible
 	vector<column_t> partition_columns;
 	vector<idx_t> required_bits;
-	if (can_use_simple_aggregation && CanUsePartitionedAggregate(context, op, plan, partition_columns)) {
+	if (CanUsePartitionedAggregate(op) && HasSingleValuePartitions(context, op.groups, plan, partition_columns)) {
 		auto &group_by =
 		    Make<PhysicalPartitionedAggregate>(context, op.types, std::move(op.expressions), std::move(op.groups),
 		                                       std::move(partition_columns), op.estimated_cardinality);

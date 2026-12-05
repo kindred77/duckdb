@@ -1,0 +1,1 @@
+SET debug_enable_cbo=true;CREATE TABLE t AS SELECT i::INTEGER k FROM range(10000) r(i);PREPARE p AS SELECT k FROM t ORDER BY k DESC LIMIT $1; EXECUTE p(2);

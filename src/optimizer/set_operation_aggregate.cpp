@@ -271,7 +271,7 @@ bool SetOperationAggregate::CanUseAggregate(LogicalSetOperation &setop) {
 			return false;
 		}
 	}
-	return !FewGroupsOfManyRows(setop) && !OneSideMuchSmaller(setop);
+	return true;
 }
 
 //! Whether the left child, whose rows the set operation returns, is estimated to have few distinct rows with many
@@ -450,6 +450,16 @@ unique_ptr<LogicalOperator> SetOperationAggregate::CreateAggregate(LogicalSetOpe
 	return std::move(projection);
 }
 
+unique_ptr<LogicalOperator> SetOperationAggregate::CreateAggregateAlternative(LogicalSetOperation &setop) {
+	if ((setop.type != LogicalOperatorType::LOGICAL_EXCEPT && setop.type != LogicalOperatorType::LOGICAL_INTERSECT) ||
+	    setop.children.size() != 2 || !CanUseAggregate(setop)) {
+		return nullptr;
+	}
+	auto result = CreateAggregate(setop);
+	result->ResolveOperatorTypes();
+	return result;
+}
+
 unique_ptr<LogicalOperator> SetOperationAggregate::Optimize(unique_ptr<LogicalOperator> op) {
 	for (auto &child : op->children) {
 		child = Optimize(std::move(child));
@@ -459,7 +469,7 @@ unique_ptr<LogicalOperator> SetOperationAggregate::Optimize(unique_ptr<LogicalOp
 	}
 	auto &setop = op->Cast<LogicalSetOperation>();
 	unique_ptr<LogicalOperator> result;
-	if (CanUseAggregate(setop)) {
+	if (CanUseAggregate(setop) && !FewGroupsOfManyRows(setop) && !OneSideMuchSmaller(setop)) {
 		result = CreateAggregate(setop);
 	} else {
 		auto types = setop.GetComparisonTypes(optimizer.context);

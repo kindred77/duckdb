@@ -1,0 +1,24 @@
+Filters: CBO TopN restores a pruned ordering output layout
+
+[0/1] (0%): CBO TopN restores a pruned ordering output layout
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO TopN restores a pruned ordering output layout
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:482
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:495: FAILED:
+  REQUIRE( OptimizerPhysicalCount(plan->Root(), PhysicalOperatorType::TOP_N) == 1 )
+with expansion:
+  0 == 1
+
+
+[1/1] (100%): CBO TopN restores a pruned ordering output layout took 0.082s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 2 | 1 passed | 1 failed
+

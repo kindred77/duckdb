@@ -1,0 +1,1 @@
+SET debug_enable_cbo=true;CREATE TABLE t AS SELECT i::INTEGER k FROM range(10000) r(i);SELECT k FROM t ORDER BY k DESC LIMIT 3 OFFSET 1;

@@ -1,0 +1,10 @@
+Filters: [cbo_compression],test/optimizer/cbo/compression.test
+
+[0/4] (0%): CBO explores native compression around a materializing order
+[1/4] (25%): CBO explores native compression around a materializing order took 0.038s
+[2/4] (50%): CBO compressed alternatives restore order aggregate join and collated outputs took 0.030s
+[3/4] (75%): CBO compression exploration obeys quota and native disabled options took 0.038s
+[4/4] (100%): test/optimizer/cbo/compression.test took 0.033s
+===============================================================================
+All tests passed (210 assertions in 4 test cases)
+

@@ -1,0 +1,8 @@
+Filters: CBO sort cost responds to packed key width,CBO sort distinguishes key sorting from payload movement
+
+[0/2] (0%): CBO sort distinguishes key sorting from payload movement
+[1/2] (50%): CBO sort distinguishes key sorting from payload movement took 0.000s
+[2/2] (100%): CBO sort cost responds to packed key width took 0.082s
+===============================================================================
+All tests passed (34 assertions in 2 test cases)
+

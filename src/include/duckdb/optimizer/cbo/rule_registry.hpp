@@ -8,8 +8,14 @@
 namespace duckdb {
 
 class Optimizer;
+struct NativeRulePolicy;
 
-enum class NativeRuleDependency : uint8_t { MEMO_VERSION, BINDING_EXPRESSIONS };
+enum class NativeRuleDependency : uint8_t {
+	MEMO_VERSION,
+	BINDING_EXPRESSIONS,
+	//! Opaque children expose immutable layouts only; their expressions and estimates must not be inspected.
+	BINDING_LAYOUTS
+};
 
 enum class NativeRuleClass : uint8_t { MANDATORY, NORMALIZE, EXPLORE, IMPLEMENT, FINALIZE };
 
@@ -17,6 +23,8 @@ struct NativeRuleContext {
 	Optimizer &optimizer;
 	const Memo &memo;
 	SearchBudget &budget;
+	optional_ptr<const NativeRulePolicy> policy = nullptr;
+	bool OptimizerDisabled(OptimizerType type) const;
 };
 
 class NativeCandidateEmitter {

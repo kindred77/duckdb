@@ -822,6 +822,20 @@ unique_ptr<NodeStatistics> TableFunctionMultiFileWrapper::GetCardinality(ClientC
 //===--------------------------------------------------------------------===//
 using TableFunctionMultiFileFunction = MultiFileFunction<TableFunctionMultiFileWrapper>;
 
+bool TableFunctionMultiFileWrapper::SupportsBindDataCopy(const BaseTableFunction &function,
+                                                         const FunctionData &bind_data) {
+	if (function.function != TableFunctionMultiFileFunction::MultiFileScan || function.get_multi_file_reader) {
+		return false;
+	}
+	optional_ptr<const MultiFileBindData> multi_file = dynamic_cast<const MultiFileBindData *>(&bind_data);
+	if (!multi_file || !multi_file->interface) {
+		return false;
+	}
+	optional_ptr<const TableFunctionMultiFileWrapper> wrapper =
+	    dynamic_cast<const TableFunctionMultiFileWrapper *>(multi_file->interface.get());
+	return wrapper && wrapper->settings.supports_bind_data_copy;
+}
+
 unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindWith(
     ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types, vector<Identifier> &names,
     TableFunction single_file_function, TableFunctionMultiFileSettings settings) {

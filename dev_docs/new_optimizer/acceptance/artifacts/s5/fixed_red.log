@@ -1,0 +1,36 @@
+Filters: [cbo_fixed_relations]
+
+[0/2] (0%): CBO constructs the native cross product with a zero budget
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO constructs the native cross product with a zero budget
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:444
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:451: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+
+[1/2] (50%): CBO constructs the native cross product with a zero budget took 0.084s-------------------------------------------------------------------------------
+CBO constructs an empty native relation without scanning
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:461
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:469: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+
+
+[2/2] (100%): CBO constructs an empty native relation without scanning took 0.047s
+===============================================================================
+test cases: 2 | 2 failed
+assertions: 3 | 1 passed | 2 failed
+

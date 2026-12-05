@@ -1,0 +1,24 @@
+Filters: CBO sort cost responds to packed key width
+
+[0/1] (0%): CBO sort cost responds to packed key width
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO sort cost responds to packed key width
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:133
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:133: FAILED:
+due to unexpected exception with message:
+  {"exception_type":"Not implemented","exception_message":"Memo has no table-
+  in-out scan snapshot trait"}
+
+
+[1/1] (100%): CBO sort cost responds to packed key width took 0.063s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 1 | 1 failed
+

@@ -1,0 +1,13 @@
+Filters: test/sql/topn/test_top_n_lists.test,test/sql/topn/test_top_n_nulls_small.test,test/sql/types/list/recursive_unnest.test,test/sql/types/list/unnest_array.test,test/sql/types/list/unnest_null_empty.test,test/sql/join/full_outer/test_full_outer_join.test,test/sql/join/full_outer/test_full_outer_join_inequality.test
+
+[0/7] (0%): test/sql/topn/test_top_n_nulls_small.test
+[1/7] (14%): test/sql/topn/test_top_n_nulls_small.test took 0.055s
+[2/7] (28%): test/sql/topn/test_top_n_lists.test took 0.033s
+[3/7] (42%): test/sql/join/full_outer/test_full_outer_join.test took 0.023s
+[4/7] (57%): test/sql/join/full_outer/test_full_outer_join_inequality.test took 0.020s
+[5/7] (71%): test/sql/types/list/unnest_array.test took 0.017s
+[6/7] (85%): test/sql/types/list/recursive_unnest.test took 0.023s
+[7/7] (100%): test/sql/types/list/unnest_null_empty.test took 0.034s
+===============================================================================
+All tests passed (552 assertions in 7 test cases)
+

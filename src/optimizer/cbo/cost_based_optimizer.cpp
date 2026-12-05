@@ -16,6 +16,7 @@
 #include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/common/enums/output_type.hpp"
 #include "duckdb/common/tree_renderer.hpp"
@@ -103,7 +104,8 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
-			if (get.bind_data && !TableScanFunction::SupportsBindDataCopy(get.function)) {
+			if (get.bind_data && !TableScanFunction::SupportsBindDataCopy(get.function) &&
+			    !TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *get.bind_data)) {
 				return false;
 			}
 		}
@@ -114,11 +116,16 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		}
 		bool supported = false;
 		for (auto implementation :
-		     {NativePhysicalImplementation::TABLE_SCAN, NativePhysicalImplementation::DUMMY_SCAN,
-		      NativePhysicalImplementation::FILTER, NativePhysicalImplementation::PROJECTION,
-		      NativePhysicalImplementation::HASH_JOIN, NativePhysicalImplementation::NESTED_LOOP_JOIN,
+		     {NativePhysicalImplementation::TABLE_SCAN,     NativePhysicalImplementation::DUMMY_SCAN,
+		      NativePhysicalImplementation::FILTER,         NativePhysicalImplementation::PROJECTION,
+		      NativePhysicalImplementation::HASH_JOIN,      NativePhysicalImplementation::NESTED_LOOP_JOIN,
 		      NativePhysicalImplementation::HASH_AGGREGATE, NativePhysicalImplementation::UNGROUPED_AGGREGATE,
-		      NativePhysicalImplementation::ORDER, NativePhysicalImplementation::STREAMING_LIMIT}) {
+		      NativePhysicalImplementation::ORDER,          NativePhysicalImplementation::STREAMING_LIMIT,
+		      NativePhysicalImplementation::TOP_N,          NativePhysicalImplementation::CROSS_PRODUCT,
+		      NativePhysicalImplementation::EMPTY_RESULT,   NativePhysicalImplementation::UNNEST,
+		      NativePhysicalImplementation::UNION_ALL,      NativePhysicalImplementation::UNION_DISTINCT,
+		      NativePhysicalImplementation::EXCEPT_ALL,     NativePhysicalImplementation::EXCEPT_DISTINCT,
+		      NativePhysicalImplementation::INTERSECT_ALL,  NativePhysicalImplementation::INTERSECT_DISTINCT}) {
 			if (NativePhysicalPlanBuilder::IsSupported(op, implementation, op.children.size())) {
 				supported = true;
 				break;
@@ -234,14 +241,17 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	const auto native_memory_limit = BufferManager::GetBufferManager(context).GetMaxMemory();
 	const auto native_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	const auto default_collation = Settings::Get<DefaultCollationSetting>(context);
+	const auto perfect_hash_threshold = Settings::Get<PerfectHtThresholdSetting>(context);
 	validate_configuration = [this, enabled, debug_disabled, policy, native_memory_limit, native_threads,
-	                          default_collation]() {
+	                          default_collation, perfect_hash_threshold]() {
 		if (enabled != Settings::Get<EnableOptimizerSetting>(context) ||
 		    debug_disabled != Settings::Get<DebugDisableOptimizerSetting>(context) ||
 		    policy.disabled != DBConfig::GetConfig(context).GetDisabledOptimizers() ||
 		    native_memory_limit != BufferManager::GetBufferManager(context).GetMaxMemory() ||
 		    native_threads != TaskScheduler::GetScheduler(context).NumberOfThreads() ||
-		    default_collation != Settings::Get<DefaultCollationSetting>(context) || HasOptimizerCallbacks(context)) {
+		    default_collation != Settings::Get<DefaultCollationSetting>(context) ||
+		    perfect_hash_threshold != Settings::Get<PerfectHtThresholdSetting>(context) ||
+		    HasOptimizerCallbacks(context)) {
 			throw InternalException("CBO configuration changed during query planning");
 		}
 	};
@@ -276,7 +286,13 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	CheckCurrent();
 	NativeRuleRegistry registry;
 	RegisterNativeAggregateRules(registry);
+	RegisterNativeSetOperationRules(registry);
 	RegisterNativeJoinRules(registry);
+	RegisterNativeTopNRules(registry);
+	RegisterNativeScanRules(registry);
+	RegisterNativeFilterRules(registry);
+	RegisterNativeCompressionRules(registry);
+	RegisterNativePartitionedExecutionRules(registry);
 	NativeRuleSearch rules(native, memo, budget, registry, policy);
 	if (policy.enabled) {
 		rules.Explore();

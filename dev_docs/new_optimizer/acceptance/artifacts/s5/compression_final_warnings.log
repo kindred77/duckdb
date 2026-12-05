@@ -1,0 +1,86 @@
+Filters: test/optimizer/cbo/*
+
+[0/13] (0%): test/optimizer/cbo/physical_selection.test
+[1/13] (7%): test/optimizer/cbo/physical_selection.test took 0.053s
+[2/13] (15%): test/optimizer/cbo/compression.test took 0.030s
+1. test/optimizer/cbo/aggregate_alternatives.test:26
+================================================================================
+Query unexpectedly failed (test/optimizer/cbo/aggregate_alternatives.test:26)
+ (test/optimizer/cbo/aggregate_alternatives.test:26)!
+================================================================================
+SELECT d.k,sum(f.v) total FROM ca_fact f JOIN ca_dim d ON f.k=d.k GROUP BY d.k ORDER BY d.k;
+================================================================================
+Actual result:
+================================================================================
+INTERNAL Error: Memo child output boundary mismatch
+
+Stack Trace:
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::ToJSON(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x6d) [0x757b029296ad]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Exception::Exception(duckdb::ExceptionType, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x28) [0x757b02929728]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::InternalException::InternalException(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x15) [0x757b0292d7f5]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(+0x95dd20) [0x757b00f5dd20]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::Memo::InsertEquivalentPlan(duckdb::GroupId, duckdb::NativeCandidatePlan, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >, std::function<bool ()> const&, std::function<void ()> const&)+0x8bc) [0x757b0143672c]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeCandidateSink::InsertPlanCandidate(duckdb::RuleId, duckdb::GroupExpressionId, duckdb::GroupId, duckdb::NativeCandidatePlan, duckdb::vector<unsigned long, true, std::allocator<unsigned long> >)+0x247) [0x757b01436c87]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeRuleSearch::ApplyRule(duckdb::GroupId, duckdb::RuleId)+0x27b) [0x757b0145d41b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::SearchScheduler::ExecuteTasks()+0x129) [0x757b01418d29]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::NativeRuleSearch::Explore()+0x3fd) [0x757b0143ba7d]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectPlan(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0xa76) [0x757b0145b286]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::SelectStatement(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>, unsigned long)+0x2fd) [0x757b0145c3dd]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::CostBasedOptimizer::Optimize(duckdb::unique_ptr<duckdb::LogicalOperator, std::default_delete<duckdb::LogicalOperator>, true>)+0x104) [0x757b0145cd34]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0xc76) [0x757b02ff97a6]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::CreatePreparedStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x31a) [0x757b02ffa2aa]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatementInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&)+0x7a) [0x757b03029b6a]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitStatement(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x5e5) [0x757b030304c5]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::SubmitInternal(duckdb::ClientContextLock&, duckdb::unique_ptr<duckdb::SQLStatement, std::default_delete<duckdb::SQLStatement>, true>, duckdb::QueryParameters const&, bool, duckdb::ClientContext::Retention)+0x7e) [0x757b03030e3e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::QueryInternal(duckdb::ClientContextLock&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x1af) [0x757b030364af]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src/libduckdb.so(duckdb::ClientContext::Query(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, duckdb::QueryParameters)+0x76) [0x757b03036c26]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Command::ExecuteQuery(duckdb::ExecuteContext&, std::reference_wrapper<duckdb::Connection>, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, unsigned long) const+0x1ce) [0x5dd4f550ff1e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Query::ExecuteInternal(duckdb::ExecuteContext&) const+0xb4) [0x5dd4f55146d4]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::Command::Execute(duckdb::ExecuteContext&) const+0x104) [0x5dd4f550f474]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteCommand(duckdb::unique_ptr<duckdb::Command, std::default_delete<duckdb::Command>, true>)+0xe9) [0x5dd4f550fa69]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteScript(duckdb::SQLLogicParser&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x1c46) [0x5dd4f5518516]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteInternal(duckdb::SQLLogicParser&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)+0x281) [0x5dd4f551b001]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(duckdb::SQLLogicTestRunner::ExecuteFile(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)+0x183) [0x5dd4f551b573]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(+0x18fc912) [0x5dd4f551c912]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(+0x18fccfb) [0x5dd4f551ccfb]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::RunContext::invokeActiveTestCase()+0xf3) [0x5dd4f5536693]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::RunContext::runCurrentTest(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&)+0x3c8) [0x5dd4f555e6b8]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::Session::runInternal()+0xcaf) [0x5dd4f557beaf]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(Catch::Session::run()+0x1e) [0x5dd4f557cb1e]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(main+0x19a0) [0x5dd4f42c3880]
+/lib/x86_64-linux-gnu/libc.so.6(+0x2a1ca) [0x757affe2a1ca]
+/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x8b) [0x757affe2a28b]
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest(_start+0x25) [0x5dd4f42c57c5]
+
+This error signals an assertion failure within DuckDB. This usually occurs due to unexpected conditions or errors in the program's logic.
+For more information, see https://duckdb.org/docs/current/dev/internal_errors
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/optimizer/cbo/aggregate_alternatives.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/cbo/aggregate_alternatives.test:26: FAILED:
+
+
+[3/13] (23%): test/optimizer/cbo/aggregate_alternatives.test took 0.035s
+[4/13] (30%): test/optimizer/cbo/unnest.test took 0.026s
+[5/13] (38%): test/optimizer/cbo/perfect_aggregate.test took 0.034s
+[6/13] (46%): test/optimizer/cbo/fixed_relations.test took 0.020s
+[7/13] (53%): test/optimizer/cbo/filter_region.test took 0.155s
+[8/13] (61%): test/optimizer/cbo/scan_pushdown.test took 0.029s
+[9/13] (69%): test/optimizer/cbo/partitioned_aggregate.test took 0.053s
+[10/13] (76%): test/optimizer/cbo/join_types.test took 0.033s
+[11/13] (84%): test/optimizer/cbo/rule_semantics.test took 0.041s
+[12/13] (92%): test/optimizer/cbo/setops.test took 0.045s
+[13/13] (100%): test/optimizer/cbo/topn.test took 0.029s
+===============================================================================
+test cases:  13 |  12 passed | 1 failed
+assertions: 802 | 801 passed | 1 failed
+

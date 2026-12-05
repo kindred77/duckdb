@@ -1,0 +1,15 @@
+Filters: [cbo_topn]
+
+[0/9] (0%): CBO Memo preserves TopN limits offsets direction and null placement
+[1/9] (11%): CBO Memo preserves TopN limits offsets direction and null placement took 0.001s
+[2/9] (22%): CBO TopN cost accounts for offset heap state and blocking startup took 0.000s
+[3/9] (33%): CBO compares TopN with its executable sort limit incumbent took 0.080s
+[4/9] (44%): CBO TopN rule respects the native optimizer setting took 0.042s
+[5/9] (55%): CBO TopN retains hidden ordering columns below the output projection took 0.049s
+[6/9] (66%): CBO TopN rejects an overflowing heap size before native construction took 0.042s
+[7/9] (77%): CBO full sorting remains competitive with a large TopN heap took 0.050s
+[8/9] (88%): CBO TopN selected through the client executes and reuses its fixed plan took 0.050s
+[9/9] (100%): CBO TopN restores a pruned ordering output layout took 0.051s
+===============================================================================
+All tests passed (75 assertions in 9 test cases)
+

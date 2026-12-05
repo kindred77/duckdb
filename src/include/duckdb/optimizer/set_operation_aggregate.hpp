@@ -24,6 +24,8 @@ public:
 	SetOperationAggregate(Optimizer &optimizer, bool use_aggregate);
 
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
+	//! Builds the legal aggregate alternative without legacy cardinality or parallelism heuristics.
+	unique_ptr<LogicalOperator> CreateAggregateAlternative(LogicalSetOperation &setop);
 
 private:
 	bool CanUseAggregate(LogicalSetOperation &setop);

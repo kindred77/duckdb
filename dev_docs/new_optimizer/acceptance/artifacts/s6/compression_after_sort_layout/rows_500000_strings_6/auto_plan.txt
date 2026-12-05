@@ -1,0 +1,32 @@
+╭─ Projection ─────────────────────────────╮
+│ Projections:                             │
+│ CAST(#0 AS BIGINT), CAST(#1 AS BIGINT),  │
+│ __internal_decompress_string(#2),        │
+│ __internal_decompress_string(#3),        │
+│ __internal_decompress_string(#4),        │
+│ __internal_decompress_string(#5),        │
+│ __internal_decompress_string(#6),        │
+│ __internal_decompress_string(#7)         │
+│ ~500,000 rows                            │
+╰─────────────────────┬────────────────────╯
+╭─ Order By ──────────┴────────────────────╮
+│ Order By: k ASC, id ASC                  │
+│ ~500,000 rows                            │
+╰─────────────────────┬────────────────────╯
+╭─ Projection ────────┴────────────────────╮
+│ Projections:                             │
+│ CAST(#0 AS INTEGER),                     │
+│ CAST(#1 AS INTEGER),                     │
+│ __internal_compress_string_utinyint(#2), │
+│ __internal_compress_string_uinteger(#3), │
+│ __internal_compress_string_ubigint(#4),  │
+│ __internal_compress_string_ubigint(#5),  │
+│ __internal_compress_string_uhugeint(#6), │
+│ __internal_compress_string_uhugeint(#7)  │
+│ ~500,000 rows                            │
+╰─────────────────────┬────────────────────╯
+╭─ Seq Scan ──────────┴────────────────────╮
+│ Table: memory.main.calibration           │
+│ Type: Sequential Scan                    │
+│ ~500,000 rows                            │
+╰──────────────────────────────────────────╯

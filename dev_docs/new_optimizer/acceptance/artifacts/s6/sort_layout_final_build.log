@@ -1,0 +1,21 @@
+[1/21] Updating .cache/clangd (reldebug)
+[2/21] Linking CXX shared library extension/icu/icu.duckdb_extension
+[3/21] Linking CXX shared library extension/core_functions/core_functions.duckdb_extension
+[4/21] Linking CXX shared library extension/parquet/parquet.duckdb_extension
+[5/21] Linking CXX executable tools/plan_serializer
+[6/21] Linking CXX shared library extension/json/json.duckdb_extension
+[7/21] Linking CXX executable test/static_link_smoke
+[8/21] Linking CXX executable duckdb
+[9/21] Building CXX object test/optimizer/CMakeFiles/test_cbo_cost_search.dir/ub_test_cbo_cost_search.cpp.o
+[10/21] Linking CXX executable test/static_link_explicit_smoke
+[11/21] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_candidates.dir/ub_test_cbo_physical_candidates.cpp.o
+[12/21] Linking CXX shared library test/extension/debug_fs.duckdb_extension
+[13/21] Linking CXX executable test/unittest
+[14/21] Linking CXX shared library test/extension/loadable_extension_demo.duckdb_extension
+[15/21] Linking CXX shared library test/extension/loadable_grammar_extension_demo.duckdb_extension
+[16/21] Linking CXX shared library test/extension/loadable_dialect_extension_demo.duckdb_extension
+[17/21] Linking CXX shared library test/extension/explicit_extension_schema.duckdb_extension
+[18/21] Linking CXX shared library test/extension/explicit_extension_schema_alias.duckdb_extension
+[19/21] Linking CXX shared library test/extension/loadable_extension_demo_double.duckdb_extension
+[20/21] Linking CXX shared library test/extension/loadable_extension_optimizer_demo.duckdb_extension
+[21/21] repository

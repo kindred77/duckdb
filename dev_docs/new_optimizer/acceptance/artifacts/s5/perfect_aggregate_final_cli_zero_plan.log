@@ -1,0 +1,13 @@
+╭─ Streaming Limit ─────╮
+│ Limit: 3              │
+│ ~3 rows               │
+╰───────────┬───────────╯
+╭─ Order By ┴───────────╮
+│ Order By: k DESC      │
+│ ~10,000 rows          │
+╰───────────┬───────────╯
+╭─ Seq Scan ┴───────────╮
+│ Table: memory.main.t  │
+│ Type: Sequential Scan │
+│ ~10,000 rows          │
+╰───────────────────────╯

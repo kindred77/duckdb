@@ -1,0 +1,16 @@
+Formatting individual file: dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp
+dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp
+File dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp is not normally formatted - but attempted to format anyway. Use --force if formatting is desirable
+Traceback (most recent call last):
+  File "/home/kindred/mywork/projects/cpp/duckdb/scripts/format.py", line 518, in process_file
+    format_file(f.filename, f.full_path, f.directory, f.ext)
+  File "/home/kindred/mywork/projects/cpp/duckdb/scripts/format.py", line 450, in format_file
+    new_text = get_formatted_text(f, full_path, directory, ext)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/kindred/mywork/projects/cpp/duckdb/scripts/format.py", line 375, in get_formatted_text
+    exit(1)
+  File "<frozen _sitebuiltins>", line 26, in __call__
+SystemExit: 1
+
+Failed to format the following files:
+- dev_docs/new_optimizer/acceptance/artifacts/s6/measure_compression.cpp

@@ -1,0 +1,8 @@
+Checking files listed in /tmp/duckdb-s6-sort-format.txt
+src/common/sort/sort.cpp
+src/include/duckdb/common/sorting/sort.hpp
+src/include/duckdb/optimizer/cbo/cost_model.hpp
+src/optimizer/cbo/cost_model.cpp
+src/optimizer/cbo/physical_candidate.cpp
+test/optimizer/cbo_physical_candidates.cpp
+Passed format-check

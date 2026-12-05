@@ -108,6 +108,14 @@ Sort::Sort(ClientContext &client_context_p, const vector<BoundOrderByNode> &orde
 	key_layout->Initialize(orders, create_sort_key->GetReturnType(), !payload_types.empty());
 }
 
+const TupleDataLayout &Sort::GetKeyLayout() const {
+	return *key_layout;
+}
+
+const TupleDataLayout &Sort::GetPayloadLayout() const {
+	return *payload_layout;
+}
+
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//

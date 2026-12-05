@@ -1,0 +1,86 @@
+# name: test/optimizer/cbo/compression.test
+# description: CBO compressed alternatives preserve restored values and public prepared rebind behavior
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE ccmp(k BIGINT, s VARCHAR);
+
+statement ok
+INSERT INTO ccmp VALUES(-9000000000,'A'),(-8999999999,'é'),(-8999999998,NULL);
+
+query IT
+SELECT k,s FROM ccmp ORDER BY k;
+----
+-9000000000	A
+-8999999999	é
+-8999999998	NULL
+
+query TII
+SELECT s,count(*),sum(k+9000000000) FROM ccmp GROUP BY s ORDER BY s NULLS FIRST;
+----
+NULL	1	2
+A	1	0
+é	1	1
+
+query III
+SELECT k,count(*),grouping(k) FROM ccmp GROUP BY GROUPING SETS((k),()) ORDER BY grouping(k),k;
+----
+-9000000000	1	0
+-8999999999	1	0
+-8999999998	1	0
+NULL	3	1
+
+query ITT
+SELECT l.k,l.s,r.s FROM ccmp l JOIN ccmp r ON l.k=r.k ORDER BY l.k;
+----
+-9000000000	A	A
+-8999999999	é	é
+-8999999998	NULL	NULL
+
+statement ok
+PREPARE ccmp_p AS SELECT k,s FROM ccmp ORDER BY k;
+
+query IT
+EXECUTE ccmp_p;
+----
+-9000000000	A
+-8999999999	é
+-8999999998	NULL
+
+statement ok
+INSERT INTO ccmp VALUES(100000000000,'a string that exceeds any earlier compression range');
+
+query IT
+EXECUTE ccmp_p;
+----
+-9000000000	A
+-8999999999	é
+-8999999998	NULL
+100000000000	a string that exceeds any earlier compression range
+
+statement ok
+CREATE SEQUENCE ccmp_seq;
+
+query II
+SELECT sum(x),count(*) FROM (SELECT nextval('ccmp_seq') x,s FROM ccmp ORDER BY k);
+----
+10	4
+
+query I
+SELECT currval('ccmp_seq');
+----
+4
+
+statement ok
+SET debug_cbo_budget=0;
+
+query IT
+SELECT k,s FROM ccmp ORDER BY k;
+----
+-9000000000	A
+-8999999999	é
+-8999999998	NULL
+100000000000	a string that exceeds any earlier compression range

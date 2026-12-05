@@ -1,0 +1,10 @@
+Filters: [cbo_setop_aggregate]
+
+[0/4] (0%): CBO explores bag set operation aggregation over opaque child groups
+[1/4] (25%): CBO explores bag set operation aggregation over opaque child groups took 0.095s
+[2/4] (50%): CBO bag aggregate alternatives execute blocked copy expansion took 0.299s
+[3/4] (75%): CBO bag aggregate alternatives retain native equal-value legality took 0.061s
+[4/4] (100%): CBO bag aggregate exploration honors quota and the disabled rule took 0.071s
+===============================================================================
+All tests passed (10047 assertions in 4 test cases)
+

@@ -1,0 +1,48 @@
+{
+  "status": "passed",
+  "binaries": {
+    "build/reldebug/duckdb": "ab95da6921ec40a6f4c968a746774bf9ac99e3028ee7655bc05c8f8ecc56ecc0",
+    "build/reldebug/src/libduckdb.so": "18bff02746424d3a8de64bb5a5b47e8cd2e25623bc29dfac80f863d80284f73f",
+    "build/reldebug/test/unittest": "948edbb2cc8b0ab8435bd461a95b66323b89b957b102c3d97d3757c37dffc01b"
+  },
+  "checks": {
+    "values": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "unnest": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "outer": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "prepared": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "topn_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "zero_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "perfect_values": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "perfect_plan": {
+      "exit_code": 0,
+      "passed": true
+    },
+    "perfect_zero_plan": {
+      "exit_code": 0,
+      "passed": true
+    }
+  },
+  "sources_unchanged": true,
+  "binaries_unchanged": true
+}

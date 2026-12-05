@@ -1,0 +1,18 @@
+* Test "test/sql/copy/parquet/parquet_filename_filter.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/parquet_hive.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/union_by_name_hive_partitioning.test" was already present in skipped test list
+* Test "test/sql/types/geo/geometry_stats.test" was already present in skipped test list
+* Test "test/parquet/variant/variant_stats_propagation.test" was already present in skipped test list
+* Test "test/sql/types/geo/geometry_compatability.test" was already present in skipped test list
+* Test "test/sql/types/geo/geometry_vertex_extract.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/parquet_prefetch_row_group_outcome.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/parquet_prefetch_metrics_multifile.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/parquet_prefetch_strategy_option.test" was already present in skipped test list
+Run python3 scripts/cleanup_config_skip_tests.py to clean up
+Filters: test/optimizer/cbo/topn.test
+
+[0/1] (0%): test/optimizer/cbo/topn.test
+[1/1] (100%): test/optimizer/cbo/topn.test took 0.115s
+===============================================================================
+All tests passed (29 assertions in 1 test case)
+

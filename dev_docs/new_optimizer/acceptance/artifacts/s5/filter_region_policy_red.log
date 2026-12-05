@@ -1,0 +1,25 @@
+Filters: [cbo_filter_region]
+
+[0/2] (0%): CBO transmits set operation filters to both source scans
+[1/2] (50%): CBO transmits set operation filters to both source scans took 0.082s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO filter regions retain original scans and obey nested optimizer policy
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1286
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1326: FAILED:
+  REQUIRE( right_filtered == propagate_right )
+with expansion:
+  true == false
+
+
+[2/2] (100%): CBO filter regions retain original scans and obey nested optimizer policy took 0.081s
+===============================================================================
+test cases:  2 |  1 passed | 1 failed
+assertions: 15 | 14 passed | 1 failed
+

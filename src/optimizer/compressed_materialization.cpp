@@ -354,8 +354,9 @@ unique_ptr<CompressExpression> CMHelper::CreateIntegralFunctionCompress(unique_p
 //===--------------------------------------------------------------------===//
 CompressedMaterialization::CompressedMaterialization(Optimizer &optimizer_p, LogicalOperator &root_p,
                                                      const vector<reference<unique_ptr<LogicalOperator>>> &ancestors_p,
-                                                     statistics_map_t &statistics_map_p)
-    : optimizer(optimizer_p), context(optimizer.context), root(&root_p), ancestors(ancestors_p),
+                                                     statistics_map_t &statistics_map_p,
+                                                     CompressedMaterializationMode mode_p)
+    : mode(mode_p), optimizer(optimizer_p), context(optimizer.context), root(&root_p), ancestors(ancestors_p),
       statistics_map(statistics_map_p) {
 }
 

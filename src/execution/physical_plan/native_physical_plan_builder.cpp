@@ -1,12 +1,16 @@
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
+#include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
+#include "duckdb/execution/operator/aggregate/physical_partitioned_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
 #include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/operator/list.hpp"
+
+#include <limits>
 
 namespace duckdb {
 
@@ -28,6 +32,21 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_DUMMY_SCAN;
 		arity = 0;
 		break;
+	case NativePhysicalImplementation::UNION_ALL:
+	case NativePhysicalImplementation::UNION_DISTINCT:
+		expected = LogicalOperatorType::LOGICAL_UNION;
+		arity = child_count;
+		break;
+	case NativePhysicalImplementation::EXCEPT_ALL:
+	case NativePhysicalImplementation::EXCEPT_DISTINCT:
+		expected = LogicalOperatorType::LOGICAL_EXCEPT;
+		arity = 2;
+		break;
+	case NativePhysicalImplementation::INTERSECT_ALL:
+	case NativePhysicalImplementation::INTERSECT_DISTINCT:
+		expected = LogicalOperatorType::LOGICAL_INTERSECT;
+		arity = 2;
+		break;
 	case NativePhysicalImplementation::FILTER:
 		expected = LogicalOperatorType::LOGICAL_FILTER;
 		break;
@@ -39,12 +58,28 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
 		arity = 2;
 		break;
+	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
+	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
 		expected = LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 		break;
 	case NativePhysicalImplementation::ORDER:
 		expected = LogicalOperatorType::LOGICAL_ORDER_BY;
+		break;
+	case NativePhysicalImplementation::TOP_N:
+		expected = LogicalOperatorType::LOGICAL_TOP_N;
+		break;
+	case NativePhysicalImplementation::CROSS_PRODUCT:
+		expected = LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+		arity = 2;
+		break;
+	case NativePhysicalImplementation::EMPTY_RESULT:
+		expected = LogicalOperatorType::LOGICAL_EMPTY_RESULT;
+		arity = 0;
+		break;
+	case NativePhysicalImplementation::UNNEST:
+		expected = LogicalOperatorType::LOGICAL_UNNEST;
 		break;
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
@@ -65,11 +100,29 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	if (op.type != expected || child_count != arity) {
 		return "Native physical implementation does not match logical operator";
 	}
-	if (arity == 2) {
+	if (expected == LogicalOperatorType::LOGICAL_UNION || expected == LogicalOperatorType::LOGICAL_EXCEPT ||
+	    expected == LogicalOperatorType::LOGICAL_INTERSECT) {
+		auto &setop = op.Cast<LogicalSetOperation>();
+		const bool all = implementation == NativePhysicalImplementation::UNION_ALL ||
+		                 implementation == NativePhysicalImplementation::EXCEPT_ALL ||
+		                 implementation == NativePhysicalImplementation::INTERSECT_ALL;
+		if (child_count < 2 || !setop.column_count || (!op.types.empty() && setop.column_count != op.types.size()) ||
+		    setop.setop_all != all || setop.correlated_column_count > setop.column_count ||
+		    (!setop.comparison_types.empty() && setop.comparison_types.size() != setop.column_count)) {
+			return "Native set operation recipe has invalid arity, layout or semantics";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_TOP_N) {
+		auto &topn = op.Cast<LogicalTopN>();
+		if (topn.orders.empty() || topn.limit > std::numeric_limits<idx_t>::max() - topn.offset) {
+			return "Native physical TopN recipe requires sort keys and a non-overflowing heap size";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
-		if (join.join_type != JoinType::INNER || join.conditions.empty() || !join.mark_types.empty() ||
+		if (join.join_type == JoinType::INVALID || join.conditions.empty() || !join.mark_types.empty() ||
 		    !join.duplicate_eliminated_columns.empty()) {
-			return "Native physical recipe requires an inner comparison join";
+			return "Native physical recipe requires an ordinary comparison join without delim state";
 		}
 		for (auto &condition : join.conditions) {
 			if (!IsColumnJoinCondition(condition)) {
@@ -80,9 +133,22 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		if (implementation == NativePhysicalImplementation::HASH_JOIN && !join.HasEquality(range_count)) {
 			return "Native physical hash join recipe requires equality";
 		}
-		if (implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN &&
-		    !PhysicalNestedLoopJoin::IsSupported(join.conditions, join.join_type)) {
-			return "Unsupported native physical nested loop join recipe";
+		if (implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+			if (join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI ||
+			    join.join_type == JoinType::MARK || join.join_type == JoinType::RIGHT_SEMI) {
+				for (auto &condition : join.conditions) {
+					auto type = condition.GetLHS().GetReturnType().InternalType();
+					if (condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM &&
+					    type != PhysicalType::STRUCT && type != PhysicalType::LIST && type != PhysicalType::ARRAY) {
+						return "Native scalar nested loop mark kernel does not support null-safe equality";
+					}
+				}
+			}
+			if (join.join_type == JoinType::SINGLE || join.join_type == JoinType::RIGHT_ANTI ||
+			    (join.join_type == JoinType::MARK && join.conditions.size() != 1) ||
+			    !PhysicalNestedLoopJoin::IsSupported(join.conditions, join.join_type)) {
+				return "Unsupported native physical nested loop join recipe";
+			}
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -170,6 +236,13 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlan(PhysicalPlanGenerator &g
 		throw InternalException("Missing selected native physical recipe");
 	}
 	switch (entry->second) {
+	case NativePhysicalImplementation::UNION_ALL:
+	case NativePhysicalImplementation::UNION_DISTINCT:
+	case NativePhysicalImplementation::EXCEPT_ALL:
+	case NativePhysicalImplementation::EXCEPT_DISTINCT:
+	case NativePhysicalImplementation::INTERSECT_ALL:
+	case NativePhysicalImplementation::INTERSECT_DISTINCT:
+		return generator.CreatePlan(op.Cast<LogicalSetOperation>());
 	case NativePhysicalImplementation::TABLE_SCAN:
 		return generator.CreatePlan(op.Cast<LogicalGet>());
 	case NativePhysicalImplementation::DUMMY_SCAN:
@@ -180,6 +253,14 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlan(PhysicalPlanGenerator &g
 		return generator.CreatePlan(op.Cast<LogicalProjection>());
 	case NativePhysicalImplementation::ORDER:
 		return generator.CreatePlan(op.Cast<LogicalOrder>());
+	case NativePhysicalImplementation::TOP_N:
+		return generator.CreatePlan(op.Cast<LogicalTopN>());
+	case NativePhysicalImplementation::CROSS_PRODUCT:
+		return generator.CreatePlan(op.Cast<LogicalCrossProduct>());
+	case NativePhysicalImplementation::EMPTY_RESULT:
+		return generator.CreatePlan(op.Cast<LogicalEmptyResult>());
+	case NativePhysicalImplementation::UNNEST:
+		return generator.CreatePlan(op.Cast<LogicalUnnest>());
 	case NativePhysicalImplementation::EXPLAIN:
 		return generator.CreatePlan(op.Cast<LogicalExplain>());
 	case NativePhysicalImplementation::PREPARE:
@@ -197,12 +278,14 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlan(PhysicalPlanGenerator &g
 			                                        std::move(join.mark_types), join.estimated_cardinality,
 			                                        std::move(join.filter_pushdown));
 		}
-		auto pruned = generator.ExtractPrunedJoinProjection(join, left, right, true, true);
+		auto pruned = generator.ExtractPrunedJoinProjection(join, left, right, join.join_type != JoinType::MARK, true);
 		auto &result = generator.Make<PhysicalNestedLoopJoin>(
 		    generator.context, join, left, right, std::move(join.conditions), join.join_type,
 		    join.estimated_cardinality, std::move(join.filter_pushdown));
 		return generator.RestorePrunedJoinProjection(join, result, std::move(pruned));
 	}
+	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
+	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 		auto &aggregate = op.Cast<LogicalAggregate>();
@@ -213,6 +296,30 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlan(PhysicalPlanGenerator &g
 		if (ungrouped) {
 			auto &result = generator.Make<PhysicalUngroupedAggregate>(
 			    op.types, std::move(aggregate.expressions), op.estimated_cardinality, aggregate.distinct_validity);
+			result.children.emplace_back(input);
+			return result;
+		}
+		if (entry->second == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
+			vector<column_t> partition_columns;
+			if (!PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate) ||
+			    !PhysicalPlanGenerator::HasSingleValuePartitions(generator.context, aggregate.groups, input,
+			                                                     partition_columns)) {
+				throw InternalException("Selected native partitioned aggregate recipe is no longer legal");
+			}
+			auto &result = generator.Make<PhysicalPartitionedAggregate>(
+			    generator.context, op.types, std::move(aggregate.expressions), std::move(aggregate.groups),
+			    std::move(partition_columns), op.estimated_cardinality);
+			result.children.emplace_back(input);
+			return result;
+		}
+		if (entry->second == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
+			vector<idx_t> required_bits;
+			if (!PhysicalPlanGenerator::CanUsePerfectHashAggregate(generator.context, aggregate, required_bits)) {
+				throw InternalException("Selected native perfect hash recipe is no longer legal");
+			}
+			auto &result = generator.Make<PhysicalPerfectHashAggregate>(
+			    generator.context, op.types, std::move(aggregate.expressions), std::move(aggregate.groups),
+			    aggregate.group_stats, std::move(required_bits), op.estimated_cardinality);
 			result.children.emplace_back(input);
 			return result;
 		}

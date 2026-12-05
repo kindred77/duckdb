@@ -1,0 +1,143 @@
+{
+  "status": "local_diagnostic_complete",
+  "protocol_equal": true,
+  "before": "dev_docs/new_optimizer/acceptance/artifacts/s6/compression_before_v2/summary.json",
+  "after": "dev_docs/new_optimizer/acceptance/artifacts/s6/compression_after_sort_layout/summary.json",
+  "before_summary_sha256": "fb3ceacde9134ec514a7d142c7c311f340565bcd7dc4e4e27f60e485745f1373",
+  "after_summary_sha256": "50a5df5db659ca48535265519f5e0944db1fa4c00595cd38d3a3e688fa5b08c6",
+  "before_misranks": 4,
+  "after_misranks": 0,
+  "cases": [
+    {
+      "case": {
+        "rows": 5,
+        "strings": 0
+      },
+      "before_choice": "plain",
+      "after_choice": "plain",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 0.272732,
+      "after_compressed_ms": 0.297374
+    },
+    {
+      "case": {
+        "rows": 50000,
+        "strings": 0
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "compressed",
+      "after_faster": "compressed",
+      "before_misrank": true,
+      "after_misrank": false,
+      "after_plain_ms": 9.667316,
+      "after_compressed_ms": 3.4022965000000003
+    },
+    {
+      "case": {
+        "rows": 500000,
+        "strings": 0
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "compressed",
+      "after_faster": "compressed",
+      "before_misrank": true,
+      "after_misrank": false,
+      "after_plain_ms": 45.4778525,
+      "after_compressed_ms": 23.9248595
+    },
+    {
+      "case": {
+        "rows": 5,
+        "strings": 2
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 0.1318995,
+      "after_compressed_ms": 0.1449245
+    },
+    {
+      "case": {
+        "rows": 50000,
+        "strings": 2
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "compressed",
+      "after_faster": "compressed",
+      "before_misrank": true,
+      "after_misrank": false,
+      "after_plain_ms": 6.816498,
+      "after_compressed_ms": 4.290484
+    },
+    {
+      "case": {
+        "rows": 500000,
+        "strings": 2
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "compressed",
+      "after_faster": "compressed",
+      "before_misrank": true,
+      "after_misrank": false,
+      "after_plain_ms": 73.120814,
+      "after_compressed_ms": 51.234598000000005
+    },
+    {
+      "case": {
+        "rows": 5,
+        "strings": 6
+      },
+      "before_choice": "plain",
+      "after_choice": "plain",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 0.141338,
+      "after_compressed_ms": 0.1644415
+    },
+    {
+      "case": {
+        "rows": 50000,
+        "strings": 6
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 11.942281000000001,
+      "after_compressed_ms": 10.870945500000001
+    },
+    {
+      "case": {
+        "rows": 500000,
+        "strings": 6
+      },
+      "before_choice": "plain",
+      "after_choice": "compressed",
+      "before_faster": "unresolved",
+      "after_faster": "unresolved",
+      "before_misrank": false,
+      "after_misrank": false,
+      "after_plain_ms": 129.3471325,
+      "after_compressed_ms": 119.0388835
+    }
+  ],
+  "limitations": [
+    "Fixed A/B candidate execution times; ordinary auto plan is chosen and inspected, not timed end to end",
+    "Unresolved cases are not correct ranks or performance wins",
+    "Not full S6 acceptance; all-eligible compression only, no subset enumeration"
+  ]
+}

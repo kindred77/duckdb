@@ -21,6 +21,19 @@ struct MemoInsertion {
 	GroupExpressionId expression;
 };
 
+//! Native row-group weights estimate retention; they are not exact filtered row counts.
+struct NativePartitionEstimate {
+	GroupId source;
+	idx_t lower_rows = 0;
+	idx_t upper_rows = 0;
+	idx_t total_rows = 0;
+	idx_t overlap_rows = 0;
+	bool operator==(const NativePartitionEstimate &other) const {
+		return source == other.source && lower_rows == other.lower_rows && upper_rows == other.upper_rows &&
+		       total_rows == other.total_rows && overlap_rows == other.overlap_rows;
+	}
+};
+
 class NativeCandidatePlan;
 
 class Memo {
@@ -50,6 +63,8 @@ public:
 	GroupExpressionId GetRepresentativeExpressionId(GroupId group) const;
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
+	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
+	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
 	//! Return the original owning group; use ResolveGroup to follow later merges.
 	GroupId GetExpressionGroup(GroupExpressionId expression) const;
 	idx_t GetGroupCount() const;
@@ -73,12 +88,18 @@ private:
 		unique_ptr<NativeOperatorSnapshot> snapshot;
 		vector<GroupId> children;
 		idx_t occurrence;
+		GroupExpressionId partitioned_order_source;
+		optional<NativePartitionEstimate> partition_estimate;
 	};
 	GroupId InsertLogicalPlanInternal(unique_ptr<LogicalOperator> plan, idx_t depth);
-	MemoInsertion InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
+	MemoInsertion InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
+	                                            GroupExpressionId scan_source = GroupExpressionId(),
+	                                            GroupExpressionId partitioned_order_source = GroupExpressionId(),
+	                                            optional<NativePartitionEstimate> partition_estimate = nullopt);
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
 	hash_t HashGroupExpression(const GroupExpression &expression) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
+	vector<ColumnBinding> GetNormalizedOutputBindings(const GroupExpression &expression) const;
 	unique_ptr<LogicalOperator> ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining) const;
 	unique_ptr<LogicalOperator> ExtractExpressionPlan(const GroupExpression &expression, idx_t depth, idx_t &remaining,
 	                                                  vector<idx_t> &slots) const;

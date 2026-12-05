@@ -1,0 +1,9 @@
+Filters: [cbo_topn]
+
+[0/3] (0%): CBO compares TopN with its executable sort limit incumbent
+[1/3] (33%): CBO compares TopN with its executable sort limit incumbent took 0.037s
+[2/3] (66%): CBO TopN rule respects the native optimizer setting took 0.018s
+[3/3] (100%): CBO TopN retains hidden ordering columns below the output projection took 0.025s
+===============================================================================
+All tests passed (15 assertions in 3 test cases)
+

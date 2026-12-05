@@ -1,0 +1,7 @@
+Filters: [cbo_compression]
+
+[0/1] (0%): CBO explores native compression around a materializing order
+[1/1] (100%): CBO explores native compression around a materializing order took 0.037s
+===============================================================================
+All tests passed (4 assertions in 1 test case)
+

@@ -169,3 +169,28 @@ TEST_CASE("CBO order enforcement cannot synthesize a missing key", "[cbo][cbo_pr
 	capabilities.sort = true;
 	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
 }
+
+TEST_CASE("CBO native single value batches are independent of hash distribution",
+          "[cbo][cbo_properties][cbo_partitioned_aggregate]") {
+	auto derived = PropertyInput();
+	RequiredProperties required;
+	required.single_value_partitions = {1};
+	REQUIRE_FALSE(derived.Satisfies(required, LocalTopology()));
+	derived.distribution.type = DistributionType::HASH;
+	derived.distribution.keys = {1};
+	derived.distribution.hash_function = "native_hash";
+	derived.distribution.placements = {0};
+	REQUIRE_FALSE(derived.Satisfies(required, LocalTopology()));
+	derived.single_value_partitions = {1};
+	REQUIRE(derived.Satisfies(required, LocalTopology()));
+	auto different = required;
+	different.single_value_partitions = {0};
+	REQUIRE_FALSE(required == different);
+	REQUIRE_FALSE(derived.Satisfies(different, LocalTopology()));
+	EnforcerCapabilities capabilities;
+	capabilities.sort = true;
+	required.order.keys = {PropertyOrder(0)};
+	REQUIRE_FALSE(EnforceProperties(required, derived, LocalTopology(), capabilities).feasible);
+	derived.single_value_partitions = {2};
+	REQUIRE_THROWS_WITH(derived.Validate(LocalTopology()), Catch::Contains("partition"));
+}

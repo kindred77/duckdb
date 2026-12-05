@@ -1,0 +1,8 @@
+Filters: test/sql/copy/parquet/parquet_hive.test,test/sql/copy/parquet/parquet_hive_column_alias.test
+
+[0/2] (0%): test/sql/copy/parquet/parquet_hive_column_alias.test
+[1/2] (50%): test/sql/copy/parquet/parquet_hive_column_alias.test took 0.054s
+[2/2] (100%): test/sql/copy/parquet/parquet_hive.test took 0.071s
+===============================================================================
+All tests passed (121 assertions in 2 test cases)
+

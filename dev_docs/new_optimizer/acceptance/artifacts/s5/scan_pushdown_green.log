@@ -1,0 +1,33 @@
+Filters: test/sql/copy/parquet/parquet_hive.test,test/sql/copy/parquet/parquet_hive_column_alias.test
+
+[0/2] (0%): test/sql/copy/parquet/parquet_hive_column_alias.test
+[1/2] (50%): test/sql/copy/parquet/parquet_hive_column_alias.test took 0.051s
+1. test/sql/copy/parquet/parquet_hive.test:196
+================================================================================
+Query unexpectedly failed (test/sql/copy/parquet/parquet_hive.test:196)
+ (test/sql/copy/parquet/parquet_hive.test:196)!
+================================================================================
+EXPLAIN select a from parquet_scan('duckdb_unittest_tempdir/48d93ee1-e00b-45b1-91cf-5e516dde339e/test_sql_copy_parquet_parquet_hive_test/hive_filters_2/*/*/*.parquet', HIVE_PARTITIONING=1, HIVE_TYPES_AUTOCAST=0) where c::INT > 500 and c::INT < 500;
+================================================================================
+Actual result:
+================================================================================
+Invalid Input Error: Native scan candidate changes its source output layout
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/sql/copy/parquet/parquet_hive.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/copy/parquet/parquet_hive.test:196: FAILED:
+
+
+[2/2] (100%): test/sql/copy/parquet/parquet_hive.test took 0.082s
+===============================================================================
+test cases:   2 |   1 passed | 1 failed
+assertions: 119 | 118 passed | 1 failed
+

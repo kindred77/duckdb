@@ -1,0 +1,7 @@
+Filters: [cbo_unnest]
+
+[0/1] (0%): CBO native UNNEST retains input columns with a zero budget
+[1/1] (100%): CBO native UNNEST retains input columns with a zero budget took 0.074s
+===============================================================================
+All tests passed (5 assertions in 1 test case)
+

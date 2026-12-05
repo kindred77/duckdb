@@ -19,6 +19,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/multi_file/union_by_name.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include <algorithm>
 
 namespace duckdb {
@@ -71,6 +72,26 @@ unique_ptr<FunctionData> MultiFileBindData::Copy() const {
 	result->names = names;
 	result->virtual_columns = virtual_columns;
 	result->table_columns = table_columns;
+	optional_ptr<const TableFunctionMultiFileWrapper> wrapper =
+	    dynamic_cast<const TableFunctionMultiFileWrapper *>(interface.get());
+	if (wrapper && wrapper->settings.supports_bind_data_copy) {
+		auto &data = result->bind_data->Cast<TableFunctionMultiFileData>();
+		if (data.options.schema_bind_data) {
+			data.options.schema_bind_data = shared_ptr<FunctionData>(data.options.schema_bind_data->Copy());
+		}
+		for (auto &entry : union_readers) {
+			auto &file = entry->Cast<TableFunctionUnionData>();
+			auto copied = make_shared_ptr<TableFunctionUnionData>(file.file);
+			copied->names = file.names;
+			copied->types = file.types;
+			copied->cardinality = file.cardinality;
+			copied->statistics = file.statistics;
+			if (file.bind_data) {
+				copied->bind_data = shared_ptr<FunctionData>(file.bind_data->Copy());
+			}
+			result->union_readers.push_back(std::move(copied));
+		}
+	}
 	return std::move(result);
 }
 

@@ -1,0 +1,7 @@
+Filters: [cbo_join_types]
+
+[0/1] (0%): CBO native hash recipes cover outer semi and anti join semantics
+[1/1] (100%): CBO native hash recipes cover outer semi and anti join semantics took 0.246s
+===============================================================================
+All tests passed (20 assertions in 1 test case)
+

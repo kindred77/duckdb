@@ -1,0 +1,385 @@
+{
+  "status": "passed",
+  "binary_sha256": "86a163633e3796484060eab18e6abf21e24f89d1c4b65b13829b5809f240a746",
+  "cases": {
+    "union_all": {
+      "query": "SELECT * FROM (SELECT * FROM a UNION ALL SELECT * FROM b) ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":null,\"s\":\"n\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":null,\"s\":\"n\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":null,\"s\":\"n\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        }
+      }
+    },
+    "union": {
+      "query": "SELECT * FROM (SELECT * FROM a UNION SELECT * FROM b) ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        }
+      }
+    },
+    "except_all": {
+      "query": "SELECT * FROM (SELECT * FROM a EXCEPT ALL SELECT * FROM b) ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"}]",
+          "stderr": ""
+        }
+      }
+    },
+    "except": {
+      "query": "SELECT * FROM (SELECT * FROM a EXCEPT SELECT * FROM b) ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        }
+      }
+    },
+    "intersect_all": {
+      "query": "SELECT * FROM (SELECT * FROM a INTERSECT ALL SELECT * FROM b) ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        }
+      }
+    },
+    "intersect": {
+      "query": "SELECT * FROM (SELECT * FROM a INTERSECT SELECT * FROM b) ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        }
+      }
+    },
+    "filtered_intersect": {
+      "query": "SELECT * FROM (SELECT k FROM a WHERE k=1 INTERSECT ALL SELECT k FROM b) ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1}]",
+          "stderr": ""
+        }
+      }
+    },
+    "filtered_except": {
+      "query": "SELECT * FROM (SELECT k FROM a EXCEPT SELECT k FROM b) t WHERE k=1 ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        }
+      }
+    },
+    "filtered_bag_except": {
+      "query": "SELECT * FROM (SELECT k FROM a EXCEPT ALL SELECT k FROM b) t WHERE k=1 ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1}]",
+          "stderr": ""
+        }
+      }
+    },
+    "filtered_nary": {
+      "query": "SELECT * FROM (SELECT k FROM a UNION ALL SELECT k FROM b UNION ALL SELECT k FROM b) t WHERE k=1 ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1},\n{\"k\":1},\n{\"k\":1},\n{\"k\":1}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1},\n{\"k\":1},\n{\"k\":1},\n{\"k\":1}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1},\n{\"k\":1},\n{\"k\":1},\n{\"k\":1}]",
+          "stderr": ""
+        }
+      }
+    },
+    "bag_except_blocks": {
+      "query": "SELECT k,count(*) FROM (SELECT * FROM many EXCEPT ALL SELECT * FROM few) GROUP BY k ORDER BY k",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"count_star()\":4400}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"count_star()\":4400}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"count_star()\":4400}]",
+          "stderr": ""
+        }
+      }
+    },
+    "bag_intersect_blocks": {
+      "query": "SELECT k,count(*) FROM (SELECT * FROM many INTERSECT ALL SELECT * FROM few) GROUP BY k ORDER BY k",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"count_star()\":600}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"count_star()\":600}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"count_star()\":600}]",
+          "stderr": ""
+        }
+      }
+    },
+    "nary": {
+      "query": "SELECT * FROM (SELECT * FROM a UNION ALL SELECT * FROM b UNION ALL SELECT 3,'c') ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":3,\"s\":\"c\"},\n{\"k\":null,\"s\":\"n\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":3,\"s\":\"c\"},\n{\"k\":null,\"s\":\"n\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":1,\"s\":\"a\"},\n{\"k\":2,\"s\":\"b\"},\n{\"k\":3,\"s\":\"c\"},\n{\"k\":null,\"s\":\"n\"},\n{\"k\":null,\"s\":\"n\"}]",
+          "stderr": ""
+        }
+      }
+    },
+    "lists": {
+      "query": "SELECT * FROM (SELECT [1,NULL] x EXCEPT ALL SELECT [2,NULL]) ORDER BY ALL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"x\":[1,null]}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"x\":[1,null]}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"x\":[1,null]}]",
+          "stderr": ""
+        }
+      }
+    },
+    "structs": {
+      "query": "SELECT {'x': [1,NULL]} INTERSECT ALL SELECT {'x': [1,NULL]}",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"struct_pack(x := list_value(1, NULL))\":{\"x\":[1,null]}}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"struct_pack(x := list_value(1, NULL))\":{\"x\":[1,null]}}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"struct_pack(x := list_value(1, NULL))\":{\"x\":[1,null]}}]",
+          "stderr": ""
+        }
+      }
+    },
+    "collation": {
+      "query": "SELECT count(*) FROM (SELECT s COLLATE NOCASE FROM a INTERSECT ALL SELECT upper(s) FROM b)",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[{\"count_star()\":2}]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[{\"count_star()\":2}]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[{\"count_star()\":2}]",
+          "stderr": ""
+        }
+      }
+    },
+    "nulls": {
+      "query": "SELECT NULL EXCEPT SELECT NULL",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        }
+      }
+    },
+    "empty": {
+      "query": "SELECT 42 WHERE false EXCEPT SELECT 42 WHERE false",
+      "passed": true,
+      "results": {
+        "legacy": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        },
+        "full": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        },
+        "zero": {
+          "exit_code": 0,
+          "stdout": "[]",
+          "stderr": ""
+        }
+      }
+    }
+  },
+  "binary_unchanged": true
+}

@@ -1,0 +1,220 @@
+config: workers=8, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600.0, fail_require_skip=False, timeout_policy=fail
+...................
+================================================================
+error: [31mFAIL[0m Test UPDATE EXTENSIONS under 'hosts_only'
+
+    [90m869[0m      Connection con(db);
+    [90m870[0m      REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+    [90m871[0m          "CREATE EXTENSION REPOSITORY my_repo WITH PREFIX '%s' USING PUBLIC KEY '%s'", prefix, TEST_PUBLIC_KEY)));
+  [31m>[0m [90m872[0m      REQUIRE_NO_FAIL(con.Query("INSTALL loadable_extension_demo FROM my_repo"));
+    [90m873[0m      secondary_install = ExtensionHelper::ExtensionDirectory(*db.instance, fs);
+    [90m874[0m  }
+
+Query failed with message: Invalid Input Error: Failed to load '/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension/loadable_extension_demo.duckdb_extension', The file was built specifically for DuckDB version '5d895fe822' and can only be loaded with that version of DuckDB. (this version of DuckDB is '18f5b21a6a')
+Query failed with message: IO Error: Failed to install 'loadable_extension_demo'
+The file was built specifically for DuckDB version '5d895fe822' and can only be loaded with that version of DuckDB. (this version of DuckDB is '18f5b21a6a')
+Query failed with message: IO Error: Failed to install 'loadable_extension_demo'
+The file was built specifically for DuckDB version '5d895fe822' and can only be loaded with that version of DuckDB. (this version of DuckDB is '18f5b21a6a')
+Query failed with message: IO Error: Failed to install 'loadable_extension_demo'
+The file was built specifically for DuckDB version '5d895fe822' and can only be loaded with that version of DuckDB. (this version of DuckDB is '18f5b21a6a')
+
+FAILED: REQUIRE( NO_FAIL((con.Query("INSTALL loadable_extension_demo FROM my_repo"))) )
+  with expansion:
+false
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest 'Test UPDATE EXTENSIONS under '"'"'hosts_only'"'"''[0m
+
+...........
+================================================================
+error: [31mFAIL[0m Test using a remote optimizer pass in case thats important to someone
+
+    [90m131[0m      return;
+    [90m132[0m  }
+    [90m133[0m  
+  [31m>[0m [90m134[0m  REQUIRE_NO_FAIL(con1.Query("LOAD '" + TestBuildDirectory() +
+    [90m135[0m                             "/test/extension/loadable_extension_optimizer_demo.duckdb_extension'"));
+    [90m136[0m  REQUIRE_NO_FAIL(con1.Query("SET waggle_location_host='127.0.0.1'"));
+    [90m137[0m  REQUIRE_NO_FAIL(con1.Query("SET waggle_location_port=4242"));
+
+Query failed with message: Invalid Input Error: Failed to load '/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension/loadable_extension_optimizer_demo.duckdb_extension', The file was built specifically for DuckDB version '5d895fe822' and can only be loaded with that version of DuckDB. (this version of DuckDB is '18f5b21a6a')
+
+FAILED: REQUIRE( NO_FAIL((con1.Query("LOAD '" + TestBuildDirectory() + "/test/extension/loadable_extension_optimizer_demo.duckdb_extension'"))) )
+  with expansion:
+false
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest 'Test using a remote optimizer pass in case thats important to someone'[0m
+
+..
+================================================================
+error: [31mFAIL[0m UPDATE EXTENSIONS does not send an etag to a moved repository
+
+    [90m1205[0m  db.instance->config.SetHTTPUtil(provider);
+    [90m1206[0m  ExtensionInstallOptions options;
+    [90m1207[0m  options.force_install = true;
+  [31m>[0m [90m1208[0m  REQUIRE(ExtensionHelper::InstallExtension(*connection.context, extension_url, options));
+    [90m1209[0m  CHECK(provider->state->live == 1);
+    [90m1210[0m  
+    [90m1211[0m  provider->state->response_mode = MockResponseMode::NULL_RESPONSE;
+
+Query failed with message: IO Error: Failed to install 'loadable_extension_demo'
+The file was built specifically for DuckDB version '5d895fe822' and can only be loaded with that version of DuckDB. (this version of DuckDB is '18f5b21a6a')
+
+FAILED: REQUIRE( ExtensionHelper::InstallExtension(*connection.context, extension_url, options) )
+  with expansion:
+false
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest 'UPDATE EXTENSIONS does not send an etag to a moved repository'[0m
+
+.............
+================================================================
+error: [31mFAIL[0m test/sql/extensions/load_use_extension_one_query.test
+
+    [90m16[0m  # LOAD and the extension-grammar statement in one multi-statement query. Because this is the first
+    [90m17[0m  # use of the extension, it also proves the LOAD executes before "quack quack quack" is parsed.
+  [31m>[0m [90m18[0m  query I
+    [90m19[0m  LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension'; quack quack quack;
+    [90m20[0m  ----
+    [90m21[0m  QUACK
+
+1. test/sql/extensions/load_use_extension_one_query.test:18
+================================================================================
+Query unexpectedly failed (test/sql/extensions/load_use_extension_one_query.test:18)
+ (test/sql/extensions/load_use_extension_one_query.test:18)!
+================================================================================
+LOAD '/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension/loadable_extension_demo.duckdb_extension'; quack quack quack;
+================================================================================
+Actual result:
+================================================================================
+Invalid Input Error: Failed to load '/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension/loadable_extension_demo.duckdb_extension', The file was built specifically for DuckDB version '5d895fe822' and can only be loaded with that version of DuckDB. (this version of DuckDB is '18f5b21a6a')
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest test/sql/extensions/load_use_extension_one_query.test[0m
+
+..... [ 50%]
+....
+================================================================
+error: [31mFAIL[0m test/sql/extensions/quack_peeling.test
+
+    [90m15[0m  require notmingw
+    [90m16[0m  
+  [31m>[0m [90m17[0m  statement ok
+    [90m18[0m  LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension' AS demo
+    [90m19[0m  
+    [90m20[0m  query II
+
+FAILED: [6/10] (60%): test/sql/extensions/aliasing.test took 0.029s
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest test/sql/extensions/quack_peeling.test[0m
+
+.............................................
+================================================================
+error: [31mFAIL[0m test/extension/loadable_parser_override.test
+
+    [90m11[0m  statement ok
+    [90m12[0m  SET explain_output = 'OPTIMIZED_ONLY';
+    [90m13[0m  
+  [31m>[0m [90m14[0m  statement ok
+    [90m15[0m  LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+    [90m16[0m  
+    [90m17[0m  statement ok
+
+FAILED: [7/10] (70%): test/extension/test_extensible_filter.test took 0.023s-------------------------------------------------------------------------------
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest test/extension/loadable_parser_override.test[0m
+
+================================================================
+error: [31mFAIL[0m test/extension/load_test_alias.test
+
+    [90m 5[0m  require skip_reload
+    [90m 6[0m  
+  [31m>[0m [90m 7[0m  statement ok
+    [90m 8[0m  LOAD '{BUILD_DIRECTORY}/test/extension/loadable_grammar_extension_demo.duckdb_extension';
+    [90m 9[0m  
+    [90m10[0m  statement ok
+
+FAILED: [6/10] (60%): test/extension/test_add_grammar_extension.test took 0.024s
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest test/extension/load_test_alias.test[0m
+
+================================================================
+error: [31mFAIL[0m test/extension/load_extension_capi_v2.test
+
+    [90m 9[0m  require allow_unsigned_extensions
+    [90m10[0m  
+  [31m>[0m [90m11[0m  statement ok
+    [90m12[0m  LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+    [90m13[0m  
+    [90m14[0m  # Both connections see the registered default
+
+FAILED: [8/10] (80%): test/extension/reset_global_extension_option.test took 0.024s
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest test/extension/load_extension_capi_v2.test[0m
+
+================================================================
+error: [31mFAIL[0m test/extension/test_loadable_optimizer.test
+
+    [90m 9[0m  require allow_unsigned_extensions
+    [90m10[0m  
+  [31m>[0m [90m11[0m  statement ok
+    [90m12[0m  LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+    [90m13[0m  
+    [90m14[0m  statement ok
+
+FAILED: [7/10] (70%): test/extension/test_alias_point.test took 0.023s-------------------------------------------------------------------------------
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest test/extension/test_loadable_optimizer.test[0m
+
+================================================================
+error: [31mFAIL[0m test/extension/explicit_extension_schema_testing.test
+
+    [90m 7[0m  require allow_unsigned_extensions
+    [90m 8[0m  
+  [31m>[0m [90m 9[0m  statement ok
+    [90m10[0m  LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+    [90m11[0m  
+    [90m12[0m  statement ok
+
+FAILED: [5/6] (83%): test/extension/volatile_aggregate.test took 0.038s-------------------------------------------------------------------------------
+
+[90mreproduce:[0m
+[90mbuild/reldebug/test/unittest test/extension/explicit_extension_schema_testing.test[0m
+
+. [100%]
+
+Skipped tests (218):
+require autocomplete: 80
+require block_size: 2
+require encodings: 1
+require exact_vector_size: 2
+require httpfs: 33
+require inet: 3
+require longdouble: 2
+require quack: 10
+require sqlite_scanner: 3
+require tpcds: 16
+require tpch: 45
+require vacuum_rebuild_indexes: 1
+require windows: 3
+require-env LOCAL_EXTENSION_REPO: 12
+require-env RUN_EXTENSION_UPDATE_TEST: 1
+require-env TEST_PERSISTENT_SECRETS_AVAILABLE: 1
+require-env VALIDATE_TAGS: 3
+
+Partially skipped tests (19):
+mode skip "This optimization is currently disabled due to issues with rowgroup reordering": 1
+mode skip "node-handle ART does not yet unpin clean loaded fixed-size buffers": 1
+mode skip flaky: 4
+mode skip instable: 7
+mode skip unsupported: 6
+❌ ran tests: 9488 passed, 10 failed, 218 skipped (19 partially) in 120s
+
+reproduce all failed tests:
+build/reldebug/test/run '"Test that duckdb_extensions marks the loaded copy","Test UPDATE EXTENSIONS with user-provided repositories","Test UPDATE EXTENSIONS keeps the extension directory","Test UPDATE EXTENSIONS under '"'"'hosts_only'"'"'","UPDATE EXTENSIONS does not send an etag to a moved repository","Test using a remote optimizer pass in case thats important to someone","test/sql/extensions/aliasing.test","test/sql/extensions/quack_peeling.test","test/sql/extensions/load_use_extension_one_query.test","test/extension/test_table_in_out_named_args.test","test/extension/reset_global_extension_option.test","test/extension/load_extension_capi_v2.test","test/extension/window_extension.test","test/extension/test_function_named_args.test","test/extension/test_extensible_filter.test","test/extension/loadable_parser_override.test","test/extension/test_custom_type_modifier_cast.test","test/extension/test_loadable_dialect_extension.test","test/extension/consistent_semicolon_extension_parse.test","test/extension/load_extension.test","test/extension/test_loadable_grammar_extension_wrapped.test","test/extension/test_add_grammar_extension.test","test/extension/load_test_alias.test","test/extension/concurrent_load_extension.test","test/extension/test_loadable_grammar_extension.test","test/extension/test_tags.test","test/extension/test_function_args_kwargs.test","test/extension/test_alias_point.test","test/extension/test_loadable_optimizer.test","test/extension/local_extension_coverage.test","test/extension/volatile_aggregate.test","test/extension/explicit_extension_schema_testing.test","client-context and database openers preserve provider capture","retry replaces the client before a successful attempt","transport failures invalidate shared clients"'

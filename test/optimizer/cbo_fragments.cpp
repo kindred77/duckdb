@@ -118,6 +118,73 @@ TEST_CASE("CBO owned fragment limits and opaque groups cannot trigger whole-plan
 	REQUIRE_THROWS_WITH(NativeRuleFragment::CopyBinding(memo, opaque[0], matching), Catch::Contains("opaque group"));
 }
 
+TEST_CASE("CBO owned fragments retain opaque child groups without materializing them", "[cbo][cbo_fragments]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto plan = FragmentConstants(2);
+	plan->children[0] = FragmentConstants(1);
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 1000);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	REQUIRE(bindings.size() == 1);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, 2);
+	REQUIRE(fragment);
+	REQUIRE(fragment->GetPlan()->children[0]->children.empty());
+	REQUIRE(fragment->GetPlan()->children[0]->types ==
+	        vector<LogicalType>({LogicalType::INTEGER, LogicalType::INTEGER}));
+	auto candidate = fragment->CreateCandidatePlan();
+	REQUIRE(candidate);
+	REQUIRE(candidate->GetExpressionCount() == 1);
+	NativeCandidateSink sink(memo, budget);
+	REQUIRE(sink.InsertPlanCandidate(RuleId(0), bindings[0].expression, root, std::move(*candidate)));
+	REQUIRE(memo.GetGroupCount() == 3);
+}
+
+TEST_CASE("CBO opaque fragment layouts preserve permuted group aliases", "[cbo][cbo_fragments]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto mixed = [](idx_t table, bool swapped) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(swapped ? Value("x") : Value::INTEGER(7)));
+		expressions.push_back(make_uniq<BoundConstantExpression>(swapped ? Value::INTEGER(7) : Value("x")));
+		auto result = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		result->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return result;
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(mixed(1, false));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::VARCHAR, ColumnBinding(TableIndex(3), ProjectionIndex(0))));
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(3), ProjectionIndex(1))));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(2), std::move(expressions));
+	projection->children.push_back(mixed(3, true));
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto alias = memo.GetChildGroups(source)[0];
+	memo.MergeGroups(first, alias, {1, 0});
+	SearchBudget budget(*con.context, 10000);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, 2);
+	REQUIRE(fragment);
+	REQUIRE(fragment->GetPlan()->children[0]->types ==
+	        vector<LogicalType>({LogicalType::VARCHAR, LogicalType::INTEGER}));
+	auto candidate = fragment->CreateCandidatePlan();
+	REQUIRE(candidate);
+	NativeCandidateSink sink(memo, budget);
+	REQUIRE(sink.InsertPlanCandidate(RuleId(0), source, root, std::move(*candidate)));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(memo.ExtractLogicalPlan(root)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {"x"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {7}));
+}
+
 TEST_CASE("CBO owned fragments reject stale state and replaced native boundaries", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);

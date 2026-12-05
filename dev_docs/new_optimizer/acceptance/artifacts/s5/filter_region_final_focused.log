@@ -1,0 +1,10 @@
+Filters: [cbo_filter_region],test/optimizer/cbo/filter_region.test
+
+[0/4] (0%): CBO transmits set operation filters to both source scans
+[1/4] (25%): CBO transmits set operation filters to both source scans took 0.084s
+[2/4] (50%): CBO filter regions retain original scans and obey nested optimizer policy took 0.183s
+[3/4] (75%): CBO filter regions reject native pruning that loses source boundaries took 0.054s
+[4/4] (100%): test/optimizer/cbo/filter_region.test took 0.218s
+===============================================================================
+All tests passed (57 assertions in 4 test cases)
+

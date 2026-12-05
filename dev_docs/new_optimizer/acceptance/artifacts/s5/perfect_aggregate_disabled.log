@@ -1,0 +1,25 @@
+* Test "test/sql/copy/parquet/parquet_filename_filter.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/parquet_hive.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/union_by_name_hive_partitioning.test" was already present in skipped test list
+* Test "test/sql/types/geo/geometry_stats.test" was already present in skipped test list
+* Test "test/parquet/variant/variant_stats_propagation.test" was already present in skipped test list
+* Test "test/sql/types/geo/geometry_compatability.test" was already present in skipped test list
+* Test "test/sql/types/geo/geometry_vertex_extract.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/parquet_prefetch_row_group_outcome.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/parquet_prefetch_metrics_multifile.test" was already present in skipped test list
+* Test "test/sql/copy/parquet/parquet_prefetch_strategy_option.test" was already present in skipped test list
+Run python3 scripts/cleanup_config_skip_tests.py to clean up
+Filters: test/optimizer/cbo/*
+
+[0/8] (0%): test/optimizer/cbo/physical_selection.test
+[1/8] (12%): test/optimizer/cbo/physical_selection.test took 0.042s
+[2/8] (25%): test/optimizer/cbo/aggregate_alternatives.test took 0.027s
+[3/8] (37%): test/optimizer/cbo/unnest.test took 0.021s
+[4/8] (50%): test/optimizer/cbo/perfect_aggregate.test took 0.031s
+[5/8] (62%): test/optimizer/cbo/fixed_relations.test took 0.019s
+[6/8] (75%): test/optimizer/cbo/join_types.test took 0.025s
+[7/8] (87%): test/optimizer/cbo/rule_semantics.test took 0.037s
+[8/8] (100%): test/optimizer/cbo/topn.test took 0.023s
+===============================================================================
+All tests passed (550 assertions in 8 test cases)
+

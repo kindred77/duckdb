@@ -8,6 +8,9 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -167,6 +170,26 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 	}
 	node->ResolveOperatorTypes();
 	NativeStatisticsView result;
+	auto partition = memo.GetPartitionEstimate(expression);
+	optional_idx partition_rows;
+	bool partition_rows_known = false;
+	if (partition) {
+		auto source = DeriveGroup(partition->source, depth + 1);
+		auto source_rows = source.GetEstimatedRows();
+		if (partition->total_rows) {
+			auto cumulative_rows = [&](idx_t prefix) -> idx_t {
+				if (prefix >= partition->total_rows) {
+					return source_rows;
+				}
+				auto estimate = static_cast<long double>(source_rows) * prefix / partition->total_rows;
+				return estimate >= static_cast<long double>(source_rows) ? source_rows : static_cast<idx_t>(estimate);
+			};
+			partition_rows = cumulative_rows(partition->upper_rows) - cumulative_rows(partition->lower_rows);
+			partition_rows_known = source.rows.IsValid();
+		} else {
+			partition_rows = source_rows;
+		}
+	}
 	optional<RelationStats> relation;
 	if (node->type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = node->Cast<LogicalGet>();
@@ -178,13 +201,22 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 			}
 		}
 		known_rows = result.rows.IsValid();
-		relation = RelationStatisticsHelper::ExtractGetStats(get, context, known_rows ? result.rows.GetIndex() : 1);
+		relation = RelationStatisticsHelper::ExtractGetStats(get, context, known_rows ? result.rows.GetIndex() : 1,
+		                                                     partition_rows);
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
+	} else if (node->type == LogicalOperatorType::LOGICAL_FILTER && partition_rows.IsValid()) {
+		relation =
+		    RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], partition_rows);
 	} else if (node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		// Structural refinements need real children. Derive from supplied column domains only.
 		node->children.clear();
 		relation =
 		    RelationStatisticsHelper::ExtractAggregationStats(node->Cast<LogicalAggregate>(), child_stats[0], context);
+	} else if (node->type == LogicalOperatorType::LOGICAL_TOP_N) {
+		auto &topn = node->Cast<LogicalTopN>();
+		LogicalLimit limit(BoundLimitNode::ConstantValue(topn.limit), BoundLimitNode::ConstantValue(topn.offset));
+		limit.children = std::move(node->children);
+		relation = RelationStatisticsHelper::ExtractLimitStats(limit, child_stats[0]);
 	} else {
 		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
 	}
@@ -192,6 +224,14 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 		throw NotImplementedException("No local native statistics service for %s", node->GetName());
 	}
 	result.relation = std::move(*relation);
+	if (partition && node->type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+		if (node->type != LogicalOperatorType::LOGICAL_FILTER && node->type != LogicalOperatorType::LOGICAL_GET) {
+			RelationStatisticsHelper::ApplyCardinality(result.relation, partition_rows.GetIndex());
+		}
+		known_rows = partition_rows_known;
+		result.rows = optional_idx();
+		result.source = known_rows ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
+	}
 	if (known_rows) {
 		result.rows = result.relation.cardinality;
 		if (result.source == StatisticsSource::UNKNOWN) {
@@ -235,6 +275,8 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 			}
 		} else if (node->type == LogicalOperatorType::LOGICAL_FILTER ||
 		           node->type == LogicalOperatorType::LOGICAL_ORDER_BY ||
+		           node->type == LogicalOperatorType::LOGICAL_TOP_N ||
+		           node->type == LogicalOperatorType::LOGICAL_UNNEST ||
 		           node->type == LogicalOperatorType::LOGICAL_LIMIT ||
 		           node->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
 		           (node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&

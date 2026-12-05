@@ -1,0 +1,26 @@
+Filters: [cbo_setops]
+
+[0/1] (0%): CBO set operations have a fixed zero quota implementation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+CBO set operations have a fixed zero quota implementation
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1012
+...............................................................................
+
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:1023: FAILED:
+  REQUIRE( CostBasedOptimizer::CanOptimize(*con.context, *logical) )
+with expansion:
+  false
+with message:
+  UNION ALL
+
+
+[1/1] (100%): CBO set operations have a fixed zero quota implementation took 0.035s
+===============================================================================
+test cases: 1 | 1 failed
+assertions: 2 | 1 passed | 1 failed
+

@@ -585,6 +585,7 @@ TableFunction ParquetScanFunction::GetSingleFileFunction() {
 
 TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	TableFunctionMultiFileSettings settings;
+	settings.supports_bind_data_copy = true;
 	settings.glob_input = FileGlobInput(FileGlobOptions::FALLBACK_GLOB, "parquet");
 	settings.reader_type = "Parquet";
 	settings.claim_batch = ReadSingleParquetFileClaimBatch;

@@ -1,0 +1,14 @@
+╭─ Hash Group By ───────────╮
+│ Groups: #0                │
+│ Aggregates: sum(#1),      │
+│             count_star()  │
+│ ~10,000 rows              │
+╰─────────────┬─────────────╯
+╭─ Projection ┴─────────────╮
+│ Projections: region, v    │
+│ ~10,000 rows              │
+╰─────────────┬─────────────╯
+╭─ Read Parquet ────────────╮
+│ Function: READ_PARQUET    │
+│ ~10,000 rows              │
+╰───────────────────────────╯

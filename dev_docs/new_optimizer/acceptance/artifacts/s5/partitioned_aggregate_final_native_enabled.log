@@ -1,0 +1,190 @@
+Filters: [multi_file_metadata],[source_cardinality_bounds],Multi-file wrapping*,Resolve partition columns for table functions without projection pushdown,test/optimizer/partitioned_execution_coverage.test,test/sql/copy/parquet/union_by_name_hive_partitioning.test,test/sql/copy/parquet/parquet_hive.test,test/sql/copy/parquet/parquet_hive_column_alias.test,test/sql/copy/parquet/parquet_union_by_name.test,test/sql/aggregate/aggregates/test_perfect_ht.test,test/sql/aggregate/group/perfect_hash_max_values.test,test/sql/aggregate/aggregates/test_order_by_aggregate.test,test/sql/aggregate/aggregates/test_filter_clause_sharing.test,test/sql/topn/test_top_n_lists.test,test/sql/topn/test_top_n_nulls_small.test,test/sql/types/list/recursive_unnest.test,test/sql/types/list/unnest_array.test,test/sql/types/list/unnest_null_empty.test,test/sql/join/full_outer/test_full_outer_join.test,test/sql/join/full_outer/test_full_outer_join_inequality.test
+
+[0/23] (0%): Parquet metadata survives consumption of the initial reader
+[1/23] (4%): Parquet metadata survives consumption of the initial reader took 0.041s
+[2/23] (8%): Parquet row group statistics survive consumption of the initial reader took 0.019s
+[3/23] (13%): Multi-file statistics use the live reader when union metadata has no statistics took 0.016s
+[4/23] (17%): Multi-file wrapping carries the wrapped reader's declared stability took 0.021s
+[5/23] (21%): Multi-file wrapping keeps execution-count-valued reader results correct took 0.025s
+[6/23] (26%): Parquet row bounds survive consuming the initial reader took 0.025s
+[7/23] (30%): Resolve partition columns for table functions without projection pushdown took 0.020s
+[8/23] (34%): test/sql/topn/test_top_n_nulls_small.test took 0.037s
+[9/23] (39%): test/sql/topn/test_top_n_lists.test took 0.030s
+[10/23] (43%): test/sql/aggregate/group/perfect_hash_max_values.test took 0.021s
+[11/23] (47%): test/sql/aggregate/aggregates/test_perfect_ht.test took 0.055s
+[12/23] (52%): test/sql/aggregate/aggregates/test_order_by_aggregate.test took 0.030s
+[13/23] (56%): test/sql/aggregate/aggregates/test_filter_clause_sharing.test took 0.292s
+[14/23] (60%): test/sql/join/full_outer/test_full_outer_join.test took 0.021s
+[15/23] (65%): test/sql/join/full_outer/test_full_outer_join_inequality.test took 0.020s
+[16/23] (69%): test/sql/types/list/unnest_array.test took 0.020s
+[17/23] (73%): test/sql/types/list/recursive_unnest.test took 0.024s
+[18/23] (78%): test/sql/types/list/unnest_null_empty.test took 0.032s
+[19/23] (82%): test/sql/copy/parquet/union_by_name_hive_partitioning.test took 0.034s
+[20/23] (86%): test/sql/copy/parquet/parquet_union_by_name.test took 0.044s
+1. test/sql/copy/parquet/parquet_hive_column_alias.test:44
+================================================================================
+Wrong result in query! (test/sql/copy/parquet/parquet_hive_column_alias.test:44)!
+================================================================================
+EXPLAIN SELECT a,b FROM read_parquet('duckdb_unittest_tempdir/69ccd566-570f-4f84-b351-9089f0e3279c/test_sql_copy_parquet_parquet_hive_column_alias_test/aliased_hive/*/*.parquet') AS t(a,b) WHERE b=7;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ Projection ───────────╮
+│ Projections: a, b      │
+│ ~1 row                 │
+╰────────────┬───────────╯
+╭─ Filter ───┴───────────╮
+│ Expression: b = 7      │
+│ ~1 row                 │
+╰────────────┬───────────╯
+╭─ Read Parquet ─────────╮
+│ Function: READ_PARQUET │
+│ ~6 rows                │
+╰────────────────────────╯
+ <> <REGEX>:.*Scanning Files: 1/2.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<REGEX>:.*Scanning Files: 1/2.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	╭─ Projection ───────────╮
+│ Projections: a, b      │
+│ ~1 row                 │
+╰────────────┬───────────╯
+╭─ Filter ───┴───────────╮
+│ Expression: b = 7      │
+│ ~1 row                 │
+╰────────────┬───────────╯
+╭─ Read Parquet ─────────╮
+│ Function: READ_PARQUET │
+│ ~6 rows                │
+╰────────────────────────╯
+
+
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unittest is a Catch v2.13.7 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+test/sql/copy/parquet/parquet_hive_column_alias.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/copy/parquet/parquet_hive_column_alias.test:44: FAILED:
+
+
+[21/23] (91%): test/sql/copy/parquet/parquet_hive_column_alias.test took 0.024s
+2. test/sql/copy/parquet/parquet_hive.test:83
+================================================================================
+Wrong result in query! (test/sql/copy/parquet/parquet_hive.test:83)!
+================================================================================
+EXPLAIN select id, date from parquet_scan('/home/kindred/mywork/projects/cpp/duckdb/data/parquet-testing/hive-partitioning/different_order/*/*/test.parquet', HIVE_PARTITIONING=1, HIVE_TYPES_AUTOCAST=0) where date = '2013-01-01';
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ PROJECTION ────────────────────╮
+│ Projections: id, date           │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ FILTER ───────┴────────────────╮
+│ Expression: date = '2013-01-01' │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ PARQUET_SCAN ─┴────────────────╮
+│ Function: PARQUET_SCAN          │
+│ ~2 rows                         │
+╰─────────────────────────────────╯
+ <> <REGEX>:.*PARQUET_SCAN.*File Filters:.*date = '2013.*-01.*-01'.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<REGEX>:.*PARQUET_SCAN.*File Filters:.*date = '2013.*-01.*-01'.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	╭─ PROJECTION ────────────────────╮
+│ Projections: id, date           │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ FILTER ───────┴────────────────╮
+│ Expression: date = '2013-01-01' │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ PARQUET_SCAN ─┴────────────────╮
+│ Function: PARQUET_SCAN          │
+│ ~2 rows                         │
+╰─────────────────────────────────╯
+
+
+-------------------------------------------------------------------------------
+test/sql/copy/parquet/parquet_hive.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/sql/copy/parquet/parquet_hive.test:83: FAILED:
+
+
+[22/23] (95%): test/sql/copy/parquet/parquet_hive.test took 0.031s
+3. test/optimizer/partitioned_execution_coverage.test:28
+================================================================================
+Wrong result in query! (test/optimizer/partitioned_execution_coverage.test:28)!
+================================================================================
+EXPLAIN SELECT i FROM test ORDER BY i ASC;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ ORDER_BY ──────────────╮
+│ Order By: i             │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ PROJECTION ────────────╮
+│ Expressions: i          │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ SEQ_SCAN ─┴────────────╮
+│ Table: memory.main.test │
+│ Type: Sequential Scan   │
+│ ~5,000,000 rows         │
+╰─────────────────────────╯
+ <> <REGEX>:.*UNION.*
+================================================================================
+Expected result:
+================================================================================
+logical_opt	<REGEX>:.*UNION.*
+
+================================================================================
+Actual result:
+================================================================================
+logical_opt	╭─ ORDER_BY ──────────────╮
+│ Order By: i             │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ PROJECTION ────────────╮
+│ Expressions: i          │
+│ ~5,000,000 rows         │
+╰────────────┬────────────╯
+╭─ SEQ_SCAN ─┴────────────╮
+│ Table: memory.main.test │
+│ Type: Sequential Scan   │
+│ ~5,000,000 rows         │
+╰─────────────────────────╯
+
+
+-------------------------------------------------------------------------------
+test/optimizer/partitioned_execution_coverage.test
+-------------------------------------------------------------------------------
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/sqlite/../../../../test/sqlite/test_sqllogictest.cpp:46
+...............................................................................
+
+test/optimizer/partitioned_execution_coverage.test:28: FAILED:
+
+
+[23/23] (100%): test/optimizer/partitioned_execution_coverage.test took 0.347s
+===============================================================================
+test cases:   23 |   20 passed | 3 failed
+assertions: 3326 | 3323 passed | 3 failed
+

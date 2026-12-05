@@ -1,0 +1,8 @@
+Filters: test/sql/setops/except_intersect_semantics.test,test/sql/setops/except_intersect_filter_equal_values.test
+
+[0/2] (0%): test/sql/setops/except_intersect_semantics.test
+[1/2] (50%): test/sql/setops/except_intersect_semantics.test took 0.472s
+[2/2] (100%): test/sql/setops/except_intersect_filter_equal_values.test took 0.186s
+===============================================================================
+All tests passed (199 assertions in 2 test cases)
+

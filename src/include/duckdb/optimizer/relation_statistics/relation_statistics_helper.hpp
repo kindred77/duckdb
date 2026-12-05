@@ -56,7 +56,8 @@ public:
 
 public:
 	static RelationStats ExtractGetStats(LogicalGet &get, ClientContext &context);
-	static RelationStats ExtractGetStats(LogicalGet &get, ClientContext &context, idx_t source_cardinality);
+	static RelationStats ExtractGetStats(LogicalGet &get, ClientContext &context, idx_t source_cardinality,
+	                                     optional_idx filtered_cardinality = optional_idx());
 	static RelationStats ExtractDelimGetStats(LogicalDelimGet &delim_get, ClientContext &context);
 	static RelationStats ExtractDummyScanStats(LogicalDummyScan &dummy_scan, ClientContext &context);
 	static RelationStats ExtractExpressionGetStats(LogicalExpressionGet &expression_get, ClientContext &context);
@@ -74,7 +75,8 @@ public:
 	                                                       RelationStatsExtractor &extractor,
 	                                                       bool use_operator_cardinality = false);
 	static optional<RelationStats> ExtractWindowStats(LogicalWindow &window, const RelationStats &child_stats);
-	static optional<RelationStats> ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats);
+	static optional<RelationStats> ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats,
+	                                                  optional_idx filtered_cardinality = optional_idx());
 	static optional<RelationStats> ExtractLimitStats(LogicalLimit &limit, const RelationStats &child_stats);
 	static RelationStats ExtractEmptyResultStats(LogicalEmptyResult &empty);
 	static optional<RelationStats> ProjectOutputStats(const RelationStats &stats, LogicalOperator &op);

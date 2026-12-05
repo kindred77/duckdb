@@ -24,6 +24,31 @@ CostInput CostScan(double rows, double width = 8) {
 }
 } // namespace
 
+TEST_CASE("CBO TopN cost accounts for offset heap state and blocking startup", "[cbo][cbo_topn]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput topn;
+	topn.operation = CostOperation::TOP_N;
+	topn.inputs = {CostRows(1000)};
+	topn.output = CostRows(5);
+	topn.retained_rows = 10;
+	auto small = model.Estimate(topn, resources, {CostEstimate()});
+	REQUIRE(small.feasible);
+	REQUIRE(small.peak_memory_bytes == 80);
+	REQUIRE(small.startup == small.total);
+	REQUIRE(model.GetLowerBound(topn, resources).total <= small.total);
+	topn.retained_rows = 100;
+	auto offset = model.Estimate(topn, resources, {CostEstimate()});
+	REQUIRE(offset.peak_memory_bytes == 800);
+	REQUIRE(offset.total > small.total);
+	resources.memory_limit_bytes = 100;
+	REQUIRE_FALSE(model.Estimate(topn, resources, {CostEstimate()}).feasible);
+	topn.retained_rows = 10;
+	REQUIRE(model.Estimate(topn, resources, {CostEstimate()}).feasible);
+	topn.retained_rows = std::numeric_limits<double>::infinity();
+	REQUIRE_THROWS(model.GetLowerBound(topn, resources));
+}
+
 TEST_CASE("CBO native cost records work bytes and additive child costs", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;
@@ -99,6 +124,40 @@ TEST_CASE("CBO cost never silently divides rows by hosts or workers", "[cbo][cbo
 	REQUIRE(local.total < hosts.total);
 	scan.threads = 4;
 	REQUIRE_FALSE(model.Estimate(scan, resources, {}).feasible);
+}
+
+TEST_CASE("CBO sort distinguishes key sorting from payload movement", "[cbo][cbo_cost_search]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput sort;
+	sort.operation = CostOperation::SORT;
+	sort.inputs = {CostRows(1000, 32)};
+	sort.output = sort.inputs[0];
+	sort.sort_key_bytes = 8;
+	sort.sort_payload_bytes = 24;
+	auto payload = model.Estimate(sort, resources, {CostEstimate()});
+	REQUIRE(payload.feasible);
+	REQUIRE(payload.startup == payload.total);
+	REQUIRE(model.GetLowerBound(sort, resources).total <= payload.total);
+	sort.sort_key_bytes = 32;
+	sort.sort_payload_bytes = 0;
+	auto keys = model.Estimate(sort, resources, {CostEstimate()});
+	REQUIRE(keys.cpu_work > payload.cpu_work);
+	REQUIRE(keys.peak_memory_bytes == payload.peak_memory_bytes);
+	REQUIRE(keys.read_bytes == payload.read_bytes);
+	REQUIRE(keys.write_bytes == payload.write_bytes);
+	resources.memory_limit_bytes = 16000;
+	REQUIRE(model.Estimate(sort, resources, {CostEstimate()}).rejection == CostRejection::MEMORY);
+	sort.can_spill = true;
+	REQUIRE(model.Estimate(sort, resources, {CostEstimate()}).spill_bytes > 0);
+	for (auto invalid : {-1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+		sort.sort_key_bytes = invalid;
+		REQUIRE_THROWS(model.Estimate(sort, resources, {CostEstimate()}));
+		sort.sort_key_bytes = 8;
+		sort.sort_payload_bytes = invalid;
+		REQUIRE_THROWS(model.GetLowerBound(sort, resources));
+		sort.sort_payload_bytes = 0;
+	}
 }
 
 TEST_CASE("CBO cost resource rejection and spill remain explicit", "[cbo][cbo_cost_search]") {
@@ -333,4 +392,63 @@ TEST_CASE("CBO zero estimated rows do not prove unknown retained state is empty"
 		REQUIRE(empty.feasible);
 		REQUIRE_FALSE(empty.memory_is_estimate);
 	}
+}
+
+TEST_CASE("CBO perfect hash cost accounts for unoccupied dense slots and initialization",
+          "[cbo][cbo_cost_search][cbo_perfect_aggregate]") {
+	NativeCostModel model;
+	CostInput input;
+	input.operation = CostOperation::PERFECT_HASH_AGGREGATE;
+	input.inputs = {CostRows(10000)};
+	input.output = CostRows(4);
+	input.groups = 4;
+	input.group_state_bytes = 25;
+	input.allocated_groups = 8;
+	auto dense = model.Estimate(input, CostResources(), {CostEstimate()});
+	REQUIRE(dense.feasible);
+	REQUIRE(dense.peak_memory_bytes == 200);
+	input.allocated_groups = 65536;
+	auto sparse = model.Estimate(input, CostResources(), {CostEstimate()});
+	REQUIRE(sparse.cpu_work - dense.cpu_work == 65528);
+	REQUIRE(sparse.peak_memory_bytes == 65536 * 25);
+	REQUIRE(sparse.total > dense.total);
+	REQUIRE(model.GetLowerBound(input, CostResources()).total <= sparse.total);
+	CostResources resources;
+	resources.memory_limit_bytes = 1000;
+	REQUIRE(model.Estimate(input, resources, {CostEstimate()}).rejection == CostRejection::MEMORY);
+	input.allocated_groups = 0;
+	REQUIRE_THROWS_WITH(model.Estimate(input, CostResources(), {CostEstimate()}), Catch::Contains("dense slots"));
+}
+
+TEST_CASE("CBO set operation costs retain compound state and nary routing", "[cbo][cbo_setops]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::UNION_ALL;
+	input.inputs = {CostRows(100), CostRows(200), CostRows(300)};
+	input.output = CostRows(600);
+	auto routing = model.Estimate(input, resources, {CostEstimate(), CostEstimate(), CostEstimate()});
+	REQUIRE(routing.feasible);
+	REQUIRE(routing.peak_memory_bytes == 0);
+	input.operation = CostOperation::UNION_DISTINCT;
+	input.groups = 600;
+	input.group_state_bytes = 72;
+	auto distinct = model.Estimate(input, resources, {CostEstimate(), CostEstimate(), CostEstimate()});
+	REQUIRE(distinct.total > routing.total);
+	REQUIRE(distinct.peak_memory_bytes == 43200);
+	input.operation = CostOperation::EXCEPT_ALL;
+	REQUIRE_THROWS(model.GetLowerBound(input, resources));
+	input.inputs.pop_back();
+	input.output = CostRows(50);
+	auto bag = model.Estimate(input, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(bag.feasible);
+	REQUIRE(bag.build_rows == 200);
+	REQUIRE(bag.probe_rows == 100);
+	REQUIRE(bag.write_bytes == 4800);
+	REQUIRE(bag.peak_memory_bytes == 8000);
+	REQUIRE(model.GetLowerBound(input, resources).total <= bag.total);
+	resources.memory_limit_bytes = 100;
+	REQUIRE_FALSE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).feasible);
+	input.operation = CostOperation::UNION_ALL;
+	REQUIRE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).feasible);
 }

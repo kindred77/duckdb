@@ -121,6 +121,11 @@ public:
 	//! Determine whether a child has a single value partitioning for the given expressions.
 	static bool HasSingleValuePartitions(ClientContext &context, const vector<unique_ptr<Expression>> &partitions,
 	                                     PhysicalOperator &child, vector<column_t> &partition_columns);
+	static bool HasSingleValuePartitions(ClientContext &context, const LogicalGet &get,
+	                                     const vector<idx_t> &output_columns);
+	static bool CanUsePartitionedAggregate(const LogicalAggregate &op);
+	//! Checks native perfect hash eligibility; fills missing small-integer group statistics.
+	static bool CanUsePerfectHashAggregate(ClientContext &context, LogicalAggregate &op, vector<idx_t> &bits_per_group);
 	//! Make a physical operator in the physical plan.
 	template <class T, class... ARGS>
 	PhysicalOperator &Make(ARGS &&...args) {

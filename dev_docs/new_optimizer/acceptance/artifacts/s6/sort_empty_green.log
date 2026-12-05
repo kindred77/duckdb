@@ -1,0 +1,9 @@
+Filters: CBO empty order preserves the native pass through plan,CBO sort cost responds to packed key width,CBO sort distinguishes key sorting from payload movement
+
+[0/3] (0%): CBO sort distinguishes key sorting from payload movement
+[1/3] (33%): CBO sort distinguishes key sorting from payload movement took 0.000s
+[2/3] (66%): CBO sort cost responds to packed key width took 0.035s
+[3/3] (100%): CBO empty order preserves the native pass through plan took 0.015s
+===============================================================================
+All tests passed (39 assertions in 3 test cases)
+
