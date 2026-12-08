@@ -1,0 +1,18 @@
+[
+  {
+    "path": "libgpopt/include/gpopt/search/CGroup.h",
+    "sha256": "9949757c55bfcc21c675df4c29b45190a8a8da1d3e49104c51bf92733ee9eee5"
+  },
+  {
+    "path": "libgpopt/src/search/CGroupExpression.cpp",
+    "sha256": "8acb20c361421489b29eabbca4a689eef08653a3cd346fa9f17e0b9ca03c345a"
+  },
+  {
+    "path": "libgpopt/src/search/CJobGroupOptimization.cpp",
+    "sha256": "f903ec90e31f875c4ed6437e58bae38f6f4c9a890704b173064c6e9828c8bb83"
+  },
+  {
+    "path": "libgpopt/src/search/CJobGroupExpressionOptimization.cpp",
+    "sha256": "ffe9932eafe6754bdf7150cdafc56dccdb9d99f9d9f390df2209736d3b6ed030"
+  }
+]

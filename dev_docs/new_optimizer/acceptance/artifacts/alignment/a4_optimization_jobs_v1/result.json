@@ -1,0 +1,40 @@
+{
+  "scope": "Actual optimization job FSMs, levels, main call order, opt-in trace and callback removal; engine-owned stage sequence and final A4 audit remain open",
+  "base_commit": "d73cfa585c265418acdd8d75d270130f39cbe1db",
+  "red": {
+    "passed": 0,
+    "failed": 2,
+    "causes": [
+      "LOW1 priced before HIGH2",
+      "Trace interface stub empty; main ordering not yet proven"
+    ]
+  },
+  "initial_green": {
+    "build_steps": 25,
+    "focused_passed": 2,
+    "cbo_passed": 490,
+    "cbo_seconds": 114
+  },
+  "boundary_fixture_compile_error": "Used private default CrossProduct constructor; fixed to existing public two-child constructor, not behavioral RED",
+  "final_green": {
+    "test_only_build_steps": 2,
+    "focused_passed": 4,
+    "cbo_passed": 492,
+    "cbo_skipped": 0,
+    "cbo_seconds": 112,
+    "source_hashes_unchanged": 64,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "state_ruling": "Unstarted zero-budget request remains Unoptimized, matching reference GroupOptimization EevtStartOptimization; incumbent costing does not complete search",
+  "root_identity": "Reserved root task identity independent of OptimizationContextId; native fixture proves old root ID becomes child ID after epoch rebind in two stages",
+  "removed_production": [
+    "Context/Evaluation control structs",
+    "StepContext/StepEvaluation",
+    "ScheduleTask/CallbackJob"
+  ],
+  "format_passed": true,
+  "cpp17_without_sanitizer": true,
+  "original_dirty_preserved": true,
+  "a4_complete": false
+}

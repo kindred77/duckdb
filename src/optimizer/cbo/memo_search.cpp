@@ -320,7 +320,7 @@ struct MemoSearch::State {
 		}
 		SearchJobResult Execute() override {
 			group = search.memo.ResolveGroup(group);
-			if (search.lifecycle.GetState(group) == MemoState::IMPLEMENTED) {
+			if (search.lifecycle.GetState(group) >= MemoState::IMPLEMENTED) {
 				return SearchJobResult::COMPLETED;
 			}
 			if (version != search.memo.GetVersion()) {
@@ -413,6 +413,20 @@ SearchTaskId MemoSearch::ScheduleAllExploration(SearchScheduler &scheduler) {
 }
 SearchTaskId MemoSearch::ScheduleImplementation(SearchScheduler &scheduler, GroupId group) {
 	return state->ImplementGroup(scheduler, group);
+}
+void MemoSearch::BeginOptimization(GroupId group) {
+	auto current = state->lifecycle.GetState(group);
+	if (current < MemoState::IMPLEMENTED) {
+		throw InternalException("Cannot optimize an unimplemented Memo group");
+	}
+	if (current == MemoState::IMPLEMENTED) {
+		state->lifecycle.SetState(group, MemoState::OPTIMIZING);
+	}
+}
+void MemoSearch::CompleteOptimization(GroupId group) {
+	if (state->lifecycle.GetState(group) == MemoState::OPTIMIZING) {
+		state->lifecycle.SetState(group, MemoState::OPTIMIZED);
+	}
 }
 void MemoSearch::Clear() noexcept {
 	state->lifecycle.Clear();

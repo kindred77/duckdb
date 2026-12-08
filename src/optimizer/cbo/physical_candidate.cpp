@@ -2751,6 +2751,15 @@ NativePhysicalCandidateProvider::~NativePhysicalCandidateProvider() {
 idx_t NativePhysicalCandidateProvider::GetVersion() const {
 	return state->GetVersion();
 }
+OptimizationLevel NativePhysicalCandidateProvider::GetOptimizationLevel(GroupExpressionId expression,
+                                                                        PhysicalOperatorId implementation) const {
+	auto kind = static_cast<NativePhysicalImplementation>(implementation.index / 2);
+	if (kind == NativePhysicalImplementation::HASH_JOIN || kind == NativePhysicalImplementation::HASH_AGGREGATE ||
+	    kind == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
+		return OptimizationLevel::HIGH;
+	}
+	return OptimizationLevel::LOW;
+}
 StatisticsVersion NativePhysicalCandidateProvider::GetStatisticsVersion() const {
 	return state->statistics.GetVersion();
 }
@@ -2856,6 +2865,7 @@ ImplementationTemplateBatch NativePhysicalCandidateProvider::GetImplementationTe
 				physical.origin = expression;
 				physical.implementation = PhysicalOperatorId(static_cast<idx_t>(implementation) * 2 + variant);
 				physical.implementation_version = version;
+				physical.optimization_level = GetOptimizationLevel(expression, physical.implementation);
 				result.expressions.push_back({std::move(physical), state->memo.GetChildGroups(expression)});
 			}
 		}

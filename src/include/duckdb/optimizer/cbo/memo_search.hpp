@@ -21,6 +21,8 @@ public:
 	SearchTaskId ScheduleExploration(SearchScheduler &scheduler, GroupId group);
 	SearchTaskId ScheduleAllExploration(SearchScheduler &scheduler);
 	SearchTaskId ScheduleImplementation(SearchScheduler &scheduler, GroupId group);
+	void BeginOptimization(GroupId group);
+	void CompleteOptimization(GroupId group);
 	void Clear() noexcept;
 
 private:

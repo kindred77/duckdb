@@ -36,11 +36,14 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 	using TypedIndex::TypedIndex;
 };
 
+enum class OptimizationLevel : uint8_t { LOW, HIGH };
+
 //! An implementation template, independent of estimated costs and frozen construction recipes.
 struct PhysicalExpressionDescriptor {
 	GroupExpressionId origin;
 	PhysicalOperatorId implementation;
 	idx_t implementation_version = 0;
+	OptimizationLevel optimization_level = OptimizationLevel::LOW;
 	bool enforcer = false;
 	OrderSpec order;
 	idx_t memo_version = 0;
@@ -51,7 +54,7 @@ struct MemoInsertion {
 	GroupExpressionId expression;
 };
 
-enum class MemoState : uint8_t { UNEXPLORED, EXPLORING, EXPLORED, IMPLEMENTING, IMPLEMENTED };
+enum class MemoState : uint8_t { UNEXPLORED, EXPLORING, EXPLORED, IMPLEMENTING, IMPLEMENTED, OPTIMIZING, OPTIMIZED };
 
 //! Native row-group weights estimate retention; they are not exact filtered row counts.
 struct NativePartitionEstimate {
