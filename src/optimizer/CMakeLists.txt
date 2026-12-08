@@ -59,6 +59,7 @@ add_library_unity(
   join_simplification.cpp
   partial_aggregate_pushdown.cpp
   partition_filter_statistics.cpp
+  partition_statistics_snapshot.cpp
   partitioned_execution.cpp
   join_elimination.cpp
   join_to_semi_join.cpp
