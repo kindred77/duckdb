@@ -1,0 +1,18 @@
+[1/18] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+[2/18] Linking CXX static library src/libduckdb_static.a
+[3/18] Linking CXX shared library src/libduckdb.so
+[4/18] Linking CXX executable test/block_allocator_fault_injection
+[5/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_rules.dir/ub_test_cbo_rules.cpp.o
+[6/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_candidate_plan.dir/ub_test_cbo_candidate_plan.cpp.o
+[7/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o
+[8/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_native_rules.dir/ub_test_cbo_native_rules.cpp.o
+[9/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_join_rules.dir/ub_test_cbo_join_rules.cpp.o
+[10/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_extraction.dir/ub_test_cbo_extraction.cpp.o
+[11/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_sql_driver.dir/ub_test_cbo_sql_driver.cpp.o
+[12/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o
+[13/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_candidates.dir/ub_test_cbo_physical_candidates.cpp.o
+[14/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_plan_selection.dir/ub_test_cbo_plan_selection.cpp.o
+[15/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[16/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_top_key_filter.dir/ub_test_cbo_top_key_filter.cpp.o
+[17/18] Linking CXX executable duckdb
+[18/18] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension

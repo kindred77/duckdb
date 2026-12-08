@@ -665,3 +665,130 @@ TEST_CASE("CBO binding-only rules require complete patterns", "[cbo][cbo_rules]"
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	REQUIRE_THROWS_WITH(registry.RegisterRule(std::move(rule)), Catch::Contains("fully specified pattern"));
 }
+
+TEST_CASE("CBO binding cursor resumes the child Cartesian product across physical insertion",
+          "[cbo][cbo_binding_cursor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto l1 = memo.GetRepresentativeExpressionId(left);
+	auto left_other = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	auto l2 = memo.GetRepresentativeExpressionId(left_other);
+	memo.MergeGroups(left, left_other);
+	auto right = memo.InsertLogicalPlan(RuleConstant(3, 9));
+	auto r1 = memo.GetRepresentativeExpressionId(right);
+	auto right_other = memo.InsertLogicalPlan(RuleConstant(4, 9));
+	auto r2 = memo.GetRepresentativeExpressionId(right_other);
+	memo.MergeGroups(right, right_other);
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(3, 9)));
+	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                     {MemoPattern::CreateGroupPattern()});
+	auto pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+	SearchBudget budget(*con.context, 1000);
+	NativeBindingCursor cursor(memo, root, pattern, budget);
+	const vector<pair<GroupExpressionId, GroupExpressionId>> expected {{l1, r1}, {l1, r2}, {l2, r1}, {l2, r2}};
+	MemoBinding binding;
+	for (idx_t i = 0; i < expected.size(); i++) {
+		REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+		REQUIRE(binding.children.size() == 2);
+		REQUIRE(binding.children[0].expression == expected[i].first);
+		REQUIRE(binding.children[1].expression == expected[i].second);
+		if (i == 0) {
+			PhysicalExpressionDescriptor physical;
+			physical.origin = binding.expression;
+			physical.implementation = PhysicalOperatorId(1);
+			REQUIRE(memo.InsertPhysicalExpression(physical, memo.GetChildGroups(binding.expression)));
+		}
+	}
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
+	auto used = budget.GetConsumedWork();
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
+	REQUIRE(budget.GetConsumedWork() == used);
+}
+
+TEST_CASE("CBO binding cursor preserves output when its budget is exhausted", "[cbo][cbo_binding_cursor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	SearchBudget budget(*con.context, 0);
+	NativeBindingCursor cursor(memo, root, MemoPattern::CreateGroupPattern(), budget);
+	MemoBinding binding;
+	binding.group = GroupId(77);
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::BUDGET_EXHAUSTED);
+	REQUIRE(binding.group == GroupId(77));
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::BUDGET_EXHAUSTED);
+	REQUIRE(budget.GetConsumedWork() == 0);
+}
+
+TEST_CASE("CBO binding cursor rejects logical changes between requests", "[cbo][cbo_binding_cursor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	SearchBudget budget(*con.context, 100);
+	NativeBindingCursor cursor(memo, root, MemoPattern::CreateGroupPattern(), budget);
+	MemoBinding binding;
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+	memo.InsertLogicalPlan(RuleConstant(2, 7));
+	REQUIRE_THROWS_WITH(cursor.Next(binding), Catch::Contains("Memo changed during native rule matching"));
+}
+
+TEST_CASE("CBO group expression lists retain order and ownership through merge and rejection",
+          "[cbo][cbo_binding_cursor]") {
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto first = memo.GetRepresentativeExpressionId(left);
+	PhysicalExpressionDescriptor physical;
+	physical.origin = first;
+	physical.implementation = PhysicalOperatorId(1);
+	REQUIRE(memo.InsertPhysicalExpression(physical, memo.GetChildGroups(first)));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	auto second = memo.GetRepresentativeExpressionId(right);
+	memo.MergeGroups(left, right);
+	REQUIRE(memo.GetLogicalGroupExpressions(right) == vector<GroupExpressionId> {first, second});
+	physical.implementation = PhysicalOperatorId(2);
+	auto current = memo.InsertPhysicalExpression(physical, memo.GetChildGroups(first));
+	REQUIRE(current);
+	auto before = memo.GetGroupExpressions(left);
+	REQUIRE(before == vector<GroupExpressionId> {first, second, current->expression});
+	auto child = memo.GetChildGroups(first)[0];
+	REQUIRE_THROWS_WITH(memo.MergeGroups(left, child), Catch::Contains("cycle"));
+	REQUIRE(memo.GetGroupExpressions(left) == before);
+	REQUIRE(memo.GetGroupExpressions(right) == before);
+}
+
+TEST_CASE("CBO binding cursor neither prefetches the product nor replays earlier prefixes",
+          "[cbo][cbo_binding_cursor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto first_left = memo.GetRepresentativeExpressionId(left);
+	for (idx_t i = 2; i <= 20; i++) {
+		memo.MergeGroups(left, memo.InsertLogicalPlan(RuleConstant(i, 7)));
+	}
+	auto right = memo.InsertLogicalPlan(RuleConstant(101, 9));
+	vector<GroupExpressionId> right_heads {memo.GetRepresentativeExpressionId(right)};
+	for (idx_t i = 102; i <= 120; i++) {
+		auto group = memo.InsertLogicalPlan(RuleConstant(i, 9));
+		right_heads.push_back(memo.GetRepresentativeExpressionId(group));
+		memo.MergeGroups(right, group);
+	}
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(101, 9)));
+	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                     {MemoPattern::CreateGroupPattern()});
+	auto pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+	SearchBudget budget(*con.context, 45);
+	NativeBindingCursor cursor(memo, root, pattern, budget);
+	MemoBinding binding;
+	for (idx_t i = 0; i < 5; i++) {
+		REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+		REQUIRE(binding.children[0].expression == first_left);
+		REQUIRE(binding.children[1].expression == right_heads[i]);
+	}
+	REQUIRE_FALSE(budget.IsExhausted());
+}

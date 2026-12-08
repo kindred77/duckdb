@@ -98,159 +98,255 @@ MemoPattern MemoPattern::CreateOperatorPattern(LogicalOperatorType type, vector<
 	return result;
 }
 
-class NativeMemoMatcher {
-public:
-	using emit_t = std::function<MemoMatchResult(const MemoBinding &)>;
+struct NativeBindingCursor::State {
+	struct Frame {
+		Frame(GroupId group, const MemoPattern &pattern, idx_t depth) : group(group), pattern(pattern), depth(depth) {
+		}
+		GroupId group;
+		reference<const MemoPattern> pattern;
+		idx_t depth;
+		bool initialized = false;
+		bool opaque_emitted = false;
+		bool current = false;
+		idx_t next = 0;
+		vector<GroupExpressionId> alternatives;
+		GroupExpressionId expression;
+		optional<MemoPattern> expanded;
+		vector<unique_ptr<Frame>> children;
+	};
 
-	NativeMemoMatcher(const Memo &memo_p, SearchBudget &budget_p, idx_t maximum_depth_p)
-	    : memo(memo_p), budget(budget_p), version(memo.GetVersion()), expression_count(memo.GetExpressionCount()),
-	      maximum_depth(maximum_depth_p) {
+	State(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget, idx_t maximum_depth)
+	    : memo(memo), budget(budget), version(memo.GetVersion()), maximum_depth(maximum_depth),
+	      pattern(std::move(pattern)) {
 		if (!maximum_depth) {
 			throw InvalidInputException("Native rule matching depth limit must be positive");
 		}
-	}
-
-	MemoMatchResult EnumerateGroupBindings(GroupId group, const MemoPattern &pattern, idx_t depth, const emit_t &emit) {
-		CheckMemoUnchanged();
 		memo.ResolveGroup(group);
-		if (depth >= maximum_depth) {
-			throw InvalidInputException("CBO native rule matching depth limit exceeded");
-		}
-		if (!budget.TryConsumeWork(SearchWork::MATCH)) {
-			return MemoMatchResult::BUDGET_EXHAUSTED;
-		}
-		MemoBinding binding;
-		binding.group = group;
-		binding.memo_version = version;
-		if (pattern.group_leaf) {
-			return EmitBinding(binding, emit);
-		}
-		auto alternatives = memo.GetLogicalGroupExpressions(group);
-		for (auto expression : alternatives) {
-			if (!budget.TryConsumeWork(SearchWork::MATCH)) {
-				return MemoMatchResult::BUDGET_EXHAUSTED;
-			}
-			auto &children = memo.GetChildGroups(expression);
-			auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
-			MemoPattern expanded;
-			optional_ptr<const MemoPattern> matched = pattern;
-			if (pattern.join_region) {
-				if (type == LogicalOperatorType::LOGICAL_GET && pattern.allow_scan && children.empty()) {
-					expanded = MemoPattern::CreateOperatorPattern(type);
-				} else if (type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && children.size() == 2) {
-					auto child = MemoPattern::CreateJoinRegionPattern();
-					child.allow_scan = true;
-					expanded = MemoPattern::CreateOperatorPattern(type, {child, child});
-				} else {
-					continue;
-				}
-				matched = expanded;
-			}
-			if (pattern.filter_region) {
-				bool supported = false;
-				switch (type) {
-				case LogicalOperatorType::LOGICAL_GET:
-				case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
-				case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
-					supported = children.empty();
-					break;
-				case LogicalOperatorType::LOGICAL_PROJECTION:
-				case LogicalOperatorType::LOGICAL_FILTER:
-				case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-					supported = children.size() == 1;
-					break;
-				case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-				case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-				case LogicalOperatorType::LOGICAL_EXCEPT:
-				case LogicalOperatorType::LOGICAL_INTERSECT:
-					supported = children.size() == 2;
-					break;
-				case LogicalOperatorType::LOGICAL_UNION:
-					supported = children.size() >= 2;
-					break;
-				default:
-					break;
-				}
-				if (!supported) {
-					continue;
-				}
-				vector<MemoPattern> child_patterns;
-				for (idx_t i = 0; i < children.size(); i++) {
-					if (!budget.TryConsumeWork(SearchWork::MATCH)) {
-						return MemoMatchResult::BUDGET_EXHAUSTED;
-					}
-					child_patterns.push_back(MemoPattern::CreateFilterRegionPattern());
-				}
-				expanded = MemoPattern::CreateOperatorPattern(type, std::move(child_patterns));
-				matched = expanded;
-			}
-			if (pattern.projection_order || pattern.projection_aggregate) {
-				if (children.size() != 1) {
-					continue;
-				}
-				if (type == LogicalOperatorType::LOGICAL_PROJECTION) {
-					auto next = pattern.projection_aggregate ? MemoPattern::CreateProjectionAggregatePattern()
-					                                         : MemoPattern::CreateProjectionOrderPattern();
-					expanded = MemoPattern::CreateOperatorPattern(type, {next});
-				} else if (type == (pattern.projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
-				                                                 : LogicalOperatorType::LOGICAL_ORDER_BY)) {
-					expanded = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
-				} else {
-					continue;
-				}
-				matched = expanded;
-			}
-			if (type != matched->type || children.size() != matched->children.size()) {
-				continue;
-			}
-			binding.expression = expression;
-			auto result = EnumerateChildBindings(binding, children, *matched, 0, depth, emit);
-			if (result != MemoMatchResult::COMPLETED) {
-				return result;
-			}
-		}
-		return MemoMatchResult::COMPLETED;
+		root = make_uniq<Frame>(group, this->pattern, 0);
 	}
 
-private:
-	void CheckMemoUnchanged() const {
-		if (memo.GetVersion() != version || memo.GetExpressionCount() != expression_count) {
-			throw InternalException("Memo changed during native rule matching");
-		}
-	}
-
-	MemoMatchResult EmitBinding(const MemoBinding &binding, const emit_t &emit) {
-		CheckMemoUnchanged();
-		auto result = emit(binding);
-		CheckMemoUnchanged();
-		budget.CheckInterrupt();
-		if (budget.IsExhausted()) {
-			return MemoMatchResult::BUDGET_EXHAUSTED;
-		}
-		return result;
-	}
-
-	MemoMatchResult EnumerateChildBindings(MemoBinding &binding, const vector<GroupId> &children,
-	                                       const MemoPattern &pattern, idx_t index, idx_t depth, const emit_t &emit) {
-		if (index == children.size()) {
-			return EmitBinding(binding, emit);
-		}
-		return EnumerateGroupBindings(
-		    children[index], pattern.children[index], depth + 1, [&](const MemoBinding &child) {
-			    binding.children.push_back(child);
-			    auto result = EnumerateChildBindings(binding, children, pattern, index + 1, depth, emit);
-			    binding.children.pop_back();
-			    return result;
-		    });
-	}
-
-private:
 	const Memo &memo;
 	SearchBudget &budget;
 	idx_t version;
-	idx_t expression_count;
 	idx_t maximum_depth;
+	MemoPattern pattern;
+	unique_ptr<Frame> root;
+	bool exhausted = false;
+	bool failed = false;
+
+	bool Match(Frame &frame, GroupExpressionId expression) {
+		const auto &pattern = frame.pattern.get();
+		const auto &children = memo.GetChildGroups(expression);
+		auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
+		MemoPattern expanded;
+		optional_ptr<const MemoPattern> matched = pattern;
+		if (pattern.join_region) {
+			if (type == LogicalOperatorType::LOGICAL_GET && pattern.allow_scan && children.empty()) {
+				expanded = MemoPattern::CreateOperatorPattern(type);
+			} else if (type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && children.size() == 2) {
+				auto child = MemoPattern::CreateJoinRegionPattern();
+				child.allow_scan = true;
+				expanded = MemoPattern::CreateOperatorPattern(type, {child, child});
+			} else {
+				return false;
+			}
+			matched = expanded;
+		}
+		if (pattern.filter_region) {
+			bool supported = false;
+			switch (type) {
+			case LogicalOperatorType::LOGICAL_GET:
+			case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+			case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+				supported = children.empty();
+				break;
+			case LogicalOperatorType::LOGICAL_PROJECTION:
+			case LogicalOperatorType::LOGICAL_FILTER:
+			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+				supported = children.size() == 1;
+				break;
+			case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+			case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+			case LogicalOperatorType::LOGICAL_EXCEPT:
+			case LogicalOperatorType::LOGICAL_INTERSECT:
+				supported = children.size() == 2;
+				break;
+			case LogicalOperatorType::LOGICAL_UNION:
+				supported = children.size() >= 2;
+				break;
+			default:
+				break;
+			}
+			if (!supported) {
+				return false;
+			}
+			vector<MemoPattern> child_patterns;
+			for (idx_t i = 0; i < children.size(); i++) {
+				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+					return false;
+				}
+				child_patterns.push_back(MemoPattern::CreateFilterRegionPattern());
+			}
+			expanded = MemoPattern::CreateOperatorPattern(type, std::move(child_patterns));
+			matched = expanded;
+		}
+		if (pattern.projection_order || pattern.projection_aggregate) {
+			if (children.size() != 1) {
+				return false;
+			}
+			if (type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				auto next = pattern.projection_aggregate ? MemoPattern::CreateProjectionAggregatePattern()
+				                                         : MemoPattern::CreateProjectionOrderPattern();
+				expanded = MemoPattern::CreateOperatorPattern(type, {next});
+			} else if (type == (pattern.projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
+			                                                 : LogicalOperatorType::LOGICAL_ORDER_BY)) {
+				expanded = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
+			} else {
+				return false;
+			}
+			matched = expanded;
+		}
+		if (type != matched->type || children.size() != matched->children.size()) {
+			return false;
+		}
+		if (pattern.join_region || pattern.filter_region || pattern.projection_order || pattern.projection_aggregate) {
+			frame.expanded = std::move(expanded);
+		}
+		frame.expression = expression;
+		return true;
+	}
+
+	bool AdvanceChildren(Frame &frame, idx_t index) {
+		const auto &groups = memo.GetChildGroups(frame.expression);
+		const auto &matched = frame.expanded ? *frame.expanded : frame.pattern.get();
+		for (;;) {
+			if (index == groups.size()) {
+				return true;
+			}
+			if (frame.children.size() == index) {
+				frame.children.push_back(make_uniq<Frame>(groups[index], matched.children[index], frame.depth + 1));
+			}
+			if (Advance(*frame.children[index])) {
+				frame.children.resize(++index);
+				continue;
+			}
+			frame.children.resize(index);
+			if (budget.IsExhausted() || !index) {
+				return false;
+			}
+			index--;
+		}
+	}
+
+	bool Advance(Frame &frame) {
+		if (frame.depth >= maximum_depth) {
+			throw InvalidInputException("CBO native rule matching depth limit exceeded");
+		}
+		if (!frame.initialized) {
+			memo.ResolveGroup(frame.group);
+			if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+				return false;
+			}
+			frame.initialized = true;
+			if (!frame.pattern.get().group_leaf) {
+				frame.alternatives = memo.GetLogicalGroupExpressions(frame.group);
+			}
+		}
+		if (frame.pattern.get().group_leaf) {
+			if (frame.opaque_emitted) {
+				return false;
+			}
+			frame.opaque_emitted = true;
+			return true;
+		}
+		if (frame.current) {
+			frame.current = false;
+			if (!frame.children.empty() && AdvanceChildren(frame, frame.children.size() - 1)) {
+				frame.current = true;
+				return true;
+			}
+			if (budget.IsExhausted()) {
+				return false;
+			}
+		}
+		while (frame.next < frame.alternatives.size()) {
+			if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+				return false;
+			}
+			auto expression = frame.alternatives[frame.next++];
+			frame.children.clear();
+			frame.expanded.reset();
+			if (Match(frame, expression) && AdvanceChildren(frame, 0)) {
+				frame.current = true;
+				return true;
+			}
+			if (budget.IsExhausted()) {
+				return false;
+			}
+		}
+		return false;
+	}
+
+	bool BuildBinding(const Frame &frame, MemoBinding &binding) {
+		if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+			return false;
+		}
+		binding.group = frame.group;
+		binding.memo_version = version;
+		if (!frame.pattern.get().group_leaf) {
+			binding.expression = frame.expression;
+			for (auto &child : frame.children) {
+				MemoBinding value;
+				if (!BuildBinding(*child, value)) {
+					return false;
+				}
+				binding.children.push_back(std::move(value));
+			}
+		}
+		return true;
+	}
 };
+
+NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
+                                         idx_t maximum_depth)
+    : state(make_uniq<State>(memo, group, std::move(pattern), budget, maximum_depth)) {
+}
+
+NativeBindingCursor::~NativeBindingCursor() = default;
+
+MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
+	if (state->failed) {
+		throw InternalException("Cannot resume a failed native binding cursor");
+	}
+	try {
+		if (state->memo.GetVersion() != state->version) {
+			throw InternalException("Memo changed during native rule matching");
+		}
+		state->budget.CheckInterrupt();
+		if (state->exhausted) {
+			return MemoBindingResult::EXHAUSTED;
+		}
+		if (state->budget.IsExhausted()) {
+			return MemoBindingResult::BUDGET_EXHAUSTED;
+		}
+		if (!state->Advance(*state->root)) {
+			if (state->budget.IsExhausted()) {
+				return MemoBindingResult::BUDGET_EXHAUSTED;
+			}
+			state->exhausted = true;
+			return MemoBindingResult::EXHAUSTED;
+		}
+		MemoBinding value;
+		if (!state->BuildBinding(*state->root, value)) {
+			return MemoBindingResult::BUDGET_EXHAUSTED;
+		}
+		binding = std::move(value);
+		return MemoBindingResult::MATCHED;
+	} catch (...) {
+		state->failed = true;
+		throw;
+	}
+}
 
 MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
                                                      SearchBudget &budget,
@@ -259,10 +355,28 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId g
 	if (!emit) {
 		throw InternalException("Native rule matching requires a callback");
 	}
-	NativeMemoMatcher matcher(memo, budget, maximum_depth);
-	return matcher.EnumerateGroupBindings(group, pattern, 0, [&](const MemoBinding &binding) {
-		return emit(binding) ? MemoMatchResult::COMPLETED : MemoMatchResult::STOPPED;
-	});
+	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth);
+	MemoBinding binding;
+	for (;;) {
+		auto result = cursor.Next(binding);
+		if (result != MemoBindingResult::MATCHED) {
+			return result == MemoBindingResult::EXHAUSTED ? MemoMatchResult::COMPLETED
+			                                              : MemoMatchResult::BUDGET_EXHAUSTED;
+		}
+		auto version = memo.GetVersion();
+		auto count = memo.GetExpressionCount();
+		auto proceed = emit(binding);
+		if (memo.GetVersion() != version || memo.GetExpressionCount() != count) {
+			throw InternalException("Memo changed during native rule matching");
+		}
+		budget.CheckInterrupt();
+		if (budget.IsExhausted()) {
+			return MemoMatchResult::BUDGET_EXHAUSTED;
+		}
+		if (!proceed) {
+			return MemoMatchResult::STOPPED;
+		}
+	}
 }
 
 NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) : memo(memo_p), budget(budget_p) {

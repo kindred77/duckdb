@@ -1,0 +1,55 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_binding_cursor]'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO binding cursor preserves output when its budget is exhausted
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:718
+    [90m715[0m  NativeBindingCursor cursor(memo, root, MemoPattern::CreateGroupPattern(), budget);
+    [90m716[0m  MemoBinding binding;
+    [90m717[0m  binding.group = GroupId(77);
+  [31m>[0m [90m718[0m  REQUIRE(cursor.Next(binding) == MemoBindingResult::BUDGET_EXHAUSTED);
+    [90m719[0m  REQUIRE(binding.group == GroupId(77));
+    [90m720[0m  REQUIRE(cursor.Next(binding) == MemoBindingResult::BUDGET_EXHAUSTED);
+    [90m721[0m  REQUIRE(budget.GetConsumedWork() == 0);
+1 == 2
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO binding cursor rejects logical changes between requests
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:732
+    [90m729[0m      SearchBudget budget(*con.context, 100);
+    [90m730[0m      NativeBindingCursor cursor(memo, root, MemoPattern::CreateGroupPattern(), budget);
+    [90m731[0m      MemoBinding binding;
+  [31m>[0m [90m732[0m      REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+    [90m733[0m      memo.InsertLogicalPlan(RuleConstant(2, 7));
+    [90m734[0m      REQUIRE_THROWS_WITH(cursor.Next(binding), Catch::Contains("Memo changed during native rule matching"));
+    [90m735[0m  }
+1 == 0
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO binding cursor resumes the child Cartesian product across physical insertion
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:692
+    [90m689[0m  const vector<pair<GroupExpressionId, GroupExpressionId>> expected {{l1, r1}, {l1, r2}, {l2, r1}, {l2, r2}};
+    [90m690[0m  MemoBinding binding;
+    [90m691[0m  for (idx_t i = 0; i < expected.size(); i++) {
+  [31m>[0m [90m692[0m      REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+    [90m693[0m      REQUIRE(binding.children.size() == 2);
+    [90m694[0m      REQUIRE(binding.children[0].expression == expected[i].first);
+    [90m695[0m      REQUIRE(binding.children[1].expression == expected[i].second);
+1 == 0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 3):
+
+[0/3] (0%): CBO binding cursor resumes the child Cartesian product across physical insertion
+[1/3] (33%): CBO binding cursor resumes the child Cartesian product across physical insertion took 0.027s
+[2/3] (66%): CBO binding cursor preserves output when its budget is exhausted took 0.026s
+[3/3] (100%): CBO binding cursor rejects logical changes between requests took 0.025s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO binding cursor preserves output when its budget is exhausted","cpp:duckdb_tests:CBO binding cursor rejects logical changes between requests","cpp:duckdb_tests:CBO binding cursor resumes the child Cartesian product across physical insertion"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 3 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO binding cursor preserves output when its budget is exhausted","cpp:duckdb_tests:CBO binding cursor rejects logical changes between requests","cpp:duckdb_tests:CBO binding cursor resumes the child Cartesian product across physical insertion"'

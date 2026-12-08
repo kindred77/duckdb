@@ -1,0 +1,29 @@
+{
+  "scope": "A2.2 Group-owned expression lists and persistent native Binding cursor; not complete A2/A3/A4",
+  "base_commit": "f6a867ab845",
+  "red": {
+    "kind": "new cursor interface stub",
+    "passed": 0,
+    "failed": 3
+  },
+  "green": {
+    "build_steps": 23,
+    "focused_passed": 29,
+    "cbo_passed": 444,
+    "failed": 0,
+    "skipped": 0,
+    "cbo_seconds": 86
+  },
+  "source_test_identities_unchanged": 56,
+  "explicit_runtime_identities_unchanged": 7,
+  "preexisting_work_preserved": true,
+  "removed_implementation": "NativeMemoMatcher and recursive EnumerateChildBindings",
+  "remaining": [
+    "Group/GroupExpression lifecycle driven by real Jobs",
+    "Transformation provenance",
+    "OptimizationContext/CostContext and statistics contexts",
+    "Engine/group/expression Job control flow and native first path",
+    "Remove replaced callback/enumeration control paths after migration gates close"
+  ],
+  "full_product_gate": false
+}
