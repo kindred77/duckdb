@@ -100,6 +100,7 @@ StorageDomainMetrics StorageDomain::Metrics() const {
 void StorageDomain::Flush() {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);
+	Require(!core.options.read_only, "Read-only Rocks storage cannot flush");
 	Require(!core.recovery, "Storage domain requires recovery");
 	try {
 		Check(core.db->FlushWAL(true));
@@ -218,6 +219,7 @@ uint64_t StorageTransaction::TransactionId() {
 void StorageTransaction::BeginStatement() {
 	auto &core = *state->core;
 	core.CheckActive();
+	Require(!core.snapshot->domain->options.read_only, "Read-only Rocks storage cannot begin a write statement");
 	Require(!core.statement, "Storage statement is already active");
 	core.statement_ordinal = core.next_statement;
 	core.next_statement = NextOrdinal(core.next_statement);

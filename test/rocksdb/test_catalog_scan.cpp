@@ -1,4 +1,5 @@
 #include "storage_test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -14,6 +15,8 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+
+#include <map>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -38,6 +41,23 @@ void Insert(StorageTransaction &transaction, TableId table, Allocator &allocator
 	Rows(chunk, allocator, values);
 	transaction.Stage(table, 1, MutationKind::INSERT, chunk, BOTH, {}, storage);
 	transaction.FinishStatement();
+}
+
+void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, string> &files) {
+	REQUIRE(fs.ListFiles(path, [&](const string &name, bool directory) {
+		const auto child = fs.JoinPath(path, name);
+		if (directory) {
+			CaptureDirectory(fs, child, files);
+		} else {
+			auto file = fs.OpenFile(child, FileFlags::FILE_FLAGS_READ);
+			const auto size = file->GetFileSize();
+			REQUIRE(size >= 0);
+			REQUIRE(size <= 8 * 1024 * 1024);
+			string bytes(idx_t(size), '\0');
+			file->Read(bytes.data(), bytes.size(), 0);
+			files.emplace(child, std::move(bytes));
+		}
+	}));
 }
 } // namespace
 
@@ -349,4 +369,137 @@ TEST_CASE("Rocks pushed filters match native SQL across types and empty batches"
 	}
 	auto count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE b");
 	REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+}
+
+TEST_CASE("Rocks old SQL snapshots survive table drop and name reuse", "[rocks_catalog][rocks_catalog_lifetime]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection writer(db);
+	Connection reader(db);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto root = TestCreatePath("native-catalog-drop-lifetime");
+	Execute(writer, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
+	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	writer.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*writer.context, "rocks").Cast<RocksCatalog>();
+	auto &native = catalog.TransactionFor(*writer.context);
+	native.SetReadWrite();
+	auto &storage = native.Storage();
+	const auto schema = storage.CatalogName(0, "main");
+	const auto original = storage.CatalogName(*schema, "t");
+	REQUIRE(original);
+	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
+	Insert(storage, *original, allocator, InsertStorage::BASE, {{1, 10}, {2, 20}});
+	writer.Commit();
+	reader.BeginTransaction();
+	Execute(reader, "PREPARE old_read AS SELECT sum(value) FROM rocks.main.t");
+	auto old = RunQuery(reader, "EXECUTE old_read");
+	REQUIRE(old->Collection().GetValue(0, 0).GetValue<int64_t>() == 30);
+	Execute(writer, "DROP TABLE rocks.main.t");
+	auto missing = writer.Query("SELECT * FROM rocks.main.t");
+	missing->Complete();
+	REQUIRE(missing->HasError());
+	old = RunQuery(reader, "EXECUTE old_read");
+	REQUIRE(old->Collection().GetValue(0, 0).GetValue<int64_t>() == 30);
+	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	writer.BeginTransaction();
+	auto &replacement_native = catalog.TransactionFor(*writer.context);
+	replacement_native.SetReadWrite();
+	auto &replacement = replacement_native.Storage();
+	const auto new_table = replacement.CatalogName(*schema, "t");
+	REQUIRE(new_table);
+	REQUIRE(*new_table != *original);
+	Insert(replacement, *new_table, allocator, InsertStorage::DELTA, {{1, 99}});
+	writer.Commit();
+	old = RunQuery(reader, "SELECT sum(value) FROM rocks.main.t");
+	REQUIRE(old->Collection().GetValue(0, 0).GetValue<int64_t>() == 30);
+	reader.Commit();
+	auto current = RunQuery(reader, "EXECUTE old_read");
+	REQUIRE(current->Collection().GetValue(0, 0).GetValue<int64_t>() == 99);
+	Execute(reader, "DEALLOCATE old_read");
+	old.reset();
+	current.reset();
+	missing.reset();
+	Execute(writer, "DETACH rocks");
+	Execute(writer, "ATTACH " + SQLString::ToString(root) + " AS renamed (TYPE rocksdb)");
+	current = RunQuery(reader, "SELECT sum(value) FROM renamed.main.t");
+	REQUIRE(current->Collection().GetValue(0, 0).GetValue<int64_t>() == 99);
+}
+
+TEST_CASE("Rocks read-only open preserves files and excludes native writers", "[rocks_catalog][rocks_readonly]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	DuckDB other_db(nullptr, &config);
+	Connection connection(db);
+	Connection other(other_db);
+	const auto load =
+	    "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension");
+	Execute(connection, load);
+	Execute(other, load);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto missing = TestCreatePath("native-readonly-missing");
+	REQUIRE_FALSE(fs.DirectoryExists(missing));
+	auto failed = connection.Query("ATTACH " + SQLString::ToString(missing) + " AS rocks (TYPE rocksdb, READ_ONLY)");
+	failed->Complete();
+	REQUIRE(failed->HasError());
+	REQUIRE_FALSE(fs.DirectoryExists(missing));
+	const auto root = TestCreatePath("native-readonly-existing");
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb";
+	Execute(connection, attach + ")");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &native = catalog.TransactionFor(*connection.context);
+	native.SetReadWrite();
+	auto &storage = native.Storage();
+	const auto schema = storage.CatalogName(0, "main");
+	const auto table = storage.CatalogName(*schema, "t");
+	REQUIRE(table);
+	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
+	Insert(storage, *table, allocator, InsertStorage::BASE, {{1, 10}, {2, 20}});
+	Insert(storage, *table, allocator, InsertStorage::DELTA, {{3, 30}});
+	connection.Commit();
+	failed = other.Query(attach + ", READ_ONLY)");
+	failed->Complete();
+	REQUIRE(failed->HasError());
+	REQUIRE(StringUtil::Lower(failed->GetError()).find("lock") != string::npos);
+	Execute(connection, "DETACH rocks");
+	std::map<string, string> before;
+	CaptureDirectory(fs, root, before);
+	Execute(connection, attach + ", READ_ONLY)");
+	auto rows = RunQuery(connection, "SELECT count(*), sum(value) FROM rocks.main.t");
+	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 3);
+	REQUIRE(rows->Collection().GetValue(1, 0).GetValue<int64_t>() == 60);
+	connection.BeginTransaction();
+	auto &readonly_catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	REQUIRE(readonly_catalog.Domain()->Options().read_only);
+	REQUIRE(readonly_catalog.Domain()->Metrics().write_attempts == 0);
+	auto &readonly_transaction = readonly_catalog.TransactionFor(*connection.context).Storage();
+	REQUIRE_THROWS_MATCHES(readonly_transaction.BeginStatement(), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Read-only")));
+	REQUIRE_THROWS_MATCHES(readonly_transaction.TransactionId(), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Read-only")));
+	REQUIRE_THROWS_MATCHES(readonly_catalog.Domain()->Flush(), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Read-only")));
+	connection.Rollback();
+	rows.reset();
+	failed.reset();
+	Execute(connection, "DETACH rocks");
+	std::map<string, string> after;
+	CaptureDirectory(fs, root, after);
+	REQUIRE(before == after);
+	// A competing writable open may create its own diagnostic log before native lock acquisition fails.
+	Execute(connection, attach + ", READ_ONLY)");
+	failed = other.Query(attach + ")");
+	failed->Complete();
+	REQUIRE(failed->HasError());
+	REQUIRE(StringUtil::Lower(failed->GetError()).find("lock") != string::npos);
+	failed.reset();
+	Execute(connection, "DETACH rocks");
+	Execute(other, attach + ")");
+	rows = RunQuery(other, "SELECT sum(value) FROM rocks.main.t");
+	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 60);
 }

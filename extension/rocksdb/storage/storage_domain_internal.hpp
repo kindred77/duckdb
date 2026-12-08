@@ -232,6 +232,13 @@ inline string ManifestKey(CatalogId catalog, TableId table, TabletId tablet, Row
 	return key;
 }
 
+struct NativeLockDeleter {
+	std::shared_ptr<rocksdb::Env> owner;
+	void operator()(rocksdb::FileLock *lock) const {
+		owner->UnlockFile(lock).PermitUncheckedError();
+	}
+};
+
 struct DomainCore {
 	DomainCore(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
 	           const NativeDeltaOptions &native_options)
@@ -258,6 +265,7 @@ struct DomainCore {
 			Require(bytes == identity, "Unknown or mismatched storage catalog identity");
 			Require(fs.DirectoryExists(fs.JoinPath(this->root, "delta")), "Storage catalog Delta directory is missing");
 		} else {
+			Require(!options.read_only, "Read-only Rocks storage cannot initialize a missing catalog");
 			if (existed) {
 				bool empty = true;
 				Require(fs.ListFiles(this->root, [&](const string &, bool) { empty = false; }) && empty,
@@ -292,7 +300,26 @@ struct DomainCore {
 		if (env) {
 			native.env = env.get();
 		}
-		Check(rocksdb::DB::Open(native, fs.JoinPath(this->root, "delta"), &db));
+		const auto delta_path = fs.JoinPath(this->root, "delta");
+		if (options.read_only) {
+			const auto lock_path = fs.JoinPath(delta_path, "LOCK");
+			Require(fs.FileExists(lock_path), "Read-only Rocks storage requires an existing lock file");
+			// Native read-only open does not lock: exclude writers before recovering its immutable view.
+			rocksdb::FileLock *lock = nullptr;
+			Check(env->LockFile(lock_path, &lock));
+			readonly_lock = std::unique_ptr<rocksdb::FileLock, NativeLockDeleter>(lock, NativeLockDeleter {env});
+			// The ordinary reader supports snapshots and committed data that still resides in WAL.
+			std::vector<rocksdb::ColumnFamilyDescriptor> families {
+			    {rocksdb::kDefaultColumnFamilyName, rocksdb::ColumnFamilyOptions(native)}};
+			std::vector<rocksdb::ColumnFamilyHandle *> handles;
+			const auto status = rocksdb::DB::OpenForReadOnly(native, delta_path, families, &handles, &db, false);
+			for (auto handle : handles) {
+				delete handle;
+			}
+			Check(status);
+		} else {
+			Check(rocksdb::DB::Open(native, delta_path, &db));
+		}
 		if (fresh) {
 			rocksdb::WriteBatch batch;
 			batch.Put(Key(KeyDomain::CATALOG, catalog), identity);
@@ -325,6 +352,7 @@ struct DomainCore {
 		return value ? ReadNumber(*value) : 0;
 	}
 	rocksdb::Status Write(rocksdb::WriteBatch &batch) {
+		Require(!options.read_only, "Read-only Rocks storage cannot write");
 		++write_attempts;
 		rocksdb::WriteOptions writes;
 		writes.sync = true;
@@ -332,6 +360,7 @@ struct DomainCore {
 	}
 	uint64_t Allocate(bool transaction) {
 		std::lock_guard<std::mutex> guard(gate);
+		Require(!options.read_only, "Read-only Rocks storage cannot allocate persistent IDs");
 		Require(!recovery, "Storage domain requires recovery");
 		auto &next = transaction ? next_transaction : next_object;
 		auto &high = transaction ? transaction_high : object_high;
@@ -359,6 +388,7 @@ struct DomainCore {
 	std::shared_ptr<rocksdb::Env> env;
 	std::shared_ptr<rocksdb::Cache> cache;
 	std::shared_ptr<rocksdb::WriteBufferManager> write_buffers;
+	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
 	std::unique_ptr<rocksdb::DB> db;
 	mutable std::mutex gate;
 	bool recovery = false;

@@ -1,0 +1,49 @@
+# name: test/sql/rocksdb/readonly.test
+# description: Rocks read-only attach cannot initialize a catalog and preserves writable reopen
+# group: [rocksdb]
+
+require rocksdb
+
+statement error
+ATTACH '__TEST_DIR__/rocks_readonly_missing' AS missing (TYPE rocksdb, READ_ONLY)
+----
+<REGEX>:.*[Rr]ead.only.*
+
+statement ok
+ATTACH '__TEST_DIR__/rocks_readonly_existing' AS rocks (TYPE rocksdb)
+
+statement ok
+CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)
+
+statement ok
+DETACH rocks
+
+statement ok
+ATTACH '__TEST_DIR__/rocks_readonly_existing' AS rocks (TYPE rocksdb, READ_ONLY)
+
+query I
+SELECT count(*) FROM rocks.main.t
+----
+0
+
+statement error
+CREATE TABLE rocks.main.other(id BIGINT PRIMARY KEY)
+----
+<REGEX>:.*[Rr]ead.only.*
+
+statement error
+DROP TABLE rocks.main.t
+----
+<REGEX>:.*[Rr]ead.only.*
+
+statement ok
+DETACH rocks
+
+statement ok
+ATTACH '__TEST_DIR__/rocks_readonly_existing' AS rocks (TYPE rocksdb)
+
+statement ok
+CREATE TABLE rocks.main.other(id BIGINT PRIMARY KEY)
+
+statement ok
+DETACH rocks

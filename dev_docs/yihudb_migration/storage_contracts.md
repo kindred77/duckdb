@@ -78,6 +78,8 @@ H=1使用本地DB/native snapshot和原生任务调度；H>1未来传逻辑ID、
 
 ## 依赖闭包决定
 
+本地只读打开合同（2026-12-09）：ATTACH READ_ONLY使用真实Rocks只读恢复，允许读取已提交WAL，不初始化缺失目录/默认schema、不发号、不允许写语句或flush。因Rocks普通只读打开自身不取锁且与写实例共存行为未定义，当前显式持有已有Delta LOCK的原生独占租约，生命周期覆盖DB关闭；同一路径多个独立只读实例并存及完全只读文件系统挂载尚未支持。该租约不进入持久身份或未来节点间协议；不构造第二套事务状态机。
+
 固定旧源码RocksDB `dd25101f21944f7edf5a8b83d3879995f53f793e`，不更新fork，不搬其嵌套Git、测试/示例/bench/build。以原CMake库源清单和头include闭包提取，保留完整Apache/GPL/BSD/第三方NOTICE，清单记录每文件原始哈希与本地修改。旧THIRD_PARTY_ROCKS.md的8d2149记录落后于实际源码，不能代替HEAD证据。
 
 DuckDB当前LZ4是命名空间隔离的plain/stream实现，没有HC。本轮复用它给Base与Rocks LZ4使用，不增加第二份LZ4或外部/MD二进制；Rocks的HC编码路径须如实不注册/拒绝，不能用plain冒充HC。默认所需LZ4及格式兼容的解码能力保留，具体适配修改入来源清单并测试。

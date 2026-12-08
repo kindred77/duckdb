@@ -20,6 +20,12 @@
 
 ## 当前状态
 
+2026-12-09只读与生命周期：原生旧事务跨DROP/同名重建仍读旧表，提交后预编译语句重新绑定新对象，DETACH后换别名重开读新值，`s4-lifetime-drop`1项通过。只读SQL先RED（不存在的目录被成功创建），现在StorageOptions.read_only由ATTACH传入；缺失目录/main拒绝初始化，真实OpenForReadOnly读取Base及仍在WAL中的Delta，低层写语句/ID发号/flush拒绝。普通只读column-family入口避免便捷接口误走完全压实reader；初次普通SQL重开遇到的WAL错误保留于`s4-readonly-green`，修正入口后`s4-readonly-wal-green`1项通过。无需修改vendor或绕过真实I/O错误。
+
+只读持有现有Delta LOCK的原生独占租约，先排斥写实例，DB销毁后才释放；失败路径RAII释放。当前同一路径不支持多个独立只读实例并存，需要现有LOCK可被原生锁API打开，不声称只读文件系统挂载支持。`s4-readonly-files-isolated-green`1项通过：非空Base/Delta读3行sum60、零引擎写尝试、内部写接口拒绝、目录未创建、打开/读取/关闭前后所有文件名与字节一致、RW→RO与RO→RW竞争都明确报锁冲突、释放后可写重开。首次文件对照混入竞争写实例的失败打开（Rocks在取锁前可创建诊断LOG），已分离只读无写证据与写竞争证据，未将其算只读写盘或隐藏原始失败；新测试的异常断言按当前ExceptionMatches公共设施修正后编译。
+
+本批验证范围依据：read_only默认false，但修改了DomainCore的打开/Write/Allocate及BeginStatement公共入口，影响事务和恢复核心。只读SQL或单个文件对照不能证明旧写入/WAL/UNKNOWN/元数据冲突路径未变；选择已有rocks_transaction、rocks_snapshot、rocks_native_transaction、rocks_catalog_names和S4 catalog/SQL代表做一次定向组合。上一144项源身份在这些变化之前，不能代替本批；不重复协议/CLI/全库SQL、性能ABBA或sanitizer，待这批证据后仅按新增问题补测。
+
 2026-12-09过滤下推：`s4-filter-red`先在原生优化后scan能力断言失败；现在GlobalTableFunctionState初始化原生TableFilterState，在Base/Delta及事务overlay合并后复用ColumnSegment::FilterSelection与DataChunk::Slice，不另建谓词解释器。单列过滤按原生ProjectionIndex消费，过滤专用列保留供数、由上层投影删除；多列optional pruning hint不作剪枝，其必需残余表达式由DuckDB执行，GetStatistics仍未知，不按陈旧Base范围丢弃更新。`s4-filter-types-green`5项通过、0跳过，覆盖默认/CBO、四类型/NULL/IN/LIKE/复合残余、重复投影、更新值越界、空结果及首2048行全被过滤而后续Delta仍有数据；以原生存储SQL双向EXCEPT ALL作对照。S4仍待完整生命周期、取消/失败、容量及只读打开合同验收。
 
 2026-12-09一致性补强：持久SQL CreateTableInfo与物理StorageTableDefinition在同一事务视图中交叉校验列数、列ID、类型、可空性及主键位置，复用既有Definition转换和entry预算，不新增类型解释通路。四种不一致负例在修复前均被错误接受，修复后查询及DETACH/重开查询均明确拒绝；`s4-schema-match-green`共4项通过、0跳过，含SQL/CBO、attach和DDL相邻控制。首次Catch SECTION共用路径导致后续section重复建表，已改为独立路径；有效RED为`s4-schema-match-red2`的四个查询未报错反例。S4仍未关闭。

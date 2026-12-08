@@ -13,6 +13,7 @@ namespace rocks_storage {
 struct NativeDeltaOptions;
 
 struct StorageOptions {
+	bool read_only = false;
 	idx_t max_transaction_bytes = 16 * 1024 * 1024;
 	idx_t max_metadata_bytes = 4 * 1024 * 1024;
 	idx_t max_record_bytes = 8 * 1024 * 1024;

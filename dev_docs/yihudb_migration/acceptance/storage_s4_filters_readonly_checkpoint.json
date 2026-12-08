@@ -1,0 +1,88 @@
+{
+  "checkpoint": "S4 filters, schema validation and read-only lifecycle; S4 remains active",
+  "date": "2026-12-09",
+  "parent_head": "6c403fdf5cafad3bafb9bc7c8ada799cb05ddf64",
+  "sources_sha256": {
+    "extension/rocksdb/catalog/rocks_catalog.cpp": "82282a85e1b7356405d066fe3ddcbff12bc160a79ac0802f2d2af95aa40f49d6",
+    "extension/rocksdb/execution/rocks_scan.cpp": "fd052cbfdd587723a07940b9d737ef62e851e66560e11fbcc11e993ef778b071",
+    "extension/rocksdb/storage/storage_domain.cpp": "e8ca780d9a5ca977bc48d6d9dd9d1026d2304818a0a18ae4bf54ded48efdafd8",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "5ea6270c7990324eb40119307f2828987b96d74f38ea57bd26da03845c6ec6fa",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "e983e8afb3a594c523862e55712adbe18ae0a9ba1048a2f29a4724df283abf50",
+    "test/rocksdb/test_catalog_scan.cpp": "485f36c076c27cc37297bab98628c792cbcc09af26299fe0a94c9a9122c44f64",
+    "test/sql/rocksdb/readonly.test": "cf9b33e1f124bf1eff43c6d87e9ba4e4f17e82ff1d24bf17e8bc221ef9e2dd2d"
+  },
+  "binaries_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "2c4167613fd942b62dfd7d149d72c5c3e5b13b0a262c4824f953de5bf3709125",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "3c4f6b9109053fb5af825e5eee40522a58517f6357c8f1e8f6a3ba62088dcfcb",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "5f0fa84151a60f393a1355a67783603ddf22fb30ae85105fb6e035a5714c93bf"
+  },
+  "runs": {
+    "s4-schema-match-red2": {
+      "passed": 0,
+      "failed": 1,
+      "sections_rejected_before_fix": 0,
+      "sections": 4
+    },
+    "s4-schema-match-green": {
+      "passed": 4,
+      "skipped": 0
+    },
+    "s4-filter-red": {
+      "passed": 0,
+      "failed": 1
+    },
+    "s4-filter-types-green": {
+      "passed": 5,
+      "skipped": 0
+    },
+    "s4-lifetime-drop": {
+      "passed": 1,
+      "skipped": 0
+    },
+    "s4-readonly-red": {
+      "passed": 0,
+      "failed": 1
+    },
+    "s4-readonly-green": {
+      "passed": 6,
+      "failed": 1,
+      "reason": "Convenience read-only API tried compacted reader and rejected committed WAL data"
+    },
+    "s4-readonly-wal-green": {
+      "passed": 1,
+      "skipped": 0
+    },
+    "s4-readonly-files-green": {
+      "passed": 0,
+      "failed": 1,
+      "reason": "File image comparison included a competing writable open, which can create diagnostic LOG before failing lock"
+    },
+    "s4-readonly-files-isolated-green": {
+      "passed": 1,
+      "skipped": 0
+    },
+    "s4-readonly-transaction-controls": {
+      "passed": 47,
+      "skipped": 0,
+      "seconds": 15
+    }
+  },
+  "evidence_scope": [
+    "Native filter kernel after complete Base/Delta/statement-overlay merge; optimizer scan filter assertion and actual SQL execution",
+    "BIGINT/VARCHAR/DOUBLE/BOOLEAN with NULL, IN, LIKE, residual predicates and empty first batch versus native storage under default and CBO",
+    "Old snapshot after DROP and name reuse, prepared rebind on new transaction and alias reopen",
+    "Read-only nonempty Base and Delta/WAL reopen; missing directory not created; persistent ID/write/flush rejected",
+    "Exact file-name and content image before versus after isolated read-only open/read/close",
+    "Separate DB native lock exclusion in both directions; lock release permits later writable open"
+  ],
+  "limits": [
+    "Current Windows SSD only",
+    "Read-only holds exclusive native LOCK and requires that existing file be openable by the lock API; independent multiple read-only instances and read-only filesystem mount are not supported",
+    "Native competing writable open may create diagnostic LOG before native LOCK failure",
+    "Context-free catalog scan, extra DDL and database-size reporting remain unsupported",
+    "S4 cancellation/failure/capacity matrix and whole review still active",
+    "SQL DML S5 and compaction/GC/resources/process-crash S6 not implemented; goal remains through S6",
+    "No end-to-end performance, RSS, full-suite or distributed-runtime completion claim"
+  ],
+  "private_run_root": ".superpowers/sdd/storage_s2_s3/runs"
+}

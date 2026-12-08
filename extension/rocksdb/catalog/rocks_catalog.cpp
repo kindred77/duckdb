@@ -112,6 +112,9 @@ void RocksCatalog::Initialize(bool) {
 	if (snapshot->Descriptor().commit_version != 0) {
 		throw IOException("Rocks catalog default schema is missing");
 	}
+	if (domain->Options().read_only) {
+		throw IOException("Read-only Rocks catalog default schema is missing");
+	}
 	auto transaction = domain->Begin();
 	transaction->BeginStatement();
 	const auto object = transaction->AllocateObjectId();
@@ -439,7 +442,10 @@ shared_ptr<StorageExtension> CreateRocksStorageExtension() {
 			Unsupported("in-memory attachment or extra ATTACH options");
 		}
 		auto &fs = FileSystem::GetFileSystem(*context.db);
-		auto domain = make_shared_ptr<StorageDomain>(fs, BufferManager::GetBufferManager(*context.db), info.path, 1);
+		StorageOptions storage_options;
+		storage_options.read_only = options.access_mode == AccessMode::READ_ONLY;
+		auto domain = make_shared_ptr<StorageDomain>(fs, BufferManager::GetBufferManager(*context.db), info.path, 1,
+		                                             storage_options);
 		return make_uniq<RocksCatalog>(db, std::move(domain), info.path);
 	};
 	extension->create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
