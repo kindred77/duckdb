@@ -19,7 +19,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 | 部分 | 当前实现 | 处置 |
 | --- | --- | --- |
-| Memo | 逻辑/物理表达式进入统一存储；Group 持有成员列表，Binding 使用持久游标；搜索/抽取引用物理 ID | 继续对齐状态、变换来源及优化/成本上下文归属 |
+| Memo | 逻辑/物理表达式进入统一存储；Group 持有成员列表，Binding 使用持久游标；逻辑表达式保存首次变换来源，搜索/抽取引用物理 ID | 继续对齐状态、实现变换 Job 及优化/成本上下文归属 |
 | 搜索 | `search_engine.*` 使用自定义 context/frontier/候选回调 | 围绕原 OptimizationContext/CostContext 关系重整，不保留两套长期生产搜索核心 |
 | 调度 | `search_scheduler.*` 为通用回调及依赖队列 | 对齐各类 Job 的状态转换、子任务等待/恢复和阶段管理；首期单线程 |
 | 属性与统计 | 分布于 provider、candidate finalize 和搜索逻辑 | 统一选定子计划、请求、派生属性、统计及成本之间的关系 |
@@ -53,7 +53,7 @@ A0 交付见下，A1 基础合同验收见实施记录；A2–A7 仍为待办，
 
 ### A1–A3：建立一致的核心数据合同
 
-- [x] 确定原生快照、匹配视图、输出槽和列绑定边界；补齐 Memo/snapshot 稳定拥有关系和 Job 生命周期合同，复用现有只读访问，见 A1 实施记录。可恢复 Binding 及统一物理 Memo 仍在 A2/A4 推进。
+- [x] 确定原生快照、匹配视图、输出槽和列绑定边界；补齐 Memo/snapshot 稳定拥有关系和 Job 生命周期合同，复用现有只读访问，见 A1 实施记录。可恢复 Binding、统一物理 Memo 和逻辑来源已完成对应 A2 切片；完整生命周期及 Job 接入仍在 A2/A4 推进。
 - [ ] 将 `physical_candidate.*` 的物理实现描述迁入 Memo 的统一生命周期，保留原生构造配方与能力检查；定义 group merge 后规则、统计、属性和优化上下文的失效方式。
 - [ ] 围绕 `search_engine.*`、`properties.*`、`statistics_provider.*` 建立请求、context 和选定子方案关系；覆盖 required relational properties、相关输入、CTE、阶段及版本身份。
 - [ ] 区分选定计划的估计统计、未裁剪/基线统计和语义上界；预计行数下降不能自动授予聚合硬内存额度。缺少可信下界时不执行相应剪枝。

@@ -1,0 +1,55 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_origin]'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO expression origin preserves the first rule and input identity
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:809
+    [90m806[0m  auto first = sink.InsertCandidate(RuleId(3), source, target, RuleConstantSnapshot(2, 42), children);
+    [90m807[0m  REQUIRE(first);
+    [90m808[0m  auto origin = memo.GetExpressionOrigin(first->expression);
+  [31m>[0m [90m809[0m  REQUIRE(origin);
+    [90m810[0m  REQUIRE(origin->rule == RuleId(3));
+    [90m811[0m  REQUIRE(origin->source == source);
+    [90m812[0m  REQUIRE_FALSE(origin->intermediate);
+{?}
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO failed plan insertion leaves no expression origin behind
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:906
+    [90m903[0m      auto insertion = sink.InsertPlanCandidate(RuleId(11), source, target, make_candidate());
+    [90m904[0m      REQUIRE(insertion);
+    [90m905[0m      auto origin = memo.GetExpressionOrigin(insertion->expression);
+  [31m>[0m [90m906[0m      REQUIRE(origin);
+    [90m907[0m      REQUIRE(origin->rule == RuleId(11));
+    [90m908[0m      REQUIRE(origin->source == source);
+    [90m909[0m  }
+{?}
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO plan origin distinguishes intermediate nodes and existing group leaves
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:849
+    [90m846[0m  auto insertion = sink.InsertPlanCandidate(RuleId(7), source, target, std::move(candidate));
+    [90m847[0m  REQUIRE(insertion);
+    [90m848[0m  auto origin = memo.GetExpressionOrigin(insertion->expression);
+  [31m>[0m [90m849[0m  REQUIRE(origin);
+    [90m850[0m  REQUIRE(origin->rule == RuleId(7));
+    [90m851[0m  REQUIRE(origin->source == source);
+    [90m852[0m  REQUIRE_FALSE(origin->intermediate);
+{?}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 3):
+
+[0/3] (0%): CBO expression origin preserves the first rule and input identity
+[1/3] (33%): CBO expression origin preserves the first rule and input identity took 0.027s
+[2/3] (66%): CBO plan origin distinguishes intermediate nodes and existing group leaves took 0.024s
+[3/3] (100%): CBO failed plan insertion leaves no expression origin behind took 0.024s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO expression origin preserves the first rule and input identity","cpp:duckdb_tests:CBO failed plan insertion leaves no expression origin behind","cpp:duckdb_tests:CBO plan origin distinguishes intermediate nodes and existing group leaves"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 3 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO expression origin preserves the first rule and input identity","cpp:duckdb_tests:CBO failed plan insertion leaves no expression origin behind","cpp:duckdb_tests:CBO plan origin distinguishes intermediate nodes and existing group leaves"'

@@ -82,3 +82,15 @@ A2 必须区分“逻辑来源＋物理实现/策略＋子组＋必要属性参�
 - 三项新增游标测试在接口 stub 上已观察 0 通过/3 失败的运行 RED；另补充交错物理/逻辑记录的组合并/拒绝回归，以及 20×20 绑定积在有限预算下取得前五项的测试，用于区分真正的游标与整积预取/反复重放。
 
 已有 439 项回归是组列表内部重构的行为基线；不以断言私有成员位置来测试结构调整。最终 23 步 C++17 构建通过，29 项 Binding/规则定向通过，完整 `[cbo]` 444 项通过、0 失败、0 跳过，86 秒。56 个源码/测试及 7 个明确运行输入身份在批内不变，原有未提交工作保持；格式及文档检查通过。见 [结果](acceptance/artifacts/alignment/a2_binding_cursor_v1/result.json)。Group 状态、规则来源及 A3/A4 仍开放，未运行完整默认或其他产品门。
+
+
+## A2.3：逻辑表达式首次 xform 来源
+
+参考 `CEngine::PgroupInsert` / `InsertExpressionChildren` 与 `CMemo::PgroupInsert`：结果树的新节点继承规则与源表达式；根的 intermediate 为 false，新插入的子节点为 true。匹配绑定中的已有组叶子直接复用；去重不改写已有表达式的首次来源。本批四个相关参考文件与 A0 冻结指纹一致，见 [参考核对](acceptance/artifacts/alignment/a2_expression_origin_v1/reference.json)。
+
+- `RuleId` 移到 Memo 身份定义旁；`ExpressionOrigin` 保存规则、源表达式 ID 和 intermediate 标记。Memo 只在首次构造逻辑表达式时保存来源，查询接口按值返回；来源不参与语义去重键。
+- `NativeCandidateSink` 在原子插入时传入来源；整棵候选树的新增中间节点传播同一源和规则。已有叶子、输入表达式和重复候选保留原记录；重复生成的规则/源/结果仍由 `NativeCandidateRecord` 完整追踪。
+- 来源随新表达式一起提交或回滚；预算中断、无效列映射和异常不留下已回滚来源。Memo 校验给出的规则有效，源是目标组内的逻辑表达式。
+- 本批覆盖逻辑 xform 来源。物理模板现有 `PhysicalExpressionDescriptor::origin` 继续表示逻辑源；实现变换的 Job 和规则来源接入随 A4 完成，不把 provider 枚举误报为已有完整 implementation xform 流程。
+
+三项新接口桩回归运行后 0/3，通过合法插入再在缺失来源断言处失败，见 [功能 RED](acceptance/artifacts/alignment/a2_expression_origin_v1/red_runtime/tests_result.json)。首次扫描因合并后 shell 与测试扩展版本不一致而失败，原始日志另存；该加载错误不是功能 RED。构建驱动补入 `test_loadable_extension`，以后随 shell 和测试 bundle 一起更新。本批 [24 步构建](acceptance/artifacts/alignment/a2_expression_origin_v1/green/build_result.json)成功；[专项测试](acceptance/artifacts/alignment/a2_expression_origin_v1/green/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a2_expression_origin_v1/green/cbo/tests_result.json) 447/447，0 失败、0 跳过，80 秒。合并后的 Parquet/LZ4 读写测试 1/1；56 个源码/测试指纹和 7 个显式运行文件指纹在测试前后不变，见 [本批结果](acceptance/artifacts/alignment/a2_expression_origin_v1/result.json)。这些运行文件是声明的子集，不是完整产品闭包。本切片不关闭 A2–A4。

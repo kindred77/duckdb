@@ -1,0 +1,6 @@
+[1/6] Building C object extension/test/CMakeFiles/test_extension.dir/__/__/codegen/link/test_describe.c.o
+[2/6] Linking CXX static library extension/test/libtest_extension.a
+[3/6] Building CXX object extension/test/CMakeFiles/test_loadable_extension.dir/__/__/codegen/loadable_from_archive.cpp.o
+[4/6] Building C object extension/test/CMakeFiles/test_loadable_extension.dir/__/__/test_loadable_extension_static_extension_loader.c.o
+[5/6] Building CXX object extension/test/CMakeFiles/test_loadable_extension.dir/__/loader/static_extension_autoregister.cpp.o
+[6/6] Linking CXX shared library extension/test/test.duckdb_extension

@@ -792,3 +792,118 @@ TEST_CASE("CBO binding cursor neither prefetches the product nor replays earlier
 	}
 	REQUIRE_FALSE(budget.IsExhausted());
 }
+
+TEST_CASE("CBO expression origin preserves the first rule and input identity", "[cbo][cbo_origin]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto children = memo.GetChildGroups(source);
+	SearchBudget budget(*con.context, 100);
+	NativeCandidateSink sink(memo, budget);
+	REQUIRE_FALSE(memo.GetExpressionOrigin(source));
+	auto first = sink.InsertCandidate(RuleId(3), source, target, RuleConstantSnapshot(2, 42), children);
+	REQUIRE(first);
+	auto origin = memo.GetExpressionOrigin(first->expression);
+	REQUIRE(origin);
+	REQUIRE(origin->rule == RuleId(3));
+	REQUIRE(origin->source == source);
+	REQUIRE_FALSE(origin->intermediate);
+	auto repeated = sink.InsertCandidate(RuleId(4), first->expression, target, RuleConstantSnapshot(2, 42), children);
+	REQUIRE(repeated);
+	REQUIRE(repeated->expression == first->expression);
+	REQUIRE(memo.GetExpressionOrigin(repeated->expression)->rule == RuleId(3));
+	REQUIRE(memo.GetExpressionOrigin(repeated->expression)->source == source);
+	auto input = sink.InsertCandidate(RuleId(5), first->expression, target, RuleConstantSnapshot(1, 42), children);
+	REQUIRE(input);
+	REQUIRE(input->expression == source);
+	REQUIRE_FALSE(memo.GetExpressionOrigin(source));
+	REQUIRE(sink.GetCandidateRecords().size() == 3);
+	REQUIRE(sink.GetCandidateRecords()[1].rule == RuleId(4));
+	REQUIRE(sink.GetCandidateRecords()[1].source == first->expression);
+	REQUIRE(sink.GetCandidateRecords()[2].insertion.expression == source);
+}
+
+TEST_CASE("CBO plan origin distinguishes intermediate nodes and existing group leaves", "[cbo][cbo_origin]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto existing_child = memo.GetChildGroups(source)[0];
+	auto existing_expression = memo.GetRepresentativeExpressionId(existing_child);
+	auto plan = RuleConstant(2, 42);
+	plan->children[0] = make_uniq<LogicalDummyScan>(TableIndex(99));
+	plan->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(plan));
+	NativeCandidatePlan candidate;
+	auto child =
+	    candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(captured.children[0])).snapshot, {});
+	candidate.AddExpression(std::move(captured.snapshot), {NativeCandidateInput::NewExpression(child)});
+	SearchBudget budget(*con.context, 100);
+	NativeCandidateSink sink(memo, budget);
+	auto insertion = sink.InsertPlanCandidate(RuleId(7), source, target, std::move(candidate));
+	REQUIRE(insertion);
+	auto origin = memo.GetExpressionOrigin(insertion->expression);
+	REQUIRE(origin);
+	REQUIRE(origin->rule == RuleId(7));
+	REQUIRE(origin->source == source);
+	REQUIRE_FALSE(origin->intermediate);
+	auto intermediate = memo.GetRepresentativeExpressionId(memo.GetChildGroups(insertion->expression)[0]);
+	auto child_origin = memo.GetExpressionOrigin(intermediate);
+	REQUIRE(child_origin);
+	REQUIRE(child_origin->rule == RuleId(7));
+	REQUIRE(child_origin->source == source);
+	REQUIRE(child_origin->intermediate);
+	REQUIRE_FALSE(memo.GetExpressionOrigin(existing_expression));
+	NativeCandidatePlan reused;
+	reused.AddExpression(RuleConstantSnapshot(3, 42), {NativeCandidateInput::ExistingGroup(existing_child)});
+	auto next = sink.InsertPlanCandidate(RuleId(8), source, target, std::move(reused));
+	REQUIRE(next);
+	REQUIRE(memo.GetExpressionOrigin(next->expression)->rule == RuleId(8));
+	REQUIRE_FALSE(memo.GetExpressionOrigin(existing_expression));
+}
+
+TEST_CASE("CBO failed plan insertion leaves no expression origin behind", "[cbo][cbo_origin]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto count = memo.GetExpressionCount();
+	auto groups = memo.GetGroupCount();
+	auto version = memo.GetVersion();
+	auto make_candidate = []() {
+		auto plan = RuleConstant(2, 42);
+		plan->children[0] = make_uniq<LogicalDummyScan>(TableIndex(99));
+		plan->ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(plan));
+		NativeCandidatePlan candidate;
+		auto child = candidate.AddExpression(
+		    NativeOperatorSnapshot::CaptureOperator(std::move(captured.children[0])).snapshot, {});
+		candidate.AddExpression(std::move(captured.snapshot), {NativeCandidateInput::NewExpression(child)});
+		return candidate;
+	};
+	SearchBudget short_budget(*con.context, 1);
+	NativeCandidateSink short_sink(memo, short_budget);
+	REQUIRE_FALSE(short_sink.InsertPlanCandidate(RuleId(9), source, target, make_candidate()));
+	REQUIRE(memo.GetExpressionCount() == count);
+	REQUIRE(memo.GetGroupCount() == groups);
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(short_sink.GetCandidateRecords().empty());
+	REQUIRE_FALSE(memo.GetExpressionOrigin(source));
+	SearchBudget budget(*con.context, 100);
+	NativeCandidateSink sink(memo, budget);
+	REQUIRE_THROWS(sink.InsertPlanCandidate(RuleId(10), source, target, make_candidate(), {1}));
+	REQUIRE(memo.GetExpressionCount() == count);
+	REQUIRE(memo.GetGroupCount() == groups);
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(sink.GetCandidateRecords().empty());
+	auto insertion = sink.InsertPlanCandidate(RuleId(11), source, target, make_candidate());
+	REQUIRE(insertion);
+	auto origin = memo.GetExpressionOrigin(insertion->expression);
+	REQUIRE(origin);
+	REQUIRE(origin->rule == RuleId(11));
+	REQUIRE(origin->source == source);
+}
