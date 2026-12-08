@@ -968,8 +968,8 @@
     },
     "db/column_family.cc": {
       "original_sha256": "aa0337fd709c698bcf1aba2ee8e64f1b1f4023957c7b64fe0215b233d7da1554",
-      "vendored_sha256": "ef0a1fc7cd8223c53db9c9a0a07e9c3da8e95f9613d36fd79d895b7fd4119fa4",
-      "reason": "Validate actual built-in compression capability including HC-selecting positive LZ4 levels and bottommost overrides; custom managers remain independent"
+      "vendored_sha256": "b13f89cebaaaf8740518a8cce9387ed74f34c8404384d3d5e93de9e7c3ebb6a2",
+      "reason": "Validate actual builtin compression capabilities including HC-selecting positive LZ4 levels, per-level/bottommost overrides and builtin blob options; custom SST managers remain independent"
     }
   },
   "local_changes": [

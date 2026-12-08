@@ -207,13 +207,12 @@ Status CheckCompressionSupported(const ColumnFamilyOptions& cf_options) {
     }
   }
 
-  if (!CompressionTypeSupported(cf_options.blob_compression_type)) {
-    std::ostringstream oss;
-    oss << "The specified blob compression type "
-        << CompressionTypeToString(cf_options.blob_compression_type)
-        << " is not available.";
-
-    return Status::InvalidArgument(oss.str());
+  // Blob files always use the builtin manager, independently of SST options.
+  Status blob_status = CheckCompressionSupportedWithManager(
+      cf_options.blob_compression_type, nullptr,
+      cf_options.blob_compression_opts);
+  if (!blob_status.ok()) {
+    return blob_status;
   }
 
   return Status::OK();

@@ -163,3 +163,35 @@ TEST_CASE("Rocks rejects unavailable HC encoder and positive LZ4 levels instead 
 		REQUIRE(rocksdb::DB::Open(options, duckdb::TestCreatePath("fast-" + std::to_string(level)), &db).ok());
 	}
 }
+
+TEST_CASE("Rocks blob compression validates encoder levels and preserves fast LZ4", "[rocks_dependency]") {
+	for (auto level : {9, -1, 0, rocksdb::CompressionOptions::kDefaultCompressionLevel}) {
+		CAPTURE(level);
+		rocksdb::Options options;
+		options.create_if_missing = true;
+		options.enable_blob_files = true;
+		options.min_blob_size = 0;
+		options.blob_compression_type = rocksdb::kLZ4Compression;
+		options.blob_compression_opts.level = level;
+		std::unique_ptr<rocksdb::DB> db;
+		auto status = rocksdb::DB::Open(options, duckdb::TestCreatePath("blob-level-" + std::to_string(level)), &db);
+		if (level == 9) {
+			REQUIRE_FALSE(status.ok());
+			REQUIRE(db == nullptr);
+			continue;
+		}
+		REQUIRE(status.ok());
+		const std::string value(16384, 'b');
+		REQUIRE(db->Put({}, "key", value).ok());
+		rocksdb::FlushOptions flush;
+		flush.wait = true;
+		REQUIRE(db->Flush(flush).ok());
+		uint64_t blob_bytes = 0;
+		REQUIRE(db->GetIntProperty("rocksdb.total-blob-file-size", &blob_bytes));
+		REQUIRE(blob_bytes > 0);
+		REQUIRE(blob_bytes < value.size() / 4);
+		std::string actual;
+		REQUIRE(db->Get({}, "key", &actual).ok());
+		REQUIRE(actual == value);
+	}
+}
