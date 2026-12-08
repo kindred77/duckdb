@@ -1,0 +1,178 @@
+#include "catch.hpp"
+#include "duckdb/rocksdb/storage_contracts.hpp"
+
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+using namespace duckdb::rocks_storage;
+
+TEST_CASE("Rocks primary keys preserve numeric and binary order", "[rocks_contracts]") {
+	std::vector<int64_t> integers {INT64_MIN, -1, 0, 1, INT64_MAX};
+	for (size_t i = 0; i < integers.size(); ++i) {
+		auto key = EncodePrimaryKey(integers[i]);
+		REQUIRE(DecodeBigIntPrimaryKey(key) == integers[i]);
+		if (i)
+			REQUIRE(EncodePrimaryKey(integers[i - 1]) < key);
+	}
+	std::vector<std::string> strings {"",   std::string("\0", 1),  std::string("\0x", 2), "a", std::string("a\0", 2),
+	                                  "aa", std::string("\xff", 1)};
+	for (size_t i = 0; i < strings.size(); ++i) {
+		auto key = EncodePrimaryKey(strings[i]);
+		REQUIRE(DecodeStringPrimaryKey(key) == strings[i]);
+		if (i)
+			REQUIRE(EncodePrimaryKey(strings[i - 1]) < key);
+	}
+	REQUIRE_THROWS_AS(DecodeStringPrimaryKey(EncodePrimaryKey(int64_t(1))), std::invalid_argument);
+	REQUIRE_THROWS_AS(DecodeBigIntPrimaryKey(EncodePrimaryKey("a")), std::invalid_argument);
+}
+
+TEST_CASE("Rocks row identity survives relocation and distinguishes deleted key reincarnation", "[rocks_contracts]") {
+	RowIdentity row {1, 2, EncodePrimaryKey(int64_t(42)), {10, 0}};
+	REQUIRE(DecodeRowIdentity(EncodeRowIdentity(row)) == row);
+	auto reincarnated = row;
+	reincarnated.incarnation = {11, 0};
+	REQUIRE(EncodeRowIdentity(reincarnated) != EncodeRowIdentity(row));
+	reincarnated.incarnation = {10, 1};
+	REQUIRE(EncodeRowIdentity(reincarnated) != EncodeRowIdentity(row));
+	RowLocation first {1, 3, 1, 0}, moved {2, 5, 2, 100};
+	REQUIRE(DecodeRowLocation(EncodeRowLocation(first)) == first);
+	REQUIRE(DecodeRowLocation(EncodeRowLocation(moved)) == moved);
+	REQUIRE(EncodeRowLocation(first) != EncodeRowLocation(moved));
+	REQUIRE(DecodeRowIdentity(EncodeRowIdentity(row)) == row);
+}
+
+TEST_CASE("Rocks namespace ranges isolate catalogs tables tablets and record domains", "[rocks_contracts]") {
+	KeyNamespace name {KeyDomain::PRIMARY_KEY, 1, 2, 3};
+	auto range = NamespaceRange(name);
+	auto key = EncodePrimaryIndexKey(name, EncodePrimaryKey(std::string("\xff\0", 2)));
+	REQUIRE(key >= range.lower);
+	REQUIRE(key < range.upper);
+	REQUIRE(KeyBelongsToNamespace(key, name));
+	REQUIRE(DecodeNamespace(EncodeNamespace(name)) == name);
+	for (auto other : {KeyNamespace {name.domain, 2, 2, 3}, KeyNamespace {name.domain, 1, 3, 3},
+	                   KeyNamespace {name.domain, 1, 2, 4}, KeyNamespace {KeyDomain::DELTA, 1, 2, 3}}) {
+		auto foreign = EncodeNamespace(other) + "tail";
+		REQUIRE_FALSE(KeyBelongsToNamespace(foreign, name));
+		REQUIRE_FALSE((foreign >= range.lower && foreign < range.upper));
+	}
+	REQUIRE_THROWS_AS(EncodeNamespace({KeyDomain::DELTA, 1, 0, 1}), std::invalid_argument);
+	REQUIRE_THROWS_AS(EncodeNamespace({KeyDomain::CATALOG, 1, 1, 0}), std::invalid_argument);
+	REQUIRE_THROWS_AS(EncodePrimaryIndexKey({KeyDomain::DELTA, 1, 2, 3}, EncodePrimaryKey(int64_t(1))),
+	                  std::invalid_argument);
+	KeyNamespace catalog {KeyDomain::CATALOG, 1, 0, 0};
+	REQUIRE(DecodeNamespace(EncodeNamespace(catalog)) == catalog);
+}
+
+TEST_CASE("Rocks Delta range reads enumerate column batches with ordered commits", "[rocks_contracts]") {
+	DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 1, 4, 5, 0, 10, 0, 0};
+	auto encoded = EncodeDeltaKey(key);
+	REQUIRE(DecodeDeltaKey(encoded) == key);
+	auto range = DeltaRange(key.name_space, key.layout_epoch, key.rowset_id, key.column_id, key.row_range);
+	REQUIRE(encoded >= range.lower);
+	REQUIRE(encoded < range.upper);
+	auto later = key;
+	later.commit_version++;
+	REQUIRE(EncodeDeltaKey(later) > encoded);
+	REQUIRE(EncodeDeltaKey(later) < range.upper);
+	later = key;
+	later.statement_ordinal++;
+	REQUIRE(EncodeDeltaKey(later) > encoded);
+	later = key;
+	later.column_id++;
+	REQUIRE_FALSE((EncodeDeltaKey(later) >= range.lower && EncodeDeltaKey(later) < range.upper));
+	later = key;
+	later.layout_epoch++;
+	REQUIRE_FALSE((EncodeDeltaKey(later) >= range.lower && EncodeDeltaKey(later) < range.upper));
+	key.name_space.domain = KeyDomain::DELETE;
+	REQUIRE_THROWS_AS(EncodeDeltaKey(key), std::invalid_argument);
+	key.column_id = 0;
+	REQUIRE(DecodeDeltaKey(EncodeDeltaKey(key)) == key);
+}
+
+TEST_CASE("Rocks descriptors are portable values and Base objects have canonical relative locators",
+          "[rocks_contracts]") {
+	SnapshotDescriptor snapshot {1, 2, 3, 4};
+	REQUIRE(DecodeSnapshot(EncodeSnapshot(snapshot)) == snapshot);
+	SnapshotDescriptor empty {1, 1, 0, 0};
+	REQUIRE(DecodeSnapshot(EncodeSnapshot(empty)) == empty);
+	BaseFileRef file {1, 2, 3, 4, 1, 1024, {}, BaseObjectLocator(3)};
+	file.footer_sha256[0] = 42;
+	REQUIRE(file.relative_locator == "base/0000000000000003.yhb");
+	REQUIRE(DecodeBaseFileRef(EncodeBaseFileRef(file)) == file);
+	for (auto path : {"../outside", "C:/data/base", "base/../file", "base\\file", "/absolute"}) {
+		file.relative_locator = path;
+		REQUIRE_THROWS_AS(EncodeBaseFileRef(file), std::invalid_argument);
+	}
+	ValidateCommitOutcome({CommitState::COMMITTED, 1, 1});
+	ValidateCommitOutcome({CommitState::UNKNOWN, 1, 0});
+	ValidateCommitOutcome({CommitState::REJECTED, 1, 0});
+	REQUIRE_THROWS_AS(ValidateCommitOutcome({CommitState::COMMITTED, 1, 0}), std::invalid_argument);
+	REQUIRE_THROWS_AS(ValidateCommitOutcome({CommitState::UNKNOWN, 1, 4}), std::invalid_argument);
+}
+
+TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing and noncanonical values",
+          "[rocks_contracts]") {
+	RowIdentity row {1, 2, EncodePrimaryKey("key"), {3, 0}};
+	auto encoded = EncodeRowIdentity(row);
+	for (size_t length = 0; length < encoded.size(); ++length)
+		REQUIRE_THROWS_AS(DecodeRowIdentity(std::string_view(encoded).substr(0, length)), std::invalid_argument);
+	REQUIRE_THROWS_AS(DecodeRowIdentity(encoded + "tail"), std::invalid_argument);
+	auto unknown = encoded;
+	unknown[5] = 2;
+	REQUIRE_THROWS_AS(DecodeRowIdentity(unknown), std::invalid_argument);
+	auto overflow = encoded;
+	for (size_t i = 22; i < 26; ++i)
+		overflow[i] = char(0xff); // PK byte length, before any allocation
+	REQUIRE_THROWS_AS(DecodeRowIdentity(overflow), std::invalid_argument);
+	for (auto malformed : {std::string("\2\0", 2), std::string("\2\0\1\0\0", 5), std::string("\2a\0\0x", 5)})
+		REQUIRE_THROWS_AS(DecodeStringPrimaryKey(malformed), std::invalid_argument);
+	REQUIRE(NextVersion(0) == 1);
+	REQUIRE(NextVersion(UINT64_MAX - 2) == UINT64_MAX - 1);
+	REQUIRE_THROWS_AS(NextVersion(UINT64_MAX - 1), std::invalid_argument);
+	REQUIRE(NextOrdinal(0) == 1);
+	REQUIRE(NextOrdinal(UINT32_MAX - 2) == UINT32_MAX - 1);
+	REQUIRE_THROWS_AS(NextOrdinal(UINT32_MAX - 1), std::invalid_argument);
+	REQUIRE_THROWS_AS(EncodeNamespace({KeyDomain::DELTA, UINT64_MAX, 1, 1}), std::invalid_argument);
+	REQUIRE_THROWS_AS(EncodeNamespace({static_cast<KeyDomain>(255), 1, 1, 1}), std::invalid_argument);
+}
+
+TEST_CASE("Rocks serialized descriptors have a fixed portable byte contract", "[rocks_contracts]") {
+	const std::string golden("YRS1\0\1"
+	                         "\0\0\0\0\0\0\0\1"
+	                         "\0\0\0\0\0\0\0\2"
+	                         "\0\0\0\0\0\0\0\3"
+	                         "\0\0\0\0\0\0\0\4",
+	                         38);
+	REQUIRE(EncodeSnapshot({1, 2, 3, 4}) == golden);
+	REQUIRE(DecodeSnapshot(golden) == SnapshotDescriptor {1, 2, 3, 4});
+}
+
+TEST_CASE("Rocks every descriptor family rejects truncation trailing data and unknown formats", "[rocks_contracts]") {
+	auto reject = [](const std::string &bytes, auto decode) {
+		for (size_t length = 0; length < bytes.size(); ++length)
+			REQUIRE_THROWS_AS(decode(std::string_view(bytes).substr(0, length)), std::invalid_argument);
+		REQUIRE_THROWS_AS(decode(bytes + "x"), std::invalid_argument);
+		auto changed = bytes;
+		changed[5] = 2;
+		REQUIRE_THROWS_AS(decode(changed), std::invalid_argument);
+		changed = bytes;
+		changed[0] = '?';
+		REQUIRE_THROWS_AS(decode(changed), std::invalid_argument);
+	};
+	KeyNamespace ns {KeyDomain::DELTA, 1, 2, 3};
+	reject(EncodeNamespace(ns), DecodeNamespace);
+	reject(EncodeRowIdentity({1, 2, EncodePrimaryKey("a"), {3, 0}}), DecodeRowIdentity);
+	reject(EncodeRowLocation({1, 2, 3, 0}), DecodeRowLocation);
+	reject(EncodeDeltaKey({ns, 1, 2, 3, 0, 4, 0, 0}), DecodeDeltaKey);
+	reject(EncodeSnapshot({1, 2, 3, 4}), DecodeSnapshot);
+	BaseFileRef file {1, 2, 3, 4, 1, 1024, {}, BaseObjectLocator(3)};
+	reject(EncodeBaseFileRef(file), DecodeBaseFileRef);
+	auto bad_algorithm = EncodeBaseFileRef(file);
+	bad_algorithm[48] = 2;
+	REQUIRE_THROWS_AS(DecodeBaseFileRef(bad_algorithm), std::invalid_argument);
+	file.file_size = uint64_t(INT64_MAX) + 1;
+	REQUIRE_THROWS_AS(EncodeBaseFileRef(file), std::invalid_argument);
+	file.file_size = 111;
+	REQUIRE_THROWS_AS(EncodeBaseFileRef(file), std::invalid_argument);
+}

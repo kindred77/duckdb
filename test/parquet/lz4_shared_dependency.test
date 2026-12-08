@@ -1,0 +1,32 @@
+# name: test/parquet/lz4_shared_dependency.test
+# description: Native LZ4 write/read remains correct when its library is shared with RocksDB
+# group: [parquet]
+
+require parquet
+
+statement ok
+CREATE TEMP TABLE source_values AS
+SELECT i::BIGINT AS k, (i*0.125)::DOUBLE AS d, (i%2=0)::BOOLEAN AS b,
+       CASE WHEN i%7=0 THEN NULL ELSE repeat(chr((97+i%20)::INTEGER),400) END AS s
+FROM range(10000) t(i);
+
+foreach codec lz4 lz4_raw
+
+statement ok
+COPY source_values TO '{TEST_DIR}/shared_{codec}.parquet' (FORMAT parquet, COMPRESSION '{codec}', ROW_GROUP_SIZE 2048);
+
+query I
+SELECT count(*) FROM (
+ (SELECT * FROM source_values EXCEPT ALL SELECT * FROM read_parquet('{TEST_DIR}/shared_{codec}.parquet'))
+ UNION ALL
+ (SELECT * FROM read_parquet('{TEST_DIR}/shared_{codec}.parquet') EXCEPT ALL SELECT * FROM source_values)
+);
+----
+0
+
+query II
+SELECT sum(k), sum(length(s)) FROM read_parquet('{TEST_DIR}/shared_{codec}.parquet');
+----
+49995000	3428400
+
+endloop

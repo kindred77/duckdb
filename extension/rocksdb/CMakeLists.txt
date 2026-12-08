@@ -1,0 +1,13 @@
+find_package(Threads REQUIRED)
+if(NOT TARGET duckdb_lz4)
+  add_third_party(lz4)
+endif()
+add_third_party(rocksdb)
+
+add_library(rocks_storage_contracts STATIC storage/storage_contracts.cpp)
+target_include_directories(rocks_storage_contracts PUBLIC include)
+target_compile_features(rocks_storage_contracts PUBLIC cxx_std_20)
+set_target_properties(rocks_storage_contracts PROPERTIES POSITION_INDEPENDENT_CODE ON)
+build_extension_library(rocksdb rocksdb_extension.cpp)
+target_link_libraries(rocksdb_extension rocks_storage_contracts duckdb_rocksdb)
+target_link_libraries(rocksdb_loadable_extension rocks_storage_contracts duckdb_rocksdb)

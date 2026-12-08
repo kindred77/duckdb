@@ -57,8 +57,9 @@ if(NOT CLANG_TIDY)
       ../../third_party/snappy/snappy.cc
       ../../third_party/snappy/snappy-sinksource.cc)
   # lz4
-  set(PARQUET_EXTENSION_FILES ${PARQUET_EXTENSION_FILES}
-                              ../../third_party/lz4/lz4.cpp)
+  if(NOT TARGET duckdb_lz4)
+    add_third_party(lz4)
+  endif()
   # brotli
   set(PARQUET_EXTENSION_FILES
       ${PARQUET_EXTENSION_FILES}
@@ -96,6 +97,10 @@ if(NOT CLANG_TIDY)
 endif()
 
 build_extension_library(parquet ${PARQUET_EXTENSION_FILES})
+if(TARGET duckdb_lz4)
+  target_link_libraries(parquet_extension duckdb_lz4)
+  target_link_libraries(parquet_loadable_extension duckdb_lz4)
+endif()
 target_link_libraries(parquet_loadable_extension duckdb_mbedtls duckdb_zstd)
 
 install(

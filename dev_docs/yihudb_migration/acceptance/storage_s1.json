@@ -1,0 +1,195 @@
+{
+  "scope": "S1 three deliverables complete for native Windows Release; S2-S7 remain active and unimplemented",
+  "base_commit": "cceef29ee8d3e6a7b8e7f7bc2bc379e5dafd0d4b",
+  "source_manifest": "../source_manifest.json",
+  "contracts": "../storage_contracts.md",
+  "evidence_root": ".superpowers/sdd/storage_s1/runs (private raw logs retained)",
+  "evidence": {
+    "s1-contracts-red-v2.log": "0pass/6fail; all not-implemented behavior",
+    "s1-hc-red.log": "2pass/1fail: unavailable HC-selecting configuration silently accepted",
+    "s1-minimal-native.log": "11pass/0skip after pruning CLI/dump/stress/test generators (8contracts+3native dependency)",
+    "s1-native-controls.log": "67pass/0skip: program families+native transactions+S1+three nativeParquet controls, before additional HC regression",
+    "s1-cli-controls.log": "7pass/0skip incl independent MySQL and explicit CBO query",
+    "s1-license-build.log": "2pass",
+    "s1-load-smoke.stdout": "actual dynamic extension loaded; SQL backend not registered",
+    "off_graph.json": "defaultOFF (no explicit flag); no RocksDB/contract/test targets",
+    "compile_contract.json": "actual Rocks/contracts C++20, nativeLZ4 C++17, allMT;100 contract header dependencies; no old include/link path",
+    "s1-blob-red.log": "3pass/1fail: level9 Blob configuration silently accepted",
+    "s1-blob-green.log": "12pass/0skip: 8contract+4dependency; Blob reject plus compressed flush/readback controls",
+    "s1-final-merge-build/result.json": "exit0 after merging remote physical memo implementation; host, server/client and both bundles aligned",
+    "s1-final-native.log": "69pass/0skip: S1+five program families+two native transaction files+three Parquet controls",
+    "s1-final-cli.log": "7pass incl independent MySQL client and explicit CBO query",
+    "s1-final-license-build-v2.log": "2pass using scripts/test_package_build_licenses.py directly",
+    "s1-final-load.log": "actual dynamic extension loaded; SQL storage type not registered",
+    "s1-provenance.json": "951 worktree and Git blobs match adapted/original hashes; original snapshot clean and unchanged; audited native/old source matches",
+    "s1-release-licenses.json": "cli-zip/static-libs preserve every complete notice byte; three known platform fixture failures remain"
+  },
+  "not_claimed": [
+    "S2 Base reader/writer or DataChunk ingestion implemented",
+    "S3 SQL transaction manager, resource accounting or crash recovery implemented",
+    "FE/distributed/Linux runtime acceptance",
+    "storage performance or RSS improvement"
+  ],
+  "vendor": {
+    "pin": "dd25101f21944f7edf5a8b83d3879995f53f793e",
+    "source_files": 951,
+    "adapted_files": [
+      "util/compression.cc",
+      "util/compression.h",
+      "db/column_family.cc"
+    ],
+    "nested_git": false
+  },
+  "latest_binaries": {
+    "build/yihudb-migration-release/duckdb.exe": "5e8518f42bc9842b06fe049e36eb2e79d2fc7572aee1315fce639b1d510b1f18",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "1dc8ab99239320f46209d8466c3f5c57c7ea70af107fe2507e81ec942cd9a878",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "9aea03e7735e5fb493dfb602cdd728d57c50f6f00caa955b7cef74ec03f281be",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "5a304bdcac3f7a133b420b7b0b1308944e9bd00f78739f9123b73165101add7d",
+    "build/yihudb-migration-release/program/dbserver/dbserver.exe": "e6121348c9ec05722bfefb4b8d93621a2c0db6689e5a04d4381015000d95327c",
+    "build/yihudb-migration-release/program/dbclient/dbclient.exe": "7a23b1c89a7443602fa52d55acb221eee5a9f0458fc104437df70edef13fb11c"
+  },
+  "validated_code_commit": "e967e0ed203e90f867a0c82dd377708792e3212b",
+  "review": "storage_s1_review.md",
+  "requirements": {
+    "1_base_container_selection": {
+      "result": "Independent immutable column-page container v1 with per-column replacement, projected directories and hierarchical SHA256; FileSystem/allocator/BufferManager/native LZ4/mbedTLS reuse",
+      "evidence": "../storage_contracts.md",
+      "boundary": "Selection and exact format contract, not S2 file IO or performance acceptance"
+    },
+    "2_delta_and_identity_contracts": {
+      "result": "Transaction column batches indexed by namespace/layout/rowset/column/range/commit; PK plus creation transaction/ordinal stable incarnation; physical location separate",
+      "evidence": [
+        "../storage_contracts.md",
+        "../../../extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp",
+        "../../../test/rocksdb/test_storage_contracts.cpp"
+      ],
+      "boundary": "Portable codecs and strict validation; runtime mutations/transaction highwater/snapshot owners pending S3"
+    },
+    "3_minimal_rocksdb_and_native_verification": {
+      "result": "951 pinned source/header/license files plus four build/provenance files; 365 Windows translation units; no nested Git or old binary dependencies",
+      "evidence": [
+        "../../../third_party/rocksdb/SOURCE_MANIFEST.json",
+        "s1-final-native.log",
+        "off_graph.json",
+        "compile_contract.json",
+        "s1-provenance.json"
+      ],
+      "boundary": "Native extension loads; ATTACH storage type and SQL runtime not yet registered"
+    }
+  },
+  "commands": {
+    "s1-final-native": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "30",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "[mysql_wire]",
+      "[mysql_session]",
+      "[mysql_server]",
+      "[mysql_client]",
+      "[mysql_terminal]",
+      "test/sql/transactions/transaction_errors.test",
+      "test/sql/transactions/test_validity_append_rollback.test",
+      "test/parquet/legacy_lz4.test",
+      "test/parquet/test_parquet_reader_compression.test",
+      "test/parquet/lz4_shared_dependency.test"
+    ],
+    "s1-final-cli": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "test/program/test_program_cli.py",
+      "--server",
+      "build/yihudb-migration-release/program/dbserver/dbserver.exe",
+      "--client",
+      "build/yihudb-migration-release/program/dbclient/dbclient.exe",
+      "--work-dir",
+      "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s1\\runs\\s1-final-cli",
+      "--mysql",
+      "E:/software/mysql-5.6.43-winx64/bin/mysql.exe"
+    ],
+    "s1-final-license-build-v2": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "scripts/test_package_build_licenses.py"
+    ],
+    "s1-final-load": [
+      "build/yihudb-migration-release/duckdb.exe",
+      "-unsigned",
+      "-csv",
+      "-c",
+      "LOAD 'build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension'; SELECT extension_name, loaded FROM duckdb_extensions() WHERE extension_name='rocksdb';"
+    ]
+  },
+  "release_archive_check": {
+    "cases": [
+      {
+        "kind": "cli",
+        "passed": false,
+        "error": "0 is not true"
+      },
+      {
+        "kind": "cli-zip",
+        "passed": true,
+        "error": null
+      },
+      {
+        "kind": "test",
+        "passed": false,
+        "error": "0 is not true"
+      },
+      {
+        "kind": "shared-libs",
+        "passed": false,
+        "error": "1 != 0 : cp: cannot create symbolic link '/tmp/duckdb-release-artifact.9Ugt1k/libduckdb.so': No such file or directory\n"
+      },
+      {
+        "kind": "static-libs",
+        "passed": true,
+        "error": null
+      }
+    ],
+    "successful": false
+  },
+  "known_limits": [
+    "Existing Windows release cli/test fixtures lose POSIX executable bits; shared-libs MSYS symlink copy fails. Not a five-kind green result.",
+    "Initial final-license invocation as scripts.test_package_build_licenses failed import package_build; corrected direct script invocation passes two tests.",
+    "Legacy runner module Windows fixture failures remain recorded in windows_rss.json and migration backlog.",
+    "Linux/Debug/real terminal and formal program release package acceptance remain active backlog; no sanitizer/full run."
+  ],
+  "compile_contract": {
+    "rocks": {
+      "object": "third_party/rocksdb/CMakeFiles/duckdb_rocksdb.dir/util/compression.cc.obj",
+      "flags": "  FLAGS = /DWIN32 /D_WINDOWS /EHsc /wd4244 /wd4267 /wd4200 /wd26451 /wd26495 /D_CRT_SECURE_NO_WARNINGS /utf-8 /O2 /Ob2 /DNDEBUG /Gy /Gw -std:c++20 -MT /GR /W0 /utf-8"
+    },
+    "contracts": {
+      "object": "extension/rocksdb/CMakeFiles/rocks_storage_contracts.dir/storage/storage_contracts.cpp.obj",
+      "flags": "  FLAGS = /DWIN32 /D_WINDOWS /EHsc /wd4244 /wd4267 /wd4200 /wd26451 /wd26495 /D_CRT_SECURE_NO_WARNINGS /utf-8 /O2 /Ob2 /DNDEBUG /Gy /Gw -std:c++20 -MT",
+      "ninja_header_deps": 100
+    },
+    "lz4": {
+      "object": "third_party/lz4/CMakeFiles/duckdb_lz4.dir/lz4.cpp.obj",
+      "flags": "  FLAGS = /DWIN32 /D_WINDOWS /EHsc /wd4244 /wd4267 /wd4200 /wd26451 /wd26495 /D_CRT_SECURE_NO_WARNINGS /utf-8 /O2 /Ob2 /DNDEBUG /Gy /Gw -std:c++17 -MT"
+    }
+  },
+  "default_off": {
+    "default_off": true,
+    "explicit_flag_passed": false,
+    "rocks_targets_present": false,
+    "build": "build/yihudb-rocks-off-check"
+  },
+  "provenance": {
+    "source_files": 951,
+    "git_blobs_match": true,
+    "worktree_match": true,
+    "original_snapshot_match": true,
+    "audited_sources_match": true,
+    "nested_git": false,
+    "adapted_files": [
+      "util/compression.cc",
+      "util/compression.h",
+      "db/column_family.cc"
+    ]
+  }
+}

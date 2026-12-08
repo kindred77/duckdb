@@ -1,0 +1,140 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace duckdb {
+namespace rocks_storage {
+
+using CatalogId = uint64_t;
+using TableId = uint64_t;
+using TabletId = uint64_t;
+using RowsetId = uint64_t;
+using ObjectId = uint64_t;
+using SchemaVersion = uint64_t;
+using ManifestVersion = uint64_t;
+using CommitVersion = uint64_t;
+using LayoutEpoch = uint64_t;
+
+constexpr uint16_t STORAGE_FORMAT_VERSION = 1;
+constexpr uint16_t BASE_FORMAT_VERSION = 1;
+
+enum class KeyDomain : uint8_t {
+	CATALOG = 1,
+	TABLE_METADATA = 2,
+	TABLET_METADATA = 3,
+	PRIMARY_KEY = 4,
+	DELTA = 5,
+	DELETE = 6,
+	COMMIT_RECEIPT = 7,
+	MANIFEST = 8,
+	ROWSET_INDEX = 9
+};
+
+struct KeyNamespace {
+	KeyDomain domain;
+	CatalogId catalog_id;
+	TableId table_id;
+	TabletId tablet_id;
+	bool operator==(const KeyNamespace &) const = default;
+};
+
+struct KeyRange {
+	std::string lower;
+	std::string upper;
+};
+
+struct RowIncarnation {
+	uint64_t creation_transaction;
+	uint64_t creation_ordinal;
+	bool operator==(const RowIncarnation &) const = default;
+};
+
+struct RowIdentity {
+	CatalogId catalog_id;
+	TableId table_id;
+	std::string encoded_primary_key;
+	RowIncarnation incarnation;
+	bool operator==(const RowIdentity &) const = default;
+};
+
+// Physical positions are versioned separately; they are never a logical row identity.
+struct RowLocation {
+	TabletId tablet_id;
+	RowsetId rowset_id;
+	LayoutEpoch layout_epoch;
+	uint64_t ordinal;
+	bool operator==(const RowLocation &) const = default;
+};
+
+struct DeltaKey {
+	KeyNamespace name_space;
+	LayoutEpoch layout_epoch;
+	RowsetId rowset_id;
+	uint32_t column_id;
+	uint64_t row_range;
+	CommitVersion commit_version;
+	uint32_t statement_ordinal;
+	uint32_t piece_ordinal;
+	bool operator==(const DeltaKey &) const = default;
+};
+
+struct SnapshotDescriptor {
+	CatalogId catalog_id;
+	SchemaVersion schema_version;
+	ManifestVersion manifest_version;
+	CommitVersion commit_version;
+	bool operator==(const SnapshotDescriptor &) const = default;
+};
+
+struct BaseFileRef {
+	CatalogId catalog_id;
+	TableId table_id;
+	ObjectId object_id;
+	SchemaVersion schema_version;
+	uint16_t format_version = BASE_FORMAT_VERSION;
+	uint64_t file_size = 0;
+	std::array<uint8_t, 32> footer_sha256 {};
+	std::string relative_locator;
+	bool operator==(const BaseFileRef &) const = default;
+};
+
+enum class CommitState : uint8_t { COMMITTED = 1, REJECTED = 2, UNKNOWN = 3 };
+
+struct CommitOutcome {
+	CommitState state;
+	uint64_t transaction_id;
+	CommitVersion commit_version;
+};
+
+// These codecs accept only canonical v1 encodings. Invalid input throws std::invalid_argument.
+std::string EncodePrimaryKey(int64_t value);
+std::string EncodePrimaryKey(std::string_view value);
+int64_t DecodeBigIntPrimaryKey(std::string_view encoded);
+std::string DecodeStringPrimaryKey(std::string_view encoded);
+std::string EncodeRowIdentity(const RowIdentity &value);
+RowIdentity DecodeRowIdentity(std::string_view encoded);
+std::string EncodeRowLocation(const RowLocation &value);
+RowLocation DecodeRowLocation(std::string_view encoded);
+std::string EncodeNamespace(const KeyNamespace &value);
+KeyNamespace DecodeNamespace(std::string_view encoded);
+KeyRange NamespaceRange(const KeyNamespace &value);
+bool KeyBelongsToNamespace(std::string_view key, const KeyNamespace &value);
+std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view encoded_primary_key);
+std::string EncodeDeltaKey(const DeltaKey &value);
+DeltaKey DecodeDeltaKey(std::string_view encoded);
+KeyRange DeltaRange(const KeyNamespace &value, LayoutEpoch layout, RowsetId rowset, uint32_t column,
+                    uint64_t row_range);
+std::string EncodeSnapshot(const SnapshotDescriptor &value);
+SnapshotDescriptor DecodeSnapshot(std::string_view encoded);
+std::string BaseObjectLocator(ObjectId object_id);
+std::string EncodeBaseFileRef(const BaseFileRef &value);
+BaseFileRef DecodeBaseFileRef(std::string_view encoded);
+void ValidateCommitOutcome(const CommitOutcome &value);
+uint64_t NextVersion(uint64_t value);
+uint32_t NextOrdinal(uint32_t value);
+
+} // namespace rocks_storage
+} // namespace duckdb

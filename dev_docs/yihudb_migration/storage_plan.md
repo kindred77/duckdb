@@ -34,11 +34,13 @@
 
 **Interfaces:** `RowIdentity`可编码/解码且不等于物理地址；`SnapshotDescriptor`不含指针；`BaseFileRef`携带完整性/格式信息；`CommitOutcome {COMMITTED, REJECTED, UNKNOWN, transaction_id, commit_version}`。后续任务只依赖这些值合同，不私自增加全局registry。
 
-- [ ] 在合同文档逐项审计旧storage/src、storage_common与DuckDB的FileSystem/列段编码/压缩/allocator/buffer、CRoaring、lz4、crypto；说明直接复用/扩展/不能复用的证据。比较旧codec封装、原生列段可拆部分和Parquet读写，选择支持独立读/投影/校验及列段替换的Base容器；首个新容器版本固定为1，不读旧开发格式。
-- [ ] 明确Delta记录粒度和扫描索引：按实际事务列批写小增量，禁止旧累计整块读改写；按table/tablet/rowset/列范围索引避免逐行点查。定义逻辑PK与行生命周期、layout epoch及重定位；普通更新/删除/重插/compact所有消费方共享同一编码。审计后把确切字段/顺序/约束写入storage_contracts，不带TBD进入S2/S3。
-- [ ] 先在原生bundle写`[rocks_contracts]`：同PK新生命周期不同身份、不同table/tablet无键冲突、反向/溢出/未知版本拒绝、SnapshotDescriptor编码往返不含本地地址；记录行为RED再实现公共codec。
-- [ ] 提取RocksDB实际编译源、cmake/build必需输入及完整许可，保留原dd25101f来源和修改清单，无.git/示例/旧产物；统一CRT/RTTI和LZ4，禁全局FORCE污染其他扩展。必要依赖单独明确，不读取E盘库/头作为产品依赖。
-- [ ] 构建rocksdb扩展及`yihudb_rocks_tests_loadable_extension`，运行`[rocks_contracts]`并检查开关OFF的原生配置不需新依赖；显式提交S1。此时未承诺ATTACH/SQL可用，不能把扩展加载smoke当存储完成。
+- [x] 在合同文档逐项审计旧storage/src、storage_common与DuckDB的FileSystem/列段编码/压缩/allocator/buffer、CRoaring、lz4、crypto；说明直接复用/扩展/不能复用的证据。比较旧codec封装、原生列段可拆部分和Parquet读写，选择支持独立读/投影/校验及列段替换的Base容器；首个新容器版本固定为1，不读旧开发格式。
+- [x] 明确Delta记录粒度和扫描索引：按实际事务列批写小增量，禁止旧累计整块读改写；按table/tablet/rowset/列范围索引避免逐行点查。定义逻辑PK与行生命周期、layout epoch及重定位；普通更新/删除/重插/compact所有消费方共享同一编码。审计后把确切字段/顺序/约束写入storage_contracts，不带TBD进入S2/S3。
+- [x] 先在原生bundle写`[rocks_contracts]`：同PK新生命周期不同身份、不同table/tablet无键冲突、反向/溢出/未知版本拒绝、SnapshotDescriptor编码往返不含本地地址；记录行为RED再实现公共codec。
+- [x] 提取RocksDB实际编译源、cmake/build必需输入及完整许可，保留原dd25101f来源和修改清单，无.git/示例/旧产物；统一CRT/RTTI和LZ4，禁全局FORCE污染其他扩展。必要依赖单独明确，不读取E盘库/头作为产品依赖。
+- [x] 构建rocksdb扩展及`yihudb_rocks_tests_loadable_extension`，运行`[rocks_contracts]`并检查开关OFF的原生配置不需新依赖；显式提交S1。此时未承诺ATTACH/SQL可用，不能把扩展加载smoke当存储完成。
+
+**当前Windows验收：** 三项交付完成；合并远端CBO后69项原生、7项CLI、2项许可复制及实际扩展加载通过。独立整体审查的Blob能力校验问题已RED→GREEN修复并复核。见[验收记录](acceptance/storage_s1.json)与[审查报告](acceptance/storage_s1_review.md)。S2—S7未完成，未宣称SQL后端或性能验收。
 
 ### S2：不可变Base列式文件与DataChunk边界
 

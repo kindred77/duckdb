@@ -20,6 +20,9 @@ set(UNITTEST_OBJECT_FILES)
 if(BUILD_YIHUDB_PROGRAMS)
   add_subdirectory(program)
 endif()
+if(BUILD_YIHUDB_ROCKS_STORAGE AND TARGET rocks_storage_contracts)
+  add_subdirectory(rocksdb)
+endif()
 
 if(TARGET parquet_extension)
   # A static link of parquet through its generated static extension loader: the
