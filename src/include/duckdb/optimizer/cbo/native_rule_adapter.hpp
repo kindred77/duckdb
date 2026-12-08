@@ -46,6 +46,8 @@ class NativeBindingCursor {
 public:
 	NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
 	                    idx_t maximum_depth = 1000);
+	NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern, SearchBudget &budget,
+	                    idx_t maximum_depth = 1000);
 	~NativeBindingCursor();
 	NativeBindingCursor(const NativeBindingCursor &) = delete;
 	NativeBindingCursor &operator=(const NativeBindingCursor &) = delete;
@@ -66,6 +68,9 @@ public:
 	                                                  SearchBudget &budget);
 	//! Callbacks may stage candidates, but must not mutate the Memo during enumeration.
 	static MemoMatchResult EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
+	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,
+	                                         idx_t maximum_depth = 1000);
+	static MemoMatchResult EnumerateBindings(const Memo &memo, GroupExpressionId expression, const MemoPattern &pattern,
 	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,
 	                                         idx_t maximum_depth = 1000);
 };

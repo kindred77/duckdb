@@ -185,3 +185,11 @@ A3 后续仍需显式分解原生子统计需求并核对资源/执行准入合�
 首次实现 [17 步构建](acceptance/artifacts/alignment/a3_child_statistics_v1/green/build_result.json)成功，最后一次[仅测试单元的 2 步构建](acceptance/artifacts/alignment/a3_child_statistics_v1/green_proof_fixture/build_result.json)成功；[专项](acceptance/artifacts/alignment/a3_child_statistics_v1/green_proof_fixture/focused/tests_result.json) 5/5、[完整 CBO](acceptance/artifacts/alignment/a3_child_statistics_v1/green_proof_fixture/cbo/tests_result.json) 479/479，0 失败、0 跳过，106 秒。格式检查通过；60 个源码/测试与 7 个显式运行文件前后身份相同，CBO 实际 C++17 编译、未启用 sanitizer，原有未提交工作保持。见[结果](acceptance/artifacts/alignment/a3_child_statistics_v1/result.json)。
 
 A3 的首批原生统计/请求/成本合同已有上述贯通证据；完整 A2/A4 仍需实际 Group/Expression Job 状态、阶段/闭包与失效管理、移除旧控制循环和整体验收。未运行完整产品或性能门，原有 bounded partition metadata 七项 RED 未计为本门关闭。
+
+### A4.1：表达式级变换入口
+
+`NativeBindingCursor` 在同一持久游标中固定指定逻辑表达式根，子组仍按需枚举 Cartesian 组合；不遍历同组兄弟根后再过滤。表达式入口拒绝物理和 opaque 根；通用组入口保留其合法用途。两种入口共享回调局部图修改保护、逻辑版本及预算检查。实际 `TransformationJob` 持有 `GroupExpressionId`，`ApplyRule` 使用表达式入口；旧按组 ApplyRule 已删除，候选暂存、原子插入和来源语义保持。
+
+[组入口代理桩 RED](acceptance/artifacts/alignment/a4_expression_jobs_v1/red/tests_result.json) 为 0/3、4 个断言失败，覆盖合并后选择非首表达式、固定根下子组合及非法根。修复后 [19 步构建](acceptance/artifacts/alignment/a4_expression_jobs_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_expression_jobs_v1/green/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a4_expression_jobs_v1/green/cbo/tests_result.json) 482/482，0 失败、0 跳过，115 秒。格式检查通过，60 个源码/测试及 7 个运行文件前后指纹一致；原有 dirty 工作保持，参考探索 Job 文件与 A0 冻结指纹相同。见[结果](acceptance/artifacts/alignment/a4_expression_jobs_v1/result.json)。
+
+这只是实际表达式 Job 的必要前置。原全局探索饱和循环仍待 A4.2 的 Group/Expression 生命周期及依赖调度替换；Engine、实现 Job、优化层级、阶段失效、抽取与整体 review 尚未完成，不能据此关闭 A4。后续步骤见 [A4 实施计划](gporca_alignment_a4_plan.md)。

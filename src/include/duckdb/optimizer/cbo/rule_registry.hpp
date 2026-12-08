@@ -111,7 +111,7 @@ private:
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key);
-	bool ApplyRule(GroupId group, RuleId rule);
+	bool ApplyRule(GroupExpressionId expression, RuleId rule);
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
 
 private:

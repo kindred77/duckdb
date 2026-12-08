@@ -111,6 +111,7 @@ struct NativeBindingCursor::State {
 		idx_t next = 0;
 		vector<GroupExpressionId> alternatives;
 		GroupExpressionId expression;
+		GroupExpressionId fixed_expression;
 		optional<MemoPattern> expanded;
 		vector<unique_ptr<Frame>> children;
 	};
@@ -249,7 +250,9 @@ struct NativeBindingCursor::State {
 			}
 			frame.initialized = true;
 			if (!frame.pattern.get().group_leaf) {
-				frame.alternatives = memo.GetLogicalGroupExpressions(frame.group);
+				frame.alternatives = frame.fixed_expression.IsValid()
+				                         ? vector<GroupExpressionId> {frame.fixed_expression}
+				                         : memo.GetLogicalGroupExpressions(frame.group);
 			}
 		}
 		if (frame.pattern.get().group_leaf) {
@@ -312,6 +315,16 @@ NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupId group, MemoPa
     : state(make_uniq<State>(memo, group, std::move(pattern), budget, maximum_depth)) {
 }
 
+NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern,
+                                         SearchBudget &budget, idx_t maximum_depth)
+    : NativeBindingCursor(memo, memo.GetExpressionGroup(expression), std::move(pattern), budget, maximum_depth) {
+	if (!memo.IsLogicalExpression(expression) || state->pattern.group_leaf) {
+		throw InvalidInputException("Expression binding requires a logical operator root");
+	}
+	state->root->group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
+	state->root->fixed_expression = expression;
+}
+
 NativeBindingCursor::~NativeBindingCursor() = default;
 
 MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
@@ -348,14 +361,11 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
 	}
 }
 
-MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
-                                                     SearchBudget &budget,
-                                                     const std::function<bool(const MemoBinding &)> &emit,
-                                                     idx_t maximum_depth) {
+static MemoMatchResult EnumerateCursorBindings(const Memo &memo, NativeBindingCursor &cursor, SearchBudget &budget,
+                                               const std::function<bool(const MemoBinding &)> &emit) {
 	if (!emit) {
 		throw InternalException("Native rule matching requires a callback");
 	}
-	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth);
 	MemoBinding binding;
 	for (;;) {
 		auto result = cursor.Next(binding);
@@ -377,6 +387,22 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId g
 			return MemoMatchResult::STOPPED;
 		}
 	}
+}
+
+MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
+                                                     SearchBudget &budget,
+                                                     const std::function<bool(const MemoBinding &)> &emit,
+                                                     idx_t maximum_depth) {
+	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth);
+	return EnumerateCursorBindings(memo, cursor, budget, emit);
+}
+
+MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpressionId expression,
+                                                     const MemoPattern &pattern, SearchBudget &budget,
+                                                     const std::function<bool(const MemoBinding &)> &emit,
+                                                     idx_t maximum_depth) {
+	NativeBindingCursor cursor(memo, expression, pattern, budget, maximum_depth);
+	return EnumerateCursorBindings(memo, cursor, budget, emit);
 }
 
 NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) : memo(memo_p), budget(budget_p) {

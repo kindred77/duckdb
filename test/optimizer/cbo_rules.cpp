@@ -907,3 +907,80 @@ TEST_CASE("CBO failed plan insertion leaves no expression origin behind", "[cbo]
 	REQUIRE(origin->rule == RuleId(11));
 	REQUIRE(origin->source == source);
 }
+
+TEST_CASE("CBO expression binding selects the scheduled expression after group merge",
+          "[cbo][cbo_expression_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto other = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	auto selected = memo.GetRepresentativeExpressionId(other);
+	memo.MergeGroups(first, other);
+	SearchBudget budget(*con.context, 1000);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	NativeBindingCursor cursor(memo, selected, pattern, budget);
+	MemoBinding binding;
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+	REQUIRE(binding.expression == selected);
+	REQUIRE(memo.ResolveGroup(binding.group) == memo.ResolveGroup(first));
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
+}
+
+TEST_CASE("CBO expression binding enumerates child alternatives without sibling roots",
+          "[cbo][cbo_expression_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto l1 = memo.GetRepresentativeExpressionId(left);
+	auto left_other = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	auto l2 = memo.GetRepresentativeExpressionId(left_other);
+	memo.MergeGroups(left, left_other);
+	auto right = memo.InsertLogicalPlan(RuleConstant(3, 9));
+	auto r1 = memo.GetRepresentativeExpressionId(right);
+	auto right_other = memo.InsertLogicalPlan(RuleConstant(4, 9));
+	auto r2 = memo.GetRepresentativeExpressionId(right_other);
+	memo.MergeGroups(right, right_other);
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(3, 9)));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto other = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(3, 9), RuleConstant(1, 7)));
+	memo.MergeGroups(root, other, {1, 0});
+	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                     {MemoPattern::CreateGroupPattern()});
+	auto pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+	SearchBudget budget(*con.context, 1000);
+	NativeBindingCursor cursor(memo, expression, pattern, budget);
+	vector<pair<GroupExpressionId, GroupExpressionId>> expected {{l1, r1}, {l1, r2}, {l2, r1}, {l2, r2}};
+	MemoBinding binding;
+	for (auto &entry : expected) {
+		REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+		REQUIRE(binding.expression == expression);
+		REQUIRE(binding.children[0].expression == entry.first);
+		REQUIRE(binding.children[1].expression == entry.second);
+	}
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
+}
+
+TEST_CASE("CBO expression binding rejects physical and opaque roots", "[cbo][cbo_expression_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	PhysicalExpressionDescriptor descriptor;
+	descriptor.origin = expression;
+	descriptor.implementation = PhysicalOperatorId(1);
+	auto physical = memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(expression));
+	SearchBudget budget(*con.context, 1000);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	SECTION("physical root") {
+		REQUIRE_THROWS(NativeBindingCursor(memo, physical->expression, pattern, budget));
+	}
+	SECTION("opaque root") {
+		REQUIRE_THROWS(NativeBindingCursor(memo, expression, MemoPattern::CreateGroupPattern(), budget));
+	}
+}

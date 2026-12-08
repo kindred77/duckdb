@@ -1,0 +1,9 @@
+{
+  "build/reldebug/duckdb": "af4ed994ff165a282e0e0c097715caf048d1c2247746c3cf22d57a2b2f3f6010",
+  "build/reldebug/src/libduckdb.so": "168169663f678d9c82d24d5c0b4cc40d50d649cb5df32fd87bb95e5fb310c3fb",
+  "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "72ee0a879475e8933b7bc41db8bbed30f4291d0b0a2f3c61a7c6a02ed2526923",
+  "build/reldebug/extension/test/test.duckdb_extension": "5226fc5a615849ff42cbd3c1c853888266d8f0e614f003a96a38ef64ac7d6949",
+  "build/reldebug/test/unittest": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6",
+  "scripts/ci/run_tests.py": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b",
+  "scripts/ci/test_runner_wrapper.py": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+}

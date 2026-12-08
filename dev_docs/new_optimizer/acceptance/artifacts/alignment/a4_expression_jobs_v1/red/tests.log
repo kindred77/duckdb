@@ -1,0 +1,63 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_expression_binding]'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO expression binding enumerates child alternatives without sibling roots
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:964
+    [90m961[0m          REQUIRE(binding.children[0].expression == entry.first);
+    [90m962[0m          REQUIRE(binding.children[1].expression == entry.second);
+    [90m963[0m      }
+  [31m>[0m [90m964[0m      REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
+    [90m965[0m  }
+    [90m966[0m  
+    [90m967[0m  TEST_CASE("CBO expression binding rejects physical and opaque roots", "[cbo][cbo_expression_binding]") {
+0 == 1
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO expression binding rejects physical and opaque roots
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:981
+    [90m978[0m  auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+    [90m979[0m                                                    {MemoPattern::CreateGroupPattern()});
+    [90m980[0m  SECTION("physical root") {
+  [31m>[0m [90m981[0m      REQUIRE_THROWS(NativeBindingCursor(memo, physical->expression, pattern, budget));
+    [90m982[0m  }
+    [90m983[0m  SECTION("opaque root") {
+    [90m984[0m      REQUIRE_THROWS(NativeBindingCursor(memo, expression, MemoPattern::CreateGroupPattern(), budget));
+NativeBindingCursor(memo, physical->expression, pattern, budget)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:984
+    [90m981[0m          REQUIRE_THROWS(NativeBindingCursor(memo, physical->expression, pattern, budget));
+    [90m982[0m      }
+    [90m983[0m      SECTION("opaque root") {
+  [31m>[0m [90m984[0m          REQUIRE_THROWS(NativeBindingCursor(memo, expression, MemoPattern::CreateGroupPattern(), budget));
+    [90m985[0m      }
+    [90m986[0m  }
+NativeBindingCursor(memo, expression, MemoPattern::CreateGroupPattern(), budget)
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO expression binding selects the scheduled expression after group merge
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:926
+    [90m923[0m      NativeBindingCursor cursor(memo, selected, pattern, budget);
+    [90m924[0m      MemoBinding binding;
+    [90m925[0m      REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+  [31m>[0m [90m926[0m      REQUIRE(binding.expression == selected);
+    [90m927[0m      REQUIRE(memo.ResolveGroup(binding.group) == memo.ResolveGroup(first));
+    [90m928[0m      REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
+    [90m929[0m  }
+{?} == {?}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/3] (0%): CBO expression binding selects the scheduled expression after group merge
+[1/3] (33%): CBO expression binding selects the scheduled expression after group merge took 0.143s
+[2/3] (66%): CBO expression binding enumerates child alternatives without sibling roots took 0.137s
+[3/3] (100%): CBO expression binding rejects physical and opaque roots took 0.295s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO expression binding enumerates child alternatives without sibling roots","cpp:duckdb_tests:CBO expression binding rejects physical and opaque roots","cpp:duckdb_tests:CBO expression binding selects the scheduled expression after group merge"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 3 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO expression binding enumerates child alternatives without sibling roots","cpp:duckdb_tests:CBO expression binding rejects physical and opaque roots","cpp:duckdb_tests:CBO expression binding selects the scheduled expression after group merge"'
