@@ -539,6 +539,7 @@ struct MetadataChanges {
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
 	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
 	std::map<ObjectId, std::optional<string>> catalog;
+	std::map<string, std::optional<ObjectId>> catalog_names;
 	struct Delta {
 		DeltaKey key;
 		EncodedDeltaRecord record;
@@ -548,8 +549,8 @@ struct MetadataChanges {
 	std::set<string> statement_targets;
 	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
 	bool Empty() const {
-		return tables.empty() && rowsets.empty() && catalog.empty() && deltas.empty() && primary.empty() &&
-		       bases.empty();
+		return tables.empty() && rowsets.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
+		       primary.empty() && bases.empty();
 	}
 	void Merge(MetadataChanges &other) {
 		schema_changed = schema_changed || other.schema_changed;
@@ -561,6 +562,9 @@ struct MetadataChanges {
 		}
 		for (auto &entry : other.catalog) {
 			catalog.insert_or_assign(entry.first, std::move(entry.second));
+		}
+		for (auto &entry : other.catalog_names) {
+			catalog_names.insert_or_assign(entry.first, entry.second);
 		}
 		for (auto &entry : other.deltas) {
 			Require(deltas.emplace(entry.first, std::move(entry.second)).second, "Duplicate private Delta piece");

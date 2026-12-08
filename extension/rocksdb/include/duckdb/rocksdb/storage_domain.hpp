@@ -2,6 +2,7 @@
 
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/delta_store.hpp"
+#include "duckdb/common/identifier.hpp"
 
 #include <optional>
 #include <span>
@@ -115,6 +116,8 @@ public:
 	StorageTableInfo Table(TableId table) const;
 	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset = 1) const;
 	std::optional<string> CatalogRecord(ObjectId object) const;
+	std::optional<ObjectId> CatalogName(ObjectId parent, const Identifier &name) const;
+	vector<ObjectId> CatalogObjects(ObjectId parent) const;
 	vector<BaseFileRef> BaseFiles(TableId table, TabletId tablet, RowsetId rowset = 1) const;
 	StorageReadBatch Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
 	                      std::span<const uint32_t> columns, bool include_targets = false) const;
@@ -152,6 +155,8 @@ public:
 	TableId CreateTable(const StorageTableDefinition &definition);
 	void DropTable(TableId table);
 	void SetCatalogRecord(ObjectId object, std::optional<string> record);
+	ObjectId AllocateObjectId();
+	void SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object);
 	void ReconfigureEmptyRowset(TableId table, TabletId tablet, RowsetId rowset, uint32_t rows_per_range);
 	void Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {},
@@ -160,6 +165,8 @@ public:
 	void AbortStatement();
 	bool HasWrites() const;
 	StorageWriteMetrics WriteMetrics() const;
+	std::optional<ObjectId> CatalogName(ObjectId parent, const Identifier &name) const;
+	vector<ObjectId> CatalogObjects(ObjectId parent) const;
 	StorageTableInfo Table(TableId table) const;
 	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset = 1) const;
 	std::optional<string> CatalogRecord(ObjectId object) const;

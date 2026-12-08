@@ -146,6 +146,7 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			Rows(delta, manager.GetBufferAllocator(), {{3, 30}});
 			transaction->Stage(table, 2, MutationKind::INSERT, delta, BOTH);
 			transaction->SetCatalogRecord(table, string("atomic catalog payload"));
+			transaction->SetCatalogName(0, "FaultTable", table);
 			transaction->FinishStatement();
 			file = transaction->BaseFiles(table, 1)[0];
 			auto prepared = transaction->PrepareCommit();
@@ -162,6 +163,7 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			REQUIRE((receipt.state == CommitState::UNKNOWN || receipt.state == CommitState::COMMITTED));
 			REQUIRE(old->Rowset(table, 1).row_count == 0);
 			REQUIRE_FALSE(old->CatalogRecord(table).has_value());
+			REQUIRE_FALSE(old->CatalogName(0, "faulttable").has_value());
 			transaction->Rollback();
 			REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
 		}
@@ -176,11 +178,13 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			REQUIRE(snapshot->Rowset(table, 1).row_count == 0);
 			REQUIRE(snapshot->Rowset(table, 2).row_count == 0);
 			REQUIRE_FALSE(snapshot->CatalogRecord(table).has_value());
+			REQUIRE_FALSE(snapshot->CatalogName(0, "faulttable").has_value());
 		} else {
 			REQUIRE(fault->durable_sync_errors.load() > 0);
 			REQUIRE(recovered.state == CommitState::COMMITTED);
 			REQUIRE(recovered.commit_version > 0);
 			REQUIRE(snapshot->CatalogRecord(table) == string("atomic catalog payload"));
+			REQUIRE(snapshot->CatalogName(0, "FAULTTABLE") == table);
 			REQUIRE(snapshot->Rowset(table, 1).row_count == 2);
 			REQUIRE(snapshot->Rowset(table, 2).row_count == 1);
 			auto base = snapshot->Read(table, 1, 1, 0, 2, BOTH);
