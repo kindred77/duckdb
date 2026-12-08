@@ -80,6 +80,10 @@ WAL故障取证进行中：真实FSWritableFileWrapper在Append前持续返回IO
 
 ## 验收记录
 
+热点Delta审计仍活跃：新增真实解码页数/字节与scatter值数计数，64KiB字符串经过8次更新的读取先RED（实际9页，期望1页）。按键从新到旧遍历、事务私有overlay优先后，热点及NULL/旧快照/读己之写均正确，29项定向通过。保留同一测试进程ABBA×3、每形态8次预热/256次读取与单版本对照CSV：热点中位151.745µs→34.554µs，解码589905→65545字节，scatter9→1；单版本对照30.217µs→31.768µs，约5.13%退化，各组有同向证据。测试数据、日志与分析保留在`s3-hot-delta-abba*`。因此`StorageOptions.delta_latest_first=false`仍为默认，反向迭代只供受控取证，不能按热点收益掩盖对照退化；不声称RSS精确下降或整查询4.39倍。该方向的解码/复制收益已证，不能因这一实现的逆向迭代代价否定方向。下一候选是复用原生正向迭代，对被覆盖值延迟解码并用有界owner只保留最终候选，需先证明单版本保底不退化及热点临时内存有界。它仍是S3必要审计，不转移成S7已完成项，也不关闭S3。
+
+保持forward默认的最终构建后，38项存储/事务/facade/WAL/Windows控制通过；同一当前二进制显式切换两侧的第二次ABBA仍复现热点150.841→35.092µs、单版本29.868→32.127µs（约7.57%退化），因此不是以第一次噪声任意搁置。先前127项组合属于切回默认之前的源码，不追认为当前127项通过。见[热点审计证据](acceptance/storage_s3_hot_delta_checkpoint.json)，包含当前源码/二进制身份与全部24行计数和计时。不再重复未受影响协议回归或full。
+
 元数据规模审计：检索SnapshotCore、StorageSnapshot/Transaction、ReadData、PreparedWriteBatch及DuckDB现有外部catalog入口，确认原生Rocks snapshot已经提供按需读取的一致版本，当前问题来自适配层强制遍历全库。新增16表/8KiB快照预算用例已RED（`s3-metadata-scale-red`），目标是让开启事务和访问单表不依赖全库元数据总量。复用既有native snapshot与有界Reservation，改为按表/tablet惰性加载；枚举只返回有界ID集合，不填充全部对象缓存。快照仍注册提交版本水位，供S6保护尚未惰性读取的历史Base，不能只依靠已加载文件pin。当前未引入FE或第二套元数据权威。
 
 元数据检查点已转绿：16表用例先0通过/1失败；宽表容量用例在建表准入缺失处失败；8个Base文件的manifest用例在Prepare未拒绝处失败。现在按需加载同native snapshot下的表/tablet，按解码对象/校验节点/副本预算计费；建表在分配校验树和私有schema副本前准入，Prepare在发布前校验新增manifest可读容量。原有两个1KiB紧预算fixture改为2KiB，以容纳真实解码schema；PK长度相应300→700、1100→2200，保留值扫描成功/目标副本超限、持久目标不可读拒绝的原断言。提交冲突所需原版本信息在锁外准备为有界fence向量，锁内只读最新权威版本，不重新加载快照缓存。最终源码126项组合通过、0跳过，见[元数据检查点](acceptance/storage_s3_lazy_metadata_checkpoint.json)。测试包装器一次因复用历史日志名而未保存新结果，历史日志未覆盖，改用唯一名称重新取得上述证据；不以丢失结果的执行宣称通过。热点Delta临时内存审计及S2/S3整体review仍活跃。

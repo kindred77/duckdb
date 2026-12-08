@@ -1,0 +1,443 @@
+{
+  "date": "2026-12-08",
+  "status": "active_S3_hot_delta_direction_with_control_regression",
+  "validated_parent": "2f75936958075ce7348cb8c1704c1f12acee0575",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 18.708697099937126
+  },
+  "current_targeted_tests": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "[rocks_hot_delta]",
+      "[rocks_snapshot]",
+      "[rocks_transaction]",
+      "[rocks_native_transaction]",
+      "[rocks_native_durability]",
+      "[rocks_wal_fault]",
+      "[rocks_windows]",
+      "--batch-timeout",
+      "60"
+    ],
+    "exit_code": 0,
+    "passed": 38,
+    "skipped": 0
+  },
+  "earlier_pre_guard_combination": "s3-hot-delta-checkpoint-native 127 passed, 0 skipped; default then latest-first",
+  "red": "s3-hot-delta-red: actual9 decoded pages, expected1; 0passed/1failed",
+  "current_default": "delta_latest_first=false, original forward iteration",
+  "candidate": "latest-first native range iteration plus private overlay first; retained as opt-in experiment",
+  "benchmark": {
+    "order": "ABBA x3; A=oldest-first, B=latest-first; 8 warmup and256 measured reads per shape",
+    "rows": [
+      {
+        "run": "0",
+        "latest_first": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "38707400",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "0",
+        "latest_first": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7766600",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "1",
+        "latest_first": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "9163800",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "1",
+        "latest_first": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "8355500",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "2",
+        "latest_first": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "8967200",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "2",
+        "latest_first": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "8199700",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "3",
+        "latest_first": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "38520600",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "3",
+        "latest_first": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7559200",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "4",
+        "latest_first": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "38523100",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "4",
+        "latest_first": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7630100",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "5",
+        "latest_first": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "8906200",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "5",
+        "latest_first": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "8147700",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "6",
+        "latest_first": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "9223700",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "6",
+        "latest_first": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "8511500",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "7",
+        "latest_first": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "39066700",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "7",
+        "latest_first": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7662100",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "8",
+        "latest_first": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "39521300",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "8",
+        "latest_first": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "8595300",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "9",
+        "latest_first": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "8999900",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "9",
+        "latest_first": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "8246500",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "10",
+        "latest_first": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "8953100",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "10",
+        "latest_first": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "8202600",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "11",
+        "latest_first": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "38439800",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "11",
+        "latest_first": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7463900",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      }
+    ],
+    "summary": {
+      "hot_0": {
+        "ns_per_read_samples": [
+          151200.78125,
+          150471.09375,
+          150480.859375,
+          152604.296875,
+          154380.078125,
+          150155.46875
+        ],
+        "median_ns_per_read": 150840.8203125,
+        "decoded_pages_per_read": [
+          9.0,
+          9.0,
+          9.0,
+          9.0,
+          9.0,
+          9.0
+        ],
+        "decoded_bytes_per_read": [
+          589905.0,
+          589905.0,
+          589905.0,
+          589905.0,
+          589905.0,
+          589905.0
+        ],
+        "scattered_values_per_read": [
+          9.0,
+          9.0,
+          9.0,
+          9.0,
+          9.0,
+          9.0
+        ]
+      },
+      "hot_1": {
+        "ns_per_read_samples": [
+          35796.09375,
+          35028.125,
+          34789.84375,
+          36030.078125,
+          35155.859375,
+          34973.046875
+        ],
+        "median_ns_per_read": 35091.9921875,
+        "decoded_pages_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "decoded_bytes_per_read": [
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0
+        ],
+        "scattered_values_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "hot_old_over_new": 4.298439926309755,
+      "single_version_control_0": {
+        "ns_per_read_samples": [
+          30338.28125,
+          29528.125,
+          29805.078125,
+          29930.078125,
+          33575.390625,
+          29155.859375
+        ],
+        "median_ns_per_read": 29867.578125,
+        "decoded_pages_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "decoded_bytes_per_read": [
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0
+        ],
+        "scattered_values_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "single_version_control_1": {
+        "ns_per_read_samples": [
+          32638.671875,
+          32030.078125,
+          31826.953125,
+          33248.046875,
+          32212.890625,
+          32041.40625
+        ],
+        "median_ns_per_read": 32127.1484375,
+        "decoded_pages_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "decoded_bytes_per_read": [
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0
+        ],
+        "scattered_values_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "single_version_control_old_over_new": 0.929667884565113
+    },
+    "limits": "internal storage supply microbenchmark; not SQL, not exact peak RSS, no S7 claim"
+  },
+  "second_experiment_after_default_guard": true,
+  "not_accepted_as_default": "Single-version control regresses approximately7.6% in guarded run (first experiment5.1%). Hot supply improves4.30x and decoded/scattered work falls9to1, but this cannot excuse the control regression.",
+  "next_required_direction": "Bounded latest-value candidate ownership and deferred decoding with native forward iteration; preserve single-version baseline and prove hot temporary-memory bound. This is active S3 work.",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "ba0845c899ad3e1c9ccf6555d9dfd5bac31382e167d2fc49463182791026fd10",
+    "extension/rocksdb/storage/storage_data.cpp": "5505702676536875a0a5d97e31e0fb65cece1765d971d8e0f3b7c67d51fc9132",
+    "test/rocksdb/test_delta_transaction.cpp": "1c958b224fd4152ea7a3a09a294d62d0f5dbab58e891e891ad827f9db1414489"
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "8a075b5db7c0b4f7c7ebf470afd81414b1982de5e4453202e914d4978f4a0e2c",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "20460da9f95d8bd57a24426b1d95a3b1eb27bc3777d8248e6fe28badd5cf56fd"
+  },
+  "not_claimed": [
+    "SQL performance speedup",
+    "exact peak RSS reduction",
+    "S3 complete",
+    "S6 complete",
+    "S2/S3 final review complete",
+    "full or sanitizer run"
+  ]
+}

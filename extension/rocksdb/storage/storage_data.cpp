@@ -80,17 +80,45 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		++metrics.delta_records;
 		callback(key, record, private_record);
 	};
-	for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+	const bool latest_first = snapshot.domain->options.delta_latest_first;
+	auto visit_private = [&]() {
+		if (!overlay) {
+			return;
+		}
+		const auto begin = overlay->deltas.lower_bound(bounds.lower);
+		auto end = overlay->deltas.lower_bound(bounds.upper);
+		if (latest_first) {
+			while (end != begin) {
+				--end;
+				consume(end->second->key, end->second->record.View(), true);
+			}
+		} else {
+			for (auto found = begin; found != end; ++found) {
+				consume(found->second->key, found->second->record.View(), true);
+			}
+		}
+	};
+	// Private statements are newer than every committed record. Visit newest first
+	// so the existing per-slot order checks skip decoding and copying shadowed values.
+	if (latest_first) {
+		visit_private();
+		iterator->SeekToLast();
+	} else {
+		iterator->SeekToFirst();
+	}
+	while (iterator->Valid()) {
 		const auto key = DecodeDeltaKey(iterator->key().ToStringView());
 		Require(key.commit_version <= snapshot.descriptor.commit_version, "Delta exceeds snapshot commit version");
 		consume(key, iterator->value().ToStringView(), false);
+		if (latest_first) {
+			iterator->Prev();
+		} else {
+			iterator->Next();
+		}
 	}
 	Check(iterator->status());
-	if (overlay) {
-		for (auto found = overlay->deltas.lower_bound(bounds.lower);
-		     found != overlay->deltas.end() && found->first < bounds.upper; ++found) {
-			consume(found->second->key, found->second->record.View(), true);
-		}
+	if (!latest_first) {
+		visit_private();
 	}
 }
 
@@ -450,6 +478,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					                            decoded, options.max_record_bytes);
 					           Require(decoded.GetType() == types[column], "Delta column type does not match schema");
 					           ScatterStorageColumn(decoded, positions, staging.data[column]);
+					           ++metrics.delta_decoded_pages;
+					           metrics.delta_decoded_bytes += record.Values()->decoded_length;
+					           metrics.delta_scattered_values += positions.size();
 				           }
 			           });
 		}

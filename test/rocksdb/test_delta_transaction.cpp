@@ -1,9 +1,115 @@
 #include "storage_test_helpers.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 
+#include <chrono>
+
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Storage hot Delta reads decode only surviving values including private overlays and NULL",
+          "[rocks_transaction][rocks_hot_delta]") {
+	idx_t run = 0;
+	for (bool latest_first : {false, true, true, false, false, true, true, false, false, true, true, false}) {
+		DuckDB db(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &allocator = manager.GetBufferAllocator();
+		StorageOptions options;
+		options.delta_latest_first = latest_first;
+		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+		                     TestCreatePath("hot-delta-" + std::to_string(run)), 1, options);
+		TableId table;
+		{
+			auto transaction = domain.Begin();
+			transaction->BeginStatement();
+			table =
+			    transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+			transaction->FinishStatement();
+			transaction->BeginStatement();
+			DataChunk input;
+			input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR});
+			FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(1);
+			FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(string(65536, 'a')));
+			transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		const auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		REQUIRE(target.has_value());
+		auto update = [&](StorageTransaction &transaction, std::optional<string> value) {
+			transaction.BeginStatement();
+			DataChunk input;
+			input.Initialize(allocator, {LogicalType::VARCHAR});
+			{
+				auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
+				if (value) {
+					writer.WriteValue(string_t(*value));
+				} else {
+					writer.WriteNull();
+				}
+			}
+			transaction.Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY,
+			                  std::span<const RowTarget>(&*target, 1));
+			transaction.FinishStatement();
+		};
+		for (idx_t version = 0; version < 8; ++version) {
+			auto transaction = domain.Begin();
+			update(*transaction, string(65536, char('b' + version)));
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		auto transaction = domain.Begin();
+		auto check = [&](StorageReadBatch result, std::optional<string> value, idx_t pages = 1) {
+			REQUIRE(result.data.size() == 1);
+			if (value) {
+				REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == *value);
+			} else {
+				REQUIRE(result.data.GetValue(0, 0).IsNull());
+			}
+			REQUIRE(result.metrics.delta_decoded_pages == pages);
+			REQUIRE(result.metrics.delta_scattered_values == pages);
+			REQUIRE(result.metrics.delta_decoded_bytes < 131072 * pages);
+		};
+		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'i'), latest_first ? 1 : 9);
+		string report = "run,latest_first,shape,iterations,nanoseconds,decoded_pages,decoded_bytes,scattered_values\n";
+		auto measure = [&](const char *shape, auto &&read) {
+			for (idx_t warmup = 0; warmup < 8; ++warmup) {
+				REQUIRE(read().data.size() == 1);
+			}
+			StorageReadMetrics work;
+			idx_t rows = 0;
+			const auto begin = std::chrono::steady_clock::now();
+			for (idx_t iteration = 0; iteration < 256; ++iteration) {
+				auto result = read();
+				rows += result.data.size();
+				work.delta_decoded_pages += result.metrics.delta_decoded_pages;
+				work.delta_decoded_bytes += result.metrics.delta_decoded_bytes;
+				work.delta_scattered_values += result.metrics.delta_scattered_values;
+			}
+			const auto nanoseconds =
+			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count();
+			REQUIRE(rows == 256);
+			report += std::to_string(run) + "," + std::to_string(latest_first) + "," + shape + ",256," +
+			          std::to_string(nanoseconds) + "," + std::to_string(work.delta_decoded_pages) + "," +
+			          std::to_string(work.delta_decoded_bytes) + "," + std::to_string(work.delta_scattered_values) +
+			          "\n";
+		};
+		measure("hot", [&]() { return transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY); });
+		measure("single_version_control", [&]() { return old->Read(table, 1, 1, 0, 1, VALUE_ONLY); });
+		update(*transaction, string(65536, 'z'));
+		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'z'), latest_first ? 1 : 10);
+		update(*transaction, std::nullopt);
+		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), std::nullopt, latest_first ? 1 : 11);
+		check(old->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'a'));
+		transaction->Rollback();
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto file = fs.OpenFile(TestCreatePath("hot-delta-metrics-" + std::to_string(run) + ".csv"),
+		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
+		                            FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
+		fs.Write(*file, report.data(), report.size(), 0);
+		++run;
+	}
+}
 
 TEST_CASE("Storage statements hide pending chunks then share nullable column overlays across reads and lookup",
           "[rocks_transaction]") {
