@@ -6,13 +6,17 @@
 |---|---|---|
 |I1 Base父目录同步依赖创建者，未完成writer交错可漏同步|Critical：可能已提交文件崩溃后不可达|已修复，RED0/1→14项相关通过|
 |I2 Base元数据小额预留绕过严格宿主限额|Important|已修复，writer/reader两section均RED→GREEN，46项相关通过|
-|I3 主键变长编码/复制发生在事务预算准入之前|Important|活跃，待修复与取证|
+|I3 主键变长编码/复制发生在事务预算准入之前|Important|已修复，四section行为RED→GREEN，剩余预算控制通过|
 
 I1始终同步文件、Base目录、父目录；覆盖首writer销毁/仍未完成及仅父目录同步失败，失败仅清理本writer文件。I2复用事务已有严格预留，提取无Rocks依赖的内部共享owner；宿主剩128字节拒绝2KiB元数据，恢复限额后计费回到基线。
 
 原始日志位于本机.superpowers/sdd/storage_s2_s3/runs/s3-review-parent-{red,green}、s3-review-admission-{red,green}。构建成功，未执行full/sanitizer。一次测试构建因仓库禁止直接匹配DuckDB异常类型而失败，改用既有ExceptionMatches后取得行为RED；编译失败不计行为复现。
 
-审查认可共享codec/编码、statement overlay、PK incarnation、单WriteBatch、快照水位、真实WAL故障包装、正向延迟解码有界owner和受限收益口径。无Minor；三项全部解决前S3不通过。
+I3新增共享精确主键长度计算（含零转义），编码器及批次预检共同消费；在编码、目标复制、索引查找及重复目标集合构造前统一检查单记录/可读元数据/剩余事务容量。保守覆盖键向量、index/identity临时字符串、map与目标集合副本及string增长，不代表精确RSS。读取目标也在构造键向量前完成总长度检查。实际计数的RED分别为普通INSERT编码100003、零字节INSERT编码200003、UPDATE/DELETE复制100003字节，超限拒绝时均应为0；修复后满足，正常写入正向计数也已验证。
+
+三项修复的产品源码组合验证131项通过、1项测试窗口失败：合法ID号段预留被新增测试误算为数据写入。仅在fixture预先预留ID再采基线，产品源码未改，重编后该用例5个section通过；包含前语句6000字节占用后的剩余额度拒绝、事务失效、rollback回基线、无新数据提交。保留原失败日志，不宣称一次132全绿，不重复已通过131项。小型汇总见[阶段验收](storage_s3.json)。
+
+审查认可共享codec/编码、statement overlay、PK incarnation、单WriteBatch、快照水位、真实WAL故障包装、正向延迟解码有界owner和受限收益口径。无Minor；三项均已完成RED→GREEN及范围匹配回归，当前Windows S2/S3代码审查门通过。SQL、维护及真实进程崩溃仍属后续阶段，整个专项未结束。
 
 审查保留判断逐项裁决（已记录ledger）：
 

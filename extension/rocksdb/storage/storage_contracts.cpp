@@ -160,6 +160,14 @@ void Base(const BaseFileRef &value) {
 }
 } // namespace
 
+size_t EncodedPrimaryKeySize(int64_t) {
+	return 9;
+}
+size_t EncodedPrimaryKeySize(std::string_view value) {
+	const auto zeros = size_t(std::count(value.begin(), value.end(), '\0'));
+	Require(zeros <= UINT32_MAX - 3 && value.size() <= UINT32_MAX - 3 - zeros, "primary key exceeds v1 length");
+	return value.size() + zeros + 3;
+}
 std::string EncodePrimaryKey(int64_t value) {
 	std::string result(1, char(1));
 	Put(result, std::bit_cast<uint64_t>(value) ^ (uint64_t(1) << 63), 8);
@@ -171,10 +179,9 @@ int64_t DecodeBigIntPrimaryKey(std::string_view encoded) {
 	return std::bit_cast<int64_t>(input.Get(8) ^ (uint64_t(1) << 63));
 }
 std::string EncodePrimaryKey(std::string_view value) {
-	const auto zeros = size_t(std::count(value.begin(), value.end(), '\0'));
-	Require(zeros <= UINT32_MAX - 3 && value.size() <= UINT32_MAX - 3 - zeros, "primary key exceeds v1 length");
+	const auto size = EncodedPrimaryKeySize(value);
 	std::string result(1, char(2));
-	result.reserve(value.size() + zeros + 3);
+	result.reserve(size);
 	for (char byte : value) {
 		result.push_back(byte);
 		if (!byte)

@@ -7,6 +7,107 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Storage rejects oversized primary preparation before encoding or target copies",
+          "[rocks_primary_admission]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	const auto root = TestCreatePath("primary-preparation");
+	const string large(100000, 'x');
+	TableId table;
+	RowTarget target;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		table = transaction->CreateTable({{{1, LogicalType::VARCHAR, false}, {2, LogicalType::BIGINT, true}}, 1, {1}});
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(large));
+		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(1);
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == large.size() + 3);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(large));
+	}
+	StorageOptions options;
+	options.max_transaction_bytes = 8192;
+	StorageDomain domain(fs, manager, root, 1, options);
+	{
+		auto reservation = domain.Begin();
+		reservation->TransactionId();
+		reservation->Rollback();
+	}
+	const auto baseline = manager.GetUsedMemory();
+	const auto write_attempts = domain.Metrics().write_attempts;
+	SECTION("ordinary string INSERT") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(100000, 'y')));
+		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(2);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
+		REQUIRE_THROWS(transaction->FinishStatement());
+		transaction->Rollback();
+	}
+	SECTION("zero escaping INSERT") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(100000, '\0')));
+		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(2);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
+		transaction->Rollback();
+	}
+	SECTION("UPDATE target") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(2);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY,
+		                                  std::span<const RowTarget>(&target, 1)));
+		REQUIRE(transaction->WriteMetrics().primary_target_copied_bytes == 0);
+		transaction->Rollback();
+	}
+	SECTION("DELETE target") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		REQUIRE_THROWS(
+		    transaction->Stage(table, 1, MutationKind::DELETE, input, {}, std::span<const RowTarget>(&target, 1)));
+		REQUIRE(transaction->WriteMetrics().primary_target_copied_bytes == 0);
+		transaction->Rollback();
+	}
+	SECTION("remaining transaction capacity after earlier statement") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		transaction->SetCatalogRecord(99, string(6000, 'r'));
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(100, 'y')));
+		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(2);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
+		REQUIRE_THROWS(transaction->PrepareCommit());
+		transaction->Rollback();
+		REQUIRE_FALSE(domain.CaptureSnapshot()->CatalogRecord(99).has_value());
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE(domain.Metrics().write_attempts == write_attempts);
+	REQUIRE(domain.CaptureSnapshot()->Rowset(table, 1).row_count == 1);
+}
+
 TEST_CASE("Storage hot Delta reads bound overwrite decoding including private overlays and NULL",
           "[rocks_transaction][rocks_hot_delta]") {
 	idx_t run = 0;

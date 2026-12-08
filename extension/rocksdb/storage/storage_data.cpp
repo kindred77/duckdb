@@ -19,32 +19,64 @@ const StorageColumn &Column(const StorageTableInfo &table, uint32_t id) {
 	throw InvalidInputException("Unknown storage column ID");
 }
 
+// YHP1 header/length, YRI1 fixed fields and encoded RowLocation.
+constexpr idx_t PRIMARY_TARGET_FIXED_BYTES = 6 + 4 + 42 + 38;
+
 template <class T>
-vector<string> PrimaryKeys(const Vector &input, idx_t limit) {
-	vector<string> result;
-	idx_t bytes = 0;
+idx_t PrimaryKeySize(const T &value) {
+	if constexpr (std::is_same<T, string_t>::value) {
+		return EncodedPrimaryKeySize(std::string_view(value.GetData(), value.GetSize()));
+	} else {
+		return EncodedPrimaryKeySize(value);
+	}
+}
+template <class T>
+idx_t PrimaryKeyBytes(const Vector &input, idx_t limit, idx_t key_limit) {
+	Require(input.size() <= limit / sizeof(string), "Primary key vector exceeds its byte budget");
+	idx_t bytes = input.size() * sizeof(string);
 	auto values = input.Values<T>();
 	for (auto entry : values) {
 		Require(entry.IsValid(), "Storage primary key cannot be NULL");
+		const auto size = PrimaryKeySize(entry.GetValue());
+		Require(size <= key_limit, "Primary target exceeds the metadata read budget");
+		bytes = Add(bytes, size, limit);
+	}
+	return bytes;
+}
+idx_t PrimaryKeyBytes(const Vector &input, idx_t limit, idx_t key_limit) {
+	if (input.GetType() == LogicalType::BIGINT) {
+		return PrimaryKeyBytes<int64_t>(input, limit, key_limit);
+	}
+	Require(input.GetType() == LogicalType::VARCHAR, "Unsupported storage primary key type");
+	return PrimaryKeyBytes<string_t>(input, limit, key_limit);
+}
+template <class T>
+vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
+	PrimaryKeyBytes<T>(input, limit, limit);
+	vector<string> result;
+	result.reserve(input.size());
+	auto values = input.Values<T>();
+	for (auto entry : values) {
 		string encoded;
 		if constexpr (std::is_same<T, string_t>::value) {
 			const auto value = entry.GetValue();
-			Require(value.GetSize() <= limit / 2, "Primary key exceeds its byte budget");
 			encoded = EncodePrimaryKey(std::string_view(value.GetData(), value.GetSize()));
 		} else {
 			encoded = EncodePrimaryKey(entry.GetValue());
 		}
-		bytes = Add(bytes, Add(encoded.size(), sizeof(string), limit), limit);
+		if (metrics) {
+			metrics->primary_key_encoded_bytes += encoded.size();
+		}
 		result.push_back(std::move(encoded));
 	}
 	return result;
 }
-vector<string> PrimaryKeys(const Vector &input, idx_t limit) {
+vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
 	if (input.GetType() == LogicalType::BIGINT) {
-		return PrimaryKeys<int64_t>(input, limit);
+		return PrimaryKeys<int64_t>(input, limit, metrics);
 	}
 	Require(input.GetType() == LogicalType::VARCHAR, "Unsupported storage primary key type");
-	return PrimaryKeys<string_t>(input, limit);
+	return PrimaryKeys<string_t>(input, limit, metrics);
 }
 
 RowTarget DecodePrimaryTarget(std::string_view bytes) {
@@ -176,6 +208,7 @@ Order RecordOrder(const DeltaKey &key, const DeltaPosition &position, bool priva
 string EncodePrimaryTarget(const RowTarget &target) {
 	const auto identity = EncodeRowIdentity(target.identity);
 	string result("YHP1\0\1", 6);
+	result.reserve(PRIMARY_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
 	UInt(result, identity.size(), 4);
 	result.append(identity);
 	result.append(EncodeRowLocation(target.location));
@@ -244,10 +277,26 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		return;
 	}
 	Require(count <= UINT32_MAX - 1 - transaction.next_operation, "Storage statement operation space exhausted");
-	transaction.Charge(Add(512, count * 256, domain.options.max_transaction_bytes));
+	const auto limit = domain.options.max_transaction_bytes;
+	idx_t primary_bytes = 0;
+	Require(domain.options.max_metadata_bytes >= PRIMARY_TARGET_FIXED_BYTES, "Invalid primary target budget");
+	const auto key_limit = domain.options.max_metadata_bytes - PRIMARY_TARGET_FIXED_BYTES;
+	if (primary_index < columns.size()) {
+		primary_bytes = PrimaryKeyBytes(input.data[primary_index], domain.options.max_record_bytes, key_limit);
+	}
+	for (const auto &target : targets) {
+		Require(target.identity.encoded_primary_key.size() <= key_limit,
+		        "Primary target exceeds the metadata read budget");
+		primary_bytes =
+		    Add(primary_bytes, Add(target.identity.encoded_primary_key.size(), sizeof(string), limit), limit);
+	}
+	// Cover encoded keys, index/identity scratch, duplicate-target set and private
+	// map copies, including string growth. All admission precedes these copies.
+	Require(primary_bytes <= limit / 16, "Primary preparation exceeds transaction budget");
+	transaction.Charge(Add(Add(512, count * 256, limit), primary_bytes * 16, limit));
 	vector<string> keys;
 	if (primary_index < columns.size()) {
-		keys = PrimaryKeys(input.data[primary_index], domain.options.max_record_bytes);
+		keys = PrimaryKeys(input.data[primary_index], domain.options.max_record_bytes, transaction.write_metrics);
 	}
 	struct Group {
 		vector<DeltaPosition> positions;
@@ -269,6 +318,7 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 			rowset.row_count = NextVersion(rowset.row_count);
 		} else {
 			target = targets[index];
+			transaction.write_metrics.primary_target_copied_bytes += target.identity.encoded_primary_key.size();
 			const auto current = LookupPrimary(*transaction.snapshot, &transaction.finished, &transaction.pending,
 			                                   table_id, tablet, target.identity.encoded_primary_key);
 			Require(current && current->identity == target.identity && current->location == target.location &&
@@ -286,7 +336,6 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		const auto encoded_target = EncodePrimaryTarget(target);
 		Require(encoded_target.size() <= domain.options.max_metadata_bytes,
 		        "Primary target exceeds the metadata read budget");
-		transaction.Charge(Add(key.size(), encoded_target.size(), domain.options.max_transaction_bytes));
 		transaction.pending.primary.insert_or_assign(
 		    key, kind == MutationKind::DELETE ? std::nullopt : std::optional<RowTarget>(target));
 		auto &group = groups[target.location.ordinal / rowset.delta_rows_per_range];

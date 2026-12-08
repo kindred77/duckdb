@@ -647,6 +647,7 @@ struct TransactionCore {
 	uint32_t next_operation = 0;
 	idx_t logical_bytes = 0;
 	idx_t private_base_bytes = 0;
+	StorageWriteMetrics write_metrics;
 	bool statement = false;
 	bool invalid = false;
 	bool closed = false;

@@ -1,6 +1,6 @@
 # S2 / S3 实施跟踪
 
-2026-12-09审查修复：独立整体审查已结束，见[报告](acceptance/storage_s2_s3_review.md)。三项发现中，Base父目录同步交错窗口和Base宿主预算准入已修复；主键编码/复制前准入仍活跃，S3不关闭。父目录用例先0通过/1失败（只有2个同步事件），修复后14项相关回归通过。宿主剩128字节时writer/reader原先均未拒绝2KiB预留；复用事务已有严格Reservation并提取无Rocks依赖的公共内部owner后，46项Base/目录/事务/快照控制通过、0跳过。覆盖首writer销毁或未完成、第二writer先Finish、仅父目录同步失败及自身文件清理。未执行full/sanitizer；错误注入不冒称真实崩溃或断电。原始日志前缀`s3-review-parent-`与`s3-review-admission-`保留在既有runs目录。
+2026-12-09当前状态：S2/S3当前Windows实现、定向验收和独立整体审查修复完成，见[报告](acceptance/storage_s2_s3_review.md)与[S3验收](acceptance/storage_s3.json)。审查的三项持久化/预算问题均已RED→GREEN。最后组合131项通过，唯一新增测试的ID预留基线窗口修正后定向1项（5个section）通过；产品源码未变，不冒称一次132全绿。继续S4→S5→S6，整个专项及目标不结束。Linux、真实进程崩溃、SQL接入、维护/资源稳态和S7性能不属于本阶段已验收结论。
 
 2026-12-08；活跃。用户最新目标扩展为按优先级持续完成至S6；当前先完成S3，再按[存储计划](storage_plan.md)进入S4、S5、S6。当前分支原地、小批提交并push。起点57bfa753499；S1三项已完成，不重跑无关full、不启用sanitizer。
 
@@ -20,8 +20,10 @@ S3本阶段提供S4可直接消费的内部事务状态；完成后继续S4 SQL�
 
 ## 当前状态
 
+2026-12-09 S3审查修复最终验证范围：三项发现均已完成对应行为RED，I1/I2已绿色归档，I3初步47项相关通过；补入前语句占用预算和实际计数正向控制后，冻结修复进行一次S2/S3组合验收。影响面为公共主键编码合同、整个Base/Delta元数据Reservation、事务Stage与读目标生成，超过存储领域10%；单独47项未覆盖native facade、真实WAL故障、全部元数据规模/页codec与协议调用边界，因此复用此前128项组合范围并补新增tags。旧128项对应修复前源码，不能证明本次公共预算/编码变化；不重复旧ABBA性能实验，不执行全库SQL full或sanitizer。构建shell、test及两个迁移bundle，合并远端CBO接线提交后的实际源码同批验证。任何FAIL保留现场修复，不机械重跑整批。
+
 - S2当前Windows实现和定向验收完成：共享列页codec、Base v1文件读写、投影/绝对rowset范围、持久化/私有owner和资源边界均已实现。详见[S2验收](acceptance/storage_s2.json)。S2/S3组合独立整体审查在S3结束时进行，不把本阶段定向测试冒充最终整体审查。
-- S3继续实施；本次用户目标仍为完成S2、S3，未因S2检查点缩小范围或结束。
+- S3当前Windows阶段完成，目标保持持续推进至S6；S4接入SQL仍待实施，内部facade不代表SQL后端已可用。
 
 ## S2 / S3 接口衔接决定
 
@@ -29,7 +31,7 @@ S3本阶段提供S4可直接消费的内部事务状态；完成后继续S4 SQL�
 - Base列ID0保留给内部行生命周期，和Delta的系统列0职责一致。其原生类型为VARCHAR，非NULL，值为16字节BE creation_transaction/creation_ordinal。复用现有列codec，不新增业务类型或另一套逐行数据存储；PK仍只存业务PK列。初期该内部列有offset开销，未来可通过同一encoding注册机制优化，不能改变稳定身份合同。S3产生/验证它，S2通用文件层按给定列规范承载。任意维护重排必须保持生命周期流同步，不能从物理ordinal重建身份。
 - 一个Append的非空chunk形成一个rowgroup，各列按配置page_rows拆页，rowset内first_row连续；零行Append不生成空group。page_rows/max_page_bytes/max_metadata_bytes是明确运行时预算/布局参数，不冒充性能已校准的最优常数。
 - 当前文件只在exclusive create成功后取得私有清理权；未知/已有canonical对象不覆盖、不删除。Finish只返回prepared owner；S3提交成功或UNKNOWN可能已引用时保留文件，未发布且确定不被引用时才清理。
-- Windows文件持久化需实际FileSync，不能只Close或把目录Fsync no-op算成功。微软文档说明FlushFileBuffers也刷新文件系统元数据，参考[File Caching](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching)及[FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)。本机只读探测证实GENERIC_READ/WRITE+BACKUP_SEMANTICS可以打开既有目录并Flush成功（原始windows_directory_flush.json）。因此扩展现有FileSystem的DirectorySync通用能力；默认后端明确拒绝，LocalFileSystem使用本机目录句柄刷新，POSIX使用fsync目录。Base先同步文件再同步base目录；新建base目录时还同步catalog root。catalog root本身须由调用方先可靠创建，S3负责其创建/父目录持久化。缺能力或fsync禁用时不能返回“可提交”。这些API与探测证据不冒充真实断电测试。
+- Windows文件持久化需实际FileSync，不能只Close或把目录Fsync no-op算成功。微软文档说明FlushFileBuffers也刷新文件系统元数据，参考[File Caching](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching)及[FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)。本机只读探测证实GENERIC_READ/WRITE+BACKUP_SEMANTICS可以打开既有目录并Flush成功（原始windows_directory_flush.json）。因此扩展现有FileSystem的DirectorySync通用能力；默认后端明确拒绝，LocalFileSystem使用本机目录句柄刷新，POSIX使用fsync目录。Base先同步文件再同步base目录，始终同步catalog root，不依赖哪个writer创建目录。catalog root本身须由调用方先可靠创建，S3负责其创建/父目录持久化。缺能力或fsync禁用时不能返回“可提交”。这些API与探测证据不冒充真实断电测试。
 
 目录同步会改动BaseFileSystem/FileSystem/LocalFileSystem公共头，需重编实际依赖闭包；只增加显式调用能力，不改变既有FileSync和MoveFile行为。验证使用新增目录/故障用例、S2及相邻原生文件控制，不因头重编自动启动full。Rocks源码不依赖这些头；扩展版本宏已从该固定依赖的目录定义中移除，后续版本切换不应再触发全库重编。
 
