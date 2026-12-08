@@ -1,0 +1,46 @@
+{
+  "status": "passed",
+  "scope": "Source package and five release archive kinds preserve complete project and third-party license and attribution files. This is one P4 increment; full P4 and P0-P4 remain open.",
+  "changes": [
+    "Copy notices recursively only from included source-package components",
+    "Include root license and complete third-party notices in CLI tar/zip, test, shared and static library archives",
+    "Preserve existing payload paths, executable modes and library symlinks",
+    "Include standalone Boost grant required by ska_sort"
+  ],
+  "effective_red": {
+    "source_package": "1 failed, 1 passed; explicitly missing nested/LICENSE and NOTICES",
+    "binary_packages": "5 archive-kind failures on explicitly expected third_party/tdigest/NOTICES"
+  },
+  "verification": [
+    {
+      "command": "python3 scripts/test_package_build_licenses.py",
+      "passed": 2
+    },
+    {
+      "command": "python3 scripts/ci/test_package_release_artifact.py",
+      "passed": 7
+    },
+    {
+      "command": "python3 scripts/ci/test_package_release_licenses.py",
+      "passed": 1,
+      "archive_kinds_checked": 5
+    },
+    {
+      "command": "bash -n scripts/package_release_artifact.sh",
+      "exit_code": 0
+    },
+    {
+      "command": ".cache/prepare-venv/bin/python scripts/format.py --check --skip-typos --files-from build/cbo-progress/top_key_capture_v1/package_format_files.txt -j1",
+      "exit_code": 0
+    }
+  ],
+  "review": "Independent read-only review found nested notice and NOTICES omissions; regression tests reproduced both before repair; follow-up review found no blocking issues.",
+  "source_sha256": {
+    "scripts/package_build.py": "48d9bab05f284e839c4e90362384fb48bc97e139cdd5f0e17531a0adc1769408",
+    "scripts/package_release_artifact.sh": "26c7cffe9d11dc5e600524932728e6d7cbf4798e52cc28cd7904bdf47be9ef39",
+    "scripts/ci/test_package_release_artifact.py": "2c34f18f06eb37ea68efe60a235c158cbc0f68e36d113b1dce4794659f7e519e",
+    "scripts/ci/test_package_release_licenses.py": "9c948cb03a35612286d57add0d4af60ff92a4431a23c7f3a5b6cd7c29b8ae489",
+    "scripts/test_package_build_licenses.py": "a9c5ff051bc178e0600ab48f1baa0d7330f10710a35de8e7f763bc950eab6cc3",
+    "third_party/ska_sort/LICENSE_1_0.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+  }
+}

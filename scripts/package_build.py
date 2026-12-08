@@ -237,6 +237,29 @@ def get_extension_linked_define(extension):
     return f'DUCKDB_EXTENSION_{extension.upper()}_LINKED'
 
 
+def copy_package_licenses(target_dir, source_files):
+    import amalgamation
+
+    os.makedirs(target_dir, exist_ok=True)
+    amalgamation.copy_if_different('LICENSE', os.path.join(target_dir, 'LICENSE'))
+
+    components = set()
+    for source in source_files:
+        parts = os.path.normpath(os.path.relpath(source)).split(os.path.sep)
+        if len(parts) >= 3 and parts[0] == 'third_party':
+            components.add(os.path.join(parts[0], parts[1]))
+    for component in sorted(components):
+        for directory, directories, files in os.walk(component):
+            directories.sort()
+            for name in sorted(files):
+                if not re.fullmatch(r'(license|licence|copying|copyright|notices?)(?:[._-].*)?', name, re.IGNORECASE):
+                    continue
+                source = os.path.join(directory, name)
+                destination = os.path.join(target_dir, source)
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                amalgamation.copy_if_different(source, destination)
+
+
 def build_package(
     target_dir,
     extensions,
@@ -408,6 +431,8 @@ def build_package(
 
     for inc in include_files:
         copy_file(inc, target_dir)
+
+    copy_package_licenses(target_dir, source_list + include_files)
 
     # handle pragma_version.cpp: paste #define DUCKDB_SOURCE_ID and DUCKDB_VERSION there
     curdir = os.getcwd()

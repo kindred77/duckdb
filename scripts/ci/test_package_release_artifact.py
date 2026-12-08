@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -14,6 +15,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class PackageReleaseArtifactTest(unittest.TestCase):
+    def notice_members(self):
+        members = {"LICENSE"}
+        for path in (REPO_ROOT / "third_party").rglob("*"):
+            if path.is_file() and re.fullmatch(
+                r"(license|licence|copying|copyright|notices?)(?:[._-].*)?", path.name, re.I
+            ):
+                members.add("licenses/" + path.relative_to(REPO_ROOT).as_posix())
+        return members
+
     def run_make(self, target: str, output_dir: Path, **variables: str) -> None:
         environment = os.environ.copy()
         environment["ARTIFACT_OUTPUT_DIR"] = str(output_dir)
@@ -38,7 +48,7 @@ class PackageReleaseArtifactTest(unittest.TestCase):
             archive_path = root / "duckdb-cli-linux-amd64.tar.gz"
             with tarfile.open(archive_path, mode="r:gz") as archive:
                 members = archive.getmembers()
-                self.assertEqual([member.name for member in members], ["duckdb"])
+                self.assertEqual({member.name for member in members}, {"duckdb"} | self.notice_members())
                 self.assertTrue(members[0].mode & stat.S_IXUSR)
                 self.assertEqual(archive.extractfile(members[0]).read(), b"binary")
 
@@ -57,7 +67,7 @@ class PackageReleaseArtifactTest(unittest.TestCase):
 
             archive_path = root / "duckdb-cli-windows-amd64.zip"
             with zipfile.ZipFile(archive_path) as archive:
-                self.assertEqual(archive.namelist(), ["duckdb.exe"])
+                self.assertEqual(set(archive.namelist()), {"duckdb.exe"} | self.notice_members())
                 self.assertEqual(archive.getinfo("duckdb.exe").compress_type, zipfile.ZIP_DEFLATED)
                 self.assertEqual(archive.read("duckdb.exe"), b"binary")
 
@@ -78,7 +88,10 @@ class PackageReleaseArtifactTest(unittest.TestCase):
                     TEST_EXTENSION_BINARY=str(extension),
                 )
                 with tarfile.open(root / f"duckdb-test-{suffix}.tar.gz", "r:gz") as archive:
-                    self.assertEqual(archive.getnames(), [executable, "extension/test/test.duckdb_extension"])
+                    self.assertEqual(
+                        set(archive.getnames()),
+                        {executable, "extension/test/test.duckdb_extension"} | self.notice_members(),
+                    )
                     self.assertEqual(archive.extractfile(executable).read(), b"shell")
                     self.assertTrue(archive.getmember(executable).mode & stat.S_IXUSR)
                     self.assertEqual(
@@ -113,7 +126,8 @@ class PackageReleaseArtifactTest(unittest.TestCase):
                         "duckdb_extension.h",
                         "duckdb_extension_v2.h",
                         "duckdb_static_extension.h",
-                    },
+                    }
+                    | self.notice_members(),
                 )
                 self.assertTrue(members["libduckdb.so"].issym())
                 self.assertEqual(members["libduckdb.so"].linkname, "libduckdb.so.1")
@@ -151,7 +165,8 @@ class PackageReleaseArtifactTest(unittest.TestCase):
                         "duckdb_extension.h",
                         "duckdb_extension_v2.h",
                         "duckdb_static_extension.h",
-                    },
+                    }
+                    | self.notice_members(),
                 )
                 self.assertEqual(archive.extractfile(members["libduckdb_static.a"]).read(), b"library")
                 self.assertEqual(archive.extractfile(members["libduckdb_shell.a"]).read(), b"shell")

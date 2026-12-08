@@ -65,6 +65,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repository_root="$(cd "$script_dir/.." && pwd)"
+
 members=()
 stage_file() {
 	local source_path="$1"
@@ -100,8 +103,6 @@ else
 		stage_file "$library"
 	done
 
-	script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-	repository_root="$(cd "$script_dir/.." && pwd)"
 	stage_file "$repository_root/src/include/duckdb.h"
 	stage_file "$repository_root/src/include/duckdb_v2.h"
 	stage_file "$repository_root/src/include/duckdb_extension.h"
@@ -109,8 +110,31 @@ else
 	stage_file "$repository_root/src/include/duckdb_static_extension.h"
 fi
 
+stage_file "$repository_root/LICENSE" LICENSE
+"${PYTHON:-python3}" - "$repository_root" > "$staging_dir/notice-members" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+for path in sorted((root / "third_party").rglob("*")):
+    if path.is_file() and re.fullmatch(r"(license|licence|copying|copyright|notices?)(?:[._-].*)?", path.name, re.I):
+        sys.stdout.buffer.write(path.relative_to(root).as_posix().encode() + b"\0")
+PYTHON
+while IFS= read -r -d '' notice; do
+	stage_file "$repository_root/$notice" "licenses/$notice"
+done < "$staging_dir/notice-members"
+
 if [[ "$artifact_kind" == "cli-zip" ]]; then
-	"${PYTHON:-python3}" -m zipfile -c "$temporary_archive" "$staging_dir/${members[0]}"
+	"${PYTHON:-python3}" - "$staging_dir" "$temporary_archive" "${members[@]}" <<'PYTHON'
+from pathlib import Path
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    for member in sys.argv[3:]:
+        archive.write(Path(sys.argv[1]) / member, member)
+PYTHON
 else
 	tar -C "$staging_dir" -czf "$temporary_archive" "${members[@]}"
 fi
