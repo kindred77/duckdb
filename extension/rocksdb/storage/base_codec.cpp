@@ -1,0 +1,296 @@
+#include "duckdb/rocksdb/base_codec.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "lz4.hpp"
+
+#include <bit>
+#include <cstring>
+#include <limits>
+
+namespace duckdb {
+namespace rocks_storage {
+
+namespace {
+idx_t ValidityBytes(idx_t count) {
+	return count / 8 + (count % 8 != 0);
+}
+
+uint64_t LoadLE(const_data_ptr_t data, idx_t width) {
+	uint64_t value = 0;
+	for (idx_t i = 0; i < width; ++i) {
+		value |= uint64_t(data[i]) << (i * 8);
+	}
+	return value;
+}
+
+void StoreLE(data_ptr_t data, uint64_t value, idx_t width) {
+	for (idx_t i = 0; i < width; ++i) {
+		data[i] = uint8_t(value >> (i * 8));
+	}
+}
+
+bool Valid(const_data_ptr_t data, idx_t row) {
+	return (data[row / 8] & (uint8_t(1) << (row % 8))) != 0;
+}
+
+template <class T>
+idx_t Measure(const Vector &, idx_t, idx_t count, idx_t limit) {
+	if (count > limit / sizeof(T)) {
+		throw InvalidInputException("Column page exceeds its byte budget");
+	}
+	return count * sizeof(T);
+}
+
+template <>
+idx_t Measure<string_t>(const Vector &input, idx_t offset, idx_t count, idx_t limit) {
+	if (count + 1 > limit / sizeof(uint32_t)) {
+		throw InvalidInputException("Column string offsets exceed their byte budget");
+	}
+	idx_t size = (count + 1) * sizeof(uint32_t);
+	auto values = input.Values<string_t>();
+	for (idx_t i = 0; i < count; ++i) {
+		auto entry = values[offset + i];
+		if (!entry.IsValid()) {
+			continue;
+		}
+		auto length = entry.GetValue().GetSize();
+		if (length > limit - size) {
+			throw InvalidInputException("Column string page exceeds its byte budget");
+		}
+		size += length;
+	}
+	return size;
+}
+
+template <class T>
+uint32_t EncodeValues(const Vector &input, idx_t offset, idx_t count, data_ptr_t data) {
+	auto values = input.Values<T>();
+	auto payload = data + ValidityBytes(count);
+	uint32_t nulls = 0;
+	for (idx_t i = 0; i < count; ++i) {
+		auto entry = values[offset + i];
+		if (!entry.IsValid()) {
+			++nulls;
+			continue;
+		}
+		data[i / 8] |= uint8_t(1) << (i % 8);
+		uint64_t bits;
+		if constexpr (std::is_same<T, double>::value) {
+			bits = std::bit_cast<uint64_t>(entry.GetValue());
+		} else {
+			bits = uint64_t(entry.GetValue());
+		}
+		StoreLE(payload + i * sizeof(T), bits, sizeof(T));
+	}
+	return nulls;
+}
+
+template <>
+uint32_t EncodeValues<string_t>(const Vector &input, idx_t offset, idx_t count, data_ptr_t data) {
+	auto values = input.Values<string_t>();
+	auto offsets = data + ValidityBytes(count);
+	auto payload = offsets + (count + 1) * sizeof(uint32_t);
+	uint32_t nulls = 0;
+	uint32_t position = 0;
+	for (idx_t i = 0; i < count; ++i) {
+		auto entry = values[offset + i];
+		if (entry.IsValid()) {
+			data[i / 8] |= uint8_t(1) << (i % 8);
+			auto value = entry.GetValue();
+			memcpy(payload + position, value.GetData(), value.GetSize());
+			position += value.GetSize();
+		} else {
+			++nulls;
+		}
+		StoreLE(offsets + (i + 1) * sizeof(uint32_t), position, sizeof(uint32_t));
+	}
+	return nulls;
+}
+
+template <class T>
+void DecodeValues(const_data_ptr_t data, idx_t count, idx_t size, Vector &result) {
+	const auto validity_size = ValidityBytes(count);
+	if (size < validity_size || (size - validity_size) / sizeof(T) != count ||
+	    (size - validity_size) % sizeof(T) != 0) {
+		throw InvalidInputException("Invalid fixed-width column page length");
+	}
+	auto writer = FlatVector::Writer<T>(result, count);
+	for (idx_t i = 0; i < count; ++i) {
+		auto bits = LoadLE(data + validity_size + i * sizeof(T), sizeof(T));
+		if (!Valid(data, i)) {
+			if (bits != 0) {
+				throw InvalidInputException("Nonzero payload for a NULL column value");
+			}
+			writer.WriteNull();
+		} else if constexpr (std::is_same<T, double>::value) {
+			writer.WriteValue(std::bit_cast<double>(bits));
+		} else if constexpr (std::is_same<T, bool>::value) {
+			if (bits > 1) {
+				throw InvalidInputException("Invalid boolean column value");
+			}
+			writer.WriteValue(bits != 0);
+		} else {
+			writer.WriteValue(std::bit_cast<int64_t>(bits));
+		}
+	}
+}
+
+template <>
+void DecodeValues<string_t>(const_data_ptr_t data, idx_t count, idx_t size, Vector &result) {
+	const auto validity_size = ValidityBytes(count);
+	if (size < validity_size || count + 1 > (size - validity_size) / sizeof(uint32_t)) {
+		throw InvalidInputException("Invalid string column offsets length");
+	}
+	auto offsets = data + validity_size;
+	auto payload = offsets + (count + 1) * sizeof(uint32_t);
+	const auto payload_size = size - validity_size - (count + 1) * sizeof(uint32_t);
+	if (LoadLE(offsets, 4) != 0 || LoadLE(offsets + count * 4, 4) != payload_size) {
+		throw InvalidInputException("Invalid string column offset endpoints");
+	}
+	auto writer = FlatVector::Writer<string_t>(result, count);
+	idx_t previous = 0;
+	for (idx_t i = 0; i < count; ++i) {
+		const auto next = LoadLE(offsets + (i + 1) * 4, 4);
+		if (next < previous || next > payload_size) {
+			throw InvalidInputException("Invalid string column offset range");
+		}
+		if (Valid(data, i)) {
+			writer.WriteValue(string_t(reinterpret_cast<const char *>(payload + previous), uint32_t(next - previous)));
+		} else {
+			if (next != previous) {
+				throw InvalidInputException("Nonempty payload for a NULL string");
+			}
+			writer.WriteNull();
+		}
+		previous = next;
+	}
+}
+
+struct ColumnCodec {
+	LogicalTypeId logical_type;
+	uint8_t physical_type;
+	uint16_t encoding;
+	idx_t (*measure)(const Vector &, idx_t, idx_t, idx_t);
+	uint32_t (*encode)(const Vector &, idx_t, idx_t, data_ptr_t);
+	void (*decode)(const_data_ptr_t, idx_t, idx_t, Vector &);
+};
+
+constexpr ColumnCodec COLUMN_CODECS[] = {
+    {LogicalTypeId::BIGINT, 1, 1, Measure<int64_t>, EncodeValues<int64_t>, DecodeValues<int64_t>},
+    {LogicalTypeId::DOUBLE, 2, 1, Measure<double>, EncodeValues<double>, DecodeValues<double>},
+    {LogicalTypeId::BOOLEAN, 3, 1, Measure<bool>, EncodeValues<bool>, DecodeValues<bool>},
+    {LogicalTypeId::VARCHAR, 4, 2, Measure<string_t>, EncodeValues<string_t>, DecodeValues<string_t>}};
+
+const ColumnCodec &Codec(uint8_t physical_type) {
+	for (const auto &entry : COLUMN_CODECS) {
+		if (entry.physical_type == physical_type) {
+			return entry;
+		}
+	}
+	throw InvalidInputException("Unknown storage physical type");
+}
+
+void CheckLimit(idx_t size, idx_t limit) {
+	if (size > limit || size > idx_t(std::numeric_limits<int32_t>::max())) {
+		throw InvalidInputException("Column page exceeds its byte budget or codec size limit");
+	}
+}
+} // namespace
+
+ColumnPageView EncodedColumnPage::View() const {
+	return {physical_type,
+	        row_count,
+	        encoding,
+	        compression,
+	        null_count,
+	        decoded_length,
+	        std::string_view(reinterpret_cast<const char *>(bytes.get()), byte_count)};
+}
+
+uint8_t StoragePhysicalType(const LogicalType &type) {
+	for (const auto &entry : COLUMN_CODECS) {
+		if (type == LogicalType(entry.logical_type)) {
+			return entry.physical_type;
+		}
+	}
+	throw InvalidInputException("Unsupported storage logical type");
+}
+LogicalType StorageLogicalType(uint8_t physical_type) {
+	return LogicalType(Codec(physical_type).logical_type);
+}
+EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator, idx_t limit,
+                                   bool compress) {
+	if (offset > input.size() || count > input.size() - offset || count > UINT32_MAX) {
+		throw InvalidInputException("Invalid column page input range");
+	}
+	const auto &codec = Codec(StoragePhysicalType(input.GetType()));
+	CheckLimit(limit, idx_t(std::numeric_limits<int32_t>::max()));
+	auto validity_size = ValidityBytes(count);
+	if (validity_size > limit) {
+		throw InvalidInputException("Column page validity exceeds its byte budget");
+	}
+	auto size = validity_size + codec.measure(input, offset, count, limit - validity_size);
+	CheckLimit(size, limit);
+	auto plain = allocator.Allocate(MaxValue<idx_t>(size, 1));
+	memset(plain.get(), 0, size);
+	auto nulls = codec.encode(input, offset, count, plain.get());
+	EncodedColumnPage result {
+	    codec.physical_type, uint32_t(count), codec.encoding, 0, nulls, size, std::move(plain), size};
+	if (compress && size > 0 && size <= idx_t(LZ4_MAX_INPUT_SIZE)) {
+		auto capacity = duckdb_lz4::LZ4_compressBound(int32_t(size));
+		if (capacity > 0 && idx_t(capacity) <= limit) {
+			auto compressed = allocator.Allocate(idx_t(capacity));
+			auto length =
+			    duckdb_lz4::LZ4_compress_default(reinterpret_cast<const char *>(result.bytes.get()),
+			                                     reinterpret_cast<char *>(compressed.get()), int32_t(size), capacity);
+			if (length > 0 && idx_t(length) < size) {
+				result.bytes = std::move(compressed);
+				result.byte_count = idx_t(length);
+				result.compression = 1;
+			}
+		}
+	}
+	return result;
+}
+void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t limit) {
+	const auto &codec = Codec(page.physical_type);
+	CheckLimit(page.decoded_length, limit);
+	CheckLimit(page.bytes.size(), limit);
+	if (page.encoding != codec.encoding || page.compression > 1 || page.null_count > page.row_count ||
+	    page.decoded_length < ValidityBytes(page.row_count)) {
+		throw InvalidInputException("Invalid storage column page metadata");
+	}
+	AllocatedData decoded;
+	auto data = reinterpret_cast<const_data_ptr_t>(page.bytes.data());
+	if (page.compression == 1) {
+		if (page.bytes.empty() || page.decoded_length == 0) {
+			throw InvalidInputException("Invalid compressed storage column page");
+		}
+		decoded = allocator.Allocate(page.decoded_length);
+		auto length = duckdb_lz4::LZ4_decompress_safe(page.bytes.data(), reinterpret_cast<char *>(decoded.get()),
+		                                              int32_t(page.bytes.size()), int32_t(page.decoded_length));
+		if (length < 0 || idx_t(length) != page.decoded_length) {
+			throw InvalidInputException("Invalid LZ4 storage column page");
+		}
+		data = decoded.get();
+	} else if (page.bytes.size() != page.decoded_length) {
+		throw InvalidInputException("Invalid plain storage column page length");
+	}
+	uint32_t nulls = 0;
+	for (idx_t i = 0; i < page.row_count; ++i) {
+		nulls += !Valid(data, i);
+	}
+	const auto tail_bits = page.row_count % 8;
+	if (nulls != page.null_count || (tail_bits != 0 && (data[ValidityBytes(page.row_count) - 1] >> tail_bits) != 0)) {
+		throw InvalidInputException("Invalid column page validity or NULL count");
+	}
+	DataChunk staging;
+	staging.Initialize(allocator, {LogicalType(codec.logical_type)}, MaxValue<idx_t>(page.row_count, 1));
+	codec.decode(data, page.row_count, page.decoded_length, staging.data[0]);
+	output.ReferenceAndSetType(staging.data[0]);
+}
+
+} // namespace rocks_storage
+} // namespace duckdb

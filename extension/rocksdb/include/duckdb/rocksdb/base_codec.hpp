@@ -1,0 +1,43 @@
+#pragma once
+
+#include "duckdb/common/allocator.hpp"
+#include "duckdb/common/types/vector.hpp"
+
+#include <string_view>
+
+namespace duckdb {
+namespace rocks_storage {
+
+struct ColumnPageView {
+	uint8_t physical_type;
+	uint32_t row_count;
+	uint16_t encoding;
+	uint8_t compression;
+	uint32_t null_count;
+	uint64_t decoded_length;
+	std::string_view bytes;
+};
+
+struct EncodedColumnPage {
+	uint8_t physical_type;
+	uint32_t row_count;
+	uint16_t encoding;
+	uint8_t compression;
+	uint32_t null_count;
+	idx_t decoded_length;
+	AllocatedData bytes;
+	idx_t byte_count;
+
+	ColumnPageView View() const;
+};
+
+// One registry is shared by Base and Delta. Unknown types and encodings are rejected.
+uint8_t StoragePhysicalType(const LogicalType &type);
+LogicalType StorageLogicalType(uint8_t physical_type);
+EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator,
+                                   idx_t max_page_bytes, bool compress = true);
+// The destination is replaced only after complete validation and decoding.
+void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t max_page_bytes);
+
+} // namespace rocks_storage
+} // namespace duckdb
