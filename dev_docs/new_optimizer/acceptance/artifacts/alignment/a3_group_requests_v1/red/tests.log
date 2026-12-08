@@ -1,0 +1,79 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_group_requests]'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO failed group merge preserves request registrations
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1847
+    [90m1844[0m  auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+    [90m1845[0m  MemoRequestRegistry registry(memo);
+    [90m1846[0m  registry.Insert(root, 9, OptimizationContextId(6));
+  [31m>[0m [90m1847[0m  REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+    [90m1848[0m  auto version = memo.GetVersion();
+    [90m1849[0m  REQUIRE_THROWS(memo.MergeGroups(root, other, {1}));
+    [90m1850[0m  REQUIRE(memo.GetVersion() == version);
+0 == 1
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO group request lookup owns collision buckets and supports idempotent registration
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1828
+    [90m1825[0m  registry.Insert(root, 7, OptimizationContextId(3));
+    [90m1826[0m  registry.Insert(root, 7, OptimizationContextId(4));
+    [90m1827[0m  registry.Insert(root, 7, OptimizationContextId(3));
+  [31m>[0m [90m1828[0m  REQUIRE(registry.Lookup(root, 7).size() == 2);
+    [90m1829[0m  REQUIRE(registry.Lookup(root, 7)[0] == OptimizationContextId(3));
+    [90m1830[0m  REQUIRE(registry.Lookup(root, 7)[1] == OptimizationContextId(4));
+    [90m1831[0m  REQUIRE(registry.Lookup(root, 8).empty());
+0 == 2
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO group request registries isolate simultaneous native search sessions
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1779
+    [90m1776[0m      SearchEngine second(memo, statistics, budget, second_provider);
+    [90m1777[0m      auto second_result = second.Optimize(root, FrameworkRequest());
+    [90m1778[0m      REQUIRE(second_result.best->cost.total == 2);
+  [31m>[0m [90m1779[0m      REQUIRE(memo.GetOptimizationContextCount(root) == 2);
+    [90m1780[0m      REQUIRE(first.Optimize(root, FrameworkRequest()).best == first_result.best);
+    [90m1781[0m  }
+    [90m1782[0m  REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+0 == 2
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO group requests invalidate logical merges and re-register canonical requests
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1803
+    [90m1800[0m  SearchEngine engine(memo, statistics, budget, provider);
+    [90m1801[0m  auto first = engine.Optimize(root, FrameworkRequest());
+    [90m1802[0m  REQUIRE(first.best);
+  [31m>[0m [90m1803[0m  REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+    [90m1804[0m  auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+    [90m1805[0m  REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+    [90m1806[0m  memo.MergeGroups(root, other);
+0 == 1
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO groups register actual stage requests and release them with the search
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1742
+    [90m1739[0m  SearchEngine engine(memo, statistics, budget, provider);
+    [90m1740[0m  auto initial = engine.Optimize(root, FrameworkRequest());
+    [90m1741[0m  REQUIRE(initial.best);
+  [31m>[0m [90m1742[0m  REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+    [90m1743[0m  auto calls = provider.enumerations;
+    [90m1744[0m  REQUIRE(engine.Optimize(root, FrameworkRequest()).best == initial.best);
+    [90m1745[0m  REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+0 == 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 5):
+
+[0/5] (0%): CBO groups register actual stage requests and release them with the search
+[1/5] (20%): CBO groups register actual stage requests and release them with the search took 0.029s
+[2/5] (40%): CBO group request registries isolate simultaneous native search sessions took 0.117s
+[3/5] (60%): CBO group requests invalidate logical merges and re-register canonical requests took 0.119s
+[4/5] (80%): CBO group request lookup owns collision buckets and supports idempotent registration took 0.011s
+[5/5] (100%): CBO failed group merge preserves request registrations took 0.011s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO failed group merge preserves request registrations","cpp:duckdb_tests:CBO group request lookup owns collision buckets and supports idempotent registration","cpp:duckdb_tests:CBO group request registries isolate simultaneous native search sessions","cpp:duckdb_tests:CBO group requests invalidate logical merges and re-register canonical requests","cpp:duckdb_tests:CBO groups register actual stage requests and release them with the search"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 5 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO failed group merge preserves request registrations","cpp:duckdb_tests:CBO group request lookup owns collision buckets and supports idempotent registration","cpp:duckdb_tests:CBO group request registries isolate simultaneous native search sessions","cpp:duckdb_tests:CBO group requests invalidate logical merges and re-register canonical requests","cpp:duckdb_tests:CBO groups register actual stage requests and release them with the search"'

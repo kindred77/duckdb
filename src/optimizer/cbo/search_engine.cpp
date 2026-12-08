@@ -139,7 +139,7 @@ struct SearchEngine::State {
 	State(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum)
 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
-	      maximum(maximum) {
+	      maximum(maximum), requests(memo) {
 		if (!maximum || maximum > 100000) {
 			throw InvalidInputException("CBO context limit must be between 1 and 100000");
 		}
@@ -160,7 +160,7 @@ struct SearchEngine::State {
 	idx_t pruned = 0;
 	idx_t frontier_comparisons = 0;
 	vector<unique_ptr<Context>> contexts;
-	unordered_map<hash_t, vector<OptimizationContextId>> index;
+	MemoRequestRegistry requests;
 	unique_ptr<SearchScheduler> scheduler;
 
 	void CheckStable() {
@@ -178,9 +178,9 @@ struct SearchEngine::State {
 		auto version = statistics.GetVersion();
 		auto provider_version = implementations.GetVersion();
 		if (!statistics_version || !(version == *statistics_version) || provider_version != implementation_version) {
-			contexts.clear();
-			index.clear();
 			scheduler.reset();
+			requests.Clear();
+			contexts.clear();
 			statistics_version = version;
 			implementation_version = provider_version;
 		}
@@ -225,7 +225,7 @@ struct SearchEngine::State {
 
 	optional<OptimizationContextId> GetContext(OptimizationContextKey key, bool mandatory) {
 		auto hash = HashContextKey(key);
-		auto &bucket = index[hash];
+		const auto &bucket = requests.Lookup(key.group, hash);
 		for (auto id : bucket) {
 			budget.RecordMandatoryWork();
 			if (contexts[id.index]->key == key) {
@@ -243,7 +243,12 @@ struct SearchEngine::State {
 		context->key = std::move(key);
 		auto id = OptimizationContextId(contexts.size());
 		contexts.push_back(std::move(context));
-		bucket.push_back(id);
+		try {
+			requests.Insert(contexts.back()->key.group, hash, id);
+		} catch (...) {
+			contexts.pop_back();
+			throw;
+		}
 		return id;
 	}
 

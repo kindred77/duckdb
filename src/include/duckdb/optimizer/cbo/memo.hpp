@@ -4,6 +4,7 @@
 #include "duckdb/common/optional.hpp"
 #include <functional>
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/properties.hpp"
 
@@ -14,6 +15,10 @@ struct GroupId : public TypedIndex<GroupId> {
 };
 
 struct GroupExpressionId : public TypedIndex<GroupExpressionId> {
+	using TypedIndex::TypedIndex;
+};
+
+struct OptimizationContextId : public TypedIndex<OptimizationContextId> {
 	using TypedIndex::TypedIndex;
 };
 
@@ -112,6 +117,7 @@ public:
 	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
 	//! Return the original owning group; use ResolveGroup to follow later merges.
 	GroupId GetExpressionGroup(GroupExpressionId expression) const;
+	idx_t GetOptimizationContextCount(GroupId group) const;
 	idx_t GetGroupCount() const;
 	idx_t GetExpressionCount() const;
 	idx_t GetVersion() const;
@@ -119,10 +125,16 @@ public:
 	idx_t GetMaximumNodes() const;
 
 private:
+	friend class MemoRequestRegistry;
+	struct RequestTable {
+		idx_t memo_version = 0;
+		unordered_map<hash_t, vector<OptimizationContextId>> index;
+	};
 	struct Group {
 		GroupId parent;
 		GroupExpressionId representative;
 		vector<GroupExpressionId> expressions;
+		unordered_map<idx_t, RequestTable> requests;
 		vector<idx_t> parent_slots;
 		vector<ColumnBinding> original_bindings;
 		vector<LogicalType> types;
@@ -181,7 +193,26 @@ private:
 	idx_t binding_epoch = 0;
 	idx_t version = 0;
 	idx_t physical_expression_count = 0;
+	idx_t next_request_session = 0;
 	unordered_map<hash_t, vector<GroupExpressionId>> physical_index;
+};
+
+class MemoRequestRegistry {
+public:
+	explicit MemoRequestRegistry(Memo &memo);
+	~MemoRequestRegistry();
+	MemoRequestRegistry(const MemoRequestRegistry &) = delete;
+	MemoRequestRegistry &operator=(const MemoRequestRegistry &) = delete;
+	MemoRequestRegistry(MemoRequestRegistry &&) = delete;
+	MemoRequestRegistry &operator=(MemoRequestRegistry &&) = delete;
+	const vector<OptimizationContextId> &Lookup(GroupId group, hash_t hash) const;
+	void Insert(GroupId group, hash_t hash, OptimizationContextId request);
+	void Clear() noexcept;
+
+private:
+	Memo &memo;
+	idx_t session;
+	unordered_set<idx_t> registered_groups;
 };
 
 } // namespace duckdb

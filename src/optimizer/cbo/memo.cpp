@@ -152,6 +152,78 @@ void Memo::ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const {
 	}
 }
 
+MemoRequestRegistry::MemoRequestRegistry(Memo &memo) : memo(memo) {
+	if (memo.next_request_session == DConstants::INVALID_INDEX) {
+		throw InvalidInputException("Memo request session identity exhausted");
+	}
+	session = memo.next_request_session++;
+}
+
+MemoRequestRegistry::~MemoRequestRegistry() {
+	Clear();
+}
+
+const vector<OptimizationContextId> &MemoRequestRegistry::Lookup(GroupId group, hash_t hash) const {
+	static const vector<OptimizationContextId> empty;
+	const auto &sessions = memo.groups[memo.ResolveGroup(group).index]->requests;
+	auto entry = sessions.find(session);
+	if (entry == sessions.end() || entry->second.memo_version != memo.version) {
+		return empty;
+	}
+	auto bucket = entry->second.index.find(hash);
+	return bucket == entry->second.index.end() ? empty : bucket->second;
+}
+
+void MemoRequestRegistry::Insert(GroupId group, hash_t hash, OptimizationContextId request) {
+	group = memo.ResolveGroup(group);
+	if (!request.IsValid()) {
+		throw InternalException("Cannot register an invalid optimization context");
+	}
+	auto &sessions = memo.groups[group.index]->requests;
+	auto entry = sessions.find(session);
+	if (entry == sessions.end()) {
+		auto tracked = registered_groups.insert(group.index).second;
+		try {
+			entry = sessions.emplace(session, Memo::RequestTable()).first;
+		} catch (...) {
+			if (tracked) {
+				registered_groups.erase(group.index);
+			}
+			throw;
+		}
+	}
+	auto &table = entry->second;
+	if (table.memo_version != memo.version) {
+		table.index.clear();
+		table.memo_version = memo.version;
+	}
+	auto &bucket = table.index[hash];
+	if (std::find(bucket.begin(), bucket.end(), request) == bucket.end()) {
+		bucket.push_back(request);
+	}
+}
+
+void MemoRequestRegistry::Clear() noexcept {
+	for (auto group : registered_groups) {
+		if (group < memo.groups.size()) {
+			memo.groups[group]->requests.erase(session);
+		}
+	}
+	registered_groups.clear();
+}
+
+idx_t Memo::GetOptimizationContextCount(GroupId group) const {
+	idx_t count = 0;
+	for (auto &session : groups[ResolveGroup(group).index]->requests) {
+		if (session.second.memo_version == version) {
+			for (auto &bucket : session.second.index) {
+				count += bucket.second.size();
+			}
+		}
+	}
+	return count;
+}
+
 GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	if (!plan) {
 		throw InternalException("Null Memo input");

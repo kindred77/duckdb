@@ -1721,3 +1721,140 @@ TEST_CASE("CBO a mandatory cost context does not complete an unsearched request"
 	REQUIRE(engine.GetOptimizationContext(incumbent->context).state == OptimizationContextState::OPTIMIZING);
 	con.Rollback();
 }
+
+TEST_CASE("CBO groups register actual stage requests and release them with the search", "[cbo][cbo_group_requests]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 4)};
+	provider.seeds = {1};
+	REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+	{
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto initial = engine.Optimize(root, FrameworkRequest());
+		REQUIRE(initial.best);
+		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+		auto calls = provider.enumerations;
+		REQUIRE(engine.Optimize(root, FrameworkRequest()).best == initial.best);
+		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+		REQUIRE(provider.enumerations == calls);
+		auto next = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(1));
+		REQUIRE(next.best);
+		REQUIRE(next.best->context != initial.best->context);
+		REQUIRE(memo.GetOptimizationContextCount(root) == 2);
+	}
+	REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO group request registries isolate simultaneous native search sessions", "[cbo][cbo_group_requests]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider first_provider(memo);
+	first_provider.candidates = {FrameworkLeaf(expression, 1, 7)};
+	first_provider.seeds = {1};
+	FrameworkProvider second_provider(memo);
+	second_provider.candidates = {FrameworkLeaf(expression, 1, 2)};
+	second_provider.seeds = {1};
+	{
+		SearchEngine first(memo, statistics, budget, first_provider);
+		auto first_result = first.Optimize(root, FrameworkRequest());
+		REQUIRE(first_result.best->cost.total == 7);
+		{
+			SearchEngine second(memo, statistics, budget, second_provider);
+			auto second_result = second.Optimize(root, FrameworkRequest());
+			REQUIRE(second_result.best->cost.total == 2);
+			REQUIRE(memo.GetOptimizationContextCount(root) == 2);
+			REQUIRE(first.Optimize(root, FrameworkRequest()).best == first_result.best);
+		}
+		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+	}
+	REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO group requests invalidate logical merges and re-register canonical requests",
+          "[cbo][cbo_group_requests]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 4)};
+	provider.seeds = {1};
+	{
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto first = engine.Optimize(root, FrameworkRequest());
+		REQUIRE(first.best);
+		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+		auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+		memo.MergeGroups(root, other);
+		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+		auto next = engine.Optimize(other, FrameworkRequest());
+		REQUIRE(next.best);
+		REQUIRE(next.best != first.best);
+		REQUIRE(next.best->key.group == memo.ResolveGroup(root));
+		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+		REQUIRE(memo.GetOptimizationContextCount(other) == 1);
+	}
+	REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO group request lookup owns collision buckets and supports idempotent registration",
+          "[cbo][cbo_group_requests]") {
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	MemoRequestRegistry registry(memo);
+	REQUIRE(registry.Lookup(root, 7).empty());
+	registry.Insert(root, 7, OptimizationContextId(3));
+	registry.Insert(root, 7, OptimizationContextId(4));
+	registry.Insert(root, 7, OptimizationContextId(3));
+	REQUIRE(registry.Lookup(root, 7).size() == 2);
+	REQUIRE(registry.Lookup(root, 7)[0] == OptimizationContextId(3));
+	REQUIRE(registry.Lookup(root, 7)[1] == OptimizationContextId(4));
+	REQUIRE(registry.Lookup(root, 8).empty());
+	REQUIRE(memo.GetOptimizationContextCount(root) == 2);
+	registry.Clear();
+	REQUIRE(registry.Lookup(root, 7).empty());
+	REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+	REQUIRE_THROWS(registry.Insert(root, 7, OptimizationContextId()));
+	registry.Insert(root, 8, OptimizationContextId(5));
+	REQUIRE(registry.Lookup(root, 8).size() == 1);
+}
+
+TEST_CASE("CBO failed group merge preserves request registrations", "[cbo][cbo_group_requests]") {
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	MemoRequestRegistry registry(memo);
+	registry.Insert(root, 9, OptimizationContextId(6));
+	REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS(memo.MergeGroups(root, other, {1}));
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+	REQUIRE(registry.Lookup(root, 9).size() == 1);
+	memo.MergeGroups(root, other);
+	REQUIRE(registry.Lookup(root, 9).empty());
+	REQUIRE(registry.Lookup(other, 9).empty());
+	REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+	registry.Insert(other, 9, OptimizationContextId(7));
+	REQUIRE(registry.Lookup(root, 9)[0] == OptimizationContextId(7));
+	REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+}
