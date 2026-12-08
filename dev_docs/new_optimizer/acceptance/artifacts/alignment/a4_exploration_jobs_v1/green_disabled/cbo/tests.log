@@ -1,0 +1,41 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.............
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO rule emission is bounded by the same query budget
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:513
+    [90m510[0m  SearchBudget budget(*con.context, 20);
+    [90m511[0m  NativeRuleSearch search(optimizer, memo, budget, registry);
+    [90m512[0m  REQUIRE(search.Explore() == SchedulerResult::BUDGET_EXHAUSTED);
+  [31m>[0m [90m513[0m  REQUIRE(attempts > 0);
+    [90m514[0m  REQUIRE(attempts < 1000);
+    [90m515[0m  REQUIRE(budget.GetConsumedWork() <= 20);
+    [90m516[0m  REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+0 > 0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO rule registry validates unique names and freezes before search
+[1/10] (10%): CBO rule registry validates unique names and freezes before search took 0.005s
+[2/10] (20%): CBO rule emission is bounded by the same query budget took 0.024s
+[3/10] (30%): CBO rule errors propagate before staged candidates enter the Memo took 0.025s
+[4/10] (40%): CBO row-number scan generation retains native semantic barriers took 0.139s
+[5/10] (50%): CBO row-number rules converge and respect disabled policy and zero work took 0.131s
+[6/10] (60%): CBO row-number scan proofs preserve projected and aliased output coordinates took 0.229s
+[7/10] (70%): CBO row-number native legality rejects a table function even with a virtual row number took 0.029s
+[8/10] (80%): CBO row-number rule maps three-cycle output aliases in candidate-to-target direction took 0.143s
+[9/10] (90%): CBO row-preserving candidates retain selected child cardinality took 0.341s
+[10/10] (100%): CBO rooted TopKey rule retains the unpruned alternative without runtime state took 0.509s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO rooted TopKey rule retains the unpruned alternative without runtime state","cpp:duckdb_tests:CBO row-number native legality rejects a table function even with a virtual row number","cpp:duckdb_tests:CBO row-number rule maps three-cycle output aliases in candidate-to-target direction","cpp:duckdb_tests:CBO row-number rules converge and respect disabled policy and zero work","cpp:duckdb_tests:CBO row-number scan generation retains native semantic barriers","cpp:duckdb_tests:CBO row-number scan proofs preserve projected and aliased output coordinates","cpp:duckdb_tests:CBO row-preserving candidates retain selected child cardinality","cpp:duckdb_tests:CBO rule emission is bounded by the same query budget","cpp:duckdb_tests:CBO rule errors propagate before staged candidates enter the Memo","cpp:duckdb_tests:CBO rule registry validates unique names and freezes before search"'[0m
+
+..................................... [100%]
+❌ ran tests: 483 passed, 1 failed, 0 skipped in 133s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO rule emission is bounded by the same query budget"'

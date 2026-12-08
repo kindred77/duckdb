@@ -106,7 +106,13 @@ public:
 	const vector<NativeRuleTrigger> &GetRuleTriggers() const;
 
 private:
+	class ExplorationJob;
+	class GroupExplorationJob;
+	class ExpressionExplorationJob;
 	class TransformationJob;
+	SearchTaskId ScheduleGroup(GroupId group);
+	SearchTaskId ScheduleExpression(GroupExpressionId expression);
+	idx_t CurrentRevision();
 	struct BindingKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
@@ -122,10 +128,11 @@ private:
 	optional<NativeRulePolicy> policy;
 	SearchScheduler scheduler;
 	NativeCandidateSink sink;
+	MemoExplorationRegistry exploration;
 	vector<NativeRuleTrigger> triggers;
 	unordered_set<vector<idx_t>, BindingKeyHash> generated_bindings;
-	idx_t explored_version = DConstants::INVALID_INDEX;
-	vector<bool> explored_rules;
+	vector<bool> enabled_rules;
+	unordered_map<idx_t, idx_t> revisions;
 	idx_t next_revision = 0;
 	bool running = false;
 	bool failed = false;

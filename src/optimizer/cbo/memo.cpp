@@ -152,6 +152,71 @@ void Memo::ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const {
 	}
 }
 
+MemoExplorationRegistry::MemoExplorationRegistry(Memo &memo) : memo(memo) {
+	if (memo.next_exploration_session == DConstants::INVALID_INDEX) {
+		throw InvalidInputException("Memo exploration session identity exhausted");
+	}
+	session = memo.next_exploration_session++;
+}
+
+MemoExplorationRegistry::~MemoExplorationRegistry() {
+	Clear();
+}
+
+ExplorationState MemoExplorationRegistry::ReadState(const unordered_map<idx_t, Memo::Exploration> &states) const {
+	auto entry = states.find(session);
+	if (entry == states.end() || entry->second.memo_version != memo.version) {
+		return ExplorationState::UNEXPLORED;
+	}
+	return entry->second.state;
+}
+
+void MemoExplorationRegistry::WriteState(unordered_map<idx_t, Memo::Exploration> &states, ExplorationState state) {
+	auto current = ReadState(states);
+	if (!(state == ExplorationState::EXPLORING && current != ExplorationState::EXPLORED) &&
+	    !(state == ExplorationState::EXPLORED && current == ExplorationState::EXPLORING)) {
+		throw InternalException("Invalid Memo exploration state transition");
+	}
+	states[session] = {memo.version, state};
+}
+
+ExplorationState MemoExplorationRegistry::GetState(GroupId group) const {
+	return ReadState(memo.groups[memo.ResolveGroup(group).index]->exploration);
+}
+
+ExplorationState MemoExplorationRegistry::GetState(GroupExpressionId expression) const {
+	return ReadState(memo.GetExpression(expression).exploration);
+}
+
+void MemoExplorationRegistry::SetState(GroupId group, ExplorationState state) {
+	group = memo.ResolveGroup(group);
+	registered_groups.insert(group.index);
+	WriteState(memo.groups[group.index]->exploration, state);
+}
+
+void MemoExplorationRegistry::SetState(GroupExpressionId expression, ExplorationState state) {
+	if (!memo.IsLogicalExpression(expression)) {
+		throw InternalException("Cannot explore a physical Memo expression");
+	}
+	registered_expressions.insert(expression.index);
+	WriteState(memo.expressions[expression.index]->exploration, state);
+}
+
+void MemoExplorationRegistry::Clear() noexcept {
+	for (auto group : registered_groups) {
+		if (group < memo.groups.size()) {
+			memo.groups[group]->exploration.erase(session);
+		}
+	}
+	for (auto expression : registered_expressions) {
+		if (expression < memo.expressions.size()) {
+			memo.expressions[expression]->exploration.erase(session);
+		}
+	}
+	registered_groups.clear();
+	registered_expressions.clear();
+}
+
 MemoRequestRegistry::MemoRequestRegistry(Memo &memo) : memo(memo) {
 	if (memo.next_request_session == DConstants::INVALID_INDEX) {
 		throw InvalidInputException("Memo request session identity exhausted");

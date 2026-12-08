@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
-- 更新：2026-12-08。
-- 状态：A0、A1 基础合同已验收；A2 的统一物理 Memo、Group 成员列表、可恢复 Binding 和逻辑来源已接入；A3 的请求/成本对象、Group 请求注册、输入合同、完整统计快照及固定子统计派生服务已有验收切片。见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。Group/Expression Job 状态、Engine 阶段/闭包失效与 A4 主流程仍开放。
+- 更新：2026-12-09。
+- 状态：A0、A1 基础合同已验收；A2 的统一物理 Memo、Group 成员列表、可恢复 Binding 和逻辑来源已接入；A3 的请求/成本对象、Group 请求注册、输入合同、完整统计快照及固定子统计派生服务已有验收切片。见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。A4.1 表达式级变换入口已验收；A4.2a 的实际探索 Job、Memo 探索状态及逻辑版本闭包失效已有验收切片。implementation/optimization Job、Engine 阶段与 A4 主流程仍开放。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
