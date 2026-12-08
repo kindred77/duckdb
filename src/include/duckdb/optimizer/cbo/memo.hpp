@@ -248,6 +248,7 @@ private:
 	Memo &memo;
 	idx_t session;
 	unordered_set<idx_t> registered_groups;
+	const vector<OptimizationContextId> empty_bucket;
 };
 
 } // namespace duckdb

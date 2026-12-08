@@ -283,3 +283,9 @@ Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶�
 既有 Engine 合并测试增加实际生命周期及轨迹核对：插入与成功 merge 使旧 Optimized 闭包成为 Unexplored；下一次运行完成第二组 Main/探索事件，重新登记当前版本请求。规则生成异常测试增加状态检查，确认未提交候选不改 Memo，失败清空会话状态且不能复用。状态由 Memo 的 Group/GroupExpression 按会话和逻辑版本拥有，物理插入不失效；`MemoSearchRegistry` 析构清理已注册状态。既有规则选项切换测试、原生多阶段测试和预算/取消门覆盖其他失效原因，不另建第二套状态缓存。
 
 首次专项 2 通过、1 失败，原因是夹具用两列根组与一列子组测试环，先命中列数拒绝；改用同列数的一元父组后到达预期环检查，没有生产代码修改，不计作生产 RED。最终[仅测试的 2 步构建](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/build_result.json)成功，[生命周期专项](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/focused/tests.log) 3/3、[完整 CBO](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/cbo/tests.log) 501/501，0 失败、0 跳过，117 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。技术验收逐项汇总在 [A4 审计](gporca_alignment_a4_audit.md)；独立 review 完成前不关闭 A4。
+
+### 最终 review 修复 R7：会话拥有缺桶结果
+
+独立 review 发现请求注册表缺桶返回 function-static vector，违反仓库 static lifetime 编译门。用临时目录解包的 Clang 18 前端及现有 LLVM 共享库，对 `memo.cpp` 使用当前构建的 C++17 包含路径和 `-Werror=exit-time-destructors -Werror=global-constructors` 做定向语法检查；[RED](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/red/clang.log) 精确命中该静态 vector。改为 MemoRequestRegistry 自身拥有不可变空桶，没有新增进程级生命周期；相同 [Clang 命令](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/result.json)成功退出。
+
+随后 [25 步默认目标构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/build_result.json)成功，[注册表专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/focused/tests.log) 5/5、[完整 CBO](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/cbo/tests.log) 501/501，0 失败、0 跳过，124 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式和原有修改保留检查通过，见[修复结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/result.json)。仅关闭 R7；R1–R6 保持开放，不能据此关闭五项目标或 A4。
