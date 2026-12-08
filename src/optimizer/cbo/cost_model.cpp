@@ -93,6 +93,12 @@ CostRelation CostRelation::FromStatistics(const NativeStatisticsSnapshot &statis
 	return result;
 }
 
+CostRelation CostRelation::FromSingleHostStatistics(const NativeStatisticsSnapshot &statistics) {
+	auto result = FromStatistics(statistics, 0);
+	result.local_rows = result.global_rows;
+	return result;
+}
+
 bool CostResources::operator==(const CostResources &other) const {
 	return memory_limit_bytes == other.memory_limit_bytes && max_threads == other.max_threads &&
 	       require_known_memory == other.require_known_memory;

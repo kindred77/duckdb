@@ -39,7 +39,7 @@
 
 review 前基线[构建](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/build_result.json)和[完整 CBO](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/cbo/tests.log)：501/501，0 失败、0 跳过，117 秒；生命周期专项 3/3。当前生成构建使用 C++17，无 sanitizer；构建 `-j1`、测试单 worker、两 CPU affinity，并由既有温控驱动保护。66 个源码/构建输入及 7 个运行文件在测试前后身份一致，见[结果](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。
 
-review 修复中的最新验证为 [R1 完整 CBO 506/506](acceptance/artifacts/alignment/a4_review_fixes_v1/r1/green/cbo/tests.log)，0 跳过、88 秒；R1、R3、R4 与 R7 已关闭，其余三项 Important 仍阻断 A4，详见 [review 记录](gporca_alignment_a4_review.md)。
+review 修复中的最新验证为 [R5 完整 CBO 507/507](acceptance/artifacts/alignment/a4_review_fixes_v1/r5/green/cbo/tests.log)，0 跳过、114 秒；R1、R3、R4、R5 与 R7 已关闭，其余两项 Important 仍阻断 A4，详见 [review 记录](gporca_alignment_a4_review.md)。
 
 原有 41 路径工作保持：公共 `table_function.hpp` 的原有未提交 diff 与[合并前记录](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/preservation.json)相同，其余 40 路径字节指纹相同。没有 reset、stash、强推或另建 worktree，完成切片仅显式暂存本任务路径。
 

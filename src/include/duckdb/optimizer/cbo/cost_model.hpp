@@ -49,6 +49,7 @@ struct CostRelation {
 	bool has_variable_width = false;
 	static CostRelation FromStatistics(const NativeStatisticsView &statistics, double local_rows);
 	static CostRelation FromStatistics(const NativeStatisticsSnapshot &statistics, double local_rows);
+	static CostRelation FromSingleHostStatistics(const NativeStatisticsSnapshot &statistics);
 };
 
 struct CostResources {
