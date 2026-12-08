@@ -67,6 +67,11 @@ void FileSystem::CreateDirectory(const string &directory) {
 	CreateDirectoryExtended(directory, {CreateDirectoryMode::SINGLE});
 }
 
+void FileSystem::DirectorySync(const string &directory) {
+	VerifyCanAccessDirectory(directory);
+	FindFileSystem(directory).DirectorySync(GetContext(), directory);
+}
+
 bool FileSystem::CreateDirectoryExtended(const string &directory, const CreateDirectoryOptions &options) {
 	if (options.mode != CreateDirectoryMode::RECURSIVE) {
 		VerifyCanAccessDirectory(directory);

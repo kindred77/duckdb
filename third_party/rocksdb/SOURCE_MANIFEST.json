@@ -976,6 +976,7 @@
     "minimal target-scoped CMake and extracted Sources.cmake; no upstream project/global options",
     "Git -text preserves snapshot bytes",
     "Prune CLI/dump/stress tools and test generators from upstream library list; retain core sync-point instrumentation and actual header closure",
-    "Canonical relative source paths deduplicated after resolving local include aliases"
+    "Canonical relative source paths deduplicated after resolving local include aliases",
+    "Exclude inherited extension-version definitions from the pinned dependency to avoid unrelated whole-library rebuilds"
   ]
 }
