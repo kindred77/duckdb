@@ -1,0 +1,469 @@
+diff --git a/src/include/duckdb/optimizer/cbo/memo.hpp b/src/include/duckdb/optimizer/cbo/memo.hpp
+index fe7ed31f2a6..c5086ce8d3e 100644
+--- a/src/include/duckdb/optimizer/cbo/memo.hpp
++++ b/src/include/duckdb/optimizer/cbo/memo.hpp
+@@ -117,6 +117,7 @@ public:
+ 	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
+ 	//! Return the original owning group; use ResolveGroup to follow later merges.
+ 	GroupId GetExpressionGroup(GroupExpressionId expression) const;
++	vector<CorrelatedColumn> GetCorrelatedColumns(GroupId group) const;
+ 	idx_t GetOptimizationContextCount(GroupId group) const;
+ 	idx_t GetGroupCount() const;
+ 	idx_t GetExpressionCount() const;
+diff --git a/src/include/duckdb/optimizer/cbo/search_engine.hpp b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+index 0d5a7f85de0..3967a3beb3e 100644
+--- a/src/include/duckdb/optimizer/cbo/search_engine.hpp
++++ b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+@@ -27,6 +27,32 @@ struct SearchEnvironment {
+ 	bool operator==(const SearchEnvironment &other) const;
+ };
+ 
++struct RequiredRelationalProperties {
++	vector<PropertyColumn> statistics_columns;
++	bool operator==(const RequiredRelationalProperties &other) const;
++};
++
++struct StatisticsContextInput {
++	shared_ptr<const NativeStatisticsSnapshot> selected;
++	shared_ptr<const NativeStatisticsSnapshot> baseline;
++	idx_t depth = 1;
++	bool operator==(const StatisticsContextInput &other) const;
++};
++
++struct CTEStatisticsInput {
++	TableIndex cte;
++	shared_ptr<const NativeStatisticsSnapshot> selected;
++	shared_ptr<const NativeStatisticsSnapshot> baseline;
++	bool operator==(const CTEStatisticsInput &other) const;
++};
++
++struct OptimizationInputs {
++	RequiredRelationalProperties relational;
++	vector<StatisticsContextInput> outer_statistics;
++	vector<CTEStatisticsInput> cte_statistics;
++	bool operator==(const OptimizationInputs &other) const;
++};
++
+ struct OptimizationContextKey {
+ 	GroupId group;
+ 	RequiredProperties required;
+@@ -34,6 +60,7 @@ struct OptimizationContextKey {
+ 	idx_t implementations = 0;
+ 	SearchEnvironment environment;
+ 	SearchStageId stage = SearchStageId(0);
++	OptimizationInputs inputs;
+ 	bool operator==(const OptimizationContextKey &other) const;
+ };
+ 
+@@ -74,6 +101,7 @@ struct ChildOptimizationRequest {
+ 	}
+ 	RequiredProperties required;
+ 	optional<SearchEnvironment> environment;
++	optional<OptimizationInputs> inputs;
+ };
+ 
+ struct FinalizedCandidate {
+@@ -93,6 +121,12 @@ struct SearchCandidate {
+ 	bool enforcer = false;
+ 	vector<GroupId> children;
+ 	CostInput cost;
++	std::function<optional<FinalizedCandidate>(const OptimizationContextKey &,
++	                                           const vector<shared_ptr<const CostContext>> &, SearchBudget &, bool)>
++	    context_finalize;
++	std::function<ChildOptimizationRequest(idx_t, const OptimizationContextKey &,
++	                                       const vector<shared_ptr<const CostContext>> &)>
++	    context_child_request;
+ 	//! Freeze the selected child-dependent recipe before validating properties or comparing costs.
+ 	std::function<optional<FinalizedCandidate>(const RequiredProperties &, const SearchEnvironment &,
+ 	                                           const vector<shared_ptr<const CostContext>> &, SearchBudget &, bool)>
+@@ -148,9 +182,9 @@ public:
+ 	SearchEngine &operator=(const SearchEngine &) = delete;
+ 	shared_ptr<const CostContext> CreateIncumbent(GroupId group, RequiredProperties required,
+ 	                                              SearchEnvironment environment = {},
+-	                                              SearchStageId stage = SearchStageId(0));
++	                                              SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
+ 	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {},
+-	                      SearchStageId stage = SearchStageId(0));
++	                      SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
+ 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
+ 	idx_t GetContextCount() const;
+ 	idx_t GetPrunedCandidateCount() const;
+diff --git a/src/include/duckdb/optimizer/cbo/statistics_provider.hpp b/src/include/duckdb/optimizer/cbo/statistics_provider.hpp
+index 0cd99851cf7..3996ff6c569 100644
+--- a/src/include/duckdb/optimizer/cbo/statistics_provider.hpp
++++ b/src/include/duckdb/optimizer/cbo/statistics_provider.hpp
+@@ -38,6 +38,20 @@ struct NativeStatisticsView {
+ 	idx_t GetEstimatedRows() const;
+ };
+ 
++struct NativeStatisticsSnapshot {
++	NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
++	                         SearchBudget &budget);
++	const StatisticsVersion version;
++	const GroupId group;
++	const StatisticsSource source;
++	const optional_idx rows;
++	const idx_t estimated_rows;
++	const double width_bytes;
++	const bool has_variable_width;
++	const vector<ColumnBinding> bindings;
++	const vector<NativeColumnStatistics> columns;
++};
++
+ //! Synchronous query-scoped estimates. No cross-query cache or mutable Memo payload access.
+ class NativeStatisticsProvider {
+ public:
+diff --git a/src/optimizer/cbo/memo.cpp b/src/optimizer/cbo/memo.cpp
+index ebcd0188eff..19bf816a322 100644
+--- a/src/optimizer/cbo/memo.cpp
++++ b/src/optimizer/cbo/memo.cpp
+@@ -212,6 +212,10 @@ void MemoRequestRegistry::Clear() noexcept {
+ 	registered_groups.clear();
+ }
+ 
++vector<CorrelatedColumn> Memo::GetCorrelatedColumns(GroupId group) const {
++	return {};
++}
++
+ idx_t Memo::GetOptimizationContextCount(GroupId group) const {
+ 	idx_t count = 0;
+ 	for (auto &session : groups[ResolveGroup(group).index]->requests) {
+diff --git a/src/optimizer/cbo/search_engine.cpp b/src/optimizer/cbo/search_engine.cpp
+index 4b92c41803d..1571320561d 100644
+--- a/src/optimizer/cbo/search_engine.cpp
++++ b/src/optimizer/cbo/search_engine.cpp
+@@ -747,7 +747,7 @@ SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, Sea
+ SearchEngine::~SearchEngine() = default;
+ 
+ shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, RequiredProperties required,
+-                                                            SearchEnvironment environment, SearchStageId stage) {
++                                                            SearchEnvironment environment, SearchStageId stage, OptimizationInputs inputs) {
+ 	try {
+ 		auto id = state->Begin(group, std::move(required), environment, stage);
+ 		state->running = false;
+@@ -760,7 +760,7 @@ shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, Requi
+ }
+ 
+ SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment,
+-                                    SearchStageId stage) {
++                                    SearchStageId stage, OptimizationInputs inputs) {
+ 	try {
+ 		auto id = state->Begin(group, std::move(required), environment, stage);
+ 		auto &context = *state->contexts[id.index];
+diff --git a/src/optimizer/cbo/statistics_provider.cpp b/src/optimizer/cbo/statistics_provider.cpp
+index 872d9315325..5f0ebe482b2 100644
+--- a/src/optimizer/cbo/statistics_provider.cpp
++++ b/src/optimizer/cbo/statistics_provider.cpp
+@@ -62,6 +62,23 @@ idx_t NativeStatisticsView::GetEstimatedRows() const {
+ 	return relation.cardinality.GetIndex();
+ }
+ 
++static vector<ColumnBinding> SnapshotBindings(const NativeStatisticsView &statistics, SearchBudget &budget) {
++	vector<ColumnBinding> result;
++	for (auto &column : statistics.relation.columns) {
++		budget.RecordMandatoryWork();
++		result.push_back(column.binding);
++	}
++	return result;
++}
++
++NativeStatisticsSnapshot::NativeStatisticsSnapshot(StatisticsVersion version, GroupId group,
++                                                   const NativeStatisticsView &statistics, SearchBudget &budget)
++    : version(version), group(group), source(statistics.source), rows(statistics.rows),
++      estimated_rows(statistics.GetEstimatedRows()), width_bytes(statistics.width_bytes),
++      has_variable_width(statistics.has_variable_width), bindings(SnapshotBindings(statistics, budget)),
++      columns(statistics.columns) {
++}
++
+ NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, const Memo &memo_p, SearchBudget &budget_p,
+                                                    idx_t parameter_version)
+     : context(context_p), memo(memo_p), budget(budget_p) {
+diff --git a/test/optimizer/cbo_search_engine.cpp b/test/optimizer/cbo_search_engine.cpp
+index 720df9a7149..f04bc93eed1 100644
+--- a/test/optimizer/cbo_search_engine.cpp
++++ b/test/optimizer/cbo_search_engine.cpp
+@@ -5,6 +5,8 @@
+ #include "duckdb/planner/operator/logical_projection.hpp"
+ #include "duckdb/planner/operator/logical_cross_product.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
++#include "duckdb/planner/expression/bound_columnref_expression.hpp"
++#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+ 
+ #include <algorithm>
+ #include <limits>
+@@ -1858,3 +1860,275 @@ TEST_CASE("CBO failed group merge preserves request registrations", "[cbo][cbo_g
+ 	REQUIRE(registry.Lookup(root, 9)[0] == OptimizationContextId(7));
+ 	REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+ }
++
++
++namespace {
++shared_ptr<const NativeStatisticsSnapshot> FrameworkStatistics(NativeStatisticsProvider &statistics, GroupId group,
++                                                              idx_t rows, SearchBudget &budget) {
++	auto view = statistics.GetGroupStatistics(group);
++	// Controlled estimates in these framework fixtures carry no semantic row bound.
++	view.relation.max_cardinality = optional_idx();
++	RelationStatisticsHelper::ApplyCardinality(view.relation, rows);
++	view.rows = rows;
++	return make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), group, view, budget);
++}
++
++unique_ptr<LogicalOperator> FrameworkProjection(idx_t table, int32_t value, bool two_columns = false) {
++	vector<unique_ptr<Expression>> columns;
++	columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
++	if (two_columns) {
++		columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value + 1)));
++	}
++	auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(columns));
++	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	return std::move(plan);
++}
++
++SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<GroupId> children) {
++	auto result = FrameworkLeaf(expression, id, 1);
++	result.children = std::move(children);
++	result.cost.operation = result.children.size() == 1 ? CostOperation::PROJECTION : CostOperation::HASH_JOIN;
++	result.cost.inputs.resize(result.children.size());
++	result.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
++		return FrameworkRequest();
++	};
++	return result;
++}
++} // namespace
++
++TEST_CASE("CBO input snapshots freeze native column metadata", "[cbo][cbo_input_contexts]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto group = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
++	SearchBudget budget(*con.context, 1000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	auto view = statistics.GetGroupStatistics(group);
++	auto mutable_stats = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(42)));
++	view.columns[0].statistics = mutable_stats;
++	auto snapshot = make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), group, view, budget);
++	NumericStats::SetMin(*mutable_stats, Value::INTEGER(7));
++	REQUIRE(NumericStats::Min(*snapshot->columns[0].statistics) == Value::INTEGER(42));
++	REQUIRE(snapshot->bindings == memo.GetOriginalOutputBindings(group));
++	con.Rollback();
++}
++
++TEST_CASE("CBO input current baseline and CTE identity reach actual finalization", "[cbo][cbo_input_contexts]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	auto current = FrameworkStatistics(statistics, root, 10, budget);
++	auto baseline = FrameworkStatistics(statistics, root, 100, budget);
++	auto cte = FrameworkStatistics(statistics, root, 3, budget);
++	FrameworkProvider provider(memo);
++	auto candidate = FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 999);
++	candidate.context_finalize = [](const OptimizationContextKey &key, const vector<shared_ptr<const CostContext>> &,
++	                                SearchBudget &, bool) {
++		FinalizedCandidate result;
++		result.implementation = ImplementationId(1);
++		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
++		result.cost.extra_cpu_work = key.inputs.outer_statistics[0].selected->estimated_rows +
++		                             key.inputs.outer_statistics[0].baseline->estimated_rows / 10 +
++		                             key.inputs.cte_statistics[0].selected->estimated_rows;
++		return optional<FinalizedCandidate>(std::move(result));
++	};
++	provider.candidates = {candidate};
++	provider.seeds = {1};
++	SearchEngine engine(memo, statistics, budget, provider);
++	OptimizationInputs inputs;
++	inputs.outer_statistics.push_back({current, baseline, 1});
++	inputs.cte_statistics.push_back({TableIndex(7), cte, cte});
++	auto first = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
++	REQUIRE(first.best);
++	REQUIRE(first.best->cost.total == 23);
++	REQUIRE(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs).best == first.best);
++	inputs.outer_statistics[0].baseline = FrameworkStatistics(statistics, root, 200, budget);
++	auto second = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
++	REQUIRE(second.best->cost.total == 33);
++	REQUIRE(second.best->context != first.best->context);
++	inputs.cte_statistics[0].cte = TableIndex(8);
++	auto third = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
++	REQUIRE(third.best->context != second.best->context);
++	REQUIRE(first.best->key.inputs.outer_statistics[0].baseline == baseline);
++	con.Rollback();
++}
++
++TEST_CASE("CBO relational statistics requirements differ from physical output requirements", "[cbo][cbo_input_contexts]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42, true));
++	auto expression = memo.GetRepresentativeExpressionId(root);
++	auto child = memo.GetChildGroups(expression)[0];
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1),
++	                       FrameworkParent(expression, 4, {child})};
++	provider.seeds = {1, 4};
++	SearchEngine engine(memo, statistics, budget, provider);
++	OptimizationInputs inputs;
++	inputs.relational.statistics_columns = {{1, LogicalType::INTEGER}};
++	auto first = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
++	REQUIRE(first.best);
++	REQUIRE(first.best->properties.columns.size() == 1);
++	REQUIRE(first.best->key.inputs.relational.statistics_columns.size() == 1);
++	REQUIRE(first.best->key.inputs.relational.statistics_columns[0].slot == 1);
++	REQUIRE(first.best->children[0]->key.inputs.relational.statistics_columns.empty());
++	inputs.relational.statistics_columns = {{1, LogicalType::INTEGER}, {0, LogicalType::INTEGER}};
++	auto second = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
++	REQUIRE(first.best->context != second.best->context);
++	inputs.relational.statistics_columns = {{0, LogicalType::INTEGER}, {1, LogicalType::INTEGER}, {0, LogicalType::INTEGER}};
++	REQUIRE(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs).best == second.best);
++	inputs.relational.statistics_columns = {{2, LogicalType::INTEGER}};
++	REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs));
++	con.Rollback();
++}
++
++TEST_CASE("CBO correlated input statistics require a matching baseline frame", "[cbo][cbo_input_contexts]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto outer = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(77)));
++	vector<unique_ptr<Expression>> columns;
++	columns.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
++	    ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1));
++	auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(columns));
++	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	auto root = memo.InsertLogicalPlan(std::move(plan));
++	auto expression = memo.GetRepresentativeExpressionId(root);
++	auto child = memo.GetChildGroups(expression)[0];
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1),
++	                       FrameworkParent(expression, 4, {child})};
++	provider.seeds = {1, 4};
++	auto required = FrameworkRequest();
++	required.correlations = {{ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1, LogicalType::INTEGER}};
++	OptimizationInputs inputs;
++	inputs.outer_statistics.push_back({FrameworkStatistics(statistics, outer, 10, budget), nullptr, 1});
++	{
++		SearchEngine invalid(memo, statistics, budget, provider);
++		REQUIRE_THROWS(invalid.Optimize(root, required, {}, SearchStageId(0), inputs));
++	}
++	inputs.outer_statistics[0].baseline = FrameworkStatistics(statistics, outer, 100, budget);
++	SearchEngine valid(memo, statistics, budget, provider);
++	auto result = valid.Optimize(root, required, {}, SearchStageId(0), inputs);
++	REQUIRE(result.best);
++	REQUIRE(result.best->key.inputs.outer_statistics[0].baseline);
++	REQUIRE(result.best->children[0]->key.inputs.outer_statistics[0].selected == inputs.outer_statistics[0].selected);
++	con.Rollback();
++}
++
++TEST_CASE("CBO input contexts reject foreign stale and ambiguous CTE snapshots", "[cbo][cbo_input_contexts]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	NativeStatisticsProvider foreign(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 1)};
++	provider.seeds = {1};
++	auto expect_rejected = [&](OptimizationInputs inputs) {
++		SearchEngine engine(memo, statistics, budget, provider);
++		REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), std::move(inputs)));
++	};
++	OptimizationInputs inputs;
++	inputs.outer_statistics.push_back({FrameworkStatistics(foreign, root, 10, budget), nullptr, 1});
++	expect_rejected(inputs);
++	auto first = FrameworkStatistics(statistics, root, 10, budget);
++	auto other = FrameworkStatistics(statistics, root, 20, budget);
++	inputs = {};
++	inputs.cte_statistics = {{TableIndex(7), first, first}, {TableIndex(7), other, other}};
++	expect_rejected(inputs);
++	inputs = {};
++	inputs.outer_statistics = {{first, first, 1}};
++	memo.InsertLogicalPlan(FrameworkProjection(3, 99));
++	expect_rejected(inputs);
++	con.Rollback();
++}
++
++
++TEST_CASE("CBO child statistics requests follow each selected prefix cost context", "[cbo][cbo_input_contexts]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(FrameworkProjection(1, 10), FrameworkProjection(2, 20)));
++	auto expression = memo.GetRepresentativeExpressionId(root);
++	auto groups = memo.GetChildGroups(expression);
++	auto left_expression = memo.GetRepresentativeExpressionId(groups[0]);
++	auto right_expression = memo.GetRepresentativeExpressionId(groups[1]);
++	auto dummy = memo.GetChildGroups(left_expression)[0];
++	SearchBudget budget(*con.context, 100000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	auto left = FrameworkParent(left_expression, 2, {dummy});
++	left.cost.output.global_rows = left.cost.output.local_rows = 10;
++	auto alternative = left;
++	alternative.implementation = ImplementationId(3);
++	alternative.physical_operator = PhysicalOperatorId(3);
++	alternative.cost.output.global_rows = alternative.cost.output.local_rows = 20;
++	alternative.derive = [](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
++		DerivedProperties result;
++		static_cast<PlanProperties &>(result) = FrameworkRequest(true);
++		return result;
++	};
++	bool seen_ten = false;
++	bool seen_twenty = false;
++	auto right = FrameworkParent(right_expression, 4, {memo.GetChildGroups(right_expression)[0]});
++	right.context_finalize = [&](const OptimizationContextKey &key, const vector<shared_ptr<const CostContext>> &,
++	                             SearchBudget &, bool) {
++		REQUIRE(key.inputs.outer_statistics.size() == 1);
++		auto rows = key.inputs.outer_statistics[0].selected->estimated_rows;
++		seen_ten = seen_ten || rows == 10;
++		seen_twenty = seen_twenty || rows == 20;
++		FinalizedCandidate result;
++		result.implementation = ImplementationId(4);
++		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
++		result.cost.operation = CostOperation::PROJECTION;
++		result.cost.inputs.resize(1);
++		result.cost.extra_cpu_work = rows;
++		return optional<FinalizedCandidate>(std::move(result));
++	};
++	auto parent = FrameworkParent(expression, 5, groups);
++	parent.context_child_request = [&](idx_t child, const OptimizationContextKey &key,
++	                                   const vector<shared_ptr<const CostContext>> &prefix) {
++		ChildOptimizationRequest request(FrameworkRequest());
++		if (child == 1) {
++			REQUIRE(prefix.size() == 1);
++			OptimizationInputs inputs = key.inputs;
++			inputs.outer_statistics.push_back({FrameworkStatistics(statistics, groups[0],
++			    idx_t(prefix[0]->input.output.global_rows), budget), FrameworkStatistics(statistics, groups[0], 100, budget), 1});
++			request.inputs = std::move(inputs);
++		}
++		return request;
++	};
++	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(dummy), 1, 0), left, alternative, right, parent};
++	provider.seeds = {1, 2, 4, 5};
++	SearchEngine engine(memo, statistics, budget, provider, false);
++	auto result = engine.Optimize(root, FrameworkRequest());
++	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++	REQUIRE(seen_ten);
++	REQUIRE(seen_twenty);
++	bool retained_twenty = false;
++	for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
++		REQUIRE(cost->children.size() == 2);
++		auto expected = idx_t(cost->children[0]->input.output.global_rows);
++		REQUIRE(cost->children[1]->key.inputs.outer_statistics[0].selected->estimated_rows == expected);
++		retained_twenty = retained_twenty || expected == 20;
++	}
++	REQUIRE(retained_twenty);
++	con.Rollback();
++}

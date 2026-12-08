@@ -38,6 +38,25 @@ struct NativeStatisticsView {
 	idx_t GetEstimatedRows() const;
 };
 
+struct NativeStatisticsSnapshot {
+	NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
+	                         SearchBudget &budget);
+	const StatisticsVersion version;
+	const GroupId group;
+	const StatisticsSource source;
+	const optional_idx rows;
+	const idx_t estimated_rows;
+	const CardinalityValue cardinality;
+	const optional_idx max_cardinality;
+	const double width_bytes;
+	const bool has_variable_width;
+	const vector<ColumnBinding> bindings;
+	const vector<NativeColumnStatistics> columns;
+	const vector<string> column_metadata;
+	bool operator==(const NativeStatisticsSnapshot &other) const;
+	hash_t HashValue() const;
+};
+
 //! Synchronous query-scoped estimates. No cross-query cache or mutable Memo payload access.
 class NativeStatisticsProvider {
 public:

@@ -125,3 +125,19 @@ A2 必须区分“逻辑来源＋物理实现/策略＋子组＋必要属性参�
 [五项新接口桩 RED](acceptance/artifacts/alignment/a3_group_requests_v1/red/tests_result.json) 为 0/5，均在合法搜索或插入后因缺少注册/查找结果失败。精确 [RED 补丁](acceptance/artifacts/alignment/a3_group_requests_v1/red/source.patch) 和基线 commit 一并保存，仅作历史失败复现证据，不是生产兼容路径。[24 步构建](acceptance/artifacts/alignment/a3_group_requests_v1/green/build_result.json)成功；[专项](acceptance/artifacts/alignment/a3_group_requests_v1/green/focused/tests_result.json) 5/5、[完整 CBO](acceptance/artifacts/alignment/a3_group_requests_v1/green/cbo/tests_result.json) 457/457，0 失败、0 跳过，103 秒。C++17、未启用 sanitizer，格式检查通过；56 个源码/测试及 7 个显式运行文件指纹前后不变，原有未提交内容保持。见 [本批结果](acceptance/artifacts/alignment/a3_group_requests_v1/result.json)，不作为性能基准或完整产品门。
 
 本节不关闭 A3：独立 relational requirements、selected/baseline 统计上下文、CTE/相关输入身份与原生统计适配仍待接入。Group/GroupExpression 状态由 Job 驱动、完整 Engine 阶段和旧 callback/全局枚举路径的移除仍归 A4。
+
+
+## A3.3：输入统计快照、关系统计需求与前缀传递
+
+参考 `COptimizationContext` / `CCostContext` 与 `CReqdPropRelational` 的六个源文件/头文件，仍与 A0 冻结指纹一致，见 [参考核对](acceptance/artifacts/alignment/a3_input_statistics_v1/reference.json)。本节接入输入合同，尚未关闭完整计划统计派生。
+
+- `RequiredRelationalProperties::statistics_columns` 独立于物理输出 columns，使用原生稳定槽和类型；请求入库时按组坐标映射、校验、排序去重，进入完整键及哈希。统计需求可以包含不出现在物理输出中的列；同组 enforcer 保留需求，其他子坐标不盲目继承，算子可明确给出子需求。
+- `NativeStatisticsSnapshot` 保存只读输入点估计、原生 `CardinalityValue` 表示、独立 `max_cardinality`、已知/未知标记、列绑定和原生列元数据。`BaseStatistics::Copy` 冻结嵌套元数据；内容比较使用原生二进制序列化，避免按地址区分相等输入，也不新建统计估算语义。序列化仅服务查询内相等性，不声明新的持久格式。上界来自原生统计，不能由点估计或保留比例补造。
+- `OptimizationInputs` 将外部 current/baseline 帧和 CTE producer 输入纳入实际请求身份。输入须属于同一统计 session/query/参数及逻辑 Memo epoch，输出绑定和类型匹配 producer；外部帧保留深度与顺序，CTE 输入按原生 TableIndex 规范化，冲突 producer 拒绝、相同重复登记去重。
+- 对提供了外部统计、且组实际使用相关列的请求，同时核对 available correlations、帧深度、绑定和 baseline。没有显式输入的旧逻辑统计路径继续可用，不据此声称完整相关计划统计已实现。CTE 在本节有输入/身份合同，不宣称新增 SQL CTE 执行能力。
+- `child_request` 改为接收完整 `OptimizationContextKey` 和 `shared_ptr<const CostContext>` 固定前缀；它可给出子输入上下文，默认继承外部/CTE 帧。`finalize` 同样接收完整键和已选子成本对象。mandatory incumbent 与可选枚举都使用这一入口，后续前缀选择不会改写已有 CostContext 的输入。
+- 原生产/测试调用点已迁移，不保留旧 property-only callback 签名、适配重载或临时 `context_*` 入口。`derive` 仍是只读属性推导服务。provider 按请求枚举的控制权及旧 Evaluation/CallbackJob 仍须在 A4 迁移后移除。
+
+[首轮新接口桩](acceptance/artifacts/alignment/a3_input_statistics_v1/red/tests_result.json)运行后 0/5；加入实际前缀回归后 [RED 0/6](acceptance/artifacts/alignment/a3_input_statistics_v1/red_prefix/tests_result.json)，涵盖元数据别名、输入未到达定价、遗漏关系统计键、未拒绝非法帧和看不到选定前缀。RED 补丁保留在同目录。可控框架估计不携带语义行数上界。首次 GREEN 构建发现 TopKey 转发器残留旧参数，修正后重新构建；该编译失败不计作功能 RED。最终 [18 步构建](acceptance/artifacts/alignment/a3_input_statistics_v1/green_v2/build_result.json)成功；[专项](acceptance/artifacts/alignment/a3_input_statistics_v1/green_v2/focused/tests_result.json) 6/6、[完整 CBO](acceptance/artifacts/alignment/a3_input_statistics_v1/green_v2/cbo/tests_result.json) 463/463，0 失败、0 跳过，108 秒。C++17、未启用 sanitizer，格式检查通过；56 个源码/测试及 7 个显式运行文件指纹前后不变，原有未提交内容保持。见 [本批结果](acceptance/artifacts/alignment/a3_input_statistics_v1/result.json)；不作为性能基准或完整产品门。
+
+完整 A3 尚有后续：从具体选定计划派生并冻结 current/baseline 输出统计，接入原生 relational domain、相关/CTE 统计服务和子统计需求分解；不能用 `CostContext.input` 或本节输入快照代替完整计划统计。原生硬内存/语义证明仍独立于估计。A4 仍需真正的 Group/Expression Job 生命周期、Engine 阶段及统一抽取主流程。

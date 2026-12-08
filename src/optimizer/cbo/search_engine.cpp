@@ -13,9 +13,34 @@ bool SearchEnvironment::operator==(const SearchEnvironment &other) const {
 	       resource_version == other.resource_version && executions == other.executions;
 }
 
+static bool SameStatisticsSnapshot(const shared_ptr<const NativeStatisticsSnapshot> &left,
+                                   const shared_ptr<const NativeStatisticsSnapshot> &right) {
+	return left == right || (left && right && *left == *right);
+}
+
+bool RequiredRelationalProperties::operator==(const RequiredRelationalProperties &other) const {
+	return statistics_columns == other.statistics_columns;
+}
+
+bool StatisticsContextInput::operator==(const StatisticsContextInput &other) const {
+	return depth == other.depth && SameStatisticsSnapshot(selected, other.selected) &&
+	       SameStatisticsSnapshot(baseline, other.baseline);
+}
+
+bool CTEStatisticsInput::operator==(const CTEStatisticsInput &other) const {
+	return cte == other.cte && SameStatisticsSnapshot(selected, other.selected) &&
+	       SameStatisticsSnapshot(baseline, other.baseline);
+}
+
+bool OptimizationInputs::operator==(const OptimizationInputs &other) const {
+	return relational == other.relational && outer_statistics == other.outer_statistics &&
+	       cte_statistics == other.cte_statistics;
+}
+
 bool OptimizationContextKey::operator==(const OptimizationContextKey &other) const {
 	return group == other.group && required == other.required && statistics == other.statistics &&
-	       implementations == other.implementations && environment == other.environment && stage == other.stage;
+	       implementations == other.implementations && environment == other.environment && stage == other.stage &&
+	       inputs == other.inputs;
 }
 
 namespace {
@@ -38,6 +63,27 @@ hash_t MixContextHash(hash_t seed, hash_t value) {
 
 hash_t HashContextKey(const OptimizationContextKey &key) {
 	auto hash = MixContextHash(Hash(key.group.index), Hash(key.stage.index));
+	for (auto &column : key.inputs.relational.statistics_columns) {
+		hash = MixContextHash(MixContextHash(hash, Hash(column.slot)), column.type.Hash());
+	}
+	hash = MixContextHash(hash, Hash(key.inputs.outer_statistics.size()));
+	for (auto &input : key.inputs.outer_statistics) {
+		hash = MixContextHash(hash, Hash(input.depth));
+		hash = MixContextHash(hash, input.selected ? input.selected->HashValue() : 0);
+		hash = MixContextHash(hash, Hash(bool(input.baseline)));
+		if (input.baseline) {
+			hash = MixContextHash(hash, input.baseline->HashValue());
+		}
+	}
+	hash = MixContextHash(hash, Hash(key.inputs.cte_statistics.size()));
+	for (auto &input : key.inputs.cte_statistics) {
+		hash = MixContextHash(hash, Hash(input.cte.index));
+		hash = MixContextHash(hash, input.selected ? input.selected->HashValue() : 0);
+		hash = MixContextHash(hash, Hash(bool(input.baseline)));
+		if (input.baseline) {
+			hash = MixContextHash(hash, input.baseline->HashValue());
+		}
+	}
 	for (auto &column : key.required.columns) {
 		hash = MixContextHash(MixContextHash(hash, Hash(column.slot)), column.type.Hash());
 	}
@@ -186,8 +232,114 @@ struct SearchEngine::State {
 		}
 	}
 
+	void ValidateStatisticsSnapshot(const shared_ptr<const NativeStatisticsSnapshot> &snapshot) {
+		budget.RecordMandatoryWork();
+		if (!snapshot || !(snapshot->version == *statistics_version)) {
+			throw InvalidInputException("CBO statistics snapshot belongs to a different query or Memo version");
+		}
+		auto canonical = memo.ResolveGroup(snapshot->group);
+		const auto &bindings = memo.GetOriginalOutputBindings(snapshot->group);
+		const auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(canonical)).GetOperator().types;
+		auto mapping = memo.GetGroupSlotMapping(snapshot->group, canonical, [&]() { budget.RecordMandatoryWork(); });
+		if (snapshot->bindings != bindings || snapshot->columns.size() != bindings.size() ||
+		    !std::isfinite(snapshot->width_bytes) || snapshot->width_bytes < 0 ||
+		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
+			throw InvalidInputException("CBO statistics snapshot has an invalid output layout or estimate");
+		}
+		for (idx_t i = 0; i < mapping.size(); i++) {
+			budget.RecordMandatoryWork();
+			auto &column = snapshot->columns[i];
+			if (!column.type.EqualsIncludingCollation(types[mapping[i]]) ||
+			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
+				throw InvalidInputException("CBO statistics snapshot changes its native column type");
+			}
+		}
+	}
+
+	void ValidateStatisticsPair(const shared_ptr<const NativeStatisticsSnapshot> &selected,
+	                            const shared_ptr<const NativeStatisticsSnapshot> &baseline) {
+		ValidateStatisticsSnapshot(selected);
+		if (baseline) {
+			ValidateStatisticsSnapshot(baseline);
+			if (memo.ResolveGroup(selected->group) != memo.ResolveGroup(baseline->group) ||
+			    selected->bindings != baseline->bindings) {
+				throw InvalidInputException("CBO current and baseline statistics have different producer coordinates");
+			}
+		}
+	}
+
+	void ValidateStatisticsInputs(GroupId group, const RequiredProperties &required, OptimizationInputs &inputs) {
+		if (inputs.outer_statistics.size() > memo.GetMaximumNodes() ||
+		    inputs.cte_statistics.size() > memo.GetMaximumNodes()) {
+			throw InvalidInputException("CBO statistics input limit exceeded");
+		}
+		for (auto &input : inputs.outer_statistics) {
+			budget.RecordMandatoryWork();
+			if (!input.depth || input.depth > memo.GetMaximumDepth()) {
+				throw InvalidInputException("CBO outer statistics have an invalid scope depth");
+			}
+			ValidateStatisticsPair(input.selected, input.baseline);
+		}
+		for (auto &input : inputs.cte_statistics) {
+			budget.RecordMandatoryWork();
+			if (!input.cte.IsValid()) {
+				throw InvalidInputException("CBO CTE statistics have an invalid producer identity");
+			}
+			ValidateStatisticsPair(input.selected, input.baseline);
+		}
+		std::sort(inputs.cte_statistics.begin(), inputs.cte_statistics.end(),
+		          [](const CTEStatisticsInput &left, const CTEStatisticsInput &right) { return left.cte < right.cte; });
+		vector<CTEStatisticsInput> ctes;
+		for (auto &input : inputs.cte_statistics) {
+			budget.RecordMandatoryWork();
+			if (!ctes.empty() && ctes.back().cte == input.cte) {
+				if (!(ctes.back() == input)) {
+					throw InvalidInputException("CBO CTE statistics have ambiguous producer inputs");
+				}
+			} else {
+				ctes.push_back(std::move(input));
+			}
+		}
+		inputs.cte_statistics = std::move(ctes);
+		if (!inputs.outer_statistics.empty()) {
+			for (auto &column : memo.GetCorrelatedColumns(group)) {
+				budget.RecordMandatoryWork();
+				const bool available = std::find(required.correlations.begin(), required.correlations.end(), column) !=
+				                       required.correlations.end();
+				bool matched = false;
+				for (auto &input : inputs.outer_statistics) {
+					budget.RecordMandatoryWork();
+					if (input.depth != column.depth || !input.baseline) {
+						continue;
+					}
+					for (idx_t i = 0; i < input.selected->bindings.size(); i++) {
+						budget.RecordMandatoryWork();
+						matched = matched || (input.selected->bindings[i] == column.binding &&
+						                      input.selected->columns[i].type.EqualsIncludingCollation(column.type));
+					}
+				}
+				if (!available || !matched) {
+					throw InvalidInputException(
+					    "CBO correlated statistics require matching current and baseline inputs");
+				}
+			}
+		}
+	}
+
+	OptimizationInputs ChildInputs(const OptimizationContextKey &parent, ChildOptimizationRequest &request,
+	                               bool enforcer) {
+		if (request.inputs) {
+			return std::move(*request.inputs);
+		}
+		auto inputs = parent.inputs;
+		if (!enforcer) {
+			inputs.relational = {};
+		}
+		return inputs;
+	}
+
 	OptimizationContextKey MakeKey(GroupId group, RequiredProperties required, const SearchEnvironment &environment,
-	                               SearchStageId stage) {
+	                               SearchStageId stage, OptimizationInputs inputs) {
 		budget.RecordMandatoryWork();
 		if (!stage.IsValid()) {
 			throw InvalidInputException("CBO search stage must have a valid identity");
@@ -220,7 +372,21 @@ struct SearchEngine::State {
 		for (auto &slot : required.distribution.keys) {
 			slot = remap(slot);
 		}
-		return {canonical, std::move(required), *statistics_version, implementation_version, environment, stage};
+		const auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(canonical)).GetOperator().types;
+		for (auto &column : inputs.relational.statistics_columns) {
+			budget.RecordMandatoryWork();
+			column.slot = remap(column.slot);
+			if (!column.type.EqualsIncludingCollation(types[column.slot])) {
+				throw InvalidInputException("CBO relational statistics request changes a column type");
+			}
+		}
+		auto &columns = inputs.relational.statistics_columns;
+		std::sort(columns.begin(), columns.end(),
+		          [](const PropertyColumn &left, const PropertyColumn &right) { return left.slot < right.slot; });
+		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+		ValidateStatisticsInputs(canonical, required, inputs);
+		return {canonical, std::move(required), *statistics_version, implementation_version, environment,
+		        stage,     std::move(inputs)};
 	}
 
 	optional<OptimizationContextId> GetContext(OptimizationContextKey key, bool mandatory) {
@@ -404,7 +570,7 @@ struct SearchEngine::State {
 		auto plan = BeginCosting(context, id, candidate, children);
 		FinalizedCandidate finalized;
 		if (candidate.finalize) {
-			auto result = candidate.finalize(context.key.required, context.key.environment, children, budget, initial);
+			auto result = candidate.finalize(context.key, children, budget, initial);
 			CheckStable();
 			if (!result) {
 				return;
@@ -530,12 +696,13 @@ struct SearchEngine::State {
 			vector<shared_ptr<const CostContext>> children;
 			bool feasible = true;
 			for (idx_t i = 0; i < physical_children.size(); i++) {
-				auto request = candidate.child_request(i, context.key.required, ChildPropertyReferences(children));
+				auto request = candidate.child_request(i, context.key, children);
 				CheckStable();
-				auto child = GetContext(MakeKey(physical_children[i], std::move(request.required),
-				                                request.environment ? *request.environment : context.key.environment,
-				                                context.key.stage),
-				                        mandatory);
+				auto child =
+				    GetContext(MakeKey(physical_children[i], std::move(request.required),
+				                       request.environment ? *request.environment : context.key.environment,
+				                       context.key.stage, ChildInputs(context.key, request, candidate.enforcer)),
+				               mandatory);
 				if (!child) {
 					feasible = false;
 					break;
@@ -615,13 +782,13 @@ struct SearchEngine::State {
 				continue;
 			}
 			if (evaluation.choices.size() == depth) {
-				auto request =
-				    candidate.child_request(depth, context.key.required, ChildPropertyReferences(evaluation.children));
+				auto request = candidate.child_request(depth, context.key, evaluation.children);
 				CheckStable();
-				auto child = GetContext(MakeKey(physical_children[depth], std::move(request.required),
-				                                request.environment ? *request.environment : context.key.environment,
-				                                context.key.stage),
-				                        false);
+				auto child =
+				    GetContext(MakeKey(physical_children[depth], std::move(request.required),
+				                       request.environment ? *request.environment : context.key.environment,
+				                       context.key.stage, ChildInputs(context.key, request, candidate.enforcer)),
+				               false);
 				if (!child) {
 					return false;
 				}
@@ -727,13 +894,13 @@ struct SearchEngine::State {
 	}
 
 	OptimizationContextId Begin(GroupId group, RequiredProperties required, const SearchEnvironment &environment,
-	                            SearchStageId stage) {
+	                            SearchStageId stage, OptimizationInputs inputs) {
 		if (failed || running) {
 			throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
 		}
 		running = true;
 		Synchronize();
-		auto id = *GetContext(MakeKey(group, std::move(required), environment, stage), true);
+		auto id = *GetContext(MakeKey(group, std::move(required), environment, stage, std::move(inputs)), true);
 		Seed(id, true);
 		return id;
 	}
@@ -747,9 +914,10 @@ SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, Sea
 SearchEngine::~SearchEngine() = default;
 
 shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, RequiredProperties required,
-                                                            SearchEnvironment environment, SearchStageId stage) {
+                                                            SearchEnvironment environment, SearchStageId stage,
+                                                            OptimizationInputs inputs) {
 	try {
-		auto id = state->Begin(group, std::move(required), environment, stage);
+		auto id = state->Begin(group, std::move(required), environment, stage, std::move(inputs));
 		state->running = false;
 		return state->contexts[id.index]->best;
 	} catch (...) {
@@ -760,9 +928,9 @@ shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, Requi
 }
 
 SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment,
-                                    SearchStageId stage) {
+                                    SearchStageId stage, OptimizationInputs inputs) {
 	try {
-		auto id = state->Begin(group, std::move(required), environment, stage);
+		auto id = state->Begin(group, std::move(required), environment, stage, std::move(inputs));
 		auto &context = *state->contexts[id.index];
 		if (context.state != OptimizationContextState::OPTIMIZED) {
 			state->scheduler = make_uniq<SearchScheduler>(state->budget);

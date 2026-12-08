@@ -5,6 +5,8 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -115,7 +117,7 @@ SearchCandidate FrameworkSort(GroupExpressionId expression, GroupId group) {
 	result.children = {group};
 	result.cost.operation = CostOperation::SORT;
 	result.cost.inputs = {CostRelation()};
-	result.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	result.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
 	return result;
@@ -169,7 +171,7 @@ TEST_CASE("CBO context search fixes complete child requests and selected impleme
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest(true);
 	};
 	provider.candidates.push_back(parent);
@@ -344,7 +346,7 @@ TEST_CASE("CBO parent resource feasibility retains a slower smaller child", "[cb
 	parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 	parent.cost.inputs = {CostRelation(), CostRelation()};
 	parent.cost.fixed_memory_bytes = 20;
-	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
 	provider.candidates = {fast, small, right, parent};
@@ -393,8 +395,8 @@ TEST_CASE("CBO frontier retains an evictable child with a larger peak", "[cbo][c
 			pinned.cost.output = rows;
 			pinned.cost.inputs = {rows};
 			pinned.cost.can_spill = true;
-			pinned.child_request = [](idx_t, const RequiredProperties &,
-			                          const vector<reference<const DerivedProperties>> &) {
+			pinned.child_request = [](idx_t, const OptimizationContextKey &,
+			                          const vector<shared_ptr<const CostContext>> &) {
 				return FrameworkRequest();
 			};
 			auto evictable = pinned;
@@ -463,8 +465,7 @@ TEST_CASE("CBO frontier preserves allocations needed above a pinned source", "[c
 		small.cost.inputs = {rows};
 		small.cost.fixed_memory_bytes = 20;
 		small.cost.can_spill = small.cost.can_spill_while_scanning = true;
-		small.child_request = [](idx_t, const RequiredProperties &,
-		                         const vector<reference<const DerivedProperties>> &) {
+		small.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 			return FrameworkRequest();
 		};
 		auto large = small;
@@ -527,9 +528,9 @@ TEST_CASE("CBO dependent child requests retain useful stronger properties", "[cb
 	parent.children = groups;
 	parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 	parent.cost.inputs = {CostRelation(), CostRelation()};
-	parent.child_request = [](idx_t child, const RequiredProperties &,
-	                          const vector<reference<const DerivedProperties>> &children) {
-		return FrameworkRequest(child == 1 && children[0].get().order.keys.empty());
+	parent.child_request = [](idx_t child, const OptimizationContextKey &,
+	                          const vector<shared_ptr<const CostContext>> &children) {
+		return FrameworkRequest(child == 1 && children[0]->properties.order.keys.empty());
 	};
 	provider.candidates = {FrameworkLeaf(left_expr, 1, 1), FrameworkLeaf(left_expr, 2, 4, true),
 	                       FrameworkLeaf(right_expr, 3, 1), FrameworkLeaf(right_expr, 4, 20, true), parent};
@@ -577,8 +578,8 @@ TEST_CASE("CBO resource frontiers match a complete Cartesian enumeration", "[cbo
 			parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 			parent.cost.inputs = {CostRelation(), CostRelation()};
 			parent.cost.fixed_memory_bytes = 20;
-			parent.child_request = [](idx_t, const RequiredProperties &,
-			                          const vector<reference<const DerivedProperties>> &) {
+			parent.child_request = [](idx_t, const OptimizationContextKey &,
+			                          const vector<shared_ptr<const CostContext>> &) {
 				return FrameworkRequest();
 			};
 			provider.candidates.push_back(parent);
@@ -635,8 +636,8 @@ TEST_CASE("CBO memory frontiers preserve deterministic ties when both children f
 		parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 		parent.cost.inputs = {CostRelation(), CostRelation()};
 		parent.cost.fixed_memory_bytes = 20;
-		parent.child_request = [](idx_t, const RequiredProperties &,
-		                          const vector<reference<const DerivedProperties>> &) {
+		parent.child_request = [](idx_t, const OptimizationContextKey &,
+		                          const vector<shared_ptr<const CostContext>> &) {
 			return FrameworkRequest();
 		};
 		provider.candidates = {large, small, right, parent};
@@ -693,7 +694,7 @@ TEST_CASE("CBO fixed child environments isolate correlation and repeated executi
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		ChildOptimizationRequest request(FrameworkRequest());
 		SearchEnvironment environment;
 		environment.correlation = 17;
@@ -826,8 +827,7 @@ TEST_CASE("CBO context task dependencies reject cyclic implementations", "[cbo][
 	candidate.children = {root};
 	candidate.cost.operation = CostOperation::PROJECTION;
 	candidate.cost.inputs = {CostRelation()};
-	candidate.child_request = [](idx_t, const RequiredProperties &,
-	                             const vector<reference<const DerivedProperties>> &) {
+	candidate.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
 	provider.candidates = {candidate};
@@ -879,7 +879,7 @@ TEST_CASE("CBO incumbent construction keeps its registered child seed after opti
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
 	parent.cost.fixed_memory_bytes = 20;
-	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
 	provider.candidates = {fast, seed, parent};
@@ -1001,8 +1001,8 @@ TEST_CASE("CBO finalized implementations replace provisional cost and resource b
 	FrameworkProvider provider(memo);
 	auto dynamic = FrameworkLeaf(expression, 2, 1000);
 	dynamic.cost.fixed_memory_bytes = 1000000;
-	dynamic.finalize = [](const RequiredProperties &, const SearchEnvironment &,
-	                      const vector<shared_ptr<const CostContext>> &children, SearchBudget &, bool) {
+	dynamic.finalize = [](const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &children,
+	                      SearchBudget &, bool) {
 		REQUIRE(children.empty());
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(20);
@@ -1046,11 +1046,11 @@ TEST_CASE("CBO finalization freezes each actual child choice including zero budg
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
-	parent.finalize = [](const RequiredProperties &, const SearchEnvironment &,
-	                     const vector<shared_ptr<const CostContext>> &children, SearchBudget &, bool) {
+	parent.finalize = [](const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &children,
+	                     SearchBudget &, bool) {
 		REQUIRE(children.size() == 1);
 		const bool ordered = !children[0]->properties.order.keys.empty();
 		FinalizedCandidate result;
@@ -1088,8 +1088,8 @@ TEST_CASE("CBO rejects absent invalid or stale finalization results", "[cbo][cbo
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	FrameworkProvider provider(memo);
 	auto candidate = FrameworkLeaf(expression, 1, 5);
-	candidate.finalize = [&](const RequiredProperties &, const SearchEnvironment &,
-	                         const vector<shared_ptr<const CostContext>> &, SearchBudget &, bool) {
+	candidate.finalize = [&](const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &,
+	                         SearchBudget &, bool) {
 		if (!mode) {
 			return optional<FinalizedCandidate>();
 		}
@@ -1135,8 +1135,8 @@ TEST_CASE("CBO finalizer-only seeds do not inspect unused provisional metadata",
 	candidate.derive = {};
 	candidate.cost.inputs = {CostRelation()};
 	candidate.cost.executions = std::numeric_limits<double>::quiet_NaN();
-	candidate.finalize = [](const RequiredProperties &, const SearchEnvironment &,
-	                        const vector<shared_ptr<const CostContext>> &children, SearchBudget &, bool mandatory) {
+	candidate.finalize = [](const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &children,
+	                        SearchBudget &, bool mandatory) {
 		REQUIRE(mandatory);
 		REQUIRE(children.empty());
 		FinalizedCandidate result;
@@ -1182,11 +1182,11 @@ TEST_CASE("CBO child frontiers retain complete partition source capabilities", "
 	};
 	auto parent = FrameworkLeaf(expression, 4, 999);
 	parent.children = {child};
-	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
-	parent.finalize = [](const RequiredProperties &, const SearchEnvironment &,
-	                     const vector<shared_ptr<const CostContext>> &children, SearchBudget &, bool) {
+	parent.finalize = [](const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &children,
+	                     SearchBudget &, bool) {
 		REQUIRE(children.size() == 1);
 		const bool available = children[0]->properties.partition_source.source.IsValid();
 		FinalizedCandidate result;
@@ -1235,8 +1235,8 @@ TEST_CASE("CBO normally admitted plans precede deferred memory checks", "[cbo][c
 			parent.children = {child};
 			parent.cost.operation = CostOperation::PROJECTION;
 			parent.cost.inputs = {CostRelation()};
-			parent.child_request = [](idx_t, const RequiredProperties &,
-			                          const vector<reference<const DerivedProperties>> &) {
+			parent.child_request = [](idx_t, const OptimizationContextKey &,
+			                          const vector<shared_ptr<const CostContext>> &) {
 				return FrameworkRequest();
 			};
 			provider.candidates = {deferred, admitted, parent};
@@ -1278,8 +1278,8 @@ TEST_CASE("CBO zero-budget seed alternatives retain the normally admitted choice
 		parent.children = {child};
 		parent.cost.operation = CostOperation::PROJECTION;
 		parent.cost.inputs = {CostRelation()};
-		parent.child_request = [](idx_t, const RequiredProperties &,
-		                          const vector<reference<const DerivedProperties>> &) {
+		parent.child_request = [](idx_t, const OptimizationContextKey &,
+		                          const vector<shared_ptr<const CostContext>> &) {
 			return FrameworkRequest();
 		};
 		provider.candidates = {deferred, admitted, parent};
@@ -1317,15 +1317,14 @@ TEST_CASE("CBO zero-budget seed alternatives check children before dropping a fa
 	preferred.children = {child};
 	preferred.cost.operation = CostOperation::PROJECTION;
 	preferred.cost.inputs = {CostRelation()};
-	preferred.child_request = [](idx_t, const RequiredProperties &,
-	                             const vector<reference<const DerivedProperties>> &) {
+	preferred.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest(true);
 	};
 	auto fallback = preferred;
 	fallback.implementation = ImplementationId(3);
 	fallback.physical_operator = PhysicalOperatorId(3);
 	fallback.cost.memory_check_deferred = true;
-	fallback.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	fallback.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
 	provider.candidates = {leaf, preferred, fallback};
@@ -1448,12 +1447,12 @@ TEST_CASE("Exact source order survives child dominance when ancestor work differ
 		}
 		auto candidate = FrameworkLeaf(expression, 3, 0);
 		candidate.children = {child_group};
-		candidate.child_request = [](idx_t, const RequiredProperties &,
-		                             const vector<reference<const DerivedProperties>> &) {
+		candidate.child_request = [](idx_t, const OptimizationContextKey &,
+		                             const vector<shared_ptr<const CostContext>> &) {
 			return FrameworkRequest();
 		};
-		candidate.finalize = [](const RequiredProperties &, const SearchEnvironment &,
-		                        const vector<shared_ptr<const CostContext>> &children, SearchBudget &, bool) {
+		candidate.finalize = [](const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &children,
+		                        SearchBudget &, bool) {
 			FinalizedCandidate result;
 			result.implementation = ImplementationId(3);
 			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
@@ -1539,8 +1538,9 @@ TEST_CASE("CBO physical template identity is independent of finalized recipe and
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	FrameworkProvider provider(memo);
 	auto candidate = FrameworkLeaf(expression, 7, 1);
-	candidate.finalize = [](const RequiredProperties &, const SearchEnvironment &environment,
-	                        const vector<shared_ptr<const CostContext>> &, SearchBudget &, bool) {
+	candidate.finalize = [](const OptimizationContextKey &context_key, const vector<shared_ptr<const CostContext>> &,
+	                        SearchBudget &, bool) {
+		const auto &environment = context_key.environment;
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(environment.executions == 1 ? 100 : 101);
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
@@ -1582,7 +1582,7 @@ TEST_CASE("CBO search stages isolate root and child optimization contexts", "[cb
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 2), parent};
@@ -1626,13 +1626,13 @@ TEST_CASE("CBO physical optimization requests retain separate selected child cos
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest(true);
 	};
 	auto alternative = parent;
 	alternative.optimization_request = 1;
-	alternative.child_request = [](idx_t, const RequiredProperties &,
-	                               const vector<reference<const DerivedProperties>> &) {
+	alternative.child_request = [](idx_t, const OptimizationContextKey &,
+	                               const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
 	};
 	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6, true), parent,
@@ -1857,4 +1857,285 @@ TEST_CASE("CBO failed group merge preserves request registrations", "[cbo][cbo_g
 	registry.Insert(other, 9, OptimizationContextId(7));
 	REQUIRE(registry.Lookup(root, 9)[0] == OptimizationContextId(7));
 	REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+}
+
+namespace {
+shared_ptr<const NativeStatisticsSnapshot> FrameworkStatistics(NativeStatisticsProvider &statistics, GroupId group,
+                                                               idx_t rows, SearchBudget &budget) {
+	auto view = statistics.GetGroupStatistics(group);
+	// Controlled estimates in these framework fixtures carry no semantic row bound.
+	view.relation.max_cardinality = optional_idx();
+	RelationStatisticsHelper::ApplyCardinality(view.relation, rows);
+	view.rows = rows;
+	return make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), group, view, budget);
+}
+
+unique_ptr<LogicalOperator> FrameworkProjection(idx_t table, int32_t value, bool two_columns = false) {
+	vector<unique_ptr<Expression>> columns;
+	columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+	if (two_columns) {
+		columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value + 1)));
+	}
+	auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(columns));
+	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	return std::move(plan);
+}
+
+SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<GroupId> children) {
+	auto result = FrameworkLeaf(expression, id, 1);
+	result.children = std::move(children);
+	result.cost.operation = result.children.size() == 1 ? CostOperation::PROJECTION : CostOperation::HASH_JOIN;
+	result.cost.inputs.resize(result.children.size());
+	result.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		return FrameworkRequest();
+	};
+	return result;
+}
+} // namespace
+
+TEST_CASE("CBO input snapshots freeze native column metadata", "[cbo][cbo_input_contexts]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	SearchBudget budget(*con.context, 1000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto view = statistics.GetGroupStatistics(group);
+	auto mutable_stats = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(42)));
+	view.columns[0].statistics = mutable_stats;
+	auto snapshot = make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), group, view, budget);
+	NumericStats::SetMin(*mutable_stats, Value::INTEGER(7));
+	REQUIRE(NumericStats::Min(*snapshot->columns[0].statistics) == Value::INTEGER(42));
+	REQUIRE(snapshot->bindings == memo.GetOriginalOutputBindings(group));
+	con.Rollback();
+}
+
+TEST_CASE("CBO input current baseline and CTE identity reach actual finalization", "[cbo][cbo_input_contexts]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto current = FrameworkStatistics(statistics, root, 10, budget);
+	auto baseline = FrameworkStatistics(statistics, root, 100, budget);
+	auto cte = FrameworkStatistics(statistics, root, 3, budget);
+	FrameworkProvider provider(memo);
+	auto candidate = FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 999);
+	candidate.finalize = [](const OptimizationContextKey &key, const vector<shared_ptr<const CostContext>> &,
+	                        SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(1);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.extra_cpu_work = key.inputs.outer_statistics[0].selected->estimated_rows +
+		                             key.inputs.outer_statistics[0].baseline->estimated_rows / 10 +
+		                             key.inputs.cte_statistics[0].selected->estimated_rows;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {candidate};
+	provider.seeds = {1};
+	SearchEngine engine(memo, statistics, budget, provider);
+	OptimizationInputs inputs;
+	inputs.outer_statistics.push_back({current, baseline, 1});
+	inputs.cte_statistics.push_back({TableIndex(7), cte, cte});
+	auto first = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+	REQUIRE(first.best);
+	REQUIRE(first.best->cost.total == 23);
+	OptimizationInputs equivalent;
+	equivalent.outer_statistics.push_back(
+	    {FrameworkStatistics(statistics, root, 10, budget), FrameworkStatistics(statistics, root, 100, budget), 1});
+	auto equal_cte = FrameworkStatistics(statistics, root, 3, budget);
+	equivalent.cte_statistics = {{TableIndex(7), equal_cte, equal_cte}, {TableIndex(7), equal_cte, equal_cte}};
+	REQUIRE(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), equivalent).best == first.best);
+	REQUIRE(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs).best == first.best);
+	inputs.outer_statistics[0].baseline = FrameworkStatistics(statistics, root, 200, budget);
+	auto second = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+	REQUIRE(second.best->cost.total == 33);
+	REQUIRE(second.best->context != first.best->context);
+	inputs.cte_statistics[0].cte = TableIndex(8);
+	auto third = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+	REQUIRE(third.best->context != second.best->context);
+	REQUIRE(first.best->key.inputs.outer_statistics[0].baseline == baseline);
+	con.Rollback();
+}
+
+TEST_CASE("CBO relational statistics requirements differ from physical output requirements",
+          "[cbo][cbo_input_contexts]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42, true));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1),
+	                       FrameworkParent(expression, 4, {child})};
+	provider.seeds = {1, 4};
+	SearchEngine engine(memo, statistics, budget, provider);
+	OptimizationInputs inputs;
+	inputs.relational.statistics_columns = {{1, LogicalType::INTEGER}};
+	auto first = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+	REQUIRE(first.best);
+	REQUIRE(first.best->properties.columns.size() == 1);
+	REQUIRE(first.best->key.inputs.relational.statistics_columns.size() == 1);
+	REQUIRE(first.best->key.inputs.relational.statistics_columns[0].slot == 1);
+	REQUIRE(first.best->children[0]->key.inputs.relational.statistics_columns.empty());
+	inputs.relational.statistics_columns = {{1, LogicalType::INTEGER}, {0, LogicalType::INTEGER}};
+	auto second = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+	REQUIRE(first.best->context != second.best->context);
+	inputs.relational.statistics_columns = {
+	    {0, LogicalType::INTEGER}, {1, LogicalType::INTEGER}, {0, LogicalType::INTEGER}};
+	REQUIRE(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs).best == second.best);
+	inputs.relational.statistics_columns = {{2, LogicalType::INTEGER}};
+	REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs));
+	con.Rollback();
+}
+
+TEST_CASE("CBO correlated input statistics require a matching baseline frame", "[cbo][cbo_input_contexts]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto outer = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(77)));
+	vector<unique_ptr<Expression>> columns;
+	columns.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+	                                                      ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1));
+	auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(columns));
+	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1),
+	                       FrameworkParent(expression, 4, {child})};
+	provider.seeds = {1, 4};
+	auto required = FrameworkRequest();
+	required.correlations = {{ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1, LogicalType::INTEGER}};
+	OptimizationInputs inputs;
+	inputs.outer_statistics.push_back({FrameworkStatistics(statistics, outer, 10, budget), nullptr, 1});
+	{
+		SearchEngine invalid(memo, statistics, budget, provider);
+		REQUIRE_THROWS(invalid.Optimize(root, required, {}, SearchStageId(0), inputs));
+	}
+	inputs.outer_statistics[0].baseline = FrameworkStatistics(statistics, outer, 100, budget);
+	SearchEngine valid(memo, statistics, budget, provider);
+	auto result = valid.Optimize(root, required, {}, SearchStageId(0), inputs);
+	REQUIRE(result.best);
+	REQUIRE(result.best->key.inputs.outer_statistics[0].baseline);
+	REQUIRE(result.best->children[0]->key.inputs.outer_statistics[0].selected == inputs.outer_statistics[0].selected);
+	con.Rollback();
+}
+
+TEST_CASE("CBO input contexts reject foreign stale and ambiguous CTE snapshots", "[cbo][cbo_input_contexts]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativeStatisticsProvider foreign(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 1)};
+	provider.seeds = {1};
+	auto expect_rejected = [&](OptimizationInputs inputs) {
+		SearchEngine engine(memo, statistics, budget, provider);
+		REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), std::move(inputs)));
+	};
+	OptimizationInputs inputs;
+	inputs.outer_statistics.push_back({FrameworkStatistics(foreign, root, 10, budget), nullptr, 1});
+	expect_rejected(inputs);
+	auto first = FrameworkStatistics(statistics, root, 10, budget);
+	auto other = FrameworkStatistics(statistics, root, 20, budget);
+	inputs = {};
+	inputs.cte_statistics = {{TableIndex(7), first, first}, {TableIndex(7), other, other}};
+	expect_rejected(inputs);
+	inputs = {};
+	inputs.outer_statistics = {{first, first, 1}};
+	memo.InsertLogicalPlan(FrameworkProjection(3, 99));
+	expect_rejected(inputs);
+	con.Rollback();
+}
+
+TEST_CASE("CBO child statistics requests follow each selected prefix cost context", "[cbo][cbo_input_contexts]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root =
+	    memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(FrameworkProjection(1, 10), FrameworkProjection(2, 20)));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(expression);
+	auto left_expression = memo.GetRepresentativeExpressionId(groups[0]);
+	auto right_expression = memo.GetRepresentativeExpressionId(groups[1]);
+	auto dummy = memo.GetChildGroups(left_expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto left = FrameworkParent(left_expression, 2, {dummy});
+	left.cost.output.global_rows = left.cost.output.local_rows = 10;
+	auto alternative = left;
+	alternative.implementation = ImplementationId(3);
+	alternative.physical_operator = PhysicalOperatorId(3);
+	alternative.cost.output.global_rows = alternative.cost.output.local_rows = 20;
+	alternative.derive = [](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		DerivedProperties result;
+		static_cast<PlanProperties &>(result) = FrameworkRequest(true);
+		return result;
+	};
+	bool seen_ten = false;
+	bool seen_twenty = false;
+	auto right = FrameworkParent(right_expression, 4, {memo.GetChildGroups(right_expression)[0]});
+	right.finalize = [&](const OptimizationContextKey &key, const vector<shared_ptr<const CostContext>> &,
+	                     SearchBudget &, bool) {
+		REQUIRE(key.inputs.outer_statistics.size() == 1);
+		auto rows = key.inputs.outer_statistics[0].selected->estimated_rows;
+		seen_ten = seen_ten || rows == 10;
+		seen_twenty = seen_twenty || rows == 20;
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(4);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.operation = CostOperation::PROJECTION;
+		result.cost.inputs.resize(1);
+		result.cost.extra_cpu_work = rows;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	auto parent = FrameworkParent(expression, 5, groups);
+	parent.child_request = [&](idx_t child, const OptimizationContextKey &key,
+	                           const vector<shared_ptr<const CostContext>> &prefix) {
+		ChildOptimizationRequest request(FrameworkRequest());
+		if (child == 1) {
+			REQUIRE(prefix.size() == 1);
+			OptimizationInputs inputs = key.inputs;
+			inputs.outer_statistics.push_back(
+			    {FrameworkStatistics(statistics, groups[0], idx_t(prefix[0]->input.output.global_rows), budget),
+			     FrameworkStatistics(statistics, groups[0], 100, budget), 1});
+			request.inputs = std::move(inputs);
+		}
+		return request;
+	};
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(dummy), 1, 0), left, alternative, right,
+	                       parent};
+	provider.seeds = {1, 2, 4, 5};
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(seen_ten);
+	REQUIRE(seen_twenty);
+	bool retained_twenty = false;
+	for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+		REQUIRE(cost->children.size() == 2);
+		auto expected = idx_t(cost->children[0]->input.output.global_rows);
+		REQUIRE(cost->children[1]->key.inputs.outer_statistics[0].selected->estimated_rows == expected);
+		retained_twenty = retained_twenty || expected == 20;
+	}
+	REQUIRE(retained_twenty);
+	con.Rollback();
 }

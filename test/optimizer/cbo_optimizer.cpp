@@ -112,12 +112,13 @@ private:
 		auto derive = candidate.derive;
 		auto implementation = candidate.implementation;
 		candidate.finalize = [this, finalize, cost, derive,
-		                      implementation](const RequiredProperties &required, const SearchEnvironment &environment,
+		                      implementation](const OptimizationContextKey &context_key,
 		                                      const vector<shared_ptr<const CostContext>> &selected,
 		                                      SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+			const auto &required = context_key.required;
 			optional<FinalizedCandidate> result;
 			if (finalize) {
-				result = finalize(required, environment, selected, budget, initial);
+				result = finalize(context_key, selected, budget, initial);
 			} else {
 				FinalizedCandidate value;
 				value.implementation = implementation;
@@ -941,7 +942,7 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 							INFO("partitioned input=" << candidate.cost.inputs[0].local_rows
 							                          << " output=" << candidate.cost.output.local_rows
 							                          << " extra=" << candidate.cost.extra_cpu_work);
-							auto child = candidate.child_request(0, required, {});
+							auto child = candidate.child_request(0, OptimizationContextKey {GroupId(), required}, {});
 							REQUIRE_FALSE(child.required.single_value_partitions.empty());
 							auto seed = provider.GetSeedCandidate(candidate.children[0], child.required, {}, budget);
 							REQUIRE(seed);
@@ -2850,7 +2851,8 @@ TEST_CASE("CBO row-preserving candidates retain selected child cardinality", "[c
 				auto candidate = provider.GetSeedCandidate(root, required, environment, control_budget);
 				REQUIRE(candidate);
 				REQUIRE(candidate->finalize);
-				auto finalized = candidate->finalize(required, environment, {unknown}, control_budget, false);
+				auto finalized = candidate->finalize(OptimizationContextKey {GroupId(), required, {}, 0, environment},
+				                                     {unknown}, control_budget, false);
 				REQUIRE(finalized);
 				REQUIRE(finalized->cost.inputs[0].has_unknown_rows);
 				REQUIRE(finalized->cost.output.has_unknown_rows);
@@ -2960,7 +2962,8 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
 			right->cost.global_rows = right->cost.local_rows = entry.right;
 			left->cost.statistics_unknown = entry.left_unknown;
 			right->cost.statistics_unknown = entry.right_unknown;
-			auto finalized = candidate->finalize(required, environment, {left, right}, control_budget, false);
+			auto finalized = candidate->finalize(OptimizationContextKey {GroupId(), required, {}, 0, environment},
+			                                     {left, right}, control_budget, false);
 			REQUIRE(finalized);
 			REQUIRE(finalized->cost.inputs[0].global_rows == entry.left);
 			REQUIRE(finalized->cost.inputs[1].global_rows == entry.right);
@@ -2976,24 +2979,31 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
 			auto right = result.best->children[1];
 			left->cost.global_rows = invalid;
 			REQUIRE_THROWS_MATCHES(
-			    candidate->finalize(required, environment, {left, right}, control_budget, false), std::exception,
+			    candidate->finalize(OptimizationContextKey {GroupId(), required, {}, 0, environment}, {left, right},
+			                        control_budget, false),
+			    std::exception,
 			    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Invalid selected child row estimate")));
 			left->cost.global_rows = 1;
 			left->cost.local_rows = invalid;
 			REQUIRE_THROWS_MATCHES(
-			    candidate->finalize(required, environment, {left, right}, control_budget, false), std::exception,
+			    candidate->finalize(OptimizationContextKey {GroupId(), required, {}, 0, environment}, {left, right},
+			                        control_budget, false),
+			    std::exception,
 			    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Invalid selected child row estimate")));
 		}
 		REQUIRE_THROWS_MATCHES(
-		    candidate->finalize(required, environment, {}, control_budget, false), std::exception,
-		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete selected-row candidate")));
-		REQUIRE_THROWS_MATCHES(
-		    candidate->finalize(required, environment, {result.best->children[0]}, control_budget, false),
+		    candidate->finalize(OptimizationContextKey {GroupId(), required, {}, 0, environment}, {}, control_budget,
+		                        false),
 		    std::exception,
 		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete selected-row candidate")));
 		REQUIRE_THROWS_MATCHES(
-		    candidate->finalize(required, environment, {shared_ptr<const CostContext>(), result.best->children[1]},
-		                        control_budget, false),
+		    candidate->finalize(OptimizationContextKey {GroupId(), required, {}, 0, environment},
+		                        {result.best->children[0]}, control_budget, false),
+		    std::exception,
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete selected-row candidate")));
+		REQUIRE_THROWS_MATCHES(
+		    candidate->finalize(OptimizationContextKey {GroupId(), required, {}, 0, environment},
+		                        {shared_ptr<const CostContext>(), result.best->children[1]}, control_budget, false),
 		    std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("missing a child")));
 		REQUIRE(memo.GetVersion() == version);
 		REQUIRE(statistics.GetGroupStatistics(root).GetEstimatedRows() == representative_rows);

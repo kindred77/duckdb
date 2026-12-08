@@ -1,5 +1,8 @@
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/common/uhugeint.hpp"
+#include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -60,6 +63,84 @@ bool StatisticsVersion::operator==(const StatisticsVersion &other) const {
 
 idx_t NativeStatisticsView::GetEstimatedRows() const {
 	return relation.cardinality.GetIndex();
+}
+
+static vector<ColumnBinding> SnapshotBindings(const NativeStatisticsView &statistics, SearchBudget &budget) {
+	vector<ColumnBinding> result;
+	for (auto &column : statistics.relation.columns) {
+		budget.RecordMandatoryWork();
+		result.push_back(column.binding);
+	}
+	return result;
+}
+
+static vector<NativeColumnStatistics> FreezeSnapshotColumns(const NativeStatisticsView &statistics,
+                                                            SearchBudget &budget) {
+	vector<NativeColumnStatistics> result;
+	for (auto &column : statistics.columns) {
+		budget.RecordMandatoryWork();
+		auto frozen = column;
+		if (column.statistics) {
+			frozen.statistics = make_shared_ptr<const BaseStatistics>(column.statistics->Copy());
+		}
+		result.push_back(std::move(frozen));
+	}
+	return result;
+}
+
+static vector<string> SnapshotMetadata(const vector<NativeColumnStatistics> &columns, SearchBudget &budget) {
+	vector<string> result;
+	for (auto &column : columns) {
+		budget.RecordMandatoryWork();
+		if (!column.statistics) {
+			result.emplace_back();
+			continue;
+		}
+		MemoryStream stream;
+		BinarySerializer::Serialize(*column.statistics, stream);
+		result.emplace_back(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
+	}
+	return result;
+}
+
+static bool SnapshotIndexEqual(optional_idx left, optional_idx right) {
+	return left.IsValid() == right.IsValid() && (!left.IsValid() || left.GetIndex() == right.GetIndex());
+}
+
+NativeStatisticsSnapshot::NativeStatisticsSnapshot(StatisticsVersion version, GroupId group,
+                                                   const NativeStatisticsView &statistics, SearchBudget &budget)
+    : version(version), group(group), source(statistics.source), rows(statistics.rows),
+      estimated_rows(statistics.GetEstimatedRows()), cardinality(statistics.relation.cardinality),
+      max_cardinality(statistics.relation.max_cardinality), width_bytes(statistics.width_bytes),
+      has_variable_width(statistics.has_variable_width), bindings(SnapshotBindings(statistics, budget)),
+      columns(FreezeSnapshotColumns(statistics, budget)), column_metadata(SnapshotMetadata(columns, budget)) {
+}
+
+bool NativeStatisticsSnapshot::operator==(const NativeStatisticsSnapshot &other) const {
+	if (!(version == other.version) || group != other.group || source != other.source ||
+	    !SnapshotIndexEqual(rows, other.rows) || estimated_rows != other.estimated_rows ||
+	    !cardinality.HasSameRepresentation(other.cardinality) ||
+	    !SnapshotIndexEqual(max_cardinality, other.max_cardinality) || width_bytes != other.width_bytes ||
+	    has_variable_width != other.has_variable_width || bindings != other.bindings ||
+	    columns.size() != other.columns.size() || column_metadata != other.column_metadata) {
+		return false;
+	}
+	for (idx_t i = 0; i < columns.size(); i++) {
+		if (!columns[i].type.EqualsIncludingCollation(other.columns[i].type) ||
+		    !SnapshotIndexEqual(columns[i].distinct_count, other.columns[i].distinct_count)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+hash_t NativeStatisticsSnapshot::HashValue() const {
+	auto hash = CombineHash(Hash(version.session), Hash(group.index));
+	hash = CombineHash(hash, Hash(estimated_rows));
+	for (auto &metadata : column_metadata) {
+		hash = CombineHash(hash, Hash(metadata.c_str(), metadata.size()));
+	}
+	return hash;
 }
 
 NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, const Memo &memo_p, SearchBudget &budget_p,

@@ -1192,8 +1192,8 @@ struct NativePhysicalCandidateProvider::State {
 		candidate.children = {child};
 		candidate.implementation = Register(expression, NativePhysicalImplementation::WINDOW, {},
 		                                    statistics.GetExpressionStatistics(expression).GetEstimatedRows(), work);
-		candidate.child_request = [request](idx_t index, const RequiredProperties &,
-		                                    const vector<reference<const DerivedProperties>> &) {
+		candidate.child_request = [request](idx_t index, const OptimizationContextKey &,
+		                                    const vector<shared_ptr<const CostContext>> &) {
 			if (index) {
 				throw InternalException("Window candidate has an invalid child index");
 			}
@@ -1204,9 +1204,11 @@ struct NativePhysicalCandidateProvider::State {
 			return properties;
 		};
 		candidate.finalize = [this, expression, version, properties, outputs, inputs,
-		                      request](const RequiredProperties &required, const SearchEnvironment &environment,
+		                      request](const OptimizationContextKey &context_key,
 		                               const vector<shared_ptr<const CostContext>> &selected, SearchBudget &budget,
 		                               bool initial) -> optional<FinalizedCandidate> {
+			const auto &required = context_key.required;
+			const auto &environment = context_key.environment;
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -1364,9 +1366,8 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const bool serial_input =
 		    ordered_streaming || (!pushed && options.method == SampleMethod::SYSTEM_SAMPLE && !options.is_percentage);
-		candidate.child_request = [request, environment,
-		                           serial_input](idx_t index, const RequiredProperties &,
-		                                         const vector<reference<const DerivedProperties>> &) {
+		candidate.child_request = [request, environment, serial_input](idx_t index, const OptimizationContextKey &,
+		                                                               const vector<shared_ptr<const CostContext>> &) {
 			if (index) {
 				throw InternalException("SAMPLE candidate has an invalid child index");
 			}
@@ -1383,10 +1384,10 @@ struct NativePhysicalCandidateProvider::State {
 			return properties;
 		};
 		candidate.finalize = [this, expression, version, properties, outputs, inputs, implementation, pushed, request,
-		                      ordered_streaming](const RequiredProperties &required,
-		                                         const SearchEnvironment &environment,
+		                      ordered_streaming](const OptimizationContextKey &context_key,
 		                                         const vector<shared_ptr<const CostContext>> &selected,
 		                                         SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+			const auto &environment = context_key.environment;
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -1522,9 +1523,10 @@ struct NativePhysicalCandidateProvider::State {
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation,
-		                      expression_work](const RequiredProperties &required, const SearchEnvironment &environment,
+		                      expression_work](const OptimizationContextKey &context_key,
 		                                       const vector<shared_ptr<const CostContext>> &selected,
 		                                       SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+			const auto &required = context_key.required;
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -1592,9 +1594,11 @@ struct NativePhysicalCandidateProvider::State {
 		const auto limit = logical.limit;
 		auto finalize_rows = candidate.finalize;
 		candidate.finalize = [this, key_types, limit,
-		                      finalize_rows](const RequiredProperties &required, const SearchEnvironment &environment,
+		                      finalize_rows](const OptimizationContextKey &context_key,
 		                                     const vector<shared_ptr<const CostContext>> &selected,
 		                                     SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+			const auto &required = context_key.required;
+			const auto &environment = context_key.environment;
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -1629,7 +1633,7 @@ struct NativePhysicalCandidateProvider::State {
 				const auto maximum = std::numeric_limits<idx_t>::max();
 				const auto capacity = sources > maximum / workers ? maximum : sources * workers;
 				auto memory = DescribeNativeTopKeyMemory(key_types, limit, capacity, [&]() { work.Step(); });
-				auto result = finalize_rows(required, environment, selected, budget, initial);
+				auto result = finalize_rows(context_key, selected, budget, initial);
 				if (result) {
 					result->cost.fixed_memory_bytes = memory.initial_bytes;
 					result->cost.top_key_memory_bytes = memory.peak_bytes;
@@ -1837,8 +1841,9 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		result.child_request = [child_requests, output_to_input, transparent,
-		                        can_push_order](idx_t index, const RequiredProperties &required,
-		                                        const vector<reference<const DerivedProperties>> &) {
+		                        can_push_order](idx_t index, const OptimizationContextKey &context_key,
+		                                        const vector<shared_ptr<const CostContext>> &) {
+			const auto &required = context_key.required;
 			if (index >= child_requests.size()) {
 				throw InternalException("Invalid native physical child request");
 			}
@@ -2344,9 +2349,10 @@ struct NativePhysicalCandidateProvider::State {
 						}
 						auto child_request = choice.child_request;
 						choice.child_request = [child_request,
-						                        selection](idx_t index, const RequiredProperties &required,
-						                                   const vector<reference<const DerivedProperties>> &previous) {
-							auto result = child_request(index, required, previous);
+						                        selection](idx_t index, const OptimizationContextKey &context_key,
+						                                   const vector<shared_ptr<const CostContext>> &previous) {
+							const auto &required = context_key.required;
+							auto result = child_request(index, context_key, previous);
 							auto &request = result.required;
 							if (selection.routing == SourceRequestRouting::SAMPLE_BATCH) {
 								request.preserve_source_order = true;
@@ -2474,8 +2480,8 @@ struct NativePhysicalCandidateProvider::State {
 		result.enforcer = true;
 		RequiredProperties child;
 		child.columns = columns;
-		result.child_request = [child](idx_t index, const RequiredProperties &,
-		                               const vector<reference<const DerivedProperties>> &) {
+		result.child_request = [child](idx_t index, const OptimizationContextKey &,
+		                               const vector<shared_ptr<const CostContext>> &) {
 			if (index) {
 				throw InternalException("Invalid native sort enforcer child");
 			}
