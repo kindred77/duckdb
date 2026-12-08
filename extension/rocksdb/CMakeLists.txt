@@ -8,7 +8,7 @@ add_library(rocks_storage_contracts STATIC storage/storage_contracts.cpp)
 target_include_directories(rocks_storage_contracts PUBLIC include)
 target_compile_features(rocks_storage_contracts PUBLIC cxx_std_20)
 set_target_properties(rocks_storage_contracts PROPERTIES POSITION_INDEPENDENT_CODE ON)
-add_library(rocks_storage_runtime STATIC storage/base_codec.cpp io/base_file.cpp)
+add_library(rocks_storage_runtime STATIC storage/base_codec.cpp io/base_file.cpp storage/delta_store.cpp)
 target_include_directories(rocks_storage_runtime PUBLIC include PRIVATE
   ${_DUCKDB_PROJECT_SRC_DIR}/third_party/lz4 ${_DUCKDB_PROJECT_SRC_DIR}/third_party/mbedtls/include)
 target_link_libraries(rocks_storage_runtime PUBLIC rocks_storage_contracts PRIVATE duckdb_lz4 duckdb_mbedtls)

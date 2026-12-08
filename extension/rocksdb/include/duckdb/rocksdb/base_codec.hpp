@@ -4,6 +4,7 @@
 #include "duckdb/common/types/vector.hpp"
 
 #include <string_view>
+#include <optional>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -13,7 +14,8 @@ struct ColumnPageView {
 	uint32_t row_count;
 	uint16_t encoding;
 	uint8_t compression;
-	uint32_t null_count;
+	// Delta omits this count; canonical validity and NULL payloads are still checked.
+	std::optional<uint32_t> null_count;
 	uint64_t decoded_length;
 	std::string_view bytes;
 };

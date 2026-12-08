@@ -1,5 +1,6 @@
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
+#include "duckdb/rocksdb/storage_encoding.hpp"
 #include "mbedtls_wrapper.hpp"
 
 #include <algorithm>
@@ -34,32 +35,18 @@ Hash Digest(std::string_view bytes) {
 }
 
 void UInt(string &data, uint64_t value, idx_t width) {
-	for (idx_t i = 0; i < width; ++i) {
-		data.push_back(char(value >> (i * 8)));
-	}
+	detail::AppendStorageUInt<detail::StorageByteOrder::LITTLE>(data, value, width);
 }
 
 void PutHash(string &data, const Hash &value) {
 	data.append(reinterpret_cast<const char *>(value.data()), value.size());
 }
 
-class Cursor {
+class Cursor : public detail::StorageRecordReader<detail::StorageByteOrder::LITTLE> {
 public:
-	explicit Cursor(std::string_view data) : data(data) {
-	}
-	std::string_view Take(idx_t count) {
-		Require(count <= data.size() - position, "Truncated Base metadata");
-		auto result = data.substr(position, count);
-		position += count;
-		return result;
-	}
+	using StorageRecordReader::StorageRecordReader;
 	uint64_t UInt(idx_t width) {
-		auto bytes = Take(width);
-		uint64_t result = 0;
-		for (idx_t i = 0; i < width; ++i) {
-			result |= uint64_t(uint8_t(bytes[i])) << (i * 8);
-		}
-		return result;
+		return Get(width);
 	}
 	Hash ReadHash() {
 		Hash result;
@@ -68,15 +55,9 @@ public:
 		return result;
 	}
 	void Header(std::string_view magic) {
-		Require(Take(8) == magic && UInt(2) == 1 && UInt(2) == 0, "Unknown Base metadata format or flags");
+		ReadHeader(magic, BASE_FORMAT_VERSION);
+		Require(Get(2) == 0, "Unknown Base metadata flags");
 	}
-	void End() const {
-		Require(position == data.size(), "Trailing bytes in Base metadata");
-	}
-
-private:
-	std::string_view data;
-	idx_t position = 0;
 };
 
 BaseFileOptions CheckOptions(BaseFileOptions options) {

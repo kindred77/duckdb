@@ -31,6 +31,19 @@ S4的SQL注册/catalog/DML不在本次实现范围；S3提供其可直接消费�
 
 目录同步会改动BaseFileSystem/FileSystem/LocalFileSystem公共头，需重编实际依赖闭包；只增加显式调用能力，不改变既有FileSync和MoveFile行为。验证使用新增目录/故障用例、S2及相邻原生文件控制，不因头重编自动启动full。Rocks源码不依赖这些头；扩展版本宏已从该固定依赖的目录定义中移除，后续版本切换不应再触发全库重编。
 
+## S3 复用审计与实施顺序
+
+1. 先实现Delta的YDV1列批记录、位置/身份/范围校验及按列批扫描。S1已有BE Reader、S2已有LE Cursor/列缓冲读写，先抽取共用的有界固定字节序底座，避免第三套解析器；key合同保持纯stdlib、不引入Native序列化依赖。已审计MemoryStream：可复用其原生流式/分配设施，但不能用原生TLV/host-endian字段替代既定有序key和固定文件格式。
+2. Delta头不重复存储NULL计数；共享列codec允许“未提供预期NULL计数”并自行严格校验validity及NULL槽，Base仍提供并核对精确计数。不能为Delta另写一套NULL/字符串解码。
+3. 同catalog事务域只由StorageDomain持DB/CF与提交门，事务/快照共享生命周期；不暴露裸DB作为调用方写入入口。事务ID与对象ID在首次实际需要时持久预留，先写highwater再发号，回滚/重开不复用；只读事务不因发号或收据产生无谓持久写。
+4. 事务私有不可变列批按语句保留；语句扫描固定前语句overlay，约束检查同时检查当前pending批，避免重复PK漏检。晚失败失效写入/禁止prepare，rollback释放所有owner。Prepare在提交门外完成Base/编码与资源准备，门内核对table/schema/layout版本并一次写入Delta/PK/删除/本地catalog/manifest/收据。
+5. Native Transaction/TransactionManager已审计：使用当前Context/MetaTransaction入口，写提交复用同一内部事务状态；只读完成不伪造正的持久提交版本。后端注册与SQL catalog消费仍属S4，不在此提前注册半成品SQL后端。
+6. UNKNOWN保留稳定事务ID，收据查证或将域置为需恢复状态；不得当确定失败清理可能已引用文件。S3覆盖注入的提交前/后窗口和重开，S6继续真实子进程崩溃、长期GC/维护压力验收。
+
+S3列批检查点：YDV1生产/消费、位置/生命周期/操作与列域校验、范围乘加和记录预算已实现，共用原有列页编码。初始新增5项行为RED（8个原合同通过、5个新增失败）；实现后NULL计数缺口仍能复现（31通过/1失败），修复后32项存储定向通过。S1 BE合同、Base LE文件和列codec统一使用同一有界固定字节序底座，已有golden字节/损坏用例继续通过；尚未实现的事务域、快照、原子提交和Native transaction facade不能由此计为完成。
+
+故障注入审计：vendored RocksDB的SyncPoint类及宏在NDEBUG下被禁用，不能拿Release中未执行的hook当证据。S3优先复用RocksDB现有FileSystemWrapper/FSWritableFileWrapper和composite Env能力，通过后端本地配置在测试中包装真实WAL文件Append/Sync；测试可让底层Sync成功后返回IO错误，以验证“持久但Write报告不确定”的恢复窗口。不添加返回假成功的存储分支，也不建设另一套故障/文件系统框架。
+
 ## 验收记录
 
 原始构建/测试日志保留在本机`.superpowers/sdd/storage_s2_s3/runs/`，小型验收清单在阶段完成时归档到acceptance。当前Windows i9-9900K/D盘SSD，约618GiB可用；独立migration Release build，重型-j8/link2。初始fetch未发现远端新提交，无其他cl/ninja/link进程。
