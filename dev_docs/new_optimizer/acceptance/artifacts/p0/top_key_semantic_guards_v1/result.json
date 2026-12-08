@@ -1,0 +1,346 @@
+{
+  "status": "native_top_key_semantic_guard_and_rule_boundary_matrix_passed",
+  "scope": "Native eligibility and CBO rule discovery for 39 independently expected positive/negative semantic and capacity fixtures. This validates rewrite legality, not fixed execution support for every declined native shape.",
+  "cases": [
+    {
+      "name": "ordered base",
+      "native_eligible": true
+    },
+    {
+      "name": "ordered distinct",
+      "native_eligible": true
+    },
+    {
+      "name": "single grouping set",
+      "native_eligible": true
+    },
+    {
+      "name": "multiple grouping sets",
+      "native_eligible": false
+    },
+    {
+      "name": "grouping function",
+      "native_eligible": false
+    },
+    {
+      "name": "rollup",
+      "native_eligible": false
+    },
+    {
+      "name": "having barrier",
+      "native_eligible": false
+    },
+    {
+      "name": "window barrier",
+      "native_eligible": false
+    },
+    {
+      "name": "ungrouped",
+      "native_eligible": false
+    },
+    {
+      "name": "aggregate leading order",
+      "native_eligible": false
+    },
+    {
+      "name": "throwing projection",
+      "native_eligible": false
+    },
+    {
+      "name": "throwing decimal sum",
+      "native_eligible": false
+    },
+    {
+      "name": "throwing histogram",
+      "native_eligible": false
+    },
+    {
+      "name": "volatile argument",
+      "native_eligible": false
+    },
+    {
+      "name": "volatile filter",
+      "native_eligible": false
+    },
+    {
+      "name": "volatile grouping",
+      "native_eligible": false
+    },
+    {
+      "name": "unsupported interval",
+      "native_eligible": false
+    },
+    {
+      "name": "nonexact derived key",
+      "native_eligible": false
+    },
+    {
+      "name": "direct floating key",
+      "native_eligible": true
+    },
+    {
+      "name": "derived exact input",
+      "native_eligible": true
+    },
+    {
+      "name": "unordered plain",
+      "native_eligible": true
+    },
+    {
+      "name": "unordered distinct",
+      "native_eligible": false
+    },
+    {
+      "name": "unordered volatile projection",
+      "native_eligible": false
+    },
+    {
+      "name": "unordered throwing projection",
+      "native_eligible": false
+    },
+    {
+      "name": "unordered volatile argument",
+      "native_eligible": false
+    },
+    {
+      "name": "runtime offset",
+      "native_eligible": false
+    },
+    {
+      "name": "percentage limit",
+      "native_eligible": false
+    },
+    {
+      "name": "offset only",
+      "native_eligible": false
+    },
+    {
+      "name": "unordered nested key",
+      "native_eligible": true
+    },
+    {
+      "name": "unordered unsupported interval",
+      "native_eligible": false
+    },
+    {
+      "name": "unordered throwing aggregate",
+      "native_eligible": false
+    },
+    {
+      "name": "unordered grouping sets",
+      "native_eligible": false
+    },
+    {
+      "name": "unordered ungrouped",
+      "native_eligible": false
+    },
+    {
+      "name": "zero key capacity",
+      "native_eligible": false
+    },
+    {
+      "name": "maximum key capacity",
+      "native_eligible": true
+    },
+    {
+      "name": "excess key capacity",
+      "native_eligible": false
+    },
+    {
+      "name": "maximum with offset",
+      "native_eligible": true
+    },
+    {
+      "name": "excess with offset",
+      "native_eligible": false
+    },
+    {
+      "name": "overflowing offset",
+      "native_eligible": false
+    }
+  ],
+  "counts": {
+    "cases": 39,
+    "eligible": 9,
+    "declined": 30,
+    "zero_disabled_full_sections": 117,
+    "full_mode_candidates": 9
+  },
+  "checks": [
+    "Native preflight agrees with independently expected guard result in every mode",
+    "CBO zero-budget and disabled-rule discovery generates no candidates or Memo mutation",
+    "Normal discovery generates exactly one pure complete-root candidate per eligible fixture",
+    "All original expression alternatives survive, exploration converges without another version change",
+    "Memo import and exploration do not advance seeded RNG; native preflight and CBO probing do not advance sequence",
+    "Only eligible fixtures assert CBO front-door admission; e.g. percentage LIMIT remains a rule rejection, not a new streaming implementation"
+  ],
+  "actual_verification": {
+    "checks": {
+      "native_top_key": {
+        "command": [
+          "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/group_by_top_key*.test"
+        ],
+        "pid": 3103637,
+        "exit_code": 0,
+        "elapsed_seconds": 7.69,
+        "summaries": [
+          "ran tests: 12 passed, 0 skipped in 7s"
+        ]
+      },
+      "native_topn": {
+        "command": [
+          "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/topn.test,test/optimizer/issue_topn_window_elimination_cte_mixed_partition_types.test,test/optimizer/topn/complex_top_n.test,test/optimizer/topn/topn_optimizer.test,test/optimizer/topn_window_elimination_filter_above_null.test,test/optimizer/topn_window_elimination_group_stats.test,test/optimizer/topn_window_elimination_join_window_column.test,test/optimizer/topn_window_elimination_late_materialization_scan.test,test/optimizer/topn_window_elimination_nearest_setop.test,test/optimizer/topn_window_elimination_negative_zero.test,test/sql/explain/order_by_topn_explain_fqn.test,test/sql/optimizer/topn_window_elimination_argument_order.test,test/sql/optimizer/topn_window_elimination_computed_filter.test,test/sql/optimizer/topn_window_elimination_late_materialization.test,test/sql/optimizer/topn_window_elimination_max_n.test,test/sql/optimizer/topn_window_elimination_multiplicity.test,test/sql/optimizer/topn_window_elimination_nullable_order.test,test/sql/optimizer/topn_window_set_elimination.test,test/sql/order/top_n_issue_21623.test,test/sql/order/top_n_limit_zero.test,test/sql/order/top_n_nulls.test,test/sql/sql_export/aggregate_topn_rewrites.test,test/sql/storage/read_duckdb/read_duckdb_top_n.test,test/sql/topn/test_top_n.test,test/sql/topn/test_top_n_distinct_row_group_pruner.test,test/sql/topn/test_top_n_lists.test,test/sql/topn/test_top_n_medium.test,test/sql/topn/test_top_n_nested_struct.test,test/sql/topn/test_top_n_non_constant_offset_row_group_pruner.test,test/sql/topn/test_top_n_nulls_first.test,test/sql/topn/test_top_n_nulls_first_offset_row_group_pruner.test,test/sql/topn/test_top_n_nulls_first_row_group_reorderer_edge_cases.test,test/sql/topn/test_top_n_nulls_row_group_pruner.test,test/sql/topn/test_top_n_nulls_row_group_pruner_extensive.test,test/sql/topn/test_top_n_nulls_small.test,test/sql/topn/test_top_n_offset_no_limit_pruner.test,test/sql/topn/test_top_n_payload_compaction.test,test/sql/topn/test_top_n_row_group_pruner_deletes.test,test/sql/topn/test_top_n_row_group_pruner_reverted_append.test,test/sql/topn/test_top_n_row_group_pruner_stale_bounds.test,test/sql/topn/test_top_n_structs.test,test/sql/topn/test_top_n_tied_row_group_limit_pruner.test,test/sql/topn/test_top_n_unnest_row_group_pruner.test,test/sql/topn/test_top_n_wide_decimal_row_group_pruner.test,test/sql/topn/test_top_n_window_row_group_pruner.test,test/sql/topn/top_n_materialization.test,test/sql/topn/top_n_pruning.test,test/sql/topn/top_n_pruning_read_ahead.test,test/sql/topn/topn_dynamic_filter_cast.test,test/sql/topn/topn_nulls_first.test,test/sql/topn/tpcds_q14_topn.test,test/sql/topn/tpcds_q59_topn.test"
+        ],
+        "pid": 3105848,
+        "exit_code": 0,
+        "elapsed_seconds": 16.51,
+        "summaries": [
+          "ran tests: 52 passed, 0 skipped in 16s"
+        ]
+      },
+      "runtime_filter_controls": {
+        "command": [
+          "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[runtime_filter_input]"
+        ],
+        "pid": 3115022,
+        "exit_code": 0,
+        "elapsed_seconds": 0.79,
+        "summaries": [
+          "ran tests: 5 passed, 0 skipped in 1s"
+        ]
+      },
+      "topn_warnings": {
+        "command": [
+          "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/topn.test",
+          "--test-config",
+          "test/configs/warnings_as_errors.json"
+        ],
+        "pid": 3115824,
+        "exit_code": 0,
+        "elapsed_seconds": 0.99,
+        "summaries": [
+          "ran tests: 1 passed, 0 skipped in 1s"
+        ]
+      },
+      "topn_disabled": {
+        "command": [
+          "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/topn.test",
+          "--test-config",
+          "test/configs/disable_optimizer.json"
+        ],
+        "pid": 3116413,
+        "exit_code": 0,
+        "elapsed_seconds": 1.09,
+        "summaries": [
+          "ran tests: 1 passed, 0 skipped in 1s"
+        ]
+      },
+      "workers": {
+        "command": [
+          "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo]"
+        ],
+        "pid": 3117103,
+        "exit_code": 0,
+        "elapsed_seconds": 78.41,
+        "summaries": [
+          "ran tests: 429 passed, 0 skipped in 78s"
+        ]
+      }
+    },
+    "build": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "all",
+        "-j1"
+      ],
+      "before_cpu_c": 49.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 47.0
+    },
+    "affinity": [
+      0,
+      1
+    ],
+    "sources_unchanged": true,
+    "runtimes_unchanged": true,
+    "driver_unchanged": true,
+    "affinity_unchanged": true,
+    "all_planned_checks_completed": true
+  },
+  "source_sha256": {
+    "test/optimizer/cbo_top_key_filter.cpp": "c59cbc4266029f43289787c257050d5ef8a316ef64fc8dd96f088e846b71ba78"
+  },
+  "baseline_commit": "eff540721a145ce83ed64bf79b270ca7ffd4d738",
+  "fixture_corrections": [
+    "Initial test compile used QueryResult.GetValue, which does not exist; fixed using Collection row access. No product RED claimed.",
+    "Static inspection identified percentage LIMIT as a deliberate streaming-recipe rejection; only eligible guards require whole-plan admission. Raw Memo rule-rejection checks still execute for every declined fixture."
+  ],
+  "remaining": [
+    "Actual cancellation/error recovery of the same fixed graph",
+    "Further parameter/Catalog/entrypoint/resource/platform and full native-family coverage",
+    "Measured pruning benefit and ranking calibration",
+    "Full default/slow/config/vector and release/dependency gates at final product epoch",
+    "All P0-P4 and workpackages 1-10 remain open; default CBO switch excluded"
+  ],
+  "materials": {
+    "build/green_build.log": "cba5acd67b6b64e28fef7ccbb669d0bcf69b8d8d8ac53812edbc84a3baac540e",
+    "build/green_build_result.json": "8bab716788d921164615d87599ca1bdabc26a38e607e02bf3f71eb058448102c",
+    "build/green_build_temperatures.jsonl": "fb3d69032bd7e0025438fa4de21d0338bb270142cad6c3f00d0dfbc59c1fabe0",
+    "fixture_compile_error.log": "a3662ff9f3ab26455c02816d269310e7a0b0987a189d7d82efea321415da31c1",
+    "seal.py": "98569a05c34e1227bfd42d367fa7e4d69b545cd8ff2bcf87bfe1cd668d5cf7e4",
+    "verification/driver.py": "bf5ffef69b4725bc1042a423e3295332d731a1f729fbf4670f6ee649238006b2",
+    "verification/native_top_key.log": "884805aeb2b75c854ed2ceec3f2964965f9ad97f6cf3a21b126ad60788496c1d",
+    "verification/native_topn.log": "a38292348bc49b22cf45e51277b317522fc4ce1f510ec1357d94da6ac593a15b",
+    "verification/runtime_filter_controls.log": "e051a05e64544c194f0dc09cfe5e7eb211a6cd775050617bf819a0adc90cdf9a",
+    "verification/summary.json": "0a7a7dc22346d7839dd08d087699eabdf807fbbfc215a9112c9a4072d1848501",
+    "verification/topn_disabled.log": "6f97e1cd9e5ba631845055c4cc96df3955a9624c31fc819e4ffe51fa3e811f19",
+    "verification/topn_warnings.log": "553a7b4cafd777c230000649b894b300a607f1219a52215ce36c255dff1e8d5c",
+    "verification/workers.log": "af3ca6e63c7a36e0cc5db587fa9860286935b01d0e799528d54b1b19f496f2cf"
+  }
+}

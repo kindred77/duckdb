@@ -39,6 +39,10 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
+#include <atomic>
+#include <exception>
+#include <thread>
+
 using namespace duckdb;
 
 namespace {
@@ -1412,10 +1416,14 @@ Value MatrixPoison(const LogicalType &type, OrderType direction) {
 }
 
 using TopKeyMatrixInputBuilder = std::function<unique_ptr<LogicalOperator>(Connection &, shared_ptr<Binder> &)>;
+using TopKeyMatrixExecutionProbe =
+    std::function<void(idx_t, PreparedStatement &, const vector<vector<shared_ptr<DynamicFilterData>>> &,
+                       const vector<optional_ptr<PhysicalOperator>> &)>;
 
 void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, idx_t threads, bool require_dynamic,
                        bool require_nondynamic, bool expect_top_key, const TopKeyMatrixInputBuilder &build_input = {},
-                       const string &full_group_oracle = {}, idx_t expected_key_limit = 4) {
+                       const string &full_group_oracle = {}, idx_t expected_key_limit = 4,
+                       const TopKeyMatrixExecutionProbe &before_execute = {}) {
 	auto expected = oracle.Query(full_group_oracle.empty() ? sql : full_group_oracle);
 	REQUIRE_NO_FAIL(*expected);
 	REQUIRE(expected->Collection().Count() > 0);
@@ -1624,6 +1632,9 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 	}
 	con.Commit();
 	for (idx_t plan = 0; plan < prepared.size(); plan++) {
+		if (before_execute) {
+			before_execute(plan, *prepared[plan], fresh, roots);
+		}
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
 			CAPTURE(plan, repeat);
 			for (idx_t i = 0; i < fresh[plan].size(); i++) {
@@ -2714,3 +2725,329 @@ TEST_CASE("Generated unordered grouped LIMIT roots retain complete groups under 
 		}
 	}
 }
+
+TEST_CASE("CBO TopKey root exploration respects native semantic guards and key capacity boundaries",
+          "[cbo][cbo_top_key_state][cbo_top_key_guards]") {
+	struct GuardCase {
+		string name;
+		string sql;
+		bool eligible;
+		bool override_topn = false;
+		idx_t limit = 3;
+		idx_t offset = 0;
+	};
+	const string base = "SELECT k,count(*) FROM guard_source GROUP BY k ORDER BY k LIMIT 3";
+	const vector<GuardCase> cases {
+	    {"ordered base", base, true},
+	    {"ordered distinct", "SELECT k FROM guard_source GROUP BY k ORDER BY k LIMIT 3", true},
+	    {"single grouping set",
+	     "SELECT k,g,count(*) FROM guard_source GROUP BY GROUPING SETS ((k,g)) ORDER BY k,g LIMIT 3", true},
+	    {"multiple grouping sets",
+	     "SELECT k,g,count(*) FROM guard_source GROUP BY GROUPING SETS ((k),(g)) ORDER BY k,g LIMIT 3", false},
+	    {"grouping function", "SELECT k,GROUPING(k),count(*) FROM guard_source GROUP BY k ORDER BY k LIMIT 3", false},
+	    {"rollup", "SELECT k,count(*) FROM guard_source GROUP BY ROLLUP(k) ORDER BY k LIMIT 3", false},
+	    {"having barrier", "SELECT k,count(*) FROM guard_source GROUP BY k HAVING count(*)>3 ORDER BY k LIMIT 3",
+	     false},
+	    {"window barrier", "SELECT k,count(*),count(*) OVER () FROM guard_source GROUP BY k ORDER BY k LIMIT 3", false},
+	    {"ungrouped", "SELECT count(*) c FROM guard_source ORDER BY c LIMIT 3", false},
+	    {"aggregate leading order", "SELECT k,count(*) c FROM guard_source GROUP BY k ORDER BY c DESC,k LIMIT 3",
+	     false},
+	    {"throwing projection", "SELECT k,sum(v)::TINYINT FROM guard_source GROUP BY k ORDER BY k LIMIT 3", false},
+	    {"throwing decimal sum", "SELECT k,sum(x) FROM guard_source GROUP BY k ORDER BY k LIMIT 3", false},
+	    {"throwing histogram", "SELECT k,histogram_exact(v,[1]) FROM guard_source GROUP BY k ORDER BY k LIMIT 3",
+	     false},
+	    {"volatile argument", "SELECT k,count(nextval('guard_seq')) FROM guard_source GROUP BY k ORDER BY k LIMIT 3",
+	     false},
+	    {"volatile filter",
+	     "SELECT k,count(*) FILTER (WHERE random()>0) FROM guard_source GROUP BY k ORDER BY k LIMIT 3", false},
+	    {"volatile grouping",
+	     "SELECT nextval('guard_seq') key,count(*) FROM guard_source GROUP BY key ORDER BY key LIMIT 3", false},
+	    {"unsupported interval", "SELECT iv,count(*) FROM guard_source GROUP BY iv ORDER BY iv LIMIT 3", false},
+	    {"nonexact derived key", "SELECT d,count(*) FROM guard_source GROUP BY d ORDER BY d/7 LIMIT 3", false},
+	    {"direct floating key", "SELECT d,count(*) FROM guard_source GROUP BY d ORDER BY d LIMIT 3", true},
+	    {"derived exact input", "SELECT k,count(*) FROM guard_source GROUP BY k ORDER BY k::DOUBLE/7 LIMIT 3", true},
+	    {"unordered plain", "SELECT k,count(*) FROM guard_source GROUP BY k LIMIT 3", true},
+	    {"unordered distinct", "SELECT k FROM guard_source GROUP BY k LIMIT 3", false},
+	    {"unordered volatile projection", "SELECT nextval('guard_seq'),count(*) FROM guard_source GROUP BY k LIMIT 3",
+	     false},
+	    {"unordered throwing projection", "SELECT k::TINYINT,count(*) FROM guard_source GROUP BY k LIMIT 3", false},
+	    {"unordered volatile argument", "SELECT k,count(nextval('guard_seq')) FROM guard_source GROUP BY k LIMIT 3",
+	     false},
+	    {"runtime offset", "SELECT k,count(*) FROM guard_source GROUP BY k LIMIT 3 OFFSET (random()*0+2)::INTEGER",
+	     false},
+	    {"percentage limit", "SELECT k,count(*) FROM guard_source GROUP BY k LIMIT 3%", false},
+	    {"offset only", "SELECT k,count(*) FROM guard_source GROUP BY k OFFSET 2", false},
+	    {"unordered nested key", "SELECT l,count(*) FROM guard_source GROUP BY l LIMIT 3", true},
+	    {"unordered unsupported interval", "SELECT iv,count(*) FROM guard_source GROUP BY iv LIMIT 3", false},
+	    {"unordered throwing aggregate", "SELECT k,sum(x) FROM guard_source GROUP BY k LIMIT 3", false},
+	    {"unordered grouping sets", "SELECT k,g,count(*) FROM guard_source GROUP BY GROUPING SETS ((k),(g)) LIMIT 3",
+	     false},
+	    {"unordered ungrouped", "SELECT count(*) FROM guard_source LIMIT 3", false},
+	    {"zero key capacity", base, false, true, 0, 0},
+	    {"maximum key capacity", base, true, true, 10000, 0},
+	    {"excess key capacity", base, false, true, 10001, 0},
+	    {"maximum with offset", base, true, true, 9999, 1},
+	    {"excess with offset", base, false, true, 9999, 2},
+	    {"overflowing offset", base, false, true, 3, NumericLimits<idx_t>::Maximum()}};
+	for (auto &entry : cases) {
+		for (idx_t mode : {idx_t(0), idx_t(1), idx_t(2)}) {
+			DYNAMIC_SECTION(entry.name << " mode=" << mode) {
+				CAPTURE(entry.name, entry.sql, mode);
+				DuckDB db(nullptr);
+				Connection con(db);
+				REQUIRE_NO_FAIL(con.Query("SET threads=1; SET external_threads=1; SET debug_enable_cbo=false; "
+				                          "SET disabled_optimizers='compressed_materialization'; "
+				                          "CREATE SEQUENCE guard_seq; "
+				                          "CREATE TABLE guard_source AS SELECT (i%1000)::BIGINT k,(i%7)::BIGINT g, "
+				                          "i::BIGINT v,(i%1000)::DOUBLE d,[i%5,NULL] l, "
+				                          "CASE WHEN i%2=0 THEN '50000000000000000000000000000000000'::DECIMAL(38,0) "
+				                          "ELSE '-50000000000000000000000000000000000'::DECIMAL(38,0) END x, "
+				                          "INTERVAL (i%7) DAY iv FROM range(5000) r(i)"));
+				con.BeginTransaction();
+				{
+					auto bind = [&](shared_ptr<Binder> &binder) {
+						auto plan = BindRuleTopN(con, binder, entry.sql);
+						if (entry.override_topn) {
+							auto &topn = FindUnaryTopNOwner(plan)->Cast<LogicalTopN>();
+							topn.limit = entry.limit;
+							topn.offset = entry.offset;
+						}
+						return plan;
+					};
+					auto count_keys = [](const LogicalOperator &root) {
+						idx_t count = 0;
+						vector<reference<const LogicalOperator>> nodes {root};
+						while (!nodes.empty()) {
+							auto &node = nodes.back().get();
+							nodes.pop_back();
+							count += node.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER;
+							for (auto &child : node.children) {
+								nodes.push_back(*child);
+							}
+						}
+						return count;
+					};
+					shared_ptr<Binder> native_binder;
+					auto native = bind(native_binder);
+					Optimizer native_optimizer(*native_binder, *con.context);
+					GroupByTopKey legacy(native_optimizer);
+					native = legacy.Optimize(std::move(native));
+					REQUIRE(count_keys(*native) == (entry.eligible ? 1 : 0));
+					shared_ptr<Binder> binder;
+					auto logical = bind(binder);
+					REQUIRE(count_keys(*logical) == 0);
+					if (entry.eligible) {
+						REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+					}
+					RandomEngine expected_rng(123);
+					RandomEngine::Get(*con.context).SetSeed(123);
+					Memo memo;
+					memo.InsertLogicalPlan(std::move(logical));
+					vector<pair<GroupExpressionId, GroupId>> seeds;
+					for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+						auto expression = GroupExpressionId(i);
+						seeds.emplace_back(expression, memo.GetExpressionGroup(expression));
+					}
+					auto version = memo.GetVersion();
+					SearchBudget budget(*con.context, mode == 0 ? 0 : 1000000);
+					NativeRuleRegistry registry;
+					RegisterNativeTopNRules(registry);
+					NativeRulePolicy policy;
+					policy.disabled.insert(OptimizerType::TOP_N);
+					if (mode == 1) {
+						policy.disabled.insert(OptimizerType::GROUP_BY_TOP_KEY);
+					}
+					Optimizer optimizer(*binder, *con.context);
+					NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+					auto status = rules.Explore();
+					REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() ==
+					        expected_rng.NextRandomInteger64());
+					if (mode) {
+						REQUIRE(status == SchedulerResult::COMPLETED);
+					}
+					const idx_t expected = entry.eligible && mode == 2 ? 1 : 0;
+					REQUIRE(rules.GetCandidateRecords().size() == expected);
+					idx_t keys = 0;
+					for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+						auto &op = memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator();
+						if (op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+							keys++;
+							REQUIRE_FALSE(op.Cast<LogicalTopKeyFilter>().dynamic_filter);
+						}
+					}
+					REQUIRE(keys == expected);
+					for (auto &seed : seeds) {
+						auto alternatives = memo.GetGroupExpressions(seed.second);
+						REQUIRE(std::find(alternatives.begin(), alternatives.end(), seed.first) != alternatives.end());
+					}
+					if (!expected) {
+						REQUIRE(memo.GetVersion() == version);
+					}
+					if (!mode) {
+						REQUIRE(budget.GetConsumedWork() == 0);
+					} else {
+						auto after = memo.GetVersion();
+						REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+						REQUIRE(memo.GetVersion() == after);
+						REQUIRE(rules.GetCandidateRecords().size() == expected);
+					}
+				}
+				con.Rollback();
+				auto sequence = con.Query("SELECT nextval('guard_seq')");
+				REQUIRE_NO_FAIL(*sequence);
+				REQUIRE(sequence->Collection().Count() == 1);
+				REQUIRE(sequence->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == 1);
+			}
+		}
+	}
+}
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("CBO fixed TopKey roots recover after cancellation witnessed beyond an updated native boundary",
+          "[cbo][cbo_top_key_state][cbo_top_key_cancel]") {
+	for (bool generated : {false, true}) {
+		for (idx_t threads : {idx_t(1), idx_t(2)}) {
+			DYNAMIC_SECTION("generated=" << generated << " threads=" << threads) {
+				CAPTURE(generated, threads);
+				DuckDB db(nullptr);
+				DuckDB oracle_db(nullptr);
+				Connection con(db);
+				Connection oracle(oracle_db);
+				REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(threads) +
+				                          "; SET external_threads=1; SET debug_enable_cbo=false; "
+				                          "SET disabled_optimizers='compressed_materialization'; "
+				                          "SET max_execution_time=10000"));
+				REQUIRE_NO_FAIL(oracle.Query("SET threads=1; SET external_threads=1; SET debug_enable_cbo=false; "
+				                             "SET disabled_optimizers='compressed_materialization,group_by_top_key'; "
+				                             "SET max_execution_time=10000"));
+				const string setup = "CREATE TABLE cbo_top_key_source AS SELECT ((i*37)%10000)::BIGINT k, "
+				                     "i::BIGINT v FROM range(1000000) r(i)";
+				REQUIRE_NO_FAIL(con.Query(setup));
+				REQUIRE_NO_FAIL(oracle.Query(setup));
+				REQUIRE(TaskScheduler::GetScheduler(*con.context).NumberOfThreads() == threads);
+				const string sql = "SELECT k,count(*) n,sum(v) s FROM cbo_top_key_source GROUP BY k "
+				                   "ORDER BY k LIMIT 3 OFFSET 1";
+				TopKeyMatrixInputBuilder input;
+				if (generated) {
+					input = [&](Connection &connection, shared_ptr<Binder> &binder) {
+						auto logical = BindRuleTopN(connection, binder, sql);
+						Memo source;
+						auto root = source.InsertLogicalPlan(std::move(logical));
+						SearchBudget budget(*connection.context, 1000000);
+						auto binding = FindTopKeyRuleBinding(source, budget);
+						vector<idx_t> mapping;
+						auto candidate =
+						    NativeCandidatePlan::CreateTopKeyRewrite(source, binding, budget, *binder, mapping);
+						REQUIRE(candidate);
+						auto insertion = source.InsertEquivalentPlan(binding.group, std::move(*candidate), mapping);
+						REQUIRE(insertion);
+						return NativeRuleFragment::ExtractLogicalPlan(
+						    source, root,
+						    [&](GroupId group) {
+							    return source.ResolveGroup(group) == source.ResolveGroup(binding.group)
+							               ? insertion->expression
+							               : source.GetRepresentativeExpressionId(group);
+						    },
+						    budget, *binder);
+					};
+				}
+				idx_t cancellations = 0;
+				auto cancel = [&](idx_t plan, PreparedStatement &prepared,
+				                  const vector<vector<shared_ptr<DynamicFilterData>>> &fresh,
+				                  const vector<optional_ptr<PhysicalOperator>> &roots) {
+					CAPTURE(plan);
+					REQUIRE(fresh[plan].size() == 2);
+					REQUIRE(fresh[plan][0]);
+					REQUIRE(fresh[plan][1]);
+					auto snapshot = [](const shared_ptr<DynamicFilterData> &data) {
+						annotated_lock_guard<annotated_shared_mutex> lock(data->lock);
+						return make_pair(data->initialized.load(), data->constant);
+					};
+					bool interrupted = false;
+					for (idx_t attempt = 0; attempt < 3 && !interrupted; attempt++) {
+						CAPTURE(attempt);
+						vector<vector<pair<bool, Value>>> other_before(fresh.size());
+						for (idx_t other = 0; other < fresh.size(); other++) {
+							for (auto &state : fresh[other]) {
+								other_before[other].push_back(state ? snapshot(state) : make_pair(false, Value()));
+							}
+						}
+						const auto poison = Value::BIGINT(-1);
+						for (auto &state : fresh[plan]) {
+							state->SetValue(poison);
+						}
+						std::atomic<bool> ready {false}, finished {false}, witnessed {false};
+						std::exception_ptr worker_error;
+						auto &config = ClientConfig::GetConfig(*con.context);
+						auto previous_collector = config.get_result_collector;
+						idx_t collections = 0;
+						config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+							REQUIRE(&data.physical_plan->Root() == roots[plan].get());
+							collections++;
+							return PhysicalResultCollector::GetResultCollector(context, data);
+						};
+						std::thread interrupter([&]() {
+							ready.store(true);
+							try {
+								while (!finished.load()) {
+									auto boundary = snapshot(fresh[plan][1]);
+									if (boundary.first && !Value::NotDistinctFrom(boundary.second, poison)) {
+										witnessed.store(true);
+										con.Interrupt();
+										break;
+									}
+									std::this_thread::yield();
+								}
+							} catch (...) {
+								worker_error = std::current_exception();
+							}
+						});
+						while (!ready.load()) {
+							std::this_thread::yield();
+						}
+						unique_ptr<QueryResult> result;
+						try {
+							result = prepared.Execute();
+						} catch (...) {
+							finished.store(true);
+							interrupter.join();
+							config.get_result_collector = previous_collector;
+							throw;
+						}
+						finished.store(true);
+						interrupter.join();
+						config.get_result_collector = previous_collector;
+						if (worker_error) {
+							std::rethrow_exception(worker_error);
+						}
+						REQUIRE(collections == 1);
+						if (result->HasError()) {
+							REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
+							REQUIRE(result->GetError().find(InterruptException::INTERRUPT_MESSAGE) != string::npos);
+							REQUIRE(witnessed.load());
+							interrupted = true;
+							cancellations++;
+						}
+						for (idx_t other = 0; other < fresh.size(); other++) {
+							if (other == plan) {
+								continue;
+							}
+							for (idx_t state = 0; state < fresh[other].size(); state++) {
+								if (fresh[other][state]) {
+									auto after = snapshot(fresh[other][state]);
+									REQUIRE(after.first == other_before[other][state].first);
+									REQUIRE(Value::NotDistinctFrom(after.second, other_before[other][state].second));
+								}
+							}
+						}
+					}
+					REQUIRE(interrupted);
+				};
+				CheckTopKeyMatrix(con, oracle, sql, threads, true, false, true, input, {}, 4, cancel);
+				REQUIRE(cancellations == 2);
+			}
+		}
+	}
+}
+
+#endif
