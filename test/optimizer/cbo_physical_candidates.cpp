@@ -348,7 +348,7 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction", "[cbo]
 			REQUIRE(properties.Satisfies(required, LocalTopology()));
 			REQUIRE(properties.order.keys.empty());
 			for (idx_t child = 0; child < 2; child++) {
-				auto request = candidate.child_request(child, required, {});
+				auto request = candidate.child_request(child, OptimizationContextKey {GroupId(), required}, {});
 				REQUIRE(request.required.columns.size() == 1);
 				REQUIRE(request.required.order.keys.empty());
 			}
@@ -603,7 +603,7 @@ TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo
 		if (provider.GetRecipe(candidate.implementation).implementation != NativePhysicalImplementation::PROJECTION) {
 			continue;
 		}
-		auto child_request = candidate.child_request(0, required, {});
+		auto child_request = candidate.child_request(0, OptimizationContextKey {GroupId(), required}, {});
 		REQUIRE(child_request.required.order.keys.size() == 1);
 		REQUIRE(child_request.required.order.keys[0].slot == 1);
 		DerivedProperties child;
@@ -827,7 +827,9 @@ TEST_CASE("CBO native projection registration work grows linearly with column co
 		auto candidates = provider.GetCandidates(group, required, {}, budget);
 		REQUIRE(candidates.complete);
 		REQUIRE(candidates.candidates.size() == 1);
-		REQUIRE(candidates.candidates[0].child_request(0, required, {}).required.columns.size() == columns);
+		REQUIRE(candidates.candidates[0]
+		            .child_request(0, OptimizationContextKey {GroupId(), required}, {})
+		            .required.columns.size() == columns);
 		work.push_back(budget.GetConsumedWork());
 	}
 	REQUIRE(work[0] > 0);
@@ -971,8 +973,10 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 		for (auto &candidate : constrained.candidates) {
 			REQUIRE(provider.GetRecipe(candidate.implementation).implementation ==
 			        NativePhysicalImplementation::NESTED_LOOP_JOIN);
-			REQUIRE(candidate.child_request(0, required, {}).required.single_source);
-			REQUIRE_FALSE(candidate.child_request(1, required, {}).required.single_source);
+			REQUIRE(
+			    candidate.child_request(0, OptimizationContextKey {GroupId(), required}, {}).required.single_source);
+			REQUIRE_FALSE(
+			    candidate.child_request(1, OptimizationContextKey {GroupId(), required}, {}).required.single_source);
 		}
 	}
 	con.Rollback();
@@ -3736,10 +3740,10 @@ private:
 		for (auto &candidate : candidates) {
 			auto children = candidate.children;
 			auto request = candidate.child_request;
-			candidate.child_request = [this, children,
-			                           request](idx_t index, const RequiredProperties &required,
-			                                    const vector<reference<const DerivedProperties>> &previous) {
-				auto result = request(index, required, previous);
+			candidate.child_request = [this, children, request](idx_t index, const OptimizationContextKey &context_key,
+			                                                    const vector<shared_ptr<const CostContext>> &previous) {
+				const auto &required = context_key.required;
+				auto result = request(index, context_key, previous);
 				auto expression = memo.GetRepresentativeExpressionId(children[index]);
 				if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_SAMPLE) {
 					result.required.native_source_batch_index = false;

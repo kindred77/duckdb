@@ -1,6 +1,6 @@
 # S0 接口与生命周期合同
 
-> 2026-12-08 A0 更新：[框架目标合同](gporca_alignment_a0.md)规定核心职责、状态和适配例外，并优先于下文旧实现描述。Memo 统一保存逻辑/物理优化表达式；Group 注册请求，OptimizationContext 保存 plan/relational 要求、阶段及统计上下文；CostContext 固定表达式、请求号、具体子成本上下文、配方、派生属性/统计/成本及剪枝状态。Engine 按阶段创建根请求，typed Job 负责探索、实现、优化和等待/恢复，最终沿固定子选择抽取。下文现有 callback/provider/BestPlan API 作为迁移资产保留，尚未完成新合同实现；具体签名须随 A1–A4 切片更新。
+> 2026-12-08 A0 更新：[框架目标合同](gporca_alignment_a0.md)规定核心职责、状态和适配例外，并优先于下文旧实现描述。Memo 统一保存逻辑/物理优化表达式；Group 注册请求，OptimizationContext 保存 plan/relational 要求、阶段及统计上下文；CostContext 固定表达式、请求号、具体子成本上下文、配方、派生属性/统计/成本及剪枝状态。Engine 按阶段创建根请求，typed Job 负责探索、实现、优化和等待/恢复，最终沿固定子选择抽取。下文现有 callback/provider/CostContext API 作为迁移资产保留，尚未完成新合同实现；具体签名须随 A1–A4 切片更新。
 
 - 日期：2026-12-04；分支：`cbo_20261204`
 - 状态：S0 合同及 S1 Memo 已验收；S2 预算/调度首个切片已实现，规则/搜索/物理计划合同仍须在 S2–S5 逐项验收。
@@ -109,7 +109,7 @@ S1 的实际声明、Merge 原始 slot 坐标、canonical 物化及只读表达�
 
 `NativeRuleAdapter::NormalizeInput` 接收 mandatory lowering 和 pre hook 之后的独占新输入，先做 secure view 统计权限分析，再调用原生 ExpressionRewriter/ConstantOrNullSimplification。它不调用整套旧 optimizer，不占可选预算；其固定输入遍历计 mandatory 工作。不得将此新输入分析当作 post hook 后放宽既有统计边界权限的工具。
 
-S2 已提供搜索结束后的整查询固定逻辑抽取：`NativeRuleFragment::ExtractLogicalPlan(memo, root_or_binding, ..., budget, binder)`。选择回调返回显式表达式 ID，默认代表为 O(1) 读取；最终抽取计 mandatory 工作，不重置可选配额。非恒等根输出布局由当前 Binder 分配 TableIndex 的显式投影恢复。该接口不负责成本选优；后续 BestPlan 必须提供固定 child binding。
+S2 已提供搜索结束后的整查询固定逻辑抽取：`NativeRuleFragment::ExtractLogicalPlan(memo, root_or_binding, ..., budget, binder)`。选择回调返回显式表达式 ID，默认代表为 O(1) 读取；最终抽取计 mandatory 工作，不重置可选配额。非恒等根输出布局由当前 Binder 分配 TableIndex 的显式投影恢复。该接口不负责成本选优；后续 CostContext 必须提供固定 child binding。
 
 S2 已扩充 aggregate/order/limit 的节点级快照。分组集合、分组函数、输入顺序/validity、排序方向/NULL 和 projection map、limit/offset/percentage/expression 及 unpruned offset 分别保留；估计和复制的统计不作为语义等价证据。复制全部使用原生字段和表达式服务。
 

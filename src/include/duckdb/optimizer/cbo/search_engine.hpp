@@ -27,6 +27,32 @@ struct SearchEnvironment {
 	bool operator==(const SearchEnvironment &other) const;
 };
 
+struct RequiredRelationalProperties {
+	vector<PropertyColumn> statistics_columns;
+	bool operator==(const RequiredRelationalProperties &other) const;
+};
+
+struct StatisticsContextInput {
+	shared_ptr<const NativeStatisticsSnapshot> selected;
+	shared_ptr<const NativeStatisticsSnapshot> baseline;
+	idx_t depth = 1;
+	bool operator==(const StatisticsContextInput &other) const;
+};
+
+struct CTEStatisticsInput {
+	TableIndex cte;
+	shared_ptr<const NativeStatisticsSnapshot> selected;
+	shared_ptr<const NativeStatisticsSnapshot> baseline;
+	bool operator==(const CTEStatisticsInput &other) const;
+};
+
+struct OptimizationInputs {
+	RequiredRelationalProperties relational;
+	vector<StatisticsContextInput> outer_statistics;
+	vector<CTEStatisticsInput> cte_statistics;
+	bool operator==(const OptimizationInputs &other) const;
+};
+
 struct OptimizationContextKey {
 	GroupId group;
 	RequiredProperties required;
@@ -34,6 +60,7 @@ struct OptimizationContextKey {
 	idx_t implementations = 0;
 	SearchEnvironment environment;
 	SearchStageId stage = SearchStageId(0);
+	OptimizationInputs inputs;
 	bool operator==(const OptimizationContextKey &other) const;
 };
 
@@ -74,6 +101,7 @@ struct ChildOptimizationRequest {
 	}
 	RequiredProperties required;
 	optional<SearchEnvironment> environment;
+	optional<OptimizationInputs> inputs;
 };
 
 struct FinalizedCandidate {
@@ -94,11 +122,11 @@ struct SearchCandidate {
 	vector<GroupId> children;
 	CostInput cost;
 	//! Freeze the selected child-dependent recipe before validating properties or comparing costs.
-	std::function<optional<FinalizedCandidate>(const RequiredProperties &, const SearchEnvironment &,
+	std::function<optional<FinalizedCandidate>(const OptimizationContextKey &,
 	                                           const vector<shared_ptr<const CostContext>> &, SearchBudget &, bool)>
 	    finalize;
-	std::function<ChildOptimizationRequest(idx_t, const RequiredProperties &,
-	                                       const vector<reference<const DerivedProperties>> &)>
+	std::function<ChildOptimizationRequest(idx_t, const OptimizationContextKey &,
+	                                       const vector<shared_ptr<const CostContext>> &)>
 	    child_request;
 	std::function<DerivedProperties(const RequiredProperties &, const vector<reference<const DerivedProperties>> &)>
 	    derive;
@@ -148,9 +176,10 @@ public:
 	SearchEngine &operator=(const SearchEngine &) = delete;
 	shared_ptr<const CostContext> CreateIncumbent(GroupId group, RequiredProperties required,
 	                                              SearchEnvironment environment = {},
-	                                              SearchStageId stage = SearchStageId(0));
+	                                              SearchStageId stage = SearchStageId(0),
+	                                              OptimizationInputs inputs = {});
 	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {},
-	                      SearchStageId stage = SearchStageId(0));
+	                      SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
 	idx_t GetContextCount() const;
 	idx_t GetPrunedCandidateCount() const;

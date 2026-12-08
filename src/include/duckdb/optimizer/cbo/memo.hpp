@@ -117,6 +117,7 @@ public:
 	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
 	//! Return the original owning group; use ResolveGroup to follow later merges.
 	GroupId GetExpressionGroup(GroupExpressionId expression) const;
+	vector<CorrelatedColumn> GetCorrelatedColumns(GroupId group) const;
 	idx_t GetOptimizationContextCount(GroupId group) const;
 	idx_t GetGroupCount() const;
 	idx_t GetExpressionCount() const;

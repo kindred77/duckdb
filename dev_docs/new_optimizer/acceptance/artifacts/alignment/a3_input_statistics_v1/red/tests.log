@@ -1,0 +1,79 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_input_contexts]'], workers=1, retry=0, max_retries=0, batch_size=5, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO correlated input statistics require a matching baseline frame
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2018
+    [90m2015[0m  inputs.outer_statistics.push_back({FrameworkStatistics(statistics, outer, 10, budget), nullptr, 1});
+    [90m2016[0m  {
+    [90m2017[0m      SearchEngine invalid(memo, statistics, budget, provider);
+  [31m>[0m [90m2018[0m      REQUIRE_THROWS(invalid.Optimize(root, required, {}, SearchStageId(0), inputs));
+    [90m2019[0m  }
+    [90m2020[0m  inputs.outer_statistics[0].baseline = FrameworkStatistics(statistics, outer, 100, budget);
+    [90m2021[0m  SearchEngine valid(memo, statistics, budget, provider);
+invalid.Optimize(root, required, {}, SearchStageId(0), inputs)
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO input contexts reject foreign stale and ambiguous CTE snapshots
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2043
+    [90m2040[0m  provider.seeds = {1};
+    [90m2041[0m  auto expect_rejected = [&](OptimizationInputs inputs) {
+    [90m2042[0m      SearchEngine engine(memo, statistics, budget, provider);
+  [31m>[0m [90m2043[0m      REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), std::move(inputs)));
+    [90m2044[0m  };
+    [90m2045[0m  OptimizationInputs inputs;
+    [90m2046[0m  inputs.outer_statistics.push_back({FrameworkStatistics(foreign, root, 10, budget), nullptr, 1});
+engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), std::move(inputs))
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO input current baseline and CTE identity reach actual finalization
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1946
+    [90m1943[0m  inputs.cte_statistics.push_back({TableIndex(7), cte, cte});
+    [90m1944[0m  auto first = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+    [90m1945[0m  REQUIRE(first.best);
+  [31m>[0m [90m1946[0m  REQUIRE(first.best->cost.total == 23);
+    [90m1947[0m  REQUIRE(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs).best == first.best);
+    [90m1948[0m  inputs.outer_statistics[0].baseline = FrameworkStatistics(statistics, root, 200, budget);
+    [90m1949[0m  auto second = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+999.0 == 23
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO input snapshots freeze native column metadata
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1910
+    [90m1907[0m      view.columns[0].statistics = mutable_stats;
+    [90m1908[0m      auto snapshot = make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), group, view, budget);
+    [90m1909[0m      NumericStats::SetMin(*mutable_stats, Value::INTEGER(7));
+  [31m>[0m [90m1910[0m      REQUIRE(NumericStats::Min(*snapshot->columns[0].statistics) == Value::INTEGER(42));
+    [90m1911[0m      REQUIRE(snapshot->bindings == memo.GetOriginalOutputBindings(group));
+    [90m1912[0m      con.Rollback();
+    [90m1913[0m  }
+7 == 42
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO relational statistics requirements differ from physical output requirements
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1979
+    [90m1976[0m  auto first = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+    [90m1977[0m  REQUIRE(first.best);
+    [90m1978[0m  REQUIRE(first.best->properties.columns.size() == 1);
+  [31m>[0m [90m1979[0m  REQUIRE(first.best->key.inputs.relational.statistics_columns.size() == 1);
+    [90m1980[0m  REQUIRE(first.best->key.inputs.relational.statistics_columns[0].slot == 1);
+    [90m1981[0m  REQUIRE(first.best->children[0]->key.inputs.relational.statistics_columns.empty());
+    [90m1982[0m  inputs.relational.statistics_columns = {{1, LogicalType::INTEGER}, {0, LogicalType::INTEGER}};
+0 == 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 5):
+
+[0/5] (0%): CBO input snapshots freeze native column metadata
+[1/5] (20%): CBO input snapshots freeze native column metadata took 0.025s
+[2/5] (40%): CBO input current baseline and CTE identity reach actual finalization took 0.024s
+[3/5] (60%): CBO relational statistics requirements differ from physical output requirements took 0.124s
+[4/5] (80%): CBO correlated input statistics require a matching baseline frame took 0.067s
+[5/5] (100%): CBO input contexts reject foreign stale and ambiguous CTE snapshots took 0.026s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO correlated input statistics require a matching baseline frame","cpp:duckdb_tests:CBO input contexts reject foreign stale and ambiguous CTE snapshots","cpp:duckdb_tests:CBO input current baseline and CTE identity reach actual finalization","cpp:duckdb_tests:CBO input snapshots freeze native column metadata","cpp:duckdb_tests:CBO relational statistics requirements differ from physical output requirements"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 5 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO correlated input statistics require a matching baseline frame","cpp:duckdb_tests:CBO input contexts reject foreign stale and ambiguous CTE snapshots","cpp:duckdb_tests:CBO input current baseline and CTE identity reach actual finalization","cpp:duckdb_tests:CBO input snapshots freeze native column metadata","cpp:duckdb_tests:CBO relational statistics requirements differ from physical output requirements"'

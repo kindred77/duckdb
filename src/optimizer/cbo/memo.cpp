@@ -212,6 +212,15 @@ void MemoRequestRegistry::Clear() noexcept {
 	registered_groups.clear();
 }
 
+vector<CorrelatedColumn> Memo::GetCorrelatedColumns(GroupId group) const {
+	vector<CorrelatedColumn> result;
+	for (auto &expression : CollectCorrelatedReferences(group)) {
+		auto &column = expression.get().Cast<BoundColumnRefExpression>();
+		result.push_back({column.Binding(), column.Depth(), column.GetReturnType()});
+	}
+	return result;
+}
+
 idx_t Memo::GetOptimizationContextCount(GroupId group) const {
 	idx_t count = 0;
 	for (auto &session : groups[ResolveGroup(group).index]->requests) {

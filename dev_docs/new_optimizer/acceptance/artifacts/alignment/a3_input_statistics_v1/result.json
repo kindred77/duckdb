@@ -1,0 +1,32 @@
+{
+  "scope": "A3.3 immutable input statistics, required relational statistics columns, CTE/correlation signatures and selected-prefix request transport; full output plan statistics and A3/A4 incomplete",
+  "base_commit": "449d75ee01e",
+  "red": {
+    "initial_failed": 5,
+    "with_prefix_failed": 6,
+    "passed": 0,
+    "patch": "red_prefix/source.patch"
+  },
+  "build_repair": "green/build.log: TopKey finalize_rows forwarding retained old arguments; corrected before green_v2",
+  "green": {
+    "build_steps": 18,
+    "focused_passed": 6,
+    "cbo_passed": 463,
+    "failed": 0,
+    "skipped": 0,
+    "cbo_seconds": 108
+  },
+  "source_test_identities_unchanged": 56,
+  "explicit_runtime_identities_unchanged": 7,
+  "original_dirty_work_preserved": true,
+  "removed_interface": "property-only child request and required/environment finalize callbacks; temporary context_* API stubs removed",
+  "full_product_gate": false,
+  "performance_gate": false,
+  "remaining": [
+    "Full selected/baseline output statistics and native relational domain adapters",
+    "Native child statistics requirements and correlated/CTE plan statistics integration",
+    "A2 Group/Expression states driven by real Jobs",
+    "A4 Engine stages/jobs/extraction and deletion of replaced enumeration/callback orchestration"
+  ],
+  "contract_symbol_update": "Only HEAD BestPlan->CostContext rename staged; other local interface edits retained"
+}
