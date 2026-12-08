@@ -1,0 +1,112 @@
+diff --git a/src/include/duckdb/optimizer/cbo/rule_registry.hpp b/src/include/duckdb/optimizer/cbo/rule_registry.hpp
+index 486c093557a..ead56e526bd 100644
+--- a/src/include/duckdb/optimizer/cbo/rule_registry.hpp
++++ b/src/include/duckdb/optimizer/cbo/rule_registry.hpp
+@@ -101,7 +101,7 @@ public:
+ 	NativeRuleSearch &operator=(const NativeRuleSearch &) = delete;
+ 	NativeRuleSearch(NativeRuleSearch &&) = delete;
+ 	NativeRuleSearch &operator=(NativeRuleSearch &&) = delete;
+-	SchedulerResult Explore();
++	SchedulerResult Explore(optional<GroupId> root = nullopt);
+ 	const vector<NativeCandidateRecord> &GetCandidateRecords() const;
+ 	const vector<NativeRuleTrigger> &GetRuleTriggers() const;
+ 
+diff --git a/src/optimizer/cbo/cost_based_optimizer.cpp b/src/optimizer/cbo/cost_based_optimizer.cpp
+index 7975d126d2e..6c0146a24d5 100644
+--- a/src/optimizer/cbo/cost_based_optimizer.cpp
++++ b/src/optimizer/cbo/cost_based_optimizer.cpp
+@@ -315,7 +315,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
+ 	RegisterNativePartitionedExecutionRules(registry);
+ 	NativeRuleSearch rules(native, memo, budget, registry, policy);
+ 	if (policy.enabled) {
+-		rules.Explore();
++		rules.Explore(root);
+ 	}
+ 	CheckCurrent();
+ 	const auto &records = rules.GetCandidateRecords();
+diff --git a/src/optimizer/cbo/rule_registry.cpp b/src/optimizer/cbo/rule_registry.cpp
+index 8e611785faf..702bb211595 100644
+--- a/src/optimizer/cbo/rule_registry.cpp
++++ b/src/optimizer/cbo/rule_registry.cpp
+@@ -352,7 +352,7 @@ SearchTaskId NativeRuleSearch::ScheduleExpression(GroupExpressionId expression)
+ 	                             make_uniq<ExpressionExplorationJob>(*this, expression));
+ }
+ 
+-SchedulerResult NativeRuleSearch::Explore() {
++SchedulerResult NativeRuleSearch::Explore(optional<GroupId> root) {
+ 	if (failed) {
+ 		throw InternalException("Cannot resume failed native rule search");
+ 	}
+@@ -362,6 +362,9 @@ SchedulerResult NativeRuleSearch::Explore() {
+ 	budget.CheckInterrupt();
+ 	running = true;
+ 	try {
++		if (root) {
++			root = memo.ResolveGroup(*root);
++		}
+ 		vector<bool> enabled;
+ 		for (auto &rule : registry.rules) {
+ 			enabled.push_back(IsRuleEnabled(rule));
+@@ -375,7 +378,11 @@ SchedulerResult NativeRuleSearch::Explore() {
+ 			running = false;
+ 			return SchedulerResult::COMPLETED;
+ 		}
+-		scheduler.ScheduleJob({SearchTaskType::EXPLORE, 0, 0, CurrentRevision()}, make_uniq<ExplorationJob>(*this));
++		if (root) {
++			ScheduleGroup(*root);
++		} else {
++			scheduler.ScheduleJob({SearchTaskType::EXPLORE, 0, 0, CurrentRevision()}, make_uniq<ExplorationJob>(*this));
++		}
+ 		auto result = scheduler.ExecuteTasks();
+ 		running = false;
+ 		return result;
+diff --git a/test/optimizer/cbo_rules.cpp b/test/optimizer/cbo_rules.cpp
+index cd9ba412a84..f5742df9cac 100644
+--- a/test/optimizer/cbo_rules.cpp
++++ b/test/optimizer/cbo_rules.cpp
+@@ -1018,7 +1018,7 @@ TEST_CASE("CBO exploration waits for child closure before parent transformation"
+ 	registry.RegisterRule(RegistryConstantRule("child_alternative"));
+ 	SearchBudget budget(*con.context, 10000);
+ 	NativeRuleSearch search(optimizer, memo, budget, registry);
+-	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
++	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+ 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+ 	REQUIRE(memo.GetLogicalGroupExpressions(child).size() == 2);
+ 	REQUIRE(parent_ran);
+@@ -1052,3 +1052,36 @@ TEST_CASE("CBO exploration state follows logical epochs and session ownership",
+ 	states.Clear();
+ 	REQUIRE(states.GetState(root) == ExplorationState::UNEXPLORED);
+ }
++
++TEST_CASE("CBO rooted exploration excludes unrelated Memo groups", "[cbo][cbo_exploration_jobs]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
++	auto unrelated = memo.InsertLogicalPlan(RuleConstant(9, 99));
++	NativeRuleRegistry registry;
++	registry.RegisterRule(RegistryConstantRule("root_alternative"));
++	SearchBudget budget(*con.context, 10000);
++	NativeRuleSearch search(optimizer, memo, budget, registry);
++	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
++	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
++	REQUIRE(memo.GetLogicalGroupExpressions(unrelated).size() == 1);
++	REQUIRE_FALSE(search.GetRuleTriggers().empty());
++	for (auto &trigger : search.GetRuleTriggers()) {
++		REQUIRE(trigger.group != unrelated);
++	}
++	auto triggered = search.GetRuleTriggers().size();
++	auto work = budget.GetConsumedWork();
++	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
++	REQUIRE(search.GetRuleTriggers().size() == triggered);
++	REQUIRE(budget.GetConsumedWork() == work);
++	REQUIRE(search.Explore(unrelated) == SchedulerResult::COMPLETED);
++	REQUIRE(search.GetRuleTriggers().size() > triggered);
++	bool visited_unrelated = false;
++	for (auto &trigger : search.GetRuleTriggers()) {
++		visited_unrelated |= trigger.group == unrelated;
++	}
++	REQUIRE(visited_unrelated);
++}

@@ -1,0 +1,45 @@
+{
+  "scope": "Shared exploration/implementation job factory, physical templates, request-specific preparation, Engine main closure/rebind; optimization FSMs/levels and final GPORCA main ordering remain A4.3",
+  "base_commit": "34109a026af8709e0a70ce3faf5f7db911d7caa1",
+  "red": {
+    "passed": 0,
+    "failed": 1,
+    "cause": "Parent request prepared before second child physical template existed"
+  },
+  "initial_green": {
+    "build_returncode": 0,
+    "focused_passed": 1,
+    "cbo_passed": 485,
+    "cbo_failed": 1,
+    "cause": "Submitted zero-budget root context incorrectly Unoptimized"
+  },
+  "root_epoch_characterization": {
+    "passed": 1,
+    "failed": 1,
+    "cause": "Legitimate Memo-induced provider version update cleared completed closure; repeated work363 vs265"
+  },
+  "factory_scope_red": {
+    "test_only_build_steps": 2,
+    "passed": 1,
+    "failed": 2,
+    "causes": [
+      "Repeated native root consumed optional work",
+      "Same-Memo physical factory semantics changed inside closure without rejection"
+    ],
+    "prior_untracked_sources": "red_factory_scope/untracked_sources.json"
+  },
+  "final_green": {
+    "build_steps": 8,
+    "focused_passed": 3,
+    "cbo_passed": 488,
+    "cbo_skipped": 0,
+    "cbo_seconds": 116,
+    "source_hashes_unchanged": 64,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "format_passed": true,
+  "cpp17_without_sanitizer": true,
+  "original_dirty_preserved": true,
+  "a4_complete": false
+}

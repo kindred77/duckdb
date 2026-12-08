@@ -1018,7 +1018,7 @@ TEST_CASE("CBO exploration waits for child closure before parent transformation"
 	registry.RegisterRule(RegistryConstantRule("child_alternative"));
 	SearchBudget budget(*con.context, 10000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
-	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(memo.GetLogicalGroupExpressions(child).size() == 2);
 	REQUIRE(parent_ran);
@@ -1029,26 +1029,59 @@ TEST_CASE("CBO exploration state follows logical epochs and session ownership", 
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
 	auto expression = memo.GetRepresentativeExpressionId(root);
-	MemoExplorationRegistry states(memo);
-	MemoExplorationRegistry other(memo);
-	REQUIRE_THROWS(states.SetState(root, ExplorationState::EXPLORED));
-	states.SetState(root, ExplorationState::EXPLORING);
-	states.SetState(expression, ExplorationState::EXPLORING);
-	states.SetState(expression, ExplorationState::EXPLORED);
-	states.SetState(root, ExplorationState::EXPLORED);
-	REQUIRE_THROWS(states.SetState(root, ExplorationState::EXPLORING));
-	REQUIRE(other.GetState(root) == ExplorationState::UNEXPLORED);
-	REQUIRE(other.GetState(expression) == ExplorationState::UNEXPLORED);
+	MemoSearchRegistry states(memo);
+	MemoSearchRegistry other(memo);
+	REQUIRE_THROWS(states.SetState(root, MemoState::EXPLORED));
+	states.SetState(root, MemoState::EXPLORING);
+	states.SetState(expression, MemoState::EXPLORING);
+	states.SetState(expression, MemoState::EXPLORED);
+	states.SetState(root, MemoState::EXPLORED);
+	REQUIRE_THROWS(states.SetState(root, MemoState::EXPLORING));
+	REQUIRE(other.GetState(root) == MemoState::UNEXPLORED);
+	REQUIRE(other.GetState(expression) == MemoState::UNEXPLORED);
 	PhysicalExpressionDescriptor physical;
 	physical.origin = expression;
 	physical.implementation = PhysicalOperatorId(1);
 	REQUIRE(memo.InsertPhysicalExpression(std::move(physical), memo.GetChildGroups(expression)));
-	REQUIRE(states.GetState(root) == ExplorationState::EXPLORED);
-	REQUIRE(states.GetState(expression) == ExplorationState::EXPLORED);
+	REQUIRE(states.GetState(root) == MemoState::EXPLORED);
+	REQUIRE(states.GetState(expression) == MemoState::EXPLORED);
 	memo.InsertEquivalentExpression(root, RuleConstantSnapshot(2, 42), memo.GetChildGroups(expression));
-	REQUIRE(states.GetState(root) == ExplorationState::UNEXPLORED);
-	REQUIRE(states.GetState(expression) == ExplorationState::UNEXPLORED);
-	states.SetState(root, ExplorationState::EXPLORING);
+	REQUIRE(states.GetState(root) == MemoState::UNEXPLORED);
+	REQUIRE(states.GetState(expression) == MemoState::UNEXPLORED);
+	states.SetState(root, MemoState::EXPLORING);
 	states.Clear();
-	REQUIRE(states.GetState(root) == ExplorationState::UNEXPLORED);
+	REQUIRE(states.GetState(root) == MemoState::UNEXPLORED);
+}
+
+TEST_CASE("CBO rooted exploration excludes unrelated Memo groups", "[cbo][cbo_exploration_jobs]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto unrelated = memo.InsertLogicalPlan(RuleConstant(9, 99));
+	NativeRuleRegistry registry;
+	registry.RegisterRule(RegistryConstantRule("root_alternative"));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(unrelated).size() == 1);
+	REQUIRE_FALSE(search.GetRuleTriggers().empty());
+	for (auto &trigger : search.GetRuleTriggers()) {
+		REQUIRE(trigger.group != unrelated);
+	}
+	auto triggered = search.GetRuleTriggers().size();
+	auto work = budget.GetConsumedWork();
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	REQUIRE(search.GetRuleTriggers().size() == triggered);
+	REQUIRE(budget.GetConsumedWork() == work);
+	REQUIRE(search.Explore(unrelated) == SchedulerResult::COMPLETED);
+	REQUIRE(search.GetRuleTriggers().size() > triggered);
+	bool visited_unrelated = false;
+	for (auto &trigger : search.GetRuleTriggers()) {
+		visited_unrelated |= trigger.group == unrelated;
+	}
+	REQUIRE(visited_unrelated);
 }

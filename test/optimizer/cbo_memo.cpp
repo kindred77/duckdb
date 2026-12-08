@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
@@ -326,7 +327,7 @@ TEST_CASE("CBO range partition cover preserves ordered bags and null placement",
 			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(target, budget);
-			auto candidates = provider.GetCandidates(target, required, {}, budget);
+			auto candidates = CollectCandidatesForTest(provider, memo, target, required, {}, budget);
 			bool found = false;
 			for (auto &candidate : candidates.candidates) {
 				if (candidate.expression != inserted->expression) {

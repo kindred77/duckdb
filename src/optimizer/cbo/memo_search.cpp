@@ -1,0 +1,422 @@
+#include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/optimizer/cbo/search_engine.hpp"
+
+#include <algorithm>
+
+namespace duckdb {
+
+struct MemoSearch::State {
+	State(Memo &memo, SearchBudget &budget, optional_ptr<NativeRuleSearch> rules,
+	      optional_ptr<PhysicalCandidateProvider> implementations)
+	    : memo(memo), budget(budget), rules(rules), implementations(implementations), lifecycle(memo) {
+	}
+	Memo &memo;
+	SearchBudget &budget;
+	optional_ptr<NativeRuleSearch> rules;
+	optional_ptr<PhysicalCandidateProvider> implementations;
+	MemoSearchRegistry lifecycle;
+	vector<bool> enabled;
+	unordered_map<idx_t, idx_t> revisions;
+	idx_t next_revision = 0;
+	optional<idx_t> stage;
+	optional<idx_t> provider_version;
+	idx_t observed_memo_version = DConstants::INVALID_INDEX;
+
+	idx_t Revision() {
+		auto entry = revisions.find(memo.GetVersion());
+		if (entry != revisions.end()) {
+			return entry->second;
+		}
+		if (next_revision == DConstants::INVALID_INDEX) {
+			throw InvalidInputException("Memo search revision exhausted");
+		}
+		auto revision = next_revision++;
+		revisions.emplace(memo.GetVersion(), revision);
+		return revision;
+	}
+
+	class TransformationJob final : public SearchJob {
+	public:
+		TransformationJob(State &search, GroupExpressionId expression, RuleId rule)
+		    : search(search), expression(expression), rule(rule) {
+		}
+		SearchJobResult Execute() override {
+			return search.rules->ApplyRule(expression, rule) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
+		}
+
+	private:
+		State &search;
+		GroupExpressionId expression;
+		RuleId rule;
+	};
+
+	class ExpressionExplorationJob final : public SearchJob {
+	public:
+		ExpressionExplorationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression)
+		    : search(search), scheduler(scheduler), expression(expression) {
+		}
+		SearchJobResult Execute() override {
+			if (search.lifecycle.GetState(expression) >= MemoState::EXPLORED) {
+				return SearchJobResult::COMPLETED;
+			}
+			if (version != search.memo.GetVersion()) {
+				version = search.memo.GetVersion();
+				state = Phase::INITIALIZED;
+				children_scheduled = transformations_scheduled = false;
+			}
+			if (state == Phase::INITIALIZED) {
+				if (!children_scheduled) {
+					search.lifecycle.SetState(expression, MemoState::EXPLORING);
+					for (auto child : search.memo.GetChildGroups(expression)) {
+						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+						    !scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, child))) {
+							return SearchJobResult::YIELD;
+						}
+					}
+					children_scheduled = true;
+					return SearchJobResult::YIELD;
+				}
+				state = Phase::CHILDREN_EXPLORED;
+			}
+			if (state == Phase::CHILDREN_EXPLORED) {
+				if (!transformations_scheduled) {
+					for (idx_t r = 0; r < search.enabled.size(); r++) {
+						if (!search.enabled[r]) {
+							continue;
+						}
+						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+							return SearchJobResult::YIELD;
+						}
+						auto task =
+						    scheduler.ScheduleJob({SearchTaskType::TRANSFORM, expression.index, r, search.Revision()},
+						                          make_uniq<TransformationJob>(search, expression, RuleId(r)));
+						if (!scheduler.AddDependency(GetTaskId(), task)) {
+							return SearchJobResult::YIELD;
+						}
+					}
+					transformations_scheduled = true;
+					return SearchJobResult::YIELD;
+				}
+				state = Phase::SELF_EXPLORED;
+			}
+			search.lifecycle.SetState(expression, MemoState::EXPLORED);
+			return SearchJobResult::COMPLETED;
+		}
+
+	private:
+		enum class Phase : uint8_t { INITIALIZED, CHILDREN_EXPLORED, SELF_EXPLORED };
+		State &search;
+		SearchScheduler &scheduler;
+		GroupExpressionId expression;
+		idx_t version = DConstants::INVALID_INDEX;
+		Phase state = Phase::INITIALIZED;
+		bool children_scheduled = false;
+		bool transformations_scheduled = false;
+	};
+
+	class GroupExplorationJob final : public SearchJob {
+	public:
+		GroupExplorationJob(State &search, SearchScheduler &scheduler, GroupId group)
+		    : search(search), scheduler(scheduler), group(group) {
+		}
+		SearchJobResult Execute() override {
+			group = search.memo.ResolveGroup(group);
+			if (search.lifecycle.GetState(group) >= MemoState::EXPLORED) {
+				return SearchJobResult::COMPLETED;
+			}
+			if (version != search.memo.GetVersion()) {
+				version = search.memo.GetVersion();
+				expressions_scheduled = false;
+			}
+			if (!expressions_scheduled) {
+				search.lifecycle.SetState(group, MemoState::EXPLORING);
+				for (auto expression : search.memo.GetLogicalGroupExpressions(group)) {
+					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+						return SearchJobResult::YIELD;
+					}
+					auto task = scheduler.ScheduleJob(
+					    {SearchTaskType::EXPLORE_EXPRESSION, expression.index, 0, search.Revision()},
+					    make_uniq<ExpressionExplorationJob>(search, scheduler, expression));
+					if (!scheduler.AddDependency(GetTaskId(), task)) {
+						return SearchJobResult::YIELD;
+					}
+				}
+				expressions_scheduled = true;
+				return SearchJobResult::YIELD;
+			}
+			search.lifecycle.SetState(group, MemoState::EXPLORED);
+			return SearchJobResult::COMPLETED;
+		}
+
+	private:
+		State &search;
+		SearchScheduler &scheduler;
+		GroupId group;
+		idx_t version = DConstants::INVALID_INDEX;
+		bool expressions_scheduled = false;
+	};
+
+	class AllExplorationJob final : public SearchJob {
+	public:
+		AllExplorationJob(State &search, SearchScheduler &scheduler) : search(search), scheduler(scheduler) {
+		}
+		SearchJobResult Execute() override {
+			if (version == search.memo.GetVersion()) {
+				return SearchJobResult::COMPLETED;
+			}
+			version = search.memo.GetVersion();
+			for (idx_t g = 0; g < search.memo.GetGroupCount(); g++) {
+				auto group = GroupId(g);
+				if (search.memo.ResolveGroup(group) != group) {
+					continue;
+				}
+				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+				    !scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, group))) {
+					return SearchJobResult::YIELD;
+				}
+			}
+			return SearchJobResult::YIELD;
+		}
+
+	private:
+		State &search;
+		SearchScheduler &scheduler;
+		idx_t version = DConstants::INVALID_INDEX;
+	};
+
+	class ImplementationTransformationJob final : public SearchJob {
+	public:
+		ImplementationTransformationJob(State &search, GroupExpressionId expression)
+		    : search(search), expression(expression) {
+		}
+		SearchJobResult Execute() override {
+			if (!batch) {
+				const auto memo_version = search.memo.GetVersion();
+				const auto provider_version = search.implementations->GetVersion();
+				batch = search.implementations->GetImplementationTemplates(expression, search.budget);
+				if (search.memo.GetVersion() != memo_version ||
+				    search.implementations->GetVersion() != provider_version) {
+					throw InternalException("Inputs changed during CBO implementation");
+				}
+				if (batch->expressions.size() > 100000) {
+					throw InvalidInputException("CBO implementation template limit exceeded");
+				}
+			}
+			while (next < batch->expressions.size()) {
+				auto &entry = batch->expressions[next];
+				if (entry.physical.origin != expression || entry.physical.enforcer ||
+				    entry.physical.implementation_version != search.implementations->GetVersion()) {
+					throw InternalException("Invalid CBO implementation template");
+				}
+				auto inserted = search.memo.InsertPhysicalExpression(
+				    entry.physical, entry.children, [&]() { return search.budget.TryConsumeWork(SearchWork::INSERT); });
+				if (!inserted) {
+					return SearchJobResult::YIELD;
+				}
+				next++;
+			}
+			if (!batch->complete) {
+				if (!search.budget.IsExhausted()) {
+					throw InternalException("Incomplete implementation templates without exhausted budget");
+				}
+				return SearchJobResult::YIELD;
+			}
+			return SearchJobResult::COMPLETED;
+		}
+
+	private:
+		State &search;
+		GroupExpressionId expression;
+		optional<ImplementationTemplateBatch> batch;
+		idx_t next = 0;
+	};
+
+	class ExpressionImplementationJob final : public SearchJob {
+	public:
+		ExpressionImplementationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression)
+		    : search(search), scheduler(scheduler), expression(expression) {
+		}
+		SearchJobResult Execute() override {
+			if (search.lifecycle.GetState(expression) == MemoState::IMPLEMENTED) {
+				return SearchJobResult::COMPLETED;
+			}
+			if (version != search.memo.GetVersion()) {
+				version = search.memo.GetVersion();
+				phase = Phase::INITIALIZED;
+				children_scheduled = transformation_scheduled = physical_children_scheduled = false;
+			}
+			if (phase == Phase::INITIALIZED) {
+				if (search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
+					auto task = scheduler.ScheduleJob(
+					    {SearchTaskType::EXPLORE_EXPRESSION, expression.index, 0, search.Revision()},
+					    make_uniq<ExpressionExplorationJob>(search, scheduler, expression));
+					scheduler.AddDependency(GetTaskId(), task);
+					return SearchJobResult::YIELD;
+				}
+				if (!children_scheduled) {
+					search.lifecycle.SetState(expression, MemoState::IMPLEMENTING);
+					for (auto child : search.memo.GetChildGroups(expression)) {
+						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+						    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, child))) {
+							return SearchJobResult::YIELD;
+						}
+					}
+					children_scheduled = true;
+					return SearchJobResult::YIELD;
+				}
+				phase = Phase::CHILDREN_IMPLEMENTED;
+			}
+			if (phase == Phase::CHILDREN_IMPLEMENTED) {
+				if (!transformation_scheduled) {
+					auto task = scheduler.ScheduleJob(
+					    {SearchTaskType::IMPLEMENT_TRANSFORM, expression.index, 0, search.Revision()},
+					    make_uniq<ImplementationTransformationJob>(search, expression));
+					if (!scheduler.AddDependency(GetTaskId(), task)) {
+						return SearchJobResult::YIELD;
+					}
+					transformation_scheduled = true;
+					return SearchJobResult::YIELD;
+				}
+				if (!physical_children_scheduled) {
+					for (auto id : search.memo.GetGroupExpressions(search.memo.GetExpressionGroup(expression))) {
+						if (search.memo.IsLogicalExpression(id) ||
+						    search.memo.GetPhysicalExpression(id).origin != expression ||
+						    search.memo.GetPhysicalExpression(id).enforcer) {
+							continue;
+						}
+						for (auto child : search.memo.GetChildGroups(id)) {
+							if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
+							    !scheduler.AddDependency(GetTaskId(), search.ImplementGroup(scheduler, child))) {
+								return SearchJobResult::YIELD;
+							}
+						}
+					}
+					physical_children_scheduled = true;
+					return SearchJobResult::YIELD;
+				}
+				phase = Phase::SELF_IMPLEMENTED;
+			}
+			search.lifecycle.SetState(expression, MemoState::IMPLEMENTED);
+			return SearchJobResult::COMPLETED;
+		}
+
+	private:
+		enum class Phase : uint8_t { INITIALIZED, CHILDREN_IMPLEMENTED, SELF_IMPLEMENTED };
+		State &search;
+		SearchScheduler &scheduler;
+		GroupExpressionId expression;
+		idx_t version = DConstants::INVALID_INDEX;
+		Phase phase = Phase::INITIALIZED;
+		bool children_scheduled = false;
+		bool transformation_scheduled = false;
+		bool physical_children_scheduled = false;
+	};
+
+	class GroupImplementationJob final : public SearchJob {
+	public:
+		GroupImplementationJob(State &search, SearchScheduler &scheduler, GroupId group)
+		    : search(search), scheduler(scheduler), group(group) {
+		}
+		SearchJobResult Execute() override {
+			group = search.memo.ResolveGroup(group);
+			if (search.lifecycle.GetState(group) == MemoState::IMPLEMENTED) {
+				return SearchJobResult::COMPLETED;
+			}
+			if (version != search.memo.GetVersion()) {
+				version = search.memo.GetVersion();
+				expressions_scheduled = false;
+			}
+			if (search.lifecycle.GetState(group) < MemoState::EXPLORED) {
+				scheduler.AddDependency(GetTaskId(), search.ExploreGroup(scheduler, group));
+				return SearchJobResult::YIELD;
+			}
+			if (!expressions_scheduled) {
+				search.lifecycle.SetState(group, MemoState::IMPLEMENTING);
+				for (auto expression : search.memo.GetLogicalGroupExpressions(group)) {
+					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+						return SearchJobResult::YIELD;
+					}
+					auto task = scheduler.ScheduleJob(
+					    {SearchTaskType::IMPLEMENT_EXPRESSION, expression.index, 0, search.Revision()},
+					    make_uniq<ExpressionImplementationJob>(search, scheduler, expression));
+					if (!scheduler.AddDependency(GetTaskId(), task)) {
+						return SearchJobResult::YIELD;
+					}
+				}
+				expressions_scheduled = true;
+				return SearchJobResult::YIELD;
+			}
+			search.lifecycle.SetState(group, MemoState::IMPLEMENTED);
+			return SearchJobResult::COMPLETED;
+		}
+
+	private:
+		State &search;
+		SearchScheduler &scheduler;
+		GroupId group;
+		idx_t version = DConstants::INVALID_INDEX;
+		bool expressions_scheduled = false;
+	};
+
+	SearchTaskId ExploreGroup(SearchScheduler &scheduler, GroupId group) {
+		group = memo.ResolveGroup(group);
+		return scheduler.ScheduleJob({SearchTaskType::EXPLORE_GROUP, group.index, 0, Revision()},
+		                             make_uniq<GroupExplorationJob>(*this, scheduler, group));
+	}
+	SearchTaskId ImplementGroup(SearchScheduler &scheduler, GroupId group) {
+		if (!implementations) {
+			throw InternalException("Memo implementation requires a physical factory");
+		}
+		group = memo.ResolveGroup(group);
+		return scheduler.ScheduleJob({SearchTaskType::IMPLEMENT_GROUP, group.index, 0, Revision()},
+		                             make_uniq<GroupImplementationJob>(*this, scheduler, group));
+	}
+};
+
+MemoSearch::MemoSearch(Memo &memo, SearchBudget &budget, optional_ptr<NativeRuleSearch> rules,
+                       optional_ptr<PhysicalCandidateProvider> implementations)
+    : state(make_uniq<State>(memo, budget, rules, implementations)) {
+}
+MemoSearch::~MemoSearch() = default;
+void MemoSearch::SetImplementations(PhysicalCandidateProvider &implementations) {
+	if (state->implementations && state->implementations.get() != &implementations) {
+		throw InternalException("Cannot replace a Memo physical factory");
+	}
+	state->implementations = implementations;
+}
+void MemoSearch::Prepare(idx_t stage) {
+	auto enabled = state->rules ? state->rules->GetEnabledExplorationRules() : vector<bool>();
+	auto version = state->implementations ? optional<idx_t>(state->implementations->GetVersion()) : nullopt;
+	const bool semantics_changed =
+	    state->provider_version != version && state->observed_memo_version == state->memo.GetVersion();
+	if (state->enabled != enabled || state->stage != optional<idx_t>(stage) || semantics_changed) {
+		Clear();
+	}
+	state->enabled = std::move(enabled);
+	state->stage = stage;
+	state->provider_version = version;
+	state->observed_memo_version = state->memo.GetVersion();
+}
+bool MemoSearch::HasExplorationRules() const {
+	return std::any_of(state->enabled.begin(), state->enabled.end(), [](bool enabled) { return enabled; });
+}
+MemoState MemoSearch::GetState(GroupId group) const {
+	return state->lifecycle.GetState(group);
+}
+SearchTaskId MemoSearch::ScheduleExploration(SearchScheduler &scheduler, GroupId group) {
+	return state->ExploreGroup(scheduler, group);
+}
+SearchTaskId MemoSearch::ScheduleAllExploration(SearchScheduler &scheduler) {
+	return scheduler.ScheduleJob({SearchTaskType::EXPLORE, 0, 0, state->Revision()},
+	                             make_uniq<State::AllExplorationJob>(*state, scheduler));
+}
+SearchTaskId MemoSearch::ScheduleImplementation(SearchScheduler &scheduler, GroupId group) {
+	return state->ImplementGroup(scheduler, group);
+}
+void MemoSearch::Clear() noexcept {
+	state->lifecycle.Clear();
+	state->revisions.clear();
+}
+
+} // namespace duckdb

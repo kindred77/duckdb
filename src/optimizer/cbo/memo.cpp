@@ -152,65 +152,69 @@ void Memo::ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const {
 	}
 }
 
-MemoExplorationRegistry::MemoExplorationRegistry(Memo &memo) : memo(memo) {
-	if (memo.next_exploration_session == DConstants::INVALID_INDEX) {
+MemoSearchRegistry::MemoSearchRegistry(Memo &memo) : memo(memo) {
+	if (memo.next_search_session == DConstants::INVALID_INDEX) {
 		throw InvalidInputException("Memo exploration session identity exhausted");
 	}
-	session = memo.next_exploration_session++;
+	session = memo.next_search_session++;
 }
 
-MemoExplorationRegistry::~MemoExplorationRegistry() {
+MemoSearchRegistry::~MemoSearchRegistry() {
 	Clear();
 }
 
-ExplorationState MemoExplorationRegistry::ReadState(const unordered_map<idx_t, Memo::Exploration> &states) const {
+MemoState MemoSearchRegistry::ReadState(const unordered_map<idx_t, Memo::SearchState> &states) const {
 	auto entry = states.find(session);
 	if (entry == states.end() || entry->second.memo_version != memo.version) {
-		return ExplorationState::UNEXPLORED;
+		return MemoState::UNEXPLORED;
 	}
 	return entry->second.state;
 }
 
-void MemoExplorationRegistry::WriteState(unordered_map<idx_t, Memo::Exploration> &states, ExplorationState state) {
+void MemoSearchRegistry::WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state) {
 	auto current = ReadState(states);
-	if (!(state == ExplorationState::EXPLORING && current != ExplorationState::EXPLORED) &&
-	    !(state == ExplorationState::EXPLORED && current == ExplorationState::EXPLORING)) {
-		throw InternalException("Invalid Memo exploration state transition");
+	const bool begin_exploration = state == MemoState::EXPLORING && current <= MemoState::EXPLORING;
+	const bool finish_exploration = state == MemoState::EXPLORED && current == MemoState::EXPLORING;
+	const bool begin_implementation =
+	    state == MemoState::IMPLEMENTING && (current == MemoState::EXPLORED || current == MemoState::IMPLEMENTING);
+	const bool finish_implementation = state == MemoState::IMPLEMENTED && current == MemoState::IMPLEMENTING;
+	if (!begin_exploration && !finish_exploration && !begin_implementation && !finish_implementation) {
+		throw InternalException("Invalid Memo search state transition");
 	}
 	states[session] = {memo.version, state};
 }
 
-ExplorationState MemoExplorationRegistry::GetState(GroupId group) const {
-	return ReadState(memo.groups[memo.ResolveGroup(group).index]->exploration);
+MemoState MemoSearchRegistry::GetState(GroupId group) const {
+	return ReadState(memo.groups[memo.ResolveGroup(group).index]->search_states);
 }
 
-ExplorationState MemoExplorationRegistry::GetState(GroupExpressionId expression) const {
-	return ReadState(memo.GetExpression(expression).exploration);
+MemoState MemoSearchRegistry::GetState(GroupExpressionId expression) const {
+	return ReadState(memo.GetExpression(expression).search_states);
 }
 
-void MemoExplorationRegistry::SetState(GroupId group, ExplorationState state) {
+void MemoSearchRegistry::SetState(GroupId group, MemoState state) {
 	group = memo.ResolveGroup(group);
 	registered_groups.insert(group.index);
-	WriteState(memo.groups[group.index]->exploration, state);
+	WriteState(memo.groups[group.index]->search_states, state);
 }
 
-void MemoExplorationRegistry::SetState(GroupExpressionId expression, ExplorationState state) {
+void MemoSearchRegistry::SetState(GroupExpressionId expression, MemoState state) {
 	if (!memo.IsLogicalExpression(expression)) {
 		throw InternalException("Cannot explore a physical Memo expression");
 	}
 	registered_expressions.insert(expression.index);
-	WriteState(memo.expressions[expression.index]->exploration, state);
+	WriteState(memo.expressions[expression.index]->search_states, state);
 }
 
-void MemoExplorationRegistry::Clear() noexcept {
+void MemoSearchRegistry::Clear() noexcept {
 	for (auto group : registered_groups) {
 		if (group < memo.groups.size()) {
-			memo.groups[group]->exploration.erase(session);
+			memo.groups[group]->search_states.erase(session);
 		}
 	}
 	for (auto expression : registered_expressions) {
 		if (expression < memo.expressions.size()) {
-			memo.expressions[expression]->exploration.erase(session);
+			memo.expressions[expression]->search_states.erase(session);
 		}
 	}
 	registered_groups.clear();

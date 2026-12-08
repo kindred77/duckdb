@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/types/hash.hpp"
@@ -72,7 +73,7 @@ void NativeRuleRegistry::Freeze() {
 NativeRuleSearch::NativeRuleSearch(Optimizer &optimizer_p, Memo &memo_p, SearchBudget &budget_p,
                                    NativeRuleRegistry &registry_p, optional<NativeRulePolicy> policy_p)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p), registry(registry_p), policy(std::move(policy_p)),
-      scheduler(budget), sink(memo, budget), exploration(memo) {
+      scheduler(budget), sink(memo, budget), jobs(make_uniq<MemoSearch>(memo, budget, this)) {
 	registry.Freeze();
 }
 
@@ -112,6 +113,18 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 }
 
 bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
+	if (applying) {
+		throw InternalException("Cannot reenter native rule application");
+	}
+	struct ApplicationGuard {
+		explicit ApplicationGuard(bool &active) : active(active) {
+			active = true;
+		}
+		~ApplicationGuard() {
+			active = false;
+		}
+		bool &active;
+	} guard(applying);
 	auto group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 	auto &rule = registry.rules[rule_id.index];
 	if (!IsRuleEnabled(rule)) {
@@ -178,209 +191,48 @@ bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
 	return true;
 }
 
-class NativeRuleSearch::TransformationJob final : public SearchJob {
-public:
-	TransformationJob(NativeRuleSearch &search, GroupExpressionId expression, RuleId rule)
-	    : search(search), expression(expression), rule(rule) {
+NativeRuleSearch::~NativeRuleSearch() = default;
+
+vector<bool> NativeRuleSearch::GetEnabledExplorationRules() const {
+	vector<bool> enabled;
+	for (auto &rule : registry.rules) {
+		enabled.push_back(IsRuleEnabled(rule));
 	}
-	SearchJobResult Execute() override {
-		return search.ApplyRule(expression, rule) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
-	}
-
-private:
-	NativeRuleSearch &search;
-	GroupExpressionId expression;
-	RuleId rule;
-};
-
-class NativeRuleSearch::ExpressionExplorationJob final : public SearchJob {
-public:
-	ExpressionExplorationJob(NativeRuleSearch &search, GroupExpressionId expression)
-	    : search(search), expression(expression) {
-	}
-
-	SearchJobResult Execute() override {
-		auto &memo = search.memo;
-		auto &states = search.exploration;
-		if (states.GetState(expression) == ExplorationState::EXPLORED) {
-			return SearchJobResult::COMPLETED;
-		}
-		if (version != memo.GetVersion()) {
-			version = memo.GetVersion();
-			state = State::INITIALIZED;
-			children_scheduled = false;
-			transformations_scheduled = false;
-		}
-		if (state == State::INITIALIZED) {
-			if (!children_scheduled) {
-				states.SetState(expression, ExplorationState::EXPLORING);
-				for (auto child : memo.GetChildGroups(expression)) {
-					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-					    !search.scheduler.AddDependency(GetTaskId(), search.ScheduleGroup(child))) {
-						return SearchJobResult::YIELD;
-					}
-				}
-				children_scheduled = true;
-				return SearchJobResult::YIELD;
-			}
-			state = State::CHILDREN_EXPLORED;
-		}
-		if (state == State::CHILDREN_EXPLORED) {
-			if (!transformations_scheduled) {
-				for (idx_t r = 0; r < search.enabled_rules.size(); r++) {
-					if (!search.enabled_rules[r]) {
-						continue;
-					}
-					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
-						return SearchJobResult::YIELD;
-					}
-					auto task = search.scheduler.ScheduleJob(
-					    {SearchTaskType::TRANSFORM, expression.index, r, search.CurrentRevision()},
-					    make_uniq<TransformationJob>(search, expression, RuleId(r)));
-					if (!search.scheduler.AddDependency(GetTaskId(), task)) {
-						return SearchJobResult::YIELD;
-					}
-				}
-				transformations_scheduled = true;
-				return SearchJobResult::YIELD;
-			}
-			state = State::SELF_EXPLORED;
-		}
-		states.SetState(expression, ExplorationState::EXPLORED);
-		return SearchJobResult::COMPLETED;
-	}
-
-private:
-	enum class State : uint8_t { INITIALIZED, CHILDREN_EXPLORED, SELF_EXPLORED };
-	NativeRuleSearch &search;
-	GroupExpressionId expression;
-	idx_t version = DConstants::INVALID_INDEX;
-	State state = State::INITIALIZED;
-	bool children_scheduled = false;
-	bool transformations_scheduled = false;
-};
-
-class NativeRuleSearch::GroupExplorationJob final : public SearchJob {
-public:
-	GroupExplorationJob(NativeRuleSearch &search, GroupId group) : search(search), group(group) {
-	}
-
-	SearchJobResult Execute() override {
-		auto &memo = search.memo;
-		group = memo.ResolveGroup(group);
-		if (search.exploration.GetState(group) == ExplorationState::EXPLORED) {
-			return SearchJobResult::COMPLETED;
-		}
-		if (version != memo.GetVersion()) {
-			version = memo.GetVersion();
-			state = State::INITIALIZED;
-		}
-		if (state == State::INITIALIZED) {
-			search.exploration.SetState(group, ExplorationState::EXPLORING);
-			for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-				    !search.scheduler.AddDependency(GetTaskId(), search.ScheduleExpression(expression))) {
-					return SearchJobResult::YIELD;
-				}
-			}
-			state = State::EXPLORING_CHILDREN;
-			return SearchJobResult::YIELD;
-		}
-		search.exploration.SetState(group, ExplorationState::EXPLORED);
-		return SearchJobResult::COMPLETED;
-	}
-
-private:
-	enum class State : uint8_t { INITIALIZED, EXPLORING_CHILDREN };
-	NativeRuleSearch &search;
-	GroupId group;
-	idx_t version = DConstants::INVALID_INDEX;
-	State state = State::INITIALIZED;
-};
-
-class NativeRuleSearch::ExplorationJob final : public SearchJob {
-public:
-	explicit ExplorationJob(NativeRuleSearch &search) : search(search) {
-	}
-
-	SearchJobResult Execute() override {
-		auto &memo = search.memo;
-		if (version == memo.GetVersion()) {
-			return SearchJobResult::COMPLETED;
-		}
-		version = memo.GetVersion();
-		for (idx_t g = 0; g < memo.GetGroupCount(); g++) {
-			auto group = GroupId(g);
-			if (memo.ResolveGroup(group) != group) {
-				continue;
-			}
-			if (!search.budget.TryConsumeWork(SearchWork::CONTEXT) ||
-			    !search.scheduler.AddDependency(GetTaskId(), search.ScheduleGroup(group))) {
-				return SearchJobResult::YIELD;
-			}
-		}
-		return SearchJobResult::YIELD;
-	}
-
-private:
-	NativeRuleSearch &search;
-	idx_t version = DConstants::INVALID_INDEX;
-};
-
-idx_t NativeRuleSearch::CurrentRevision() {
-	auto version = memo.GetVersion();
-	auto entry = revisions.find(version);
-	if (entry != revisions.end()) {
-		return entry->second;
-	}
-	if (next_revision == DConstants::INVALID_INDEX) {
-		throw InvalidInputException("Native exploration revision exhausted");
-	}
-	auto revision = next_revision++;
-	revisions.emplace(version, revision);
-	return revision;
+	return enabled;
 }
 
-SearchTaskId NativeRuleSearch::ScheduleGroup(GroupId group) {
-	group = memo.ResolveGroup(group);
-	return scheduler.ScheduleJob({SearchTaskType::EXPLORE_GROUP, group.index, 0, CurrentRevision()},
-	                             make_uniq<GroupExplorationJob>(*this, group));
+MemoSearch &NativeRuleSearch::GetMemoSearch() {
+	return *jobs;
 }
 
-SearchTaskId NativeRuleSearch::ScheduleExpression(GroupExpressionId expression) {
-	return scheduler.ScheduleJob({SearchTaskType::EXPLORE_EXPRESSION, expression.index, 0, CurrentRevision()},
-	                             make_uniq<ExpressionExplorationJob>(*this, expression));
-}
-
-SchedulerResult NativeRuleSearch::Explore() {
+SchedulerResult NativeRuleSearch::Explore(optional<GroupId> root) {
 	if (failed) {
 		throw InternalException("Cannot resume failed native rule search");
 	}
-	if (running) {
+	if (running || applying) {
 		throw InternalException("Cannot resume running native rule search");
 	}
 	budget.CheckInterrupt();
 	running = true;
 	try {
-		vector<bool> enabled;
-		for (auto &rule : registry.rules) {
-			enabled.push_back(IsRuleEnabled(rule));
+		jobs->Prepare();
+		if (root) {
+			root = memo.ResolveGroup(*root);
 		}
-		if (enabled_rules != enabled) {
-			exploration.Clear();
-			revisions.clear();
-			enabled_rules = std::move(enabled);
-		}
-		if (std::none_of(enabled_rules.begin(), enabled_rules.end(), [](bool enabled) { return enabled; })) {
+		if (!jobs->HasExplorationRules() || (root && jobs->GetState(*root) >= MemoState::EXPLORED)) {
 			running = false;
 			return SchedulerResult::COMPLETED;
 		}
-		scheduler.ScheduleJob({SearchTaskType::EXPLORE, 0, 0, CurrentRevision()}, make_uniq<ExplorationJob>(*this));
+		if (root) {
+			jobs->ScheduleExploration(scheduler, *root);
+		} else {
+			jobs->ScheduleAllExploration(scheduler);
+		}
 		auto result = scheduler.ExecuteTasks();
 		running = false;
 		return result;
 	} catch (...) {
-		exploration.Clear();
+		jobs->Clear();
 		failed = true;
 		running = false;
 		throw;

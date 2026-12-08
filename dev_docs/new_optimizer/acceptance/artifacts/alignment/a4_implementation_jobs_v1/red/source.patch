@@ -1,0 +1,52 @@
+diff --git a/test/optimizer/cbo_search_engine.cpp b/test/optimizer/cbo_search_engine.cpp
+index 34ceee43e67..2033662adad 100644
+--- a/test/optimizer/cbo_search_engine.cpp
++++ b/test/optimizer/cbo_search_engine.cpp
+@@ -2142,3 +2142,47 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
+ 	REQUIRE(retained_twenty);
+ 	con.Rollback();
+ }
++
++TEST_CASE("CBO implementation closure precedes parent request preparation", "[cbo][cbo_implementation_jobs]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	vector<unique_ptr<Expression>> expressions;
++	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
++	auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
++	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	auto root = memo.InsertLogicalPlan(std::move(plan));
++	auto expression = memo.GetRepresentativeExpressionId(root);
++	auto child = memo.GetChildGroups(expression)[0];
++	auto child_expression = memo.GetRepresentativeExpressionId(child);
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	auto parent = FrameworkLeaf(expression, 4, 1);
++	parent.children = {child};
++	parent.cost.operation = CostOperation::PROJECTION;
++	parent.cost.inputs = {CostRelation()};
++	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
++		return FrameworkRequest();
++	};
++	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6), parent};
++	provider.seeds = {1, 4};
++	bool preparation_saw_child_closure = true;
++	provider.on_enumerate = [&]() {
++		bool saw_second_implementation = false;
++		for (auto id : memo.GetGroupExpressions(child)) {
++			if (!memo.IsLogicalExpression(id)) {
++				saw_second_implementation |= memo.GetPhysicalExpression(id).implementation == PhysicalOperatorId(2);
++			}
++		}
++		preparation_saw_child_closure &= saw_second_implementation;
++	};
++	SearchEngine engine(memo, statistics, budget, provider);
++	auto result = engine.Optimize(root, FrameworkRequest());
++	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++	REQUIRE(result.best);
++	REQUIRE(result.best->IsExecutable());
++	REQUIRE(preparation_saw_child_closure);
++	con.Rollback();
++}

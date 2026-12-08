@@ -34,15 +34,24 @@
 
 - [x] Group exploration、expression exploration、transformation 分别持有实际状态和依赖；先等子组，再变换自身，继续处理新表达式。见 A4.2a 实施记录。
 - [x] 把 `NativeRuleSearch` 的 rule × group 全局饱和循环替换为 Group/Expression Job；规则类保留匹配、合法性、生成、插入及追溯服务。
-- [ ] Group implementation 等探索闭包，expression implementation 等子组；物理描述和变换来源统一入 Memo，物理插入不改逻辑统计 epoch。
+- [x] 生产探索收束到 root 可达组；已完成闭包在逻辑版本/规则策略有效时复用，不消耗重复可选工作，见 A4.2b。
+- [x] Group implementation 等探索闭包，expression implementation 等子组；物理描述和变换来源统一入 Memo，物理插入不改逻辑统计 epoch。
 - [ ] 生命周期归 Group/GroupExpression，完成状态需对应有效闭包；merge、插入、失败回滚和策略/阶段变化不能沿用旧结论。
 - [ ] 用真实轨迹验证子先于自身、等待/恢复、新表达式、共享子组、合并、取消与预算；删除替代完的旧控制代码后提交。
+
+### A4.2c 当前接口与接入（已验收切片）
+
+- `MemoSearch` 统一创建探索、实现及 implementation transformation Job；`NativeRuleSearch` 保留原生规则服务和独立测试便利入口，已提交的探索算法从其内部迁到同一工厂，不保留旧循环。
+- `MemoSearchRegistry` 按 Memo 会话管理 Group/Expression 的 Unexplored → Exploring → Explored → Implementing → Implemented；物理插入不改变逻辑 epoch。
+- `PhysicalCandidateProvider::GetImplementationTemplates(expression)` 返回独立于请求/成本的描述和固定子组，`PrepareCandidate(physical, request)` 只准备一个 Memo 物理表达式；enforcer 单独提供。生产 `GetCandidates(group)` 已移除，直接服务测试的组收集放在测试头文件。
+- 当前 MainJob 先等待实现闭包，再重新绑定当前版本根请求并调度尚未迁移的优化控制。零预算在闭包中止时重建当前 epoch 的 mandatory seed，不销毁运行中的 scheduler。A4.3 须把顺序进一步落到 Main → GroupOptimization → GroupImplementation → GroupExploration，不能将当前过渡顺序计为完整流程对齐。
+- 新测试验证实际子模板闭包及原生逻辑变换后的完整统计对/预算边界；完整 CBO 488/488，详见 A4.2c 实施记录。其余生命周期/轨迹/优化流程要求保持开放。
 
 ## A4.3：优化 Job 与 Engine 阶段
 
 涉及 `search_engine.*`、`search_scheduler.*`、`physical_candidate.*`、`cost_based_optimizer.cpp` 和控制流测试。
 
-- [ ] 将原生 provider 的按组候选枚举拆成 implementation template 与按优化请求准备配方的服务，去掉 provider 的搜索控制职责。
+- [x] 将原生 provider 的按组候选枚举拆成 implementation template 与按优化请求准备配方的服务，去掉 provider 的搜索控制职责。
 - [ ] Group optimization 驱动实现依赖和显式优化级别；expression optimization 持有固定前缀、后缀请求、等待、属性/enforcer、定价及下一组合状态。
 - [ ] 请求完成状态继续由 OptimizationContext 管理；相同请求共用等待/完成，不修改已冻结子成本对象。
 - [ ] Main job/阶段调度由 SearchEngine 承担，覆盖单阶段及多阶段。原生全局逻辑 Memo epoch 与探索插入的关系必须明确处理，禁止使用旧版本统计继续定价。

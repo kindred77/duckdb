@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/executor.hpp"
@@ -137,7 +138,7 @@ TEST_CASE("CBO bag candidates include mandatory Window grouping materialization"
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	auto batch = provider.GetCandidates(group, required, {}, budget);
+	auto batch = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 	REQUIRE(batch.complete);
 	REQUIRE(batch.candidates.size() == 1);
 	auto &candidate = batch.candidates[0];
@@ -199,7 +200,7 @@ TEST_CASE("CBO bag sorting proxy uses native SORT layout work units", "[cbo][cbo
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	auto batch = provider.GetCandidates(group, required, {}, budget);
+	auto batch = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 	REQUIRE(batch.complete);
 	REQUIRE(batch.candidates.size() == 1);
 	auto &candidate = batch.candidates[0];
@@ -280,7 +281,7 @@ TEST_CASE("CBO projection costs distinguish vector metadata from computed values
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
-	auto batch = provider.GetCandidates(root, required, {}, budget);
+	auto batch = CollectCandidatesForTest(provider, memo, root, required, {}, budget);
 	REQUIRE(batch.complete);
 	REQUIRE(batch.candidates.size() == 1);
 	auto &candidate = batch.candidates[0];
@@ -331,7 +332,7 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction", "[cbo]
 		auto group = FindCandidateJoin(memo);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(group, budget);
-		auto candidates = provider.GetCandidates(group, required, {}, budget);
+		auto candidates = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 		REQUIRE(candidates.complete);
 		REQUIRE(candidates.candidates.size() == (comparison == "=" ? 2 : 1));
 		bool hash = false;
@@ -597,7 +598,7 @@ TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo
 	required.columns = provider.GetOutputColumns(root, budget);
 	required.order.keys = {{0, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
 	required.order.scope = PropertyScope::GLOBAL;
-	auto batch = provider.GetCandidates(root, required, {}, budget);
+	auto batch = CollectCandidatesForTest(provider, memo, root, required, {}, budget);
 	bool tested = false;
 	for (auto &candidate : batch.candidates) {
 		if (provider.GetRecipe(candidate.implementation).implementation != NativePhysicalImplementation::PROJECTION) {
@@ -824,7 +825,7 @@ TEST_CASE("CBO native projection registration work grows linearly with column co
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(group, budget);
-		auto candidates = provider.GetCandidates(group, required, {}, budget);
+		auto candidates = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 		REQUIRE(candidates.complete);
 		REQUIRE(candidates.candidates.size() == 1);
 		REQUIRE(candidates.candidates[0]
@@ -855,7 +856,7 @@ TEST_CASE("CBO native comparison key work charges both input cardinalities", "[c
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(group, budget);
-		auto batch = provider.GetCandidates(group, required, {}, budget);
+		auto batch = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 		REQUIRE(batch.candidates.size() == 2);
 		for (auto &candidate : batch.candidates) {
 			REQUIRE(candidate.cost.extra_cpu_work == 33);
@@ -892,7 +893,7 @@ TEST_CASE("CBO perfect hash recipe freezes native range statistics without chang
 	auto group = memo.GetExpressionGroup(aggregate_id);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	auto candidates = provider.GetCandidates(group, required, {}, budget);
+	auto candidates = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 	REQUIRE(candidates.complete);
 	bool found = false;
 	for (auto &candidate : candidates.candidates) {
@@ -950,7 +951,7 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(group, budget);
-		auto batch = provider.GetCandidates(group, required, {}, budget);
+		auto batch = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 		REQUIRE(batch.complete);
 		REQUIRE(batch.candidates.size() == 2);
 		const bool probe_only = join.probe_only;
@@ -967,7 +968,7 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 			}
 		}
 		required.single_source = true;
-		auto constrained = provider.GetCandidates(group, required, {}, budget);
+		auto constrained = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 		REQUIRE(constrained.complete);
 		REQUIRE(constrained.candidates.size() == (probe_only ? 1 : 0));
 		for (auto &candidate : constrained.candidates) {
@@ -3727,9 +3728,15 @@ public:
 		Restrict(result);
 		return result;
 	}
-	SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required,
-	                                   const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto result = NativePhysicalCandidateProvider::GetCandidates(group, required, environment, budget);
+	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto result = NativePhysicalCandidateProvider::PrepareCandidate(physical, required, environment, budget);
+		Restrict(result.candidates);
+		return result;
+	}
+	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
+	                                  const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto result = NativePhysicalCandidateProvider::GetEnforcers(group, required, environment, budget);
 		Restrict(result.candidates);
 		return result;
 	}
@@ -4521,7 +4528,7 @@ TEST_CASE("Native source optimization requests reserve zero for the generic temp
 	for (auto &seed : seeds) {
 		REQUIRE(seed.optimization_request > 0);
 	}
-	auto generic = provider.GetCandidates(root, required, {}, budget);
+	auto generic = CollectCandidatesForTest(provider, memo, root, required, {}, budget);
 	REQUIRE(generic.complete);
 	REQUIRE_FALSE(generic.candidates.empty());
 	for (auto &candidate : generic.candidates) {

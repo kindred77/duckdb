@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/main/settings.hpp"
@@ -95,9 +96,18 @@ public:
 		return candidate;
 	}
 
-	SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required,
-	                                   const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto batch = NativePhysicalCandidateProvider::GetCandidates(group, required, environment, budget);
+	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto batch = NativePhysicalCandidateProvider::PrepareCandidate(physical, required, environment, budget);
+		for (auto &candidate : batch.candidates) {
+			Wrap(candidate);
+		}
+		return batch;
+	}
+
+	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
+	                                  const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto batch = NativePhysicalCandidateProvider::GetEnforcers(group, required, environment, budget);
 		for (auto &candidate : batch.candidates) {
 			Wrap(candidate);
 		}
@@ -945,7 +955,7 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 					auto group = memo.GetExpressionGroup(id);
 					RequiredProperties required;
 					required.columns = provider.GetOutputColumns(group, budget);
-					auto batch = provider.GetCandidates(group, required, {}, budget);
+					auto batch = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 					bool partitioned = false;
 					for (auto &candidate : batch.candidates) {
 						auto implementation = provider.GetRecipe(candidate.implementation).implementation;

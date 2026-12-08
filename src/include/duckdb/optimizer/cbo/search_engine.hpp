@@ -5,6 +5,8 @@
 
 namespace duckdb {
 
+class NativeRuleSearch;
+
 struct ImplementationId : public TypedIndex<ImplementationId> {
 	using TypedIndex::TypedIndex;
 };
@@ -151,6 +153,16 @@ struct SearchCandidateBatch {
 	bool complete = true;
 };
 
+struct ImplementationTemplate {
+	PhysicalExpressionDescriptor physical;
+	vector<GroupId> children;
+};
+
+struct ImplementationTemplateBatch {
+	vector<ImplementationTemplate> expressions;
+	bool complete = true;
+};
+
 class PhysicalCandidateProvider {
 public:
 	virtual ~PhysicalCandidateProvider() = default;
@@ -168,9 +180,14 @@ public:
 		}
 		return result;
 	}
-	//! Enumeration checks the shared budget and returns complete=false when it stops early.
-	virtual SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required,
-	                                           const SearchEnvironment &environment, SearchBudget &budget) = 0;
+	virtual ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression,
+	                                                               SearchBudget &budget) = 0;
+	virtual SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+	                                              const SearchEnvironment &environment, SearchBudget &budget) = 0;
+	virtual SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget) {
+		return {};
+	}
 };
 
 enum class SearchOutcome : uint8_t { COMPLETED, NO_FEASIBLE_PLAN, BUDGET_WITH_PLAN, BUDGET_WITHOUT_PLAN };
@@ -184,7 +201,7 @@ class SearchEngine {
 public:
 	SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	             PhysicalCandidateProvider &implementations, bool enable_pruning = true,
-	             idx_t maximum_contexts = 100000);
+	             idx_t maximum_contexts = 100000, optional_ptr<NativeRuleSearch> rules = nullptr);
 	~SearchEngine();
 	SearchEngine(const SearchEngine &) = delete;
 	SearchEngine &operator=(const SearchEngine &) = delete;
