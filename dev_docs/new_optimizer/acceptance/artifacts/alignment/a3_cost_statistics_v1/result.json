@@ -1,0 +1,40 @@
+{
+  "scope": "CostContext complete current/baseline ownership, atomic derivation/refinement, native first-path costing and fixed SAMPLE program refinement; not complete A3/A4 or full product acceptance",
+  "base_commit": "3ab8527f7e89680cc7646ee78b6f4e3f35c69704",
+  "red": {
+    "initial_failed": 2,
+    "expanded_failed": 4,
+    "expanded_passed": 0
+  },
+  "intermediate_green": {
+    "focused_passed": 4,
+    "full_cbo_passed": 470,
+    "full_cbo_failed": 2,
+    "cause": [
+      "Missing native correlated output statistics capability after successful frame validation",
+      "Physical SYSTEM sample cost40 while parent inherited logical sample estimate200"
+    ]
+  },
+  "final_green": {
+    "build_steps": 24,
+    "focused_passed": 6,
+    "full_cbo_passed": 474,
+    "skipped": 0,
+    "cbo_seconds": 104,
+    "source_hashes_unchanged": 60,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "original_dirty_work_preserved": true,
+  "previously_committed_interface_exception": [
+    "dev_docs/new_optimizer/interface_contracts.md"
+  ],
+  "remaining": [
+    "Native child relational statistics requirements decomposition and proof/admission audit",
+    "Actual Group/Expression jobs, Engine stages, closure/invalidation and unified extraction",
+    "Remove replaced callback/global exploration controls after migration",
+    "A4 acceptance and fresh whole-branch review"
+  ],
+  "a3_complete": false,
+  "a4_complete": false
+}

@@ -151,3 +151,27 @@ A3.3 合并公共文件系统接口后的集成验证：`b93af526aee` 上完成 
 [新接口浅拷贝桩 RED](acceptance/artifacts/alignment/a3_complete_statistics_v1/red/tests_result.json) 为 0/2，15 个 section 分别暴露别名和遗漏的身份字段；原始补丁保留用于复现。修复后 [25 步构建](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/focused/tests_result.json) 2/2、[完整 CBO](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/cbo/tests_result.json) 465/465，0 失败、0 跳过，85 秒。实际 CBO 编译命令为 C++17、未启用 sanitizer；格式检查通过，58 个源码/测试与 7 个显式运行文件前后指纹一致，原有未提交工作保持。见[本批结果](acceptance/artifacts/alignment/a3_complete_statistics_v1/result.json)。
 
 此切片补齐完整统计值的拥有和身份合同，尚未接入从固定子 CostContext 派生 current/baseline 输出统计；后者及原生定价接入仍为 A3 后续，Engine/Job 主流程仍为 A4。以上不是完整产品门或性能验收。
+
+### A3.4b：固定子统计的原生派生服务
+
+`NativeStatisticsProvider::GetPlanStatistics` 接收固定选定的完整子快照，校验查询/Memo 版本、producer、布局、类型和估计；缺失、空、foreign 或 stale 输入不能替换为代表子计划。按合并前后组坐标重排列及唯一键位置，再交给同一个 `DeriveExpression` 与原生 `RelationStatisticsHelper`。只复制算子及布局载体，不抽取第二棵逻辑子树、不新增估算公式。选定派生不读写该表达式的代表计划缓存；零子节点通过 arity 校验后复用原生叶统计。借用 Catalog origins 仍留在 provider 内，选定路径不伪造完整 population 来源。
+
+首次构建的异常断言宏不符合仓库要求，修正后以原生异常匹配器重建；此编译失败不计功能 RED。[API 桩 RED](acceptance/artifacts/alignment/a3_plan_statistics_v1/red_fixture/tests_result.json) 为 0/2、8 个 section 失败，暴露回退代表统计及未拒绝非法输入。新增合并组列置换用例保留既有坐标语义。最终 [18 步构建](acceptance/artifacts/alignment/a3_plan_statistics_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a3_plan_statistics_v1/green/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a3_plan_statistics_v1/green/cbo/tests_result.json) 468/468，0 失败、0 跳过，112 秒。Projection/Filter/Join 的预期结果直接来自同输入下的原生统计服务；选定与 baseline 两次派生不污染代表统计缓存。58 个源码/测试与 7 个显式运行文件指纹前后一致，格式检查通过；实际 CBO 编译为 C++17、未启用 sanitizer，原有未提交工作保持。见[本批结果](acceptance/artifacts/alignment/a3_plan_statistics_v1/result.json)。
+
+仍需让实际 CostContext 成对持有 current/baseline 输出，并使原生定价消费它们；相关/CTE 专用统计能力未在本节新增。此服务接入不计为完整 A3/A4 或产品门完成。
+
+### A3.4c：CostContext 输出统计与原生定价
+
+参考冻结的 `CCostContext::DeriveStats` / `FOwnsStats` 与 `CExpressionHandle::DerivePlanStats`，由实际 `CostContext::DeriveStatistics` 取得固定子成本对象的 current/baseline，先派生 baseline、存在子统计差异时再派生 current；两份成功后才发布。无计划差异时可共享查询内 Group 统计，current 或 baseline 独立派生都会影响父节点；同组 enforcer 透传所选子统计对。统计发布前核对阶段、查询/Memo 身份和输出坐标，保留原生完整域、元数据及独立语义上界。组缓存随逻辑 epoch 清空，列置换复用同一个原生视图映射，并重映射唯一键位置。
+
+定价回调改为接收所属 `const CostContext &`，迁移所有原生、框架和直接调用测试，移除旧 key/children 签名。Scan/Filter/Project/Join/Cross/Sort 的实际定价读取其完整输出/子快照，成本基数和计划提示分别调用原生 `GetCardinalityForCost` / `GetCardinalityForPlan`，不从整数显示行数或后来的 best child 补造统计。子成本的未知标记仍可使成本判断更保守；估计减少不修改独立硬内存证明。
+
+`FinalizedCandidate::statistics` 是固定原生物理程序的可选完整统计细化，对应逻辑派生后的物理统计服务；`CostContext::RefineStatistics` 验证两份后一起替换，随后才发布成本记录。SYSTEM ROWS 采样暴露了必要性：程序 rate 为 0.02，选定输入估计 2000，物理估计 40，逻辑 SAMPLE 的 count 上限估计 200 不能向父 Projection 冒充物理输出。逻辑与物理采样共享因子化的原生 `ExtractSampleStats`，物理服务使用已冻结程序的真实 rate，从完整子视图一次派生域与保留比例；原 rate 和执行用例保留，不复制 CostInput 标量充当完整统计。行数上界仍由原生 SAMPLE 的结构规则确定。
+
+原相关输入测试中的控制成本方案不能再绕过缺失的原生输出统计：缺 baseline 仍先拒绝，匹配的帧仍登记并继承到子请求；实际相关输出统计服务未实现时明确拒绝可执行方案。测试保留输入身份与继承断言，相关/CTE 专用执行服务仍归 A5，未伪造未知 baseline。
+
+[最初原生路径 RED](acceptance/artifacts/alignment/a3_cost_statistics_v1/red/tests_result.json) 0/2；[扩展 API 桩 RED](acceptance/artifacts/alignment/a3_cost_statistics_v1/red_pair/tests_result.json) 0/4，覆盖固定 current10/baseline100 与另一选择5/100、缺失/foreign baseline 及取消。首次专项 4/4 后完整 CBO 为 470 通过、2 失败，上述采样问题及相关能力缺口据此处理，原始日志保留。另增加原生统计回调在 baseline 成功后、current 阶段实际抛错，以及物理细化的有效 current/foreign baseline 不得部分替换的回归。
+
+最终 [24 步构建](acceptance/artifacts/alignment/a3_cost_statistics_v1/green_physical/build_result.json)成功，[专项](acceptance/artifacts/alignment/a3_cost_statistics_v1/green_physical/focused/tests_result.json) 6/6、[完整 CBO](acceptance/artifacts/alignment/a3_cost_statistics_v1/green_physical/cbo/tests_result.json) 474/474，0 失败、0 跳过，104 秒。格式检查通过，实际 CBO 编译为 C++17、未启用 sanitizer；60 个源码/测试及 7 个显式运行文件指纹前后相同，原有未提交工作保持。见[本批结果](acceptance/artifacts/alignment/a3_cost_statistics_v1/result.json)。
+
+A3 后续仍需显式分解原生子统计需求并核对资源/执行准入合同；A4 的实际 Job 状态机、阶段/闭包失效、旧控制路径移除及整体验收仍开放。此门不作为性能或完整产品门。

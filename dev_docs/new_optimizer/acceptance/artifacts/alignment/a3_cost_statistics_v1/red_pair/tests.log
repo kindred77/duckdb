@@ -1,0 +1,85 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_cost_statistics]'], workers=1, retry=0, max_retries=0, batch_size=4, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO cost statistics derive each fixed current and baseline selection
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:942
+    [90m939[0m  NativeStatisticsProvider provider(*con.context, memo, budget);
+    [90m940[0m  auto first = StatisticsParent(memo, provider, budget, expression, 10);
+    [90m941[0m  first.DeriveStatistics(memo, provider, budget);
+  [31m>[0m [90m942[0m  REQUIRE(first.statistics);
+    [90m943[0m  REQUIRE(first.baseline_statistics);
+    [90m944[0m  REQUIRE(first.statistics->estimated_rows == 10);
+    [90m945[0m  REQUIRE(first.baseline_statistics->estimated_rows == 100);
+{?}
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO failed plan statistics never publish a partial pair
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:971
+    [90m968[0m  parent.children = {child};
+    [90m969[0m  SECTION("missing baseline") {
+    [90m970[0m      child->baseline_statistics = nullptr;
+  [31m>[0m [90m971[0m      REQUIRE_THROWS_MATCHES(parent.DeriveStatistics(memo, provider, budget), std::exception,
+    [90m972[0m                             ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+    [90m973[0m  }
+    [90m974[0m  SECTION("valid baseline followed by a foreign current input") {
+parent.DeriveStatistics(memo, provider, budget), std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics"))
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:979
+    [90m976[0m      version.session++;
+    [90m977[0m      child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+    [90m978[0m          version, child->key.group, child->statistics->CopyStatistics(budget), budget);
+  [31m>[0m [90m979[0m      REQUIRE_THROWS_MATCHES(parent.DeriveStatistics(memo, provider, budget), std::exception,
+    [90m980[0m                             ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+    [90m981[0m  }
+    [90m982[0m  SECTION("cancellation") {
+parent.DeriveStatistics(memo, provider, budget), std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics"))
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:984
+    [90m981[0m  }
+    [90m982[0m  SECTION("cancellation") {
+    [90m983[0m      con.Interrupt();
+  [31m>[0m [90m984[0m      REQUIRE_THROWS_WITH(parent.DeriveStatistics(memo, provider, budget), Catch::Contains("Interrupted!"));
+    [90m985[0m  }
+    [90m986[0m  REQUIRE_FALSE(parent.statistics);
+    [90m987[0m  REQUIRE_FALSE(parent.baseline_statistics);
+parent.DeriveStatistics(memo, provider, budget), Catch::Contains("Interrupted!")
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native cost contexts own complete current and baseline statistics
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:827
+    [90m824[0m  required.columns = provider.GetOutputColumns(root, budget);
+    [90m825[0m  auto incumbent = engine.CreateIncumbent(root, required);
+    [90m826[0m  REQUIRE(incumbent);
+  [31m>[0m [90m827[0m  REQUIRE(incumbent->statistics);
+    [90m828[0m  REQUIRE(incumbent->baseline_statistics);
+    [90m829[0m  auto original = incumbent->statistics;
+    [90m830[0m  auto original_hash = original->HashValue();
+{?}
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native sort enforcers pass through the selected statistics pair
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:884
+    [90m881[0m  pending.pop_back();
+    [90m882[0m  if (cost->enforcer) {
+    [90m883[0m      REQUIRE(cost->children.size() == 1);
+  [31m>[0m [90m884[0m      REQUIRE(cost->statistics);
+    [90m885[0m      REQUIRE(cost->baseline_statistics);
+    [90m886[0m      REQUIRE(cost->statistics == cost->children[0]->statistics);
+    [90m887[0m      REQUIRE(cost->baseline_statistics == cost->children[0]->baseline_statistics);
+{?}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 6):
+
+[0/4] (0%): CBO native cost contexts own complete current and baseline statistics
+[1/4] (25%): CBO native cost contexts own complete current and baseline statistics took 0.127s
+[2/4] (50%): CBO native sort enforcers pass through the selected statistics pair took 0.070s
+[3/4] (75%): CBO cost statistics derive each fixed current and baseline selection took 0.065s
+[4/4] (100%): CBO failed plan statistics never publish a partial pair took 0.461s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO cost statistics derive each fixed current and baseline selection","cpp:duckdb_tests:CBO failed plan statistics never publish a partial pair","cpp:duckdb_tests:CBO native cost contexts own complete current and baseline statistics","cpp:duckdb_tests:CBO native sort enforcers pass through the selected statistics pair"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 4 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO cost statistics derive each fixed current and baseline selection","cpp:duckdb_tests:CBO failed plan statistics never publish a partial pair","cpp:duckdb_tests:CBO native cost contexts own complete current and baseline statistics","cpp:duckdb_tests:CBO native sort enforcers pass through the selected statistics pair"'

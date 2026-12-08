@@ -1,0 +1,43 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_cost_statistics]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native cost contexts own complete current and baseline statistics
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:827
+    [90m824[0m  required.columns = provider.GetOutputColumns(root, budget);
+    [90m825[0m  auto incumbent = engine.CreateIncumbent(root, required);
+    [90m826[0m  REQUIRE(incumbent);
+  [31m>[0m [90m827[0m  REQUIRE(incumbent->statistics);
+    [90m828[0m  REQUIRE(incumbent->baseline_statistics);
+    [90m829[0m  auto original = incumbent->statistics;
+    [90m830[0m  auto original_hash = original->HashValue();
+{?}
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native sort enforcers pass through the selected statistics pair
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:884
+    [90m881[0m  pending.pop_back();
+    [90m882[0m  if (cost->enforcer) {
+    [90m883[0m      REQUIRE(cost->children.size() == 1);
+  [31m>[0m [90m884[0m      REQUIRE(cost->statistics);
+    [90m885[0m      REQUIRE(cost->baseline_statistics);
+    [90m886[0m      REQUIRE(cost->statistics == cost->children[0]->statistics);
+    [90m887[0m      REQUIRE(cost->baseline_statistics == cost->children[0]->baseline_statistics);
+{?}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/2] (0%): CBO native cost contexts own complete current and baseline statistics
+[1/2] (50%): CBO native cost contexts own complete current and baseline statistics took 0.029s
+[2/2] (100%): CBO native sort enforcers pass through the selected statistics pair took 0.025s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native cost contexts own complete current and baseline statistics","cpp:duckdb_tests:CBO native sort enforcers pass through the selected statistics pair"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native cost contexts own complete current and baseline statistics","cpp:duckdb_tests:CBO native sort enforcers pass through the selected statistics pair"'

@@ -1,0 +1,76 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+....................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO correlated input statistics require a matching baseline frame
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2024
+    [90m2021[0m  inputs.outer_statistics.push_back({FrameworkStatistics(statistics, outer, 10, budget), nullptr, 1});
+    [90m2022[0m  {
+    [90m2023[0m      SearchEngine invalid(memo, statistics, budget, provider);
+  [31m>[0m [90m2024[0m      REQUIRE_THROWS(invalid.Optimize(root, required, {}, SearchStageId(0), inputs));
+    [90m2025[0m  }
+    [90m2026[0m  inputs.outer_statistics[0].baseline = FrameworkStatistics(statistics, outer, 100, budget);
+    [90m2027[0m  SearchEngine valid(memo, statistics, budget, provider);
+{Unknown expression after the reported line}
+{"exception_type":"Not implemented","exception_message":"No local native statistics service for PROJECTION"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO correlation and rescan properties retain independent capabilities
+[1/10] (10%): CBO correlation and rescan properties retain independent capabilities took 0.005s
+[2/10] (20%): CBO cost lower bounds are monotone for fixed resources took 0.005s
+[3/10] (30%): CBO cost cannot spill mandatory resident state took 0.005s
+[4/10] (40%): CBO cost arithmetic saturates without infinite estimates took 0.005s
+[5/10] (50%): CBO context search separates Any and ordered winners took 0.030s
+[6/10] (60%): CBO context search propagates cancellation and native callback errors took 0.065s
+[7/10] (70%): CBO context search normalizes aliased output slots before matching order took 0.027s
+[8/10] (80%): CBO context task dependencies reject cyclic implementations took 0.026s
+[9/10] (90%): CBO correlated input statistics require a matching baseline frame took 0.024s
+[10/10] (100%): CBO copyable Parquet bind data retains source column statistics took 0.154s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO context search normalizes aliased output slots before matching order","cpp:duckdb_tests:CBO context search propagates cancellation and native callback errors","cpp:duckdb_tests:CBO context search separates Any and ordered winners","cpp:duckdb_tests:CBO context task dependencies reject cyclic implementations","cpp:duckdb_tests:CBO copyable Parquet bind data retains source column statistics","cpp:duckdb_tests:CBO correlated input statistics require a matching baseline frame","cpp:duckdb_tests:CBO correlation and rescan properties retain independent capabilities","cpp:duckdb_tests:CBO cost arithmetic saturates without infinite estimates","cpp:duckdb_tests:CBO cost cannot spill mandatory resident state","cpp:duckdb_tests:CBO cost lower bounds are monotone for fixed resources"'[0m
+
+.............................. [ 50%]
+...................................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Native SYSTEM row sampling does not reinterpret cost selectivity as its native rate input
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:2961
+    [90m2958[0m      REQUIRE(node->cost.global_rows == Approx(expected_global));
+    [90m2959[0m      REQUIRE(node->cost.local_rows == Approx(expected_local));
+    [90m2960[0m      REQUIRE(recipe.estimated_cardinality == idx_t(std::ceil(expected_global)));
+  [31m>[0m [90m2961[0m      REQUIRE(selected.best->cost.global_rows == Approx(expected_global));
+    [90m2962[0m  }
+    [90m2963[0m  for (auto &child : node->children) {
+    [90m2964[0m      pending.push_back(child);
+200.0 == Approx( 40.0 )
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): Native SAMPLE candidates freeze all methods and execute the actual selected roots
+[1/10] (10%): Native SAMPLE candidates freeze all methods and execute the actual selected roots took 0.197s
+[2/10] (20%): Native SAMPLE memory metadata includes eager reservoirs even with empty input took 0.004s
+[3/10] (30%): Native SAMPLE selected source modes execute fixed roots at zero and normal budgets took 0.045s
+[4/10] (40%): Native SAMPLE partition provenance matches its actual source boundary took 0.028s
+[5/10] (50%): Native SAMPLE blocking startup includes its complete input execution took 0.005s
+[6/10] (60%): Native SYSTEM scan recipes preserve fixed execution and sampling policy boundaries took 0.285s
+[7/10] (70%): Native SYSTEM scan sampling policy invalidates frozen provider metadata took 0.024s
+[8/10] (80%): Native SYSTEM row sampling does not reinterpret cost selectivity as its native rate input took 0.026s
+[9/10] (90%): Native TopKey memory includes fixed cache and worker key state without a row bound took 0.005s
+[10/10] (100%): Native TopKey cost is streaming key work with nonspillable memory admission took 0.004s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native SAMPLE blocking startup includes its complete input execution","cpp:duckdb_tests:Native SAMPLE candidates freeze all methods and execute the actual selected roots","cpp:duckdb_tests:Native SAMPLE memory metadata includes eager reservoirs even with empty input","cpp:duckdb_tests:Native SAMPLE partition provenance matches its actual source boundary","cpp:duckdb_tests:Native SAMPLE selected source modes execute fixed roots at zero and normal budgets","cpp:duckdb_tests:Native SYSTEM row sampling does not reinterpret cost selectivity as its native rate input","cpp:duckdb_tests:Native SYSTEM scan recipes preserve fixed execution and sampling policy boundaries","cpp:duckdb_tests:Native SYSTEM scan sampling policy invalidates frozen provider metadata","cpp:duckdb_tests:Native TopKey cost is streaming key work with nonspillable memory admission","cpp:duckdb_tests:Native TopKey memory includes fixed cache and worker key state without a row bound"'[0m
+
+............... [100%]
+❌ ran tests: 470 passed, 2 failed, 0 skipped in 107s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO correlated input statistics require a matching baseline frame","cpp:duckdb_tests:Native SYSTEM row sampling does not reinterpret cost selectivity as its native rate input"'

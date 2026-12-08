@@ -1,0 +1,116 @@
+diff --git a/src/include/duckdb/optimizer/cbo/search_engine.hpp b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+index e64a352f936..dd6fa07f1af 100644
+--- a/src/include/duckdb/optimizer/cbo/search_engine.hpp
++++ b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+@@ -73,6 +73,8 @@ struct CostContext {
+ 	bool pruned = false;
+ 	idx_t optimization_request = 0;
+ 	CostInput input;
++	shared_ptr<const NativeStatisticsSnapshot> statistics;
++	shared_ptr<const NativeStatisticsSnapshot> baseline_statistics;
+ 	OptimizationContextId context;
+ 	OptimizationContextKey key;
+ 	ImplementationId implementation;
+diff --git a/test/optimizer/cbo_statistics.cpp b/test/optimizer/cbo_statistics.cpp
+index df69ebb9c59..98eaefd72af 100644
+--- a/test/optimizer/cbo_statistics.cpp
++++ b/test/optimizer/cbo_statistics.cpp
+@@ -2,6 +2,7 @@
+ #include "test_helpers.hpp"
+ #include "test_exception_matcher.hpp"
+ #include "duckdb/optimizer/cbo/statistics_provider.hpp"
++#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+ #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+ #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+ #include "duckdb/optimizer/sampling_pushdown.hpp"
+@@ -806,3 +807,90 @@ TEST_CASE("CBO selected statistics follow merged child slot permutations", "[cbo
+ 	REQUIRE(NumericStats::Min(*child->columns[0].statistics) == Value::INTEGER(9));
+ 	con.Rollback();
+ }
++
++TEST_CASE("CBO native cost contexts own complete current and baseline statistics", "[cbo][cbo_cost_statistics]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_cost_stats AS SELECT i::INTEGER k FROM range(10) t(i)"));
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(
++	    con, "SELECT a.k FROM cbo_cost_stats a JOIN cbo_cost_stats b ON a.k=b.k WHERE a.k<5 ORDER BY a.k"));
++	SearchBudget budget(*con.context, 100000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
++	SearchEngine engine(memo, statistics, budget, provider);
++	RequiredProperties required;
++	required.columns = provider.GetOutputColumns(root, budget);
++	auto incumbent = engine.CreateIncumbent(root, required);
++	REQUIRE(incumbent);
++	REQUIRE(incumbent->statistics);
++	REQUIRE(incumbent->baseline_statistics);
++	auto original = incumbent->statistics;
++	auto original_hash = original->HashValue();
++	auto result = engine.Optimize(root, required);
++	REQUIRE(result.best);
++	vector<shared_ptr<const CostContext>> pending {result.best};
++	idx_t visited = 0;
++	while (!pending.empty()) {
++		auto cost = pending.back();
++		pending.pop_back();
++		REQUIRE(cost->IsExecutable());
++		REQUIRE(cost->statistics);
++		REQUIRE(cost->baseline_statistics);
++		REQUIRE(cost->statistics->version == statistics.GetVersion());
++		REQUIRE(cost->baseline_statistics->version == cost->statistics->version);
++		REQUIRE(cost->statistics->bindings == memo.GetOriginalOutputBindings(cost->key.group));
++		REQUIRE(cost->baseline_statistics->bindings == cost->statistics->bindings);
++		REQUIRE(double(cost->statistics->estimated_rows) == cost->cost.global_rows);
++		auto native = cost->statistics->CopyStatistics(budget);
++		REQUIRE(native.relation.columns.size() == cost->statistics->columns.size());
++		for (auto &child : cost->children) {
++			pending.push_back(child);
++		}
++		visited++;
++	}
++	REQUIRE(visited >= 5);
++	REQUIRE(incumbent->statistics == original);
++	REQUIRE(original->HashValue() == original_hash);
++	con.Rollback();
++}
++
++TEST_CASE("CBO native sort enforcers pass through the selected statistics pair", "[cbo][cbo_cost_statistics]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(
++	    con.Query("CREATE TABLE cbo_enforced_stats(k INTEGER); INSERT INTO cbo_enforced_stats VALUES(2),(1)"));
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT k FROM cbo_enforced_stats"));
++	SearchBudget budget(*con.context, 100000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
++	SearchEngine engine(memo, statistics, budget, provider);
++	RequiredProperties required;
++	required.columns = provider.GetOutputColumns(root, budget);
++	required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
++	required.order.scope = PropertyScope::GLOBAL;
++	auto result = engine.Optimize(root, required);
++	REQUIRE(result.best);
++	vector<shared_ptr<const CostContext>> pending {result.best};
++	bool saw_enforcer = false;
++	while (!pending.empty()) {
++		auto cost = pending.back();
++		pending.pop_back();
++		if (cost->enforcer) {
++			REQUIRE(cost->children.size() == 1);
++			REQUIRE(cost->statistics);
++			REQUIRE(cost->baseline_statistics);
++			REQUIRE(cost->statistics == cost->children[0]->statistics);
++			REQUIRE(cost->baseline_statistics == cost->children[0]->baseline_statistics);
++			saw_enforcer = true;
++		}
++		for (auto &child : cost->children) {
++			pending.push_back(child);
++		}
++	}
++	REQUIRE(saw_enforcer);
++	con.Rollback();
++}

@@ -7,6 +7,105 @@
 
 namespace duckdb {
 
+bool CostContext::OwnsStatistics() const {
+	return statistics && (statistics != group_statistics || baseline_statistics != group_statistics);
+}
+
+void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &budget) {
+	budget.RecordMandatoryWork();
+	if (state != CostContextState::COSTING || !group_statistics || !pair.current || !pair.baseline) {
+		throw InternalException("CBO physical statistics require a complete costing pair");
+	}
+	for (auto &view : {pair.current, pair.baseline}) {
+		if (!(view->version == key.statistics) || view->group != key.group ||
+		    view->bindings != group_statistics->bindings || view->columns.size() != group_statistics->columns.size() ||
+		    !std::isfinite(view->width_bytes) || view->width_bytes < 0) {
+			throw InvalidInputException("CBO physical statistics change their request identity or layout");
+		}
+		for (idx_t i = 0; i < view->columns.size(); i++) {
+			budget.RecordMandatoryWork();
+			if (!view->columns[i].type.EqualsIncludingCollation(group_statistics->columns[i].type)) {
+				throw InvalidInputException("CBO physical statistics change their output type");
+			}
+		}
+	}
+	auto current = *pair.current == *group_statistics ? group_statistics : pair.current;
+	auto baseline = *pair.baseline == *group_statistics ? group_statistics : pair.baseline;
+	statistics = std::move(current);
+	baseline_statistics = std::move(baseline);
+}
+
+void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget) {
+	budget.RecordMandatoryWork();
+	if (!(key.statistics == provider.GetVersion())) {
+		throw InvalidInputException("CBO plan statistics belong to a different query or Memo version");
+	}
+	if (statistics || baseline_statistics) {
+		if (!statistics || !baseline_statistics) {
+			throw InternalException("CBO cost context has a partial statistics pair");
+		}
+		return;
+	}
+	if (state != CostContextState::COSTING) {
+		throw InternalException("CBO statistics require a costing context");
+	}
+	if (!memo.GetCorrelatedColumns(key.group).empty()) {
+		throw NotImplementedException("Native correlated plan statistics require a dedicated outer-input service");
+	}
+	auto canonical = provider.GetGroupStatisticsSnapshot(key.group);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> current_children;
+	vector<shared_ptr<const NativeStatisticsSnapshot>> baseline_children;
+	bool needs_new = derive_plan_statistics;
+	bool child_delta = false;
+	for (auto &child : children) {
+		budget.RecordMandatoryWork();
+		if (!child || !child->IsExecutable() || child->key.stage != key.stage || !child->statistics ||
+		    !child->baseline_statistics) {
+			throw InvalidInputException("CBO plan statistics require completed children with a baseline");
+		}
+		if (!(child->statistics->version == key.statistics) ||
+		    !(child->baseline_statistics->version == key.statistics)) {
+			throw InvalidInputException("CBO plan statistics have a foreign selected child");
+		}
+		if (child->statistics->group != child->key.group || child->baseline_statistics->group != child->key.group ||
+		    child->statistics->bindings != memo.GetOriginalOutputBindings(child->key.group) ||
+		    child->baseline_statistics->bindings != child->statistics->bindings) {
+			throw InvalidInputException("CBO plan statistics change the selected child's output coordinates");
+		}
+		current_children.push_back(child->statistics);
+		baseline_children.push_back(child->baseline_statistics);
+		child_delta = child_delta || (child->statistics != child->baseline_statistics &&
+		                              !(*child->statistics == *child->baseline_statistics));
+		needs_new = needs_new || child->OwnsStatistics();
+	}
+	shared_ptr<const NativeStatisticsSnapshot> current;
+	shared_ptr<const NativeStatisticsSnapshot> baseline;
+	if (enforcer) {
+		if (children.size() != 1 || current_children[0]->bindings != canonical->bindings ||
+		    baseline_children[0]->bindings != canonical->bindings ||
+		    memo.ResolveGroup(children[0]->key.group) != memo.ResolveGroup(key.group)) {
+			throw InvalidInputException("CBO plan statistics require a same-group enforcer child");
+		}
+		current = current_children[0];
+		baseline = baseline_children[0];
+	} else if (needs_new) {
+		baseline = provider.GetPlanStatisticsSnapshot(expression, key.group, baseline_children);
+		current = child_delta ? provider.GetPlanStatisticsSnapshot(expression, key.group, current_children) : baseline;
+		if (*current == *canonical) {
+			current = canonical;
+		}
+		if (*baseline == *canonical) {
+			baseline = canonical;
+		}
+	} else {
+		current = canonical;
+		baseline = canonical;
+	}
+	group_statistics = std::move(canonical);
+	statistics = std::move(current);
+	baseline_statistics = std::move(baseline);
+}
+
 bool SearchEnvironment::operator==(const SearchEnvironment &other) const {
 	return topology == other.topology && resources == other.resources && correlation == other.correlation &&
 	       configuration == other.configuration && capabilities == other.capabilities &&
@@ -545,6 +644,7 @@ struct SearchEngine::State {
 		cost->key = context.key;
 		cost->implementation = candidate.implementation;
 		cost->optimization_request = candidate.optimization_request;
+		cost->derive_plan_statistics = candidate.derive_plan_statistics;
 		cost->expression = candidate.expression;
 		cost->physical_expression = candidate.physical_expression;
 		cost->enforcer = candidate.enforcer;
@@ -568,9 +668,10 @@ struct SearchEngine::State {
 	void Submit(Context &context, OptimizationContextId id, const SearchCandidate &candidate,
 	            const vector<shared_ptr<const CostContext>> &children, bool initial = false) {
 		auto plan = BeginCosting(context, id, candidate, children);
+		plan->DeriveStatistics(memo, statistics, budget);
 		FinalizedCandidate finalized;
 		if (candidate.finalize) {
-			auto result = candidate.finalize(context.key, children, budget, initial);
+			auto result = candidate.finalize(*plan, budget, initial);
 			CheckStable();
 			if (!result) {
 				return;
@@ -584,6 +685,9 @@ struct SearchEngine::State {
 			finalized.properties = candidate.derive(context.key.required, ChildPropertyReferences(children));
 			finalized.cost = candidate.cost;
 			CheckStable();
+		}
+		if (finalized.statistics) {
+			plan->RefineStatistics(*finalized.statistics, budget);
 		}
 		plan->implementation = finalized.implementation;
 		plan->properties = std::move(finalized.properties);

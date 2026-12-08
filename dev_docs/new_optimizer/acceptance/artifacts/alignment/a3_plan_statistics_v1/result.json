@@ -1,0 +1,31 @@
+{
+  "scope": "Native selected-child statistics derivation adapter; not CostContext paired publication/pricing or full product gate",
+  "base_commit": "b4df00065d18277a64bedc589fbfdde982f4f7f2",
+  "initial_compile_failure": "Forbidden DuckDB REQUIRE_THROWS_AS fixture macro; corrected, not counted as feature RED",
+  "red": {
+    "passed": 0,
+    "failed": 2,
+    "failing_sections": 8
+  },
+  "green": {
+    "build_steps": 18,
+    "focused_passed": 3,
+    "cbo_passed": 468,
+    "cbo_skipped": 0,
+    "cbo_seconds": 112,
+    "source_hashes_unchanged": 58,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "original_dirty_work_preserved": true,
+  "previously_committed_interface_exception": [
+    "dev_docs/new_optimizer/interface_contracts.md"
+  ],
+  "boundaries": [
+    "CostContext current/baseline paired ownership and native pricing remain to connect",
+    "No correlated/CTE plan estimator added",
+    "Borrowed catalog origins remain private; selected derivation does not fabricate complete-population provenance"
+  ],
+  "a3_complete": false,
+  "a4_complete": false
+}
