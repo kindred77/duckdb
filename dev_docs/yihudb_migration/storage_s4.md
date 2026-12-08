@@ -20,6 +20,10 @@
 
 ## 当前状态
 
+2026-12-09一致性补强：持久SQL CreateTableInfo与物理StorageTableDefinition在同一事务视图中交叉校验列数、列ID、类型、可空性及主键位置，复用既有Definition转换和entry预算，不新增类型解释通路。四种不一致负例在修复前均被错误接受，修复后查询及DETACH/重开查询均明确拒绝；`s4-schema-match-green`共4项通过、0跳过，含SQL/CBO、attach和DDL相邻控制。首次Catch SECTION共用路径导致后续section重复建表，已改为独立路径；有效RED为`s4-schema-match-red2`的四个查询未报错反例。S4仍未关闭。
+
+上一检查点代码已提交e5c2c96caad并推送；合并优化器主线至81e144d7eae后构建成功，`s4-native-cbo-merge-green`3项通过、0跳过。144项组合证据仍对应合并前源码，不追溯改写其身份。
+
 最新检查点：原生SQL catalog/DDL/扫描与CBO接线当前Windows组合144项通过、0跳过，见[验收清单](acceptance/storage_s4_native_catalog_checkpoint.json)。ATTACH、建表、事务rollback、重复名/类型/PK/CTAS限制、非空Base+Delta聚合/过滤、旧事务/新事务及PREPARE、DETACH后重开均已覆盖；SQL fixture写入通过同Native事务的DataChunk入口，不是已接通SQL INSERT。复制声明正/负控制与原生表CBO对照均通过，普通表达式和过滤/聚合由DuckDB执行，零列计数仍扫描实际生命周期。S4尚未关闭：过滤目前走原生残余表达式、尚未下推；DROP/DETACH/失败/取消的生命周期矩阵及容量边界需补；只读ATTACH底层打开合同尚待处理；普通SQL DML、维护/GC/资源稳态/真实进程崩溃分别属于S5/S6。
 
 当前资源口径：Native entry缓存按事务持有有界不可变对象，计划可保留entry/schema/AttachedDatabase及同一预算租约，缓存释放不提前返还计划占用；不是全局永久缓存。预算默认每组最多4MiB、解码成本保守估算，序列化scratch及数据向量走BufferAllocator，不能冒称精确RSS。大量prepared statement或一次触及大量catalog对象的容量/预留效率仍纳入活跃资源审计，不把有限规模绿色结果当无限容量保证。上下文外catalog扫描、额外DDL类型和数据库大小报告当前明确拒绝，不伪造成功/数值；GetStatistics缺失走未知统计，不依赖外部文件。

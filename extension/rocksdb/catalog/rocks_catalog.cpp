@@ -175,7 +175,23 @@ shared_ptr<RocksTableEntry> RocksCatalog::Table(RocksTransaction &transaction,
 		    if (info.GetQualifiedName().Schema() != schema->name) {
 			    throw IOException("Rocks table record does not match its schema");
 		    }
-		    transaction.Storage().Table(object);
+		    const auto physical = transaction.Storage().Table(object);
+		    const auto before = budget->used;
+		    const auto expected = Definition(info.Cast<CreateTableInfo>(), *budget);
+		    const auto &actual = physical.definition;
+		    if (expected.columns.size() != actual.columns.size() ||
+		        expected.primary_key_column != actual.primary_key_column) {
+			    throw IOException("Rocks table definition does not match physical storage");
+		    }
+		    for (idx_t i = 0; i < expected.columns.size(); ++i) {
+			    const auto &column = expected.columns[i];
+			    const auto &stored = actual.columns[i];
+			    if (column.column_id != stored.column_id || column.type != stored.type ||
+			        column.nullable != stored.nullable) {
+				    throw IOException("Rocks table definition does not match physical storage");
+			    }
+		    }
+		    budget->used = before;
 		    return make_shared_ptr<RocksTableEntry>(*this, schema, object, info.Cast<CreateTableInfo>(),
 		                                            std::move(budget));
 	    });

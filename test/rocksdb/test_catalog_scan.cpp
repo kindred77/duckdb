@@ -7,6 +7,12 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/binary_deserializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/constraints/not_null_constraint.hpp"
+#include "duckdb/parser/constraints/unique_constraint.hpp"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -33,6 +39,78 @@ void Insert(StorageTransaction &transaction, TableId table, Allocator &allocator
 	transaction.FinishStatement();
 }
 } // namespace
+
+TEST_CASE("Rocks SQL rejects catalog definitions inconsistent with physical storage",
+          "[rocks_catalog][rocks_schema_match]") {
+	string mismatch;
+	SECTION("column type") {
+		mismatch = "type";
+	}
+	SECTION("column count") {
+		mismatch = "count";
+	}
+	SECTION("nullability") {
+		mismatch = "nullable";
+	}
+	SECTION("primary key") {
+		mismatch = "pk";
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto root = TestCreatePath("native-schema-match-" + mismatch);
+	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &native = catalog.TransactionFor(*connection.context);
+	native.SetReadWrite();
+	auto &storage = native.Storage();
+	const auto schema = storage.CatalogName(0, "main");
+	REQUIRE(schema);
+	const auto table = storage.CatalogName(*schema, "t");
+	REQUIRE(table);
+	auto record = storage.CatalogRecord(*table);
+	REQUIRE(record);
+	MemoryStream input(reinterpret_cast<data_ptr_t>(record->data()), record->size());
+	auto info = BinaryDeserializer::Deserialize<CreateInfo>(input);
+	auto &definition = info->Cast<CreateTableInfo>();
+	if (mismatch == "type") {
+		definition.columns.GetColumnMutable(LogicalIndex(1)).SetType(LogicalType::VARCHAR);
+	}
+	if (mismatch == "count") {
+		definition.columns.AddColumn(ColumnDefinition("extra", LogicalType::BIGINT));
+	}
+	if (mismatch == "nullable") {
+		definition.constraints.push_back(make_uniq<NotNullConstraint>(LogicalIndex(1)));
+	}
+	if (mismatch == "pk") {
+		definition.constraints.clear();
+		definition.constraints.push_back(make_uniq<UniqueConstraint>(LogicalIndex(1), true));
+		definition.constraints.push_back(make_uniq<NotNullConstraint>(LogicalIndex(0)));
+	}
+	MemoryStream output;
+	BinarySerializer::Serialize(*info, output);
+	storage.BeginStatement();
+	storage.SetCatalogRecordBytes(
+	    *table, std::string_view(reinterpret_cast<const char *>(output.GetData()), output.GetPosition()));
+	storage.FinishStatement();
+	connection.Commit();
+	auto result = connection.Query("SELECT * FROM rocks.main.t");
+	result->Complete();
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetError().find("does not match physical storage") != string::npos);
+	result.reset();
+	Execute(connection, "DETACH rocks");
+	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
+	result = connection.Query("SELECT * FROM rocks.main.t");
+	result->Complete();
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetError().find("does not match physical storage") != string::npos);
+}
 
 TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots", "[rocks_catalog][rocks_sql_scan]") {
 	DBConfig config;
