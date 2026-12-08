@@ -163,6 +163,22 @@ void DecodeValues<string_t>(const_data_ptr_t data, idx_t count, idx_t size, Vect
 	}
 }
 
+template <class T>
+void ScatterValues(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target) {
+	auto values = source.Values<T>();
+	auto writer = FlatVector::ScatterWriter<T>(target);
+	auto &validity = FlatVector::ValidityMutable(target);
+	for (const auto &position : positions) {
+		auto entry = values[position.source];
+		if (entry.IsValid()) {
+			writer[position.target] = entry.GetValue();
+			validity.SetValid(position.target);
+		} else {
+			writer.SetInvalid(position.target);
+		}
+	}
+}
+
 struct ColumnCodec {
 	LogicalTypeId logical_type;
 	uint8_t physical_type;
@@ -170,13 +186,16 @@ struct ColumnCodec {
 	idx_t (*measure)(const Vector &, idx_t, idx_t, idx_t);
 	uint32_t (*encode)(const Vector &, idx_t, idx_t, data_ptr_t);
 	void (*decode)(const_data_ptr_t, idx_t, idx_t, Vector &);
+	void (*scatter)(const Vector &, std::span<const ColumnScatterPosition>, Vector &);
 };
 
 constexpr ColumnCodec COLUMN_CODECS[] = {
-    {LogicalTypeId::BIGINT, 1, 1, Measure<int64_t>, EncodeValues<int64_t>, DecodeValues<int64_t>},
-    {LogicalTypeId::DOUBLE, 2, 1, Measure<double>, EncodeValues<double>, DecodeValues<double>},
-    {LogicalTypeId::BOOLEAN, 3, 1, Measure<bool>, EncodeValues<bool>, DecodeValues<bool>},
-    {LogicalTypeId::VARCHAR, 4, 2, Measure<string_t>, EncodeValues<string_t>, DecodeValues<string_t>}};
+    {LogicalTypeId::BIGINT, 1, 1, Measure<int64_t>, EncodeValues<int64_t>, DecodeValues<int64_t>,
+     ScatterValues<int64_t>},
+    {LogicalTypeId::DOUBLE, 2, 1, Measure<double>, EncodeValues<double>, DecodeValues<double>, ScatterValues<double>},
+    {LogicalTypeId::BOOLEAN, 3, 1, Measure<bool>, EncodeValues<bool>, DecodeValues<bool>, ScatterValues<bool>},
+    {LogicalTypeId::VARCHAR, 4, 2, Measure<string_t>, EncodeValues<string_t>, DecodeValues<string_t>,
+     ScatterValues<string_t>}};
 
 const ColumnCodec &Codec(uint8_t physical_type) {
 	for (const auto &entry : COLUMN_CODECS) {
@@ -214,6 +233,18 @@ uint8_t StoragePhysicalType(const LogicalType &type) {
 }
 LogicalType StorageLogicalType(uint8_t physical_type) {
 	return LogicalType(Codec(physical_type).logical_type);
+}
+void ScatterStorageColumn(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target) {
+	const auto &codec = Codec(StoragePhysicalType(source.GetType()));
+	if (target.GetType() != source.GetType() || target.GetVectorType() != VectorType::FLAT_VECTOR) {
+		throw InvalidInputException("Storage scatter requires a flat target of the source type");
+	}
+	for (const auto &position : positions) {
+		if (position.source >= source.size() || position.target >= target.size()) {
+			throw InvalidInputException("Storage scatter position is outside its vector");
+		}
+	}
+	codec.scatter(source, positions, target);
 }
 EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator, idx_t limit,
                                    bool compress) {

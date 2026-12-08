@@ -171,6 +171,60 @@ inline StorageRowsetInfo DecodeRowset(std::string_view bytes) {
 	return result;
 }
 
+struct FilePin {};
+struct BaseEntry {
+	BaseFileRef reference;
+	BaseReadScope scope;
+	CommitVersion commit_version = 0;
+	uint32_t statement_ordinal = 0;
+	uint32_t piece_ordinal = 0;
+	shared_ptr<PreparedBaseFile> prepared;
+	shared_ptr<FilePin> pin;
+};
+inline string EncodeManifest(const vector<BaseEntry> &entries) {
+	string output("YHM1\0\1", 6);
+	UInt(output, entries.size(), 4);
+	for (const auto &entry : entries) {
+		const auto ref = EncodeBaseFileRef(entry.reference);
+		UInt(output, ref.size(), 4);
+		output.append(ref);
+		for (auto coordinate : {entry.scope.rowset_id, entry.scope.layout_epoch, uint64_t(entry.scope.row_count),
+		                        uint64_t(entry.scope.first_row), entry.commit_version}) {
+			UInt(output, coordinate);
+		}
+		UInt(output, entry.statement_ordinal, 4);
+		UInt(output, entry.piece_ordinal, 4);
+	}
+	return output;
+}
+inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
+	Reader reader(bytes);
+	reader.ReadHeader("YHM1");
+	const auto count = reader.Get(4);
+	Require(count <= bytes.size() / 64, "Invalid Base manifest count");
+	vector<BaseEntry> result;
+	for (idx_t index = 0; index < count; ++index) {
+		BaseEntry entry;
+		const auto length = reader.Get(4);
+		entry.reference = DecodeBaseFileRef(reader.Take(length));
+		entry.scope = {reader.Get(8), reader.Get(8), reader.Get(8), reader.Get(8)};
+		entry.commit_version = reader.Get(8);
+		entry.statement_ordinal = uint32_t(reader.Get(4));
+		entry.piece_ordinal = uint32_t(reader.Get(4));
+		Require(entry.commit_version > 0 && entry.commit_version != UINT64_MAX &&
+		            entry.statement_ordinal != UINT32_MAX && entry.piece_ordinal != UINT32_MAX,
+		        "Invalid Base manifest order");
+		result.push_back(std::move(entry));
+	}
+	reader.End();
+	return result;
+}
+inline string ManifestKey(CatalogId catalog, TableId table, TabletId tablet, RowsetId rowset) {
+	auto key = Key(KeyDomain::MANIFEST, catalog, table, tablet);
+	UInt(key, rowset);
+	return key;
+}
+
 struct DomainCore {
 	DomainCore(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
 	           const NativeDeltaOptions &native_options)
@@ -307,6 +361,7 @@ struct DomainCore {
 	uint64_t next_transaction = 0;
 	uint64_t next_object = 0;
 	uint64_t opened_transaction_high = 0;
+	std::map<ObjectId, weak_ptr<FilePin>> pins;
 };
 
 using RowsetCoordinate = std::tuple<TableId, TabletId, RowsetId>;
@@ -316,6 +371,13 @@ struct SnapshotCore {
 	    : domain(std::move(domain)), metadata(this->domain->manager, this->domain->options.max_metadata_bytes) {
 		std::lock_guard<std::mutex> guard(this->domain->gate);
 		Require(!this->domain->recovery, "Storage domain requires recovery");
+		for (auto entry = this->domain->pins.begin(); entry != this->domain->pins.end();) {
+			if (entry->second.expired()) {
+				entry = this->domain->pins.erase(entry);
+			} else {
+				++entry;
+			}
+		}
 		snapshot = this->domain->db->GetSnapshot();
 		Require(snapshot != nullptr, "Native Rocks snapshot is unavailable");
 		try {
@@ -340,6 +402,35 @@ struct SnapshotCore {
 					    Reads(), RowsetKey(this->domain->catalog, table.table_id, tablet, 1)));
 					Require(rowset.rowset_id == 1, "Storage rowset key mismatch");
 					rowsets.emplace(RowsetCoordinate {table.table_id, tablet, 1}, rowset);
+					const auto manifest =
+					    this->domain->Get(Reads(), ManifestKey(this->domain->catalog, table.table_id, tablet, 1));
+					if (manifest) {
+						metadata.Take(Add(manifest->size(), manifest->size() * 8, metadata.bytes));
+						auto entries = DecodeManifest(*manifest);
+						for (auto &entry : entries) {
+							Require(entry.reference.catalog_id == this->domain->catalog &&
+							            entry.reference.table_id == table.table_id &&
+							            entry.reference.schema_version <= table.schema_version &&
+							            entry.scope.rowset_id == rowset.rowset_id &&
+							            entry.scope.layout_epoch == rowset.layout_epoch &&
+							            entry.scope.first_row <= rowset.row_count &&
+							            entry.scope.row_count <= rowset.row_count - entry.scope.first_row &&
+							            entry.commit_version <= descriptor.commit_version,
+							        "Base manifest does not match rowset snapshot");
+							auto file = this->domain->fs.OpenFile(
+							    this->domain->fs.JoinPath(this->domain->root, entry.reference.relative_locator),
+							    FileFlags::FILE_FLAGS_READ);
+							Require(file->GetFileSize() == entry.reference.file_size,
+							        "Committed Base file is missing or truncated");
+							auto &pin = this->domain->pins[entry.reference.object_id];
+							entry.pin = pin.lock();
+							if (!entry.pin) {
+								entry.pin = make_shared_ptr<FilePin>();
+								pin = entry.pin;
+							}
+						}
+						bases.emplace(RowsetCoordinate {table.table_id, tablet, 1}, std::move(entries));
+					}
 				}
 				tables.emplace(table.table_id, std::move(table));
 			}
@@ -376,6 +467,7 @@ struct SnapshotCore {
 	SnapshotDescriptor descriptor;
 	std::map<TableId, StorageTableInfo> tables;
 	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
+	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
 };
 
 struct MetadataChanges {
@@ -383,8 +475,17 @@ struct MetadataChanges {
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
 	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
 	std::map<ObjectId, std::optional<string>> catalog;
+	struct Delta {
+		DeltaKey key;
+		EncodedDeltaRecord record;
+	};
+	std::map<string, unique_ptr<Delta>> deltas;
+	std::map<string, std::optional<RowTarget>> primary;
+	std::set<string> statement_targets;
+	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
 	bool Empty() const {
-		return tables.empty() && rowsets.empty() && catalog.empty();
+		return tables.empty() && rowsets.empty() && catalog.empty() && deltas.empty() && primary.empty() &&
+		       bases.empty();
 	}
 	void Merge(MetadataChanges &other) {
 		schema_changed = schema_changed || other.schema_changed;
@@ -396,6 +497,18 @@ struct MetadataChanges {
 		}
 		for (auto &entry : other.catalog) {
 			catalog.insert_or_assign(entry.first, std::move(entry.second));
+		}
+		for (auto &entry : other.deltas) {
+			Require(deltas.emplace(entry.first, std::move(entry.second)).second, "Duplicate private Delta piece");
+		}
+		for (auto &entry : other.primary) {
+			primary.insert_or_assign(entry.first, std::move(entry.second));
+		}
+		for (auto &entry : other.bases) {
+			auto &target = bases[entry.first];
+			for (auto &base : entry.second) {
+				target.push_back(std::move(base));
+			}
 		}
 		other = {};
 	}
@@ -426,6 +539,10 @@ struct TransactionCore {
 			    make_uniq<Reservation>(snapshot->domain->manager, snapshot->domain->options.max_transaction_bytes);
 		}
 		reservation->Take(bytes);
+		logical_bytes = Add(logical_bytes, bytes, snapshot->domain->options.max_transaction_bytes);
+	}
+	void ChargeData(idx_t bytes) {
+		logical_bytes = Add(logical_bytes, bytes, snapshot->domain->options.max_transaction_bytes);
 	}
 	StorageTableInfo Table(TableId id, bool include_pending = false) const {
 		if (include_pending) {
@@ -459,11 +576,28 @@ struct TransactionCore {
 	MetadataChanges pending;
 	MetadataChanges finished;
 	uint64_t id = 0;
+	uint64_t creation_ordinal = 0;
+	uint32_t next_statement = 0;
+	uint32_t statement_ordinal = 0;
+	uint32_t next_piece = 0;
+	uint32_t next_operation = 0;
+	idx_t logical_bytes = 0;
+	idx_t private_base_bytes = 0;
 	bool statement = false;
 	bool invalid = false;
 	bool closed = false;
 	bool prepared = false;
 };
+
+string EncodePrimaryTarget(const RowTarget &target);
+std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
+                                       const MetadataChanges *pending, TableId table, TabletId tablet,
+                                       std::string_view encoded_key);
+void StageData(TransactionCore &transaction, TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
+               std::span<const uint32_t> columns, std::span<const RowTarget> targets, InsertStorage storage);
+void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+              TabletId tablet, const StorageRowsetInfo &rowset, idx_t first, idx_t count,
+              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata);
 
 } // namespace domain_detail
 } // namespace rocks_storage

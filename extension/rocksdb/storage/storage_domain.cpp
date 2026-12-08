@@ -21,18 +21,14 @@ struct PreparedCommit::State {
 	const char *reason = "";
 	bool consumed = false;
 };
-struct StorageReadBatch::State {};
-
-namespace {
-[[noreturn]] void Missing() {
-	throw NotImplementedException("Storage domain transaction runtime not implemented");
-}
-} // namespace
+struct StorageReadBatch::State {
+	unique_ptr<Reservation> metadata;
+};
 
 StorageReadBatch::StorageReadBatch() = default;
 StorageReadBatch::~StorageReadBatch() = default;
 StorageReadBatch::StorageReadBatch(StorageReadBatch &&other) noexcept
-    : targets(std::move(other.targets)), metrics(other.metrics), state(std::move(other.state)) {
+    : state(std::move(other.state)), targets(std::move(other.targets)), metrics(other.metrics) {
 	data.Move(other.data);
 }
 StorageReadBatch &StorageReadBatch::operator=(StorageReadBatch &&other) noexcept {
@@ -80,8 +76,11 @@ bool StorageDomain::NeedsRecovery() const {
 	std::lock_guard<std::mutex> guard(state->core->gate);
 	return state->core->recovery;
 }
-bool StorageDomain::IsFilePinned(ObjectId) const {
-	Missing();
+bool StorageDomain::IsFilePinned(ObjectId object) const {
+	auto &core = *state->core;
+	std::lock_guard<std::mutex> guard(core.gate);
+	const auto found = core.pins.find(object);
+	return found != core.pins.end() && !found->second.expired();
 }
 StorageDomainMetrics StorageDomain::Metrics() const {
 	auto &core = *state->core;
@@ -123,15 +122,30 @@ std::optional<string> StorageSnapshot::CatalogRecord(ObjectId object) const {
 	return state->core->domain->Get(state->core->Reads(),
 	                                TaggedKey(KeyDomain::CATALOG, state->core->domain->catalog, 'C', object));
 }
-vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId, TabletId, RowsetId) const {
-	Missing();
+vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId table, TabletId tablet, RowsetId rowset) const {
+	Rowset(table, tablet, rowset);
+	vector<BaseFileRef> result;
+	const auto found = state->core->bases.find({table, tablet, rowset});
+	if (found != state->core->bases.end()) {
+		for (const auto &entry : found->second) {
+			result.push_back(entry.reference);
+		}
+	}
+	return result;
 }
-StorageReadBatch StorageSnapshot::Read(TableId, TabletId, RowsetId, idx_t, idx_t, std::span<const uint32_t>,
-                                       bool) const {
-	Missing();
+StorageReadBatch StorageSnapshot::Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+                                       std::span<const uint32_t> columns, bool targets) const {
+	StorageReadBatch result;
+	result.state = make_uniq<StorageReadBatch::State>();
+	result.state->metadata =
+	    make_uniq<Reservation>(state->core->domain->manager, state->core->domain->options.max_metadata_bytes);
+	ReadData(*state->core, nullptr, Table(table), tablet, Rowset(table, tablet, rowset), first, count, columns, targets,
+	         result, *result.state->metadata);
+	return result;
 }
-std::optional<RowTarget> StorageSnapshot::Lookup(TableId, TabletId, std::string_view) const {
-	Missing();
+std::optional<RowTarget> StorageSnapshot::Lookup(TableId table, TabletId tablet, std::string_view key) const {
+	Rowset(table, tablet, 1);
+	return LookupPrimary(*state->core, nullptr, nullptr, table, tablet, key);
 }
 
 StorageTransaction::StorageTransaction(StorageDomain &domain) : state(make_shared_ptr<State>()) {
@@ -145,6 +159,10 @@ void StorageTransaction::BeginStatement() {
 	auto &core = *state->core;
 	core.CheckActive();
 	Require(!core.statement, "Storage statement is already active");
+	core.statement_ordinal = core.next_statement;
+	core.next_statement = NextOrdinal(core.next_statement);
+	core.next_piece = 0;
+	core.next_operation = 0;
 	core.statement = true;
 }
 TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition) {
@@ -214,9 +232,16 @@ void StorageTransaction::ReconfigureEmptyRowset(TableId table, TabletId tablet, 
 		throw;
 	}
 }
-void StorageTransaction::Stage(TableId, TabletId, MutationKind, const DataChunk &, std::span<const uint32_t>,
-                               std::span<const RowTarget>, InsertStorage) {
-	Missing();
+void StorageTransaction::Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
+                               std::span<const uint32_t> columns, std::span<const RowTarget> targets,
+                               InsertStorage storage) {
+	auto &core = *state->core;
+	try {
+		StageData(core, table, tablet, kind, input, columns, targets, storage);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
 }
 void StorageTransaction::FinishStatement() {
 	auto &core = *state->core;
@@ -254,15 +279,36 @@ std::optional<string> StorageTransaction::CatalogRecord(ObjectId object) const {
 	return core.snapshot->domain->Get(core.snapshot->Reads(),
 	                                  TaggedKey(KeyDomain::CATALOG, core.snapshot->domain->catalog, 'C', object));
 }
-vector<BaseFileRef> StorageTransaction::BaseFiles(TableId, TabletId, RowsetId) const {
-	Missing();
+vector<BaseFileRef> StorageTransaction::BaseFiles(TableId table, TabletId tablet, RowsetId rowset) const {
+	Rowset(table, tablet, rowset);
+	vector<BaseFileRef> result;
+	const RowsetCoordinate coordinate {table, tablet, rowset};
+	for (auto entries : {&state->core->snapshot->bases, &state->core->finished.bases}) {
+		const auto found = entries->find(coordinate);
+		if (found != entries->end()) {
+			for (const auto &entry : found->second) {
+				result.push_back(entry.reference);
+			}
+		}
+	}
+	return result;
 }
-StorageReadBatch StorageTransaction::Read(TableId, TabletId, RowsetId, idx_t, idx_t, std::span<const uint32_t>,
-                                          bool) const {
-	Missing();
+StorageReadBatch StorageTransaction::Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+                                          std::span<const uint32_t> columns, bool targets) const {
+	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
+	auto &snapshot = *state->core->snapshot;
+	StorageReadBatch result;
+	result.state = make_uniq<StorageReadBatch::State>();
+	result.state->metadata =
+	    make_uniq<Reservation>(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
+	ReadData(snapshot, &state->core->finished, Table(table), tablet, Rowset(table, tablet, rowset), first, count,
+	         columns, targets, result, *result.state->metadata);
+	return result;
 }
-std::optional<RowTarget> StorageTransaction::Lookup(TableId, TabletId, std::string_view) const {
-	Missing();
+std::optional<RowTarget> StorageTransaction::Lookup(TableId table, TabletId tablet, std::string_view key) const {
+	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
+	Rowset(table, tablet, 1);
+	return LookupPrimary(*state->core->snapshot, &state->core->finished, nullptr, table, tablet, key);
 }
 unique_ptr<PreparedCommit> StorageTransaction::PrepareCommit() {
 	return make_uniq<PreparedCommit>(*this);
@@ -339,12 +385,46 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 			Check(batch.Delete(key));
 		}
 	}
+	for (const auto &entry : core.finished.deltas) {
+		auto key = entry.second->key;
+		key.commit_version = version;
+		const auto bytes = entry.second->record.View();
+		Check(batch.Put(EncodeDeltaKey(key), rocksdb::Slice(bytes.data(), bytes.size())));
+	}
+	for (const auto &entry : core.finished.primary) {
+		if (entry.second) {
+			Check(batch.Put(entry.first, EncodePrimaryTarget(*entry.second)));
+		} else {
+			Check(batch.Delete(entry.first));
+		}
+	}
+	for (const auto &entry : core.finished.bases) {
+		vector<BaseEntry> bases;
+		const auto previous = core.snapshot->bases.find(entry.first);
+		if (previous != core.snapshot->bases.end()) {
+			bases = previous->second;
+		}
+		for (auto base : entry.second) {
+			base.commit_version = version;
+			bases.push_back(std::move(base));
+		}
+		const auto bytes = EncodeManifest(bases);
+		Require(bytes.size() <= domain.options.max_metadata_bytes, "Base manifest exceeds metadata budget");
+		Check(batch.Put(
+		    ManifestKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
+		    bytes));
+	}
 	Check(batch.Put(Key(KeyDomain::CATALOG, domain.catalog), EncodeSnapshot(descriptor)));
 	Check(batch.Put(TaggedKey(KeyDomain::COMMIT_RECEIPT, domain.catalog, 'R', core.id), Number(version)));
 	Require(batch.GetDataSize() <= domain.options.max_transaction_bytes,
 	        "Serialized commit exceeds transaction budget");
 	item.consumed = true;
 	core.closed = true;
+	for (auto &entry : core.finished.bases) {
+		for (auto &base : entry.second) {
+			base.prepared->Retain();
+		}
+	}
 	const auto status = domain.Write(batch);
 	if (!status.ok()) {
 		domain.recovery = true;

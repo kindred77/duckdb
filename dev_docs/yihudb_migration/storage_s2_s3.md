@@ -1,12 +1,12 @@
 # S2 / S3 实施跟踪
 
-2026-12-08；活跃。用户授权继续S2、S3，按[存储计划](storage_plan.md)逐项实施，当前分支原地、小批提交并push。起点57bfa753499；S1三项已完成，不重跑无关full、不启用sanitizer。
+2026-12-08；活跃。用户最新目标扩展为按优先级持续完成至S6；当前先完成S3，再按[存储计划](storage_plan.md)进入S4、S5、S6。当前分支原地、小批提交并push。起点57bfa753499；S1三项已完成，不重跑无关full、不启用sanitizer。
 
 ## 目标和退出判据
 
 S2实现既定Base v1 writer/reader、真实DataChunk边界、按列范围读取与损坏拒绝、当前平台可靠持久化和私有文件生命周期。S3实现每catalog Delta域、事务私有有界列写集、固定语句overlay、同snapshot的manifest/Delta、同批提交及UNKNOWN收据、冲突/回滚、稳定身份发号与文件pin。具体范围和测试tag以storage_plan.md的S2/S3为准，不用局部codec或DB写入证据代替阶段验收。
 
-S4的SQL注册/catalog/DML不在本次实现范围；S3提供其可直接消费的内部事务状态，不复制SQL表达式/类型系统。FE、分布式运行时仍不施工；逻辑ID/版本/范围保持可序列化。
+S3本阶段提供S4可直接消费的内部事务状态；完成后继续S4 SQL注册/catalog、S5 DML与S6维护/资源/恢复，不复制SQL表达式/类型系统。FE、分布式运行时仍不施工；逻辑ID/版本/范围保持可序列化。S7完整并行与性能组合验收不因目标扩至S6而计为已完成。
 
 ## 新增前审计与选择
 
@@ -46,9 +46,17 @@ S3列批检查点：YDV1生产/消费、位置/生命周期/操作与列域校�
 
 S3元数据运行时检查点（非S3完成）：StorageDomain实际持有一个native DB、共享cache/WBM与宿主一次预留；catalog身份先验证再打开DB，未知非空目录和不匹配身份不初始化。固定native snapshot读取表/rowset/catalog，snapshot共享DB owner，释放前保持独占打开与资源租约。事务/对象ID先持久预留高水位，再发号；只读完成不写WAL。事务的DDL及opaque native catalog记录按pending/finished语句分层，prepare冻结，同一sync WAL WriteBatch写入表/rowset/catalog/root版本/收据，保守版本冲突拒绝旧prepared结果。
 
-初始事务域RED为4通过/5失败；补元数据与发号后，原有合同/Base等合计34通过、数据运行时3项仍RED。新增5项元数据边界得到4通过/1失败，定位到layout变化错误增加schema version；分开逻辑schema与物理layout版本后，元数据边界及相邻控制35通过。元数据用例单列到test_domain_metadata.cpp；尚未完成的数据写集/直接Base/合并读3项RED保留在本机test_delta_transaction.cpp，后续S3必须正式接入bundle并全部转绿，不能用元数据检查点替代它们。
+初始事务域RED为4通过/5失败；补元数据与发号后，原有合同/Base等合计34通过、数据运行时3项仍RED。新增5项元数据边界得到4通过/1失败，定位到layout变化错误增加schema version；分开逻辑schema与物理layout版本后，元数据边界及相邻控制35通过。元数据用例单列到test_domain_metadata.cpp，检查点297976fdd5d通过100项组合回归，随后合入远端CBO更新并push到e85c773b040。原3项数据RED已在后续数据检查点重新接入bundle并转绿，见下。
 
-当前资源和实现限制仍属S3活跃工作：事务数据Stage、投影合并读取、主键索引与生命周期、Base manifest/pin、Native TransactionManager facade、真实WAL错误的UNKNOWN恢复证据未完成。元数据快照当前有界加载表和默认rowset，需继续校验规模预算与准备阶段资源；提交门内的批次序列化也需随完整写集接线改为先准备再校验发布。当前故障失败返回UNKNOWN并阻断域的代码不是故障测试通过的证据。不得将这些未决转入S4/S6或宣布S3验收。
+当前资源和实现限制仍属S3活跃工作：Native TransactionManager facade、真实WAL错误的UNKNOWN恢复证据未完成。元数据快照当前有界加载表和默认rowset，需继续校验规模预算与准备阶段资源；提交门内的批次序列化还需改为先准备再校验发布。当前故障失败返回UNKNOWN并阻断域的代码不是故障测试通过的证据。不得将这些未决转入S4/S6或宣布S3验收。
+
+S3数据检查点：Stage直接读取原生Vector，将按列/row range编码的不可变Delta批放入事务私有有序集合；pending语句不参与公开read/lookup，约束检查同时看到pending以拒绝晚重复键。FinishStatement才合并前语句overlay，AbortStatement清除当前语句；晚失败使整个事务失效。scan按范围迭代系统生命周期与投影列，按(commit/statement/piece/operation)选版本并核对incarnation，使用共享codec注册表上的typed scatter，输出拷贝后独立拥有，不按行Get主键索引供数。
+
+显式BASE INSERT在门外生成外部Base文件及内部16字节生命周期列，同批只发布manifest和PK等元数据；普通INSERT仍为Delta，不默认为每chunk制造小文件。Base文件新增max_file_bytes通用上限，事务私有Base预算在实际写入前检查；未发布失败清理自己的文件，可能已提交的UNKNOWN路径Retain。快照从同native snapshot加载manifest并持file pin，snapshot释放前DB owner和文件租约存活；历史weak pin在新捕获时清理。
+
+数据RED进展为11通过/3失败（已合入CBO版本）；接通Delta读写后38通过/1个BASE失败，接通Base后43项存储测试通过。再覆盖两种载体的四类型/二进制字符串PK/输入复用/跨range、同catalog跨表/tablet原子可见性、保守冲突、删除重插和私有Base超限清理。新增跨tablet重复PK用例先RED，修复为表级唯一性后48项通过。新增长PK目标副本预算用例先RED，统一计入read元数据owner的剩余预算后，最终组合109项通过（含协议/原生事务/文件/parquet控制）。原始日志s3-data-checkpoint-native，未运行full/sanitizer，未测Linux/真实进程崩溃/断电。
+
+当前PK唯一性在INSERT约束路径检查表内所有tablet，配合保守table write-version冲突避免并发重复；这有明确O(tablet数)索引检查成本，不冒称已完成路由优化。当前SQL尚未注册该后端；未来S4/tablet路由能力必须在通用元数据/路由合同上减少该成本，不能仅信任调用方传入tablet、让同表重复PK合法。资源仍按已测范围报告，不把固定预留、逻辑写集字节或上述定向回归误称为全进程RSS硬上限。
 
 ## 验收记录
 

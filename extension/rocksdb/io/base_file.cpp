@@ -61,6 +61,7 @@ public:
 };
 
 BaseFileOptions CheckOptions(BaseFileOptions options) {
+	Require(options.max_file_bytes >= 112 && options.max_file_bytes <= idx_t(INT64_MAX), "Invalid Base file budget");
 	Require(options.page_rows > 0 && options.page_rows <= UINT32_MAX && options.max_read_rows > 0 &&
 	            options.max_read_rows <= UINT32_MAX,
 	        "Invalid Base row budget");
@@ -225,7 +226,7 @@ struct BaseSegmentWriter::State {
 	}
 
 	void Write(void *bytes, idx_t length) {
-		const auto next = Add(position, length, idx_t(INT64_MAX));
+		const auto next = Add(position, length, options.max_file_bytes);
 		fs.Write(*owner->file, bytes, length, position);
 		position = next;
 	}

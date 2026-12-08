@@ -69,6 +69,13 @@ struct StorageDomainMetrics {
 };
 
 struct StorageReadBatch {
+private:
+	friend class StorageSnapshot;
+	friend class StorageTransaction;
+	struct State;
+	unique_ptr<State> state;
+
+public:
 	StorageReadBatch();
 	~StorageReadBatch();
 	StorageReadBatch(StorageReadBatch &&) noexcept;
@@ -76,12 +83,6 @@ struct StorageReadBatch {
 	DataChunk data;
 	vector<RowTarget> targets;
 	StorageReadMetrics metrics;
-
-private:
-	friend class StorageSnapshot;
-	friend class StorageTransaction;
-	struct State;
-	unique_ptr<State> state;
 };
 
 class StorageDomain;
