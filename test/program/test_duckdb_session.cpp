@@ -3,6 +3,7 @@
 #include "dbserver/engine/mysql_type_mapping.hpp"
 #include "duckdb/main/database.hpp"
 #include <functional>
+#include <system_error>
 
 using namespace dbserver::engine;
 
@@ -47,6 +48,17 @@ struct Capture final : ResultConsumer {
 	}
 };
 } // namespace
+
+TEST_CASE("MySQL backend propagates transport failure instead of generating SQL error", "[mysql_session]") {
+	duckdb::DuckDB database(nullptr);
+	DuckDbSession session(database);
+	Capture capture;
+	capture.on_chunk = [] {
+		throw std::system_error(std::make_error_code(std::errc::timed_out), "partial send");
+	};
+	REQUIRE_THROWS_AS(session.Execute("SELECT * FROM range(10000)", capture), std::system_error);
+	REQUIRE(capture.ends == 0);
+}
 
 TEST_CASE("MySQL backend uses native DuckDB statements and drains writes", "[mysql_session]") {
 	duckdb::DuckDB database(nullptr);

@@ -8,7 +8,8 @@ add_library(dbclient_repl STATIC
   src/repl/ResultPrinter.cpp src/repl/SqlStatementAccumulator.cpp
   src/repl/TerminalDisplay.cpp src/repl/TerminalStyle.cpp)
 target_include_directories(dbclient_repl PUBLIC include)
-target_link_libraries(dbclient_repl PUBLIC dbclient_core indicators::indicators PRIVATE replxx::replxx Threads::Threads)
+target_include_directories(dbclient_repl PRIVATE ${PROJECT_SOURCE_DIR}/third_party/utf8proc/include)
+target_link_libraries(dbclient_repl PUBLIC dbclient_core indicators::indicators PRIVATE replxx::replxx duckdb_utf8proc Threads::Threads)
 set_target_properties(dbclient_repl PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_executable(dbclient src/main.cpp)

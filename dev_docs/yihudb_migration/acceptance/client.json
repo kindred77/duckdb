@@ -1,15 +1,15 @@
 {
-  "scope": "P4 Windows native client/vendor checkpoint; whole-change review pending",
+  "scope": "P4 Windows native client/vendor accepted; independent whole-change review findings fixed; Linux/visual-console/release-platform gates remain explicit",
   "base_commit": "37364674d3949228b26ef5f55b142b31282b2f52",
   "source_sha256": {
     "program/CMakeLists.txt": "daacb5e919cdeeb128eccc252fe5fed720ee6866861310c7acc9ff9e6f91faf7",
     "program/common/CMakeLists.txt": "a92b1e4a2f1195882fa438d7558a70851c7718f0c853ffd6408465a841d9bc5a",
-    "program/dbclient/CMakeLists.txt": "1dd4f43a6e3064b9566c20816a20ff4e09aa4d599bd24a81e4590cc88e75b978",
-    "program/dbclient/README.md": "2cb765aecdcaf3d029d44790a051af1421b6f1c9de1d20d259078a0afe115237",
+    "program/dbclient/CMakeLists.txt": "4bfc90f0e2c114e46d802f5308d28ff239b3fdc00ec1aaba7d233b72e70071a0",
+    "program/dbclient/README.md": "9cc58c1b2c9575e68112f4e276324ea2f6605292589f0198509900b431d43c27",
     "program/dbserver/CMakeLists.txt": "a1e10bb69d33f63f3392f50d88445b9fc4738aaa3a16966e438d3af2c4ae844a",
     "program/dbserver/README.md": "7102f60d34b5b035fc6fbd59e1ea0ede0a40f7c17fbfde062cbf6e6a6bc5e96a",
     "program/dbserver/src/main.cpp": "6f02ad5e5701404f84c9546c2d87e62e383f377182405cf168af58dab17e99d4",
-    "program/dbserver/src/engine/duckdb_session.cpp": "ad923931131b991eab9c0d2769d889308e8fb7a6b271536f4a8cb5b97fc744d3",
+    "program/dbserver/src/engine/duckdb_session.cpp": "4aaa19ebc561b24b9adcc18504714edc1cfaaad0db8fe0a590ac07d05e28184e",
     "program/dbserver/src/engine/mysql_type_mapping.cpp": "14ecd39327f96b2dc05ed517162739a7c3d6f7074232ffed1e5ae6d8a91fcb09",
     "program/dbserver/src/net/Listener.cpp": "ccf5fe1a9fdcb7adffae4e7d562dbaafd2b9dfc4d203f89c510da96963829942",
     "program/dbserver/src/server/mysql_server.cpp": "4a0265f5e45a2d03b97a67f823bf0b1a1cac8fba0817262f7b8f4dc9d080dae3",
@@ -20,11 +20,11 @@
     "program/dbclient/src/main.cpp": "d8655eabff6ea925617bd896125cf59df792d95e196648bc3079b5fe6de06d75",
     "program/dbclient/src/repl/LineEditor.cpp": "bd4e6cfa3c612e97dbe785cbb0802675dc417a8ec5ec5dc1ffa7e7e263f32cf3",
     "program/dbclient/src/repl/QueryMonitor.cpp": "b8010ca4a1734adf972f6c4c1a9d85ad3ca4444afb0275b2ea5a4c822ca0287b",
-    "program/dbclient/src/repl/ResultPrinter.cpp": "3ed6275c17004fdde46a303633d82b947bc323cbf7c82d2e353af40dc0ce127b",
+    "program/dbclient/src/repl/ResultPrinter.cpp": "7a8b8b16202497855aac6f49d33c44b2e54a3c7db204a311cf7790b3feec3bdf",
     "program/dbclient/src/repl/SecretReader.cpp": "f8be83b9d66838ee5d231cc39f5bf60b45828ce9d811c735b63bad5ff9672c1c",
     "program/dbclient/src/repl/SecretReader.h": "84e97eae762feac882318ff357b6879b63b1a1d3e3f0d95c408e28125fca7421",
     "program/dbclient/src/repl/SqlStatementAccumulator.cpp": "2f6479163a67c7ada22a3ddd83a36cf4d83a9e2b341fc6ff58b512e28b933405",
-    "program/dbclient/src/repl/TerminalDisplay.cpp": "e0f1bb18a91e608a7f3a747c9dfe4b1e440272725479c1ee18f2f14c8829fd0e",
+    "program/dbclient/src/repl/TerminalDisplay.cpp": "a6352aac47e14232f970303bc2f503062e8aba8fa95e839a3840e41d882f73e4",
     "program/dbclient/src/repl/TerminalStyle.cpp": "9aaa5a7eb0bb9bda16ba07c4f9978d3ed5b17fefa60c6e660896f7d76e5b6dcf",
     "program/dbclient/src/session/MySqlConnection.cpp": "0f20a71ef27a2c64b4caf670516a7bf9e2e4874b9affeb73544f973e087e24a5",
     "program/dbclient/include/dbclient/repl/LineEditor.h": "647ff014448089ca4d79d746e28a3ab4cd5a460f85902022d65dc3e443b3eed6",
@@ -54,13 +54,13 @@
     "program/common/include/common/proto/MySqlType.h": "7727618f13adb32629e8aabc7a48fc17f3c6200058fae8ad5e99e16ec2d5181d",
     "test/program/CMakeLists.txt": "a9c8f767acca908d3410bcc38692cd32ad1ae7a5c5f87fc56818b77b96de35ae",
     "test/program/socket_pair.hpp": "38444bd9c06f18bd06e5799b5dd3f3a9f8d304b9361b5470d77e44cdeb655730",
-    "test/program/test_duckdb_session.cpp": "ab33ff6a3a86ae5db5c9c08748fbe5da3e13cf69cb3fca5638296dbf128add01",
+    "test/program/test_duckdb_session.cpp": "f73936306d4e9df011ade5b7a281d083a148b60a83cfd59de6d6387f1826bbc3",
     "test/program/test_mysql_client.cpp": "ce0d7d8846514f084f57b0b2ab5658084219001f52243d9c5002d0704625a8f5",
     "test/program/test_mysql_frames.cpp": "946600a0636652d93c7e31ee7302da02b811c2a4cf4f8b94678532ebb357e373",
     "test/program/test_mysql_server.cpp": "df37acb7528d96fdcb2712a393a1bb1da4f78f88c19c3f39ae6d722fb2f2609b",
     "test/program/test_mysql_wire.cpp": "8b688a9a86e49e04bdab690e02edf89dd10cc231d581e9000bd3ce0904de2d6d",
     "test/program/test_program_cli.py": "5540d6f3c0254f78e0935400e42529284d1d1757d4f7702ce9b2fceb1336edae",
-    "test/program/test_terminal_output.cpp": "f101ac6ba7576f647016dc2b5f1bd54e25a6e847495919952051d8186dc24c92",
+    "test/program/test_terminal_output.cpp": "a0ec47a68806d7ff8ad554fb142778a01455ad52812693c0e34b8ef54f10ac62",
     "test/program/wire_client.hpp": "0998704b47e8411b88db24d1c14c8c1f3ee8707e2fa843439dfb7c4670e3b8b4",
     "third_party/replxx/.gitattributes": "3b048b02bf73de118e0fc6b7ba906dec878961bcdd4d4bb9be5eef6e0334e3cc",
     "third_party/replxx/CMakeLists.txt": "fd34aa20c18466c2ea50a56670631628fdcc46a9ec5ca146f6e2cc1cafe7828f",
@@ -114,9 +114,9 @@
     "third_party/indicators/include/indicators/details/stream_helper.hpp": "64a5f72c637c0ec67e69c721c939669bfde68de8f947ded8f44a729cf9edf6c0"
   },
   "binary_sha256": {
-    "build\\yihudb-migration-release\\program\\dbserver\\dbserver.exe": "1d5dd22ba5e1ce0656fdaa8f898f0893ce7d3120f0322d8e38f2eca1380a5c95",
-    "build\\yihudb-migration-release\\program\\dbclient\\dbclient.exe": "e6af88243b0861e0941a5c57c599df5dbb0b2acda09a6b0eceaf95b14cd04202",
-    "build\\yihudb-migration-release\\test\\extension\\yihudb_program_tests.duckdb_extension": "20afa307c8e81d23c1644c1f4c193d4e7e955cb84bfbe8f9fcc777b1eb832046"
+    "build\\yihudb-migration-release\\program\\dbserver\\dbserver.exe": "46459b50597284b6a909c3f4630146a62cd53185b438f6ce4a6ef632e37b27e6",
+    "build\\yihudb-migration-release\\program\\dbclient\\dbclient.exe": "7a23b1c89a7443602fa52d55acb221eee5a9f0458fc104437df70edef13fb11c",
+    "build\\yihudb-migration-release\\test\\extension\\yihudb_program_tests.duckdb_extension": "f01ee0c5051b798a97ac93f59317757d22cf1f3e17dc47bc11b386d3fe418fa8"
   },
   "evidence": {
     "p4-red-tests.log": "4 pass/4 behavioral failures",
@@ -126,14 +126,22 @@
     "p4-cli-v2.log": "7 CLI pass/0skip including independent MySQL5.6.43 and explicit CBO query",
     "p4-final-build-v3/result.json": "exit0",
     "p4-license-build.log": "initial1pass/1 Windows8.3 error; same two tests pass after realpath fix",
-    "p4-license-release-v2.log": "five archive kinds: cli-zip/static-libs pass; cli/test POSIX executable modes fail, shared-libs MSYS symlink creation fails"
+    "p4-license-release-v2.log": "five archive kinds: cli-zip/static-libs pass; cli/test POSIX executable modes fail, shared-libs MSYS symlink creation fails",
+    "p4-accepted-native.log": "exit0;54 pass/0skip (52 program cases+2 native transaction controls)",
+    "p4-accepted-cli.log": "exit0;7 pass/0skip",
+    "p4-final-license-build.log": "exit0;2 pass",
+    "p4-final-whitespace-build/result.json": "exit0; host/test/bundle/server/client version aligned",
+    "p4-table-red.log": "narrow sample/wide glyph and incomplete Unicode width fail before fix",
+    "p4-transport-red.log": "system_error callback wrongly converted to SQL status before fix",
+    "p4-whitespace-red.log": "rendered whitespace width regression fail before normalization",
+    "p4-final-native.log": "initial scan rejected mismatched host37364674d3/bundle5edfbca1d1;0 tests ran; not counted as runtime failure/pass"
   },
   "evidence_root": ".superpowers/sdd/implementation_plan/runs (local raw logs retained; not portable absolute paths)",
   "vendor_manifest_verified": {
     "replxx": 26,
     "indicators": 18
   },
-  "link_audit": "dbclient.exe Ninja edge has only dbclient_repl/core, common, existing mbedtls, replxx and OS libraries; no DuckDB core",
+  "link_audit": "dbclient Ninja edge: dbclient_repl/core, common, existing mbedtls/replxx/utf8proc and OS libraries; no DuckDB engine core",
   "limitations": [
     "Linux not executed",
     "Real console editing/paste/secret/visual acceptance not executed",
@@ -141,5 +149,7 @@
     "Native per-statement deadline/control availability limits documented",
     "Existing release packager supports DuckDB filenames, not dbclient.exe; no client release-package support claim",
     "Native runner whole module existing22 Windows fixture failures remain documented in windows_rss.json"
-  ]
+  ],
+  "accepted_source_base_commit": "5edfbca1d1512844e11c6491c38876108b606d7c",
+  "review": "acceptance/program_review.md; two Important findings fixed, follow-up rendered-whitespace width fixed; behavioral RED/GREEN retained"
 }

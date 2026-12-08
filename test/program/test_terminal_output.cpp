@@ -4,9 +4,32 @@
 #include "dbclient/repl/TerminalStyle.h"
 #include "dbclient/repl/LineEditor.h"
 #include "dbclient/repl/QueryMonitor.h"
+#include "dbclient/repl/TerminalDisplay.h"
 #include <sstream>
 
 using namespace dbclient;
+
+TEST_CASE("MySQL terminal Unicode widths use complete Unicode data and reject overlong UTF8", "[mysql_terminal]") {
+	REQUIRE(repl::Utf8DisplayWidth("a\xD6\xB0") == 1); // Hebrew combining mark U+05B0
+	REQUIRE(repl::Utf8DisplayWidth("\xE4\xB8\xAD") == 2);
+	REQUIRE(repl::DecodeUtf8DisplayCodePoint("\xC0\xAF", 0).bytes == 1);
+	REQUIRE(repl::Utf8DisplayWidth("\r\n\t") == 3); // Table rendering substitutes one space per control.
+}
+
+TEST_CASE("MySQL table safely wraps wide characters after a narrow sample", "[mysql_terminal]") {
+	std::ostringstream output, errors;
+	repl::PrinterOptions options;
+	options.tableSampleRows = 1;
+	repl::ResultPrinter printer(output, errors, options);
+	std::vector<dbserver::proto::ColumnDefinition> columns(1);
+	columns[0].name = "v";
+	printer.OnResultSetBegin(0, columns);
+	std::vector<session::TextRow> narrow {{std::string("a")}}, wide {{std::string("\xE4\xB8\xAD")}};
+	printer.OnRowBatch(0, narrow);
+	REQUIRE_NOTHROW(printer.OnRowBatch(0, wide));
+	printer.OnResultSetEnd(0, {2, 0, 0});
+	REQUIRE(output.str().find("\xE4\xB8\xAD") != std::string::npos);
+}
 
 TEST_CASE("MySQL terminal CSV and TSV preserve NULL empty quote and newline bytes", "[mysql_terminal]") {
 	for (auto format : {repl::OutputFormat::Csv, repl::OutputFormat::Tsv}) {

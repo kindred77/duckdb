@@ -2,7 +2,7 @@
 
 MySQL text-protocol client for this DuckDB-based yihudb branch. SQL uses DuckDB syntax and its native catalog, types, functions and planner. This is not a MySQL SQL dialect emulator.
 
-Build with `BUILD_YIHUDB_PROGRAMS=ON`, then build targets `dbserver dbclient`. The client links the protocol library, replxx and indicators; it does not link the DuckDB engine.
+Build with `BUILD_YIHUDB_PROGRAMS=ON`, then build targets `dbserver dbclient`. The client links the protocol library, replxx, indicators and the repository's existing utf8proc library; it does not link the DuckDB engine.
 
 ```text
 dbserver --database :memory: --host 127.0.0.1 --port 21108

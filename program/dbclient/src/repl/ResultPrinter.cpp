@@ -224,7 +224,8 @@ bool ResultPrinter::WriteTableRow(const session::TextRow &row) {
 			const bool hasLine = HasTableCellLine(cells[column]);
 			const std::string cell = hasLine ? NextTableCellLine(&cells[column], tableWidths_[column]) : std::string {};
 			const size_t cellWidth = Utf8DisplayWidth(cell);
-			output_ << ' ' << cell << std::string(tableWidths_[column] - cellWidth, ' ') << " |";
+			output_ << ' ' << cell << std::string(tableWidths_[column] - std::min(tableWidths_[column], cellWidth), ' ')
+			        << " |";
 			hasMoreLines = hasMoreLines || HasTableCellLine(cells[column]);
 		}
 		output_ << '\n';
@@ -233,7 +234,7 @@ bool ResultPrinter::WriteTableRow(const session::TextRow &row) {
 }
 
 bool ResultPrinter::FlushTableSample() {
-	tableWidths_.assign(columns_.size(), 1);
+	tableWidths_.assign(columns_.size(), 2);
 	size_t maxColumnWidth = options_.tableMaxColumnWidth;
 	if (columns_.size() == 1 && options_.tableDisplayWidth > 4) {
 		// A single text column can use the whole terminal while retaining the
@@ -241,7 +242,7 @@ bool ResultPrinter::FlushTableSample() {
 		maxColumnWidth = std::max<size_t>(2, options_.tableDisplayWidth - 4);
 	}
 	for (size_t i = 0; i < columns_.size(); ++i) {
-		tableWidths_[i] = std::min(maxColumnWidth, std::max<size_t>(1, Utf8DisplayWidth(columns_[i])));
+		tableWidths_[i] = std::min(maxColumnWidth, std::max<size_t>(2, Utf8DisplayWidth(columns_[i])));
 	}
 	for (const auto &row : tableSample_) {
 		for (size_t i = 0; i < tableWidths_.size(); ++i) {

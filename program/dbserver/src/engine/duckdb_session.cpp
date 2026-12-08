@@ -4,6 +4,7 @@
 #include "duckdb/parser/statement/set_statement.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/common/string_util.hpp"
+#include <system_error>
 
 namespace dbserver::engine {
 DuckDbSession::DuckDbSession(duckdb::DuckDB &database) : connection(database) {
@@ -115,6 +116,10 @@ ExecuteStatus DuckDbSession::Execute(const std::string &sql, ResultConsumer &con
 			}
 		}
 		return {true, false, {}};
+	} catch (const std::system_error &) {
+		// A result callback may have sent part of a wire frame. Its transport
+		// failure is terminal: the owner must close, never append a SQL ERR.
+		throw;
 	} catch (const std::exception &error) {
 		return Failure(duckdb::ErrorData(error));
 	}
