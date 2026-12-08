@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -65,12 +66,17 @@ public:
 	void SetTimeouts(int recvTimeoutMs, int sendTimeoutMs);
 	// TCP_NODELAY：结果集为大量小包，关闭 Nagle 降低交互延迟。
 	void SetNoDelay(bool enabled);
+	// Nonblocking liveness probe. Call only when no other thread reads this socket.
+	bool PeerClosed() const;
 
 	// 释放所有权，返回原生句柄（调用方负责关闭）。
 	NativeSocket Release();
 
 private:
 	NativeSocket native_;
+	std::atomic<bool> shutdown_requested_ {false};
+	int recv_timeout_ms_ = 0;
+	int send_timeout_ms_ = 0;
 };
 
 // 客户端方向：TCP 连接对端（POSIX/Winsock 双实现，getaddrinfo 支持域名）；

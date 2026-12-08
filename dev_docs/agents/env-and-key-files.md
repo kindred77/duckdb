@@ -16,3 +16,9 @@
 | [新优化器入口](../new_optimizer/README.md) | 独立专项有效入口，不复制进度 |
 
 原生测试/扩展入口按test/CMakeLists.txt、extension/extension_build_tools.cmake、scripts/ci/run_tests.py核对。改API/状态机/依赖/开关同步专项合同/证据，不把任务进度写进本规则。
+
+| 当前产品入口 | 默认与生命周期 | 消费位置与合同 |
+| --- | --- | --- |
+| `BUILD_YIHUDB_PROGRAMS` | OFF；CMake配置期 | 根CMake、program/及test/program/；显式开启MySQL程序和相关原生bundle，关闭时不引入该依赖闭包 |
+| `SET [SESSION] autocommit` | true；每个MySQL会话 | DuckDbSession按原生SET AST处理字面量0/1/boolean；模式跨COMMIT保留，事务仍由原生Connection执行；GLOBAL/不支持表达式明确拒绝，其他SET仍走原生注册表 |
+| `DATABASE()` | 每个MySQL会话的临时原生macro | 调用`current_schema()`读取真实选中schema；`current_database()`继续表示DuckDB catalog；不改写SELECT文本，不覆盖持久catalog中的函数 |

@@ -1,0 +1,91 @@
+{
+  "checkpoint": "P3 network core; CLI executable and client/vendoring still pending",
+  "base_commit": "9a9151276e2d9f0841d4d09adbf666fd1e3fcedb",
+  "source_sha256": {
+    "program/CMakeLists.txt": "4b3c40ca41e00e8684af9aa742e3446f50d95efca5ff796aa4e4630e2d46a35a",
+    "program/common/CMakeLists.txt": "a92b1e4a2f1195882fa438d7558a70851c7718f0c853ffd6408465a841d9bc5a",
+    "program/common/include/common/net/Socket.h": "a21358f1b9bb0b9eae4ddb219409308c913d4f2ca0a95ddd709a12f39c7950df",
+    "program/common/include/common/proto/MySqlAuth.h": "42bd4465c29285ea5bd6910dec45ed1c2defd569075447ac9db9409e312b2a6a",
+    "program/common/include/common/proto/MySqlCommand.h": "f3c0d1341f2b4b2281005b7ed7f24880f84dab5a2bf51253091b7301a4340597",
+    "program/common/include/common/proto/MySqlError.h": "b8f55df7422a7ecdae8fc9a427f21fc1c22380b15e34974e5c372cdc6d0a55ad",
+    "program/common/include/common/proto/MySqlFrames.h": "4124dc0e28c32d5a1b12dd6b23dc26a670bf09d8a414245589278524367570ce",
+    "program/common/include/common/proto/MySqlHandshake.h": "cdcc2fcbdd0052101a4d90ef5632a87cd9f64499f79ce0e5ec64dc9156a8ccef",
+    "program/common/include/common/proto/MySqlPacket.h": "928990609aa9bdc9ce8436155a846607369638a6b75159e051460b8f6fb0c42e",
+    "program/common/include/common/proto/MySqlResultSet.h": "b32fa675cfc722e0e107ce4982e2be4d8b70f4cbf4153d2349fe918d8b7f37e5",
+    "program/common/include/common/proto/MySqlType.h": "7727618f13adb32629e8aabc7a48fc17f3c6200058fae8ad5e99e16ec2d5181d",
+    "program/common/src/net/Socket.cpp": "9157e9fe6ca17f7f7a3359f686008fa56cba5926654ec484130c202ae38508f1",
+    "program/common/src/proto/MySqlAuth.cpp": "cb1d7c5eeb5892c2c7f1c63a6fe70cb8e3263a0d3446b0dc42fb4f85e1eb52ec",
+    "program/common/src/proto/MySqlCommand.cpp": "b0237d804fd75c0d751fcc978cff5094d64f7482810b2748e9bf53c40fa0d529",
+    "program/common/src/proto/MySqlError.cpp": "371b41048768f1dd1cdfb1c90a220d696033ea2bec185eeba61852159f229d37",
+    "program/common/src/proto/MySqlFrames.cpp": "fcc2969f6ecc0ceef2e48a036c7e938c377df7660ffdc01f539683db7ce3da95",
+    "program/common/src/proto/MySqlHandshake.cpp": "a2e36146e05bc6365b84da49cf4371bade341b79078798d1f4e0d51525a463b4",
+    "program/common/src/proto/MySqlPacket.cpp": "3df6af32c8841116909d459825bbb2e52959c5fb83bd6ed3328c492317b35d5d",
+    "program/common/src/proto/MySqlResultSet.cpp": "84e43f479c3718d0d921884bb4b0bf47ba7ae9053e3b1b597df03908e3f5741f",
+    "program/dbserver/CMakeLists.txt": "162c363a8ea25e06796c967d39cf7c60f7b853ae13ba9e89c385ca01e7426a79",
+    "program/dbserver/include/dbserver/engine/duckdb_session.hpp": "c99db3857a3341c1a89b61ffd24ba366d0ff2cd565939342e9d0d82113802839",
+    "program/dbserver/include/dbserver/engine/mysql_type_mapping.hpp": "54fb21f26ba7271c1d86c938e56e8672a865f36e0d4275f5e096e27de7a97a4a",
+    "program/dbserver/include/dbserver/net/Listener.h": "08526cd2c81a7b71d186aae10ac84987e528b251da89c096deb0450de874cc96",
+    "program/dbserver/include/dbserver/server/mysql_server.hpp": "21dc062b96097676f52125d7a0973060165e5ccc15b127a39d2140d1418fd04b",
+    "program/dbserver/src/engine/duckdb_session.cpp": "ad923931131b991eab9c0d2769d889308e8fb7a6b271536f4a8cb5b97fc744d3",
+    "program/dbserver/src/engine/mysql_type_mapping.cpp": "14ecd39327f96b2dc05ed517162739a7c3d6f7074232ffed1e5ae6d8a91fcb09",
+    "program/dbserver/src/net/Listener.cpp": "ccf5fe1a9fdcb7adffae4e7d562dbaafd2b9dfc4d203f89c510da96963829942",
+    "program/dbserver/src/server/mysql_server.cpp": "8e62aa459f86581e2709f2911ec23922a88377019bb66f7c056474a88139f031",
+    "test/program/CMakeLists.txt": "9f81e654de4c4270ef44d639c4d9d20aaa4ca9acf3d7d5c4042694b1fc7ab57f",
+    "test/program/socket_pair.hpp": "38444bd9c06f18bd06e5799b5dd3f3a9f8d304b9361b5470d77e44cdeb655730",
+    "test/program/test_duckdb_session.cpp": "ab33ff6a3a86ae5db5c9c08748fbe5da3e13cf69cb3fca5638296dbf128add01",
+    "test/program/test_mysql_frames.cpp": "946600a0636652d93c7e31ee7302da02b811c2a4cf4f8b94678532ebb357e373",
+    "test/program/test_mysql_server.cpp": "7819b54965468214dc0f7e017902d59b6d93394f126d5a1a53e825358398677c",
+    "test/program/test_mysql_wire.cpp": "8b688a9a86e49e04bdab690e02edf89dd10cc231d581e9000bd3ce0904de2d6d",
+    "test/program/wire_client.hpp": "7919501eaabc5b59664df68f8b7c399d5e8a7149163624327e1b1a3a37162d03"
+  },
+  "build_command": [
+    "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+    "--build",
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+    "--target",
+    "yihudb_program_tests_loadable_extension",
+    "-j8"
+  ],
+  "build_result": {
+    "exit_code": 0,
+    "elapsed_seconds": 12.460635600145906
+  },
+  "test_command": "python build/yihudb-migration-release/test/unittest.py --workers 1 --batch-timeout 30 [mysql_server] [mysql_session] [mysql_wire] test/sql/transactions/transaction_errors.test test/sql/transactions/test_validity_append_rollback.test",
+  "test_result": {
+    "exit_code": 0,
+    "passed": 34,
+    "skipped": 0,
+    "server_cases": 10,
+    "session_cases": 9,
+    "wire_cases": 13,
+    "native_sql_controls": 2
+  },
+  "red_to_green": [
+    "Initial seven server tests fail missing ephemeral listener; actual implementation supplies native loopback behavior",
+    "Socket receive timeout incorrectly returned EOF; now logical timeout throws and EINTR retries",
+    "Idle Windows recv stayed blocked after successful SD_BOTH; common atomic shutdown intent and short internal receive waits release reader without cross-thread socket close",
+    "Server Stop left listen socket open; owner closes after accept loop joins",
+    "Windows SO_REUSEADDR admitted second listener on same endpoint; exclusive ownership now enforced",
+    "Conservative fixed9-byte lenenc allowance rejected exact1024-byte row; prefix accounting shared with encoder now exact",
+    "SET autocommit missing; native SET AST handler now maintains real native transaction behavior and persistent session mode",
+    "DATABASE() missing in current native branch; connection-local native macro reads current_schema()"
+  ],
+  "lifecycle": "bounded connections including authentication; joined worker reaping; per-session owned native Connection; generation check/Interrupt/destruction share control mutex; stop flag guards query startup; peer probe during active query only; native result drain before completion",
+  "private_control": "SHOW YIHUDB PROCESSLIST columns ConnectionId,QueryId,State,ElapsedMs,RowsOutput,ProgressPercent; actual native progress or unknown, no invented split counts. KILL QUERY id [QUERY_ID generation]; bare form targets query active at receipt, monitor must send observed generation.",
+  "deadline": "reuse native max_execution_time per statement, no duplicate scheduler; native interruptible checkpoints retain their documented limits",
+  "resources": "wire owns one reusable encoded-row buffer plus current cell and native chunk; logical row/packet limit checked before row growth; slow reader isolated from second session. No RSS threshold/performance claim yet.",
+  "remaining": [
+    "dbserver CLI target and actual executable smoke",
+    "additional handshake/negotiation and control boundary coverage",
+    "client/terminal vendoring and integration",
+    "whole-change fresh final review",
+    "Linux native tests"
+  ],
+  "not_run": [
+    "full regression",
+    "sanitizers",
+    "storage migration"
+  ],
+  "remote_review": "origin bb2678dd5f8 adds isolated owned partition-statistics snapshot helper/CMake/test + optimizer evidence; no product policy or migration file overlap; post-merge rebuild/controls required",
+  "binary_sha256": "6fabc9cb47e87ae2b4fecf04212f16e71561ea2c8b257c5ac700300586647d3a"
+}

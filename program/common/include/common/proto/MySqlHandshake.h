@@ -21,10 +21,10 @@ constexpr uint32_t kCapabilityPluginAuthLenencClientData = 0x00200000;
 constexpr uint32_t kCapabilitySessionTrack = 0x00800000;
 constexpr uint32_t kCapabilityDeprecateEof = 0x01000000;
 
-constexpr uint32_t kServerCapabilities =
-    kCapabilityLongPassword | kCapabilityFoundRows | kCapabilityLongFlag | kCapabilityConnectWithDb |
-    kCapabilityProtocol41 | kCapabilityTransactions | kCapabilitySecureConnection | kCapabilityMultiStatements |
-    kCapabilityMultiResults | kCapabilityPluginAuth | kCapabilityPluginAuthLenencClientData | kCapabilityDeprecateEof;
+constexpr uint32_t kServerCapabilities = kCapabilityLongPassword | kCapabilityLongFlag | kCapabilityConnectWithDb |
+                                         kCapabilityProtocol41 | kCapabilityTransactions | kCapabilitySecureConnection |
+                                         kCapabilityMultiStatements | kCapabilityMultiResults | kCapabilityPluginAuth |
+                                         kCapabilityPluginAuthLenencClientData | kCapabilityDeprecateEof;
 
 constexpr uint8_t kServerCharset = 45; // utf8mb4_general_ci
 constexpr uint16_t kServerStatusAutocommit = 0x0002;

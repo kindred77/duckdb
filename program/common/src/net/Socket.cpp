@@ -1,6 +1,8 @@
 #include "common/net/Socket.h"
 
 #include <cstring>
+#include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -20,6 +22,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <poll.h>
 #endif
 
 namespace dbserver {
@@ -309,6 +312,12 @@ Socket::Socket() : native_(kInvalidSocket) {
 }
 
 Socket::Socket(NativeSocket native) : native_(native) {
+	try {
+		SetTimeouts(0, 0);
+	} catch (...) {
+		Close();
+		throw;
+	}
 }
 
 Socket::~Socket() {
@@ -316,6 +325,9 @@ Socket::~Socket() {
 }
 
 Socket::Socket(Socket &&other) noexcept : native_(other.native_) {
+	shutdown_requested_.store(other.shutdown_requested_.load());
+	recv_timeout_ms_ = other.recv_timeout_ms_;
+	send_timeout_ms_ = other.send_timeout_ms_;
 	other.native_ = kInvalidSocket;
 }
 
@@ -323,6 +335,9 @@ Socket &Socket::operator=(Socket &&other) noexcept {
 	if (this != &other) {
 		Close();
 		native_ = other.native_;
+		shutdown_requested_.store(other.shutdown_requested_.load());
+		recv_timeout_ms_ = other.recv_timeout_ms_;
+		send_timeout_ms_ = other.send_timeout_ms_;
 		other.native_ = kInvalidSocket;
 	}
 	return *this;
@@ -335,33 +350,52 @@ size_t Socket::Read(void *buf, size_t size) {
 	if (size == 0) {
 		return 0;
 	}
+	using Clock = std::chrono::steady_clock;
+	auto deadline =
+	    recv_timeout_ms_ ? Clock::now() + std::chrono::milliseconds(recv_timeout_ms_) : Clock::time_point::max();
+	while (true) {
+		if (shutdown_requested_.load()) {
+			return 0;
+		}
 #ifdef _WIN32
-	const int rc = recv(native_, static_cast<char *>(buf), static_cast<int>(size > 0x7FFFFFFF ? 0x7FFFFFFF : size), 0);
+		const int rc =
+		    recv(native_, static_cast<char *>(buf), static_cast<int>(size > 0x7FFFFFFF ? 0x7FFFFFFF : size), 0);
 #else
-	const ssize_t rc = ::recv(native_, buf, size, 0);
+		const ssize_t rc = ::recv(native_, buf, size, 0);
 #endif
-	if (rc > 0) {
-		return static_cast<size_t>(rc);
-	}
-	if (rc == 0) {
-		return 0; // 对端关闭
-	}
-	const int err = LastSocketError();
+		if (rc > 0) {
+			return static_cast<size_t>(rc);
+		}
+		if (rc == 0) {
+			return 0; // 对端关闭
+		}
+		const int err = LastSocketError();
 #ifdef _WIN32
-	if (err == WSAEINTR || err == WSAEWOULDBLOCK || err == WSAETIMEDOUT)
+		if (err == WSAEINTR)
+			continue;
+		if (err == WSAEWOULDBLOCK || err == WSAETIMEDOUT)
 #else
-	if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK)
+		if (err == EINTR)
+			continue;
+		if (err == EAGAIN || err == EWOULDBLOCK)
 #endif
-	{
-		return 0; // 超时/被中断视为无数据
+		{
+			if (deadline == Clock::time_point::max() || Clock::now() < deadline) {
+				continue;
+			}
+			throw std::system_error(std::make_error_code(std::errc::timed_out), "socket receive timeout");
+		}
+		throw MakeSocketError("recv failed");
 	}
-	throw MakeSocketError("recv failed");
 }
 
 void Socket::WriteAll(const void *buf, size_t size) {
 	const auto *bytes = static_cast<const char *>(buf);
 	size_t written = 0;
 	while (written < size) {
+		if (shutdown_requested_.load()) {
+			throw std::system_error(std::make_error_code(std::errc::operation_canceled), "socket shut down");
+		}
 		const size_t chunk = size - written;
 #ifdef _WIN32
 		const int rc = send(native_, bytes + written, static_cast<int>(chunk > 0x7FFFFFFF ? 0x7FFFFFFF : chunk), 0);
@@ -372,11 +406,14 @@ void Socket::WriteAll(const void *buf, size_t size) {
 			written += static_cast<size_t>(rc);
 			continue;
 		}
+		if (rc == 0) {
+			throw std::system_error(std::make_error_code(std::errc::connection_reset), "zero byte socket send");
+		}
 		const int err = LastSocketError();
 #ifdef _WIN32
-		if (err == WSAEINTR || err == WSAEWOULDBLOCK)
+		if (err == WSAEINTR)
 #else
-		if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK)
+		if (err == EINTR)
 #endif
 		{
 			continue;
@@ -386,6 +423,7 @@ void Socket::WriteAll(const void *buf, size_t size) {
 }
 
 void Socket::Shutdown() {
+	shutdown_requested_.store(true);
 	if (!Valid()) {
 		return;
 	}
@@ -409,20 +447,34 @@ void Socket::Close() {
 }
 
 void Socket::SetTimeouts(int recvTimeoutMs, int sendTimeoutMs) {
+	if (recvTimeoutMs < 0 || sendTimeoutMs < 0) {
+		throw std::invalid_argument("socket timeouts must be nonnegative");
+	}
 	if (!Valid()) {
 		return;
 	}
+	// A short internal receive wait lets Shutdown stop a reader without a cross-thread close.
+	// The caller's logical timeout is tracked separately; zero remains unlimited.
+	int receive_wait_ms = recvTimeoutMs ? std::min(recvTimeoutMs, 100) : 100;
 #ifdef _WIN32
-	DWORD recvTimeout = static_cast<DWORD>(recvTimeoutMs);
+	DWORD recvTimeout = static_cast<DWORD>(receive_wait_ms);
 	DWORD sendTimeout = static_cast<DWORD>(sendTimeoutMs);
-	setsockopt(native_, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&recvTimeout), sizeof(recvTimeout));
-	setsockopt(native_, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&sendTimeout), sizeof(sendTimeout));
+	if (setsockopt(native_, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&recvTimeout),
+	               sizeof(recvTimeout)) ||
+	    setsockopt(native_, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&sendTimeout),
+	               sizeof(sendTimeout))) {
+		throw MakeSocketError("set socket timeouts failed");
+	}
 #else
-	timeval recvTimeout {recvTimeoutMs / 1000, (recvTimeoutMs % 1000) * 1000};
+	timeval recvTimeout {receive_wait_ms / 1000, (receive_wait_ms % 1000) * 1000};
 	timeval sendTimeout {sendTimeoutMs / 1000, (sendTimeoutMs % 1000) * 1000};
-	setsockopt(native_, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, sizeof(recvTimeout));
-	setsockopt(native_, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
+	if (setsockopt(native_, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, sizeof(recvTimeout)) ||
+	    setsockopt(native_, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout))) {
+		throw MakeSocketError("set socket timeouts failed");
+	}
 #endif
+	recv_timeout_ms_ = recvTimeoutMs;
+	send_timeout_ms_ = sendTimeoutMs;
 }
 
 void Socket::SetNoDelay(bool enabled) {
@@ -434,6 +486,42 @@ void Socket::SetNoDelay(bool enabled) {
 	setsockopt(native_, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&flag), sizeof(flag));
 #else
 	setsockopt(native_, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag));
+#endif
+}
+
+bool Socket::PeerClosed() const {
+	if (!Valid()) {
+		return true;
+	}
+#ifdef _WIN32
+	WSAPOLLFD descriptor {native_, POLLIN, 0};
+	auto ready = WSAPoll(&descriptor, 1, 0);
+#else
+	pollfd descriptor {native_, POLLIN, 0};
+	auto ready = ::poll(&descriptor, 1, 0);
+#endif
+	if (ready == 0) {
+		return false;
+	}
+	if (ready < 0) {
+#ifdef _WIN32
+		return WSAGetLastError() != WSAEINTR;
+#else
+		return errno != EINTR;
+#endif
+	}
+	if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+		return true;
+	}
+	if (!(descriptor.revents & POLLIN)) {
+		return false;
+	}
+	char byte;
+#ifdef _WIN32
+	return ::recv(native_, &byte, 1, MSG_PEEK) <= 0;
+#else
+	auto count = ::recv(native_, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+	return count == 0 || (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
 #endif
 }
 

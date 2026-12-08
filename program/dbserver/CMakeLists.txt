@@ -6,3 +6,8 @@ target_include_directories(yihudb_duckdb_session PUBLIC include)
 target_compile_definitions(yihudb_duckdb_session PRIVATE DUCKDB_STATIC_BUILD)
 target_link_libraries(yihudb_duckdb_session PUBLIC yihudb_mysql_common)
 set_target_properties(yihudb_duckdb_session PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(yihudb_mysql_server STATIC src/server/mysql_server.cpp src/net/Listener.cpp)
+target_link_libraries(yihudb_mysql_server PUBLIC yihudb_duckdb_session Threads::Threads)
+target_compile_definitions(yihudb_mysql_server PRIVATE DUCKDB_STATIC_BUILD)
+set_target_properties(yihudb_mysql_server PROPERTIES POSITION_INDEPENDENT_CODE ON)
