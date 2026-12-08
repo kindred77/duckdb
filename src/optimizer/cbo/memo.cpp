@@ -178,7 +178,10 @@ void MemoSearchRegistry::WriteState(unordered_map<idx_t, Memo::SearchState> &sta
 	const bool begin_implementation =
 	    state == MemoState::IMPLEMENTING && (current == MemoState::EXPLORED || current == MemoState::IMPLEMENTING);
 	const bool finish_implementation = state == MemoState::IMPLEMENTED && current == MemoState::IMPLEMENTING;
-	if (!begin_exploration && !finish_exploration && !begin_implementation && !finish_implementation) {
+	const bool begin_optimization = state == MemoState::OPTIMIZING && current == MemoState::IMPLEMENTED;
+	const bool finish_optimization = state == MemoState::OPTIMIZED && current == MemoState::OPTIMIZING;
+	if (!begin_exploration && !finish_exploration && !begin_implementation && !finish_implementation &&
+	    !begin_optimization && !finish_optimization) {
 		throw InternalException("Invalid Memo search state transition");
 	}
 	states[session] = {memo.version, state};
@@ -199,7 +202,7 @@ void MemoSearchRegistry::SetState(GroupId group, MemoState state) {
 }
 
 void MemoSearchRegistry::SetState(GroupExpressionId expression, MemoState state) {
-	if (!memo.IsLogicalExpression(expression)) {
+	if (!memo.IsLogicalExpression(expression) || state > MemoState::IMPLEMENTED) {
 		throw InternalException("Cannot explore a physical Memo expression");
 	}
 	registered_expressions.insert(expression.index);
@@ -1561,6 +1564,9 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescriptor physical, vector<GroupId> children,
                                                        const std::function<bool()> &permit_insert) {
 	GetOperatorSnapshot(physical.origin);
+	if (physical.optimization_level > OptimizationLevel::HIGH) {
+		throw InvalidInputException("Invalid physical optimization level");
+	}
 	if (!physical.implementation.IsValid()) {
 		throw InternalException("Memo physical expression has no implementation template");
 	}
@@ -1580,6 +1586,7 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	properties.Validate(LocalTopology());
 	auto hash = CombineHash(Hash(physical.origin.index), Hash(physical.implementation.index));
 	hash = CombineHash(hash, Hash(physical.implementation_version));
+	hash = CombineHash(hash, Hash(static_cast<uint8_t>(physical.optimization_level)));
 	hash = CombineHash(hash, Hash(version));
 	hash = CombineHash(hash, Hash(physical.enforcer));
 	for (auto child : children) {
@@ -1614,8 +1621,8 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 			auto &other = *expression.physical;
 			if (other.origin == physical.origin && other.implementation == physical.implementation &&
 			    other.implementation_version == physical.implementation_version && other.memo_version == version &&
-			    other.enforcer == physical.enforcer && other.order == physical.order &&
-			    expression.children == children) {
+			    other.enforcer == physical.enforcer && other.optimization_level == physical.optimization_level &&
+			    other.order == physical.order && expression.children == children) {
 				return MemoInsertion {group, id};
 			}
 		}

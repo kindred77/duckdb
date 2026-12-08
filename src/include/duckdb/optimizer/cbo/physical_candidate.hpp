@@ -34,6 +34,8 @@ public:
 	NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics);
 	~NativePhysicalCandidateProvider() override;
 	idx_t GetVersion() const override;
+	OptimizationLevel GetOptimizationLevel(GroupExpressionId expression,
+	                                       PhysicalOperatorId implementation) const override;
 	StatisticsVersion GetStatisticsVersion() const;
 	vector<PropertyColumn> GetOutputColumns(GroupId group, SearchBudget &budget);
 	//! Structural unique keys in the requested group's stable output slots; never estimated NDV.

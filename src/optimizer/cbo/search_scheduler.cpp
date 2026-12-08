@@ -64,6 +64,8 @@ idx_t SearchTaskKeyHash::operator()(const SearchTaskKey &key) const {
 }
 
 struct SearchScheduler::Task {
+	SearchTaskKey key;
+	bool waiting = false;
 	unique_ptr<SearchJob> job;
 	vector<SearchTaskId> dependencies;
 	vector<SearchTaskId> waiters;
@@ -73,8 +75,9 @@ struct SearchScheduler::Task {
 	bool running = false;
 };
 
-SearchScheduler::SearchScheduler(SearchBudget &budget_p, idx_t maximum_tasks_p)
-    : budget(budget_p), maximum_tasks(maximum_tasks_p) {
+SearchScheduler::SearchScheduler(SearchBudget &budget_p, idx_t maximum_tasks_p,
+                                 optional_ptr<vector<SearchEvent>> events, idx_t stage)
+    : budget(budget_p), events(events), stage(stage), maximum_tasks(maximum_tasks_p) {
 	if (!maximum_tasks) {
 		throw InvalidInputException("CBO task limit must be positive");
 	}
@@ -94,25 +97,11 @@ void SearchScheduler::EnqueueReadyTask(SearchTaskId id) {
 	if (!task.complete && !task.queued && !task.running && !task.pending) {
 		ready.push_back(id);
 		task.queued = true;
-	}
-}
-
-SearchTaskId SearchScheduler::ScheduleTask(SearchTaskKey key, std::function<bool()> callback) {
-	class CallbackJob final : public SearchJob {
-	public:
-		explicit CallbackJob(std::function<bool()> callback) : callback(std::move(callback)) {
+		if (task.waiting) {
+			task.waiting = false;
+			RecordEvent(SearchEventType::RESUMED, id);
 		}
-		SearchJobResult Execute() override {
-			return callback() ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
-		}
-
-	private:
-		std::function<bool()> callback;
-	};
-	if (!callback) {
-		return ScheduleJob(key, nullptr);
 	}
-	return ScheduleJob(key, make_uniq<CallbackJob>(std::move(callback)));
 }
 
 SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job) {
@@ -131,11 +120,13 @@ SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJo
 		throw InvalidInputException("CBO task limit exceeded");
 	}
 	auto task = make_uniq<Task>();
+	task->key = key;
 	task->job = std::move(job);
 	auto id = SearchTaskId(tasks.size());
 	task->job->task = id;
 	tasks.push_back(std::move(task));
 	task_index.emplace(key, id);
+	RecordEvent(SearchEventType::CREATED, id);
 	EnqueueReadyTask(id);
 	return id;
 }
@@ -184,6 +175,8 @@ bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId depende
 	if (!dependency.complete) {
 		dependency.waiters.push_back(parent_id);
 		parent.pending++;
+		parent.waiting = true;
+		RecordEvent(SearchEventType::WAITING, parent_id, dependency_id);
 	}
 	return true;
 }
@@ -213,6 +206,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 			ready.pop_front();
 			task.queued = false;
 			task.running = true;
+			RecordEvent(SearchEventType::STARTED, id);
 			auto result = task.job->Execute();
 			task.running = false;
 			if (budget.IsExhausted()) {
@@ -225,6 +219,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 					throw InternalException("CBO task completed with unresolved dependencies");
 				}
 				task.complete = true;
+				RecordEvent(SearchEventType::COMPLETED, id);
 				task.job.reset();
 				completed++;
 				for (auto waiter : task.waiters) {
@@ -234,6 +229,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 					EnqueueReadyTask(waiter);
 				}
 			} else {
+				RecordEvent(SearchEventType::YIELDED, id);
 				EnqueueReadyTask(id);
 			}
 		}
@@ -252,6 +248,16 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 	}
 	running = false;
 	return SchedulerResult::COMPLETED;
+}
+
+void SearchScheduler::RecordEvent(SearchEventType type, SearchTaskId task, SearchTaskId dependency, idx_t state) {
+	if (events) {
+		events->push_back({type, task, GetTask(task).key, dependency, stage, state});
+	}
+}
+
+void SearchScheduler::RecordState(SearchTaskId task, idx_t state) {
+	RecordEvent(SearchEventType::STATE, task, SearchTaskId(), state);
 }
 
 } // namespace duckdb

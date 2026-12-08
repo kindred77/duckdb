@@ -44,7 +44,7 @@
 - `MemoSearch` 统一创建探索、实现及 implementation transformation Job；`NativeRuleSearch` 保留原生规则服务和独立测试便利入口，已提交的探索算法从其内部迁到同一工厂，不保留旧循环。
 - `MemoSearchRegistry` 按 Memo 会话管理 Group/Expression 的 Unexplored → Exploring → Explored → Implementing → Implemented；物理插入不改变逻辑 epoch。
 - `PhysicalCandidateProvider::GetImplementationTemplates(expression)` 返回独立于请求/成本的描述和固定子组，`PrepareCandidate(physical, request)` 只准备一个 Memo 物理表达式；enforcer 单独提供。生产 `GetCandidates(group)` 已移除，直接服务测试的组收集放在测试头文件。
-- 当前 MainJob 先等待实现闭包，再重新绑定当前版本根请求并调度尚未迁移的优化控制。零预算在闭包中止时重建当前 epoch 的 mandatory seed，不销毁运行中的 scheduler。A4.3 须把顺序进一步落到 Main → GroupOptimization → GroupImplementation → GroupExploration，不能将当前过渡顺序计为完整流程对齐。
+- A4.2c 时 MainJob 直接等待实现；A4.3a 已由实际 GroupOptimization 持有实现依赖并恢复 Main → GroupOptimization → GroupImplementation → GroupExploration 顺序。完整阶段序列管理仍待后续交付。
 - 新测试验证实际子模板闭包及原生逻辑变换后的完整统计对/预算边界；完整 CBO 488/488，详见 A4.2c 实施记录。其余生命周期/轨迹/优化流程要求保持开放。
 
 ## A4.3：优化 Job 与 Engine 阶段
@@ -52,11 +52,11 @@
 涉及 `search_engine.*`、`search_scheduler.*`、`physical_candidate.*`、`cost_based_optimizer.cpp` 和控制流测试。
 
 - [x] 将原生 provider 的按组候选枚举拆成 implementation template 与按优化请求准备配方的服务，去掉 provider 的搜索控制职责。
-- [ ] Group optimization 驱动实现依赖和显式优化级别；expression optimization 持有固定前缀、后缀请求、等待、属性/enforcer、定价及下一组合状态。
-- [ ] 请求完成状态继续由 OptimizationContext 管理；相同请求共用等待/完成，不修改已冻结子成本对象。
-- [ ] Main job/阶段调度由 SearchEngine 承担，覆盖单阶段及多阶段。原生全局逻辑 Memo epoch 与探索插入的关系必须明确处理，禁止使用旧版本统计继续定价。
-- [ ] 避免在运行中的 scheduler 上用旧 Synchronize 路径销毁自身任务；重新登记、旧请求失效和 incumbent 生命周期须有失败测试。
-- [ ] 迁移最后调用点后删除 `ScheduleTask`、`CallbackJob`、旧私有 Evaluation/Context 控制字段和生产全局 Explore 调用；测试闭包适配留在测试内。
+- [x] Group optimization 驱动实现依赖和显式优化级别；expression optimization 持有固定前缀、后缀请求、等待、属性/enforcer、定价及下一组合状态。
+- [x] 请求完成状态继续由 OptimizationContext 管理；相同请求共用等待/完成，不修改已冻结子成本对象。
+- [ ] Main job/阶段调度由 SearchEngine 承担，覆盖单阶段及多阶段。A4.3a 已接入单次 Main 调度及阶段隔离/轨迹；仍需 Engine 自主管理序列、阶段结果和预算停止，不能只用调用者循环代替。原生全局逻辑 Memo epoch 与探索插入的关系必须明确处理，禁止使用旧版本统计继续定价。
+- [x] 避免在运行中的 scheduler 上用旧 Synchronize 路径销毁自身任务；重新登记、旧请求失效和 incumbent 生命周期须有失败测试。
+- [x] 迁移最后调用点后删除 `ScheduleTask`、`CallbackJob`、旧私有 Evaluation/Context 控制字段和生产全局 Explore 调用；测试闭包适配留在测试内。
 
 ## A4.4：抽取、执行与边界门
 

@@ -18,6 +18,16 @@ struct SearchStageId : public TypedIndex<SearchStageId> {
 enum class OptimizationContextState : uint8_t { UNOPTIMIZED, OPTIMIZING, OPTIMIZED };
 enum class CostContextState : uint8_t { UNCOSTED, COSTING, COSTED };
 
+enum class GroupOptimizationState : uint8_t { INITIALIZED, OPTIMIZING_CHILDREN, DAMPING_LEVEL, COMPLETED };
+enum class ExpressionOptimizationState : uint8_t {
+	INITIALIZED,
+	OPTIMIZING_CHILDREN,
+	CHILDREN_OPTIMIZED,
+	ENFORCED_PROPERTIES_CHECKED,
+	SELF_OPTIMIZED,
+	COMPLETED
+};
+
 struct SearchEnvironment {
 	LocalTopology topology;
 	CostResources resources;
@@ -110,6 +120,10 @@ struct OptimizationContext {
 	OptimizationContextState state = OptimizationContextState::UNOPTIMIZED;
 	shared_ptr<const CostContext> best;
 	vector<shared_ptr<const CostContext>> cost_contexts;
+	shared_ptr<const CostContext> seed_plan;
+	vector<shared_ptr<const CostContext>> frontier;
+	bool seeded = false;
+	bool seed_active = false;
 };
 
 struct ChildOptimizationRequest {
@@ -168,6 +182,10 @@ public:
 	virtual ~PhysicalCandidateProvider() = default;
 	//! Changes when the available implementations or their semantics change, not for cache population.
 	virtual idx_t GetVersion() const = 0;
+	virtual OptimizationLevel GetOptimizationLevel(GroupExpressionId expression,
+	                                               PhysicalOperatorId implementation) const {
+		return OptimizationLevel::LOW;
+	}
 	virtual optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
 	                                                   const SearchEnvironment &environment, SearchBudget &budget) = 0;
 	//! A bounded set of native incumbent choices, independent of optional exploration.
@@ -201,7 +219,8 @@ class SearchEngine {
 public:
 	SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	             PhysicalCandidateProvider &implementations, bool enable_pruning = true,
-	             idx_t maximum_contexts = 100000, optional_ptr<NativeRuleSearch> rules = nullptr);
+	             idx_t maximum_contexts = 100000, optional_ptr<NativeRuleSearch> rules = nullptr,
+	             bool collect_trace = false);
 	~SearchEngine();
 	SearchEngine(const SearchEngine &) = delete;
 	SearchEngine &operator=(const SearchEngine &) = delete;
@@ -212,6 +231,7 @@ public:
 	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {},
 	                      SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
+	const vector<SearchEvent> &GetJobEvents() const;
 	idx_t GetContextCount() const;
 	idx_t GetPrunedCandidateCount() const;
 	idx_t GetFrontierComparisonCount() const;

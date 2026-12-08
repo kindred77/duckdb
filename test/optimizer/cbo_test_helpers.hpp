@@ -1,8 +1,24 @@
 #pragma once
 
 #include "duckdb/optimizer/cbo/search_engine.hpp"
+#include <functional>
 
 namespace duckdb {
+
+inline SearchTaskId ScheduleTaskForTest(SearchScheduler &scheduler, SearchTaskKey key, std::function<bool()> callback) {
+	class FunctionJob final : public SearchJob {
+	public:
+		explicit FunctionJob(std::function<bool()> callback) : callback(std::move(callback)) {
+		}
+		SearchJobResult Execute() override {
+			return callback() ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
+		}
+
+	private:
+		std::function<bool()> callback;
+	};
+	return scheduler.ScheduleJob(key, callback ? make_uniq<FunctionJob>(std::move(callback)) : nullptr);
+}
 
 inline SearchCandidateBatch CollectCandidatesForTest(PhysicalCandidateProvider &provider, Memo &memo, GroupId group,
                                                      const RequiredProperties &required,

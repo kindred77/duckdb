@@ -225,3 +225,19 @@ MainJob 在实现闭包完成后，以当前逻辑 Memo 版本重绑根请求；
 最终 [8 步构建](acceptance/artifacts/alignment/a4_implementation_jobs_v1/green_factory_scope/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_implementation_jobs_v1/green_factory_scope/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a4_implementation_jobs_v1/green_factory_scope/cbo/tests_result.json) 488/488，0 失败、0 跳过，116 秒。64 个源码/测试/构建输入及 7 个运行文件前后身份相同，实际 C++17/无 sanitizer、格式、原 dirty 保留及 4 个参考 Job 文件指纹检查通过；见[结果](acceptance/artifacts/alignment/a4_implementation_jobs_v1/result.json)。
 
 当前 Main → implementation → exploration → 旧优化回调是过渡顺序。A4.3 必须进一步实现 Main → GroupOptimization → GroupImplementation → GroupExploration，以及真实 ExpressionOptimization、优化级别/阶段、等待轨迹；删除旧私有 Context/Evaluation、StepContext/StepEvaluation、ScheduleTask/CallbackJob。不能以本切片关闭完整 Engine 流程、A4 或产品/性能门；固定计划执行与最终全分支 review 仍按原清单推进。
+
+### A4.3a：实际优化 Job、级别与主调用顺序
+
+Engine MainJob 先创建 GroupOptimizationJob；后者在 Initialized 等待 GroupImplementation → GroupExploration 闭包，随后绑定当前版本根请求，再推进 OptimizingChildren → DampingLevel → Completed。根任务身份不依赖可被逻辑版本重绑复用的 Context ID。Native 测试先创建子 incumbent，使旧 root ID 大于 0；逻辑变换后该 ID 实际成为选定子节点 ID，跨两个阶段仍无任务串线，根任务正常完成。
+
+ExpressionOptimizationJob 持有请求、固定前缀、child context/choice 和后缀派生状态。子请求等待后恢复同一组合，前缀改变后重新计算后缀；完成子选择后准备完整统计、固定配方及属性，再独立定价/发布，最后推进下一组合。属性不满足直接尝试下一组合或结束，不发布 CostContext，也不标成 SelfOptimized。统计/属性准备和定价间可让出调度，但固定 child costs 与完整统计对由本任务持有，不重新读取后来的 best。原 `StepContext/StepEvaluation` 和私有控制 `Context/Evaluation` 已删除；完成的 frontier/seed 数据归实际 OptimizationContext，任务状态归 Job，不能将数据对象当作另一套执行循环。
+
+物理表达式级别是模板元数据；同一原生优先级服务供 seed 与模板使用，避免同一算法重复出现于不同级别。参照冻结 `SetOptimizationLevel`，原生 hash join、hash aggregate（含 DuckDB perfect-hash 变体）优先 HIGH，其余为 LOW；未引入 GPDB 成本系数。Group 从可用最高级别开始，完成该级别任务后降至 LOW。优先级接口包含原生来源表达式，后续可按已有原生能力处理来源相关策略，不增加第二套 operator/元数据语义。
+
+Context 在实现完成、GroupOptimization 实际开始优化后才成为 Optimizing；零预算尚未运行的根保持 Unoptimized，但可拥有已定价 incumbent。此项替代 A4.2c 的“提交即 Optimizing”中间适配，按参考 EevtStartOptimization 的起始点对齐，不将 incumbent 定价当成完成搜索。Group 的单调优化状态不代表所有 required/stage context 都已完成；新请求仍独立执行。
+
+生产 `ScheduleTask/CallbackJob` 已移除；闭包便利函数仅在测试头文件内适配为真实 SearchJob。可选事件轨迹记录创建、执行、依赖等待/恢复、让出、完成及真实 FSM checkpoint，并带阶段身份；默认不收集轨迹。测试证明 Main 创建 GroupOptimization 早于 implementation，根 GroupOptimization 实际等待并恢复；成功叶表达式经过完整 checkpoint，属性拒绝不伪造定价完成。
+
+[接口桩/旧控制 RED](acceptance/artifacts/alignment/a4_optimization_jobs_v1/red/tests_result.json) 0/2：实际成本记录 LOW1 先于 HIGH2，轨迹桩为空。首轮构建、专项 2/2、完整 CBO 490/490；新增边界夹具误用私有 CrossProduct 默认构造，按现有双子构造修正，该编译失败不算行为 RED。最终[仅测试的 2 步构建](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/focused/tests_result.json) 4/4、[完整 CBO](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/cbo/tests_result.json) 492/492，0 失败、0 跳过，112 秒。64 个源码/测试/构建输入及 7 个运行文件前后身份相同，实际 C++17/无 sanitizer、格式、参考 4 文件及原 dirty 保留检查通过；见[结果](acceptance/artifacts/alignment/a4_optimization_jobs_v1/result.json)。
+
+Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶段的固定子图与轨迹已验证；当前仍由调用者逐次指定阶段。Engine 自主管理阶段序列、逐阶段最终结果及预算停止策略仍须补齐，不以标签隔离代替阶段管理。第一条原生路径的最终对照、取消/资源审计及独立全分支 review 尚未关闭；以上不代表 A4 或完整产品/性能门完成。

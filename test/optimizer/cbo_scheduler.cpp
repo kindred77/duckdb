@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -37,7 +38,7 @@ public:
 	SearchJobResult Execute() override {
 		if (!waiting) {
 			waiting = true;
-			auto child = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, [&]() {
+			auto child = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 1, 0, 0}, [&]() {
 				order.push_back(1);
 				return true;
 			});
@@ -89,9 +90,9 @@ TEST_CASE("CBO scheduler releases completed job resources before waking parents"
 	idx_t observed = 0;
 	SearchScheduler scheduler(budget);
 	auto resource = make_shared_ptr<SearchJobLifetime>(destroyed);
-	auto child = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, [resource]() { return true; });
+	auto child = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, [resource]() { return true; });
 	resource.reset();
-	auto parent = scheduler.ScheduleTask({SearchTaskType::IMPLEMENT, 0, 0, 0}, [&]() {
+	auto parent = ScheduleTaskForTest(scheduler, {SearchTaskType::IMPLEMENT, 0, 0, 0}, [&]() {
 		observed = destroyed;
 		return true;
 	});
@@ -110,9 +111,9 @@ TEST_CASE("CBO scheduler releases all job resources after execution failure", "[
 	idx_t destroyed = 0;
 	SearchScheduler scheduler(budget);
 	auto resource = make_shared_ptr<SearchJobLifetime>(destroyed);
-	scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0},
-	                       [resource]() -> bool { throw InvalidInputException("job action failed"); });
-	scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, [resource]() { return true; });
+	ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0},
+	                    [resource]() -> bool { throw InvalidInputException("job action failed"); });
+	ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 1, 0, 0}, [resource]() { return true; });
 	resource.reset();
 	REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("job action failed"));
 	REQUIRE(destroyed == 1);
@@ -144,15 +145,15 @@ TEST_CASE("CBO scheduler completes dependencies before their parent", "[cbo][cbo
 	SearchBudget budget(*con.context, 20);
 	SearchScheduler scheduler(budget);
 	vector<int32_t> order;
-	auto parent = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
+	auto parent = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
 		order.push_back(3);
 		return true;
 	});
-	auto first = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, [&]() {
+	auto first = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 1, 0, 0}, [&]() {
 		order.push_back(1);
 		return true;
 	});
-	auto second = scheduler.ScheduleTask({SearchTaskType::IMPLEMENT, 2, 0, 0}, [&]() {
+	auto second = ScheduleTaskForTest(scheduler, {SearchTaskType::IMPLEMENT, 2, 0, 0}, [&]() {
 		order.push_back(2);
 		return true;
 	});
@@ -171,20 +172,20 @@ TEST_CASE("CBO scheduler coalesces work and revisits new revisions", "[cbo][cbo_
 	SearchBudget budget(*con.context, 10);
 	SearchScheduler scheduler(budget);
 	idx_t calls = 0;
-	auto task = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 7, 2, 0}, [&]() {
+	auto task = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 7, 2, 0}, [&]() {
 		calls++;
 		return true;
 	});
-	REQUIRE(scheduler.ScheduleTask({SearchTaskType::EXPLORE, 7, 2, 0}, [&]() {
-		calls += 100;
-		return true;
-	}) == task);
+	REQUIRE(ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 7, 2, 0}, [&]() {
+		        calls += 100;
+		        return true;
+	        }) == task);
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	REQUIRE(calls == 1);
-	REQUIRE(scheduler.ScheduleTask({SearchTaskType::EXPLORE, 7, 2, 1}, [&]() {
-		calls++;
-		return true;
-	}) != task);
+	REQUIRE(ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 7, 2, 1}, [&]() {
+		        calls++;
+		        return true;
+	        }) != task);
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	REQUIRE(calls == 2);
 }
@@ -197,10 +198,10 @@ TEST_CASE("CBO scheduler wakes a suspended task after late child insertion", "[c
 	vector<int32_t> order;
 	bool expanded = false;
 	SearchTaskId parent;
-	parent = scheduler.ScheduleTask({SearchTaskType::OPTIMIZE, 0, 0, 0}, [&]() {
+	parent = ScheduleTaskForTest(scheduler, {SearchTaskType::OPTIMIZE, 0, 0, 0}, [&]() {
 		if (!expanded) {
 			expanded = true;
-			auto child = scheduler.ScheduleTask({SearchTaskType::OPTIMIZE, 1, 0, 0}, [&]() {
+			auto child = ScheduleTaskForTest(scheduler, {SearchTaskType::OPTIMIZE, 1, 0, 0}, [&]() {
 				order.push_back(1);
 				return true;
 			});
@@ -221,11 +222,11 @@ TEST_CASE("CBO scheduler rejects dependency cycles without damaging queued work"
 	SearchBudget budget(*con.context, 10);
 	SearchScheduler scheduler(budget);
 	vector<int32_t> order;
-	auto a = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
+	auto a = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
 		order.push_back(2);
 		return true;
 	});
-	auto b = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, [&]() {
+	auto b = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 1, 0, 0}, [&]() {
 		order.push_back(1);
 		return true;
 	});
@@ -242,7 +243,7 @@ TEST_CASE("CBO scheduler bounds yielding tasks and does not reset the budget", "
 	SearchBudget budget(*con.context, 3);
 	SearchScheduler scheduler(budget);
 	idx_t calls = 0;
-	scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
+	ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
 		calls++;
 		return false;
 	});
@@ -258,7 +259,7 @@ TEST_CASE("CBO search propagates interruption even with no optional budget", "[c
 	SearchBudget budget(*con.context, 0);
 	SearchScheduler scheduler(budget);
 	bool called = false;
-	scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
+	ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
 		called = true;
 		return true;
 	});
@@ -275,8 +276,8 @@ TEST_CASE("CBO scheduler propagates internal errors instead of reporting budget 
 	Connection con(db);
 	SearchBudget budget(*con.context, 10);
 	SearchScheduler scheduler(budget);
-	scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0},
-	                       [&]() -> bool { throw InternalException("CBO scheduler test failure"); });
+	ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0},
+	                    [&]() -> bool { throw InternalException("CBO scheduler test failure"); });
 	REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("CBO scheduler test failure"));
 	REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("Cannot resume a failed"));
 }
@@ -291,9 +292,9 @@ TEST_CASE("CBO scheduler bounds task allocation while retaining deduplication", 
 		calls++;
 		return true;
 	};
-	auto first = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, callback);
-	REQUIRE(scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, callback) == first);
-	REQUIRE_THROWS_WITH(scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, callback),
+	auto first = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, callback);
+	REQUIRE(ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, callback) == first);
+	REQUIRE_THROWS_WITH(ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 1, 0, 0}, callback),
 	                    Catch::Contains("CBO task limit exceeded"));
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	REQUIRE(calls == 1);
@@ -309,8 +310,8 @@ TEST_CASE("CBO dependency traversal consumes the shared search budget", "[cbo][c
 		called = true;
 		return true;
 	};
-	auto parent = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, callback);
-	auto child = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, callback);
+	auto parent = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, callback);
+	auto child = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 1, 0, 0}, callback);
 	REQUIRE(scheduler.AddDependency(parent, child));
 	REQUIRE(budget.GetConsumedWork() == 1);
 	REQUIRE(budget.GetConsumedWork(SearchWork::DEPENDENCY) == 1);

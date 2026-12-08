@@ -1,12 +1,12 @@
 #pragma once
 
 #include "duckdb/common/deque.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/typed_index.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
 
 #include <array>
-#include <functional>
 
 namespace duckdb {
 
@@ -50,7 +50,8 @@ enum class SearchTaskType : uint8_t {
 	IMPLEMENT_GROUP,
 	IMPLEMENT_EXPRESSION,
 	IMPLEMENT_TRANSFORM,
-	MAIN
+	MAIN,
+	OPTIMIZE_EXPRESSION
 };
 enum class SchedulerResult : uint8_t { COMPLETED, BUDGET_EXHAUSTED };
 
@@ -94,9 +95,21 @@ struct SearchTaskKeyHash {
 	idx_t operator()(const SearchTaskKey &key) const;
 };
 
+enum class SearchEventType : uint8_t { CREATED, STARTED, WAITING, RESUMED, YIELDED, COMPLETED, STATE };
+
+struct SearchEvent {
+	SearchEventType type;
+	SearchTaskId task;
+	SearchTaskKey key;
+	SearchTaskId dependency;
+	idx_t stage = 0;
+	idx_t state = 0;
+};
+
 class SearchScheduler {
 public:
-	explicit SearchScheduler(SearchBudget &budget, idx_t maximum_tasks = 100000);
+	explicit SearchScheduler(SearchBudget &budget, idx_t maximum_tasks = 100000,
+	                         optional_ptr<vector<SearchEvent>> events = nullptr, idx_t stage = 0);
 	~SearchScheduler();
 	SearchScheduler(const SearchScheduler &) = delete;
 	SearchScheduler &operator=(const SearchScheduler &) = delete;
@@ -104,14 +117,15 @@ public:
 	SearchScheduler &operator=(SearchScheduler &&) = delete;
 	//! Own the action until completion; retain only its identity for subsequent waiters.
 	SearchTaskId ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job);
-	//! A callback returns false to yield or wait for newly registered dependencies.
-	SearchTaskId ScheduleTask(SearchTaskKey key, std::function<bool()> callback);
 	//! False means dependency validation exhausted the budget without registering the edge.
 	bool AddDependency(SearchTaskId parent, SearchTaskId dependency);
 	SchedulerResult ExecuteTasks();
+	void RecordState(SearchTaskId task, idx_t state);
 
 private:
 	struct Task;
+	void RecordEvent(SearchEventType type, SearchTaskId task, SearchTaskId dependency = SearchTaskId(),
+	                 idx_t state = 0);
 	enum class DependencyCheck : uint8_t { ACYCLIC, CYCLE, BUDGET_EXHAUSTED };
 	Task &GetTask(SearchTaskId id);
 	void EnqueueReadyTask(SearchTaskId id);
@@ -119,6 +133,8 @@ private:
 
 private:
 	SearchBudget &budget;
+	optional_ptr<vector<SearchEvent>> events;
+	idx_t stage;
 	idx_t maximum_tasks;
 	idx_t completed = 0;
 	bool failed = false;

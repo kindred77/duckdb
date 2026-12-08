@@ -1,0 +1,226 @@
+diff --git a/src/include/duckdb/optimizer/cbo/memo.hpp b/src/include/duckdb/optimizer/cbo/memo.hpp
+index 202e46324a1..ba9f2fd0435 100644
+--- a/src/include/duckdb/optimizer/cbo/memo.hpp
++++ b/src/include/duckdb/optimizer/cbo/memo.hpp
+@@ -36,11 +36,14 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
+ 	using TypedIndex::TypedIndex;
+ };
+ 
++enum class OptimizationLevel : uint8_t { LOW, HIGH };
++
+ //! An implementation template, independent of estimated costs and frozen construction recipes.
+ struct PhysicalExpressionDescriptor {
+ 	GroupExpressionId origin;
+ 	PhysicalOperatorId implementation;
+ 	idx_t implementation_version = 0;
++	OptimizationLevel optimization_level = OptimizationLevel::LOW;
+ 	bool enforcer = false;
+ 	OrderSpec order;
+ 	idx_t memo_version = 0;
+diff --git a/src/include/duckdb/optimizer/cbo/search_engine.hpp b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+index 81c0aff0267..e3d75b319a7 100644
+--- a/src/include/duckdb/optimizer/cbo/search_engine.hpp
++++ b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+@@ -201,7 +201,8 @@ class SearchEngine {
+ public:
+ 	SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+ 	             PhysicalCandidateProvider &implementations, bool enable_pruning = true,
+-	             idx_t maximum_contexts = 100000, optional_ptr<NativeRuleSearch> rules = nullptr);
++	             idx_t maximum_contexts = 100000, optional_ptr<NativeRuleSearch> rules = nullptr,
++	             bool collect_trace = false);
+ 	~SearchEngine();
+ 	SearchEngine(const SearchEngine &) = delete;
+ 	SearchEngine &operator=(const SearchEngine &) = delete;
+@@ -212,6 +213,7 @@ public:
+ 	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {},
+ 	                      SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
+ 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
++	const vector<SearchEvent> &GetJobEvents() const;
+ 	idx_t GetContextCount() const;
+ 	idx_t GetPrunedCandidateCount() const;
+ 	idx_t GetFrontierComparisonCount() const;
+diff --git a/src/include/duckdb/optimizer/cbo/search_scheduler.hpp b/src/include/duckdb/optimizer/cbo/search_scheduler.hpp
+index deaf040c8e1..ee3384e3b2d 100644
+--- a/src/include/duckdb/optimizer/cbo/search_scheduler.hpp
++++ b/src/include/duckdb/optimizer/cbo/search_scheduler.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "duckdb/common/deque.hpp"
++#include "duckdb/common/optional_ptr.hpp"
+ #include "duckdb/common/typed_index.hpp"
+ #include "duckdb/common/unordered_map.hpp"
+ #include "duckdb/common/vector.hpp"
+@@ -94,9 +95,21 @@ struct SearchTaskKeyHash {
+ 	idx_t operator()(const SearchTaskKey &key) const;
+ };
+ 
++enum class SearchEventType : uint8_t { CREATED, STARTED, WAITING, RESUMED, YIELDED, COMPLETED, STATE };
++
++struct SearchEvent {
++	SearchEventType type;
++	SearchTaskId task;
++	SearchTaskKey key;
++	SearchTaskId dependency;
++	idx_t stage = 0;
++	idx_t state = 0;
++};
++
+ class SearchScheduler {
+ public:
+-	explicit SearchScheduler(SearchBudget &budget, idx_t maximum_tasks = 100000);
++	explicit SearchScheduler(SearchBudget &budget, idx_t maximum_tasks = 100000,
++	                         optional_ptr<vector<SearchEvent>> events = nullptr, idx_t stage = 0);
+ 	~SearchScheduler();
+ 	SearchScheduler(const SearchScheduler &) = delete;
+ 	SearchScheduler &operator=(const SearchScheduler &) = delete;
+diff --git a/src/optimizer/cbo/search_engine.cpp b/src/optimizer/cbo/search_engine.cpp
+index fedfe58c7a0..694ef8cc56c 100644
+--- a/src/optimizer/cbo/search_engine.cpp
++++ b/src/optimizer/cbo/search_engine.cpp
+@@ -284,7 +284,7 @@ struct SearchEngine::State {
+ 	};
+ 
+ 	State(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+-	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum, optional_ptr<NativeRuleSearch> rules)
++	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum, optional_ptr<NativeRuleSearch> rules, bool collect_trace)
+ 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
+ 	      maximum(maximum), requests(memo),
+ 	      owned_jobs(rules ? nullptr : make_uniq<MemoSearch>(memo, budget, nullptr, &implementations)),
+@@ -1116,8 +1116,8 @@ struct SearchEngine::State {
+ 
+ SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+                            PhysicalCandidateProvider &implementations, bool enable_pruning, idx_t maximum_contexts,
+-                           optional_ptr<NativeRuleSearch> rules)
+-    : state(make_uniq<State>(memo, statistics, budget, implementations, enable_pruning, maximum_contexts, rules)) {
++                           optional_ptr<NativeRuleSearch> rules, bool collect_trace)
++    : state(make_uniq<State>(memo, statistics, budget, implementations, enable_pruning, maximum_contexts, rules, collect_trace)) {
+ }
+ 
+ SearchEngine::~SearchEngine() = default;
+@@ -1179,6 +1179,11 @@ const OptimizationContext &SearchEngine::GetOptimizationContext(OptimizationCont
+ 	return *state->contexts[id.index];
+ }
+ 
++const vector<SearchEvent> &SearchEngine::GetJobEvents() const {
++	static const vector<SearchEvent> empty;
++	return empty;
++}
++
+ idx_t SearchEngine::GetContextCount() const {
+ 	return state->contexts.size();
+ }
+diff --git a/src/optimizer/cbo/search_scheduler.cpp b/src/optimizer/cbo/search_scheduler.cpp
+index a3012033ffb..4192a26a69d 100644
+--- a/src/optimizer/cbo/search_scheduler.cpp
++++ b/src/optimizer/cbo/search_scheduler.cpp
+@@ -73,7 +73,8 @@ struct SearchScheduler::Task {
+ 	bool running = false;
+ };
+ 
+-SearchScheduler::SearchScheduler(SearchBudget &budget_p, idx_t maximum_tasks_p)
++SearchScheduler::SearchScheduler(SearchBudget &budget_p, idx_t maximum_tasks_p,
++                                 optional_ptr<vector<SearchEvent>> events, idx_t stage)
+     : budget(budget_p), maximum_tasks(maximum_tasks_p) {
+ 	if (!maximum_tasks) {
+ 		throw InvalidInputException("CBO task limit must be positive");
+diff --git a/test/optimizer/cbo_search_engine.cpp b/test/optimizer/cbo_search_engine.cpp
+index eb0a956a31c..cad7396db7c 100644
+--- a/test/optimizer/cbo_search_engine.cpp
++++ b/test/optimizer/cbo_search_engine.cpp
+@@ -53,6 +53,7 @@ public:
+ 	vector<SearchCandidate> candidates;
+ 	vector<idx_t> seeds;
+ 	idx_t version = 0;
++	unordered_map<idx_t, OptimizationLevel> levels;
+ 	idx_t enumerations = 0;
+ 	bool multiple_seed_alternatives = false;
+ 	std::function<void()> on_enumerate;
+@@ -113,6 +114,10 @@ public:
+ 			physical.origin = expression;
+ 			physical.implementation = candidate.physical_operator;
+ 			physical.implementation_version = version;
++			auto level = levels.find(candidate.physical_operator.index);
++			if (level != levels.end()) {
++				physical.optimization_level = level->second;
++			}
+ 			result.expressions.push_back({std::move(physical), candidate.children});
+ 		}
+ 		return result;
+@@ -2338,3 +2343,76 @@ TEST_CASE("CBO implementation rejects physical factory changes during its closur
+ 	REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest()));
+ 	con.Rollback();
+ }
++
++TEST_CASE("CBO optimization prices higher levels before damping to low", "[cbo][cbo_optimization_jobs]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	auto expression = memo.GetRepresentativeExpressionId(root);
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	provider.candidates = {FrameworkLeaf(expression, 1, 4), FrameworkLeaf(expression, 2, 2),
++	                       FrameworkLeaf(expression, 9, 20)};
++	provider.seeds = {9};
++	provider.levels[2] = OptimizationLevel::HIGH;
++	SearchEngine engine(memo, statistics, budget, provider);
++	auto result = engine.Optimize(root, FrameworkRequest());
++	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++	REQUIRE(result.best->implementation == ImplementationId(2));
++	vector<idx_t> priced;
++	for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
++		if (cost->implementation == ImplementationId(1) || cost->implementation == ImplementationId(2)) {
++			priced.push_back(cost->implementation.index);
++		}
++	}
++	REQUIRE(priced == vector<idx_t> {2, 1});
++	con.Rollback();
++}
++
++TEST_CASE("CBO main schedules group optimization before implementation and resumes it", "[cbo][cbo_optimization_jobs]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
++	provider.seeds = {1};
++	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
++	auto result = engine.Optimize(root, FrameworkRequest());
++	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++	const auto &events = engine.GetJobEvents();
++	idx_t optimize = DConstants::INVALID_INDEX;
++	idx_t implement = DConstants::INVALID_INDEX;
++	SearchTaskId root_task;
++	for (idx_t i = 0; i < events.size(); i++) {
++		if (events[i].type == SearchEventType::CREATED && events[i].key.type == SearchTaskType::OPTIMIZE &&
++		    optimize == DConstants::INVALID_INDEX) {
++			optimize = i;
++			root_task = events[i].task;
++		}
++		if (events[i].type == SearchEventType::CREATED && events[i].key.type == SearchTaskType::IMPLEMENT_GROUP &&
++		    implement == DConstants::INVALID_INDEX) {
++			implement = i;
++		}
++	}
++	REQUIRE(optimize != DConstants::INVALID_INDEX);
++	REQUIRE(implement != DConstants::INVALID_INDEX);
++	REQUIRE(optimize < implement);
++	bool waited = false;
++	bool resumed = false;
++	for (auto &event : events) {
++		if (event.task == root_task) {
++			waited |= event.type == SearchEventType::WAITING;
++			resumed |= event.type == SearchEventType::RESUMED;
++		}
++	}
++	REQUIRE(waited);
++	REQUIRE(resumed);
++	con.Rollback();
++}

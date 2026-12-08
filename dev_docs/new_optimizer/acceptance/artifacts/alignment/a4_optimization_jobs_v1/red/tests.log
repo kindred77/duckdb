@@ -1,0 +1,44 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_optimization_jobs]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO main schedules group optimization before implementation and resumes it
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2405
+    [90m2402[0m          implement = i;
+    [90m2403[0m      }
+    [90m2404[0m  }
+  [31m>[0m [90m2405[0m  REQUIRE(optimize != DConstants::INVALID_INDEX);
+    [90m2406[0m  REQUIRE(implement != DConstants::INVALID_INDEX);
+    [90m2407[0m  REQUIRE(optimize < implement);
+    [90m2408[0m  bool waited = false;
+18446744073709551615 (0xffffffffffffffff)
+!=
+18446744073709551615 (0xffffffffffffffff)
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO optimization prices higher levels before damping to low
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2371
+    [90m2368[0m              priced.push_back(cost->implementation.index);
+    [90m2369[0m          }
+    [90m2370[0m      }
+  [31m>[0m [90m2371[0m      REQUIRE(priced == vector<idx_t> {2, 1});
+    [90m2372[0m      con.Rollback();
+    [90m2373[0m  }
+{ 1, 2 } == { 2, 1 }
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/2] (0%): CBO optimization prices higher levels before damping to low
+[1/2] (50%): CBO optimization prices higher levels before damping to low took 0.132s
+[2/2] (100%): CBO main schedules group optimization before implementation and resumes it took 0.057s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO main schedules group optimization before implementation and resumes it","cpp:duckdb_tests:CBO optimization prices higher levels before damping to low"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO main schedules group optimization before implementation and resumes it","cpp:duckdb_tests:CBO optimization prices higher levels before damping to low"'
