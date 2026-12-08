@@ -3,6 +3,8 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -273,6 +275,34 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 	REQUIRE(result->Collection().GetValue(1, 2).GetValue<int64_t>() == 4);
 	result = RunQuery(writer, "SELECT count(*) FROM rocks.main.t WHERE value > id * 15 OR value IS NULL");
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+	writer.BeginTransaction();
+	{
+		auto &scan_transaction = catalog.TransactionFor(*writer.context);
+		auto entry = catalog.Table(scan_transaction, catalog.Schema(scan_transaction, *schema), *table);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		const auto baseline = manager.GetUsedMemory();
+		unique_ptr<FunctionData> bind;
+		auto function = entry->GetScanFunction(*writer.context, bind);
+		TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
+		auto state = function.init_global(*writer.context, initialize);
+		DataChunk output;
+		output.Initialize(allocator, {LogicalType::BIGINT, LogicalType::BIGINT});
+		TableFunctionInput input(bind.get(), nullptr, state.get());
+		function.function(*writer.context, input, output);
+		REQUIRE(output.size() == 5);
+		writer.Interrupt();
+		REQUIRE_THROWS_MATCHES(function.function(*writer.context, input, output), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+		writer.context->ClearInterrupt();
+		state.reset();
+		bind.reset();
+		REQUIRE(output.GetValue(1, 0).GetValue<int64_t>() == 100);
+		output.Destroy();
+		REQUIRE(manager.GetUsedMemory() == baseline);
+	}
+	writer.Rollback();
+	result = RunQuery(writer, "SELECT sum(value) FROM rocks.main.t");
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 220);
 	Execute(reader, "DEALLOCATE read_sum");
 	result.reset();
 	Execute(writer, "DETACH rocks");
@@ -369,6 +399,117 @@ TEST_CASE("Rocks pushed filters match native SQL across types and empty batches"
 	}
 	auto count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE b");
 	REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	auto conversion_error = connection.Query("SELECT CAST(s AS BIGINT) FROM rocks.main.t");
+	conversion_error->Complete();
+	REQUIRE(conversion_error->HasError());
+	REQUIRE(conversion_error->GetErrorObject().Type() == ExceptionType::CONVERSION);
+	conversion_error.reset();
+	count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t");
+	REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == STANDARD_VECTOR_SIZE + 2);
+}
+
+TEST_CASE("Rocks SQL catalog admission and retained plan ownership remain bounded",
+          "[rocks_catalog][rocks_catalog_capacity]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("native-catalog-capacity");
+	Execute(connection, "SET memory_limit='16MB'");
+	const auto before = manager.GetUsedMemory();
+	auto failed = connection.Query("ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
+	failed->Complete();
+	REQUIRE(failed->HasError());
+	REQUIRE(failed->GetErrorObject().Type() == ExceptionType::OUT_OF_MEMORY);
+	failed.reset();
+	REQUIRE_FALSE(fs.DirectoryExists(root));
+	REQUIRE(manager.GetUsedMemory() == before);
+	Execute(connection, "SET memory_limit='64MB'");
+	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	const auto baseline = manager.GetUsedMemory();
+	idx_t prepared = 0;
+	for (; prepared < 64; ++prepared) {
+		auto result =
+		    connection.Query("PREPARE p" + std::to_string(prepared) + " AS SELECT sum(value) FROM rocks.main.t");
+		result->Complete();
+		if (result->HasError()) {
+			REQUIRE(result->GetErrorObject().Type() == ExceptionType::OUT_OF_MEMORY);
+			break;
+		}
+	}
+	REQUIRE(prepared > 0);
+	REQUIRE(prepared == 64);
+	{
+		const auto &first_prepared = ClientData::Get(*connection.context).prepared_statements.at("p0");
+		REQUIRE(first_prepared->properties.always_require_rebind);
+		REQUIRE_FALSE(first_prepared->physical_plan);
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	auto prepared_result = RunQuery(connection, "EXECUTE p0");
+	REQUIRE(prepared_result->RowCount() == 1);
+	prepared_result.reset();
+	REQUIRE(manager.GetUsedMemory() <= manager.GetMaxMemory());
+	for (idx_t index = 0; index < prepared; ++index) {
+		Execute(connection, "DEALLOCATE p" + std::to_string(index));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	vector<unique_ptr<LogicalOperator>> retained;
+	bool rejected = false;
+	for (idx_t index = 0; index < 64; ++index) {
+		connection.BeginTransaction();
+		try {
+			Parser parser(*connection.context);
+			parser.ParseQuery("SELECT sum(value) FROM rocks.main.t");
+			Planner planner(*connection.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			retained.push_back(std::move(planner.plan));
+			connection.Commit();
+		} catch (const std::exception &exception) {
+			REQUIRE(ErrorData(exception).Type() == ExceptionType::OUT_OF_MEMORY);
+			connection.Rollback();
+			rejected = true;
+			break;
+		}
+	}
+	REQUIRE(rejected);
+	REQUIRE_FALSE(retained.empty());
+	REQUIRE(retained.size() < 64);
+	REQUIRE(manager.GetUsedMemory() <= manager.GetMaxMemory());
+	weak_ptr<RocksTableEntry> pinned_entry;
+	{
+		auto node = retained.front().get();
+		while (node->children.size() == 1) {
+			node = node->children[0].get();
+		}
+		REQUIRE(node->type == LogicalOperatorType::LOGICAL_GET);
+		auto &get = node->Cast<LogicalGet>();
+		auto entry = get.function.get_table_entry(get.bind_data.get());
+		REQUIRE(entry);
+		pinned_entry = entry->Cast<RocksTableEntry>().shared_from_this();
+	}
+	Execute(connection, "DETACH rocks");
+	REQUIRE_FALSE(pinned_entry.expired());
+	REQUIRE(manager.GetUsedMemory() > before);
+	Execute(connection, "SET memory_limit='128MB'");
+	failed = connection.Query("ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
+	failed->Complete();
+	REQUIRE(failed->HasError());
+	REQUIRE(StringUtil::Lower(failed->GetError()).find("lock") != string::npos);
+	failed.reset();
+	retained.clear();
+	REQUIRE(pinned_entry.expired());
+	REQUIRE(manager.GetUsedMemory() == before);
+	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
+	auto count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t");
+	REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	count.reset();
+	Execute(connection, "DETACH rocks");
+	REQUIRE(manager.GetUsedMemory() == before);
 }
 
 TEST_CASE("Rocks old SQL snapshots survive table drop and name reuse", "[rocks_catalog][rocks_catalog_lifetime]") {
@@ -446,6 +587,23 @@ TEST_CASE("Rocks read-only open preserves files and excludes native writers", "[
 	failed->Complete();
 	REQUIRE(failed->HasError());
 	REQUIRE_FALSE(fs.DirectoryExists(missing));
+	const auto unknown = TestCreatePath("native-unknown-nonempty");
+	fs.CreateDirectory(unknown);
+	{
+		auto file = fs.OpenFile(fs.JoinPath(unknown, "sentinel"),
+		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
+		string payload = "unrecognized data must remain untouched";
+		fs.Write(*file, payload.data(), payload.size(), 0);
+	}
+	std::map<string, string> unknown_before;
+	CaptureDirectory(fs, unknown, unknown_before);
+	failed = connection.Query("ATTACH " + SQLString::ToString(unknown) + " AS rocks (TYPE rocksdb)");
+	failed->Complete();
+	REQUIRE(failed->HasError());
+	REQUIRE(failed->GetError().find("unknown nonempty") != string::npos);
+	std::map<string, string> unknown_after;
+	CaptureDirectory(fs, unknown, unknown_after);
+	REQUIRE(unknown_before == unknown_after);
 	const auto root = TestCreatePath("native-readonly-existing");
 	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb";
 	Execute(connection, attach + ")");

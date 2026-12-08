@@ -20,6 +20,10 @@
 
 ## 当前状态
 
+2026-12-09取消/容量补证：源回调先输出实际5行，再通过原生Interrupt中断下一次scan；销毁scan/bind后原输出仍可读取，销毁输出后宿主计费回到基线，清除中断并rollback后SQL可继续。四类型真实SQL CAST失败后同会话仍可查询。16MB宿主预算下ATTACH在创建目录前OOM且计费回到原值；64MB下实际保留原生绑定计划达到有界准入，清理后全部释放；DETACH保留plan owner/entry/DB锁，增大预算后的重开仍被旧owner锁拒绝，释放plan后weak entry失效、宿主计费回原值、重开成功。当前4MiB租约组的容量效率仍是可优化边界，不声称精确RSS或无限计划容量。
+
+容量初始假设经证据修正：`s4-capacity-cancel`2项通过、1项失败，误认为64个PREPARE会固定物理计划；`s4-capacity-diagnostic`证明always_require_rebind=true、physical_plan=false、64个语句前后宿主计费均20MiB，根因是现有Optimizer::RequireRebindOfDataDependentPrepares。测试现分别验证默认PREPARE重绑定语义和真实保留原生绑定计划的资源合同，不改优化器或关闭其功能来凑容量反例。`s4-capacity-retained`、`s4-capacity-detach`各1项通过。新增scan.test及未知非空目录SQL无修改对照、schema/table IF NOT EXISTS/冲突补证后，`s4-boundaries-green`9通过、1测试输出分隔格式失败；改为sqllogictest逐值换行后仅`scan.test`定向1通过。没有一次10项全绿的虚构记录。S4仍需稳定行定位虚拟列及最终整体审查，普通DML和维护继续S5/S6。
+
 2026-12-09只读与生命周期：原生旧事务跨DROP/同名重建仍读旧表，提交后预编译语句重新绑定新对象，DETACH后换别名重开读新值，`s4-lifetime-drop`1项通过。只读SQL先RED（不存在的目录被成功创建），现在StorageOptions.read_only由ATTACH传入；缺失目录/main拒绝初始化，真实OpenForReadOnly读取Base及仍在WAL中的Delta，低层写语句/ID发号/flush拒绝。普通只读column-family入口避免便捷接口误走完全压实reader；初次普通SQL重开遇到的WAL错误保留于`s4-readonly-green`，修正入口后`s4-readonly-wal-green`1项通过。无需修改vendor或绕过真实I/O错误。
 
 只读持有现有Delta LOCK的原生独占租约，先排斥写实例，DB销毁后才释放；失败路径RAII释放。当前同一路径不支持多个独立只读实例并存，需要现有LOCK可被原生锁API打开，不声称只读文件系统挂载支持。`s4-readonly-files-isolated-green`1项通过：非空Base/Delta读3行sum60、零引擎写尝试、内部写接口拒绝、目录未创建、打开/读取/关闭前后所有文件名与字节一致、RW→RO与RO→RW竞争都明确报锁冲突、释放后可写重开。首次文件对照混入竞争写实例的失败打开（Rocks在取锁前可创建诊断LOG），已分离只读无写证据与写竞争证据，未将其算只读写盘或隐藏原始失败；新测试的异常断言按当前ExceptionMatches公共设施修正后编译。

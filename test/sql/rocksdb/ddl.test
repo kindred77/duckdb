@@ -38,6 +38,17 @@ statement ok
 CREATE TABLE rocks.extra.t(id BIGINT PRIMARY KEY, value VARCHAR)
 
 statement error
+CREATE SCHEMA rocks.extra
+----
+already exists
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS rocks.extra
+
+statement ok
+CREATE TABLE IF NOT EXISTS rocks.extra.t(id BIGINT PRIMARY KEY, value VARCHAR)
+
+statement error
 CREATE TABLE rocks.extra.T(id BIGINT PRIMARY KEY)
 ----
 already exists

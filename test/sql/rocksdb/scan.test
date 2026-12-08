@@ -1,0 +1,46 @@
+# name: test/sql/rocksdb/scan.test
+# description: Native SQL projection and computation over an attached Rocks catalog
+# group: [rocks_catalog]
+
+require rocksdb
+
+statement ok
+ATTACH '__TEST_DIR__/rocks_scan_sql' AS rocks (TYPE rocksdb)
+
+statement ok
+CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, s VARCHAR, d DOUBLE, b BOOLEAN)
+
+query III
+SELECT count(*), sum(id), count(s) FROM rocks.main.t
+----
+0
+NULL
+0
+
+query I
+SELECT count(*) FROM rocks.main.t WHERE b AND d > 1 AND s IN ('a', 'z')
+----
+0
+
+query I
+SELECT count(*) FROM rocks.main.t a JOIN range(3) r(i) ON a.id=r.i
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT id, lower(s), d * 2, NOT b, row_number() OVER (ORDER BY id) FROM rocks.main.t) q
+----
+0
+
+statement ok
+SET debug_enable_cbo=true
+
+query III
+SELECT count(*), sum(id), count(s) FROM rocks.main.t WHERE d IS NULL OR d > 3
+----
+0
+NULL
+0
+
+statement ok
+DETACH rocks
