@@ -241,3 +241,9 @@ Context 在实现完成、GroupOptimization 实际开始优化后才成为 Optim
 [接口桩/旧控制 RED](acceptance/artifacts/alignment/a4_optimization_jobs_v1/red/tests_result.json) 0/2：实际成本记录 LOW1 先于 HIGH2，轨迹桩为空。首轮构建、专项 2/2、完整 CBO 490/490；新增边界夹具误用私有 CrossProduct 默认构造，按现有双子构造修正，该编译失败不算行为 RED。最终[仅测试的 2 步构建](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/focused/tests_result.json) 4/4、[完整 CBO](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/cbo/tests_result.json) 492/492，0 失败、0 跳过，112 秒。64 个源码/测试/构建输入及 7 个运行文件前后身份相同，实际 C++17/无 sanitizer、格式、参考 4 文件及原 dirty 保留检查通过；见[结果](acceptance/artifacts/alignment/a4_optimization_jobs_v1/result.json)。
 
 Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶段的固定子图与轨迹已验证；当前仍由调用者逐次指定阶段。Engine 自主管理阶段序列、逐阶段最终结果及预算停止策略仍须补齐，不以标签隔离代替阶段管理。第一条原生路径的最终对照、取消/资源审计及独立全分支 review 尚未关闭；以上不代表 A4 或完整产品/性能门完成。
+
+### A4.3a 合并后公共接口集成验证
+
+正常合并 `90eea9e4aa9` 带入 `BaseTableFunction` 的 bind-data-copy 能力和公共复制语义；涉及公共头文件，合并前 492 项结果不能作为合并后的运行证据。保留原有未提交头文件改动，重新构建默认运行目标，单重负载、`-j1`、两 CPU affinity 和温控保护贯穿构建及回归。其间后续合并仅涉及未启用的 Rocks 扩展、对应测试及文档，未改变冻结的默认构建源码。
+
+[构建](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/build_result.json)成功退出，[完整 CBO 回归](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/cbo/tests.log) 492/492，0 失败、0 跳过，121 秒，无温控中止。66 个源码/构建输入及 7 个运行文件前后指纹一致。公共头文件的原有未提交 diff 保持相同，其余 40 个原有路径指纹不变，见[保留证据](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/preservation.json)及[集成结果](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/integration_result.json)。此项关闭本次公共接口合并的默认运行验证，不关闭阶段管理、A4 最终验收或其他原有 RED。
