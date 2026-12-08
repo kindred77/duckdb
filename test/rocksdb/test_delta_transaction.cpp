@@ -7,6 +7,63 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Storage zero column projections scan lifecycle across Base Delta and snapshots", "[rocks_zero_projection]") {
+	for (auto storage : {InsertStorage::DELTA, InsertStorage::BASE}) {
+		CAPTURE(storage == InsertStorage::BASE);
+		DuckDB db(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &allocator = manager.GetBufferAllocator();
+		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+		                     TestCreatePath(storage == InsertStorage::BASE ? "zero-base" : "zero-delta"), 1);
+		const auto table = Seed(domain);
+		auto empty_snapshot = domain.CaptureSnapshot();
+		REQUIRE(empty_snapshot->Read(table, 1, 1, 0, 0, {}).data.size() == 0);
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		Rows(input, allocator, {{1, 10}, {2, std::nullopt}, {3, 30}});
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
+		REQUIRE(transaction->Rowset(table, 1).row_count == 0);
+		transaction->FinishStatement();
+		auto private_rows = transaction->Read(table, 1, 1, 0, 3, {});
+		REQUIRE(private_rows.data.ColumnCount() == 0);
+		REQUIRE(private_rows.data.size() == 3);
+		REQUIRE(private_rows.metrics.delta_decoded_pages == 0);
+		REQUIRE(private_rows.metrics.primary_index_gets == 0);
+		REQUIRE((storage == InsertStorage::BASE ? private_rows.metrics.base_ranges == 1
+		                                        : private_rows.metrics.delta_records > 0));
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		REQUIRE(empty_snapshot->Rowset(table, 1).row_count == 0);
+		auto before_delete = domain.CaptureSnapshot();
+		auto values = before_delete->Read(table, 1, 1, 0, 3, BOTH, true);
+		auto deleting = domain.Begin();
+		deleting->BeginStatement();
+		DataChunk empty;
+		deleting->Stage(table, 1, MutationKind::DELETE, empty, {}, std::span<const RowTarget>(&values.targets[1], 1));
+		REQUIRE(deleting->Read(table, 1, 1, 0, 3, {}).data.size() == 3);
+		deleting->FinishStatement();
+		REQUIRE(deleting->Read(table, 1, 1, 0, 3, {}).data.size() == 2);
+		auto targets = deleting->Read(table, 1, 1, 0, 3, {}, true);
+		REQUIRE(targets.data.ColumnCount() == 0);
+		REQUIRE(targets.data.size() == 2);
+		REQUIRE(targets.targets.size() == 2);
+		REQUIRE(targets.targets[0].identity == values.targets[0].identity);
+		REQUIRE(targets.targets[1].identity == values.targets[2].identity);
+		REQUIRE(Commit(*deleting).state == CommitState::COMMITTED);
+		REQUIRE(before_delete->Read(table, 1, 1, 0, 3, {}).data.size() == 3);
+		auto after_delete = domain.CaptureSnapshot();
+		REQUIRE(after_delete->Rowset(table, 1).row_count == 3);
+		auto rows = after_delete->Read(table, 1, 1, 0, 3, {});
+		REQUIRE(rows.data.size() == 2);
+		REQUIRE(rows.metrics.delta_decoded_pages == 0);
+		REQUIRE(rows.metrics.primary_index_gets == 0);
+		REQUIRE(after_delete->Read(table, 1, 1, 1, 1, {}).data.size() == 0);
+		REQUIRE(after_delete->Read(table, 1, 1, 2, 1, {}).data.size() == 1);
+		StorageReadBatch moved(std::move(rows));
+		REQUIRE(moved.data.size() == 2);
+	}
+}
+
 TEST_CASE("Storage rejects oversized primary preparation before encoding or target copies",
           "[rocks_primary_admission]") {
 	DuckDB db(nullptr);

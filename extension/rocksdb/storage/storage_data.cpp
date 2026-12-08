@@ -451,7 +451,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	        "Storage read range exceeds its rowset or batch budget");
 	vector<uint32_t> ids(columns.begin(), columns.end());
 	std::set<uint32_t> unique(ids.begin(), ids.end());
-	Require(unique.size() == ids.size() && !ids.empty(), "Storage projection must contain distinct columns");
+	Require(unique.size() == ids.size(), "Storage projection must contain distinct columns");
 	if (include_targets && unique.insert(table.definition.primary_key_column).second) {
 		ids.push_back(table.definition.primary_key_column);
 	}
@@ -629,6 +629,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		VectorOperations::Copy(staging.data[column], output.data.data[column], active, selected, 0, 0);
 		FlatVector::SetSize(output.data.data[column], selected);
 	}
+	output.data.SetChildCardinality(selected);
 	output.metrics = metrics;
 }
 
