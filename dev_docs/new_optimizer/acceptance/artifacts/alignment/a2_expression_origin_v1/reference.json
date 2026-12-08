@@ -1,0 +1,23 @@
+{
+  "head": "af834b1187d219fbdaffe86ffe7f35c1d03c6a23",
+  "files": [
+    {
+      "path": "libgpopt/src/search/CMemo.cpp",
+      "sha256": "b2c8df38424f105170ebf570557ebb44b0f2a7b8db41b4992371a32ca1efc039"
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CGroupExpression.h",
+      "sha256": "8cbcf43e53af08d98a101bcaca6fbbfc98d44ec0508a11e605b9cc7133e88321"
+    },
+    {
+      "path": "libgpopt/src/search/CGroupExpression.cpp",
+      "sha256": "8acb20c361421489b29eabbca4a689eef08653a3cd346fa9f17e0b9ca03c345a"
+    },
+    {
+      "path": "libgpopt/src/engine/CEngine.cpp",
+      "sha256": "e5914f3a5499931b280008d8f4cab9def0f9f8abd6b4c5a5d27c7e666ca2bcba"
+    }
+  ],
+  "matches_frozen_v1": true,
+  "semantics": "CEngine::PgroupInsert propagates xform/source to newly created child expressions with intermediate=true; duplicate insertion does not replace the existing expression"
+}

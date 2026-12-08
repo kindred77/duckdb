@@ -25,7 +25,7 @@ public:
 	      provider_version(provider.GetVersion()), statistics_version(provider.GetStatisticsVersion()) {
 	}
 
-	NativeSelectedPlan Extract(GroupId root, const BestPlan &selected, Binder &binder) {
+	NativeSelectedPlan Extract(GroupId root, const CostContext &selected, Binder &binder) {
 		auto binding = Bind(root, selected, 0);
 		Index(binding, selected);
 		NativeSelectedPlan result;
@@ -61,8 +61,8 @@ private:
 	idx_t provider_version;
 	StatisticsVersion statistics_version;
 	idx_t nodes = 0;
-	reference_set_t<const BestPlan> active;
-	reference_map_t<const MemoBinding, reference<const BestPlan>> selected_nodes;
+	reference_set_t<const CostContext> active;
+	reference_map_t<const MemoBinding, reference<const CostContext>> selected_nodes;
 	reference_map_t<const MemoBinding, vector<ColumnBinding>> selected_outputs;
 	reference_map_t<const LogicalOperator, NativePhysicalImplementation> implementations;
 	reference_map_t<const LogicalOperator, bool> single_sources;
@@ -80,14 +80,14 @@ private:
 		}
 	}
 
-	const NativePhysicalCandidateRecipe &CheckPlan(GroupId raw_group, const BestPlan &plan) {
+	const NativePhysicalCandidateRecipe &CheckPlan(GroupId raw_group, const CostContext &plan) {
 		budget.RecordMandatoryWork();
 		CheckCurrent();
 		if (plan.key.group != memo.ResolveGroup(raw_group) || plan.key.implementations != provider_version ||
 		    !(plan.key.statistics == statistics_version)) {
 			throw InternalException("Native selection belongs to a different context or provider");
 		}
-		if (!plan.cost.feasible || !plan.properties.Satisfies(plan.key.required, plan.key.environment.topology)) {
+		if (!plan.IsExecutable() || !plan.properties.Satisfies(plan.key.required, plan.key.environment.topology)) {
 			throw InternalException("Infeasible native selection");
 		}
 		auto &recipe = provider.GetRecipe(plan.implementation);
@@ -114,7 +114,7 @@ private:
 		return recipe;
 	}
 
-	MemoBinding Bind(GroupId raw_group, const BestPlan &plan, idx_t depth) {
+	MemoBinding Bind(GroupId raw_group, const CostContext &plan, idx_t depth) {
 		CheckPlan(raw_group, plan);
 		if (depth >= 1000 || ++nodes > 100000) {
 			throw InvalidInputException("Native selection extraction limit exceeded");
@@ -149,10 +149,10 @@ private:
 		return binding;
 	}
 
-	void Index(const MemoBinding &binding, const BestPlan &plan) {
+	void Index(const MemoBinding &binding, const CostContext &plan) {
 		budget.RecordMandatoryWork();
 		selected_nodes.emplace(binding, plan);
-		reference<const BestPlan> base(plan);
+		reference<const CostContext> base(plan);
 		while (base.get().enforcer) {
 			budget.RecordMandatoryWork();
 			base = *base.get().children[0];
@@ -168,8 +168,8 @@ private:
 		if (entry == selected_nodes.end()) {
 			throw InternalException("Missing fixed native selection node");
 		}
-		reference<const BestPlan> base = entry->second;
-		vector<reference<const BestPlan>> enforcers;
+		reference<const CostContext> base = entry->second;
+		vector<reference<const CostContext>> enforcers;
 		while (base.get().enforcer) {
 			budget.RecordMandatoryWork();
 			enforcers.push_back(base);
@@ -396,7 +396,7 @@ private:
 };
 } // namespace
 
-NativeSelectedPlan NativePlanSelection::Extract(const Memo &memo, GroupId root, const BestPlan &selected,
+NativeSelectedPlan NativePlanSelection::Extract(const Memo &memo, GroupId root, const CostContext &selected,
                                                 const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
                                                 Binder &binder) {
 	NativeSelectionExtractor extractor(memo, provider, budget);

@@ -189,15 +189,33 @@ MemoInsertion Memo::InsertGroupExpression(unique_ptr<NativeOperatorSnapshot> sna
 	return result;
 }
 
+void Memo::ValidateExpressionOrigin(GroupId target, const optional<ExpressionOrigin> &origin) const {
+	if (origin && (!origin->rule.IsValid() || !IsLogicalExpression(origin->source) ||
+	               ResolveGroup(GetExpressionGroup(origin->source)) != ResolveGroup(target))) {
+		throw InternalException("Memo origin requires a rule and logical source in the target group");
+	}
+}
+
+optional<ExpressionOrigin> Memo::GetExpressionOrigin(GroupExpressionId expression) const {
+	return GetExpression(expression).origin;
+}
+
 MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,
-                                               vector<GroupId> children, vector<idx_t> output_mapping) {
+                                               vector<GroupId> children, vector<idx_t> output_mapping,
+                                               optional<ExpressionOrigin> origin) {
 	ResolveGroup(target);
+	ValidateExpressionOrigin(target, origin);
+	if (origin) {
+		origin->intermediate = false;
+	}
 	auto old_groups = groups.size();
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_index = index;
 	try {
-		auto result = InsertGroupExpressionInternal(std::move(snapshot), std::move(children));
+		auto result =
+		    InsertGroupExpressionInternal(std::move(snapshot), std::move(children), GroupExpressionId(),
+		                                  GroupExpressionId(), nullopt, false, GroupExpressionId(), 0, origin);
 		MergeGroups(target, result.group, std::move(output_mapping));
 		result.group = ResolveGroup(target);
 		return result;
@@ -214,8 +232,10 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandidatePlan candidate,
                                                    vector<idx_t> output_mapping,
                                                    const std::function<bool()> &permit_insert,
-                                                   const std::function<void()> &check_interrupt) {
+                                                   const std::function<void()> &check_interrupt,
+                                                   optional<ExpressionOrigin> origin) {
 	ResolveGroup(target);
+	ValidateExpressionOrigin(target, origin);
 	candidate.GetRootSnapshot();
 	const bool row_number = candidate.row_number_window.IsValid();
 	if (row_number) {
@@ -408,9 +428,13 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				top_key_occurrence =
 				    expressions[inserted_expressions[candidate.top_key_pruner.index].index]->occurrence;
 			}
-			result = InsertGroupExpressionInternal(
-			    std::move(expression.snapshot), std::move(children), expression.scan_source, partition_source,
-			    expression.partition_estimate, row_number && inserted.empty(), top_key_source, top_key_occurrence);
+			if (origin) {
+				origin->intermediate = inserted.size() + 1 != candidate.expressions.size();
+			}
+			result = InsertGroupExpressionInternal(std::move(expression.snapshot), std::move(children),
+			                                       expression.scan_source, partition_source,
+			                                       expression.partition_estimate, row_number && inserted.empty(),
+			                                       top_key_source, top_key_occurrence, origin);
 			inserted.push_back(result.group);
 			inserted_expressions.push_back(result.expression);
 			depths.push_back(depth);
@@ -429,7 +453,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
                                                   GroupExpressionId partitioned_cover_source,
                                                   optional<NativePartitionEstimate> partition_estimate,
                                                   bool row_number_output, GroupExpressionId top_key_cover_source,
-                                                  idx_t top_key_cover_occurrence) {
+                                                  idx_t top_key_cover_occurrence, optional<ExpressionOrigin> origin) {
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
 		throw InternalException("Memo child arity mismatch");
 	}
@@ -477,6 +501,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 		source_occurrence = source.occurrence;
 	}
 	auto expression = make_uniq<GroupExpression>();
+	expression->origin = origin;
 	expression->snapshot = std::move(snapshot);
 	expression->children = std::move(children);
 	expression->partitioned_cover_source = partitioned_cover_source;

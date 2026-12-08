@@ -9,10 +9,6 @@ namespace duckdb {
 
 class Optimizer;
 
-struct RuleId : public TypedIndex<RuleId> {
-	using TypedIndex::TypedIndex;
-};
-
 class MemoPattern {
 public:
 	static MemoPattern CreateGroupPattern();

@@ -1328,7 +1328,7 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 		REQUIRE(result.best);
 		idx_t partitioned = 0;
 		idx_t blocking = 0;
-		vector<shared_ptr<const BestPlan>> pending {result.best};
+		vector<shared_ptr<const CostContext>> pending {result.best};
 		while (!pending.empty()) {
 			auto selected = pending.back();
 			pending.pop_back();
@@ -1574,7 +1574,7 @@ TEST_CASE("Selected native source metadata matches physical source order and bat
 				rules.Explore();
 				auto result = engine.Optimize(root, required);
 				REQUIRE(result.best);
-				vector<shared_ptr<const BestPlan>> pending {result.best};
+				vector<shared_ptr<const CostContext>> pending {result.best};
 				while (!pending.empty()) {
 					auto selected = pending.back();
 					pending.pop_back();
@@ -1634,7 +1634,7 @@ TEST_CASE("Selected native source metadata matches physical source order and bat
 				    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale native source selection")));
 				if (!result.best->children.empty()) {
 					foreign = *result.best;
-					auto child = make_shared_ptr<BestPlan>(*foreign.children[0]);
+					auto child = make_shared_ptr<CostContext>(*foreign.children[0]);
 					child->key.implementations = 0;
 					foreign.children[0] = child;
 					REQUIRE_THROWS_MATCHES(
@@ -1756,7 +1756,7 @@ TEST_CASE("Native source requests retain more expensive capable children at zero
 			REQUIRE(cheap.best);
 			REQUIRE(*cheap.best->properties.native_source_order == OrderPreservationType::NO_ORDER);
 			REQUIRE_FALSE(cheap.best->properties.source_batch_index);
-			vector<shared_ptr<const BestPlan>> selected {cheap.best};
+			vector<shared_ptr<const CostContext>> selected {cheap.best};
 			vector<OptimizationContextId> contexts;
 			for (idx_t mask : {idx_t(1), idx_t(2), idx_t(4), idx_t(7)}) {
 				auto required = unconstrained;
@@ -2062,7 +2062,7 @@ TEST_CASE("Native exact source requests retain single and batch alternatives wit
 			auto impossible = negative;
 			impossible.native_single_source = false;
 			REQUIRE_FALSE(engine.Optimize(root, impossible).best);
-			vector<shared_ptr<const BestPlan>> selected {cheap.best, ordered.best, non_batch.best};
+			vector<shared_ptr<const CostContext>> selected {cheap.best, ordered.best, non_batch.best};
 			for (idx_t i = 0; i < selected.size(); i++) {
 				auto artifact =
 				    NativePlanSelection::Extract(memo, root, *selected[i], provider, budget, *planner.binder);
@@ -2301,7 +2301,7 @@ TEST_CASE("Native SAMPLE candidates freeze all methods and execute the actual se
 							REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() ==
 							        expected.NextRandomInteger64());
 							idx_t samples = 0;
-							vector<shared_ptr<const BestPlan>> pending {selected.best};
+							vector<shared_ptr<const CostContext>> pending {selected.best};
 							while (!pending.empty()) {
 								auto node = pending.back();
 								pending.pop_back();
@@ -2509,7 +2509,7 @@ TEST_CASE("Native SAMPLE selected source modes execute fixed roots at zero and n
 				auto selected = engine.Optimize(root, required);
 				REQUIRE(selected.best);
 				idx_t samples = 0;
-				vector<shared_ptr<const BestPlan>> pending {selected.best};
+				vector<shared_ptr<const CostContext>> pending {selected.best};
 				while (!pending.empty()) {
 					auto node = pending.back();
 					pending.pop_back();
@@ -2716,7 +2716,7 @@ TEST_CASE("Native SYSTEM scan recipes preserve fixed execution and sampling poli
 									auto selected = engine.Optimize(root, required);
 									REQUIRE(selected.best);
 									idx_t selected_input_rows = 0, sample_recipes = 0;
-									vector<shared_ptr<const BestPlan>> sample_pending {selected.best};
+									vector<shared_ptr<const CostContext>> sample_pending {selected.best};
 									while (!sample_pending.empty()) {
 										auto node = sample_pending.back();
 										sample_pending.pop_back();
@@ -2940,7 +2940,7 @@ TEST_CASE("Native SYSTEM row sampling does not reinterpret cost selectivity as i
 			auto selected = engine.Optimize(root, required);
 			REQUIRE(selected.best);
 			idx_t samples = 0;
-			vector<shared_ptr<const BestPlan>> pending {selected.best};
+			vector<shared_ptr<const CostContext>> pending {selected.best};
 			while (!pending.empty()) {
 				auto node = pending.back();
 				pending.pop_back();
@@ -3942,7 +3942,7 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 				REQUIRE(selected.best);
 				REQUIRE(selected.best->cost.peak_memory_bytes <= environment.resources.memory_limit_bytes);
 				idx_t samples = 0;
-				vector<shared_ptr<const BestPlan>> pending {selected.best};
+				vector<shared_ptr<const CostContext>> pending {selected.best};
 				while (!pending.empty()) {
 					auto node = pending.back();
 					pending.pop_back();
@@ -4389,7 +4389,7 @@ TEST_CASE("Fused SYSTEM sampling costs the workers used by the built in scan", "
 							environment.topology.workers_per_host = mode.threads;
 							auto selected = engine.Optimize(root, required, environment);
 							REQUIRE(selected.best);
-							vector<shared_ptr<const BestPlan>> pending {selected.best};
+							vector<shared_ptr<const CostContext>> pending {selected.best};
 							idx_t samples = 0;
 							while (!pending.empty()) {
 								auto node = pending.back();
@@ -4494,3 +4494,30 @@ TEST_CASE("Fused SYSTEM sampling costs the workers used by the built in scan", "
 	con.context->GetContext().GetRegisteredState().Remove("cbo-sample-scan-workers");
 }
 #endif
+
+TEST_CASE("Native source optimization requests reserve zero for the generic template request",
+          "[cbo][cbo_context_lifecycle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, "SELECT 42 x");
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	required.native_source_order = OrderPreservationType::INSERTION_ORDER;
+	auto seeds = provider.GetSeedCandidates(root, required, {}, budget);
+	REQUIRE_FALSE(seeds.empty());
+	for (auto &seed : seeds) {
+		REQUIRE(seed.optimization_request > 0);
+	}
+	auto generic = provider.GetCandidates(root, required, {}, budget);
+	REQUIRE(generic.complete);
+	REQUIRE_FALSE(generic.candidates.empty());
+	for (auto &candidate : generic.candidates) {
+		REQUIRE(candidate.optimization_request == 0);
+	}
+	con.Rollback();
+}

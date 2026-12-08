@@ -17,6 +17,16 @@ struct GroupExpressionId : public TypedIndex<GroupExpressionId> {
 	using TypedIndex::TypedIndex;
 };
 
+struct RuleId : public TypedIndex<RuleId> {
+	using TypedIndex::TypedIndex;
+};
+
+struct ExpressionOrigin {
+	RuleId rule;
+	GroupExpressionId source;
+	bool intermediate = false;
+};
+
 struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 	using TypedIndex::TypedIndex;
 };
@@ -65,11 +75,13 @@ public:
 	GroupId InsertLogicalPlan(unique_ptr<LogicalOperator> plan);
 	MemoInsertion InsertGroupExpression(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
 	MemoInsertion InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,
-	                                         vector<GroupId> children, vector<idx_t> output_mapping = {});
+	                                         vector<GroupId> children, vector<idx_t> output_mapping = {},
+	                                         optional<ExpressionOrigin> origin = nullopt);
 	optional<MemoInsertion> InsertEquivalentPlan(GroupId target, NativeCandidatePlan candidate,
 	                                             vector<idx_t> output_mapping = {},
 	                                             const std::function<bool()> &permit_insert = {},
-	                                             const std::function<void()> &check_interrupt = {});
+	                                             const std::function<void()> &check_interrupt = {},
+	                                             optional<ExpressionOrigin> origin = nullopt);
 	void MergeGroups(GroupId left, GroupId right, vector<idx_t> right_to_left_slots = {});
 	//! Follow group merges to find the current representative group.
 	GroupId ResolveGroup(GroupId group) const;
@@ -89,6 +101,8 @@ public:
 	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
 	vector<GroupExpressionId> GetLogicalGroupExpressions(GroupId group) const;
 	bool IsLogicalExpression(GroupExpressionId expression) const;
+	//! First insertion provenance; duplicate emissions never change the retained expression.
+	optional<ExpressionOrigin> GetExpressionOrigin(GroupExpressionId expression) const;
 	const PhysicalExpressionDescriptor &GetPhysicalExpression(GroupExpressionId expression) const;
 	GroupExpressionId GetRepresentativeExpressionId(GroupId group) const;
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
@@ -119,6 +133,7 @@ private:
 	};
 	struct GroupExpression {
 		GroupId group;
+		optional<ExpressionOrigin> origin;
 		unique_ptr<NativeOperatorSnapshot> snapshot;
 		unique_ptr<const PhysicalExpressionDescriptor> physical;
 		vector<GroupId> children;
@@ -136,7 +151,8 @@ private:
 	                                            optional<NativePartitionEstimate> partition_estimate = nullopt,
 	                                            bool row_number_output = false,
 	                                            GroupExpressionId top_key_cover_source = GroupExpressionId(),
-	                                            idx_t top_key_cover_occurrence = 0);
+	                                            idx_t top_key_cover_occurrence = 0,
+	                                            optional<ExpressionOrigin> origin = nullopt);
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
 	hash_t HashGroupExpression(const GroupExpression &expression) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
@@ -148,6 +164,7 @@ private:
 	const GroupExpression &GetRepresentativeExpression(GroupId group) const;
 	void ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const;
 	void CheckDepthLimit(idx_t depth) const;
+	void ValidateExpressionOrigin(GroupId target, const optional<ExpressionOrigin> &origin) const;
 	bool CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth) const;
 	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping);
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping);

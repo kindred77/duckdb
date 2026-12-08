@@ -1,0 +1,8 @@
+Stderr: Invalid Input Error: Failed to load '/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension', The file was built specifically for DuckDB version 'bb2678dd5f' and can only be loaded with that version of DuckDB. (this version of DuckDB is '5191ded3d4')
+Catalog Error: Table Function with name scan_tests does not exist!
+Did you mean "json_tree"?
+
+LINE 1: SELECT test_id, name, is_slow FROM scan_tests(['[cbo_origin]'], test_roots = ['/home/kindred...
+                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: failed to scan tests using /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb (exit: 1)
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s

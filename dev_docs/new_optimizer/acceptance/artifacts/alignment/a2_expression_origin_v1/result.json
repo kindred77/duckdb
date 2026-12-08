@@ -1,0 +1,30 @@
+{
+  "scope": "A2.3 first logical transformation origin; A2 lifecycle, A3 and A4 incomplete",
+  "base_commit": "5191ded3d47",
+  "red": {
+    "kind": "new origin getter interface stub",
+    "passed": 0,
+    "failed": 3,
+    "path": "red_runtime/tests.log"
+  },
+  "initial_test_scan_failure": "red/tests.log: old test_loadable_extension source-version mismatch, no feature tests ran; fixed driver target closure",
+  "green": {
+    "build_steps": 24,
+    "focused_passed": 3,
+    "cbo_passed": 447,
+    "cbo_seconds": 80,
+    "parquet_lz4_passed": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "source_test_identities_unchanged": 56,
+  "explicit_runtime_identities_unchanged": 7,
+  "original_dirty_content_preserved_except_previously_recorded_interface_note": true,
+  "full_product_gate": false,
+  "remaining": [
+    "Group/GroupExpression lifecycle driven by real Jobs",
+    "Physical implementation transformation origin with A4 Job integration",
+    "OptimizationContext/CostContext and statistics contexts",
+    "Engine/group/expression jobs, native execution path and removal of replaced control paths"
+  ]
+}

@@ -37,7 +37,7 @@ idx_t SelectedPhysicalCount(const PhysicalOperator &op, PhysicalOperatorType typ
 	return result;
 }
 
-const BestPlan &SelectedJoin(const Memo &memo, const BestPlan &plan) {
+const CostContext &SelectedJoin(const Memo &memo, const CostContext &plan) {
 	if (!plan.enforcer &&
 	    memo.GetOperatorSnapshot(plan.expression).GetOperator().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		return plan;
@@ -218,6 +218,14 @@ TEST_CASE("CBO native selection rejects malformed or stale graphs and preserves 
 	SearchEngine engine(memo, statistics, budget, provider);
 	auto best = engine.CreateIncumbent(root, required);
 	REQUIRE(best);
+	auto uncosted = *best;
+	uncosted.state = CostContextState::UNCOSTED;
+	REQUIRE_THROWS_WITH(NativePlanSelection::Extract(memo, root, uncosted, provider, budget, *binder),
+	                    Catch::Contains("Infeasible native selection"));
+	auto pruned = *best;
+	pruned.pruned = true;
+	REQUIRE_THROWS_WITH(NativePlanSelection::Extract(memo, root, pruned, provider, budget, *binder),
+	                    Catch::Contains("Infeasible native selection"));
 	auto malformed = *best;
 	malformed.children.clear();
 	REQUIRE_THROWS_WITH(NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder),
@@ -657,7 +665,7 @@ TEST_CASE("CBO fixed Window selections execute native modes after provider lifet
 			SearchEngine engine(memo, statistics, budget, provider);
 			auto result = engine.Optimize(root, required);
 			REQUIRE(result.best);
-			vector<shared_ptr<const BestPlan>> pending {result.best};
+			vector<shared_ptr<const CostContext>> pending {result.best};
 			idx_t programs = 0;
 			while (!pending.empty()) {
 				auto node = pending.back();

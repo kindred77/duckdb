@@ -82,3 +82,30 @@ A2 必须区分“逻辑来源＋物理实现/策略＋子组＋必要属性参�
 - 三项新增游标测试在接口 stub 上已观察 0 通过/3 失败的运行 RED；另补充交错物理/逻辑记录的组合并/拒绝回归，以及 20×20 绑定积在有限预算下取得前五项的测试，用于区分真正的游标与整积预取/反复重放。
 
 已有 439 项回归是组列表内部重构的行为基线；不以断言私有成员位置来测试结构调整。最终 23 步 C++17 构建通过，29 项 Binding/规则定向通过，完整 `[cbo]` 444 项通过、0 失败、0 跳过，86 秒。56 个源码/测试及 7 个明确运行输入身份在批内不变，原有未提交工作保持；格式及文档检查通过。见 [结果](acceptance/artifacts/alignment/a2_binding_cursor_v1/result.json)。Group 状态、规则来源及 A3/A4 仍开放，未运行完整默认或其他产品门。
+
+
+## A2.3：逻辑表达式首次 xform 来源
+
+参考 `CEngine::PgroupInsert` / `InsertExpressionChildren` 与 `CMemo::PgroupInsert`：结果树的新节点继承规则与源表达式；根的 intermediate 为 false，新插入的子节点为 true。匹配绑定中的已有组叶子直接复用；去重不改写已有表达式的首次来源。本批四个相关参考文件与 A0 冻结指纹一致，见 [参考核对](acceptance/artifacts/alignment/a2_expression_origin_v1/reference.json)。
+
+- `RuleId` 移到 Memo 身份定义旁；`ExpressionOrigin` 保存规则、源表达式 ID 和 intermediate 标记。Memo 只在首次构造逻辑表达式时保存来源，查询接口按值返回；来源不参与语义去重键。
+- `NativeCandidateSink` 在原子插入时传入来源；整棵候选树的新增中间节点传播同一源和规则。已有叶子、输入表达式和重复候选保留原记录；重复生成的规则/源/结果仍由 `NativeCandidateRecord` 完整追踪。
+- 来源随新表达式一起提交或回滚；预算中断、无效列映射和异常不留下已回滚来源。Memo 校验给出的规则有效，源是目标组内的逻辑表达式。
+- 本批覆盖逻辑 xform 来源。物理模板现有 `PhysicalExpressionDescriptor::origin` 继续表示逻辑源；实现变换的 Job 和规则来源接入随 A4 完成，不把 provider 枚举误报为已有完整 implementation xform 流程。
+
+三项新接口桩回归运行后 0/3，通过合法插入再在缺失来源断言处失败，见 [功能 RED](acceptance/artifacts/alignment/a2_expression_origin_v1/red_runtime/tests_result.json)。首次扫描因合并后 shell 与测试扩展版本不一致而失败，原始日志另存；该加载错误不是功能 RED。构建驱动补入 `test_loadable_extension`，以后随 shell 和测试 bundle 一起更新。本批 [24 步构建](acceptance/artifacts/alignment/a2_expression_origin_v1/green/build_result.json)成功；[专项测试](acceptance/artifacts/alignment/a2_expression_origin_v1/green/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a2_expression_origin_v1/green/cbo/tests_result.json) 447/447，0 失败、0 跳过，80 秒。合并后的 Parquet/LZ4 读写测试 1/1；56 个源码/测试指纹和 7 个显式运行文件指纹在测试前后不变，见 [本批结果](acceptance/artifacts/alignment/a2_expression_origin_v1/result.json)。这些运行文件是声明的子集，不是完整产品闭包。本切片不关闭 A2–A4。
+
+
+## A3.1：请求生命周期、阶段与固定成本上下文
+
+对照 `COptimizationContext` 和 `CCostContext` 的源文件/头文件，四个文件仍与 A0 指纹一致，见 [参考核对](acceptance/artifacts/alignment/a3_cost_context_v1/reference.json)。
+
+- `OptimizationContext` 拥有请求键、UNOPTIMIZED / OPTIMIZING / OPTIMIZED 状态、最佳成本上下文及已完成定价/剪枝记录。原私有 Context 扩展它保存过渡调度信息，原 complete 布尔判断已删除；仅建立 mandatory incumbent 不会完成整个优化请求，预算耗尽保留 OPTIMIZING。
+- `SearchStageId` 进入键的相等性和哈希，并沿实际子请求传递。不同阶段可分别定价、结束和缓存；同一阶段的相同请求复用完成记录，缺失阶段身份直接报错。本批多阶段测试是 SearchEngine 请求层的证据，尚不是 A4 Engine 阶段驱动验收。
+- `CostContext` 取代原 `BestPlan`，原生 provider、抽取器和全部测试调用点直接迁移，不保留别名。记录关联实际物理表达式、优化请求号、最终配方、请求、派生属性、完整 `CostInput`、成本及固定的 `shared_ptr<const CostContext>` 子选择。对象在本地从 UNCOSTED 到 COSTING，完整定价后以 COSTED 发布；无效 finalize/属性或未完成预算不能伪造可执行成本记录。
+- 相同物理模板/配方的不同优化请求分别枚举。通用请求号为 0；原生 source 能力变体使用从 1 开始的编号，避免与通用子请求混淆。剪枝仍以原生资源检查和可信下界为准，已剪枝记录可以保存下界，不能参与抽取；`IsExecutable` 同时要求 COSTED、未剪枝且资源可行。
+- `GetOptimizationContext` 仅提供当前搜索内的只读检查视图；输入版本变化清空缓存时旧视图失效。成本记录的 ID 及已发布子选择在本次搜索中保持稳定，旧子选择不随同一请求后来的 best 更新而改写；成本对象创建数保持 100000 上限。
+
+[四项目标 RED](acceptance/artifacts/alignment/a3_cost_context_v1/red_fixture_fix/tests_result.json) 在新接口桩上运行后 0/4：跨阶段错误复用、不同优化请求被拒为重复、缺少 COSTED 生命周期。首轮另有两项夹具误用了 SCAN 的 arity，已修正并重跑，原始日志保留。[原生请求编号 RED](acceptance/artifacts/alignment/a3_cost_context_v1/red_native_request/tests_result.json) 为实际 provider 行为，0/1；首次框架 GREEN 为 4/4。最终 [构建](acceptance/artifacts/alignment/a3_cost_context_v1/green_final/build_result.json) 8 步成功；[专项](acceptance/artifacts/alignment/a3_cost_context_v1/green_final/focused/tests_result.json) 5/5、[完整 CBO](acceptance/artifacts/alignment/a3_cost_context_v1/green_final/cbo/tests_result.json) 452/452，0 失败、0 跳过，112 秒。实际 CBO 编译命令为 C++17、未启用 sanitizer；格式检查通过，56 个源码/测试及 7 个显式运行文件指纹在测试前后不变，原有未提交内容保持。原生抽取回归同时拒绝 UNCOSTED 和 pruned 记录。见 [结果摘要](acceptance/artifacts/alignment/a3_cost_context_v1/result.json)；此运行不是性能基准或完整产品门。
+
+本切片尚未关闭 A3：Group 的请求注册归属、独立 relational requirements、selected/baseline 统计上下文、CTE/相关输入及其身份/失效仍需接入。物理模板生产、enforcer 和状态机仍需 A4 Job 驱动；旧 Evaluation、provider 枚举及 callback 调度的退出责任保持在 A4，不以类型迁移代替主流程验收。

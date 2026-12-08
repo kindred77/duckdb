@@ -863,7 +863,7 @@ struct NativePhysicalCandidateProvider::State {
 		return true;
 	}
 
-	optional<vector<column_t>> PartitionColumns(const BestPlan &input, const vector<idx_t> &columns,
+	optional<vector<column_t>> PartitionColumns(const CostContext &input, const vector<idx_t> &columns,
 	                                            SearchBudget &budget) {
 		budget.RecordMandatoryWork();
 		const auto implementation_version = GetVersion();
@@ -905,7 +905,7 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	unique_ptr<LogicalOperator> PrepareFunctionMetadata(GroupExpressionId expression, NativeCandidateWork &work,
-	                                                    optional_ptr<const BestPlan> selected_input = nullptr) {
+	                                                    optional_ptr<const CostContext> selected_input = nullptr) {
 		work.Step();
 		const auto implementation_version = GetVersion();
 		const auto statistics_version = statistics.GetVersion();
@@ -967,7 +967,7 @@ struct NativePhysicalCandidateProvider::State {
 		return node;
 	}
 
-	NativeWindowPlan DescribeWindow(GroupExpressionId expression, optional_ptr<const BestPlan> input,
+	NativeWindowPlan DescribeWindow(GroupExpressionId expression, optional_ptr<const CostContext> input,
 	                                NativeCandidateWork &work) {
 		auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto child = memo.GetChildGroups(expression)[0];
@@ -1205,7 +1205,7 @@ struct NativePhysicalCandidateProvider::State {
 		};
 		candidate.finalize = [this, expression, version, properties, outputs, inputs,
 		                      request](const RequiredProperties &required, const SearchEnvironment &environment,
-		                               const vector<shared_ptr<const BestPlan>> &selected, SearchBudget &budget,
+		                               const vector<shared_ptr<const CostContext>> &selected, SearchBudget &budget,
 		                               bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			try {
@@ -1281,7 +1281,7 @@ struct NativePhysicalCandidateProvider::State {
 		return candidate;
 	}
 
-	unique_ptr<LogicalOperator> CopyNativeSampleInput(const BestPlan &input, NativeCandidateWork &work, idx_t depth,
+	unique_ptr<LogicalOperator> CopyNativeSampleInput(const CostContext &input, NativeCandidateWork &work, idx_t depth,
 	                                                  idx_t &nodes) {
 		work.Step();
 		if (depth >= 1000 || ++nodes > 100000) {
@@ -1385,7 +1385,7 @@ struct NativePhysicalCandidateProvider::State {
 		candidate.finalize = [this, expression, version, properties, outputs, inputs, implementation, pushed, request,
 		                      ordered_streaming](const RequiredProperties &required,
 		                                         const SearchEnvironment &environment,
-		                                         const vector<shared_ptr<const BestPlan>> &selected,
+		                                         const vector<shared_ptr<const CostContext>> &selected,
 		                                         SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			try {
@@ -1523,8 +1523,8 @@ struct NativePhysicalCandidateProvider::State {
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation,
 		                      expression_work](const RequiredProperties &required, const SearchEnvironment &environment,
-		                                       const vector<shared_ptr<const BestPlan>> &selected, SearchBudget &budget,
-		                                       bool initial) -> optional<FinalizedCandidate> {
+		                                       const vector<shared_ptr<const CostContext>> &selected,
+		                                       SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -1593,8 +1593,8 @@ struct NativePhysicalCandidateProvider::State {
 		auto finalize_rows = candidate.finalize;
 		candidate.finalize = [this, key_types, limit,
 		                      finalize_rows](const RequiredProperties &required, const SearchEnvironment &environment,
-		                                     const vector<shared_ptr<const BestPlan>> &selected, SearchBudget &budget,
-		                                     bool initial) -> optional<FinalizedCandidate> {
+		                                     const vector<shared_ptr<const CostContext>> &selected,
+		                                     SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
@@ -1602,7 +1602,7 @@ struct NativePhysicalCandidateProvider::State {
 				if (selected.size() != 1 || !selected[0]) {
 					throw InternalException("Stale or incomplete selected TopKey input");
 				}
-				vector<pair<reference<const BestPlan>, idx_t>> pending {{*selected[0], 0}};
+				vector<pair<reference<const CostContext>, idx_t>> pending {{*selected[0], 0}};
 				idx_t nodes = 0;
 				idx_t sources = 0;
 				while (!pending.empty()) {
@@ -2310,6 +2310,7 @@ struct NativePhysicalCandidateProvider::State {
 		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
 			work.Step();
 			for (auto implementation : NativeImplementations(memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+				idx_t optimization_request = 1;
 				auto candidate = Build(expression, implementation, required, environment, work);
 				if (!candidate) {
 					continue;
@@ -2406,6 +2407,7 @@ struct NativePhysicalCandidateProvider::State {
 							}
 							return result;
 						};
+						choice.optimization_request = optimization_request++;
 						result.push_back(std::move(choice));
 					}
 				}
@@ -2666,21 +2668,21 @@ vector<vector<idx_t>> NativePhysicalCandidateProvider::GetUniqueSets(GroupId gro
 	return state->UniqueSets(group, work, 0, nodes, active);
 }
 
-optional<vector<column_t>> NativePhysicalCandidateProvider::GetSingleValuePartitionColumns(const BestPlan &input,
+optional<vector<column_t>> NativePhysicalCandidateProvider::GetSingleValuePartitionColumns(const CostContext &input,
                                                                                            const vector<idx_t> &columns,
                                                                                            SearchBudget &budget) {
 	return state->PartitionColumns(input, columns, budget);
 }
 
-NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapabilities(const BestPlan &input,
+NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapabilities(const CostContext &input,
                                                                                         SearchBudget &budget,
                                                                                         bool initial) const {
 	NativeCandidateWork work {budget, initial};
 	const auto implementation_version = state->GetVersion();
 	const auto statistics_version = state->statistics.GetVersion();
 	idx_t nodes = 0;
-	std::function<NativePhysicalSourceCapabilities(const BestPlan &, idx_t)> describe;
-	describe = [&](const BestPlan &selected, idx_t depth) -> NativePhysicalSourceCapabilities {
+	std::function<NativePhysicalSourceCapabilities(const CostContext &, idx_t)> describe;
+	describe = [&](const CostContext &selected, idx_t depth) -> NativePhysicalSourceCapabilities {
 		work.Step();
 		if (depth >= 1000 || ++nodes > 100000) {
 			throw InvalidInputException("Selected native source graph exceeds its limit");

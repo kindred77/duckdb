@@ -15,7 +15,7 @@ bool SearchEnvironment::operator==(const SearchEnvironment &other) const {
 
 bool OptimizationContextKey::operator==(const OptimizationContextKey &other) const {
 	return group == other.group && required == other.required && statistics == other.statistics &&
-	       implementations == other.implementations && environment == other.environment;
+	       implementations == other.implementations && environment == other.environment && stage == other.stage;
 }
 
 namespace {
@@ -37,7 +37,7 @@ hash_t MixContextHash(hash_t seed, hash_t value) {
 }
 
 hash_t HashContextKey(const OptimizationContextKey &key) {
-	auto hash = Hash(key.group.index);
+	auto hash = MixContextHash(Hash(key.group.index), Hash(key.stage.index));
 	for (auto &column : key.required.columns) {
 		hash = MixContextHash(MixContextHash(hash, Hash(column.slot)), column.type.Hash());
 	}
@@ -101,7 +101,7 @@ hash_t HashContextKey(const OptimizationContextKey &key) {
 	return MixContextHash(hash, Hash(env.resources.require_known_memory));
 }
 
-vector<reference<const DerivedProperties>> ChildPropertyReferences(const vector<shared_ptr<const BestPlan>> &plans) {
+vector<reference<const DerivedProperties>> ChildPropertyReferences(const vector<shared_ptr<const CostContext>> &plans) {
 	vector<reference<const DerivedProperties>> result;
 	for (auto &plan : plans) {
 		result.push_back(plan->properties);
@@ -121,17 +121,14 @@ struct SearchEngine::State {
 		bool initialized = false;
 		bool complete = false;
 		vector<Choice> choices;
-		vector<shared_ptr<const BestPlan>> children;
+		vector<shared_ptr<const CostContext>> children;
 	};
-	struct Context {
-		OptimizationContextKey key;
-		shared_ptr<const BestPlan> best;
-		shared_ptr<const BestPlan> seed_plan;
-		vector<shared_ptr<const BestPlan>> frontier;
+	struct Context : public OptimizationContext {
+		shared_ptr<const CostContext> seed_plan;
+		vector<shared_ptr<const CostContext>> frontier;
 		bool seeded = false;
 		bool seed_active = false;
 		bool initialized = false;
-		bool complete = false;
 		bool batch_complete = true;
 		idx_t current = 0;
 		idx_t task_run = DConstants::INVALID_INDEX;
@@ -159,7 +156,7 @@ struct SearchEngine::State {
 	optional<StatisticsVersion> statistics_version;
 	idx_t implementation_version = 0;
 	idx_t run = 0;
-	idx_t selection = 0;
+	idx_t cost_context_count = 0;
 	idx_t pruned = 0;
 	idx_t frontier_comparisons = 0;
 	vector<unique_ptr<Context>> contexts;
@@ -189,8 +186,12 @@ struct SearchEngine::State {
 		}
 	}
 
-	OptimizationContextKey MakeKey(GroupId group, RequiredProperties required, const SearchEnvironment &environment) {
+	OptimizationContextKey MakeKey(GroupId group, RequiredProperties required, const SearchEnvironment &environment,
+	                               SearchStageId stage) {
 		budget.RecordMandatoryWork();
+		if (!stage.IsValid()) {
+			throw InvalidInputException("CBO search stage must have a valid identity");
+		}
 		environment.topology.Validate();
 		if (!std::isfinite(environment.executions) || environment.executions <= 0) {
 			throw InvalidInputException("CBO execution context needs positive finite executions");
@@ -219,7 +220,7 @@ struct SearchEngine::State {
 		for (auto &slot : required.distribution.keys) {
 			slot = remap(slot);
 		}
-		return {canonical, std::move(required), *statistics_version, implementation_version, environment};
+		return {canonical, std::move(required), *statistics_version, implementation_version, environment, stage};
 	}
 
 	optional<OptimizationContextId> GetContext(OptimizationContextKey key, bool mandatory) {
@@ -295,14 +296,15 @@ struct SearchEngine::State {
 		return input;
 	}
 
-	bool PreferPlan(const shared_ptr<const BestPlan> &left, const shared_ptr<const BestPlan> &right, bool mandatory) {
+	bool PreferPlan(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
+	                bool mandatory) {
 		if (right && left->cost.memory_check_deferred != right->cost.memory_check_deferred) {
 			return !left->cost.memory_check_deferred;
 		}
 		if (!right || left->cost.total != right->cost.total) {
 			return !right || left->cost.total < right->cost.total;
 		}
-		vector<pair<shared_ptr<const BestPlan>, shared_ptr<const BestPlan>>> pending {{left, right}};
+		vector<pair<shared_ptr<const CostContext>, shared_ptr<const CostContext>>> pending {{left, right}};
 		unordered_map<idx_t, unordered_set<idx_t>> visited;
 		idx_t compared = 0;
 		while (!pending.empty()) {
@@ -313,8 +315,7 @@ struct SearchEngine::State {
 			}
 			auto plans = std::move(pending.back());
 			pending.pop_back();
-			if (plans.first == plans.second ||
-			    !visited[plans.first->selection].insert(plans.second->selection).second) {
+			if (plans.first == plans.second || !visited[plans.first->id.index].insert(plans.second->id.index).second) {
 				continue;
 			}
 			if (++compared > 100000) {
@@ -326,6 +327,9 @@ struct SearchEngine::State {
 			if (plans.first->expression != plans.second->expression) {
 				return plans.first->expression.index < plans.second->expression.index;
 			}
+			if (plans.first->optimization_request != plans.second->optimization_request) {
+				return plans.first->optimization_request < plans.second->optimization_request;
+			}
 			if (plans.first->children.size() != plans.second->children.size()) {
 				return plans.first->children.size() < plans.second->children.size();
 			}
@@ -336,7 +340,8 @@ struct SearchEngine::State {
 		return false;
 	}
 
-	bool Dominates(const shared_ptr<const BestPlan> &left, const shared_ptr<const BestPlan> &right, bool mandatory) {
+	bool Dominates(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
+	               bool mandatory) {
 		if (!(left->properties == right->properties) || left->cost.total > right->cost.total ||
 		    (left->cost.memory_check_deferred && !right->cost.memory_check_deferred) ||
 		    !DominatesMemory(left->cost, right->cost) ||
@@ -358,8 +363,40 @@ struct SearchEngine::State {
 		return true;
 	}
 
+	shared_ptr<CostContext> BeginCosting(Context &context, OptimizationContextId id, const SearchCandidate &candidate,
+	                                     const vector<shared_ptr<const CostContext>> &children) {
+		if (cost_context_count >= 100000) {
+			throw InvalidInputException("CBO cost context limit exceeded");
+		}
+		auto cost = make_shared_ptr<CostContext>();
+		cost->id = CostContextId(cost_context_count++);
+		cost->context = id;
+		cost->key = context.key;
+		cost->implementation = candidate.implementation;
+		cost->optimization_request = candidate.optimization_request;
+		cost->expression = candidate.expression;
+		cost->physical_expression = candidate.physical_expression;
+		cost->enforcer = candidate.enforcer;
+		for (auto &child : children) {
+			if (!child || !child->IsExecutable() || child->key.stage != context.key.stage) {
+				throw InternalException("CBO costing requires completed child costs from the current stage");
+			}
+		}
+		cost->children = children;
+		cost->state = CostContextState::COSTING;
+		return cost;
+	}
+
+	void PublishCost(Context &context, const shared_ptr<CostContext> &record, CostEstimate cost, bool pruned = false) {
+		record->cost = std::move(cost);
+		record->pruned = pruned;
+		record->state = CostContextState::COSTED;
+		context.cost_contexts.push_back(record);
+	}
+
 	void Submit(Context &context, OptimizationContextId id, const SearchCandidate &candidate,
-	            const vector<shared_ptr<const BestPlan>> &children, bool initial = false) {
+	            const vector<shared_ptr<const CostContext>> &children, bool initial = false) {
+		auto plan = BeginCosting(context, id, candidate, children);
 		FinalizedCandidate finalized;
 		if (candidate.finalize) {
 			auto result = candidate.finalize(context.key.required, context.key.environment, children, budget, initial);
@@ -377,7 +414,9 @@ struct SearchEngine::State {
 			finalized.cost = candidate.cost;
 			CheckStable();
 		}
-		auto properties = std::move(finalized.properties);
+		plan->implementation = finalized.implementation;
+		plan->properties = std::move(finalized.properties);
+		auto &properties = plan->properties;
 		properties.Validate(context.key.environment.topology);
 		auto &types =
 		    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(context.key.group)).GetOperator().types;
@@ -393,7 +432,8 @@ struct SearchEngine::State {
 		for (auto &child : children) {
 			child_costs.push_back(child->cost);
 		}
-		auto input = CostForContext(std::move(finalized.cost), context.key);
+		plan->input = CostForContext(std::move(finalized.cost), context.key);
+		auto &input = plan->input;
 		if (pruning && !initial) {
 			auto lower = costs.GetLowerBound(input, context.key.environment.resources);
 			auto reclaimable_children =
@@ -410,29 +450,17 @@ struct SearchEngine::State {
 				    incumbent->cost.total < lower.total &&
 				    incumbent->cost.peak_memory_bytes <= lower.peak_memory_bytes &&
 				    (!incumbent->cost.memory_is_estimate || lower.memory_is_estimate)) {
+					PublishCost(context, plan, lower, true);
 					pruned++;
 					return;
 				}
 			}
 		}
 		auto cost = costs.Estimate(input, context.key.environment.resources, child_costs);
+		PublishCost(context, plan, cost);
 		if (!cost.feasible) {
 			return;
 		}
-		if (selection >= 100000) {
-			throw InvalidInputException("CBO selection limit exceeded");
-		}
-		auto plan = make_shared_ptr<BestPlan>();
-		plan->context = id;
-		plan->key = context.key;
-		plan->implementation = finalized.implementation;
-		plan->expression = candidate.expression;
-		plan->physical_expression = candidate.physical_expression;
-		plan->enforcer = candidate.enforcer;
-		plan->properties = std::move(properties);
-		plan->cost = cost;
-		plan->children = children;
-		plan->selection = ++selection;
 		if (initial && PreferPlan(plan, context.seed_plan, true)) {
 			context.seed_plan = plan;
 		}
@@ -450,7 +478,7 @@ struct SearchEngine::State {
 				return;
 			}
 		}
-		vector<shared_ptr<const BestPlan>> retained;
+		vector<shared_ptr<const CostContext>> retained;
 		for (auto &other : context.frontier) {
 			if (!VisitFrontier(initial)) {
 				return;
@@ -494,13 +522,14 @@ struct SearchEngine::State {
 				break;
 			}
 			const auto &physical_children = memo.GetChildGroups(candidate.physical_expression);
-			vector<shared_ptr<const BestPlan>> children;
+			vector<shared_ptr<const CostContext>> children;
 			bool feasible = true;
 			for (idx_t i = 0; i < physical_children.size(); i++) {
 				auto request = candidate.child_request(i, context.key.required, ChildPropertyReferences(children));
 				CheckStable();
 				auto child = GetContext(MakeKey(physical_children[i], std::move(request.required),
-				                                request.environment ? *request.environment : context.key.environment),
+				                                request.environment ? *request.environment : context.key.environment,
+				                                context.key.stage),
 				                        mandatory);
 				if (!child) {
 					feasible = false;
@@ -530,6 +559,7 @@ struct SearchEngine::State {
 			return context.task;
 		}
 		context.task_run = run;
+		context.state = OptimizationContextState::OPTIMIZING;
 		context.task = scheduler->ScheduleTask({SearchTaskType::OPTIMIZE, id.index, 0, run},
 		                                       [this, id]() { return StepContext(id); });
 		return context.task;
@@ -554,6 +584,9 @@ struct SearchEngine::State {
 				auto input = CostForContext(candidate.cost, context.key);
 				auto lower = costs.GetLowerBound(input, context.key.environment.resources);
 				if (!lower.feasible) {
+					auto record = BeginCosting(context, id, candidate, {});
+					record->input = std::move(input);
+					PublishCost(context, record, lower, true);
 					pruned++;
 					evaluation.complete = true;
 					return true;
@@ -581,7 +614,8 @@ struct SearchEngine::State {
 				    candidate.child_request(depth, context.key.required, ChildPropertyReferences(evaluation.children));
 				CheckStable();
 				auto child = GetContext(MakeKey(physical_children[depth], std::move(request.required),
-				                                request.environment ? *request.environment : context.key.environment),
+				                                request.environment ? *request.environment : context.key.environment,
+				                                context.key.stage),
 				                        false);
 				if (!child) {
 					return false;
@@ -595,7 +629,7 @@ struct SearchEngine::State {
 			auto &choice = evaluation.choices[depth];
 			auto child_id = choice.context;
 			auto &child = *contexts[child_id.index];
-			if (!child.complete) {
+			if (child.state != OptimizationContextState::OPTIMIZED) {
 				auto task = EnsureContextTask(child_id);
 				if (!scheduler->AddDependency(evaluation.task, task)) {
 					return false;
@@ -619,7 +653,7 @@ struct SearchEngine::State {
 	bool StepContext(OptimizationContextId id) {
 		CheckStable();
 		auto &context = *contexts[id.index];
-		if (context.complete) {
+		if (context.state == OptimizationContextState::OPTIMIZED) {
 			return true;
 		}
 		if (!context.initialized) {
@@ -634,15 +668,19 @@ struct SearchEngine::State {
 			}
 			std::sort(batch.candidates.begin(), batch.candidates.end(),
 			          [](const SearchCandidate &left, const SearchCandidate &right) {
-				          return left.implementation != right.implementation
-				                     ? left.implementation.index < right.implementation.index
-				                     : left.expression.index < right.expression.index;
+				          if (left.implementation != right.implementation) {
+					          return left.implementation.index < right.implementation.index;
+				          }
+				          return left.expression != right.expression
+				                     ? left.expression.index < right.expression.index
+				                     : left.optimization_request < right.optimization_request;
 			          });
 			for (auto &candidate : batch.candidates) {
 				budget.RecordMandatoryWork();
 				if (!context.evaluations.empty()) {
 					auto &last = context.evaluations.back()->candidate;
-					if (last.implementation == candidate.implementation && last.expression == candidate.expression) {
+					if (last.implementation == candidate.implementation && last.expression == candidate.expression &&
+					    last.optimization_request == candidate.optimization_request) {
 						throw InternalException("Duplicate CBO implementation candidate");
 					}
 				}
@@ -679,17 +717,18 @@ struct SearchEngine::State {
 			}
 			throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
 		}
-		context.complete = true;
+		context.state = OptimizationContextState::OPTIMIZED;
 		return true;
 	}
 
-	OptimizationContextId Begin(GroupId group, RequiredProperties required, const SearchEnvironment &environment) {
+	OptimizationContextId Begin(GroupId group, RequiredProperties required, const SearchEnvironment &environment,
+	                            SearchStageId stage) {
 		if (failed || running) {
 			throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
 		}
 		running = true;
 		Synchronize();
-		auto id = *GetContext(MakeKey(group, std::move(required), environment), true);
+		auto id = *GetContext(MakeKey(group, std::move(required), environment, stage), true);
 		Seed(id, true);
 		return id;
 	}
@@ -702,10 +741,10 @@ SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, Sea
 
 SearchEngine::~SearchEngine() = default;
 
-shared_ptr<const BestPlan> SearchEngine::CreateIncumbent(GroupId group, RequiredProperties required,
-                                                         SearchEnvironment environment) {
+shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, RequiredProperties required,
+                                                            SearchEnvironment environment, SearchStageId stage) {
 	try {
-		auto id = state->Begin(group, std::move(required), environment);
+		auto id = state->Begin(group, std::move(required), environment, stage);
 		state->running = false;
 		return state->contexts[id.index]->best;
 	} catch (...) {
@@ -715,11 +754,12 @@ shared_ptr<const BestPlan> SearchEngine::CreateIncumbent(GroupId group, Required
 	}
 }
 
-SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment) {
+SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment,
+                                    SearchStageId stage) {
 	try {
-		auto id = state->Begin(group, std::move(required), environment);
+		auto id = state->Begin(group, std::move(required), environment, stage);
 		auto &context = *state->contexts[id.index];
-		if (!context.complete) {
+		if (context.state != OptimizationContextState::OPTIMIZED) {
 			state->scheduler = make_uniq<SearchScheduler>(state->budget);
 			state->run++;
 			state->EnsureContextTask(id);
@@ -738,6 +778,13 @@ SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, 
 		state->running = false;
 		throw;
 	}
+}
+
+const OptimizationContext &SearchEngine::GetOptimizationContext(OptimizationContextId id) const {
+	if (!id.IsValid() || id.index >= state->contexts.size()) {
+		throw InternalException("Optimization context ID does not belong to this search");
+	}
+	return *state->contexts[id.index];
 }
 
 idx_t SearchEngine::GetContextCount() const {

@@ -13,6 +13,13 @@ struct OptimizationContextId : public TypedIndex<OptimizationContextId> {
 	using TypedIndex::TypedIndex;
 };
 
+struct SearchStageId : public TypedIndex<SearchStageId> {
+	using TypedIndex::TypedIndex;
+};
+
+enum class OptimizationContextState : uint8_t { UNOPTIMIZED, OPTIMIZING, OPTIMIZED };
+enum class CostContextState : uint8_t { UNCOSTED, COSTING, COSTED };
+
 struct SearchEnvironment {
 	LocalTopology topology;
 	CostResources resources;
@@ -30,10 +37,19 @@ struct OptimizationContextKey {
 	StatisticsVersion statistics {};
 	idx_t implementations = 0;
 	SearchEnvironment environment;
+	SearchStageId stage = SearchStageId(0);
 	bool operator==(const OptimizationContextKey &other) const;
 };
 
-struct BestPlan {
+struct CostContextId : public TypedIndex<CostContextId> {
+	using TypedIndex::TypedIndex;
+};
+
+struct CostContext {
+	CostContextState state = CostContextState::UNCOSTED;
+	bool pruned = false;
+	idx_t optimization_request = 0;
+	CostInput input;
 	OptimizationContextId context;
 	OptimizationContextKey key;
 	ImplementationId implementation;
@@ -42,9 +58,19 @@ struct BestPlan {
 	bool enforcer = false;
 	DerivedProperties properties;
 	CostEstimate cost;
-	vector<shared_ptr<const BestPlan>> children;
+	vector<shared_ptr<const CostContext>> children;
 	//! Session-local identity for bounded comparisons of shared selection graphs.
-	idx_t selection = 0;
+	CostContextId id;
+	bool IsExecutable() const {
+		return state == CostContextState::COSTED && !pruned && cost.feasible;
+	}
+};
+
+struct OptimizationContext {
+	OptimizationContextKey key;
+	OptimizationContextState state = OptimizationContextState::UNOPTIMIZED;
+	shared_ptr<const CostContext> best;
+	vector<shared_ptr<const CostContext>> cost_contexts;
 };
 
 struct ChildOptimizationRequest {
@@ -61,6 +87,7 @@ struct FinalizedCandidate {
 };
 
 struct SearchCandidate {
+	idx_t optimization_request = 0;
 	ImplementationId implementation;
 	PhysicalOperatorId physical_operator;
 	GroupExpressionId expression;
@@ -72,7 +99,7 @@ struct SearchCandidate {
 	CostInput cost;
 	//! Freeze the selected child-dependent recipe before validating properties or comparing costs.
 	std::function<optional<FinalizedCandidate>(const RequiredProperties &, const SearchEnvironment &,
-	                                           const vector<shared_ptr<const BestPlan>> &, SearchBudget &, bool)>
+	                                           const vector<shared_ptr<const CostContext>> &, SearchBudget &, bool)>
 	    finalize;
 	std::function<ChildOptimizationRequest(idx_t, const RequiredProperties &,
 	                                       const vector<reference<const DerivedProperties>> &)>
@@ -112,7 +139,7 @@ enum class SearchOutcome : uint8_t { COMPLETED, NO_FEASIBLE_PLAN, BUDGET_WITH_PL
 
 struct SearchResult {
 	SearchOutcome outcome;
-	shared_ptr<const BestPlan> best;
+	shared_ptr<const CostContext> best;
 };
 
 class SearchEngine {
@@ -123,9 +150,12 @@ public:
 	~SearchEngine();
 	SearchEngine(const SearchEngine &) = delete;
 	SearchEngine &operator=(const SearchEngine &) = delete;
-	shared_ptr<const BestPlan> CreateIncumbent(GroupId group, RequiredProperties required,
-	                                           SearchEnvironment environment = {});
-	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {});
+	shared_ptr<const CostContext> CreateIncumbent(GroupId group, RequiredProperties required,
+	                                              SearchEnvironment environment = {},
+	                                              SearchStageId stage = SearchStageId(0));
+	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {},
+	                      SearchStageId stage = SearchStageId(0));
+	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
 	idx_t GetContextCount() const;
 	idx_t GetPrunedCandidateCount() const;
 	idx_t GetFrontierComparisonCount() const;

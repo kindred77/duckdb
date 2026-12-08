@@ -58,7 +58,16 @@ def stop_owned_tree(child):
     return sorted(groups)
 
 
-command = ['cmake', '--build', 'build/reldebug', '--target', 'duckdb_tests_loadable_extension', 'shell', '-j1']
+command = [
+    'cmake',
+    '--build',
+    'build/reldebug',
+    '--target',
+    'duckdb_tests_loadable_extension',
+    'test_loadable_extension',
+    'shell',
+    '-j1',
+]
 before = temperature()
 assert before < 89, before
 record = {'command': command, 'before_cpu_c': before, 'thermal_abort': False}

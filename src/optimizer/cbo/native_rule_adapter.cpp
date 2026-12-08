@@ -407,8 +407,8 @@ optional<MemoInsertion> NativeCandidateSink::InsertCandidate(RuleId rule, GroupE
 	record.output_mapping = output_mapping;
 	records.reserve(records.size() + 1);
 	auto previous_version = memo.GetVersion();
-	auto insertion =
-	    memo.InsertEquivalentExpression(target, std::move(snapshot), std::move(children), std::move(output_mapping));
+	auto insertion = memo.InsertEquivalentExpression(target, std::move(snapshot), std::move(children),
+	                                                 std::move(output_mapping), ExpressionOrigin {rule, source, false});
 	record.insertion = insertion;
 	record.memo_version = memo.GetVersion();
 	record.invalidates_all = previous_version != record.memo_version;
@@ -438,7 +438,8 @@ optional<MemoInsertion> NativeCandidateSink::InsertPlanCandidate(RuleId rule, Gr
 	auto previous_version = memo.GetVersion();
 	auto insertion = memo.InsertEquivalentPlan(
 	    target, std::move(candidate), std::move(output_mapping),
-	    [&]() { return budget.TryConsumeWork(SearchWork::INSERT); }, [&]() { budget.CheckInterrupt(); });
+	    [&]() { return budget.TryConsumeWork(SearchWork::INSERT); }, [&]() { budget.CheckInterrupt(); },
+	    ExpressionOrigin {rule, source, false});
 	if (!insertion) {
 		return nullopt;
 	}
