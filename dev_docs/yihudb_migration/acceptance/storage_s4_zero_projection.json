@@ -1,0 +1,53 @@
+{
+  "date": "2026-12-09",
+  "status": "S4_zero_projection_prerequisite_only_SQL_not_integrated",
+  "validated_parent": "29482018f52144f2839ba6f36e62687b58edde5e",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 13.29158049984835
+  },
+  "red": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "[rocks_zero_projection]",
+      "--batch-timeout",
+      "60"
+    ],
+    "exit_code": 1
+  },
+  "green": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "[rocks_zero_projection]",
+      "[rocks_transaction]",
+      "[rocks_snapshot]",
+      "[rocks_primary_admission]",
+      "[rocks_chunk]",
+      "[rocks_base]",
+      "--batch-timeout",
+      "60"
+    ],
+    "exit_code": 0
+  },
+  "passed": 46,
+  "skipped": 0,
+  "source_sha256": {
+    "extension/rocksdb/storage/storage_data.cpp": "a5b93513f2315e76e6c13c2047bbdec676b187824c8a3edc40243c39bda01038",
+    "test/rocksdb/test_delta_transaction.cpp": "5fca96c2704f4775094d87266443a9318d1a3650471f7d395fb775c1f578534c"
+  },
+  "binary_sha256": "eb9eb38a4e3e3c14563f2206a49965103feb49aae9f7e473a10ca0e95dcc6a0f",
+  "scope": [
+    "Base and Delta lifecycle scan",
+    "Pending writes excluded and finished statement overlay included",
+    "Delete and old snapshot cardinality",
+    "No user Delta page decode or primary point lookup for zero projection",
+    "Zero-column output with targets and move",
+    "No SQL ATTACH/catalog/DML or performance claim"
+  ]
+}

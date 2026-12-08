@@ -61,10 +61,10 @@
 
 **Interfaces:** `StorageDomain::Open(path, options)`唯一持DB/CF owner；`CaptureSnapshot()->StorageSnapshot`一次捕获同native snapshot下manifest/Delta；事务`BeginStatement()/Stage(const DataChunk &, MutationKind, column_ids)/FinishStatement()/AbortStatement()`；`PrepareCommit()->PreparedCommit`、`Commit(PreparedCommit &)->CommitOutcome`、`Rollback()`。SQL层的RocksTransaction使用内部事务状态，不另做提交路径。
 
-- [ ] 写`[rocks_transaction]`：多DataChunk晚约束/资源失败无可见半写、多语句rollback、按列读己之写/NULL/缺列、跨表/tablet原子性；固定statement overlay防Halloween、PK删除重插不继承旧patch；两个事务固定快照/写写冲突/预算释放。
-- [ ] 先RED；在事务私有有界列集合/索引中Stage，FinishStatement才对本事务后续语句可见；同CommitVersion下保留操作顺序。复用现有维护/codec准备思想但不立即Install。超限明确失败，不分段自动提交。
-- [ ] 同一WriteBatch包含Delta/PK/删除/版本/本地catalog/manifest引用/收据；默认sync WAL；不将Base载荷Put进DB、不新建封存Delta文件。Base准备在锁外，提交门校验逻辑/布局版本，状态发布预分配，写失败保留UNKNOWN。
-- [ ] 写`[rocks_snapshot]`：原子发布前/后manifest与Delta对应；commit结果注入UNKNOWN能按收据确认/阻断；旧snapshot文件pin存活，两个catalog独立实例且无namespace误读。运行两个tag和S2控制，显式提交S3。
+- [x] 写`[rocks_transaction]`：多DataChunk晚约束/资源失败无可见半写、多语句rollback、按列读己之写/NULL/缺列、跨表/tablet原子性；固定statement overlay防Halloween、PK删除重插不继承旧patch；两个事务固定快照/写写冲突/预算释放。
+- [x] 先RED；在事务私有有界列集合/索引中Stage，FinishStatement才对本事务后续语句可见；同CommitVersion下保留操作顺序。复用现有维护/codec准备思想但不立即Install。超限明确失败，不分段自动提交。
+- [x] 同一WriteBatch包含Delta/PK/删除/版本/本地catalog/manifest引用/收据；默认sync WAL；不将Base载荷Put进DB、不新建封存Delta文件。Base准备在锁外，提交门校验逻辑/布局版本，状态发布预分配，写失败保留UNKNOWN。
+- [x] 写`[rocks_snapshot]`：原子发布前/后manifest与Delta对应；commit结果注入UNKNOWN能按收据确认/阻断；旧snapshot文件pin存活，两个catalog独立实例且无namespace误读。运行两个tag和S2控制，显式提交S3。
 
 ### S4：原生catalog与持久DDL/扫描
 

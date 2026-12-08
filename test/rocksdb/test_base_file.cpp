@@ -4,9 +4,41 @@
 #include "duckdb/rocksdb/base_file.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
+
+TEST_CASE("Base metadata admission respects remaining host memory before opening files", "[rocks_base_admission]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-host-admission");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.max_metadata_bytes = 2048;
+	auto prepared = [&]() {
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, {{1, LogicalType::BIGINT}}, options);
+		return writer.Finish();
+	}();
+	const auto baseline = manager.GetUsedMemory();
+	const auto limit = manager.GetMaxMemory();
+	manager.SetMemoryLimit(baseline + 128);
+	SECTION("writer") {
+		REQUIRE_THROWS_MATCHES(
+		    BaseSegmentWriter(fs, manager, root, {1, 2, 4, 1, 7, 1}, {{1, LogicalType::BIGINT}}, options),
+		    std::exception, ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, BaseObjectLocator(4))));
+	}
+	SECTION("reader") {
+		REQUIRE_THROWS_MATCHES(
+		    BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 0}, {{1, LogicalType::BIGINT}}, options),
+		    std::exception, ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
+	}
+	manager.SetMemoryLimit(limit);
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE(fs.FileExists(fs.JoinPath(root, BaseObjectLocator(3))));
+}
 
 namespace {
 vector<BaseColumnSpec> Columns() {

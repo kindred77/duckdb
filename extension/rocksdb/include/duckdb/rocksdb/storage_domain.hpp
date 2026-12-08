@@ -74,6 +74,11 @@ struct StorageDomainMetrics {
 	idx_t native_reserved_bytes;
 };
 
+struct StorageWriteMetrics {
+	uint64_t primary_key_encoded_bytes = 0;
+	uint64_t primary_target_copied_bytes = 0;
+};
+
 struct StorageReadBatch {
 private:
 	friend class StorageSnapshot;
@@ -154,6 +159,7 @@ public:
 	void FinishStatement();
 	void AbortStatement();
 	bool HasWrites() const;
+	StorageWriteMetrics WriteMetrics() const;
 	StorageTableInfo Table(TableId table) const;
 	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset = 1) const;
 	std::optional<string> CatalogRecord(ObjectId object) const;

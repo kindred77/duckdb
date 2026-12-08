@@ -2,6 +2,7 @@
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "mbedtls_wrapper.hpp"
+#include "../storage/storage_reservation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -84,25 +85,7 @@ void CheckColumns(const vector<BaseColumnSpec> &columns) {
 	Require(std::adjacent_find(ids.begin(), ids.end()) == ids.end(), "Duplicate Base column identity");
 }
 
-class MetadataBudget {
-public:
-	MetadataBudget(BufferManager &manager, idx_t bytes) : manager(manager), bytes(bytes) {
-		manager.ReserveMemory(bytes);
-	}
-	~MetadataBudget() {
-		manager.FreeReservedMemory(bytes);
-	}
-	void Take(idx_t amount) {
-		used = Add(used, amount, bytes);
-	}
-	MetadataBudget(const MetadataBudget &) = delete;
-	MetadataBudget &operator=(const MetadataBudget &) = delete;
-
-private:
-	BufferManager &manager;
-	idx_t bytes;
-	idx_t used = 0;
-};
+using MetadataBudget = StorageReservation;
 
 struct Page {
 	idx_t first_row;
@@ -208,7 +191,7 @@ struct BaseSegmentWriter::State {
 		EncodeBaseFileRef(reference);
 		Require(fs.DirectoryExists(this->root), "Base catalog root must already exist");
 		base_directory = fs.JoinPath(this->root, "base");
-		created_directory = fs.CreateDirectoryExtended(base_directory, {});
+		fs.CreateDirectoryExtended(base_directory, {});
 		owner = make_uniq<PreparedBaseFile::State>(fs, fs.JoinPath(this->root, reference.relative_locator), reference);
 		owner->file = fs.OpenFile(owner->path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
 		                                           FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
@@ -247,7 +230,6 @@ struct BaseSegmentWriter::State {
 	idx_t position = 0;
 	idx_t row_count = 0;
 	uint64_t rowgroup = 0;
-	bool created_directory = false;
 	bool failed = false;
 };
 
@@ -342,9 +324,8 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 		EncodeBaseFileRef(s.owner->reference);
 		s.fs.FileSync(*s.owner->file);
 		s.fs.DirectorySync(s.base_directory);
-		if (s.created_directory) {
-			s.fs.DirectorySync(s.root);
-		}
+		// Another unfinished writer may have created the Base directory.
+		s.fs.DirectorySync(s.root);
 		s.owner->file.reset();
 		auto owner = std::move(s.owner);
 		state.reset();

@@ -112,6 +112,8 @@ struct CommitOutcome {
 // These codecs accept only canonical v1 encodings. Invalid input throws std::invalid_argument.
 std::string EncodePrimaryKey(int64_t value);
 std::string EncodePrimaryKey(std::string_view value);
+size_t EncodedPrimaryKeySize(int64_t value);
+size_t EncodedPrimaryKeySize(std::string_view value);
 int64_t DecodeBigIntPrimaryKey(std::string_view encoded);
 std::string DecodeStringPrimaryKey(std::string_view encoded);
 std::string EncodeRowIdentity(const RowIdentity &value);

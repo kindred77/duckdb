@@ -7,6 +7,164 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Storage zero column projections scan lifecycle across Base Delta and snapshots", "[rocks_zero_projection]") {
+	for (auto storage : {InsertStorage::DELTA, InsertStorage::BASE}) {
+		CAPTURE(storage == InsertStorage::BASE);
+		DuckDB db(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &allocator = manager.GetBufferAllocator();
+		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+		                     TestCreatePath(storage == InsertStorage::BASE ? "zero-base" : "zero-delta"), 1);
+		const auto table = Seed(domain);
+		auto empty_snapshot = domain.CaptureSnapshot();
+		REQUIRE(empty_snapshot->Read(table, 1, 1, 0, 0, {}).data.size() == 0);
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		Rows(input, allocator, {{1, 10}, {2, std::nullopt}, {3, 30}});
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
+		REQUIRE(transaction->Rowset(table, 1).row_count == 0);
+		transaction->FinishStatement();
+		auto private_rows = transaction->Read(table, 1, 1, 0, 3, {});
+		REQUIRE(private_rows.data.ColumnCount() == 0);
+		REQUIRE(private_rows.data.size() == 3);
+		REQUIRE(private_rows.metrics.delta_decoded_pages == 0);
+		REQUIRE(private_rows.metrics.primary_index_gets == 0);
+		REQUIRE((storage == InsertStorage::BASE ? private_rows.metrics.base_ranges == 1
+		                                        : private_rows.metrics.delta_records > 0));
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		REQUIRE(empty_snapshot->Rowset(table, 1).row_count == 0);
+		auto before_delete = domain.CaptureSnapshot();
+		auto values = before_delete->Read(table, 1, 1, 0, 3, BOTH, true);
+		auto deleting = domain.Begin();
+		deleting->BeginStatement();
+		DataChunk empty;
+		deleting->Stage(table, 1, MutationKind::DELETE, empty, {}, std::span<const RowTarget>(&values.targets[1], 1));
+		REQUIRE(deleting->Read(table, 1, 1, 0, 3, {}).data.size() == 3);
+		deleting->FinishStatement();
+		REQUIRE(deleting->Read(table, 1, 1, 0, 3, {}).data.size() == 2);
+		auto targets = deleting->Read(table, 1, 1, 0, 3, {}, true);
+		REQUIRE(targets.data.ColumnCount() == 0);
+		REQUIRE(targets.data.size() == 2);
+		REQUIRE(targets.targets.size() == 2);
+		REQUIRE(targets.targets[0].identity == values.targets[0].identity);
+		REQUIRE(targets.targets[1].identity == values.targets[2].identity);
+		REQUIRE(Commit(*deleting).state == CommitState::COMMITTED);
+		REQUIRE(before_delete->Read(table, 1, 1, 0, 3, {}).data.size() == 3);
+		auto after_delete = domain.CaptureSnapshot();
+		REQUIRE(after_delete->Rowset(table, 1).row_count == 3);
+		auto rows = after_delete->Read(table, 1, 1, 0, 3, {});
+		REQUIRE(rows.data.size() == 2);
+		REQUIRE(rows.metrics.delta_decoded_pages == 0);
+		REQUIRE(rows.metrics.primary_index_gets == 0);
+		REQUIRE(after_delete->Read(table, 1, 1, 1, 1, {}).data.size() == 0);
+		REQUIRE(after_delete->Read(table, 1, 1, 2, 1, {}).data.size() == 1);
+		StorageReadBatch moved(std::move(rows));
+		REQUIRE(moved.data.size() == 2);
+	}
+}
+
+TEST_CASE("Storage rejects oversized primary preparation before encoding or target copies",
+          "[rocks_primary_admission]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	const auto root = TestCreatePath("primary-preparation");
+	const string large(100000, 'x');
+	TableId table;
+	RowTarget target;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		table = transaction->CreateTable({{{1, LogicalType::VARCHAR, false}, {2, LogicalType::BIGINT, true}}, 1, {1}});
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(large));
+		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(1);
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == large.size() + 3);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(large));
+	}
+	StorageOptions options;
+	options.max_transaction_bytes = 8192;
+	StorageDomain domain(fs, manager, root, 1, options);
+	{
+		auto reservation = domain.Begin();
+		reservation->TransactionId();
+		reservation->Rollback();
+	}
+	const auto baseline = manager.GetUsedMemory();
+	const auto write_attempts = domain.Metrics().write_attempts;
+	SECTION("ordinary string INSERT") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(100000, 'y')));
+		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(2);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
+		REQUIRE_THROWS(transaction->FinishStatement());
+		transaction->Rollback();
+	}
+	SECTION("zero escaping INSERT") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(100000, '\0')));
+		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(2);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
+		transaction->Rollback();
+	}
+	SECTION("UPDATE target") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(2);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY,
+		                                  std::span<const RowTarget>(&target, 1)));
+		REQUIRE(transaction->WriteMetrics().primary_target_copied_bytes == 0);
+		transaction->Rollback();
+	}
+	SECTION("DELETE target") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		REQUIRE_THROWS(
+		    transaction->Stage(table, 1, MutationKind::DELETE, input, {}, std::span<const RowTarget>(&target, 1)));
+		REQUIRE(transaction->WriteMetrics().primary_target_copied_bytes == 0);
+		transaction->Rollback();
+	}
+	SECTION("remaining transaction capacity after earlier statement") {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		transaction->SetCatalogRecord(99, string(6000, 'r'));
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(100, 'y')));
+		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(2);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
+		REQUIRE_THROWS(transaction->PrepareCommit());
+		transaction->Rollback();
+		REQUIRE_FALSE(domain.CaptureSnapshot()->CatalogRecord(99).has_value());
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE(domain.Metrics().write_attempts == write_attempts);
+	REQUIRE(domain.CaptureSnapshot()->Rowset(table, 1).row_count == 1);
+}
+
 TEST_CASE("Storage hot Delta reads bound overwrite decoding including private overlays and NULL",
           "[rocks_transaction][rocks_hot_delta]") {
 	idx_t run = 0;

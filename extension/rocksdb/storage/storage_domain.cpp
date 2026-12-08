@@ -277,6 +277,9 @@ void StorageTransaction::AbortStatement() {
 bool StorageTransaction::HasWrites() const {
 	return !state->core->finished.Empty() || !state->core->pending.Empty();
 }
+StorageWriteMetrics StorageTransaction::WriteMetrics() const {
+	return state->core->write_metrics;
+}
 StorageTableInfo StorageTransaction::Table(TableId table) const {
 	return state->core->Table(table);
 }

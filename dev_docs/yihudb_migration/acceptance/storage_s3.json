@@ -1,0 +1,168 @@
+{
+  "date": "2026-12-09",
+  "status": "S3_current_Windows_accepted_SQL_and_S6_not_complete",
+  "validated_parent": "e544dac4b70f0844ce32278afde748c93a787d86",
+  "platform": "Windows MSVC Release i9-9900K D SSD",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 13.49568249983713
+  },
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "9dbfe4d72b405db4bf60c51c22af1d80330cc1e1bda341871a0eb78573b19cef",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "b76892861371174ef3bebe046bbcf5f8f4d3f2cf69f04ea2d2938db66413c4f9",
+    "extension/rocksdb/storage/storage_contracts.cpp": "c5b6a8dd1997263b30b2ecf99102479795fcdc5c151380173d88a69fc56f45f4",
+    "extension/rocksdb/storage/storage_data.cpp": "d72bc6ddd9db715f7c8e638b9c653a681991d1fa9efef0285c57f9a2f7e9df2c",
+    "extension/rocksdb/storage/storage_domain.cpp": "a0d9d33eb8cf9e0a08575710cb12f7973d63bb3059b3b4802b09021d5df3aed5",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "4d67254c63e001d55665af8148872c7e18f7ddf22f91b5ba279684357dde3b49",
+    "test/rocksdb/test_delta_transaction.cpp": "ba0bd9fef717adc1d6ba1e5f133f0e033745b12fb4d926c33dbfb4f0e8b2fe3f"
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "6e5d276a49c970f4c40f2b51ec03101926f62d2160f28b343b119b1d40ab2816",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "9589721b059680ed9feeffa91975352b7e020ae8a501ffa6d2ec02d116167127"
+  },
+  "tests": {
+    "s3-review-parent-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_base_parent_sync]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "s3-review-parent-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_base_parent_sync]",
+        "[rocks_durability]",
+        "[rocks_base]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "s3-review-admission-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_base_admission]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "s3-review-admission-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_base_admission]",
+        "[rocks_base_parent_sync]",
+        "[rocks_base]",
+        "[rocks_durability]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "s3-review-primary-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_primary_admission]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "s3-review-primary-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_primary_admission]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_base_admission]",
+        "[rocks_base_parent_sync]",
+        "[rocks_base]",
+        "[rocks_durability]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "s3-review-final-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_contracts]",
+        "[rocks_dependency]",
+        "[rocks_base]",
+        "[rocks_chunk]",
+        "[rocks_durability]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_native_transaction]",
+        "[rocks_wal_fault]",
+        "[mysql_wire]",
+        "[mysql_session]",
+        "[mysql_server]",
+        "[mysql_client]",
+        "[mysql_terminal]",
+        "test/sql/transactions/transaction_errors.test",
+        "test/sql/transactions/test_validity_append_rollback.test",
+        "test/parquet/legacy_lz4.test",
+        "test/parquet/test_parquet_reader_compression.test",
+        "test/parquet/lz4_shared_dependency.test",
+        "test/sql/storage/wal/wal_fsync_failure.test",
+        "test/sql/settings/allowed_directories_atomic_update.test",
+        "test/sql/logging/file_system_logging_attach.test",
+        "[rocks_base_admission]",
+        "[rocks_base_parent_sync]",
+        "[rocks_primary_admission]",
+        "[rocks_metadata]",
+        "[rocks_deferred_resources]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "s3-review-primary-fixture-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_primary_admission]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    }
+  },
+  "review": "storage_s2_s3_review.md",
+  "limitations": [
+    "No SQL catalog/scan/DML yet (S4/S5)",
+    "No logical compaction/GC/maintenance/backpressure or real process-crash acceptance yet (S6)",
+    "No native Linux acceptance or hardware power-loss proof",
+    "No S7 parallel or whole-query performance/RSS acceptance"
+  ],
+  "combination_note": "131 passed and one test-only ID-reservation baseline mistake; only fixture changed, no product changes; focused failed test then passed (5 sections). Not a single 132-pass run."
+}
