@@ -38,6 +38,7 @@ struct BestPlan {
 	OptimizationContextKey key;
 	ImplementationId implementation;
 	GroupExpressionId expression;
+	GroupExpressionId physical_expression;
 	bool enforcer = false;
 	DerivedProperties properties;
 	CostEstimate cost;
@@ -61,7 +62,9 @@ struct FinalizedCandidate {
 
 struct SearchCandidate {
 	ImplementationId implementation;
+	PhysicalOperatorId physical_operator;
 	GroupExpressionId expression;
+	GroupExpressionId physical_expression;
 	//! The provider validates a fixed construction recipe before marking this true.
 	bool executable = false;
 	bool enforcer = false;
@@ -114,7 +117,7 @@ struct SearchResult {
 
 class SearchEngine {
 public:
-	SearchEngine(const Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+	SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	             PhysicalCandidateProvider &implementations, bool enable_pruning = true,
 	             idx_t maximum_contexts = 100000);
 	~SearchEngine();

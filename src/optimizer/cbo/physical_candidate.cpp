@@ -487,7 +487,7 @@ struct NativePhysicalCandidateProvider::State {
 		work.Step();
 		const auto version = memo.GetVersion();
 		vector<vector<idx_t>> result;
-		for (auto expression : memo.GetGroupExpressions(group)) {
+		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
 			auto keys = UniqueSetsForExpression(expression, work, depth, nodes, active);
 			auto mapping = Slots(group, memo.GetExpressionGroup(expression), work);
 			vector<idx_t> inverse(mapping.size());
@@ -515,6 +515,15 @@ struct NativePhysicalCandidateProvider::State {
 			throw InternalException("Memo changed during native unique-set remapping");
 		}
 		return result;
+	}
+
+	void StoreRecipe(unique_ptr<NativePhysicalCandidateRecipe> recipe, bool ordered_streaming = false) {
+		if (recipes.size() >= 100000) {
+			throw InvalidInputException("Native physical recipe limit exceeded");
+		}
+		recipe->physical_operator =
+		    PhysicalOperatorId(static_cast<idx_t>(recipe->implementation) * 2 + ordered_streaming);
+		recipes.push_back(std::move(recipe));
 	}
 
 	ImplementationId Register(GroupExpressionId expression, NativePhysicalImplementation implementation,
@@ -546,11 +555,8 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		work.Step();
-		if (recipes.size() >= 100000) {
-			throw InvalidInputException("Native physical recipe limit exceeded");
-		}
 		auto id = ImplementationId(recipes.size());
-		recipes.push_back(
+		StoreRecipe(
 		    make_uniq<NativePhysicalCandidateRecipe>(NativePhysicalCandidateRecipe {expression,
 		                                                                            implementation,
 		                                                                            order,
@@ -1181,6 +1187,7 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		SearchCandidate candidate;
+		candidate.physical_operator = PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::WINDOW) * 2);
 		candidate.expression = expression;
 		candidate.children = {child};
 		candidate.implementation = Register(expression, NativePhysicalImplementation::WINDOW, {},
@@ -1255,11 +1262,8 @@ struct NativePhysicalCandidateProvider::State {
 				result.cost = WindowCost(expression, program, selected[0]->cost, environment, work);
 				auto rows = NativeCandidateEstimatedRows(selected[0]->cost.global_rows);
 				work.Step();
-				if (recipes.size() >= 100000) {
-					throw InvalidInputException("Native physical recipe limit exceeded");
-				}
 				result.implementation = ImplementationId(recipes.size());
-				recipes.push_back(make_uniq<NativePhysicalCandidateRecipe>(
+				StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(
 				    NativePhysicalCandidateRecipe {expression,
 				                                   NativePhysicalImplementation::WINDOW,
 				                                   {},
@@ -1345,17 +1349,16 @@ struct NativePhysicalCandidateProvider::State {
 			request.order.scope = required.order.scope;
 		}
 		SearchCandidate candidate;
+		candidate.physical_operator = PhysicalOperatorId(static_cast<idx_t>(implementation) * 2 + ordered_streaming);
 		candidate.expression = expression;
 		candidate.children = {child};
 		auto estimated = statistics.GetExpressionStatistics(expression).GetEstimatedRows();
 		if (ordered_streaming) {
 			work.Step();
-			if (recipes.size() >= 100000) {
-				throw InvalidInputException("Native physical recipe limit exceeded");
-			}
 			candidate.implementation = ImplementationId(recipes.size());
-			recipes.push_back(make_uniq<NativePhysicalCandidateRecipe>(
-			    NativePhysicalCandidateRecipe {expression, implementation, {}, version, estimated}));
+			StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(
+			                NativePhysicalCandidateRecipe {expression, implementation, {}, version, estimated}),
+			            ordered_streaming);
 		} else {
 			candidate.implementation = Register(expression, implementation, {}, estimated, work);
 		}
@@ -1489,21 +1492,19 @@ struct NativePhysicalCandidateProvider::State {
 					                                         local_rows * (1 + std::log2(MaxValue(2.0, local_rows))));
 				}
 				work.Step();
-				if (recipes.size() >= 100000) {
-					throw InvalidInputException("Native physical recipe limit exceeded");
-				}
 				result.implementation = ImplementationId(recipes.size());
-				recipes.push_back(make_uniq<NativePhysicalCandidateRecipe>(
-				    NativePhysicalCandidateRecipe {expression,
-				                                   implementation,
-				                                   {},
-				                                   version,
-				                                   NativeCandidateEstimatedRows(global_rows),
-				                                   {},
-				                                   {},
-				                                   {},
-				                                   {},
-				                                   make_shared_ptr<const NativeSampleRecipe>(std::move(program))}));
+				StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(NativePhysicalCandidateRecipe {
+				                expression,
+				                implementation,
+				                {},
+				                version,
+				                NativeCandidateEstimatedRows(global_rows),
+				                {},
+				                {},
+				                {},
+				                {},
+				                make_shared_ptr<const NativeSampleRecipe>(std::move(program))}),
+				            ordered_streaming);
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
@@ -1672,6 +1673,7 @@ struct NativePhysicalCandidateProvider::State {
 		vector<shared_ptr<const BaseStatistics>> group_statistics;
 		shared_ptr<const NativeAggregateRecipe> aggregate_program;
 		SearchCandidate result;
+		result.physical_operator = PhysicalOperatorId(static_cast<idx_t>(implementation) * 2);
 		result.expression = expression;
 		result.children = children;
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
@@ -2305,7 +2307,7 @@ struct NativePhysicalCandidateProvider::State {
 			return result;
 		}
 		idx_t descriptors = 0;
-		for (auto expression : memo.GetGroupExpressions(group)) {
+		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
 			work.Step();
 			for (auto implementation : NativeImplementations(memo.GetOperatorSnapshot(expression).GetOperator().type)) {
 				auto candidate = Build(expression, implementation, required, environment, work);
@@ -2464,6 +2466,7 @@ struct NativePhysicalCandidateProvider::State {
 			return nullopt;
 		}
 		SearchCandidate result;
+		result.physical_operator = PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::ORDER) * 2);
 		result.expression = memo.GetRepresentativeExpressionId(group);
 		result.children = {group};
 		result.enforcer = true;
@@ -2628,7 +2631,7 @@ SearchCandidateBatch NativePhysicalCandidateProvider::GetCandidates(GroupId grou
 		if (!state->SupportsRequest(group, required, environment, work)) {
 			return result;
 		}
-		for (auto expression : state->memo.GetGroupExpressions(group)) {
+		for (auto expression : state->memo.GetLogicalGroupExpressions(group)) {
 			work.Step();
 			for (auto implementation :
 			     NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type)) {

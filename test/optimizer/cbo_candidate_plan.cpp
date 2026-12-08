@@ -37,13 +37,13 @@ TEST_CASE("CBO multi-node candidate submission retains originals and deduplicate
 	Connection con(db);
 	Memo memo;
 	auto target = memo.InsertLogicalPlan(CandidateConstant(1));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto child = memo.GetChildGroups(source)[0];
 	SearchBudget budget(*con.context, 100);
 	NativeCandidateSink sink(memo, budget);
 	REQUIRE(sink.InsertPlanCandidate(RuleId(0), source, target, FilteredCandidate(child)));
-	REQUIRE(memo.GetGroupExpressions(target).size() == 2);
-	REQUIRE(memo.GetGroupExpressions(target)[0] == source);
+	REQUIRE(memo.GetLogicalGroupExpressions(target).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(target)[0] == source);
 	REQUIRE(sink.GetCandidateRecords().size() == 1);
 	REQUIRE(sink.GetCandidateRecords()[0].invalidates_all);
 	auto version = memo.GetVersion();
@@ -60,7 +60,7 @@ TEST_CASE("CBO multi-node submission rolls back all prefixes on quota or invalid
 	Connection con(db);
 	Memo memo;
 	auto target = memo.InsertLogicalPlan(CandidateConstant(1));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto child = memo.GetChildGroups(source)[0];
 	auto groups = memo.GetGroupCount();
 	auto expressions = memo.GetExpressionCount();
@@ -83,7 +83,7 @@ TEST_CASE("CBO multi-node submission rolls back all prefixes on quota or invalid
 	REQUIRE(memo.GetGroupCount() == groups);
 	REQUIRE(memo.GetExpressionCount() == expressions);
 	REQUIRE(memo.GetVersion() == version);
-	REQUIRE(memo.GetGroupExpressions(target) == vector<GroupExpressionId> {source});
+	REQUIRE(memo.GetLogicalGroupExpressions(target) == vector<GroupExpressionId> {source});
 }
 
 TEST_CASE("CBO candidate plans reject forward references and unused expressions", "[cbo][cbo_candidate_plan]") {
@@ -93,7 +93,7 @@ TEST_CASE("CBO candidate plans reject forward references and unused expressions"
 	                    Catch::Contains("earlier expression"));
 	Memo memo;
 	auto target = memo.InsertLogicalPlan(CandidateConstant(1));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto child = memo.GetChildGroups(source)[0];
 	candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(CandidateConstant(2)).snapshot,
 	                        {NativeCandidateInput::ExistingGroup(child)});
@@ -109,7 +109,7 @@ TEST_CASE("CBO multi-node submission rolls back after native cancellation and er
 	Connection con(db);
 	Memo memo;
 	auto target = memo.InsertLogicalPlan(CandidateConstant(1));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto child = memo.GetChildGroups(source)[0];
 	auto expressions = memo.GetExpressionCount();
 	auto groups = memo.GetGroupCount();

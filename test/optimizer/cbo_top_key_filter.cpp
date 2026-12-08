@@ -2099,6 +2099,9 @@ TEST_CASE("CBO rooted TopKey rule retains the unpruned alternative without runti
 				GroupExpressionId topn_expression;
 				idx_t original_gets = 0;
 				for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+						continue;
+					}
 					auto expression = GroupExpressionId(i);
 					auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 					REQUIRE(op.type != LogicalOperatorType::LOGICAL_TOP_KEY_FILTER);
@@ -2140,7 +2143,7 @@ TEST_CASE("CBO rooted TopKey rule retains the unpruned alternative without runti
 					auto &record = records[0];
 					REQUIRE(record.source == topn_expression);
 					REQUIRE(memo.ResolveGroup(record.target) == memo.ResolveGroup(topn_group));
-					auto alternatives = memo.GetGroupExpressions(topn_group);
+					auto alternatives = memo.GetLogicalGroupExpressions(topn_group);
 					REQUIRE(alternatives.size() == 2);
 					REQUIRE(std::find(alternatives.begin(), alternatives.end(), topn_expression) != alternatives.end());
 					auto paired = memo.ExtractLogicalPlan(record.insertion.expression, *binder, budget);
@@ -2157,6 +2160,9 @@ TEST_CASE("CBO rooted TopKey rule retains the unpruned alternative without runti
 				idx_t gets = 0;
 				idx_t keys = 0;
 				for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+						continue;
+					}
 					auto &op = memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator();
 					if (op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
 						keys++;
@@ -2289,7 +2295,7 @@ TEST_CASE("TopKey root equivalence cannot be asserted by an unsigned native rewr
 	REQUIRE(memo.GetGroupCount() == groups);
 	REQUIRE(memo.GetExpressionCount() == expressions);
 	REQUIRE(memo.GetVersion() == version);
-	REQUIRE(memo.GetGroupExpressions(binding.group).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(binding.group).size() == 1);
 	con.Rollback();
 }
 
@@ -2380,13 +2386,13 @@ TEST_CASE("TopKey root certificates reject changed targets mappings and roots at
 			REQUIRE(memo.GetGroupCount() == groups);
 			REQUIRE(memo.GetExpressionCount() == expressions);
 			REQUIRE(memo.GetVersion() == version);
-			REQUIRE(memo.GetGroupExpressions(binding.group).size() == 1);
+			REQUIRE(memo.GetLogicalGroupExpressions(binding.group).size() == 1);
 			vector<idx_t> retry_mapping;
 			auto retry = NativeCandidatePlan::CreateTopKeyRewrite(memo, binding, budget, *binder, retry_mapping);
 			REQUIRE(retry);
 			auto inserted = memo.InsertEquivalentPlan(binding.group, std::move(*retry), retry_mapping);
 			REQUIRE(inserted);
-			REQUIRE(memo.GetGroupExpressions(binding.group).size() == 2);
+			REQUIRE(memo.GetLogicalGroupExpressions(binding.group).size() == 2);
 			con.Rollback();
 		}
 	}
@@ -2484,6 +2490,9 @@ TEST_CASE("CBO grouped unordered LIMIT retains fallback and generates a complete
 				memo.InsertLogicalPlan(std::move(logical));
 				GroupExpressionId source;
 				for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+						continue;
+					}
 					auto expression = GroupExpressionId(i);
 					auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 					REQUIRE(op.type != LogicalOperatorType::LOGICAL_TOP_KEY_FILTER);
@@ -2522,7 +2531,7 @@ TEST_CASE("CBO grouped unordered LIMIT retains fallback and generates a complete
 					auto &record = rules.GetCandidateRecords()[0];
 					REQUIRE(record.source == source);
 					REQUIRE(memo.ResolveGroup(record.target) == memo.ResolveGroup(group));
-					auto alternatives = memo.GetGroupExpressions(group);
+					auto alternatives = memo.GetLogicalGroupExpressions(group);
 					REQUIRE(alternatives.size() == 2);
 					REQUIRE(std::find(alternatives.begin(), alternatives.end(), source) != alternatives.end());
 					auto paired = memo.ExtractLogicalPlan(record.insertion.expression, *binder, budget);
@@ -2538,6 +2547,9 @@ TEST_CASE("CBO grouped unordered LIMIT retains fallback and generates a complete
 				}
 				idx_t gets = 0;
 				for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+						continue;
+					}
 					auto &op = memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator();
 					if (op.type == LogicalOperatorType::LOGICAL_TOP_N) {
 						REQUIRE_FALSE(op.Cast<LogicalTopN>().dynamic_filter);
@@ -2845,6 +2857,9 @@ TEST_CASE("CBO TopKey root exploration respects native semantic guards and key c
 					memo.InsertLogicalPlan(std::move(logical));
 					vector<pair<GroupExpressionId, GroupId>> seeds;
 					for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+						if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+							continue;
+						}
 						auto expression = GroupExpressionId(i);
 						seeds.emplace_back(expression, memo.GetExpressionGroup(expression));
 					}
@@ -2869,6 +2884,9 @@ TEST_CASE("CBO TopKey root exploration respects native semantic guards and key c
 					REQUIRE(rules.GetCandidateRecords().size() == expected);
 					idx_t keys = 0;
 					for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+						if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+							continue;
+						}
 						auto &op = memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator();
 						if (op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
 							keys++;
@@ -2877,7 +2895,7 @@ TEST_CASE("CBO TopKey root exploration respects native semantic guards and key c
 					}
 					REQUIRE(keys == expected);
 					for (auto &seed : seeds) {
-						auto alternatives = memo.GetGroupExpressions(seed.second);
+						auto alternatives = memo.GetLogicalGroupExpressions(seed.second);
 						REQUIRE(std::find(alternatives.begin(), alternatives.end(), seed.first) != alternatives.end());
 					}
 					if (!expected) {

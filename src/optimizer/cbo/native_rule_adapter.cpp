@@ -103,7 +103,8 @@ public:
 	using emit_t = std::function<MemoMatchResult(const MemoBinding &)>;
 
 	NativeMemoMatcher(const Memo &memo_p, SearchBudget &budget_p, idx_t maximum_depth_p)
-	    : memo(memo_p), budget(budget_p), version(memo.GetVersion()), maximum_depth(maximum_depth_p) {
+	    : memo(memo_p), budget(budget_p), version(memo.GetVersion()), expression_count(memo.GetExpressionCount()),
+	      maximum_depth(maximum_depth_p) {
 		if (!maximum_depth) {
 			throw InvalidInputException("Native rule matching depth limit must be positive");
 		}
@@ -124,7 +125,7 @@ public:
 		if (pattern.group_leaf) {
 			return EmitBinding(binding, emit);
 		}
-		auto alternatives = memo.GetGroupExpressions(group);
+		auto alternatives = memo.GetLogicalGroupExpressions(group);
 		for (auto expression : alternatives) {
 			if (!budget.TryConsumeWork(SearchWork::MATCH)) {
 				return MemoMatchResult::BUDGET_EXHAUSTED;
@@ -213,7 +214,7 @@ public:
 
 private:
 	void CheckMemoUnchanged() const {
-		if (memo.GetVersion() != version) {
+		if (memo.GetVersion() != version || memo.GetExpressionCount() != expression_count) {
 			throw InternalException("Memo changed during native rule matching");
 		}
 	}
@@ -247,6 +248,7 @@ private:
 	const Memo &memo;
 	SearchBudget &budget;
 	idx_t version;
+	idx_t expression_count;
 	idx_t maximum_depth;
 };
 

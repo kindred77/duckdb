@@ -96,6 +96,21 @@ private:
 		    plan.enforcer != !recipe.enforced_order.keys.empty()) {
 			throw InternalException("Native selection does not match its registered recipe");
 		}
+		auto &physical = memo.GetPhysicalExpression(plan.physical_expression);
+		if (physical.origin != plan.expression || physical.implementation != recipe.physical_operator ||
+		    physical.implementation_version != provider_version || physical.enforcer != plan.enforcer ||
+		    !(physical.order == recipe.enforced_order) ||
+		    memo.ResolveGroup(memo.GetExpressionGroup(plan.physical_expression)) != plan.key.group) {
+			throw InternalException("Native selection does not match its physical Memo expression");
+		}
+		const auto &physical_children = memo.GetChildGroups(plan.physical_expression);
+		if (plan.enforcer) {
+			if (physical_children.size() != 1 || memo.ResolveGroup(physical_children[0]) != plan.key.group) {
+				throw InternalException("Native enforcer has invalid physical Memo children");
+			}
+		} else if (physical_children != memo.GetChildGroups(plan.expression)) {
+			throw InternalException("Native selection has different physical Memo children");
+		}
 		return recipe;
 	}
 

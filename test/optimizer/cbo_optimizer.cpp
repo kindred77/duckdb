@@ -869,6 +869,9 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 				vector<PropertyColumn> alias_columns;
 				idx_t alias_partition = 0;
 				for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+						continue;
+					}
 					auto id = GroupExpressionId(i);
 					const auto &snapshot = memo.GetOperatorSnapshot(id);
 					if (snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_GET) {
@@ -918,6 +921,9 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 				REQUIRE(alias_result.best->properties.single_value_partitions ==
 				        vector<idx_t> {mapping[alias_partition]});
 				for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+						continue;
+					}
 					auto id = GroupExpressionId(i);
 					if (memo.GetOperatorSnapshot(id).GetOperator().type !=
 					    LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -1109,6 +1115,9 @@ TEST_CASE("CBO native scan rewriting leaves the original Memo scan immutable",
 	memo.InsertLogicalPlan(std::move(logical));
 	GroupExpressionId scan;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto id = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_GET) {
 			scan = id;
@@ -1127,6 +1136,9 @@ TEST_CASE("CBO native scan rewriting leaves the original Memo scan immutable",
 	REQUIRE_FALSE(original.table_filters.HasFilters());
 	bool has_pushed_scan = false;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto &op = memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator();
 		if (op.type == LogicalOperatorType::LOGICAL_GET && op.Cast<LogicalGet>().table_filters.HasFilters()) {
 			has_pushed_scan = true;
@@ -1263,6 +1275,9 @@ TEST_CASE("CBO explores bag set operation aggregation over opaque child groups",
 	REQUIRE_FALSE(rules.GetCandidateRecords().empty());
 	bool has_aggregate = false;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
 		    LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			has_aggregate = true;
@@ -1419,6 +1434,9 @@ TEST_CASE("CBO filter regions retain original scans and obey nested optimizer po
 	memo.InsertLogicalPlan(std::move(logical));
 	vector<GroupExpressionId> scans;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type == LogicalOperatorType::LOGICAL_GET) {
 			scans.emplace_back(i);
 		}
@@ -1450,6 +1468,9 @@ TEST_CASE("CBO filter regions retain original scans and obey nested optimizer po
 	REQUIRE(rules.Explore() == (quota ? SchedulerResult::COMPLETED : SchedulerResult::BUDGET_EXHAUSTED));
 	bool right_filtered = false;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto &op = memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator();
 		if (op.type == LogicalOperatorType::LOGICAL_GET && op.Cast<LogicalGet>().table_index == right_index) {
 			right_filtered = right_filtered || op.Cast<LogicalGet>().table_filters.HasFilters();
@@ -1686,6 +1707,9 @@ TEST_CASE("CBO fixed sampled range covers execute the complete sampled row set",
 		auto root = memo.InsertLogicalPlan(pushdown.Optimize(std::move(logical)));
 		GroupExpressionId source;
 		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+				continue;
+			}
 			auto id = GroupExpressionId(i);
 			if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
 				source = id;
@@ -1744,6 +1768,9 @@ TEST_CASE("CBO partition scan pushdown retains native range cardinalities", "[cb
 	GroupExpressionId source;
 	vector<GroupExpressionId> original_scans;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto id = GroupExpressionId(i);
 		auto type = memo.GetOperatorSnapshot(id).GetOperator().type;
 		if (type == LogicalOperatorType::LOGICAL_ORDER_BY) {
@@ -1817,6 +1844,9 @@ TEST_CASE("CBO fixed range partitions restore hidden keys and execute repeatedly
 		auto root = memo.InsertLogicalPlan(std::move(logical));
 		GroupExpressionId source;
 		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+				continue;
+			}
 			if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
 			    LogicalOperatorType::LOGICAL_ORDER_BY) {
 				source = GroupExpressionId(i);
@@ -1896,6 +1926,9 @@ TEST_CASE("CBO fixed aggregate ranges preserve NULL groups and aggregate semanti
 		auto root = memo.InsertLogicalPlan(std::move(logical));
 		GroupExpressionId source;
 		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+				continue;
+			}
 			if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
 			    LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 				source = GroupExpressionId(i);
@@ -1959,6 +1992,9 @@ TEST_CASE("CBO aggregate ranges reject grouping sets that omit the key", "[cbo][
 	memo.InsertLogicalPlan(std::move(logical));
 	GroupExpressionId source;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto id = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			source = id;
@@ -2000,6 +2036,9 @@ TEST_CASE("CBO later range keys require native constant prefix evidence", "[cbo]
 	memo.InsertLogicalPlan(std::move(logical));
 	GroupExpressionId source;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto id = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
 			source = id;
@@ -2159,6 +2198,9 @@ TEST_CASE("CBO certified range covers retain source statistics without branch we
 	memo.InsertLogicalPlan(std::move(logical));
 	GroupExpressionId source;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto expression = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
 			source = expression;
@@ -2207,6 +2249,9 @@ TEST_CASE("CBO range weights round cumulative counts and follow descending branc
 	memo.InsertLogicalPlan(std::move(logical));
 	GroupExpressionId source;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto expression = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
 			source = expression;
@@ -2241,6 +2286,9 @@ TEST_CASE("CBO rejects overflowing partition weights without changing the Memo",
 	memo.InsertLogicalPlan(std::move(logical));
 	GroupExpressionId source;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto expression = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
 			source = expression;
@@ -2275,6 +2323,9 @@ TEST_CASE("CBO compressed range branches preserve estimates and fixed execution"
 	auto root = memo.InsertLogicalPlan(std::move(logical));
 	GroupExpressionId source;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto expression = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
 			source = expression;
@@ -2423,6 +2474,9 @@ TEST_CASE("CBO fixed Window ranges preserve complete partitions and native recip
 		auto root = memo.InsertLogicalPlan(std::move(logical));
 		GroupExpressionId source;
 		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+				continue;
+			}
 			if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
 			    LogicalOperatorType::LOGICAL_WINDOW) {
 				source = GroupExpressionId(i);
@@ -2497,6 +2551,9 @@ TEST_CASE("CBO Window ranges reject incomplete partitions, effects and invalid c
 		memo.InsertLogicalPlan(std::move(logical));
 		GroupExpressionId window;
 		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+				continue;
+			}
 			if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
 			    LogicalOperatorType::LOGICAL_WINDOW) {
 				window = GroupExpressionId(i);
@@ -2595,6 +2652,9 @@ TEST_CASE("CBO native filters extract comma joins without losing source occurren
 			auto root = memo.InsertLogicalPlan(std::move(logical));
 			GroupExpressionId source;
 			for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+				if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+					continue;
+				}
 				auto id = GroupExpressionId(i);
 				if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER) {
 					source = id;

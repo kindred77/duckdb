@@ -25,6 +25,7 @@ RequiredProperties FrameworkRequest(bool ordered = false) {
 SearchCandidate FrameworkLeaf(GroupExpressionId expression, idx_t id, double work, bool ordered = false) {
 	SearchCandidate result;
 	result.implementation = ImplementationId(id);
+	result.physical_operator = PhysicalOperatorId(id);
 	result.expression = expression;
 	// Explicit framework feasibility only; native executable recipes are registered in S4.
 	result.executable = true;
@@ -398,6 +399,7 @@ TEST_CASE("CBO frontier retains an evictable child with a larger peak", "[cbo][c
 			};
 			auto evictable = pinned;
 			evictable.implementation = ImplementationId(3);
+			evictable.physical_operator = PhysicalOperatorId(3);
 			evictable.cost.extra_cpu_work = 1;
 			evictable.cost.fixed_memory_bytes = 20;
 			evictable.cost.can_spill_while_scanning = true;
@@ -467,11 +469,13 @@ TEST_CASE("CBO frontier preserves allocations needed above a pinned source", "[c
 		};
 		auto large = small;
 		large.implementation = ImplementationId(3);
+		large.physical_operator = PhysicalOperatorId(3);
 		large.cost.fixed_memory_bytes = 30;
 		large.cost.inputs[0].width_bytes = 7;
 		large.cost.extra_cpu_work = 100;
 		auto middle = small;
 		middle.implementation = ImplementationId(4);
+		middle.physical_operator = PhysicalOperatorId(4);
 		middle.expression = middle_expression;
 		middle.children = {child_group};
 		middle.cost.can_spill_while_scanning = false;
@@ -1319,6 +1323,7 @@ TEST_CASE("CBO zero-budget seed alternatives check children before dropping a fa
 	};
 	auto fallback = preferred;
 	fallback.implementation = ImplementationId(3);
+	fallback.physical_operator = PhysicalOperatorId(3);
 	fallback.cost.memory_check_deferred = true;
 	fallback.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
 		return FrameworkRequest();
@@ -1521,4 +1526,39 @@ TEST_CASE("Exact false source declarations separate cached contexts and mandator
 		}
 		con.Rollback();
 	}
+}
+
+TEST_CASE("CBO physical template identity is independent of finalized recipe and cost", "[cbo][cbo_physical_memo]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto candidate = FrameworkLeaf(expression, 7, 1);
+	candidate.finalize = [](const RequiredProperties &, const SearchEnvironment &environment,
+	                        const vector<shared_ptr<const BestPlan>> &, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(environment.executions == 1 ? 100 : 101);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.extra_cpu_work = environment.executions;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {candidate};
+	provider.seeds = {7};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto first = engine.Optimize(root, FrameworkRequest());
+	SearchEnvironment repeated;
+	repeated.executions = 2;
+	auto second = engine.Optimize(root, FrameworkRequest(), repeated);
+	REQUIRE(first.best);
+	REQUIRE(second.best);
+	REQUIRE(first.best->implementation != second.best->implementation);
+	REQUIRE(first.best->cost.total != second.best->cost.total);
+	REQUIRE(first.best->physical_expression == second.best->physical_expression);
+	REQUIRE(memo.GetPhysicalExpression(first.best->physical_expression).implementation == PhysicalOperatorId(7));
+	con.Rollback();
 }

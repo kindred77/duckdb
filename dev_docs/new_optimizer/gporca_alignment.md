@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-08。
-- 状态：A0 交付与 A1 基础边界/所有权合同已验收，见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。A2–A4 继续推进；尚未完成完整框架迁移。
+- 状态：A0、A1 基础合同已验收，A2 首批统一物理 Memo 存储已接入搜索和抽取；见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。A2 的组状态/Binding、A3 和 A4 仍开放。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -19,7 +19,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 | 部分 | 当前实现 | 处置 |
 | --- | --- | --- |
-| Memo | `memo.hpp` 主要保存逻辑快照；物理候选独立保存于 provider | 对齐 group/expression 职责和状态；逻辑与物理优化表达式统一进入 Memo |
+| Memo | 逻辑快照与物理模板已进入同一表达式存储，搜索/抽取引用物理 ID；provider 保留按请求的配方服务 | 继续对齐 Group 表达式列表、状态、来源及上下文归属 |
 | 搜索 | `search_engine.*` 使用自定义 context/frontier/候选回调 | 围绕原 OptimizationContext/CostContext 关系重整，不保留两套长期生产搜索核心 |
 | 调度 | `search_scheduler.*` 为通用回调及依赖队列 | 对齐各类 Job 的状态转换、子任务等待/恢复和阶段管理；首期单线程 |
 | 属性与统计 | 分布于 provider、candidate finalize 和搜索逻辑 | 统一选定子计划、请求、派生属性、统计及成本之间的关系 |

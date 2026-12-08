@@ -87,14 +87,14 @@ TEST_CASE("CBO native matcher enumerates the child alternative product", "[cbo][
 	Connection con(db);
 	Memo memo;
 	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
-	auto left_first = memo.GetGroupExpressions(left)[0];
+	auto left_first = memo.GetLogicalGroupExpressions(left)[0];
 	auto left_other = memo.InsertLogicalPlan(RuleConstant(2, 7));
-	auto left_second = memo.GetGroupExpressions(left_other)[0];
+	auto left_second = memo.GetLogicalGroupExpressions(left_other)[0];
 	memo.MergeGroups(left, left_other);
 	auto right = memo.InsertLogicalPlan(RuleConstant(3, 9));
-	auto right_first = memo.GetGroupExpressions(right)[0];
+	auto right_first = memo.GetLogicalGroupExpressions(right)[0];
 	auto right_other = memo.InsertLogicalPlan(RuleConstant(4, 9));
-	auto right_second = memo.GetGroupExpressions(right_other)[0];
+	auto right_second = memo.GetLogicalGroupExpressions(right_other)[0];
 	memo.MergeGroups(right, right_other);
 	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(3, 9)));
 	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
@@ -238,6 +238,25 @@ TEST_CASE("CBO native matcher rejects mutation during a binding enumeration", "[
 	                    Catch::Contains("Memo changed during native rule matching"));
 }
 
+TEST_CASE("CBO native matcher rejects physical insertion during binding enumeration", "[cbo][cbo_physical_memo]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	SearchBudget budget(*con.context, 100);
+	REQUIRE_THROWS_WITH(
+	    NativeRuleAdapter::EnumerateBindings(memo, root, MemoPattern::CreateGroupPattern(), budget,
+	                                         [&](const MemoBinding &) {
+		                                         PhysicalExpressionDescriptor physical;
+		                                         physical.origin = memo.GetRepresentativeExpressionId(root);
+		                                         physical.implementation = PhysicalOperatorId(1);
+		                                         auto children = memo.GetChildGroups(physical.origin);
+		                                         REQUIRE(memo.InsertPhysicalExpression(physical, children));
+		                                         return true;
+	                                         }),
+	    Catch::Contains("Memo changed during native rule matching"));
+}
+
 TEST_CASE("CBO native matcher bounds nesting and retains callback errors", "[cbo][cbo_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -261,14 +280,14 @@ TEST_CASE("CBO candidate submission retains alternatives and deduplicates repeat
 	Connection con(db);
 	Memo memo;
 	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto child = memo.GetChildGroups(source)[0];
 	SearchBudget budget(*con.context, 10);
 	NativeCandidateSink sink(memo, budget);
 	auto inserted = sink.InsertCandidate(RuleId(3), source, target, RuleConstantSnapshot(2, 42), {child}, {0});
 	REQUIRE(inserted);
 	REQUIRE(inserted->group == memo.ResolveGroup(target));
-	REQUIRE(memo.GetGroupExpressions(target).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(target).size() == 2);
 	REQUIRE(sink.GetCandidateRecords().size() == 1);
 	REQUIRE(sink.GetCandidateRecords()[0].rule == RuleId(3));
 	REQUIRE(sink.GetCandidateRecords()[0].source == source);
@@ -288,7 +307,7 @@ TEST_CASE("CBO candidate submission rolls back invalid output mappings", "[cbo][
 	Connection con(db);
 	Memo memo;
 	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto child = memo.GetChildGroups(source)[0];
 	auto groups = memo.GetGroupCount();
 	auto expressions = memo.GetExpressionCount();
@@ -300,7 +319,7 @@ TEST_CASE("CBO candidate submission rolls back invalid output mappings", "[cbo][
 	REQUIRE(memo.GetGroupCount() == groups);
 	REQUIRE(memo.GetExpressionCount() == expressions);
 	REQUIRE(memo.GetVersion() == version);
-	REQUIRE(memo.GetGroupExpressions(target).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(target).size() == 1);
 	REQUIRE(sink.GetCandidateRecords().empty());
 	REQUIRE(sink.InsertCandidate(RuleId(0), source, target, RuleConstantSnapshot(2, 42), {child}, {0}));
 }
@@ -311,12 +330,12 @@ TEST_CASE("CBO candidate submission enforces source and child boundaries", "[cbo
 	Memo memo;
 	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
 	auto other = memo.InsertLogicalPlan(RuleConstant(3, 99));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto child = memo.GetChildGroups(source)[0];
 	auto count = memo.GetExpressionCount();
 	SearchBudget budget(*con.context, 10);
 	NativeCandidateSink sink(memo, budget);
-	REQUIRE_THROWS_WITH(sink.InsertCandidate(RuleId(0), memo.GetGroupExpressions(other)[0], target,
+	REQUIRE_THROWS_WITH(sink.InsertCandidate(RuleId(0), memo.GetLogicalGroupExpressions(other)[0], target,
 	                                         RuleConstantSnapshot(2, 42), {child}),
 	                    Catch::Contains("Candidate source does not belong to target group"));
 	auto bad = RuleConstant(2, 42);
@@ -335,7 +354,7 @@ TEST_CASE("CBO candidate submission cannot replace a scan occurrence", "[cbo][cb
 	Memo memo;
 	auto copies = make_shared_ptr<idx_t>(0);
 	auto target = memo.InsertLogicalPlan(RuleScan(5, copies));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto count = memo.GetExpressionCount();
 	auto version = memo.GetVersion();
 	SearchBudget budget(*con.context, 10);
@@ -353,7 +372,7 @@ TEST_CASE("CBO candidate submission leaves the Memo unchanged after budget exhau
 	Connection con(db);
 	Memo memo;
 	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
-	auto source = memo.GetGroupExpressions(target)[0];
+	auto source = memo.GetLogicalGroupExpressions(target)[0];
 	auto child = memo.GetChildGroups(source)[0];
 	auto count = memo.GetExpressionCount();
 	auto version = memo.GetVersion();
@@ -383,13 +402,13 @@ TEST_CASE("CBO registered exploration converges without replacing the original",
 	Optimizer optimizer(*binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
-	auto original = memo.GetGroupExpressions(root)[0];
+	auto original = memo.GetLogicalGroupExpressions(root)[0];
 	NativeRuleRegistry registry;
 	auto rule = registry.RegisterRule(RegistryConstantRule("constant_alternative"));
 	SearchBudget budget(*con.context, 1000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	auto expressions = memo.GetGroupExpressions(root);
+	auto expressions = memo.GetLogicalGroupExpressions(root);
 	REQUIRE(expressions.size() == 2);
 	REQUIRE(expressions[0] == original);
 	REQUIRE_FALSE(search.GetCandidateRecords().empty());
@@ -414,14 +433,14 @@ TEST_CASE("CBO rule scheduling revisits work after late alternatives", "[cbo][cb
 	NativeRuleRegistry registry;
 	auto late = RegistryConstantRule("late_alternative", 3);
 	late.legal = [root](const MemoBinding &, NativeRuleContext &context) {
-		return context.memo.GetGroupExpressions(root).size() > 1;
+		return context.memo.GetLogicalGroupExpressions(root).size() > 1;
 	};
 	auto late_id = registry.RegisterRule(std::move(late));
 	registry.RegisterRule(RegistryConstantRule("first_alternative", 2));
 	SearchBudget budget(*con.context, 1000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 3);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 3);
 	bool rejected = false;
 	bool generated = false;
 	for (auto &trigger : search.GetRuleTriggers()) {
@@ -447,7 +466,7 @@ TEST_CASE("CBO registered rules respect the existing disabled optimizer option",
 	SearchBudget budget(*con.context, 0);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(search.GetRuleTriggers().empty());
 	REQUIRE(budget.GetConsumedWork() == 0);
 }
@@ -465,7 +484,7 @@ TEST_CASE("CBO optional exploration stays disabled when optimization is off", "[
 	SearchBudget budget(*con.context, 0);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(search.GetRuleTriggers().empty());
 }
 
@@ -494,7 +513,7 @@ TEST_CASE("CBO rule emission is bounded by the same query budget", "[cbo][cbo_ru
 	REQUIRE(attempts > 0);
 	REQUIRE(attempts < 1000);
 	REQUIRE(budget.GetConsumedWork() <= 20);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 }
 
 TEST_CASE("CBO rule errors propagate before staged candidates enter the Memo", "[cbo][cbo_rules]") {
@@ -516,7 +535,7 @@ TEST_CASE("CBO rule errors propagate before staged candidates enter the Memo", "
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE_THROWS_WITH(search.Explore(), Catch::Contains("native exploration generation failure"));
 	REQUIRE(memo.GetVersion() == version);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(search.GetCandidateRecords().empty());
 	REQUIRE_FALSE(search.GetRuleTriggers().back().completed);
 }
@@ -534,10 +553,10 @@ TEST_CASE("CBO rule search revisits disabled work when query options change", "[
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
 }
 
 TEST_CASE("CBO rule search rejects reentrant execution", "[cbo][cbo_rules]") {
@@ -558,7 +577,7 @@ TEST_CASE("CBO rule search rejects reentrant execution", "[cbo][cbo_rules]") {
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	active = &search;
 	REQUIRE_THROWS_WITH(search.Explore(), Catch::Contains("running native rule search"));
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE_THROWS_WITH(search.Explore(), Catch::Contains("failed native rule search"));
 }
 
@@ -573,7 +592,7 @@ TEST_CASE("CBO rule search revisits groups after an external merge", "[cbo][cbo_
 	NativeRuleRegistry registry;
 	auto rule = RegistryConstantRule("after_merge", 3);
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		return context.memo.GetGroupExpressions(binding.group).size() > 1;
+		return context.memo.GetLogicalGroupExpressions(binding.group).size() > 1;
 	};
 	registry.RegisterRule(std::move(rule));
 	SearchBudget budget(*con.context, 1000);
@@ -582,7 +601,7 @@ TEST_CASE("CBO rule search revisits groups after an external merge", "[cbo][cbo_
 	REQUIRE(search.GetCandidateRecords().empty());
 	memo.MergeGroups(left, right);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(right).size() == 3);
+	REQUIRE(memo.GetLogicalGroupExpressions(right).size() == 3);
 }
 
 TEST_CASE("CBO native scalar preparation respects query options without optional quota", "[cbo][cbo_normalize]") {

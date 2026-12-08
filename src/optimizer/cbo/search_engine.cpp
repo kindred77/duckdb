@@ -139,7 +139,7 @@ struct SearchEngine::State {
 		vector<unique_ptr<Evaluation>> evaluations;
 	};
 
-	State(const Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+	State(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum)
 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
 	      maximum(maximum) {
@@ -147,7 +147,7 @@ struct SearchEngine::State {
 			throw InvalidInputException("CBO context limit must be between 1 and 100000");
 		}
 	}
-	const Memo &memo;
+	Memo &memo;
 	NativeStatisticsProvider &statistics;
 	SearchBudget &budget;
 	PhysicalCandidateProvider &implementations;
@@ -248,14 +248,42 @@ struct SearchEngine::State {
 
 	void ValidateCandidate(const Context &context, const SearchCandidate &candidate) {
 		budget.RecordMandatoryWork();
-		if (!candidate.implementation.IsValid() || !candidate.expression.IsValid() ||
-		    (!candidate.derive && !candidate.finalize) || (!candidate.children.empty() && !candidate.child_request) ||
+		if (!candidate.implementation.IsValid() || !candidate.physical_operator.IsValid() ||
+		    !candidate.expression.IsValid() || (!candidate.derive && !candidate.finalize) ||
+		    (!candidate.children.empty() && !candidate.child_request) ||
 		    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != context.key.group) {
 			throw InternalException("Invalid CBO implementation descriptor");
 		}
 		if (!candidate.finalize && candidate.children.size() != candidate.cost.inputs.size()) {
 			throw InternalException("CBO implementation child arity mismatch");
 		}
+	}
+
+	bool RegisterPhysicalExpression(Context &context, SearchCandidate &candidate, bool mandatory) {
+		if (!candidate.executable) {
+			return true;
+		}
+		ValidateCandidate(context, candidate);
+		PhysicalExpressionDescriptor physical;
+		physical.origin = candidate.expression;
+		physical.implementation = candidate.physical_operator;
+		physical.implementation_version = context.key.implementations;
+		physical.enforcer = candidate.enforcer;
+		if (candidate.enforcer) {
+			physical.order = context.key.required.order;
+		}
+		auto inserted = memo.InsertPhysicalExpression(std::move(physical), candidate.children, [&]() {
+			if (mandatory) {
+				budget.RecordMandatoryWork();
+				return true;
+			}
+			return budget.TryConsumeWork(SearchWork::INSERT);
+		});
+		if (!inserted) {
+			return false;
+		}
+		candidate.physical_expression = inserted->expression;
+		return true;
 	}
 
 	CostInput CostForContext(CostInput input, const OptimizationContextKey &key) {
@@ -399,6 +427,7 @@ struct SearchEngine::State {
 		plan->key = context.key;
 		plan->implementation = finalized.implementation;
 		plan->expression = candidate.expression;
+		plan->physical_expression = candidate.physical_expression;
 		plan->enforcer = candidate.enforcer;
 		plan->properties = std::move(properties);
 		plan->cost = cost;
@@ -461,12 +490,16 @@ struct SearchEngine::State {
 				continue;
 			}
 			ValidateCandidate(context, candidate);
+			if (!RegisterPhysicalExpression(context, candidate, true)) {
+				break;
+			}
+			const auto &physical_children = memo.GetChildGroups(candidate.physical_expression);
 			vector<shared_ptr<const BestPlan>> children;
 			bool feasible = true;
-			for (idx_t i = 0; i < candidate.children.size(); i++) {
+			for (idx_t i = 0; i < physical_children.size(); i++) {
 				auto request = candidate.child_request(i, context.key.required, ChildPropertyReferences(children));
 				CheckStable();
-				auto child = GetContext(MakeKey(candidate.children[i], std::move(request.required),
+				auto child = GetContext(MakeKey(physical_children[i], std::move(request.required),
 				                                request.environment ? *request.environment : context.key.environment),
 				                        mandatory);
 				if (!child) {
@@ -527,12 +560,13 @@ struct SearchEngine::State {
 				}
 			}
 		}
+		const auto &physical_children = memo.GetChildGroups(candidate.physical_expression);
 		while (true) {
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 				return false;
 			}
 			auto depth = evaluation.children.size();
-			if (depth == candidate.children.size()) {
+			if (depth == physical_children.size()) {
 				Submit(context, id, candidate, evaluation.children);
 				if (!depth) {
 					evaluation.complete = true;
@@ -546,7 +580,7 @@ struct SearchEngine::State {
 				auto request =
 				    candidate.child_request(depth, context.key.required, ChildPropertyReferences(evaluation.children));
 				CheckStable();
-				auto child = GetContext(MakeKey(candidate.children[depth], std::move(request.required),
+				auto child = GetContext(MakeKey(physical_children[depth], std::move(request.required),
 				                                request.environment ? *request.environment : context.key.environment),
 				                        false);
 				if (!child) {
@@ -612,6 +646,9 @@ struct SearchEngine::State {
 						throw InternalException("Duplicate CBO implementation candidate");
 					}
 				}
+				if (!RegisterPhysicalExpression(context, candidate, false)) {
+					return false;
+				}
 				auto evaluation = make_uniq<Evaluation>();
 				evaluation->candidate = std::move(candidate);
 				context.evaluations.push_back(std::move(evaluation));
@@ -658,7 +695,7 @@ struct SearchEngine::State {
 	}
 };
 
-SearchEngine::SearchEngine(const Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
                            PhysicalCandidateProvider &implementations, bool enable_pruning, idx_t maximum_contexts)
     : state(make_uniq<State>(memo, statistics, budget, implementations, enable_pruning, maximum_contexts)) {
 }
