@@ -38,10 +38,23 @@ private:
 	std::array<idx_t, static_cast<idx_t>(SearchWork::COUNT)> work = {};
 };
 
-enum class SearchTaskType : uint8_t { EXPLORE, IMPLEMENT, OPTIMIZE, ENFORCE, EXTRACT };
+enum class SearchTaskType : uint8_t {
+	EXPLORE,
+	IMPLEMENT,
+	OPTIMIZE,
+	ENFORCE,
+	EXTRACT,
+	EXPLORE_GROUP,
+	EXPLORE_EXPRESSION,
+	TRANSFORM
+};
 enum class SchedulerResult : uint8_t { COMPLETED, BUDGET_EXHAUSTED };
 
 enum class SearchJobResult : uint8_t { YIELD, COMPLETED };
+
+struct SearchTaskId : public TypedIndex<SearchTaskId> {
+	using TypedIndex::TypedIndex;
+};
 
 class SearchJob {
 public:
@@ -55,10 +68,13 @@ public:
 
 protected:
 	SearchJob() = default;
-};
+	SearchTaskId GetTaskId() const {
+		return task;
+	}
 
-struct SearchTaskId : public TypedIndex<SearchTaskId> {
-	using TypedIndex::TypedIndex;
+private:
+	friend class SearchScheduler;
+	SearchTaskId task;
 };
 
 struct SearchTaskKey {

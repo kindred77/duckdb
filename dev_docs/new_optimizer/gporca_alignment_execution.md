@@ -193,3 +193,13 @@ A3 的首批原生统计/请求/成本合同已有上述贯通证据；完整 A2
 [组入口代理桩 RED](acceptance/artifacts/alignment/a4_expression_jobs_v1/red/tests_result.json) 为 0/3、4 个断言失败，覆盖合并后选择非首表达式、固定根下子组合及非法根。修复后 [19 步构建](acceptance/artifacts/alignment/a4_expression_jobs_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_expression_jobs_v1/green/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a4_expression_jobs_v1/green/cbo/tests_result.json) 482/482，0 失败、0 跳过，115 秒。格式检查通过，60 个源码/测试及 7 个运行文件前后指纹一致；原有 dirty 工作保持，参考探索 Job 文件与 A0 冻结指纹相同。见[结果](acceptance/artifacts/alignment/a4_expression_jobs_v1/result.json)。
 
 这只是实际表达式 Job 的必要前置。原全局探索饱和循环仍待 A4.2 的 Group/Expression 生命周期及依赖调度替换；Engine、实现 Job、优化层级、阶段失效、抽取与整体 review 尚未完成，不能据此关闭 A4。后续步骤见 [A4 实施计划](gporca_alignment_a4_plan.md)。
+
+### A4.2a：探索 Job 与 Memo 生命周期
+
+探索控制已由 GroupExplorationJob、ExpressionExplorationJob 与 TransformationJob 的实际依赖替换原 rule × group 饱和循环。Group 等待表达式任务，Expression 先等待共享子组，再等待自身变换；恢复后沿原状态继续。Memo 的 Group/GroupExpression 按搜索会话持有 Unexplored/Exploring/Explored，RAII 注册表负责退出清理。完成状态绑定全局逻辑版本；插入/合并使旧闭包失效，物理描述插入不失效。MEMO_VERSION 规则允许读取任意组，因此目前采用保守全局失效；版本改变后复查闭包，不能假定只有本组表达式列表变化才需要重访。
+
+全 Memo 便利入口只协调同一组 Job 路径，不再持有第二套规则饱和算法；生产入口暂仍使用该范围，后续须收束为根组并纳入 Engine 主 Job。Scheduler 为实际拥有的 Job 分配任务身份，用于注册依赖和合并等待，完成后仍释放 Job；Expression 的 ChildrenExplored/SelfExplored 只在对应等待完成后进入。
+
+原生产代码的子组闭包测试 RED 0/1，父规则先注册时曾在子组替代方案生成前运行；首版替换后 1/1。原生规则回归 5/6，暴露全禁用规则/零预算时仍调度协调任务的问题；恢复空规则集直接完成，不消耗可选预算。修正后完整 CBO 为 483/484，仅原 20 单位预算夹具的“必须进入生成器”前提失败；实际预算耗尽、上限和无部分插入断言均通过。新夹具保留 20 单位提前耗尽，另加 128 单位覆盖进入生成器后耗尽，两档均要求预算受限且 Memo 不部分改变，没有修改产品预算记账。
+
+最终仅测试单元的 [2 步构建](acceptance/artifacts/alignment/a4_exploration_jobs_v1/green_budget_fixture/build_result.json)成功，[规则专项](acceptance/artifacts/alignment/a4_exploration_jobs_v1/green_budget_fixture/rules/tests_result.json) 24/24、[完整 CBO](acceptance/artifacts/alignment/a4_exploration_jobs_v1/green_budget_fixture/cbo/tests_result.json) 484/484，0 失败、0 跳过，102 秒。60 个源码/测试和 7 个运行文件前后指纹一致，C++17/无 sanitizer、格式检查及原 dirty 保留检查通过；相关四个参考 Job 文件与 A0 指纹相同。原失败日志全部保留，见[结果](acceptance/artifacts/alignment/a4_exploration_jobs_v1/result.json)。此处不关闭 A4.2 或 A4。物理 implementation Job、实际轨迹、优化层级、Engine 阶段、根胜者抽取及完整 review 仍需后续交付。

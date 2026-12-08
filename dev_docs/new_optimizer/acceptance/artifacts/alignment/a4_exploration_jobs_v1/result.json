@@ -1,0 +1,38 @@
+{
+  "scope": "Actual Group/Expression exploration lifecycle and scheduler dependency jobs; not full A4.2 implementation jobs or Engine migration",
+  "base_commit": "74d3f8d3a90423ec357ec8795e5b5525399f6621",
+  "red": {
+    "passed": 0,
+    "failed": 1,
+    "cause": "Parent transformation executed before child exploration closure"
+  },
+  "initial_green": {
+    "build_steps": 25,
+    "focused_passed": 1,
+    "native_rules_passed": 5,
+    "native_rules_failed": 1,
+    "cause": "Disabled empty rule set still scheduled work at zero budget"
+  },
+  "green_disabled": {
+    "build_steps": 8,
+    "focused_passed": 2,
+    "cbo_passed": 483,
+    "cbo_failed": 1,
+    "cause": "20-unit fixture no longer reaches generator after real child dependency work"
+  },
+  "budget_fixture_ruling": "Keep20-unit early exhaustion and add128-unit mid-emission exhaustion; both preserve budget/no partial insertion,128 requires actual generation",
+  "final_green": {
+    "test_only_build_steps": 2,
+    "rules_passed": 24,
+    "cbo_passed": 484,
+    "cbo_skipped": 0,
+    "cbo_seconds": 102,
+    "source_hashes_unchanged": 60,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "format_passed": true,
+  "cpp17_without_sanitizer": true,
+  "original_dirty_preserved": true,
+  "a4_complete": false
+}

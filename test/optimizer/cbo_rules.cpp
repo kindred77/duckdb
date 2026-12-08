@@ -507,12 +507,16 @@ TEST_CASE("CBO rule emission is bounded by the same query budget", "[cbo][cbo_ru
 		}
 	};
 	registry.RegisterRule(std::move(rule));
-	SearchBudget budget(*con.context, 20);
+	const auto limit = GENERATE(idx_t(20), idx_t(128));
+	CAPTURE(limit);
+	SearchBudget budget(*con.context, limit);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::BUDGET_EXHAUSTED);
-	REQUIRE(attempts > 0);
+	if (limit == 128) {
+		REQUIRE(attempts > 0);
+	}
 	REQUIRE(attempts < 1000);
-	REQUIRE(budget.GetConsumedWork() <= 20);
+	REQUIRE(budget.GetConsumedWork() <= limit);
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 }
 
@@ -983,4 +987,68 @@ TEST_CASE("CBO expression binding rejects physical and opaque roots", "[cbo][cbo
 	SECTION("opaque root") {
 		REQUIRE_THROWS(NativeBindingCursor(memo, expression, MemoPattern::CreateGroupPattern(), budget));
 	}
+}
+
+TEST_CASE("CBO exploration waits for child closure before parent transformation", "[cbo][cbo_exploration_jobs]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto child = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(memo.CopyRepresentativePlan(child));
+	filter->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	NativeRuleRegistry registry;
+	bool parent_ran = false;
+	bool parent_before_child = false;
+	NativeRuleDefinition parent;
+	parent.name = "observe_child_closure";
+	parent.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	parent.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		parent_ran = true;
+		parent_before_child |= context.memo.GetLogicalGroupExpressions(child).size() != 2;
+		return false;
+	};
+	parent.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(parent));
+	registry.RegisterRule(RegistryConstantRule("child_alternative"));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(child).size() == 2);
+	REQUIRE(parent_ran);
+	REQUIRE_FALSE(parent_before_child);
+}
+
+TEST_CASE("CBO exploration state follows logical epochs and session ownership", "[cbo][cbo_exploration_jobs]") {
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	MemoExplorationRegistry states(memo);
+	MemoExplorationRegistry other(memo);
+	REQUIRE_THROWS(states.SetState(root, ExplorationState::EXPLORED));
+	states.SetState(root, ExplorationState::EXPLORING);
+	states.SetState(expression, ExplorationState::EXPLORING);
+	states.SetState(expression, ExplorationState::EXPLORED);
+	states.SetState(root, ExplorationState::EXPLORED);
+	REQUIRE_THROWS(states.SetState(root, ExplorationState::EXPLORING));
+	REQUIRE(other.GetState(root) == ExplorationState::UNEXPLORED);
+	REQUIRE(other.GetState(expression) == ExplorationState::UNEXPLORED);
+	PhysicalExpressionDescriptor physical;
+	physical.origin = expression;
+	physical.implementation = PhysicalOperatorId(1);
+	REQUIRE(memo.InsertPhysicalExpression(std::move(physical), memo.GetChildGroups(expression)));
+	REQUIRE(states.GetState(root) == ExplorationState::EXPLORED);
+	REQUIRE(states.GetState(expression) == ExplorationState::EXPLORED);
+	memo.InsertEquivalentExpression(root, RuleConstantSnapshot(2, 42), memo.GetChildGroups(expression));
+	REQUIRE(states.GetState(root) == ExplorationState::UNEXPLORED);
+	REQUIRE(states.GetState(expression) == ExplorationState::UNEXPLORED);
+	states.SetState(root, ExplorationState::EXPLORING);
+	states.Clear();
+	REQUIRE(states.GetState(root) == ExplorationState::UNEXPLORED);
 }

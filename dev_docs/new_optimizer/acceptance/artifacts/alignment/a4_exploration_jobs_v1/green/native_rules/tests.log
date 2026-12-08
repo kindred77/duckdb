@@ -1,0 +1,36 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_native_rules]'], workers=1, retry=0, max_retries=0, batch_size=6, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO registered aggregate generation obeys native disabled options at zero quota
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:143
+    [90m140[0m  RegisterNativeAggregateRules(registry);
+    [90m141[0m  SearchBudget budget(*con.context, 0);
+    [90m142[0m  NativeRuleSearch search(optimizer, memo, budget, registry);
+  [31m>[0m [90m143[0m  REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+    [90m144[0m  REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+    [90m145[0m  REQUIRE(search.GetCandidateRecords().empty());
+    [90m146[0m  REQUIRE(budget.GetConsumedWork() == 0);
+1 == 0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/6] (0%): CBO registered aggregate alternatives converge and execute with original scans
+[1/6] (16%): CBO registered aggregate alternatives converge and execute with original scans took 0.032s
+[2/6] (33%): CBO registered aggregates preserve semantic barriers took 0.135s
+[3/6] (50%): CBO registered aggregate generation obeys native disabled options at zero quota took 0.135s
+[4/6] (66%): CBO aggregate rules preserve correlated expression scope took 0.059s
+[5/6] (83%): CBO aggregate generation does not expose overflow from rows discarded by the join took 0.049s
+[6/6] (100%): CBO aggregate generation preserves inequality and null-safe join predicates took 0.193s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO aggregate generation does not expose overflow from rows discarded by the join","cpp:duckdb_tests:CBO aggregate generation preserves inequality and null-safe join predicates","cpp:duckdb_tests:CBO aggregate rules preserve correlated expression scope","cpp:duckdb_tests:CBO registered aggregate alternatives converge and execute with original scans","cpp:duckdb_tests:CBO registered aggregate generation obeys native disabled options at zero quota","cpp:duckdb_tests:CBO registered aggregates preserve semantic barriers"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 5 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO registered aggregate generation obeys native disabled options at zero quota"'

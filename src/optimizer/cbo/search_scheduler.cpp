@@ -133,6 +133,7 @@ SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJo
 	auto task = make_uniq<Task>();
 	task->job = std::move(job);
 	auto id = SearchTaskId(tasks.size());
+	task->job->task = id;
 	tasks.push_back(std::move(task));
 	task_index.emplace(key, id);
 	EnqueueReadyTask(id);
