@@ -145,6 +145,11 @@ bool OptimizationContextKey::operator==(const OptimizationContextKey &other) con
 }
 
 namespace {
+bool SamePlanStatistics(const CostContext &left, const CostContext &right) {
+	return SameStatisticsSnapshot(left.statistics, right.statistics) &&
+	       SameStatisticsSnapshot(left.baseline_statistics, right.baseline_statistics);
+}
+
 bool DominatesMemory(const CostEstimate &left, const CostEstimate &right) {
 	if (left.peak_memory_bytes > right.peak_memory_bytes) {
 		return false;
@@ -659,7 +664,8 @@ struct SearchEngine::State {
 
 	bool Dominates(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
 	               bool mandatory) {
-		if (!(left->properties == right->properties) || left->cost.total > right->cost.total ||
+		if (!SamePlanStatistics(*left, *right) || !(left->properties == right->properties) ||
+		    left->cost.total > right->cost.total ||
 		    (left->cost.memory_check_deferred && !right->cost.memory_check_deferred) ||
 		    !DominatesMemory(left->cost, right->cost) ||
 		    (left->cost.memory_is_estimate && !right->cost.memory_is_estimate)) {
@@ -777,7 +783,7 @@ struct SearchEngine::State {
 				if (!reclaimable_children && !incumbent->cost.reclaimable_memory_bytes &&
 				    !incumbent->cost.memory_check_deferred && !lower.memory_check_deferred &&
 				    !lower.reclaimable_memory_bytes && incumbent->properties == properties &&
-				    incumbent->cost.total < lower.total &&
+				    SamePlanStatistics(*incumbent, *plan) && incumbent->cost.total < lower.total &&
 				    incumbent->cost.peak_memory_bytes <= lower.peak_memory_bytes &&
 				    (!incumbent->cost.memory_is_estimate || lower.memory_is_estimate)) {
 					PublishCost(context, plan, lower, true);

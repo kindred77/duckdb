@@ -1,0 +1,30 @@
+[
+  {
+    "path": "build/reldebug/duckdb",
+    "sha256": "bae8cd8a74111c251cc13815b6e05c5308115d16e7e4a3dab79542e5250891f6"
+  },
+  {
+    "path": "build/reldebug/src/libduckdb.so",
+    "sha256": "ccef6d919f38d4c73da0701438283ce7c79c06c50ad3523743e98aa09d59f287"
+  },
+  {
+    "path": "build/reldebug/test/extension/duckdb_tests.duckdb_extension",
+    "sha256": "7e29a0b02baff0869d066f501a3cccd5d1b1a915dc53a3ba51a9e8b7310a6522"
+  },
+  {
+    "path": "build/reldebug/extension/test/test.duckdb_extension",
+    "sha256": "e4ef2b65066810488eadd677d4c87603f700950db610b19bdea482f5e4febe4a"
+  },
+  {
+    "path": "build/reldebug/test/unittest",
+    "sha256": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6"
+  },
+  {
+    "path": "scripts/ci/run_tests.py",
+    "sha256": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b"
+  },
+  {
+    "path": "scripts/ci/test_runner_wrapper.py",
+    "sha256": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+  }
+]

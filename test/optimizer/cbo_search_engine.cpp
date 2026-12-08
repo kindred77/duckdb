@@ -2976,3 +2976,80 @@ TEST_CASE("CBO engine rejects rule services from another memo or budget before w
 	CHECK(foreign.GetOptimizationContextCount(foreign_root) == 0);
 	con.Rollback();
 }
+
+TEST_CASE("CBO frontier preserves complete selected and baseline statistics for parent pricing",
+          "[cbo][cbo_review_r1]") {
+	const auto baseline = GENERATE(false, true);
+	const auto pruning = GENERATE(false, true);
+	const auto only_feasible = GENERATE(false, true);
+	CAPTURE(baseline, pruning, only_feasible);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto child_expression = memo.GetRepresentativeExpressionId(child);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto common = FrameworkStatistics(statistics, child, 7, budget);
+	double exhaustive = std::numeric_limits<double>::max();
+	NativeCostModel model;
+	for (idx_t id = 1; id <= 3; id++) {
+		auto rows = id == 1 ? 1000 : 1;
+		auto varying = FrameworkStatistics(statistics, child, rows, budget);
+		auto leaf = FrameworkLeaf(child_expression, id, id == 1 ? 1 : id == 2 ? 3 : 7);
+		auto input = leaf.cost;
+		leaf.finalize = [=](const CostContext &, SearchBudget &, bool) {
+			FinalizedCandidate result;
+			result.implementation = ImplementationId(id);
+			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+			result.cost = input;
+			result.statistics = baseline ? PlanStatistics {common, varying} : PlanStatistics {varying, common};
+			return optional<FinalizedCandidate>(std::move(result));
+		};
+		provider.candidates.push_back(std::move(leaf));
+		if (!only_feasible || rows <= 10) {
+			CostInput parent_input;
+			parent_input.operation = CostOperation::PASS_THROUGH;
+			parent_input.inputs.resize(1);
+			parent_input.extra_cpu_work = rows;
+			auto cost = model.Estimate(parent_input, {}, {model.Estimate(input, {}, {})});
+			REQUIRE(cost.feasible);
+			exhaustive = MinValue(exhaustive, cost.total);
+		}
+	}
+	auto parent = FrameworkParent(expression, 4, {child});
+	parent.finalize = [=](const CostContext &plan, SearchBudget &, bool) {
+		REQUIRE(plan.children.size() == 1);
+		auto &selected = *plan.children[0];
+		auto rows = (baseline ? selected.baseline_statistics : selected.statistics)->estimated_rows;
+		if (only_feasible && rows > 10) {
+			return optional<FinalizedCandidate>();
+		}
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(4);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.operation = CostOperation::PASS_THROUGH;
+		result.cost.inputs.resize(1);
+		result.cost.extra_cpu_work = rows;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates.push_back(std::move(parent));
+	provider.seeds = {1, 4};
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	REQUIRE(result.best->cost.total == exhaustive);
+	REQUIRE(exhaustive == 4);
+	REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+	auto &frontier = engine.GetOptimizationContext(result.best->children[0]->context).frontier;
+	REQUIRE(frontier.size() == 2);
+	for (const auto &cost : frontier) {
+		REQUIRE(cost->implementation != ImplementationId(3));
+	}
+	con.Rollback();
+}
