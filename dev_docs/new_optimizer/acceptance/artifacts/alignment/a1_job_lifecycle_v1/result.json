@@ -1,0 +1,26 @@
+{
+  "scope": "A1.1 SearchJob ownership and native transformation execution; not complete A1–A4",
+  "base_commit": "5c8981e7f60",
+  "red": {
+    "passed": 0,
+    "failed": 2,
+    "log": "red/tests.log"
+  },
+  "green": {
+    "focused_passed": 13,
+    "cbo_passed": 433,
+    "failed": 0,
+    "skipped": 0,
+    "cbo_seconds": 59
+  },
+  "source_and_test_identities_unchanged": 56,
+  "explicit_runtime_identities_unchanged": 7,
+  "preexisting_work_preserved": true,
+  "driver_formatting_preserved_ast": true,
+  "remaining": [
+    "A1 native read-only views and session ownership contracts",
+    "A2 unified logical/physical Memo and group lifecycle",
+    "A3 OptimizationContext/CostContext, properties and statistics contexts",
+    "A4 Engine, group/expression Job state machines and end-to-end first path"
+  ]
+}

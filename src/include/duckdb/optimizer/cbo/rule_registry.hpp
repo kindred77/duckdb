@@ -106,6 +106,7 @@ public:
 	const vector<NativeRuleTrigger> &GetRuleTriggers() const;
 
 private:
+	class TransformationJob;
 	struct BindingKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};

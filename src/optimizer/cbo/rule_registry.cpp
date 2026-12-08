@@ -177,6 +177,20 @@ bool NativeRuleSearch::ApplyRule(GroupId group, RuleId rule_id) {
 	return true;
 }
 
+class NativeRuleSearch::TransformationJob final : public SearchJob {
+public:
+	TransformationJob(NativeRuleSearch &search, GroupId group, RuleId rule) : search(search), group(group), rule(rule) {
+	}
+	SearchJobResult Execute() override {
+		return search.ApplyRule(group, rule) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
+	}
+
+private:
+	NativeRuleSearch &search;
+	GroupId group;
+	RuleId rule;
+};
+
 SchedulerResult NativeRuleSearch::Explore() {
 	if (failed) {
 		throw InternalException("Cannot resume failed native rule search");
@@ -211,8 +225,8 @@ SchedulerResult NativeRuleSearch::Explore() {
 					if (memo.ResolveGroup(group) != group) {
 						continue;
 					}
-					scheduler.ScheduleTask({SearchTaskType::EXPLORE, g, r, revision},
-					                       [this, group, r]() { return ApplyRule(group, RuleId(r)); });
+					scheduler.ScheduleJob({SearchTaskType::EXPLORE, g, r, revision},
+					                      make_uniq<TransformationJob>(*this, group, RuleId(r)));
 				}
 			}
 			auto result = scheduler.ExecuteTasks();

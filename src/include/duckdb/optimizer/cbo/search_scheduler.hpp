@@ -41,6 +41,22 @@ private:
 enum class SearchTaskType : uint8_t { EXPLORE, IMPLEMENT, OPTIMIZE, ENFORCE, EXTRACT };
 enum class SchedulerResult : uint8_t { COMPLETED, BUDGET_EXHAUSTED };
 
+enum class SearchJobResult : uint8_t { YIELD, COMPLETED };
+
+class SearchJob {
+public:
+	virtual ~SearchJob() = default;
+	SearchJob(const SearchJob &) = delete;
+	SearchJob &operator=(const SearchJob &) = delete;
+	SearchJob(SearchJob &&) = delete;
+	SearchJob &operator=(SearchJob &&) = delete;
+	//! Preserve the job's state while yielding to dependencies or the shared budget.
+	virtual SearchJobResult Execute() = 0;
+
+protected:
+	SearchJob() = default;
+};
+
 struct SearchTaskId : public TypedIndex<SearchTaskId> {
 	using TypedIndex::TypedIndex;
 };
@@ -66,6 +82,8 @@ public:
 	SearchScheduler &operator=(const SearchScheduler &) = delete;
 	SearchScheduler(SearchScheduler &&) = delete;
 	SearchScheduler &operator=(SearchScheduler &&) = delete;
+	//! Own the action until completion; retain only its identity for subsequent waiters.
+	SearchTaskId ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job);
 	//! A callback returns false to yield or wait for newly registered dependencies.
 	SearchTaskId ScheduleTask(SearchTaskKey key, std::function<bool()> callback);
 	//! False means dependency validation exhausted the budget without registering the edge.

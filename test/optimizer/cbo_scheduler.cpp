@@ -16,6 +16,110 @@ static_assert(!std::is_copy_constructible<SearchScheduler>::value && !std::is_co
 static_assert(!std::is_move_constructible<SearchScheduler>::value && !std::is_move_assignable<SearchScheduler>::value,
               "Moving a scheduler must not invalidate callback captures");
 
+namespace {
+struct SearchJobLifetime {
+	explicit SearchJobLifetime(idx_t &destroyed) : destroyed(destroyed) {
+	}
+	~SearchJobLifetime() {
+		destroyed++;
+	}
+	idx_t &destroyed;
+};
+
+class DependencySearchJob final : public SearchJob {
+public:
+	DependencySearchJob(SearchScheduler &scheduler, SearchTaskId &id, vector<idx_t> &order, idx_t &destroyed)
+	    : scheduler(scheduler), id(id), order(order), destroyed(destroyed) {
+	}
+	~DependencySearchJob() override {
+		destroyed++;
+	}
+	SearchJobResult Execute() override {
+		if (!waiting) {
+			waiting = true;
+			auto child = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, [&]() {
+				order.push_back(1);
+				return true;
+			});
+			if (!scheduler.AddDependency(id, child)) {
+				return SearchJobResult::YIELD;
+			}
+			return SearchJobResult::YIELD;
+		}
+		order.push_back(2);
+		return SearchJobResult::COMPLETED;
+	}
+
+private:
+	SearchScheduler &scheduler;
+	SearchTaskId &id;
+	vector<idx_t> &order;
+	idx_t &destroyed;
+	bool waiting = false;
+};
+} // namespace
+
+TEST_CASE("CBO typed job retains its state while waiting and releases ownership once", "[cbo][cbo_job_lifetime]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 20);
+	SearchTaskId parent;
+	vector<idx_t> order;
+	idx_t destroyed = 0;
+	SearchScheduler scheduler(budget);
+	parent = scheduler.ScheduleJob({SearchTaskType::OPTIMIZE, 0, 0, 0},
+	                               make_uniq<DependencySearchJob>(scheduler, parent, order, destroyed));
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(order == vector<idx_t> {1, 2});
+	REQUIRE(destroyed == 1);
+	auto duplicate = scheduler.ScheduleJob({SearchTaskType::OPTIMIZE, 0, 0, 0},
+	                                       make_uniq<DependencySearchJob>(scheduler, parent, order, destroyed));
+	REQUIRE(duplicate == parent);
+	REQUIRE(destroyed == 2);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(order == vector<idx_t> {1, 2});
+	REQUIRE(destroyed == 2);
+}
+
+TEST_CASE("CBO scheduler releases completed job resources before waking parents", "[cbo][cbo_job_lifetime]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 20);
+	idx_t destroyed = 0;
+	idx_t observed = 0;
+	SearchScheduler scheduler(budget);
+	auto resource = make_shared_ptr<SearchJobLifetime>(destroyed);
+	auto child = scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0}, [resource]() { return true; });
+	resource.reset();
+	auto parent = scheduler.ScheduleTask({SearchTaskType::IMPLEMENT, 0, 0, 0}, [&]() {
+		observed = destroyed;
+		return true;
+	});
+	REQUIRE(scheduler.AddDependency(parent, child));
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(observed == 1);
+	REQUIRE(destroyed == 1);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(destroyed == 1);
+}
+
+TEST_CASE("CBO scheduler releases all job resources after execution failure", "[cbo][cbo_job_lifetime]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 20);
+	idx_t destroyed = 0;
+	SearchScheduler scheduler(budget);
+	auto resource = make_shared_ptr<SearchJobLifetime>(destroyed);
+	scheduler.ScheduleTask({SearchTaskType::EXPLORE, 0, 0, 0},
+	                       [resource]() -> bool { throw InvalidInputException("job action failed"); });
+	scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, [resource]() { return true; });
+	resource.reset();
+	REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("job action failed"));
+	REQUIRE(destroyed == 1);
+	REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("failed"));
+	REQUIRE(destroyed == 1);
+}
+
 TEST_CASE("CBO search shares an exact optional budget across work kinds", "[cbo][cbo_scheduler]") {
 	DuckDB db(nullptr);
 	Connection con(db);
