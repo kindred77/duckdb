@@ -22,9 +22,11 @@ class WireClient {
 public:
 	dbserver::net::Socket socket;
 	uint32_t connection_id = 0;
+	uint32_t server_capabilities = 0;
+	dbserver::proto::MySqlError auth_error;
 	bool deprecate_eof = true;
 	bool Connect(uint16_t port, const std::string &password = "secret", bool eof = true,
-	             const std::string &database = "") {
+	             const std::string &database = "", bool multiple_statements = true) {
 		using namespace dbserver;
 		socket = net::ConnectTcp("127.0.0.1", port, 3000);
 		socket.SetTimeouts(5000, 5000);
@@ -36,8 +38,12 @@ public:
 			return false;
 		}
 		connection_id = handshake.connectionId;
+		server_capabilities = handshake.capabilities;
 		proto::ClientHandshakeResponse response;
 		response.capabilities = proto::kServerCapabilities;
+		if (!multiple_statements) {
+			response.capabilities &= ~proto::kCapabilityMultiStatements;
+		}
 		if (!eof) {
 			response.capabilities &= ~proto::kCapabilityDeprecateEof;
 		}
@@ -52,6 +58,9 @@ public:
 		proto::BuildHandshakeResponsePayload(response, &payload);
 		proto::FrameWriter(socket).Write(payload, sequence);
 		payload = proto::FrameReader(socket, 64 * 1024 * 1024).Read(sequence);
+		if (!payload.empty() && payload[0] == 0xff) {
+			proto::ParseErrorPayload(payload, true, &auth_error);
+		}
 		return !payload.empty() && payload[0] == 0;
 	}
 

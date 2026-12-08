@@ -48,6 +48,8 @@ TEST_CASE("MySQL server authenticates and supports both EOF negotiations", "[mys
 	Fixture fixture;
 	WireClient bad;
 	REQUIRE_FALSE(bad.Connect(fixture.server.BoundPort(), "wrong"));
+	REQUIRE(bad.auth_error.code == 1045);
+	REQUIRE(bad.auth_error.sqlState == "28000");
 	for (bool eof : {false, true}) {
 		WireClient client;
 		REQUIRE(client.Connect(fixture.server.BoundPort(), "secret", eof));
@@ -161,9 +163,51 @@ TEST_CASE("MySQL server slow reader does not block another session and stop join
 	REQUIRE(other.Connect(fixture.server.BoundPort()));
 	slow.Send(3, "SELECT repeat('x', 4096) FROM range(1000000)");
 	WaitActive(fixture.server, slow.connection_id);
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 	REQUIRE(other.Query("SELECT 10")[0].rows[0][0] == "10");
 	fixture.server.Stop();
 	REQUIRE(fixture.server.Snapshots("root").empty());
+}
+
+TEST_CASE("MySQL server honors negotiated statement capabilities and actual status flags", "[mysql_server]") {
+	Fixture fixture;
+	WireClient client;
+	REQUIRE(client.Connect(fixture.server.BoundPort(), "secret", true, "", false));
+	REQUIRE((client.server_capabilities & 0x800) == 0); // TLS is not implemented or advertised.
+	REQUIRE((client.server_capabilities & dbserver::proto::kCapabilityFoundRows) == 0);
+	REQUIRE(client.Query("CREATE TABLE not_created(i INTEGER); SELECT 1")[0].error != 0);
+	REQUIRE(client.Query("SELECT * FROM not_created")[0].error != 0);
+	REQUIRE(client.Query("SELECT 1")[0].status == 2);
+	REQUIRE(client.Query("BEGIN")[0].status == 3);
+	REQUIRE(client.Query("ROLLBACK")[0].status == 2);
+	REQUIRE(client.Query("SET autocommit=0")[0].status == 1);
+	REQUIRE(client.Query("COMMIT")[0].status == 0);
+	REQUIRE(client.Query("SELECT 2")[0].status == 1);
+	REQUIRE(client.Query("SET autocommit=1")[0].status == 2);
+	REQUIRE(client.Query("SET autocommit=2")[0].error != 0);
+	REQUIRE(client.Query("SELECT 3")[0].status == 2);
+}
+
+TEST_CASE("MySQL server exposes actual progress and requires rollback of invalid native transaction",
+          "[mysql_server]") {
+	Fixture fixture;
+	WireClient client, control;
+	REQUIRE(client.Connect(fixture.server.BoundPort()));
+	REQUIRE(control.Connect(fixture.server.BoundPort()));
+	REQUIRE(client.Query("CREATE TABLE bad(i VARCHAR); INSERT INTO bad VALUES ('bad')").back().error == 0);
+	client.Send(3, LONG_QUERY);
+	auto active = WaitActive(fixture.server, client.connection_id);
+	auto list = control.Query("SHOW YIHUDB PROCESSLIST");
+	REQUIRE(list[0].columns.size() == 6);
+	REQUIRE(list[0].columns[5].name == "ProgressPercent");
+	REQUIRE(fixture.server.Snapshots("someone_else").empty());
+	REQUIRE(fixture.server.Cancel("root", client.connection_id, active.generation) == CancelResult::Cancelled);
+	REQUIRE(client.ReadReplies().back().error == 1317);
+	REQUIRE(client.Query("SHOW YIHUDB PROCESSLIST")[0].error == 0);
+	REQUIRE(client.Query("BEGIN; SELECT CAST(i AS INTEGER) FROM bad").back().error != 0);
+	REQUIRE(client.Query("SELECT 1")[0].error != 0);
+	REQUIRE(client.Query("ROLLBACK")[0].error == 0);
+	REQUIRE(client.Query("SELECT 1")[0].rows[0][0] == "1");
 }
 
 TEST_CASE("MySQL server stop releases its listening port", "[mysql_server]") {
@@ -190,4 +234,41 @@ TEST_CASE("MySQL server accepts a row exactly at its logical packet limit", "[my
 	REQUIRE(replies[0].rows[0][0]->size() == 1021);
 	REQUIRE(client.Query("SELECT repeat('x', 1022)")[0].error != 0);
 	REQUIRE(client.Query("SELECT 1")[0].rows[0][0] == "1");
+}
+
+TEST_CASE("MySQL server bounds unauthenticated payloads before allocating their body", "[mysql_server]") {
+	Fixture fixture;
+	auto socket = dbserver::net::ConnectTcp("127.0.0.1", fixture.server.BoundPort(), 1000);
+	socket.SetTimeouts(400, 1000);
+	uint8_t sequence = 0;
+	dbserver::proto::FrameReader(socket, 65536).Read(sequence);
+	uint8_t header[] = {0xff, 0xff, 0xff, 1};
+	socket.WriteAll(header, sizeof(header));
+	bool closed = false;
+	try {
+		char byte;
+		closed = socket.Read(&byte, 1) == 0;
+	} catch (const std::system_error &error) {
+		closed = error.code() != std::make_error_code(std::errc::timed_out);
+	}
+	REQUIRE(closed);
+}
+
+TEST_CASE("MySQL server connection limit releases admission after disconnect", "[mysql_server]") {
+	duckdb::DuckDB database(nullptr);
+	auto options = Fixture::Options(0);
+	options.max_connections = 1;
+	MySqlServer server(database, options);
+	server.Start();
+	WireClient first, rejected;
+	REQUIRE(first.Connect(server.BoundPort()));
+	REQUIRE_FALSE(rejected.Connect(server.BoundPort()));
+	first.socket.Close();
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (!server.Snapshots("root").empty() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	WireClient next;
+	REQUIRE(next.Connect(server.BoundPort()));
+	REQUIRE(next.Query("SELECT 11")[0].rows[0][0] == "11");
 }

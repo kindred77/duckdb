@@ -2,6 +2,7 @@
 import argparse
 import concurrent.futures
 import contextlib
+import functools
 import json
 import os
 import re
@@ -515,7 +516,58 @@ def build_test_command(config: TestRunnerConfig, test_list: str, protocol: bool 
     )
 
 
+@functools.lru_cache(maxsize=1)
+def windows_rss_api():
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    open_process = kernel.OpenProcess
+    open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    open_process.restype = wintypes.HANDLE
+    close_handle = kernel.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+    memory_info = psapi.GetProcessMemoryInfo
+    memory_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD]
+    memory_info.restype = wintypes.BOOL
+    return ctypes, ProcessMemoryCounters, open_process, close_handle, memory_info
+
+
 def get_process_rss_bytes(pid: int):
+    if sys.platform == "win32":
+        try:
+            ctypes, counters_type, open_process, close_handle, memory_info = windows_rss_api()
+            process = open_process(0x0400 | 0x0010, False, pid)  # QUERY_INFORMATION | VM_READ
+            if not process:
+                return None
+            try:
+                counters = counters_type()
+                counters.cb = ctypes.sizeof(counters)
+                if not memory_info(process, ctypes.byref(counters), counters.cb):
+                    return None
+                # Resident working set, not committed/private bytes or virtual address space.
+                return int(counters.WorkingSetSize)
+            finally:
+                close_handle(process)
+        except (AttributeError, OSError, OverflowError, ValueError):
+            return None
+
     if sys.platform.startswith("linux"):
         try:
             with open(f"/proc/{pid}/status", "r", encoding="utf8") as f:

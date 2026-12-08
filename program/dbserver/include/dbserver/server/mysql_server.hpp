@@ -38,6 +38,7 @@ public:
 	void Start();
 	void Stop();
 	uint16_t BoundPort() const;
+	bool Running() const;
 	std::vector<SessionSnapshot> Snapshots(const std::string &user);
 	CancelResult Cancel(const std::string &user, uint32_t connection_id, uint64_t expected_generation = 0);
 

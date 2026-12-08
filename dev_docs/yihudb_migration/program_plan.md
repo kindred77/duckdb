@@ -50,9 +50,9 @@
 
 **Interfaces:** `MySqlServer(DuckDB &, ServerOptions)::Start()/Stop()/BoundPort()`；测试绑定loopback端口0；SessionRegistry持`connection_id`和`query_generation`，控制操作验证用户/当前generation；engine由P2提供，不带旧Engine/远程exchange/Raft。
 
-- [ ] 写`[mysql_server]`真实loopback测试：握手/认证/错误凭据、QUERY/PING/INIT_DB、USE/DATABASE、autocommit/BEGIN/COMMIT/ROLLBACK、双会话隔离、多结果/后部错误、KILL后同连接复用、陈旧generation拒绝、server timeout、断连rollback、慢读者期间另会话可查询；每个测试设有界等待并在失败时join/cleanup。
-- [ ] 运行RED；重构main/dispatcher/registry接P1/P2，能力位只发布已实现合同；USE/SET兼容结构化处理不吞任意SQL；可取消任务不在信号handler做I/O；读取状态位来自真实Connection。
-- [ ] 构建dbserver及bundle，执行`[mysql_server]`与P1/P2控制；检查取消后无悬挂会话/thread，慢客户端内存有界。显式提交P3。
+- [x] 写`[mysql_server]`真实loopback测试：握手/认证/错误凭据、QUERY/PING/INIT_DB、USE/DATABASE、autocommit/BEGIN/COMMIT/ROLLBACK、双会话隔离、多结果/后部错误、KILL后同连接复用、陈旧generation拒绝、server timeout、断连rollback、慢读者期间另会话可查询；每个测试设有界等待并在失败时join/cleanup。
+- [x] 运行RED；重构main/dispatcher/registry接P1/P2，能力位只发布已实现合同；USE/SET兼容结构化处理不吞任意SQL；可取消任务不在信号handler做I/O；读取状态位来自真实Connection。
+- [x] 构建dbserver及bundle，执行`[mysql_server]`与P1/P2控制；检查取消后无悬挂会话/thread，慢客户端内存有界。显式提交P3。
 
 ### P4：vendor和dbclient终端闭环
 

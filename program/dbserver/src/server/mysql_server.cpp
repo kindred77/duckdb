@@ -11,6 +11,7 @@
 #include "duckdb/main/database.hpp"
 
 #include <atomic>
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -115,7 +116,25 @@ public:
 		Send(payload);
 	}
 	void Error(uint16_t code, const std::string &message) {
-		proto::BuildErrorPayload({code, code == 1317 ? "70100" : "HY000", message}, true, &payload);
+		const char *state = "HY000";
+		switch (code) {
+		case 1045:
+			state = "28000";
+			break;
+		case 1049:
+		case 1064:
+			state = "42000";
+			break;
+		case 1047:
+			state = "08S01";
+			break;
+		case 1317:
+			state = "70100";
+			break;
+		default:
+			break;
+		}
+		proto::BuildErrorPayload({code, state, message}, true, &payload);
 		Send(payload);
 	}
 	void TextRow(const std::vector<std::optional<std::string>> &row) {
@@ -259,6 +278,9 @@ public:
 	}
 	uint16_t Port() const {
 		return listener.Port();
+	}
+	bool Running() const {
+		return started && !stopping.load();
 	}
 
 private:
@@ -418,7 +440,9 @@ private:
 		auto scramble = proto::GenerateScramble();
 		proto::BuildHandshakePayload("5.7.0-yihudb-DuckDB", live.id, scramble, &payload);
 		proto::FrameWriter(live.socket).Write(payload, sequence);
-		payload = proto::FrameReader(live.socket, options.max_packet_bytes).Read(sequence);
+		// Authentication has its own small bound, before a native connection or large payload body is allocated.
+		payload =
+		    proto::FrameReader(live.socket, std::min<uint64_t>(options.max_packet_bytes, 64 * 1024)).Read(sequence);
 		proto::ClientHandshakeResponse response;
 		if (!proto::ParseHandshakeResponse(payload, &response) ||
 		    !(response.capabilities & proto::kCapabilityProtocol41))
@@ -520,6 +544,9 @@ void MySqlServer::Stop() {
 }
 uint16_t MySqlServer::BoundPort() const {
 	return impl->Port();
+}
+bool MySqlServer::Running() const {
+	return impl->Running();
 }
 std::vector<SessionSnapshot> MySqlServer::Snapshots(const std::string &user) {
 	return impl->Snapshots(user);

@@ -1,0 +1,75 @@
+{
+  "checkpoint": "extend existing runner RSS getter on Windows, not a new monitor framework",
+  "provider": "scripts/ci/run_tests.py::get_process_rss_bytes -> cached windows_rss_api -> OpenProcess/GetProcessMemoryInfo/CloseHandle",
+  "metric": "current resident WorkingSetSize; sampled peak at50ms in existing runner; not private bytes/commit/virtual size",
+  "source_sha256": {
+    "scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+    "scripts\\ci\\test_run_tests.py": "47a6a5bbe42e2de1853221d389e5949e4a036b24a2b6d7921ad9116f9747aa04"
+  },
+  "red": "native self-process RSS was None on Windows, new resident-page test failed",
+  "green": {
+    "command": "python -m unittest scripts.ci.test_run_tests.WindowsResidentMemoryTest",
+    "passed": 2,
+    "exit_code": 0,
+    "checks": [
+      "positive live RSS responds to16MiB resident-page touch",
+      "invalid PID has no sample"
+    ]
+  },
+  "slow_reader": {
+    "command": "python build/yihudb-migration-release/test/unittest.py --workers 1 --batch-timeout 15 --track-rss-memory 0 \"MySQL server slow reader*\"",
+    "passed": 1,
+    "sampled_peak_mib_rounded": 118,
+    "scope": "whole host/test-bundle/DB/two-client fixture process; logical source1M rows x4096bytes, reader deliberately paused, other session succeeds and Stop joins owners",
+    "limits": "one short controlled case; no standalone server RSS delta or long-term capacity/performance claim"
+  },
+  "invalid_prior_measurement": "0MiB before getter extension was missing data, not an RSS result",
+  "existing_runner_module": {
+    "command": "python -m unittest scripts.ci.test_run_tests",
+    "ran": 124,
+    "passed": 102,
+    "failures": 21,
+    "errors": 1,
+    "exit_code": 1,
+    "all_green": false
+  },
+  "baseline_control": {
+    "run": 22,
+    "failures": 21,
+    "errors": 1,
+    "skips": 0,
+    "same_named_failures": true,
+    "baseline": "pre-change Windows RSS behavior: return None; in-process runner provider patched, no source mutation",
+    "failing_names": [
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_batch_reproducer_uses_runner_and_preserves_context",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_changed_tests_auto_stabilize_reruns_only_added_tests",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_changed_tests_flag_uses_second_list_file",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_changed_tests_large_set_uses_fast_three_total_runs",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_ci_groups_close_when_all_configs_pass",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_fail_require_skip_enabled_fails",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_failed_tests_reproducer_uses_runner_and_preserves_context",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_final_reproducer_includes_every_failure_in_test_list_order",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_final_reproducer_preserves_flags_and_failed_configs",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_final_reproducer_unions_failures_across_exhausted_retries",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_generate_list",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_legacy_runner_invocation_uses_source_directory_and_restores_cwd",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_line_buffering_escapes_unicode_for_non_utf8_streams",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_lost_protocol_process_allows_retry",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_multiple_test_configs_aggregate_failure",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_multiple_test_configs_run_concurrently",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_multiple_test_configs_run_independently",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_multiple_test_configs_share_global_worker_limit",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_next_test_config_starts_only_during_previous_tail",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_retries_failed_fake_job",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_stabilization_failure_fails_config_run",
+      "scripts.ci.test_run_tests.RunTestsScriptTest.test_timeout_warning_continues_and_reports_exact_counts"
+    ]
+  },
+  "preexisting_failure_classes": [
+    "Windows cannot launch POSIX executable-script fixture directly (WinError193)",
+    "POSIX shlex parsing loses Windows path backslashes",
+    "Windows short/long temp path and CRLF expectations",
+    "signal.SIGKILL absent on Windows"
+  ],
+  "scope_ruling": "22 same named preexisting failures reproduced with old Windows getter behavior in process, no source changes; not hidden or fixed here. Native migration batches plus new RSS getter tests pass."
+}
