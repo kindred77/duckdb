@@ -970,6 +970,26 @@
       "original_sha256": "aa0337fd709c698bcf1aba2ee8e64f1b1f4023957c7b64fe0215b233d7da1554",
       "vendored_sha256": "b13f89cebaaaf8740518a8cce9387ed74f34c8404384d3d5e93de9e7c3ebb6a2",
       "reason": "Validate actual builtin compression capabilities including HC-selecting positive LZ4 levels, per-level/bottommost overrides and builtin blob options; custom SST managers remain independent"
+    },
+    "port/win/port_win.h": {
+      "original_sha256": "cb5d23557ae30f75a6c8531b4359fed020b0f003e3ff88a4886f81bb23e9611a",
+      "vendored_sha256": "bbd91c565b3c915bb6f75a8e6ab3e4e36f786a2f4dedf4950a32e553ae171155",
+      "reason": "Central Windows extended UTF8 path normalization with raw classification/name comparison; UTF8 system errors independent of ACP"
+    },
+    "port/win/port_win.cc": {
+      "original_sha256": "47fa39746125471bc5a7d6c4df411758c4614f55bbae8b1630295e9a4f137b4b",
+      "vendored_sha256": "9ddee1d00a68fd80ef53a0509f503215d87792db17951fc769096299d163a4f0",
+      "reason": "Central Windows extended UTF8 path normalization with raw classification/name comparison; UTF8 system errors independent of ACP"
+    },
+    "port/win/env_win.cc": {
+      "original_sha256": "66901f1707cfd2bb162a66934e3366e688d4e9086d758bb7a062ba6325637b14",
+      "vendored_sha256": "16aefee0feb9267cabbbe341b28b06eee94667af00be67815fe08a290120c238",
+      "reason": "Central Windows extended UTF8 path normalization with raw classification/name comparison; UTF8 system errors independent of ACP"
+    },
+    "port/win/io_win.cc": {
+      "original_sha256": "478fe81596659ac14e0fc2bdd0f9dd69a6a669830c15def1020352db7ec1a95c",
+      "vendored_sha256": "3ebc02e8a557ab7963e93a6926c7de7a30e12e60c4d6411c6536a2aecf6fb7d2",
+      "reason": "Central Windows extended UTF8 path normalization with raw classification/name comparison; UTF8 system errors independent of ACP"
     }
   },
   "local_changes": [
@@ -977,6 +997,7 @@
     "Git -text preserves snapshot bytes",
     "Prune CLI/dump/stress tools and test generators from upstream library list; retain core sync-point instrumentation and actual header closure",
     "Canonical relative source paths deduplicated after resolving local include aliases",
-    "Exclude inherited extension-version definitions from the pinned dependency to avoid unrelated whole-library rebuilds"
+    "Exclude inherited extension-version definitions from the pinned dependency to avoid unrelated whole-library rebuilds",
+    "Windows filesystem path normalization preserves long UTF8 paths and uses UTF8 system errors; retain snapshot provenance and CRLF bytes"
   ]
 }

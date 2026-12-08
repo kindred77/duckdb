@@ -1,14 +1,62 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb.hpp"
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "rocksdb/convenience.h"
 #include "rocksdb/db.h"
+#include "rocksdb/file_system.h"
 #include "rocksdb/write_batch.h"
 
 #include <algorithm>
 #include <memory>
 
 using namespace duckdb::rocks_storage;
+
+#ifdef _WIN32
+TEST_CASE("Rocks Windows filesystem supports long UTF8 paths across creation flush and reopen",
+          "[rocks_dependency][rocks_windows]") {
+	duckdb::DuckDB host(nullptr);
+	auto &fs = duckdb::FileSystem::GetFileSystem(*host.instance);
+	auto path = duckdb::TestCreatePath("long-native");
+	fs.CreateDirectory(path);
+	for (uint32_t index = 0; index < 3; ++index) {
+		path = fs.JoinPath(path, std::string(80, char('a' + index)) + "-\xE4\xB8\xAD\xE6\x96\x87");
+		fs.CreateDirectory(path);
+	}
+	path = fs.JoinPath(path, "db");
+	REQUIRE(path.size() > 260);
+	rocksdb::Options options;
+	options.create_if_missing = true;
+	{
+		std::unique_ptr<rocksdb::DB> db;
+		const auto status = rocksdb::DB::Open(options, path, &db);
+		const auto detail = status.ToString();
+		INFO(duckdb::Value::BLOB(reinterpret_cast<const uint8_t *>(detail.data()), detail.size()).ToString());
+		REQUIRE(status.ok());
+		rocksdb::WriteOptions write;
+		write.sync = true;
+		REQUIRE(db->Put(write, "key", "value").ok());
+		REQUIRE(db->Flush(rocksdb::FlushOptions {}).ok());
+	}
+	std::unique_ptr<rocksdb::DB> db;
+	const auto status = rocksdb::DB::Open(options, path, &db);
+	const auto detail = status.ToString();
+	INFO(duckdb::Value::BLOB(reinterpret_cast<const uint8_t *>(detail.data()), detail.size()).ToString());
+	REQUIRE(status.ok());
+	std::string value;
+	REQUIRE(db->Get({}, "key", &value).ok());
+	REQUIRE(value == "value");
+}
+
+TEST_CASE("Rocks Windows system errors produce valid UTF8 independently of the active code page",
+          "[rocks_dependency][rocks_windows]") {
+	const auto missing = duckdb::TestCreatePath("missing-native-error");
+	std::unique_ptr<rocksdb::FSSequentialFile> file;
+	const auto status = rocksdb::Env::Default()->GetFileSystem()->NewSequentialFile(missing, {}, &file, nullptr);
+	REQUIRE_FALSE(status.ok());
+	REQUIRE_NOTHROW(duckdb::Value(status.ToString()));
+}
+#endif
 
 namespace {
 std::unique_ptr<rocksdb::DB> OpenDependency(const std::string &path) {

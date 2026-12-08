@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -25,12 +26,10 @@
 #include "port/port_dirent.h"
 #include "port/sys_time.h"
 
-#ifdef ROCKSDB_WINDOWS_UTF8_FILENAMES
-// utf8 <-> utf16
+// utf8 <-> utf16, also used for system error messages.
 #include <codecvt>
 #include <locale>
 #include <string>
-#endif
 
 #include "logging/logging.h"
 
@@ -40,7 +39,6 @@ const bool kDefaultToAdaptiveMutex = false;
 
 namespace port {
 
-#ifdef ROCKSDB_WINDOWS_UTF8_FILENAMES
 std::string utf16_to_utf8(const std::wstring& utf16) {
   std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>, wchar_t> convert;
   return convert.to_bytes(utf16);
@@ -50,7 +48,38 @@ std::wstring utf8_to_utf16(const std::string& utf8) {
   std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
   return converter.from_bytes(utf8);
 }
-#endif
+
+
+// Windows APIs require normalized absolute extended paths beyond MAX_PATH.
+// Keep this separate from UTF conversion: path classification and directory
+// entry comparisons must not resolve relative names such as "." and "..".
+std::wstring utf8_to_win_path(const std::string& utf8) {
+  auto path = utf8_to_utf16(utf8);
+  std::replace(path.begin(), path.end(), L'/', L'\\');
+  if (path.empty() || path.compare(0, 4, L"\\\\?\\") == 0 ||
+      path.compare(0, 4, L"\\\\.\\") == 0) {
+    return path;
+  }
+  const auto length = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+  if (length == 0) {
+    return path;  // The actual filesystem call reports the path error.
+  }
+  std::wstring absolute(length, L'\0');
+  const auto written =
+      GetFullPathNameW(path.c_str(), length, &absolute[0], nullptr);
+  if (written == 0 || written >= length) {
+    return path;
+  }
+  absolute.resize(written);
+  if (absolute.size() <= 247) {
+    return absolute;
+  }
+  if (absolute.compare(0, 2, L"\\\\") == 0) {
+    return L"\\\\?\\UNC\\" + absolute.substr(2);
+  }
+  return L"\\\\?\\" + absolute;
+}
+
 
 void GetTimeOfDay(TimeVal* tv, struct timezone* /* tz */) {
   std::chrono::microseconds usNow(
