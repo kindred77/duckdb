@@ -1,0 +1,97 @@
+{
+  "date": "2026-12-08",
+  "status": "partial_S3_WAL_checkpoint_not_final_acceptance",
+  "validated_parent": "4ca413ff8a5f93bbaabcc97914dfc303f703246f",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 267.07474309997633
+  },
+  "tests": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "[rocks_base]",
+      "[rocks_chunk]",
+      "[rocks_durability]",
+      "[rocks_transaction]",
+      "[rocks_snapshot]",
+      "[rocks_native_transaction]",
+      "[rocks_wal_fault]",
+      "[mysql_wire]",
+      "[mysql_session]",
+      "[mysql_server]",
+      "[mysql_client]",
+      "[mysql_terminal]",
+      "test/sql/transactions/transaction_errors.test",
+      "test/sql/transactions/test_validity_append_rollback.test",
+      "test/parquet/legacy_lz4.test",
+      "test/parquet/test_parquet_reader_compression.test",
+      "test/parquet/lz4_shared_dependency.test",
+      "test/sql/storage/wal/wal_fsync_failure.test",
+      "test/sql/settings/allowed_directories_atomic_update.test",
+      "test/sql/logging/file_system_logging_attach.test"
+    ],
+    "exit_code": 0,
+    "passed": 120,
+    "skipped": 0
+  },
+  "raw_path": ".superpowers/sdd/storage_s2_s3/runs/s3-wal-windows-green-data",
+  "proof_state_legend": {
+    "1": "COMMITTED",
+    "2": "REJECTED",
+    "3": "UNKNOWN"
+  },
+  "proofs": {
+    "wal-native-proof.csv": [
+      {
+        "transaction_id": "1",
+        "recovered_state": "1",
+        "commit_version": "1",
+        "blocked_appends": "0",
+        "durable_sync_errors": "1"
+      }
+    ],
+    "wal-after-proof.csv": [
+      {
+        "transaction_id": "2",
+        "recovered_state": "1",
+        "commit_version": "2",
+        "blocked_appends": "0",
+        "durable_sync_errors": "1"
+      }
+    ],
+    "wal-before-proof.csv": [
+      {
+        "transaction_id": "2",
+        "recovered_state": "2",
+        "commit_version": "0",
+        "blocked_appends": "1",
+        "durable_sync_errors": "0"
+      }
+    ]
+  },
+  "source_sha256_after_validation": {
+    "test/rocksdb/CMakeLists.txt": "682090fae00c2419db9cb246c3ea172b988bed7f5902f8f7ace62f0e9daccf32",
+    "test/rocksdb/test_native_dependency.cpp": "05eb324eb78a59c0bea351b9d5f80229a1d163bc66dfdf64093854c7971f06f1",
+    "third_party/rocksdb/SOURCE_MANIFEST.json": "667f3d04c39961cb7d3c6e5c2b31dbbf0a088f0df388eade7db001258f6e47e5",
+    "third_party/rocksdb/port/win/env_win.cc": "16aefee0feb9267cabbbe341b28b06eee94667af00be67815fe08a290120c238",
+    "third_party/rocksdb/port/win/io_win.cc": "3ebc02e8a557ab7963e93a6926c7de7a30e12e60c4d6411c6536a2aecf6fb7d2",
+    "third_party/rocksdb/port/win/port_win.cc": "9ddee1d00a68fd80ef53a0509f503215d87792db17951fc769096299d163a4f0",
+    "third_party/rocksdb/port/win/port_win.h": "bbd91c565b3c915bb6f75a8e6ab3e4e36f786a2f4dedf4950a32e553ae171155",
+    "test/rocksdb/test_wal_faults.cpp": "f8a2b08e5d25e08dea69759861f312a59c8561bc88f13c15692072cc81c32938"
+  },
+  "provenance": "951 source hashes checked using 7 documented local adaptations; CRLF preserved; upstream pin unchanged",
+  "red_green": "Windows long UTF8 path and actual OS error text RED0/2 -> GREEN4 Windows/WAL cases -> combination120/0",
+  "not_claimed": [
+    "power-loss or process-crash validation",
+    "directory durability completed",
+    "metadata scale audit completed",
+    "S3 complete",
+    "S4 SQL backend registered",
+    "S6 complete"
+  ]
+}

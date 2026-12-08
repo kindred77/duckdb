@@ -397,12 +397,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	};
 	const RowsetCoordinate coordinate {table.table_id, tablet, rowset.rowset_id};
-	auto bases = snapshot.bases.find(coordinate);
-	if (bases != snapshot.bases.end()) {
-		read_bases(bases->second);
-	}
+	read_bases(snapshot.Bases(coordinate));
 	if (overlay) {
-		bases = overlay->bases.find(coordinate);
+		auto bases = overlay->bases.find(coordinate);
 		if (bases != overlay->bases.end()) {
 			read_bases(bases->second);
 		}

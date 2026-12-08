@@ -11,6 +11,8 @@
 
 #include "port/win/io_win.h"
 
+#include <memory>
+
 #include "env_win.h"
 #include "monitoring/iostats_context_imp.h"
 #include "test_util/sync_point.h"
@@ -38,16 +40,16 @@ inline bool IsAligned(size_t alignment, const void* ptr) {
 
 std::string GetWindowsErrSz(DWORD err) {
   std::string Err;
-  LPSTR lpMsgBuf = nullptr;
-  FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                     FORMAT_MESSAGE_IGNORE_INSERTS,
-                 NULL, err,
-                 0,  // Default language
-                 reinterpret_cast<LPSTR>(&lpMsgBuf), 0, NULL);
-
-  if (lpMsgBuf) {
-    Err = lpMsgBuf;
-    LocalFree(lpMsgBuf);
+  LPWSTR lpMsgBuf = nullptr;
+  const auto length =
+      FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                         FORMAT_MESSAGE_IGNORE_INSERTS,
+                     NULL, err, 0, reinterpret_cast<LPWSTR>(&lpMsgBuf), 0, NULL);
+  std::unique_ptr<void, decltype(&LocalFree)> cleanup(lpMsgBuf, LocalFree);
+  if (lpMsgBuf && length > 0) {
+    Err = utf16_to_utf8(std::wstring(lpMsgBuf, length));
+  } else {
+    Err = "Windows error " + std::to_string(err);
   }
   return Err;
 }

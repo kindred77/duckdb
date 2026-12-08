@@ -4,6 +4,82 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Storage rejects a Base manifest that would exceed the decoded snapshot metadata budget",
+          "[rocks_transaction][rocks_metadata_scale]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_metadata_bytes = 8192;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("metadata-manifest"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	auto transaction = domain.Begin();
+	for (int64_t key = 1; key <= 8; ++key) {
+		transaction->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{key, key * 10}});
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+		transaction->FinishStatement();
+	}
+	REQUIRE_THROWS(transaction->PrepareCommit());
+	transaction->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->Rowset(table, 1).row_count == 0);
+}
+
+TEST_CASE("Storage rejects schemas whose decoded metadata cannot fit before publishing them",
+          "[rocks_transaction][rocks_metadata_scale]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_metadata_bytes = 8192;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("metadata-wide"), 1, options);
+	auto definition = Definition();
+	for (uint32_t id = 3; id < 259; ++id) {
+		definition.columns.push_back({id, LogicalType::BIGINT, true});
+	}
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	REQUIRE_THROWS(transaction->CreateTable(definition));
+	REQUIRE_THROWS(transaction->FinishStatement());
+	transaction->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->Tables().empty());
+}
+
+TEST_CASE("Storage snapshot metadata budget applies to accessed objects instead of the entire catalog",
+          "[rocks_snapshot][rocks_metadata_scale]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_metadata_bytes = 8192;
+	StorageDomain domain(fs, manager, TestCreatePath("metadata-scale"), 1, options);
+	vector<TableId> tables;
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		for (idx_t index = 0; index < 16; ++index) {
+			tables.push_back(transaction->CreateTable(Definition(true)));
+		}
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	REQUIRE(old->Tables() == tables);
+	// Neither enumeration nor snapshot capture must fill an all-table metadata cache.
+	REQUIRE(old->Rowset(tables.back(), 2).row_count == 0);
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		transaction->DropTable(tables.front());
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	// Load this table only after DROP: the same native snapshot must still supply it.
+	REQUIRE(old->Table(tables.front()).table_id == tables.front());
+	REQUIRE(old->Rowset(tables.front(), 1).row_count == 0);
+	REQUIRE_THROWS(domain.CaptureSnapshot()->Table(tables.front()));
+}
+
 TEST_CASE("Storage domain captures catalog rowsets and receipt from one durable snapshot and reopens",
           "[rocks_snapshot]") {
 	DuckDB db(nullptr);

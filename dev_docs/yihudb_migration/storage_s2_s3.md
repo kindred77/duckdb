@@ -66,9 +66,25 @@ S3准备阶段检查点：Prepare在提交门外构造完整、有独立owner的
 
 Native facade检查点：RocksTransaction继承原生Transaction，持有同一StorageTransaction；RocksTransactionManager继承原生TransactionManager，以reference_map维护活跃owner，捕获快照和持久提交在manager锁外，完成/回滚释放owner。只读完成走FinishRead，既不发持久ID也不写收据。写事务必须已在原生层登记修改；普通提交复用PrepareCommit/Commit，冲突明确REJECTED，不另写提交协议。错误对象在正式Write前准备好，UNKNOWN携带稳定transaction_id并要求重开查证；此映射尚待真实WAL故障用例验收。Checkpoint只调用已提交native WAL/SST flush，不冒充逻辑Delta折入Base。
 
+WAL故障取证进行中：真实FSWritableFileWrapper在Append前持续返回IOStatus错误，或先执行底层Sync/Fsync成功再返回IOStatus错误；故障保持至native DB关闭以防失败缓冲区在Close时重试成功。首批直接存储测试已输出两份proof.csv：阻断Append的事务重开REJECTED，成功Sync后报告错误的事务重开COMMITTED，均为同一事务ID，并验证Base/Delta/catalog原子可见及UNKNOWN文件保留。这不是进程崩溃/断电证据。
+
+较长的保留现场路径暴露native Windows接入缺口：RocksDB原路径宏只做UTF转换，未处理Windows长路径；系统错误使用FormatMessageA产生本机ACP字节，进而破坏DuckDB的UTF8错误/测试结果合同。新增长中文路径建库/flush/重开及实际NewSequentialFile系统错误UTF8用例，得到明确0通过/2失败（s3-windows-path-red-v3）。早期报告器因非法编码中断及诊断BLOB重载错误均不算行为RED；后者已改成原始字节BLOB诊断，保留原始记录。
+
+复用审计：DuckDB LocalFileSystem已有规范化长路径设计，但vendored RocksDB OS层不能反向依赖宿主；因此扩展其现有RX_FN统一入口，文件路径做GetFullPathNameW及必要extended路径处理，分类和目录项比较单独保留原始UTF转换，避免把相对名、点目录错误改成绝对名。系统消息改用FormatMessageW并复用现有UTF16→UTF8。保留4份vendor源文件原CRLF和固定来源，在SOURCE_MANIFEST.source_changes记录适配；951份来源/覆盖哈希逐项核对通过，不更新上游快照。
+
+构建影响：port_win.h为native Rocks公共平台头，需按真实Ninja依赖闭包重编Windows native库（重型-j8/link2）；这是必要构建，不是full测试的理由。定向验证新Windows边界、两个真实WAL故障、既有Rocks/Shared LZ4/Base/事务及相邻原生控制即可；本批不启动数据库full或sanitizer。
+
+本批构建实际583步/267秒完成；Windows/WAL四项全部通过，随后120项组合回归通过，见[WAL检查点](acceptance/storage_s3_wal_checkpoint.json)。保留现场的三份proof：before-append事务2重开REJECTED/version0且blocked_appends=1；after-durable-sync事务2重开COMMITTED/version2且durable_sync_errors=1；Native manager事务1重开COMMITTED/version1且durable_sync_errors=1，原回调返回UNKNOWN和同一ID。两个故障点的可见状态及Base保留符合合同。此处已补真实native IOStatus错误证据，目录持久化、元数据规模/所有权审计和整体review仍为S3活跃必要门，S4—S6继续按原计划接续。
+
 新增3项原生接口测试RED0/3后转绿；56项存储控制及116项组合回归通过（s3-native-transaction-green、s3-facade-checkpoint-native）。这些测试在真实DuckDB Context/MetaTransaction旁调用manager回调，覆盖只读零写、提交收据、回滚/租约释放、冲突状态、外来owner及漏登记写标志拒绝。尚未注册StorageExtension，也没有宣称普通SQL已通过该后端；真正ATTACH/catalog/SQL接线属于接续S4。当前仍须完成S3的WAL故障、目录持久化/规模预算审计及整体review，再继续S4—S6。
 
 ## 验收记录
+
+元数据规模审计：检索SnapshotCore、StorageSnapshot/Transaction、ReadData、PreparedWriteBatch及DuckDB现有外部catalog入口，确认原生Rocks snapshot已经提供按需读取的一致版本，当前问题来自适配层强制遍历全库。新增16表/8KiB快照预算用例已RED（`s3-metadata-scale-red`），目标是让开启事务和访问单表不依赖全库元数据总量。复用既有native snapshot与有界Reservation，改为按表/tablet惰性加载；枚举只返回有界ID集合，不填充全部对象缓存。快照仍注册提交版本水位，供S6保护尚未惰性读取的历史Base，不能只依靠已加载文件pin。当前未引入FE或第二套元数据权威。
+
+元数据检查点已转绿：16表用例先0通过/1失败；宽表容量用例在建表准入缺失处失败；8个Base文件的manifest用例在Prepare未拒绝处失败。现在按需加载同native snapshot下的表/tablet，按解码对象/校验节点/副本预算计费；建表在分配校验树和私有schema副本前准入，Prepare在发布前校验新增manifest可读容量。原有两个1KiB紧预算fixture改为2KiB，以容纳真实解码schema；PK长度相应300→700、1100→2200，保留值扫描成功/目标副本超限、持久目标不可读拒绝的原断言。提交冲突所需原版本信息在锁外准备为有界fence向量，锁内只读最新权威版本，不重新加载快照缓存。最终源码126项组合通过、0跳过，见[元数据检查点](acceptance/storage_s3_lazy_metadata_checkpoint.json)。测试包装器一次因复用历史日志名而未保存新结果，历史日志未覆盖，改用唯一名称重新取得上述证据；不以丢失结果的执行宣称通过。热点Delta临时内存审计及S2/S3整体review仍活跃。
+
+目录持久化检查点：新增3项 `[rocks_native_durability]` 测试先得到0通过/3失败，接入后与WAL故障及Windows边界共7项通过。通过现有CompositeEnvWrapper包装原生FileSystem的Directory，目录同步同时执行宿主DirectorySync，保留传入Env的线程/时钟与故障注入行为；覆盖Fsync及FsyncWithDirOptions，不将Windows原生空实现当作持久化证明。初始化目录同步失败保留现场；Flush失败阻断新事务，已确认COMMITTED收据不改写。当前源码构建成功，`s3-directory-checkpoint-native` 123项组合回归通过、0跳过。未执行full/sanitizer，未新增真实断电证据。S3元数据规模/临时所有权审计与整体review仍未完成。
 
 原始构建/测试日志保留在本机`.superpowers/sdd/storage_s2_s3/runs/`，小型验收清单在阶段完成时归档到acceptance。当前Windows i9-9900K/D盘SSD，约618GiB可用；独立migration Release build，重型-j8/link2。初始fetch未发现远端新提交，无其他cl/ninja/link进程。
 

@@ -312,6 +312,7 @@ void Crash(const std::string& srcfile, int srcline);
 int GetMaxOpenFiles();
 std::string utf16_to_utf8(const std::wstring& utf16);
 std::wstring utf8_to_utf16(const std::string& utf8);
+std::wstring utf8_to_win_path(const std::string& utf8);
 
 using ThreadId = int;
 
@@ -328,9 +329,10 @@ bool GenerateRfcUuid(std::string* output);
 #ifdef ROCKSDB_WINDOWS_UTF8_FILENAMES
 
 #define RX_FILESTRING std::wstring
-#define RX_FN(a) ROCKSDB_NAMESPACE::port::utf8_to_utf16(a)
+#define RX_RAW_FN(a) ROCKSDB_NAMESPACE::port::utf8_to_utf16(a)
+#define RX_FN(a) ROCKSDB_NAMESPACE::port::utf8_to_win_path(a)
 #define FN_TO_RX(a) ROCKSDB_NAMESPACE::port::utf16_to_utf8(a)
-#define RX_FNCMP(a, b) ::wcscmp(a, RX_FN(b).c_str())
+#define RX_FNCMP(a, b) ::wcscmp(a, RX_RAW_FN(b).c_str())
 #define RX_FNLEN(a) ::wcslen(a)
 
 #define RX_DeleteFile DeleteFileW
@@ -353,6 +355,7 @@ bool GenerateRfcUuid(std::string* output);
 #else
 
 #define RX_FILESTRING std::string
+#define RX_RAW_FN(a) a
 #define RX_FN(a) a
 #define FN_TO_RX(a) a
 #define RX_FNCMP(a, b) strcmp(a, b)

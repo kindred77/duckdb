@@ -1097,7 +1097,7 @@ IOStatus WinFileSystem::GetAbsolutePath(const std::string& db_path,
   // For test compatibility we will consider starting slash as an
   // absolute path
   if ((!db_path.empty() && (db_path[0] == '\\' || db_path[0] == '/')) ||
-      !RX_PathIsRelative(RX_FN(db_path).c_str())) {
+      !RX_PathIsRelative(RX_RAW_FN(db_path).c_str())) {
     *output_path = db_path;
     return IOStatus::OK();
   }
@@ -1186,7 +1186,7 @@ size_t WinFileSystem::GetSectorSize(const std::string& fname) {
   // obtain device handle
   char devicename[7] = "\\\\.\\";
   int erresult = 0;
-  if (RX_PathIsRelative(RX_FN(fname).c_str())) {
+  if (RX_PathIsRelative(RX_RAW_FN(fname).c_str())) {
     RX_FILESTRING rx_current_dir;
     rx_current_dir.resize(MAX_PATH);
     DWORD len = RX_GetCurrentDirectory(MAX_PATH, &rx_current_dir[0]);

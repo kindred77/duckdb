@@ -3,7 +3,10 @@
 #include "duckdb.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/rocksdb/base_file.hpp"
+#include "duckdb/rocksdb/storage_domain.hpp"
 #include "test_helpers.hpp"
+
+#include <atomic>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -35,6 +38,21 @@ class UnsupportedFileSystem : public BaseFileSystem {
 public:
 	string GetName() const override {
 		return "unsupported-directory-sync";
+	}
+};
+
+class DomainFileSystem : public LocalFileSystem {
+public:
+	std::atomic<uint64_t> delta_syncs {0};
+	std::atomic<bool> reject_delta {false};
+	void DirectorySync(Context &context, const string &path) override {
+		if (path.ends_with("/delta") || path.ends_with("\\delta")) {
+			++delta_syncs;
+			if (reject_delta.load()) {
+				throw IOException("Injected host Delta directory sync failure");
+			}
+		}
+		LocalFileSystem::DirectorySync(context, path);
 	}
 };
 } // namespace
@@ -89,4 +107,51 @@ TEST_CASE("Base preparation synchronizes file then directories and rejects durab
 		}
 		REQUIRE_FALSE(fs.FileExists(path));
 	}
+}
+
+TEST_CASE("Storage native WAL and manifest directory sync uses the host durability contract",
+          "[rocks_durability][rocks_native_durability]") {
+	DuckDB db(nullptr);
+	DomainFileSystem observed;
+	BoundFileSystem fs(observed, db.instance->GetContext());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("native-dir"), 1);
+	REQUIRE(observed.delta_syncs.load() > 0);
+	const auto initial = observed.delta_syncs.load();
+	domain.Flush();
+	REQUIRE(observed.delta_syncs.load() >= initial);
+}
+
+TEST_CASE("Storage refuses native initialization when the host cannot durably publish Delta filenames",
+          "[rocks_durability][rocks_native_durability]") {
+	DuckDB db(nullptr);
+	DomainFileSystem observed;
+	BoundFileSystem fs(observed, db.instance->GetContext());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("native-dir-reject");
+	observed.reject_delta = true;
+	REQUIRE_THROWS(StorageDomain(fs, manager, root, 1));
+	REQUIRE(observed.delta_syncs.load() > 0);
+	REQUIRE(fs.FileExists(fs.JoinPath(root, "catalog.identity")));
+}
+
+TEST_CASE("Storage fences a native flush directory durability failure without changing its known receipt",
+          "[rocks_durability][rocks_native_durability]") {
+	DuckDB db(nullptr);
+	DomainFileSystem observed;
+	BoundFileSystem fs(observed, db.instance->GetContext());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("native-dir-flush"), 1);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	transaction->SetCatalogRecord(1, string("durable WAL"));
+	transaction->FinishStatement();
+	auto prepared = transaction->PrepareCommit();
+	const auto outcome = transaction->Commit(*prepared);
+	REQUIRE(outcome.state == CommitState::COMMITTED);
+	observed.reject_delta = true;
+	REQUIRE_THROWS(domain.Flush());
+	REQUIRE(domain.NeedsRecovery());
+	REQUIRE_THROWS(domain.Begin());
+	REQUIRE(domain.ResolveCommit(outcome.transaction_id).state == CommitState::COMMITTED);
 }

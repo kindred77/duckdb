@@ -1,0 +1,75 @@
+{
+  "date": "2026-12-08",
+  "status": "partial_S3_lazy_metadata_checkpoint_not_final_acceptance",
+  "validated_parent": "e47d84d079e621bf6c948f8b9152b45a5287a08e",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 13.438849400030449
+  },
+  "tests": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "[rocks_base]",
+      "[rocks_chunk]",
+      "[rocks_durability]",
+      "[rocks_transaction]",
+      "[rocks_snapshot]",
+      "[rocks_native_transaction]",
+      "[rocks_wal_fault]",
+      "[mysql_wire]",
+      "[mysql_session]",
+      "[mysql_server]",
+      "[mysql_client]",
+      "[mysql_terminal]",
+      "test/sql/transactions/transaction_errors.test",
+      "test/sql/transactions/test_validity_append_rollback.test",
+      "test/parquet/legacy_lz4.test",
+      "test/parquet/test_parquet_reader_compression.test",
+      "test/parquet/lz4_shared_dependency.test",
+      "test/sql/storage/wal/wal_fsync_failure.test",
+      "test/sql/settings/allowed_directories_atomic_update.test",
+      "test/sql/logging/file_system_logging_attach.test"
+    ],
+    "exit_code": 0,
+    "passed": 126,
+    "skipped": 0
+  },
+  "red_green": {
+    "catalog_scale": "s3-metadata-scale-red 0/1 -> lazy metadata green",
+    "wide_schema": "s3-metadata-wide-red 1/1 -> admission before decoded allocation",
+    "manifest_capacity": "s3-manifest-budget-red 2/1 -> prepared publication rejects unreadable manifest",
+    "final_combination": "s3-lazy-metadata-checkpoint-native 126/0, no skipped"
+  },
+  "resource_contract": [
+    "Snapshot metadata cache is loaded per table/tablet from the same native snapshot.",
+    "Decoded schema copies, validation nodes and manifest entries are conservatively reserved.",
+    "Create and prepare reject individually unreadable metadata before publication.",
+    "Private schemas are admitted before validation tree and schema copy allocation.",
+    "Snapshot commit horizons protect not-yet-loaded Base for future S6 reclamation.",
+    "Existing fixed native and snapshot reservations are not an exact process RSS limit."
+  ],
+  "fixture_adjustment": "Two tight metadata fixtures use 2KiB rather than 1KiB to fit the honest decoded schema charge; target keys grow from 300 to700 and1100 to2200 bytes so both original rejection boundaries remain exercised.",
+  "source_sha256_after_validation": {
+    "extension/rocksdb/storage/prepared_batch.hpp": "4fd365b678cdf54cb3c09e27fc819367c1e80f35a62eda782b5b27bfe7ac5740",
+    "extension/rocksdb/storage/storage_data.cpp": "cdbfe2653cf2bcab6dccbf800e9c5eaa93eef4b2a58e67d5a76936d6a7b3d10e",
+    "extension/rocksdb/storage/storage_domain.cpp": "b99107f90ea593faae91d14b7d17e11e8f19fc8d21d62eee077980f675bca4de",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "d4ff6955d65679ca602d2bcfb0e77b24121e48294a33f456bd8b7a55e5cb7f39",
+    "test/rocksdb/test_delta_transaction.cpp": "0406c32880b559604788eb9910cd1932887017398b4e70d20c87f72d2c3fe575",
+    "test/rocksdb/test_domain_metadata.cpp": "21a3b715d2ed97e0e4f03371f4d4bbc58aa6a0a94eaeeecbdaa223c34291cd10"
+  },
+  "not_claimed": [
+    "hot Delta transient-memory audit complete",
+    "S3 whole review complete",
+    "S3 complete",
+    "S4 SQL registration",
+    "S6 complete",
+    "Linux validation",
+    "process crash or power-loss validation",
+    "full or sanitizer run"
+  ]
+}
