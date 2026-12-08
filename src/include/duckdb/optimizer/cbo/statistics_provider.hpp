@@ -73,6 +73,8 @@ public:
 	StatisticsVersion GetVersion();
 	NativeStatisticsView GetGroupStatistics(GroupId group);
 	NativeStatisticsView GetExpressionStatistics(GroupExpressionId expression);
+	NativeStatisticsView GetPlanStatistics(GroupExpressionId expression,
+	                                       const vector<shared_ptr<const NativeStatisticsSnapshot>> &children);
 	bool HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression, idx_t count);
 
 private:
@@ -82,7 +84,8 @@ private:
 		optional_idx version;
 	};
 	void CheckCurrent();
-	NativeStatisticsView DeriveExpression(GroupExpressionId expression, idx_t depth);
+	NativeStatisticsView DeriveExpression(GroupExpressionId expression, idx_t depth,
+	                                      optional_ptr<const vector<NativeStatisticsView>> selected = nullptr);
 	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
 	void CaptureCatalogs();
 

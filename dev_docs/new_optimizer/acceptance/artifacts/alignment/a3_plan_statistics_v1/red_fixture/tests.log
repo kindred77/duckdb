@@ -1,0 +1,97 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_plan_statistics]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO plan statistics reject incomplete or foreign selected inputs
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:775
+    [90m772[0m          inputs.push_back(
+    [90m773[0m              make_shared_ptr<const NativeStatisticsSnapshot>(version, root, provider.GetGroupStatistics(root), budget));
+    [90m774[0m      }
+  [31m>[0m [90m775[0m      REQUIRE_THROWS_MATCHES(provider.GetPlanStatistics(expression, inputs), std::exception,
+    [90m776[0m                             ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+    [90m777[0m      con.Rollback();
+    [90m778[0m  }
+provider.GetPlanStatistics(expression, inputs), std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics"))
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:775
+    [90m772[0m          inputs.push_back(
+    [90m773[0m              make_shared_ptr<const NativeStatisticsSnapshot>(version, root, provider.GetGroupStatistics(root), budget));
+    [90m774[0m      }
+  [31m>[0m [90m775[0m      REQUIRE_THROWS_MATCHES(provider.GetPlanStatistics(expression, inputs), std::exception,
+    [90m776[0m                             ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+    [90m777[0m      con.Rollback();
+    [90m778[0m  }
+provider.GetPlanStatistics(expression, inputs), std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics"))
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:775
+    [90m772[0m          inputs.push_back(
+    [90m773[0m              make_shared_ptr<const NativeStatisticsSnapshot>(version, root, provider.GetGroupStatistics(root), budget));
+    [90m774[0m      }
+  [31m>[0m [90m775[0m      REQUIRE_THROWS_MATCHES(provider.GetPlanStatistics(expression, inputs), std::exception,
+    [90m776[0m                             ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+    [90m777[0m      con.Rollback();
+    [90m778[0m  }
+provider.GetPlanStatistics(expression, inputs), std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics"))
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:775
+    [90m772[0m          inputs.push_back(
+    [90m773[0m              make_shared_ptr<const NativeStatisticsSnapshot>(version, root, provider.GetGroupStatistics(root), budget));
+    [90m774[0m      }
+  [31m>[0m [90m775[0m      REQUIRE_THROWS_MATCHES(provider.GetPlanStatistics(expression, inputs), std::exception,
+    [90m776[0m                             ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+    [90m777[0m      con.Rollback();
+    [90m778[0m  }
+provider.GetPlanStatistics(expression, inputs), std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics"))
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:775
+    [90m772[0m          inputs.push_back(
+    [90m773[0m              make_shared_ptr<const NativeStatisticsSnapshot>(version, root, provider.GetGroupStatistics(root), budget));
+    [90m774[0m      }
+  [31m>[0m [90m775[0m      REQUIRE_THROWS_MATCHES(provider.GetPlanStatistics(expression, inputs), std::exception,
+    [90m776[0m                             ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+    [90m777[0m      con.Rollback();
+    [90m778[0m  }
+provider.GetPlanStatistics(expression, inputs), std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics"))
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO plan statistics use the fixed child snapshots
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:727
+    [90m724[0m  auto expected = RelationStatisticsHelper::ExtractOperatorStats(*logical, *con.context, expected_inputs);
+    [90m725[0m  REQUIRE(expected);
+    [90m726[0m  auto actual = provider.GetPlanStatistics(expression, selected);
+  [31m>[0m [90m727[0m  REQUIRE(actual.relation.cardinality.HasSameRepresentation(expected->cardinality));
+    [90m728[0m  REQUIRE(actual.relation.row_retention.HasSameRepresentation(expected->row_retention));
+    [90m729[0m  REQUIRE(actual.relation.columns.size() == expected->columns.size());
+    [90m730[0m  for (idx_t i = 0; i < expected->columns.size(); i++) {
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:727
+    [90m724[0m  auto expected = RelationStatisticsHelper::ExtractOperatorStats(*logical, *con.context, expected_inputs);
+    [90m725[0m  REQUIRE(expected);
+    [90m726[0m  auto actual = provider.GetPlanStatistics(expression, selected);
+  [31m>[0m [90m727[0m  REQUIRE(actual.relation.cardinality.HasSameRepresentation(expected->cardinality));
+    [90m728[0m  REQUIRE(actual.relation.row_retention.HasSameRepresentation(expected->row_retention));
+    [90m729[0m  REQUIRE(actual.relation.columns.size() == expected->columns.size());
+    [90m730[0m  for (idx_t i = 0; i < expected->columns.size(); i++) {
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:727
+    [90m724[0m  auto expected = RelationStatisticsHelper::ExtractOperatorStats(*logical, *con.context, expected_inputs);
+    [90m725[0m  REQUIRE(expected);
+    [90m726[0m  auto actual = provider.GetPlanStatistics(expression, selected);
+  [31m>[0m [90m727[0m  REQUIRE(actual.relation.cardinality.HasSameRepresentation(expected->cardinality));
+    [90m728[0m  REQUIRE(actual.relation.row_retention.HasSameRepresentation(expected->row_retention));
+    [90m729[0m  REQUIRE(actual.relation.columns.size() == expected->columns.size());
+    [90m730[0m  for (idx_t i = 0; i < expected->columns.size(); i++) {
+false
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 8):
+
+[0/2] (0%): CBO plan statistics use the fixed child snapshots
+[1/2] (50%): CBO plan statistics use the fixed child snapshots took 0.069s
+[2/2] (100%): CBO plan statistics reject incomplete or foreign selected inputs took 0.098s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO plan statistics reject incomplete or foreign selected inputs","cpp:duckdb_tests:CBO plan statistics use the fixed child snapshots"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO plan statistics reject incomplete or foreign selected inputs","cpp:duckdb_tests:CBO plan statistics use the fixed child snapshots"'

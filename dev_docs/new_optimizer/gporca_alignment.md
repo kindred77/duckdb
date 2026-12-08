@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-08。
-- 状态：A0、A1 基础合同已验收；A2 的统一物理 Memo、Group 成员列表和可恢复 Binding 已接入。见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。Group 状态/规则来源、A3 和 A4 仍开放。
+- 状态：A0、A1 基础合同已验收；A2 的统一物理 Memo、Group 成员列表、可恢复 Binding 和逻辑来源已接入；A3 的请求/成本对象、Group 请求注册、输入合同、完整统计快照及固定子统计派生服务已有验收切片。见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。Group/Expression Job 状态、完整计划统计与定价连接、A4 主流程仍开放。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -54,10 +54,12 @@ A0 交付见下，A1 基础合同验收见实施记录；A2–A7 仍为待办，
 ### A1–A3：建立一致的核心数据合同
 
 - [x] 确定原生快照、匹配视图、输出槽和列绑定边界；补齐 Memo/snapshot 稳定拥有关系和 Job 生命周期合同，复用现有只读访问，见 A1 实施记录。可恢复 Binding、统一物理 Memo 和逻辑来源已完成对应 A2 切片；完整生命周期及 Job 接入仍在 A2/A4 推进。
-- [ ] 将 `physical_candidate.*` 的物理实现描述迁入 Memo 的统一生命周期，保留原生构造配方与能力检查；定义 group merge 后规则、统计、属性和优化上下文的失效方式。
-- [ ] 围绕 `search_engine.*`、`properties.*`、`statistics_provider.*` 建立请求、context 和选定子方案关系；覆盖 required relational properties、相关输入、CTE、阶段及版本身份。
-- [ ] 区分选定计划的估计统计、未裁剪/基线统计和语义上界；预计行数下降不能自动授予聚合硬内存额度。缺少可信下界时不执行相应剪枝。
-- [ ] 复用并扩充 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp`、`cbo_properties.cpp`、`cbo_statistics.cpp`、`cbo_cost_search.cpp` 的合同测试。
+- [x] 逻辑/物理描述进入统一 Memo；保留原生配方，完成组成员、合并/回滚、逻辑 epoch 失效和逻辑来源切片。完整生命周期由后续 Job 驱动。
+- [x] 接入 OptimizationContext/CostContext、固定子成本选择、阶段/版本身份及 Group 请求注册；required relational properties、相关/CTE 输入身份已纳入请求键。
+- [x] 冻结完整原生统计，接入固定子快照的原生派生服务；对应合同测试与完整 CBO 回归见 A3.4a/b 实施记录。
+- [ ] 让实际 CostContext 成对拥有 current/baseline 输出统计，在原生定价和子统计需求分解中使用；缺少必要 baseline 时拒绝，不回退代表统计。
+- [ ] 保持估计统计、baseline 和语义上界独立；预计行数下降不能授予聚合硬内存额度，缺少可信下界时不执行相应剪枝。
+- [ ] 随上述接入补齐实际请求/派生/定价、取消及原子发布回归；Group/Expression 状态与物理变换 Job 归 A4 接入。
 
 ### A4：第一条端到端路径
 

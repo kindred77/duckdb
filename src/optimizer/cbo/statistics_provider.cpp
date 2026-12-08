@@ -25,6 +25,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <limits>
 
 namespace duckdb {
@@ -292,6 +293,71 @@ NativeStatisticsView NativeStatisticsProvider::GetExpressionStatistics(GroupExpr
 	return DeriveExpression(expression, 0);
 }
 
+NativeStatisticsView
+NativeStatisticsProvider::GetPlanStatistics(GroupExpressionId expression,
+                                            const vector<shared_ptr<const NativeStatisticsSnapshot>> &children) {
+	const auto current = GetVersion();
+	if (!expression.IsValid() || expression.index >= memo.GetExpressionCount() ||
+	    !memo.IsLogicalExpression(expression)) {
+		throw InvalidInputException("CBO plan statistics require a logical source expression");
+	}
+	const auto &groups = memo.GetChildGroups(expression);
+	const auto &snapshot = memo.GetOperatorSnapshot(expression);
+	if (children.size() != groups.size()) {
+		throw InvalidInputException("CBO plan statistics require every selected child");
+	}
+	vector<NativeStatisticsView> inputs;
+	for (idx_t i = 0; i < children.size(); i++) {
+		budget.RecordMandatoryWork();
+		const auto &child = children[i];
+		if (!child || !(child->version == current) || !child->group.IsValid() ||
+		    child->group.index >= memo.GetGroupCount() ||
+		    memo.ResolveGroup(child->group) != memo.ResolveGroup(groups[i])) {
+			throw InvalidInputException("CBO plan statistics have a foreign or missing child");
+		}
+		auto source = child->CopyStatistics(budget);
+		const auto &bindings = memo.GetOriginalOutputBindings(child->group);
+		const auto &types = snapshot.GetChildOutputTypes()[i];
+		auto mapping = memo.GetGroupSlotMapping(groups[i], child->group, [&]() { budget.RecordMandatoryWork(); });
+		if (!source.relation.MatchesBindings(bindings) || source.columns.size() != bindings.size() ||
+		    mapping.size() != types.size() || source.columns.size() != types.size() ||
+		    !std::isfinite(source.width_bytes) || source.width_bytes < 0 ||
+		    (source.rows.IsValid() && source.rows.GetIndex() != source.GetEstimatedRows())) {
+			throw InvalidInputException("CBO plan statistics have an invalid child layout or estimate");
+		}
+		auto input = source;
+		input.columns.clear();
+		input.relation.columns.clear();
+		vector<idx_t> inverse(mapping.size());
+		for (idx_t slot = 0; slot < mapping.size(); slot++) {
+			budget.RecordMandatoryWork();
+			auto position = mapping[slot];
+			const auto &column = source.columns[position];
+			if (!column.type.EqualsIncludingCollation(types[slot]) ||
+			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
+				throw InvalidInputException("CBO plan statistics change a selected child type");
+			}
+			input.columns.push_back(column);
+			input.relation.columns.push_back(source.relation.columns[position]);
+			inverse[position] = slot;
+		}
+		for (auto &key : input.relation.unique_keys) {
+			for (auto &position : key) {
+				budget.RecordMandatoryWork();
+				if (position >= inverse.size()) {
+					throw InvalidInputException("CBO plan statistics have an invalid selected child key");
+				}
+				position = inverse[position];
+			}
+		}
+		inputs.push_back(std::move(input));
+	}
+	if (inputs.empty()) {
+		return GetExpressionStatistics(expression);
+	}
+	return DeriveExpression(expression, 0, &inputs);
+}
+
 bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression,
                                                       idx_t count) {
 	CheckCurrent();
@@ -360,19 +426,21 @@ NativeStatisticsView NativeStatisticsProvider::DeriveGroup(GroupId group, idx_t 
 	return result;
 }
 
-NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t depth) {
+NativeStatisticsView
+NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t depth,
+                                           optional_ptr<const vector<NativeStatisticsView>> selected) {
 	budget.RecordMandatoryWork();
 	const auto memo_version = memo.GetVersion();
 	if (depth >= 1000) {
 		throw InvalidInputException("CBO statistics exceeded dependency depth limit");
 	}
 	auto found = cache.find(expression.index);
-	if (found != cache.end()) {
+	if (!selected && found != cache.end()) {
 		return found->second->statistics;
 	}
 	auto &snapshot = memo.GetOperatorSnapshot(expression);
 	auto covered_source = memo.GetPartitionedSource(expression);
-	if (covered_source.IsValid()) {
+	if (!selected && covered_source.IsValid()) {
 		auto result = DeriveExpression(covered_source, depth + 1);
 		auto &bindings = snapshot.GetOutputBindings();
 		D_ASSERT(result.relation.columns.size() == bindings.size());
@@ -391,22 +459,28 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 		return result;
 	}
 	auto node = snapshot.CopyOperatorWithoutChildren();
-	vector<NativeStatisticsView> children;
+	vector<NativeStatisticsView> children = selected ? *selected : vector<NativeStatisticsView>();
 	vector<reference<const RelationStats>> child_stats;
 	vector<vector<optional<TableColumnOrigin>>> child_origins;
 	bool known_rows = true;
-	for (auto group : memo.GetChildGroups(expression)) {
-		children.push_back(DeriveGroup(group, depth + 1));
-		known_rows = known_rows && children.back().rows.IsValid();
-		auto representative = memo.GetRepresentativeExpressionId(group);
-		auto entry = cache.at(representative.index);
+	const auto &groups = memo.GetChildGroups(expression);
+	for (idx_t i = 0; i < groups.size(); i++) {
+		auto group = groups[i];
+		if (!selected) {
+			children.push_back(DeriveGroup(group, depth + 1));
+		}
+		known_rows = known_rows && children[i].rows.IsValid();
 		vector<optional<TableColumnOrigin>> origins;
-		if (!entry->origins.empty()) {
-			auto mapping = memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(representative),
-			                                        [&]() { budget.RecordMandatoryWork(); });
-			for (auto position : mapping) {
-				budget.RecordMandatoryWork();
-				origins.push_back(entry->origins[position]);
+		if (!selected) {
+			auto representative = memo.GetRepresentativeExpressionId(group);
+			auto entry = cache.at(representative.index);
+			if (!entry->origins.empty()) {
+				auto mapping = memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(representative),
+				                                        [&]() { budget.RecordMandatoryWork(); });
+				for (auto position : mapping) {
+					budget.RecordMandatoryWork();
+					origins.push_back(entry->origins[position]);
+				}
 			}
 		}
 		child_origins.push_back(std::move(origins));
@@ -592,7 +666,9 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 	if (has_origin) {
 		entry->origins = std::move(origins);
 	}
-	cache.emplace(expression.index, std::move(entry));
+	if (!selected) {
+		cache.emplace(expression.index, std::move(entry));
+	}
 	return result;
 }
 

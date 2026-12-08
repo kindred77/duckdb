@@ -151,3 +151,11 @@ A3.3 合并公共文件系统接口后的集成验证：`b93af526aee` 上完成 
 [新接口浅拷贝桩 RED](acceptance/artifacts/alignment/a3_complete_statistics_v1/red/tests_result.json) 为 0/2，15 个 section 分别暴露别名和遗漏的身份字段；原始补丁保留用于复现。修复后 [25 步构建](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/focused/tests_result.json) 2/2、[完整 CBO](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/cbo/tests_result.json) 465/465，0 失败、0 跳过，85 秒。实际 CBO 编译命令为 C++17、未启用 sanitizer；格式检查通过，58 个源码/测试与 7 个显式运行文件前后指纹一致，原有未提交工作保持。见[本批结果](acceptance/artifacts/alignment/a3_complete_statistics_v1/result.json)。
 
 此切片补齐完整统计值的拥有和身份合同，尚未接入从固定子 CostContext 派生 current/baseline 输出统计；后者及原生定价接入仍为 A3 后续，Engine/Job 主流程仍为 A4。以上不是完整产品门或性能验收。
+
+### A3.4b：固定子统计的原生派生服务
+
+`NativeStatisticsProvider::GetPlanStatistics` 接收固定选定的完整子快照，校验查询/Memo 版本、producer、布局、类型和估计；缺失、空、foreign 或 stale 输入不能替换为代表子计划。按合并前后组坐标重排列及唯一键位置，再交给同一个 `DeriveExpression` 与原生 `RelationStatisticsHelper`。只复制算子及布局载体，不抽取第二棵逻辑子树、不新增估算公式。选定派生不读写该表达式的代表计划缓存；零子节点通过 arity 校验后复用原生叶统计。借用 Catalog origins 仍留在 provider 内，选定路径不伪造完整 population 来源。
+
+首次构建的异常断言宏不符合仓库要求，修正后以原生异常匹配器重建；此编译失败不计功能 RED。[API 桩 RED](acceptance/artifacts/alignment/a3_plan_statistics_v1/red_fixture/tests_result.json) 为 0/2、8 个 section 失败，暴露回退代表统计及未拒绝非法输入。新增合并组列置换用例保留既有坐标语义。最终 [18 步构建](acceptance/artifacts/alignment/a3_plan_statistics_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a3_plan_statistics_v1/green/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a3_plan_statistics_v1/green/cbo/tests_result.json) 468/468，0 失败、0 跳过，112 秒。Projection/Filter/Join 的预期结果直接来自同输入下的原生统计服务；选定与 baseline 两次派生不污染代表统计缓存。58 个源码/测试与 7 个显式运行文件指纹前后一致，格式检查通过；实际 CBO 编译为 C++17、未启用 sanitizer，原有未提交工作保持。见[本批结果](acceptance/artifacts/alignment/a3_plan_statistics_v1/result.json)。
+
+仍需让实际 CostContext 成对持有 current/baseline 输出，并使原生定价消费它们；相关/CTE 专用统计能力未在本节新增。此服务接入不计为完整 A3/A4 或产品门完成。
