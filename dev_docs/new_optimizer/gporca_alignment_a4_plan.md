@@ -72,12 +72,12 @@ A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历�
 
 ## A4.4：抽取、执行与边界门
 
-- [ ] root winner 沿已选 child CostContext 抽取；配方算法、方向、enforcer、统计版本与定价一致。
-- [ ] Scan/Filter/Project/Join + Sort 真实执行，覆盖零/正常预算和原生计划存活期；内部错误不伪装成预算或旧优化器 fallback。
+- [x] root winner 沿已选 child CostContext 抽取；配方算法、方向、enforcer、统计版本与定价一致。实际 winner 构造、排序 enforcer、异常图拒绝及组合路径验证见实施记录。
+- [x] Scan/Filter/Project/Join + Sort 真实执行，覆盖零/正常预算和原生计划存活期；内部错误不伪装成预算或旧优化器 fallback。组合路径与原有错误传播门共同验证，不以单一成功查询证明错误边界。
 - [ ] 新表达式触发探索/实现/优化，重复请求合并等待，环、级别、阶段、预算耗尽和取消均可追踪。
 - [ ] 旧路径已删除的证据与行为回归一起提交；不把清理统一留到 A7。
 
-当前覆盖核对：`cbo_plan_selection.cpp` 的计划存活期测试实际执行所选物理计划三次，覆盖正常预算下的 Join/Sort 和带 Filter 的聚合查询；其中零预算分支只有 Scan/Project 与排序 enforcer。仍须补同一 Scan/Filter/Project/Join/Sort 组合在零及正常预算下的执行、固定所选图和实际 Job 轨迹证据。零预算允许只构造 incumbent，不应伪造未执行的 Job 事件。
+组合路径已补齐：同一带过滤、连接、投影及隐藏排序列的查询在 0/200000 两档预算下，实际构造两个 Scan、一个 Filter、一个 Join、一个 Sort 及 Projection。逐节点检查固定成本图与统计/配方；搜索对象销毁后同一物理根执行三次，比对重复行、NULL、名称和类型。正常预算轨迹包含实际完成的 Main/探索/实现/优化 Job，零预算工作为 0 且无伪造 STARTED。完整 CBO 500/500，见 [执行证据](acceptance/artifacts/alignment/a4_first_native_path_v1/result.json)。
 
 新增取消测试在第二个表达式中中断，第一个表达式已到 EnforcedPropertiesChecked 并让出；轨迹不含 SelfOptimized，未发布任何成本，失败后不可复用。抽取新增三项失败回归，拒绝跨阶段子图及外来 current/baseline 快照；校验所选节点的阶段、完整统计对版本/组/坐标，再使用固定配方。其余组合执行与生命周期审计继续按本节清单验收。
 

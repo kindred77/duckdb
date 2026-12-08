@@ -18,6 +18,8 @@
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 
+#include <algorithm>
+
 using namespace duckdb;
 
 namespace {
@@ -969,4 +971,116 @@ TEST_CASE("CBO extraction rejects mixed stage and statistics selection graphs", 
 	REQUIRE_THROWS_MATCHES(NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder),
 	                       std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection")));
 	con.Rollback();
+}
+
+TEST_CASE("CBO native first path executes fixed scan filter project join and sort graphs", "[cbo][cbo_first_path]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fp_fact(k INTEGER,v INTEGER,p INTEGER); "
+	                          "INSERT INTO fp_fact VALUES(1,10,NULL),(1,20,5),(2,NULL,9),(3,7,NULL),(NULL,9,8); "
+	                          "CREATE TABLE fp_dim(k INTEGER); INSERT INTO fp_dim VALUES(1),(1),(2),(3),(NULL)"));
+	const string sql = "SELECT a.k key_name,a.p+1 value_name FROM fp_fact a JOIN fp_dim b ON a.k=b.k "
+	                   "WHERE a.v>=7 ORDER BY a.k,a.v";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->Collection().Count() == 5);
+	REQUIRE(expected->Collection().GetValue(1, 0).IsNull());
+	REQUIRE(expected->Collection().GetValue(1, 2) == Value::INTEGER(6));
+	for (idx_t limit : {idx_t(0), idx_t(200000)}) {
+		CAPTURE(limit);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		optional_ptr<PhysicalOperator> selected_root;
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			SearchBudget budget(*con.context, limit);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			REQUIRE(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
+			REQUIRE(engine.GetStageResults().size() == 1);
+			REQUIRE(engine.GetStageResults()[0].result.best == result.best);
+			vector<shared_ptr<const CostContext>> pending {result.best};
+			while (!pending.empty()) {
+				auto plan = pending.back();
+				pending.pop_back();
+				REQUIRE(plan->IsExecutable());
+				REQUIRE(plan->key.stage == SearchStageId(0));
+				REQUIRE(plan->key.statistics == statistics.GetVersion());
+				REQUIRE(plan->statistics->version == plan->key.statistics);
+				REQUIRE(plan->baseline_statistics->version == plan->key.statistics);
+				REQUIRE(plan->statistics->group == plan->key.group);
+				REQUIRE(plan->baseline_statistics->group == plan->key.group);
+				REQUIRE(provider.GetRecipe(plan->implementation).expression == plan->expression);
+				for (auto &child : plan->children) {
+					pending.push_back(child);
+				}
+			}
+			vector<SearchTaskType> completed;
+			for (const auto &event : engine.GetJobEvents()) {
+				if (!limit) {
+					REQUIRE(event.type != SearchEventType::STARTED);
+				}
+				if (event.type == SearchEventType::COMPLETED) {
+					completed.push_back(event.key.type);
+				}
+			}
+			if (limit) {
+				for (auto kind : {SearchTaskType::MAIN, SearchTaskType::EXPLORE_GROUP, SearchTaskType::IMPLEMENT_GROUP,
+				                  SearchTaskType::OPTIMIZE, SearchTaskType::OPTIMIZE_EXPRESSION}) {
+					REQUIRE(std::find(completed.begin(), completed.end(), kind) != completed.end());
+				}
+			} else {
+				REQUIRE(budget.GetConsumedWork() == 0);
+			}
+			auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan =
+			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+			selected_root = owner.physical_plan->Root();
+			REQUIRE(SelectedPhysicalCount(*selected_root, PhysicalOperatorType::TABLE_SCAN) == 2);
+			REQUIRE(SelectedPhysicalCount(*selected_root, PhysicalOperatorType::FILTER) == 1);
+			REQUIRE(SelectedPhysicalCount(*selected_root, PhysicalOperatorType::PROJECTION) >= 1);
+			REQUIRE(SelectedPhysicalCount(*selected_root, PhysicalOperatorType::ORDER_BY) == 1);
+			REQUIRE(SelectedPhysicalCount(*selected_root, PhysicalOperatorType::HASH_JOIN) +
+			            SelectedPhysicalCount(*selected_root, PhysicalOperatorType::NESTED_LOOP_JOIN) ==
+			        1);
+		}
+		con.Commit();
+		idx_t collections = 0;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			collections++;
+			REQUIRE(&data.physical_plan->Root() == selected_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 3; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->GetTypes() == expected->GetTypes());
+			REQUIRE(result->GetNames() == expected->GetNames());
+			REQUIRE(result->Collection().Count() == 5);
+			for (idx_t row = 0; row < 5; row++) {
+				for (idx_t col = 0; col < 2; col++) {
+					REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+					                               expected->Collection().GetValue(col, row)));
+				}
+			}
+		}
+		config.get_result_collector = nullptr;
+		REQUIRE(collections == 3);
+	}
 }

@@ -267,3 +267,11 @@ Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶�
 抽取的新增三项异常图回归确实失败：同一 provider/版本下，混入另一阶段的 child 或外来 current/baseline 统计快照仍被接受。[RED](acceptance/artifacts/alignment/a4_stage_boundaries_v1/red/focused/tests.log) 为 10 通过、1 失败，该失败测试内三个 section 均命中。抽取现在先固定有效根阶段，逐节点验证阶段一致，以及完整统计对的版本、组和原始列坐标，随后才校验配方并沿固定 children 构造；没有重新选择 child best 或引入估算逻辑。
 
 最终 [6 步构建](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/focused/tests.log) 11/11、[完整 CBO](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/cbo/tests.log) 499/499，0 失败、0 跳过，121 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_stage_boundaries_v1/result.json)。阶段调度边界由这些证据关闭；同一 Scan/Filter/Project/Join/Sort 组合的零/正常预算执行、A4.2 剩余生命周期审计及最终独立 review 尚未关闭。
+
+### A4.4：第一条原生组合路径的执行证据
+
+新增测试用同一 Scan/Filter/Project/Join/Sort 查询覆盖 0 与 200000 可选预算。查询含隐藏排序列、重复连接键和 NULL 投影；两档均验证实际物理图有两个 TableScan、一个 Filter、Projection、一个所选 Hash/NestedLoopJoin 和一个 OrderBy。每个所选 CostContext 的阶段、current/baseline 版本、组及配方来源一致，再沿该固定图抽取。正常预算有实际完成的 Main、Group exploration、Group implementation、Group optimization 与 Expression optimization 事件；零预算只走已定价 incumbent，不消耗可选工作，也不伪造执行事件。
+
+物理计划安装到原生 prepared statement 后，Memo、Binder、provider 和 Engine 均离开作用域。每档预算随后执行同一物理根三次；结果收集器核对根指针，逐格比较五行两列、NULL、重复值、名称和类型，不通过重新优化代替复用。该新增验证首次通过，没有新增生产代码，也不宣称 RED→GREEN。
+
+[仅测试的 2 步构建](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/build_result.json)成功，[组合专项](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/focused/tests.log) 1/1、[完整 CBO](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/cbo/tests.log) 500/500，0 失败、0 跳过，103 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_first_native_path_v1/result.json)。生命周期失效/合并/回滚清单及最终独立 review 仍须继续核对，不能仅凭这条成功执行路径关闭 A4。
