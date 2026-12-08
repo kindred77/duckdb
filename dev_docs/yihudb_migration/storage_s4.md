@@ -24,6 +24,8 @@
 
 ## 当前状态
 
+I2安全反例：`s4-catalog-decode-red`用原生Serializer生成声明4KiB字符串、只保留长度头的有界MemoryStream，观察到解码器向stream发出超界payload读请求（1而非0），对应代码先分配后ReadData。未做巨量分配实验。该测试当前保留在工作区，修复尚未实施。原生容器Read<vector/map>逐元素读取、不预reserve声明数量，ColumnList复用同一vector路径；现有DeserializationPolicy只有类型/literal许可，没有输入或分配预算。下一步在原生输入/解码公共边界解决，避免专用CreateInfo解析器。I1合并远端CBO后已重新构建，`s4-budget-cbo-merge-green`4通过、0跳过。
+
 I1修复检查点：共享固定读成本已供扫描和底层共同消费；变长目标编码前计算可容纳前缀，扫描只对该专用容量信号同快照缩批，单行超限/损坏/宿主OOM保持拒绝。有效长PK反例RED→GREEN，预算/SQL/过滤/事务/快照组合35通过、0跳过，补无漏重与CBO末批过滤后2项通过。详见[审查与证据](acceptance/storage_s4_review.md)。I2 catalog解码边界仍待修复，S4未完成。
 
 2026-12-09整体审查已完成，结论见[审查与裁决](acceptance/storage_s4_review.md)。两个Important阻塞为扫描目标预算与catalog解码分配前边界检查。已补宽表实际SQL反例：显式PK及隐藏PK均在`s4-budget-red`失败，错误为Storage read metadata exceeds budget；底层共享成本计算接入扫描后`s4-budget-fixed-green`1项（两个section）通过。变长PK同族反例继续取证；catalog解码修复尚未实施。不勾选S4，不以之前60项候选通过关闭阶段。
