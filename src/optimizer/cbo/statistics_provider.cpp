@@ -88,6 +88,41 @@ static vector<NativeColumnStatistics> FreezeSnapshotColumns(const NativeStatisti
 	return result;
 }
 
+static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &statistics, SearchBudget &budget) {
+	auto result = statistics;
+	result.columns = FreezeSnapshotColumns(statistics, budget);
+	for (auto &column : result.relation.columns) {
+		budget.RecordMandatoryWork();
+		if (column.list_stats) {
+			column.list_stats = make_shared_ptr<BaseStatistics>(column.list_stats->Copy());
+		}
+		if (column.base_stats) {
+			column.base_stats = make_shared_ptr<BaseStatistics>(column.base_stats->Copy());
+		}
+		if (column.value_bounds) {
+			column.value_bounds = make_shared_ptr<const BaseStatistics>(column.value_bounds->Copy());
+		}
+	}
+	return result;
+}
+
+static string SerializeSnapshotMetadata(const BaseStatistics &metadata) {
+	MemoryStream stream;
+	BinarySerializer::Serialize(metadata, stream);
+	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
+}
+
+static vector<string> SnapshotRelationMetadata(const RelationStats &statistics, SearchBudget &budget) {
+	vector<string> result;
+	for (auto &column : statistics.columns) {
+		budget.RecordMandatoryWork();
+		result.push_back(column.list_stats ? SerializeSnapshotMetadata(*column.list_stats) : string());
+		result.push_back(column.base_stats ? SerializeSnapshotMetadata(*column.base_stats) : string());
+		result.push_back(column.value_bounds ? SerializeSnapshotMetadata(*column.value_bounds) : string());
+	}
+	return result;
+}
+
 static vector<string> SnapshotMetadata(const vector<NativeColumnStatistics> &columns, SearchBudget &budget) {
 	vector<string> result;
 	for (auto &column : columns) {
@@ -96,9 +131,7 @@ static vector<string> SnapshotMetadata(const vector<NativeColumnStatistics> &col
 			result.emplace_back();
 			continue;
 		}
-		MemoryStream stream;
-		BinarySerializer::Serialize(*column.statistics, stream);
-		result.emplace_back(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
+		result.push_back(SerializeSnapshotMetadata(*column.statistics));
 	}
 	return result;
 }
@@ -108,12 +141,46 @@ static bool SnapshotIndexEqual(optional_idx left, optional_idx right) {
 }
 
 NativeStatisticsSnapshot::NativeStatisticsSnapshot(StatisticsVersion version, GroupId group,
-                                                   const NativeStatisticsView &statistics, SearchBudget &budget)
-    : version(version), group(group), source(statistics.source), rows(statistics.rows),
-      estimated_rows(statistics.GetEstimatedRows()), cardinality(statistics.relation.cardinality),
-      max_cardinality(statistics.relation.max_cardinality), width_bytes(statistics.width_bytes),
-      has_variable_width(statistics.has_variable_width), bindings(SnapshotBindings(statistics, budget)),
-      columns(FreezeSnapshotColumns(statistics, budget)), column_metadata(SnapshotMetadata(columns, budget)) {
+                                                   const NativeStatisticsView &input, SearchBudget &budget)
+    : statistics(FreezeSnapshotView(input, budget)),
+      relation_metadata(SnapshotRelationMetadata(statistics.relation, budget)), version(version), group(group),
+      source(statistics.source), rows(statistics.rows), estimated_rows(statistics.GetEstimatedRows()),
+      cardinality(statistics.relation.cardinality), max_cardinality(statistics.relation.max_cardinality),
+      width_bytes(statistics.width_bytes), has_variable_width(statistics.has_variable_width),
+      bindings(SnapshotBindings(statistics, budget)), columns(statistics.columns),
+      column_metadata(SnapshotMetadata(columns, budget)) {
+}
+
+NativeStatisticsView NativeStatisticsSnapshot::CopyStatistics(SearchBudget &budget) const {
+	budget.RecordMandatoryWork();
+	return FreezeSnapshotView(statistics, budget);
+}
+
+static bool SnapshotIdentifierEqual(const Identifier &left, const Identifier &right) {
+	return left.IsSet() == right.IsSet() && left.GetIdentifierName() == right.GetIdentifierName();
+}
+
+static bool SnapshotDomainEqual(const DistinctCount &left, const DistinctCount &right) {
+	return left.source == right.source && left.distinct_count.HasSameRepresentation(right.distinct_count);
+}
+
+static bool SnapshotRelationEqual(const RelationStats &left, const RelationStats &right) {
+	if (!left.row_retention.HasSameRepresentation(right.row_retention) || left.unique_keys != right.unique_keys ||
+	    left.stats_initialized != right.stats_initialized ||
+	    !SnapshotIdentifierEqual(left.table_name, right.table_name) || left.columns.size() != right.columns.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < left.columns.size(); i++) {
+		auto &a = left.columns[i];
+		auto &b = right.columns[i];
+		if (a.binding != b.binding || !SnapshotDomainEqual(a.total_domain, b.total_domain) ||
+		    !SnapshotDomainEqual(a.current_domain, b.current_domain) ||
+		    !(a.semi_anti_join_domain_evidence == b.semi_anti_join_domain_evidence) ||
+		    !SnapshotIdentifierEqual(a.name, b.name)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 bool NativeStatisticsSnapshot::operator==(const NativeStatisticsSnapshot &other) const {
@@ -122,7 +189,9 @@ bool NativeStatisticsSnapshot::operator==(const NativeStatisticsSnapshot &other)
 	    !cardinality.HasSameRepresentation(other.cardinality) ||
 	    !SnapshotIndexEqual(max_cardinality, other.max_cardinality) || width_bytes != other.width_bytes ||
 	    has_variable_width != other.has_variable_width || bindings != other.bindings ||
-	    columns.size() != other.columns.size() || column_metadata != other.column_metadata) {
+	    columns.size() != other.columns.size() || column_metadata != other.column_metadata ||
+	    relation_metadata != other.relation_metadata ||
+	    !SnapshotRelationEqual(statistics.relation, other.statistics.relation)) {
 		return false;
 	}
 	for (idx_t i = 0; i < columns.size(); i++) {
@@ -139,6 +208,13 @@ hash_t NativeStatisticsSnapshot::HashValue() const {
 	hash = CombineHash(hash, Hash(estimated_rows));
 	for (auto &metadata : column_metadata) {
 		hash = CombineHash(hash, Hash(metadata.c_str(), metadata.size()));
+	}
+	for (auto &metadata : relation_metadata) {
+		hash = CombineHash(hash, Hash(metadata.c_str(), metadata.size()));
+	}
+	for (auto &column : statistics.relation.columns) {
+		hash = CombineHash(hash, Hash(column.total_domain.distinct_count.GetIndex()));
+		hash = CombineHash(hash, Hash(column.current_domain.distinct_count.GetIndex()));
 	}
 	return hash;
 }

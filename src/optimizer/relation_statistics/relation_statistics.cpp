@@ -25,6 +25,11 @@ optional_idx SemiAntiJoinDomainEvidence::GetDomainBound() const {
 	return domain_bound;
 }
 
+bool SemiAntiJoinDomainEvidence::operator==(const SemiAntiJoinDomainEvidence &other) const {
+	return is_unique == other.is_unique && domain_bound.IsValid() == other.domain_bound.IsValid() &&
+	       (!domain_bound.IsValid() || domain_bound.GetIndex() == other.domain_bound.GetIndex());
+}
+
 optional<CardinalityValue> SemiAntiJoinDomainEvidence::GetSupportedDomainSize(CardinalityValue current_domain) const {
 	optional<CardinalityValue> result;
 	if (is_unique) {

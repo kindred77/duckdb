@@ -1,0 +1,25 @@
+{
+  "scope": "Complete immutable native statistics snapshot and value identity; not selected-plan derivation or full product acceptance",
+  "base_commit": "010296c284604f7e86c4558e8c94a9b5017516dc",
+  "red_tests": {
+    "passed": 0,
+    "failed": 2,
+    "failing_sections": 15
+  },
+  "green": {
+    "build_steps": 25,
+    "focused_passed": 2,
+    "cbo_passed": 465,
+    "cbo_skipped": 0,
+    "cbo_seconds": 85,
+    "source_hashes_unchanged": 58,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "original_dirty_paths_preserved": true,
+  "previously_committed_interface_exception": [
+    "dev_docs/new_optimizer/interface_contracts.md"
+  ],
+  "a3_complete": false,
+  "a4_complete": false
+}

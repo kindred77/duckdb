@@ -39,6 +39,11 @@ struct NativeStatisticsView {
 };
 
 struct NativeStatisticsSnapshot {
+private:
+	const NativeStatisticsView statistics;
+	const vector<string> relation_metadata;
+
+public:
 	NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
 	                         SearchBudget &budget);
 	const StatisticsVersion version;
@@ -55,6 +60,7 @@ struct NativeStatisticsSnapshot {
 	const vector<string> column_metadata;
 	bool operator==(const NativeStatisticsSnapshot &other) const;
 	hash_t HashValue() const;
+	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
 };
 
 //! Synchronous query-scoped estimates. No cross-query cache or mutable Memo payload access.

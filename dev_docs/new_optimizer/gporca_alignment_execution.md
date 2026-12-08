@@ -143,3 +143,11 @@ A2 必须区分“逻辑来源＋物理实现/策略＋子组＋必要属性参�
 完整 A3 尚有后续：从具体选定计划派生并冻结 current/baseline 输出统计，接入原生 relational domain、相关/CTE 统计服务和子统计需求分解；不能用 `CostContext.input` 或本节输入快照代替完整计划统计。原生硬内存/语义证明仍独立于估计。A4 仍需真正的 Group/Expression Job 生命周期、Engine 阶段及统一抽取主流程。
 
 A3.3 合并公共文件系统接口后的集成验证：`b93af526aee` 上完成 376 步重建，专项 6/6、完整 CBO 463/463，0 跳过，100 秒；62 个源码/测试及 7 个显式运行文件指纹前后一致，无温控中止。见[集成结果](acceptance/artifacts/alignment/a3_input_statistics_v1/post_merge_fs_v1/result.json)。Rocks 存储未启用，此结果不外推为完整产品门或 A3/A4 完成。
+
+### A3.4a：完整原生统计快照
+
+`NativeStatisticsSnapshot` 私有持有完整 `NativeStatisticsView`，冻结和 `CopyStatistics` 导出均对列元数据以及关系列的 `list_stats`、`base_stats`、`value_bounds` 调用原生深拷贝。域及来源、原始基数表示、保留比例、独立语义上界、唯一键和标签随快照保留；导出对象的修改不能改变快照。关系相等性覆盖这些内容，SEMI/ANTI 证据由原生 `SemiAntiJoinDomainEvidence` 比较自身私有状态，避免按当前估计反推证据。未新增估算公式或统计语义层。
+
+[新接口浅拷贝桩 RED](acceptance/artifacts/alignment/a3_complete_statistics_v1/red/tests_result.json) 为 0/2，15 个 section 分别暴露别名和遗漏的身份字段；原始补丁保留用于复现。修复后 [25 步构建](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/focused/tests_result.json) 2/2、[完整 CBO](acceptance/artifacts/alignment/a3_complete_statistics_v1/green/cbo/tests_result.json) 465/465，0 失败、0 跳过，85 秒。实际 CBO 编译命令为 C++17、未启用 sanitizer；格式检查通过，58 个源码/测试与 7 个显式运行文件前后指纹一致，原有未提交工作保持。见[本批结果](acceptance/artifacts/alignment/a3_complete_statistics_v1/result.json)。
+
+此切片补齐完整统计值的拥有和身份合同，尚未接入从固定子 CostContext 派生 current/baseline 输出统计；后者及原生定价接入仍为 A3 后续，Engine/Job 主流程仍为 A4。以上不是完整产品门或性能验收。

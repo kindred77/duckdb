@@ -1,0 +1,160 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_complete_statistics]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO complete statistics snapshots isolate every native metadata role
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:595
+    [90m592[0m      NumericStats::SetMin(ListStats::GetChildStats(*exported.relation.columns[0].list_stats), Value::INTEGER(7));
+    [90m593[0m  }
+    [90m594[0m  auto copy = frozen.CopyStatistics(budget);
+  [31m>[0m [90m595[0m  REQUIRE(NumericStats::Min(*copy.relation.columns[0].base_stats) == Value::INTEGER(42));
+    [90m596[0m  REQUIRE(NumericStats::Min(*copy.relation.columns[0].value_bounds) == Value::INTEGER(42));
+    [90m597[0m  REQUIRE(NumericStats::Min(ListStats::GetChildStats(*copy.relation.columns[0].list_stats)) == Value::INTEGER(42));
+    [90m598[0m  REQUIRE(NumericStats::Min(*copy.columns[0].statistics) == Value::INTEGER(42));
+7 == 42
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:595
+    [90m592[0m      NumericStats::SetMin(ListStats::GetChildStats(*exported.relation.columns[0].list_stats), Value::INTEGER(7));
+    [90m593[0m  }
+    [90m594[0m  auto copy = frozen.CopyStatistics(budget);
+  [31m>[0m [90m595[0m  REQUIRE(NumericStats::Min(*copy.relation.columns[0].base_stats) == Value::INTEGER(42));
+    [90m596[0m  REQUIRE(NumericStats::Min(*copy.relation.columns[0].value_bounds) == Value::INTEGER(42));
+    [90m597[0m  REQUIRE(NumericStats::Min(ListStats::GetChildStats(*copy.relation.columns[0].list_stats)) == Value::INTEGER(42));
+    [90m598[0m  REQUIRE(NumericStats::Min(*copy.columns[0].statistics) == Value::INTEGER(42));
+7 == 42
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO snapshot identity includes complete relational statistics
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:640
+    [90m637[0m          BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+    [90m638[0m  }
+    [90m639[0m  NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+  [31m>[0m [90m640[0m  REQUIRE_FALSE(before == after);
+    [90m641[0m  NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+    [90m642[0m  REQUIRE(equal == after);
+    [90m643[0m  REQUIRE(equal.HashValue() == after.HashValue());
+!({?} == {?})
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 15):
+
+[0/2] (0%): CBO complete statistics snapshots isolate every native metadata role
+[1/2] (50%): CBO complete statistics snapshots isolate every native metadata role took 0.057s
+[2/2] (100%): CBO snapshot identity includes complete relational statistics took 0.247s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO complete statistics snapshots isolate every native metadata role","cpp:duckdb_tests:CBO snapshot identity includes complete relational statistics"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO complete statistics snapshots isolate every native metadata role","cpp:duckdb_tests:CBO snapshot identity includes complete relational statistics"'
