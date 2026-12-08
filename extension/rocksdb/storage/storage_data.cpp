@@ -3,6 +3,8 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
+#include <cstring>
+
 namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
@@ -62,6 +64,76 @@ struct Life {
 	Order order {};
 };
 
+// Iterator values expire on advancement. Retain encoded pages only for slots
+// still waiting for their final overwrite; superseded owners release immediately.
+class DeferredColumnValues {
+	struct Page {
+		Page(Allocator &allocator, const ColumnPageView &source, idx_t &live_bytes, idx_t id)
+		    : encoded(allocator.Allocate(MaxValue<idx_t>(source.bytes.size(), 1))), view(source),
+		      live_bytes(live_bytes), id(id) {
+			memcpy(encoded.get(), source.bytes.data(), source.bytes.size());
+			view.bytes = std::string_view(reinterpret_cast<const char *>(encoded.get()), source.bytes.size());
+			live_bytes += encoded.GetSize();
+		}
+		~Page() {
+			live_bytes -= encoded.GetSize();
+		}
+		AllocatedData encoded;
+		ColumnPageView view;
+		idx_t &live_bytes;
+		idx_t id;
+	};
+	struct Slot {
+		shared_ptr<Page> page;
+		idx_t source = 0;
+	};
+
+public:
+	DeferredColumnValues(Allocator &allocator, idx_t count, StorageReadMetrics &metrics)
+	    : allocator(allocator), count(count), metrics(metrics) {
+	}
+	void Defer(const ColumnPageView &view, std::span<const ColumnScatterPosition> positions) {
+		if (slots.empty()) {
+			slots.resize(count);
+		}
+		for (const auto &position : positions) {
+			slots[position.target].page.reset();
+		}
+		Require(next_id != UINT64_MAX, "Deferred column page ID exhausted");
+		auto page = make_shared_ptr<Page>(allocator, view, live_bytes, next_id++);
+		metrics.delta_deferred_peak_bytes = MaxValue<uint64_t>(metrics.delta_deferred_peak_bytes, live_bytes);
+		for (const auto &position : positions) {
+			slots[position.target].source = position.source;
+			slots[position.target].page = page;
+		}
+	}
+	template <class CALLBACK>
+	void Finish(CALLBACK &&callback) {
+		std::map<idx_t, vector<ColumnScatterPosition>> groups;
+		for (idx_t index = 0; index < slots.size(); ++index) {
+			if (slots[index].page) {
+				groups[slots[index].page->id].push_back({slots[index].source, index});
+			}
+		}
+		for (const auto &group : groups) {
+			auto page = slots[group.second.front().target].page;
+			callback(page->view, group.second);
+			for (const auto &position : group.second) {
+				slots[position.target].page.reset();
+			}
+		}
+	}
+
+private:
+	Allocator &allocator;
+	idx_t count;
+	StorageReadMetrics &metrics;
+	idx_t next_id = 0;
+	idx_t live_bytes = 0;
+	// Declared last so every Page releases before its live-byte counter dies.
+	vector<Slot> slots;
+};
+
 template <class CALLBACK>
 void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
                 TabletId tablet, const StorageRowsetInfo &rowset, uint32_t column, uint64_t range, KeyDomain domain,
@@ -80,45 +152,17 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		++metrics.delta_records;
 		callback(key, record, private_record);
 	};
-	const bool latest_first = snapshot.domain->options.delta_latest_first;
-	auto visit_private = [&]() {
-		if (!overlay) {
-			return;
-		}
-		const auto begin = overlay->deltas.lower_bound(bounds.lower);
-		auto end = overlay->deltas.lower_bound(bounds.upper);
-		if (latest_first) {
-			while (end != begin) {
-				--end;
-				consume(end->second->key, end->second->record.View(), true);
-			}
-		} else {
-			for (auto found = begin; found != end; ++found) {
-				consume(found->second->key, found->second->record.View(), true);
-			}
-		}
-	};
-	// Private statements are newer than every committed record. Visit newest first
-	// so the existing per-slot order checks skip decoding and copying shadowed values.
-	if (latest_first) {
-		visit_private();
-		iterator->SeekToLast();
-	} else {
-		iterator->SeekToFirst();
-	}
-	while (iterator->Valid()) {
+	for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
 		const auto key = DecodeDeltaKey(iterator->key().ToStringView());
 		Require(key.commit_version <= snapshot.descriptor.commit_version, "Delta exceeds snapshot commit version");
 		consume(key, iterator->value().ToStringView(), false);
-		if (latest_first) {
-			iterator->Prev();
-		} else {
-			iterator->Next();
-		}
 	}
 	Check(iterator->status());
-	if (!latest_first) {
-		visit_private();
+	if (overlay) {
+		for (auto found = overlay->deltas.lower_bound(bounds.lower);
+		     found != overlay->deltas.end() && found->first < bounds.upper; ++found) {
+			consume(found->second->key, found->second->record.View(), true);
+		}
 	}
 }
 
@@ -366,7 +410,12 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	for (auto column : ids) {
 		types.push_back(Column(table, column).type);
 	}
-	const auto bytes_per_row = Add(include_targets ? 256 : 128, ids.size() * 96, metadata.bytes);
+	auto bytes_per_row = Add(include_targets ? 256 : 128, ids.size() * 96, metadata.bytes);
+	if (options.delta_defer_overwrites) {
+		// One column/range is deferred at a time. Cover slot owners, candidate
+		// objects and final grouping nodes; encoded bytes use BufferAllocator.
+		bytes_per_row = Add(bytes_per_row, 384, metadata.bytes);
+	}
 	Require(count <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
 	metadata.Take(count * bytes_per_row);
 	DataChunk staging;
@@ -453,9 +502,21 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 		for (idx_t column = 0; column < ids.size(); ++column) {
 			auto &orders = value_orders[column];
+			DeferredColumnValues deferred(snapshot.domain->manager.GetBufferAllocator(), count, metrics);
+			auto scatter = [&](const ColumnPageView &page, std::span<const ColumnScatterPosition> positions) {
+				Vector decoded(types[column]);
+				DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), decoded,
+				                 options.max_record_bytes);
+				Require(decoded.GetType() == types[column], "Delta column type does not match schema");
+				ScatterStorageColumn(decoded, positions, staging.data[column]);
+				++metrics.delta_decoded_pages;
+				metrics.delta_decoded_bytes += page.decoded_length;
+				metrics.delta_scattered_values += positions.size();
+			};
 			VisitRange(snapshot, overlay, table, tablet, rowset, ids[column], range, KeyDomain::DELTA, metrics,
 			           [&](const DeltaKey &key, const DeltaRecordView &record, bool private_record) {
 				           vector<ColumnScatterPosition> positions;
+				           vector<ColumnScatterPosition> overwrites;
 				           for (idx_t index = 0; index < record.Count(); ++index) {
 					           const auto position = record.Position(index);
 					           const auto ordinal = range * rowset.delta_rows_per_range + position.offset;
@@ -466,23 +527,25 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					           const auto order = RecordOrder(key, position, private_record);
 					           if (lives[slot].active && lives[slot].incarnation == position.incarnation &&
 					               order >= orders[slot]) {
-						           positions.push_back({index, slot});
+						           if (options.delta_defer_overwrites && orders[slot] != Order {}) {
+							           overwrites.push_back({index, slot});
+						           } else {
+							           positions.push_back({index, slot});
+						           }
 						           orders[slot] = order;
 						           value_lives[column][slot] = position.incarnation;
 					           }
 				           }
 				           if (!positions.empty()) {
 					           Require(record.Values().has_value(), "User Delta column has no values");
-					           Vector decoded(types[column]);
-					           DecodeColumnPage(*record.Values(), snapshot.domain->manager.GetBufferAllocator(),
-					                            decoded, options.max_record_bytes);
-					           Require(decoded.GetType() == types[column], "Delta column type does not match schema");
-					           ScatterStorageColumn(decoded, positions, staging.data[column]);
-					           ++metrics.delta_decoded_pages;
-					           metrics.delta_decoded_bytes += record.Values()->decoded_length;
-					           metrics.delta_scattered_values += positions.size();
+					           scatter(*record.Values(), positions);
+				           }
+				           if (!overwrites.empty()) {
+					           Require(record.Values().has_value(), "User Delta column has no values");
+					           deferred.Defer(*record.Values(), overwrites);
 				           }
 			           });
+			deferred.Finish(scatter);
 		}
 	}
 	SelectionVector active(count);
