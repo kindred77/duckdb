@@ -1665,9 +1665,8 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				FinalizedCandidate result;
 				result.cost = cost;
-				auto rows = owner.statistics->GetCardinalityForCost().GetDouble();
-				result.cost.output = CostRelation::FromStatistics(*owner.statistics, rows);
-				result.cost.output.global_rows = rows;
+				result.cost.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
+				auto rows = result.cost.output.global_rows;
 				vector<reference<const DerivedProperties>> properties;
 				for (idx_t i = 0; i < owner.children.size(); i++) {
 					work.Step();
@@ -1675,9 +1674,7 @@ struct NativePhysicalCandidateProvider::State {
 					if (!child || !child->statistics || !child->baseline_statistics) {
 						throw InternalException("Native cost statistics require the selected child pair");
 					}
-					auto input_rows = child->statistics->GetCardinalityForCost().GetDouble();
-					result.cost.inputs[i] = CostRelation::FromStatistics(*child->statistics, input_rows);
-					result.cost.inputs[i].global_rows = input_rows;
+					result.cost.inputs[i] = CostRelation::FromSingleHostStatistics(*child->statistics);
 					result.cost.inputs[i].has_unknown_rows =
 					    result.cost.inputs[i].has_unknown_rows || child->cost.statistics_unknown;
 					result.cost.output.has_unknown_rows =

@@ -1,0 +1,40 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_review_r6]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Native scaled cross product statistics stay intact at finite cost boundaries
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:4592
+    [90m4589[0m  }
+    [90m4590[0m  
+    [90m4591[0m  TEST_CASE("Native scaled cross product statistics stay intact at finite cost boundaries", "[cbo][cbo_review_r6]") {
+  [31m>[0m [90m4592[0m      const auto limit = GENERATE(idx_t(0), idx_t(100000));
+    [90m4593[0m      DuckDB db(nullptr);
+    [90m4594[0m      Connection con(db);
+    [90m4595[0m      con.BeginTransaction();
+{"exception_type":"Not implemented","exception_message":"Memo has no table-in-out scan snapshot trait"}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:4592
+    [90m4589[0m  }
+    [90m4590[0m  
+    [90m4591[0m  TEST_CASE("Native scaled cross product statistics stay intact at finite cost boundaries", "[cbo][cbo_review_r6]") {
+  [31m>[0m [90m4592[0m      const auto limit = GENERATE(idx_t(0), idx_t(100000));
+    [90m4593[0m      DuckDB db(nullptr);
+    [90m4594[0m      Connection con(db);
+    [90m4595[0m      con.BeginTransaction();
+{"exception_type":"Not implemented","exception_message":"Memo has no table-in-out scan snapshot trait"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/1] (0%): Native scaled cross product statistics stay intact at finite cost boundaries
+[1/1] (100%): Native scaled cross product statistics stay intact at finite cost boundaries took 0.050s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native scaled cross product statistics stay intact at finite cost boundaries"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Native scaled cross product statistics stay intact at finite cost boundaries"'

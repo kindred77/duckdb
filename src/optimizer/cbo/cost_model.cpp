@@ -85,7 +85,7 @@ CostRelation CostRelation::FromStatistics(const NativeStatisticsView &statistics
 
 CostRelation CostRelation::FromStatistics(const NativeStatisticsSnapshot &statistics, double local_rows_p) {
 	CostRelation result;
-	result.global_rows = statistics.GetCardinalityForCost().GetDouble();
+	result.global_rows = MinValue(std::numeric_limits<double>::max(), statistics.GetCardinalityForCost().GetDouble());
 	result.local_rows = local_rows_p;
 	result.width_bytes = statistics.width_bytes;
 	result.has_unknown_rows = !statistics.rows.IsValid();

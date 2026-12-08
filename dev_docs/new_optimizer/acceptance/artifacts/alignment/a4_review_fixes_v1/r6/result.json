@@ -1,0 +1,35 @@
+{
+  "review_finding": "R6",
+  "base_commit": "5856bbf0263102547d157d710e79d5c26840460b",
+  "first_fixture": "range table-in/out unsupported snapshot trait encountered before target boundary; retained separately, not finding RED",
+  "red": {
+    "passed": 0,
+    "failed": 1,
+    "budgets": [
+      0,
+      100000
+    ],
+    "fixture": "18 real single-row table scans with source cardinality callback2^60; native cross product derivation unchanged",
+    "cause": "Mandatory native cost rejects infinite double from valid raw scaled product"
+  },
+  "green": {
+    "build_steps": 6,
+    "focused_passed": 1,
+    "cbo_passed": 508,
+    "cbo_skipped": 0,
+    "cbo_seconds": 108,
+    "source_hashes_unchanged": 66,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "scaled_native_statistics_representation_preserved": true,
+  "cost_boundary_saturates_to_finite_double_max": true,
+  "all_native_cost_inputs_and_outputs_finite": true,
+  "downstream_limit_restores_one": true,
+  "no_large_product_execution": true,
+  "original_dirty_preserved": true,
+  "remaining_review_findings": [
+    "R2"
+  ],
+  "a4_complete": false
+}
