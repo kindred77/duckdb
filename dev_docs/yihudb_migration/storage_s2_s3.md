@@ -48,7 +48,7 @@ S3元数据运行时检查点（非S3完成）：StorageDomain实际持有一个
 
 初始事务域RED为4通过/5失败；补元数据与发号后，原有合同/Base等合计34通过、数据运行时3项仍RED。新增5项元数据边界得到4通过/1失败，定位到layout变化错误增加schema version；分开逻辑schema与物理layout版本后，元数据边界及相邻控制35通过。元数据用例单列到test_domain_metadata.cpp，检查点297976fdd5d通过100项组合回归，随后合入远端CBO更新并push到e85c773b040。原3项数据RED已在后续数据检查点重新接入bundle并转绿，见下。
 
-当前资源和实现限制仍属S3活跃工作：Native TransactionManager facade、真实WAL错误的UNKNOWN恢复证据未完成。元数据快照当前有界加载表和默认rowset，需继续校验规模预算与准备阶段资源；提交门内的批次序列化还需改为先准备再校验发布。当前故障失败返回UNKNOWN并阻断域的代码不是故障测试通过的证据。不得将这些未决转入S4/S6或宣布S3验收。
+当前资源和实现限制仍属S3活跃工作：Native TransactionManager facade、真实WAL错误的UNKNOWN恢复证据未完成。元数据快照当前有界加载表和默认rowset，需继续校验规模预算。当前故障失败返回UNKNOWN并阻断域的代码不是故障测试通过的证据。不得将这些未决转入S4/S6或宣布S3验收。
 
 S3数据检查点：Stage直接读取原生Vector，将按列/row range编码的不可变Delta批放入事务私有有序集合；pending语句不参与公开read/lookup，约束检查同时看到pending以拒绝晚重复键。FinishStatement才合并前语句overlay，AbortStatement清除当前语句；晚失败使整个事务失效。scan按范围迭代系统生命周期与投影列，按(commit/statement/piece/operation)选版本并核对incarnation，使用共享codec注册表上的typed scatter，输出拷贝后独立拥有，不按行Get主键索引供数。
 
@@ -57,6 +57,10 @@ S3数据检查点：Stage直接读取原生Vector，将按列/row range编码的
 数据RED进展为11通过/3失败（已合入CBO版本）；接通Delta读写后38通过/1个BASE失败，接通Base后43项存储测试通过。再覆盖两种载体的四类型/二进制字符串PK/输入复用/跨range、同catalog跨表/tablet原子可见性、保守冲突、删除重插和私有Base超限清理。新增跨tablet重复PK用例先RED，修复为表级唯一性后48项通过。新增长PK目标副本预算用例先RED，统一计入read元数据owner的剩余预算后，最终组合109项通过（含协议/原生事务/文件/parquet控制）。原始日志s3-data-checkpoint-native，未运行full/sanitizer，未测Linux/真实进程崩溃/断电。
 
 当前PK唯一性在INSERT约束路径检查表内所有tablet，配合保守table write-version冲突避免并发重复；这有明确O(tablet数)索引检查成本，不冒称已完成路由优化。当前SQL尚未注册该后端；未来S4/tablet路由能力必须在通用元数据/路由合同上减少该成本，不能仅信任调用方传入tablet、让同表重复PK合法。资源仍按已测范围报告，不把固定预留、逻辑写集字节或上述定向回归误称为全进程RSS硬上限。
+
+S3准备阶段检查点：Prepare在提交门外构造完整、有独立owner的native WriteBatch，按实际capacity计入宿主预留；编码与临时工作区均在锁外。复用WriteBatch受保护rep_与原生Iterate定位应用层固定宽度字段，不复制Rocks wire编码、不改951份vendor源码、不const_cast、不修改native标签/sequence头/长度。批次禁用per-key保护字节，WAL校验在正式Write时由native生成；只使用default CF/非timestamp模式。发布门仍读取权威冲突fence并校验schema/table/layout，在已冻结批次中填实际schema/manifest/commit版本后直接Write；不在锁内重编表/PK/Delta/manifest或复制载荷。PreparedCommit::Metrics提供实际批次条数、字节、capacity及活跃预留，不等于RSS峰值。
+
+新增3项准备测试初始全部RED；首轮实现后51通过/1项紧宿主预算仍失败。审计定位到ReserveMemory的小额计数缓存：优先复用BufferPool::TryReserveMemory严格准入，必要时复用原有eviction，再核对完整计数；失败撤回自己申请的增量。未改宿主公共分配策略。转绿52项；随后补已有Base+旧Delta补丁的manifest续写，证明旧Base版本不被重盖成新提交版本。另一个RED揭示PK target可写入但超过metadata读限；Stage现按相同读限拒绝，整个事务失效；metadata Get使用PinnableSlice先校验长度再拷贝。最终组合113项通过，见s3-prepare-checkpoint-native；这仍不是S3最终验收或性能倍数结论。
 
 ## 验收记录
 

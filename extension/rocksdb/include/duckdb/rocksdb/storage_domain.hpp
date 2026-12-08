@@ -88,6 +88,13 @@ public:
 class StorageDomain;
 class StorageTransaction;
 
+struct PreparedCommitMetrics {
+	uint64_t mutation_count;
+	idx_t serialized_bytes;
+	idx_t native_buffer_capacity;
+	idx_t reserved_bytes;
+};
+
 class StorageSnapshot {
 public:
 	explicit StorageSnapshot(StorageDomain &domain);
@@ -115,6 +122,7 @@ public:
 	~PreparedCommit();
 	uint64_t TransactionId() const;
 	const char *RejectionReason() const;
+	PreparedCommitMetrics Metrics() const;
 
 private:
 	friend class StorageTransaction;

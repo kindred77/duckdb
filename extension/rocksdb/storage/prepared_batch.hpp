@@ -1,0 +1,216 @@
+#pragma once
+
+#include "storage_domain_internal.hpp"
+
+namespace duckdb {
+namespace rocks_storage {
+namespace domain_detail {
+
+enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST };
+
+// Native Iterate locates fields in the native encoding; only our fixed-width
+// application fields change. Tags, sequence header and native framing stay intact.
+class PreparedWriteBatch final : public rocksdb::WriteBatch {
+public:
+	PreparedWriteBatch(Reservation &buffer, Reservation &metadata, idx_t stamp_count, idx_t limit)
+	    : rocksdb::WriteBatch(0, limit), buffer(buffer), metadata(metadata), limit(limit) {
+		buffer.Resize(rep_.capacity() + 1);
+		stamps.reserve(stamp_count);
+		Require(stamps.capacity() <= metadata.bytes / sizeof(Stamp), "Prepared stamp capacity exceeds reservation");
+	}
+	void PutRecord(const string &key, std::string_view value) {
+		ReserveRecord(key.size(), value.size());
+		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
+	}
+	void DeleteRecord(const string &key) {
+		ReserveRecord(key.size(), 0);
+		Check(Delete(key));
+	}
+	void AddStamp(bool key, idx_t relative_offset, PublicationField field) {
+		Require(!frozen && Count() > 0 && stamps.size() < stamps.capacity(), "Invalid prepared stamp count");
+		stamps.push_back({Count() - 1, key, relative_offset, field});
+	}
+	void Freeze() {
+		Require(!frozen && GetProtectionBytesPerKey() == 0,
+		        "Prepared batch must use canonical unprotected native records");
+		class Collector final : public rocksdb::WriteBatch::Handler {
+		public:
+			explicit Collector(PreparedWriteBatch &batch) : batch(batch) {
+			}
+			rocksdb::Status PutCF(uint32_t cf, const rocksdb::Slice &key, const rocksdb::Slice &value) override {
+				return Visit(cf, key, value);
+			}
+			rocksdb::Status DeleteCF(uint32_t cf, const rocksdb::Slice &key) override {
+				return Visit(cf, key, {});
+			}
+			rocksdb::Status Visit(uint32_t cf, const rocksdb::Slice &key, const rocksdb::Slice &value) {
+				Require(cf == 0, "Prepared storage batch has an unexpected column family");
+				while (next_stamp < batch.stamps.size() && batch.stamps[next_stamp].record == record) {
+					auto &stamp = batch.stamps[next_stamp++];
+					const auto &part = stamp.key ? key : value;
+					Require(stamp.offset <= part.size() && 8 <= part.size() - stamp.offset,
+					        "Publication stamp is out of bounds");
+					const auto start = uintptr_t(part.data());
+					const auto base = uintptr_t(batch.rep_.data());
+					Require(start >= base && start - base <= batch.rep_.size() &&
+					            part.size() <= batch.rep_.size() - (start - base),
+					        "Native batch slice is not owned");
+					stamp.offset += start - base;
+				}
+				++record;
+				return rocksdb::Status::OK();
+			}
+			PreparedWriteBatch &batch;
+			idx_t record = 0;
+			idx_t next_stamp = 0;
+		};
+		Collector collector(*this);
+		Check(Iterate(&collector));
+		Require(collector.record == Count() && collector.next_stamp == stamps.size(),
+		        "Incomplete prepared publication stamps");
+		frozen = true;
+	}
+	void PublishVersions(const SnapshotDescriptor &descriptor) {
+		Require(frozen, "Storage batch was not prepared");
+		for (const auto &stamp : stamps) {
+			uint64_t value;
+			switch (stamp.field) {
+			case PublicationField::COMMIT:
+				value = descriptor.commit_version;
+				break;
+			case PublicationField::SCHEMA:
+				value = descriptor.schema_version;
+				break;
+			case PublicationField::MANIFEST:
+				value = descriptor.manifest_version;
+				break;
+			default:
+				throw InternalException("Unknown publication field");
+			}
+			detail::StoreStorageUInt<detail::StorageByteOrder::BIG>(
+			    reinterpret_cast<data_ptr_t>(rep_.data() + stamp.offset), value, 8);
+		}
+	}
+	PreparedCommitMetrics Metrics() const {
+		return {Count(), GetDataSize(), rep_.capacity() + 1, buffer.bytes + metadata.bytes};
+	}
+	struct Stamp {
+		uint32_t record;
+		bool key;
+		idx_t offset;
+		PublicationField field;
+	};
+
+private:
+	void ReserveRecord(idx_t key_bytes, idx_t value_bytes) {
+		Require(!frozen, "Cannot append to a prepared batch");
+		const auto upper = Add(limit, 32, UINT64_MAX);
+		const auto needed = Add(GetDataSize(), Add(Add(key_bytes, value_bytes, upper), 16, upper), upper);
+		if (needed > rep_.capacity()) {
+			buffer.Resize(Add(needed, Add(needed, 128, UINT64_MAX), UINT64_MAX));
+			rep_.reserve(needed);
+			Require(rep_.capacity() < buffer.bytes, "Native batch growth exceeds reservation");
+			buffer.Resize(rep_.capacity() + 1);
+		}
+	}
+	Reservation &buffer;
+	Reservation &metadata;
+	idx_t limit;
+	vector<Stamp> stamps;
+	bool frozen = false;
+};
+
+inline idx_t PublicationStampCount(const TransactionCore &core) {
+	const auto limit = core.snapshot->domain->options.max_metadata_bytes / sizeof(PreparedWriteBatch::Stamp);
+	auto count = Add(4, core.finished.tables.size() * 2, limit);
+	count = Add(count, core.finished.deltas.size(), limit);
+	for (const auto &entry : core.finished.bases) {
+		count = Add(count, entry.second.size(), limit);
+	}
+	return count;
+}
+
+inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch) {
+	auto &domain = *core.snapshot->domain;
+	Reservation scratch(domain.manager, 0);
+	auto reserve_scratch = [&](idx_t bytes) {
+		Require(bytes <= domain.options.max_transaction_bytes, "Prepared serialization scratch exceeds budget");
+		scratch.Resize(MaxValue(scratch.bytes, bytes));
+	};
+	for (const auto &entry : core.finished.tables) {
+		const auto key = Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.first);
+		if (entry.second) {
+			reserve_scratch(512 + entry.second->definition.columns.size() * 128 +
+			                entry.second->definition.tablets.size() * 32);
+			batch.PutRecord(key, EncodeTable(*entry.second));
+			if (core.finished.schema_changed) {
+				batch.AddStamp(false, 14, PublicationField::SCHEMA);
+			}
+			batch.AddStamp(false, 22, PublicationField::COMMIT);
+		} else {
+			batch.DeleteRecord(key);
+		}
+	}
+	for (const auto &entry : core.finished.rowsets) {
+		batch.PutRecord(
+		    RowsetKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
+		    EncodeRowset(entry.second));
+	}
+	for (const auto &entry : core.finished.catalog) {
+		const auto key = TaggedKey(KeyDomain::CATALOG, domain.catalog, 'C', entry.first);
+		if (entry.second) {
+			batch.PutRecord(key, *entry.second);
+		} else {
+			batch.DeleteRecord(key);
+		}
+	}
+	for (const auto &entry : core.finished.deltas) {
+		batch.PutRecord(entry.first, entry.second->record.View());
+		batch.AddStamp(true, 59, PublicationField::COMMIT);
+	}
+	for (const auto &entry : core.finished.primary) {
+		if (entry.second) {
+			reserve_scratch(512 + entry.second->identity.encoded_primary_key.size() * 4);
+			batch.PutRecord(entry.first, EncodePrimaryTarget(*entry.second));
+		} else {
+			batch.DeleteRecord(entry.first);
+		}
+	}
+	for (const auto &entry : core.finished.bases) {
+		const auto previous = core.snapshot->bases.find(entry.first);
+		const auto old_count = previous == core.snapshot->bases.end() ? 0 : previous->second.size();
+		reserve_scratch(128 + (old_count + entry.second.size()) * 1024);
+		vector<BaseEntry> bases;
+		if (previous != core.snapshot->bases.end()) {
+			bases = previous->second;
+		}
+		for (auto base : entry.second) {
+			base.commit_version = 0;
+			bases.push_back(std::move(base));
+		}
+		const auto bytes = EncodeManifest(bases);
+		Require(bytes.size() <= domain.options.max_metadata_bytes, "Base manifest exceeds metadata budget");
+		batch.PutRecord(
+		    ManifestKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
+		    bytes);
+		idx_t offset = 10;
+		for (idx_t index = 0; index < bases.size(); ++index) {
+			offset += 4 + EncodeBaseFileRef(bases[index].reference).size() + 32;
+			if (index >= old_count) {
+				batch.AddStamp(false, offset, PublicationField::COMMIT);
+			}
+			offset += 16;
+		}
+	}
+	batch.PutRecord(Key(KeyDomain::CATALOG, domain.catalog), EncodeSnapshot(core.snapshot->descriptor));
+	batch.AddStamp(false, 14, PublicationField::SCHEMA);
+	batch.AddStamp(false, 22, PublicationField::MANIFEST);
+	batch.AddStamp(false, 30, PublicationField::COMMIT);
+	batch.PutRecord(TaggedKey(KeyDomain::COMMIT_RECEIPT, domain.catalog, 'R', core.id), Number(1));
+	batch.AddStamp(false, 0, PublicationField::COMMIT);
+	batch.Freeze();
+}
+
+} // namespace domain_detail
+} // namespace rocks_storage
+} // namespace duckdb
