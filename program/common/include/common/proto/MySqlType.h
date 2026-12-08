@@ -25,6 +25,7 @@ enum class MySqlType : uint8_t {
 	Varchar = 15,
 	Bit = 16,
 	NewDecimal = 246,
+	Blob = 252,
 	VarString = 253,
 	String = 254,
 };
