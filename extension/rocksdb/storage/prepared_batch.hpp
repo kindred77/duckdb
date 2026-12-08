@@ -177,19 +177,20 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		}
 	}
 	for (const auto &entry : core.finished.bases) {
-		const auto previous = core.snapshot->bases.find(entry.first);
-		const auto old_count = previous == core.snapshot->bases.end() ? 0 : previous->second.size();
+		auto previous = core.snapshot->Bases(entry.first);
+		const auto old_count = previous.size();
 		reserve_scratch(128 + (old_count + entry.second.size()) * 1024);
-		vector<BaseEntry> bases;
-		if (previous != core.snapshot->bases.end()) {
-			bases = previous->second;
-		}
+		vector<BaseEntry> bases = std::move(previous);
 		for (auto base : entry.second) {
 			base.commit_version = 0;
 			bases.push_back(std::move(base));
 		}
 		const auto bytes = EncodeManifest(bases);
 		Require(bytes.size() <= domain.options.max_metadata_bytes, "Base manifest exceeds metadata budget");
+		const auto limit = domain.options.max_metadata_bytes;
+		Require(bytes.size() <= limit / 9, "Decoded Base manifest exceeds metadata budget");
+		Add(Add(TableMetadataCost(EncodeTable(core.Table(std::get<0>(entry.first))), limit), 256, limit),
+		    bytes.size() * 9, limit);
 		batch.PutRecord(
 		    ManifestKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
 		    bytes);

@@ -22,6 +22,8 @@ struct PreparedCommit::State {
 	unique_ptr<Reservation> buffer;
 	unique_ptr<Reservation> metadata;
 	unique_ptr<PreparedWriteBatch> batch;
+	vector<std::pair<TableId, CommitVersion>> table_fences;
+	vector<std::pair<RowsetCoordinate, LayoutEpoch>> layout_fences;
 	const char *reason = "";
 	bool consumed = false;
 };
@@ -82,7 +84,7 @@ bool StorageDomain::NeedsRecovery() const {
 }
 bool StorageDomain::IsFilePinned(ObjectId object) const {
 	auto &core = *state->core;
-	std::lock_guard<std::mutex> guard(core.gate);
+	std::lock_guard<std::mutex> guard(core.pins_gate);
 	const auto found = core.pins.find(object);
 	return found != core.pins.end() && !found->second.expired();
 }
@@ -114,12 +116,9 @@ const SnapshotDescriptor &StorageSnapshot::Descriptor() const {
 	return state->core->descriptor;
 }
 vector<TableId> StorageSnapshot::Tables() const {
-	vector<TableId> result;
-	for (const auto &entry : state->core->tables) {
-		result.push_back(entry.first);
-	}
-	return result;
+	return state->core->Tables();
 }
+
 StorageTableInfo StorageSnapshot::Table(TableId table) const {
 	return state->core->Table(table);
 }
@@ -134,11 +133,8 @@ std::optional<string> StorageSnapshot::CatalogRecord(ObjectId object) const {
 vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId table, TabletId tablet, RowsetId rowset) const {
 	Rowset(table, tablet, rowset);
 	vector<BaseFileRef> result;
-	const auto found = state->core->bases.find({table, tablet, rowset});
-	if (found != state->core->bases.end()) {
-		for (const auto &entry : found->second) {
-			result.push_back(entry.reference);
-		}
+	for (const auto &entry : state->core->Bases({table, tablet, rowset})) {
+		result.push_back(entry.reference);
 	}
 	return result;
 }
@@ -178,11 +174,20 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
+		const auto limit = core.snapshot->domain->options.max_metadata_bytes;
+		Require(definition.columns.size() <= limit / 6 && definition.tablets.size() <= limit / 8,
+		        "Storage schema exceeds metadata budget");
+		const auto encoded_size =
+		    Add(42, Add(definition.columns.size() * 6, definition.tablets.size() * 8, limit), limit);
+		const auto metadata_cost =
+		    TableMetadataCost(encoded_size, definition.columns.size(), definition.tablets.size(), limit);
+		// Admit decoded ownership before validation sets and private schema copies allocate.
+		Add(metadata_cost, 256, limit);
+		core.Charge(
+		    Add(metadata_cost, definition.tablets.size() * 256, core.snapshot->domain->options.max_transaction_bytes));
 		ValidateDefinition(definition);
 		const auto id = core.snapshot->domain->Allocate(false);
 		StorageTableInfo table {id, NextVersion(core.snapshot->descriptor.schema_version), 0, definition};
-		core.Charge(Add(EncodeTable(table).size(), 512 + definition.tablets.size() * 256,
-		                core.snapshot->domain->options.max_transaction_bytes));
 		core.pending.tables.emplace(id, std::move(table));
 		core.pending.schema_changed = true;
 		for (auto tablet : definition.tablets) {
@@ -292,7 +297,11 @@ vector<BaseFileRef> StorageTransaction::BaseFiles(TableId table, TabletId tablet
 	Rowset(table, tablet, rowset);
 	vector<BaseFileRef> result;
 	const RowsetCoordinate coordinate {table, tablet, rowset};
-	for (auto entries : {&state->core->snapshot->bases, &state->core->finished.bases}) {
+	const auto committed = state->core->snapshot->Bases(coordinate);
+	for (const auto &entry : committed) {
+		result.push_back(entry.reference);
+	}
+	for (auto entries : {&state->core->finished.bases}) {
 		const auto found = entries->find(coordinate);
 		if (found != entries->end()) {
 			for (const auto &entry : found->second) {
@@ -340,24 +349,18 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	if (current.schema_version != core.snapshot->descriptor.schema_version) {
 		return reject("catalog schema changed");
 	}
-	for (const auto &entry : core.finished.rowsets) {
-		const auto original = core.snapshot->rowsets.find(entry.first);
-		if (original != core.snapshot->rowsets.end()) {
-			const auto latest =
-			    DecodeRowset(domain.GetRequired({}, RowsetKey(domain.catalog, std::get<0>(entry.first),
-			                                                  std::get<1>(entry.first), std::get<2>(entry.first))));
-			if (latest.layout_epoch != original->second.layout_epoch) {
-				return reject("rowset layout changed");
-			}
+	for (const auto &entry : item.layout_fences) {
+		const auto latest =
+		    DecodeRowset(domain.GetRequired({}, RowsetKey(domain.catalog, std::get<0>(entry.first),
+		                                                  std::get<1>(entry.first), std::get<2>(entry.first))));
+		if (latest.layout_epoch != entry.second) {
+			return reject("rowset layout changed");
 		}
 	}
-	for (const auto &entry : core.finished.tables) {
-		const auto original = core.snapshot->tables.find(entry.first);
-		if (original != core.snapshot->tables.end()) {
-			const auto latest = domain.Get({}, Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.first));
-			if (!latest || DecodeTable(*latest).write_version != original->second.write_version) {
-				return reject("table write version changed");
-			}
+	for (const auto &entry : item.table_fences) {
+		const auto latest = domain.Get({}, Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.first));
+		if (!latest || DecodeTable(*latest).write_version != entry.second) {
+			return reject("table write version changed");
 		}
 	}
 	const auto version = NextVersion(current.commit_version);
@@ -406,10 +409,37 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 	try {
 		auto &domain = *core.snapshot->domain;
 		const auto stamps = PublicationStampCount(core);
+		const auto limit = domain.options.max_metadata_bytes;
+		const auto table_width = sizeof(decltype(state->table_fences)::value_type) * 2;
+		const auto layout_width = sizeof(decltype(state->layout_fences)::value_type) * 2;
+		Require(core.finished.tables.size() <= limit / table_width &&
+		            core.finished.rowsets.size() <= limit / layout_width,
+		        "Prepared conflict fences exceed metadata budget");
+		const auto fence_bytes =
+		    Add(core.finished.tables.size() * table_width, core.finished.rowsets.size() * layout_width, limit);
 		const auto metadata_bytes =
-		    Add(128, stamps * sizeof(PreparedWriteBatch::Stamp) * 2, domain.options.max_metadata_bytes);
+		    Add(Add(128, stamps * sizeof(PreparedWriteBatch::Stamp) * 2, limit), fence_bytes, limit);
 		state->buffer = make_uniq<Reservation>(domain.manager, 0);
 		state->metadata = make_uniq<Reservation>(domain.manager, metadata_bytes);
+		state->metadata->Take(fence_bytes);
+		state->table_fences.reserve(core.finished.tables.size());
+		state->layout_fences.reserve(core.finished.rowsets.size());
+		{
+			std::lock_guard<std::recursive_mutex> guard(core.snapshot->metadata_gate);
+			for (const auto &entry : core.finished.tables) {
+				const auto original = core.snapshot->tables.find(entry.first);
+				if (original != core.snapshot->tables.end()) {
+					state->table_fences.emplace_back(entry.first, original->second.write_version);
+				}
+			}
+			for (const auto &entry : core.finished.rowsets) {
+				const auto original = core.snapshot->rowsets.find(entry.first);
+				if (original != core.snapshot->rowsets.end()) {
+					state->layout_fences.emplace_back(entry.first, original->second.layout_epoch);
+				}
+			}
+		}
+
 		state->batch = make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps,
 		                                             domain.options.max_transaction_bytes);
 		BuildPreparedBatch(core, *state->batch);

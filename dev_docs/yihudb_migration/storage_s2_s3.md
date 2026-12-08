@@ -80,6 +80,10 @@ WAL故障取证进行中：真实FSWritableFileWrapper在Append前持续返回IO
 
 ## 验收记录
 
+元数据规模审计：检索SnapshotCore、StorageSnapshot/Transaction、ReadData、PreparedWriteBatch及DuckDB现有外部catalog入口，确认原生Rocks snapshot已经提供按需读取的一致版本，当前问题来自适配层强制遍历全库。新增16表/8KiB快照预算用例已RED（`s3-metadata-scale-red`），目标是让开启事务和访问单表不依赖全库元数据总量。复用既有native snapshot与有界Reservation，改为按表/tablet惰性加载；枚举只返回有界ID集合，不填充全部对象缓存。快照仍注册提交版本水位，供S6保护尚未惰性读取的历史Base，不能只依靠已加载文件pin。当前未引入FE或第二套元数据权威。
+
+元数据检查点已转绿：16表用例先0通过/1失败；宽表容量用例在建表准入缺失处失败；8个Base文件的manifest用例在Prepare未拒绝处失败。现在按需加载同native snapshot下的表/tablet，按解码对象/校验节点/副本预算计费；建表在分配校验树和私有schema副本前准入，Prepare在发布前校验新增manifest可读容量。原有两个1KiB紧预算fixture改为2KiB，以容纳真实解码schema；PK长度相应300→700、1100→2200，保留值扫描成功/目标副本超限、持久目标不可读拒绝的原断言。提交冲突所需原版本信息在锁外准备为有界fence向量，锁内只读最新权威版本，不重新加载快照缓存。最终源码126项组合通过、0跳过，见[元数据检查点](acceptance/storage_s3_lazy_metadata_checkpoint.json)。测试包装器一次因复用历史日志名而未保存新结果，历史日志未覆盖，改用唯一名称重新取得上述证据；不以丢失结果的执行宣称通过。热点Delta临时内存审计及S2/S3整体review仍活跃。
+
 目录持久化检查点：新增3项 `[rocks_native_durability]` 测试先得到0通过/3失败，接入后与WAL故障及Windows边界共7项通过。通过现有CompositeEnvWrapper包装原生FileSystem的Directory，目录同步同时执行宿主DirectorySync，保留传入Env的线程/时钟与故障注入行为；覆盖Fsync及FsyncWithDirOptions，不将Windows原生空实现当作持久化证明。初始化目录同步失败保留现场；Flush失败阻断新事务，已确认COMMITTED收据不改写。当前源码构建成功，`s3-directory-checkpoint-native` 123项组合回归通过、0跳过。未执行full/sanitizer，未新增真实断电证据。S3元数据规模/临时所有权审计与整体review仍未完成。
 
 原始构建/测试日志保留在本机`.superpowers/sdd/storage_s2_s3/runs/`，小型验收清单在阶段完成时归档到acceptance。当前Windows i9-9900K/D盘SSD，约618GiB可用；独立migration Release build，重型-j8/link2。初始fetch未发现远端新提交，无其他cl/ninja/link进程。

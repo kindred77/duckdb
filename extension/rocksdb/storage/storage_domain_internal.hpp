@@ -147,6 +147,24 @@ inline string EncodeTable(const StorageTableInfo &table) {
 	}
 	return output;
 }
+inline idx_t TableMetadataCost(idx_t record_bytes, idx_t columns, idx_t tablets, idx_t limit) {
+	const idx_t column_cost = sizeof(StorageColumn) * 3 + 64;
+	Require(columns <= limit / column_cost && tablets <= limit / 32, "Storage table metadata exceeds budget");
+	return Add(Add(record_bytes, record_bytes, limit), Add(512, Add(columns * column_cost, tablets * 32, limit), limit),
+	           limit);
+}
+inline idx_t TableMetadataCost(std::string_view bytes, idx_t limit) {
+	Reader header(bytes);
+	header.ReadHeader("YHT1");
+	header.Get(8);
+	header.Get(8);
+	header.Get(8);
+	header.Get(4);
+	const auto columns = header.Get(4);
+	const auto tablets = header.Get(4);
+	// Cover growing decode vectors, returned copies and validation tree nodes.
+	return TableMetadataCost(bytes.size(), columns, tablets, limit);
+}
 inline StorageTableInfo DecodeTable(std::string_view bytes) {
 	Reader reader(bytes);
 	reader.ReadHeader("YHT1");
@@ -386,7 +404,9 @@ struct DomainCore {
 	uint64_t next_transaction = 0;
 	uint64_t next_object = 0;
 	uint64_t opened_transaction_high = 0;
+	std::mutex pins_gate;
 	std::map<ObjectId, weak_ptr<FilePin>> pins;
+	std::multiset<CommitVersion> snapshot_horizons;
 };
 
 using RowsetCoordinate = std::tuple<TableId, TabletId, RowsetId>;
@@ -396,11 +416,14 @@ struct SnapshotCore {
 	    : domain(std::move(domain)), metadata(this->domain->manager, this->domain->options.max_metadata_bytes) {
 		std::lock_guard<std::mutex> guard(this->domain->gate);
 		Require(!this->domain->recovery, "Storage domain requires recovery");
-		for (auto entry = this->domain->pins.begin(); entry != this->domain->pins.end();) {
-			if (entry->second.expired()) {
-				entry = this->domain->pins.erase(entry);
-			} else {
-				++entry;
+		{
+			std::lock_guard<std::mutex> pins_guard(this->domain->pins_gate);
+			for (auto pin = this->domain->pins.begin(); pin != this->domain->pins.end();) {
+				if (pin->second.expired()) {
+					pin = this->domain->pins.erase(pin);
+				} else {
+					++pin;
+				}
 			}
 		}
 		snapshot = this->domain->db->GetSnapshot();
@@ -408,58 +431,8 @@ struct SnapshotCore {
 		try {
 			descriptor =
 			    DecodeSnapshot(this->domain->GetRequired(Reads(), Key(KeyDomain::CATALOG, this->domain->catalog)));
-			const auto bounds = CatalogDomainRange(KeyDomain::TABLE_METADATA, this->domain->catalog);
-			rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
-			auto reads = Reads();
-			reads.iterate_lower_bound = &lower;
-			reads.iterate_upper_bound = &upper;
-			std::unique_ptr<rocksdb::Iterator> iterator(this->domain->db->NewIterator(reads));
-			for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
-				metadata.Take(Add(iterator->value().size(), 512, metadata.bytes));
-				const auto ns = DecodeNamespace(iterator->key().ToStringView());
-				auto table = DecodeTable(iterator->value().ToStringView());
-				Require(ns.table_id == table.table_id && table.write_version <= descriptor.commit_version &&
-				            table.schema_version <= descriptor.schema_version,
-				        "Storage table is inconsistent with the snapshot");
-				for (auto tablet : table.definition.tablets) {
-					metadata.Take(256);
-					const auto rowset = DecodeRowset(this->domain->GetRequired(
-					    Reads(), RowsetKey(this->domain->catalog, table.table_id, tablet, 1)));
-					Require(rowset.rowset_id == 1, "Storage rowset key mismatch");
-					rowsets.emplace(RowsetCoordinate {table.table_id, tablet, 1}, rowset);
-					const auto manifest =
-					    this->domain->Get(Reads(), ManifestKey(this->domain->catalog, table.table_id, tablet, 1));
-					if (manifest) {
-						metadata.Take(Add(manifest->size(), manifest->size() * 8, metadata.bytes));
-						auto entries = DecodeManifest(*manifest);
-						for (auto &entry : entries) {
-							Require(entry.reference.catalog_id == this->domain->catalog &&
-							            entry.reference.table_id == table.table_id &&
-							            entry.reference.schema_version <= table.schema_version &&
-							            entry.scope.rowset_id == rowset.rowset_id &&
-							            entry.scope.layout_epoch == rowset.layout_epoch &&
-							            entry.scope.first_row <= rowset.row_count &&
-							            entry.scope.row_count <= rowset.row_count - entry.scope.first_row &&
-							            entry.commit_version <= descriptor.commit_version,
-							        "Base manifest does not match rowset snapshot");
-							auto file = this->domain->fs.OpenFile(
-							    this->domain->fs.JoinPath(this->domain->root, entry.reference.relative_locator),
-							    FileFlags::FILE_FLAGS_READ);
-							Require(file->GetFileSize() == entry.reference.file_size,
-							        "Committed Base file is missing or truncated");
-							auto &pin = this->domain->pins[entry.reference.object_id];
-							entry.pin = pin.lock();
-							if (!entry.pin) {
-								entry.pin = make_shared_ptr<FilePin>();
-								pin = entry.pin;
-							}
-						}
-						bases.emplace(RowsetCoordinate {table.table_id, tablet, 1}, std::move(entries));
-					}
-				}
-				tables.emplace(table.table_id, std::move(table));
-			}
-			Check(iterator->status());
+			// A lazy snapshot protects even Base objects it has not opened yet.
+			this->domain->snapshot_horizons.insert(descriptor.commit_version);
 		} catch (...) {
 			this->domain->db->ReleaseSnapshot(snapshot);
 			snapshot = nullptr;
@@ -468,7 +441,9 @@ struct SnapshotCore {
 	}
 	~SnapshotCore() {
 		if (snapshot) {
+			std::lock_guard<std::mutex> guard(domain->gate);
 			domain->db->ReleaseSnapshot(snapshot);
+			domain->snapshot_horizons.erase(domain->snapshot_horizons.find(descriptor.commit_version));
 		}
 	}
 	rocksdb::ReadOptions Reads() const {
@@ -476,23 +451,123 @@ struct SnapshotCore {
 		result.snapshot = snapshot;
 		return result;
 	}
-	StorageTableInfo Table(TableId id) const {
-		auto found = tables.find(id);
-		Require(found != tables.end(), "Storage table does not exist in this snapshot");
-		return found->second;
+	vector<TableId> Tables() const {
+		Reservation scratch(domain->manager, domain->options.max_metadata_bytes);
+		const auto bounds = CatalogDomainRange(KeyDomain::TABLE_METADATA, domain->catalog);
+		rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+		auto reads = Reads();
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		std::unique_ptr<rocksdb::Iterator> iterator(domain->db->NewIterator(reads));
+		vector<TableId> result;
+		for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+			// Account vector capacity growth and the returned ID copy conservatively.
+			scratch.Take(sizeof(TableId) * 4);
+			result.push_back(DecodeNamespace(iterator->key().ToStringView()).table_id);
+		}
+		Check(iterator->status());
+		return result;
 	}
-	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset) const {
-		auto found = rowsets.find({table, tablet, rowset});
-		Require(found != rowsets.end(), "Storage rowset does not exist in this snapshot");
-		return found->second;
+	StorageTableInfo Table(TableId id) const {
+		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		auto found = tables.find(id);
+		if (found != tables.end()) {
+			return found->second;
+		}
+		const auto bytes = domain->GetRequired(Reads(), Key(KeyDomain::TABLE_METADATA, domain->catalog, id));
+		const auto before = metadata.used;
+		try {
+			// LogicalType and container ownership are larger than the compact disk record.
+			metadata.Take(TableMetadataCost(bytes, metadata.bytes));
+			auto table = DecodeTable(bytes);
+			Require(table.table_id == id && table.write_version <= descriptor.commit_version &&
+			            table.schema_version <= descriptor.schema_version,
+			        "Storage table is inconsistent with the snapshot");
+			auto result = table;
+			tables.emplace(id, std::move(table));
+			return result;
+		} catch (...) {
+			metadata.used = before;
+			throw;
+		}
+	}
+	StorageRowsetInfo Rowset(TableId table_id, TabletId tablet, RowsetId rowset_id) const {
+		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		const auto table = Table(table_id);
+		Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), tablet) !=
+		                table.definition.tablets.end() &&
+		            rowset_id == 1,
+		        "Storage rowset does not exist in this snapshot");
+		const RowsetCoordinate coordinate {table_id, tablet, rowset_id};
+		auto found = rowsets.find(coordinate);
+		if (found != rowsets.end()) {
+			return found->second;
+		}
+		const auto before = metadata.used;
+		try {
+			metadata.Take(256);
+			const auto rowset =
+			    DecodeRowset(domain->GetRequired(Reads(), RowsetKey(domain->catalog, table_id, tablet, rowset_id)));
+			Require(rowset.rowset_id == rowset_id, "Storage rowset key mismatch");
+			const auto manifest = domain->Get(Reads(), ManifestKey(domain->catalog, table_id, tablet, rowset_id));
+			vector<BaseEntry> entries;
+			if (manifest) {
+				Require(manifest->size() <= metadata.bytes / 9, "Storage manifest metadata exceeds budget");
+				metadata.Take(manifest->size() * 9);
+				entries = DecodeManifest(*manifest);
+				for (auto &entry : entries) {
+					Require(entry.reference.catalog_id == domain->catalog && entry.reference.table_id == table_id &&
+					            entry.reference.schema_version <= table.schema_version &&
+					            entry.scope.rowset_id == rowset.rowset_id &&
+					            entry.scope.layout_epoch == rowset.layout_epoch &&
+					            entry.scope.first_row <= rowset.row_count &&
+					            entry.scope.row_count <= rowset.row_count - entry.scope.first_row &&
+					            entry.commit_version <= descriptor.commit_version,
+					        "Base manifest does not match rowset snapshot");
+					auto file = domain->fs.OpenFile(domain->fs.JoinPath(domain->root, entry.reference.relative_locator),
+					                                FileFlags::FILE_FLAGS_READ);
+					Require(file->GetFileSize() == entry.reference.file_size,
+					        "Committed Base file is missing or truncated");
+					std::lock_guard<std::mutex> pins_guard(domain->pins_gate);
+					auto &pin = domain->pins[entry.reference.object_id];
+					entry.pin = pin.lock();
+					if (!entry.pin) {
+						entry.pin = make_shared_ptr<FilePin>();
+						pin = entry.pin;
+					}
+				}
+			}
+			bases.emplace(coordinate, std::move(entries));
+			try {
+				rowsets.emplace(coordinate, rowset);
+			} catch (...) {
+				bases.erase(coordinate);
+				throw;
+			}
+			return rowset;
+		} catch (...) {
+			metadata.used = before;
+			throw;
+		}
+	}
+	vector<BaseEntry> Bases(const RowsetCoordinate &coordinate) const {
+		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		const auto table = std::get<0>(coordinate);
+		// A table created by the caller's private transaction has no committed manifest.
+		if (!domain->Get(Reads(), Key(KeyDomain::TABLE_METADATA, domain->catalog, table))) {
+			return {};
+		}
+		Rowset(table, std::get<1>(coordinate), std::get<2>(coordinate));
+		return bases.at(coordinate);
 	}
 	shared_ptr<DomainCore> domain;
-	Reservation metadata;
+	mutable Reservation metadata;
 	const rocksdb::Snapshot *snapshot = nullptr;
 	SnapshotDescriptor descriptor;
-	std::map<TableId, StorageTableInfo> tables;
-	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
-	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
+	mutable std::recursive_mutex metadata_gate;
+	mutable std::map<TableId, StorageTableInfo> tables;
+	mutable std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
+	mutable std::map<RowsetCoordinate, vector<BaseEntry>> bases;
 };
 
 struct MetadataChanges {

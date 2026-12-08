@@ -325,7 +325,7 @@ TEST_CASE("Storage target key copies share the read metadata budget while value 
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	StorageOptions options;
-	options.max_metadata_bytes = 1024;
+	options.max_metadata_bytes = 2048;
 	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("data-target-budget"), 1,
 	                     options);
 	auto transaction = domain.Begin();
@@ -336,8 +336,8 @@ TEST_CASE("Storage target key copies share the read metadata budget while value 
 	transaction->BeginStatement();
 	DataChunk input;
 	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::BIGINT});
-	const string first(300, 'a');
-	const string second(300, 'b');
+	const string first(700, 'a');
+	const string second(700, 'b');
 	{
 		auto writer = FlatVector::Writer<string_t>(input.data[0], 2);
 		writer.WriteValue(string_t(first));
@@ -473,7 +473,7 @@ TEST_CASE("Storage rejects primary keys that would make their persisted target u
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	StorageOptions options;
-	options.max_metadata_bytes = 1024;
+	options.max_metadata_bytes = 2048;
 	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("primary-record-budget"), 1,
 	                     options);
 	auto transaction = domain.Begin();
@@ -483,7 +483,7 @@ TEST_CASE("Storage rejects primary keys that would make their persisted target u
 	transaction->BeginStatement();
 	DataChunk input;
 	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
-	const string key(1100, 'x');
+	const string key(2200, 'x');
 	{
 		auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
 		writer.WriteValue(string_t(key));
