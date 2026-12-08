@@ -8,6 +8,11 @@
 # The local file is also loaded by the DuckDB CMake build but ignored by version control.
 
 # these extensions are built and statically linked by default on every build as they are an essential part of DuckDB
+option(BUILD_YIHUDB_ROCKS_STORAGE "Build the optional yihudb Rocks storage backend" OFF)
+if(BUILD_YIHUDB_ROCKS_STORAGE)
+    duckdb_extension_load(rocksdb)
+endif()
+
 duckdb_extension_load(core_functions)
 duckdb_extension_statically_link(core_functions)
 duckdb_extension_load(parquet)

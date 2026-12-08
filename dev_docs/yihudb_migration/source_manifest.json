@@ -1,0 +1,44 @@
+{
+  "scope": "S1 actual source and reuse boundaries; no old test/data/tool migration",
+  "source_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "duckdb_start_commit": "cceef29ee8d3e6a7b8e7f7bc2bc379e5dafd0d4b",
+  "rocksdb_pin": "dd25101f21944f7edf5a8b83d3879995f53f793e",
+  "rocksdb_manifest": "../../third_party/rocksdb/SOURCE_MANIFEST.json",
+  "old_audited_sha256": {
+    "storage/src/column_page_codec.h": "61aa2f55158014c376443e957354be502835021816f0e91cd686b481b0fab777",
+    "storage/src/column_page_codec.cpp": "af8e5eaf2c8e96cb685ed8806acc8cda7111273f08a86fb139777bf314e88a2c",
+    "storage/src/column_delta.h": "d06c696b86381363589243032c94a24394203b8c4b62ea0e832b64fe07f78857",
+    "storage/src/column_delta.cpp": "5fea3d400ecadd6662e2692f3cded871e3fb791dbe4b1e92f6bf5fffbb1819f9",
+    "storage/src/position_set_codec.cpp": "b59d29b5cf738165422d5a61123485d2384b9a66f2a6aac628ab992f3f665522",
+    "storage_common/src/column_vector.cpp": "728f51640367c88cc7d2f9b201d8a9df92ce76bed526ac22e1c8fd26f88e4f60",
+    "storage_common/src/sha256.cpp": "ffd2e3f5c3f28f9996331fe94ba1f7657ecaf6c61d4f84029f2a1fe78275b7cb",
+    "storage/CMakeLists.txt": "c75f9887c9f1387c9e5ea94b5fe9ce5dcf304f413ff49fc34885a335ca4e3881",
+    "storage/THIRD_PARTY_ROARING.md": "25311eb328eb8736207a3fc7fb2396463932393ef37277320fb66b864b93bab8"
+  },
+  "native_audited_sha256": {
+    "src/include/duckdb/common/file_system.hpp": "e0fcf8c4c7c9df6d88a18c1498d26a55ab93a550a8ecf197a8bf727339b66cca",
+    "src/include/duckdb/storage/table/column_segment.hpp": "0d52eef5245f5157c55c965b40b5b0b52a424f40c2301bfd71909c8eaf7f999d",
+    "src/include/duckdb/function/compression_function.hpp": "6091425e484303b5e66503db9565217baf0ed22b700e3ebee14b65888ffb489e",
+    "src/include/duckdb/storage/buffer_manager.hpp": "e0bc3913bf3314d2490429d72122527f3f005b5a3125672355d0dea3117c34df",
+    "extension/parquet/parquet_writer.cpp": "5a29fe06a0aac6dc7d1d2791673b147cf302dcf759b6bb5f893c32a876386a69",
+    "extension/parquet/parquet_reader.cpp": "57abefb27dd99d5af7f2cb0e6a10ab2ef3cb10d0597bad20c117d25504a91fd8",
+    "third_party/lz4/lz4.cpp": "865d534f531b920da72215bd2bbb28d15bc06edeaa6d812d7615cfe56409fd84",
+    "third_party/lz4/lz4.hpp": "7bbe187dad6879dac6099c6849f32ca3f650cb58f3dfbf6ce1989c7310a395b8",
+    "third_party/mbedtls/include/mbedtls/sha256.h": "920201ade320545a4172b32dfaae755f58d96917c2a4466cedc189dee48da8f5",
+    "extension/extension_build_tools.cmake": "242b63a671c1afa0e2a71508bfc38c235f55f5f61ad42ee6e85e3087172e05be"
+  },
+  "reused": [
+    "DuckDB FileSystem/FileHandle, allocator/BufferManager interfaces (S2 runtime implementation pending)",
+    "Existing namespaced LZ4, shared target with native Parquet",
+    "Existing mbedTLS SHA256 (S2 payload implementation pending)",
+    "Existing native Catch bundle/sqllogictest/runner/TestCreatePath"
+  ],
+  "not_copied": [
+    "old storage wrappers/types/cumulative Delta path",
+    "old test tools or data",
+    "old CMake global FORCE /MD profile",
+    "old OpenSSL hash wrapper",
+    "CRoaring without an active consumer; later bitmap/position reuse audit retained"
+  ],
+  "product_dependency_paths": "repository-relative only; original absolute read paths are provenance, not compiler include/link inputs"
+}

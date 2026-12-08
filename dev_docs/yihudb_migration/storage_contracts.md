@@ -1,0 +1,85 @@
+# 存储合同与复用审计
+
+2026-12-08；S1实施中的技术定稿。执行范围为Base选型、Delta/身份合同、最小依赖及合同测试；不把这些交付冒充S2文件读写、S3事务或SQL后端可用。
+
+## 目标、退出与边界
+
+落实[存储计划](storage_plan.md)S1。退出证据：下述合同无TBD；公共编码的行为反例与往返/隔离/边界测试通过；固定来源RocksDB源码在仓内构建，原生bundle实际访问临时DB验证snapshot/原子批次/重开及LZ4；扩展开关关闭时原生目标图无新增依赖。继续当前分支，小批提交push。旧数据、旧测试工具不搬；不做FE、分布式运行时、catalog/DDL/DML施工，不修改CBO规则。
+
+## 审计和Base选型
+
+| 候选/检索位置 | 已有能力、缺口与取舍 |
+| --- | --- |
+| 旧storage/src/column_page_codec.{h,cpp}及storage_common/src/column_vector.cpp | 已有独立列page、NULL位图、固定宽度/字符串offset、分列目录/二分页定位；EncodeColumnPage实际写plain列缓冲，压缩来自RocksDB SST，不是已有独立高阶编码器。耦合旧ColumnVector、schema/bitmap/error、rocksdb::Slice及格式6；不把整套codec/旧类型搬进新产品。复用布局/边界检查/按列读取思想，S2直接接原生Vector迭代器/Writer，不走旧variant Row。 |
+| 原生src/include/duckdb/storage/table/column_segment.hpp、function/compression_function.hpp及src/storage/compression | 原生压缩回调依赖ColumnSegment、DatabaseInstance、BlockManager、ColumnScan/Checkpoint状态；不是可直接放入外部文件的独立segment API。不把原生数据库文件当对象文件，不复制原生数据库生命周期。独立的压缩/编码原语可按编码ID后续复用，不提前宣称全部原生编码已接通。 |
+| extension/parquet/{parquet_writer.cpp,parquet_reader.cpp,column_writer.cpp}与CMakeLists.txt | 原生DataChunk、多编码、投影/rowgroup/page定位和可交换文件均可复用；替换单个列段需要新文件或重写footer，当前writer以整文件schema/rowgroup组织，另带Thrift/Parquet/Snappy/Brotli等依赖。可作导入/对照载体，但本轮不把Parquet封装成另一套存储catalog，也不为单列维护重写整rowgroup其他列。 |
+| 原生FileSystem/FileHandle、Allocator、BufferManager、第三方LZ4及mbedTLS | 文件range访问、上下文/本地与未来远端接口、宿主内存治理、压缩和SHA256均有基础，必须复用；目录持久化能力在S2做目标平台审计/最小通用扩展，不新增文件系统/缓存/allocator/crypto框架。 |
+
+**实施者选择：独立、可版本化的列page容器v1，复用旧布局成果和原生基础设施。** 初版plain固定宽度/offset列编码加可选LZ4 block；以编码/压缩ID扩展，不能按查询/类型名叠专用读路径。初版不以此宣称达到原生DuckDB的压缩率或扫描性能；S2/S7以实际字节、解码与整链路测试验证。没有把旧SST压缩误当成独立page编码收益。
+
+文件初次写入可容纳多个rowgroup和多个列，page只是文件内范围。维护单列时新建包含该列所需范围的替换文件，manifest只替换相应列段引用，保留其他列文件范围；不一page一文件、不重写无关列。共享文件中失去引用的范围暂不单独删除，整文件无任何snapshot/恢复引用后回收；空间碎片作为后续合并债务计费，禁止回收仍被其他列引用的文件。
+
+### Base容器v1
+
+- 固定64字节header按顺序为magic `YHBASE01`（8字节）、u16版本1、u16 flags=0、u32 header_size=64、u64 CatalogId/TableId/ObjectId/SchemaVersion、16字节保留0。Base容器字段采用LE；S1的key/值合同采用固定BE。对象ID是逻辑身份，路径不是身份。
+- payload由独立列page组成，其后是独立列目录、footer根索引和trailer。根索引只放列目录定位/摘要；前台只读共享根索引、投影列的page级目录及其page，不读非投影列的page级元数据。统计缺失不影响合法读取。
+- 固定32字节trailer按顺序为u64 footer_offset、u64 footer_length、u16版本1、u16 flags=0、u32 trailer_size=32、magic `YHBFEND1`（8字节）。所有范围先用减法校验，不先按损坏长度分配。
+- footer根按顺序为magic `YHBDIR01`（8字节）、u16版本1、u16 flags=0、u32 entry_count，再接88字节根项：u64 rowset/layout/rowgroup、u32 column、u8 physical_type、3字节保留0、u64 directory_offset/directory_length、u32 page_count、u32保留0、32字节列目录SHA256。按rowset/layout/rowgroup/column排序，坐标唯一。每个独立列目录为magic `YHBCOL01`、u16版本1、u16 flags=0、u32 page_count，接按first_row递增的page项：u64 first_row、u32 row_count、u16 encoding、u8 compression、u8保留0、u64 offset/compressed_length/decoded_length、u32 null_count、u8 stats_flags、u32 stats_length、32字节page SHA256及stats_length字节统计。stats_flags=0时长度0；=1时依次为u32 min_length/min_bytes/u32 max_length/max_bytes，值按对应物理类型编码；无有效值、NaN或不能证明边界可信时不写min/max。
+- 所有page范围不重叠且早于列目录，列目录不重叠且早于footer根；目录/行覆盖与manifest预期一致。条目计数/字段乘加先按剩余长度约束，拒绝未知标志、额外尾部及非法范围。S2实现writer/reader同一套序列化，不由消费方各造解释。
+- BaseFileRef绑定CatalogId/TableId/ObjectId、SchemaVersion、格式1、规范相对定位、文件长度和footer根SHA256。对象定位规范为`base/<16位小写十六进制ObjectId>.yhb`，catalog root由运行时解析，不允许绝对路径/路径穿越。根摘要绑定列目录摘要、列目录摘要绑定page摘要/坐标/编码/范围；读者校验header/trailer/根、所需列目录和实际投影page，不为前台投影强制全文件校验；全文件scrub属于独立完整性工作。SHA256复用现有mbedTLS。
+- physical_type的稳定ID为BIGINT=1/DOUBLE=2/BOOLEAN=3/VARCHAR=4，S2与原生LogicalType在唯一注册点映射。page编码ID1为plain固定LE（BIGINT/DOUBLE 8字节、BOOLEAN 1字节），ID2为VARCHAR offsets32LE+字节。解码后的字节先放ceil(row_count/8)有效位，再放定宽数组或(row_count+1)个offset及字符串字节；validity bit=1有效、尾部未用位0，NULL定宽槽为0，NULL字符串不占字节；offset从0起单调且末项精确等于字节数。NULL与空串分开，BOOLEAN只接受0/1，超32位offset明确拒绝。压缩ID0=none、1=LZ4 block；仅在节省实际字节时选择压缩，压缩前后长度/资源上限均校验。以后增加编码ID，不读旧开发格式6。
+- 文件必须通过宿主FileSystem和预算owner写入/读取；Finish仅产生prepared对象，不表示提交。文件/必要目录持久化、引用发布、取消与孤儿回收遵循既定设计；S1不虚构这些运行期能力已完成。
+
+## 公共逻辑身份与编码
+
+所有持久ID/版本用固定宽度整数；ID为正且不取UINT64_MAX，UINT64_MAX保留作无效/上界，增长溢出必须拒绝。CommitVersion允许0表示初始空快照，SchemaVersion从1开始。仅负责同catalog版本，不宣称跨catalog/节点全局时间。
+
+`RowIdentity = CatalogId + TableId + EncodedPrimaryKey + Incarnation{creation_transaction, creation_ordinal}`。creation_transaction为本catalog内预分配且不复用的正事务ID，creation_ordinal是同事务中新行的唯一序号（从0起），不可回绕。该身份在Stage之前产生，支持提交前读己之写；它不是CommitVersion，提交版本到提交门才确定。删除后同PK重插必须分配新incarnation；修改PK按删除旧身份/插入新身份处理，不继承旧patch。旧快照依旧持有旧身份。
+
+主键类型tag区分BIGINT/VARCHAR。BIGINT为符号位翻转后BE64，字节顺序等于有符号数值顺序；VARCHAR按原字节序，0编码为`00 FF`、结尾`00 00`，支持空串、内嵌0和任意UTF-8字节，禁止非规范/截断转义。编码比较是二进制比较，不隐含SQL collation；首批主键比较合同为原生默认二进制语义，其他collation绑定时须明确验证支持。
+
+RowIdentity序列化携带独立magic/版本、catalog/table、PK长度和规范PK、creation_transaction/ordinal；解析必须消费全部字节，未知版本、非法ID、截断/额外尾部及溢出均拒绝。运行时指针/路径、tablet、rowset和row ordinal均不属于逻辑身份。事务ID分配使用catalog持久high-water预留，须先持久化分配上界再发号；回滚/崩溃允许空洞，重开不能重用已发放区间。该分配状态不是SQL数据可见版本；S3负责实现并验证发号、提交和恢复窗口，不把S1编码测试冒充此保证。
+
+S1值合同均为固定BE、无padding的串行字段：`YRI1|u16 format|u64 catalog/table|u32 pk_bytes|PK|u64 creation_transaction/ordinal`；`YRL1|format|u64 tablet/rowset/layout/ordinal`；`YRS1|format|u64 catalog/schema/manifest/commit`；`YRF1|format|u64 catalog/table/object/schema|u16 base_format|u64 file_size|u8 checksum_algorithm=1|32字节footer根摘要|u32 locator_bytes|locator`。Base文件最小长度112（64 header+16空根+32 trailer），最大不超过宿主有符号64位文件offset。canonical locator固定25字节，先验证长度再复制；所有解码拒绝未消费的尾部。UINT32_MAX保留作列/语句/piece ordinal上界，NextOrdinal/NextVersion统一检查增长，禁止调用方截断回绕。
+
+`RowLocation = TabletId + RowsetId + LayoutEpoch + ordinal`仅表示某布局的定位。compaction重排更新locator；准备结果在发布前校验layout，不能把旧ordinal用于新布局。未来tablet split/迁移不改变RowIdentity，必须重定位PK索引并按同一发布协议安装映射；本轮不实现split/RPC。
+
+## 命名空间、Delta粒度与扫描索引
+
+一个attached Rocks catalog拥有一个物理DB。CF仅分数据族，不按table/tablet创建无界CF。所有key都有统一前缀：`magic YRK1 | format u16BE=1 | domain u8 | catalog u64BE | table u64BE | tablet u64BE`。Catalog/CommitReceipt域的table/tablet为0；TableMetadata域table>0、tablet=0；TabletMetadata/PrimaryKey/Delta/Delete/Manifest/RowsetIndex域table/tablet均>0。domain是一次注册的稳定枚举，Get/MultiGet/迭代/merge/maintenance/收据消费相同codec；不在调用点手工拼前缀。
+
+范围读提供包含下界和排除上界：上界由完整前缀的二进制successor生成，迭代器设置上下界并再次校验解析得到的namespace。不得因共DB误读相邻table/tablet；CF本身不替代namespace。
+
+Delta采用**每事务语句列批的不可变小记录**，不再Load旧整块patch再Put累计块。旧column_delta.cpp::Stage/Flush有先Load、累积positions/values再编码Put同group/column/chunk的路径，本次明确替换该机制，不迁其原样实现。
+
+Delta key后缀：`layout u64BE | rowset u64BE | column u32BE | row_range u64BE | commit u64BE | statement_ordinal u32BE | piece_ordinal u32BE`。这些坐标非零约束由公共codec验证（column0专用于系统行身份/存在性；用户列从1起；row_range/语句/piece从0起）。commit正且不取保留最大值，layout/rowset为正。Delete域column必须为0，其余格式相同。
+
+value的40字节固定头依次为magic `YDV1`、u16版本1、u8 operation（Insert=1/Update=2/Delete=3）、u8 physical_type、u32 position_count、u32 positions_length、u32 identities_length、u64 encoded_values_length、u16 encoding、u8 compression、u8保留0、u64 decoded_values_length（均BE）。随后依次为positions、identities、编码列值；positions为严格递增的u32BE范围内偏移（长度=4*count），identities逐位置为u64 creation_transaction、u64 creation_ordinal、u32 operation_ordinal（长度=20*count）；乘加先检查。列值复用上述Base列page缓冲（有效位含在缓冲内），不重复设计类型/NULL编码。
+
+系统列0的Insert/Delete记录type/encoding/compression/值长度均为0；用户列仅Insert/Update，包含显式validity及本次提供列的值。Insert写系统身份/存在记录及完整列；Update只写提供列；Delete写存在性墓碑。不存在某列patch代表未修改，NULL patch是显式值。value中的位置只在key所指layout内解释；应用patch还须验证incarnation，不让删除重插或布局重用继承旧修改。operation_ordinal来自原生SQL动作规范化，不借其实现任意多输入last-row-wins；语义裁决在S5接原生DML规则。
+
+RowsetIndex保存正的`delta_rows_per_range`，在同layout内不可变；row_range是floor(ordinal/delta_rows_per_range)，位置相对该范围起点，乘法/末端均先检查，不能越过rowset行边界。划分大小是S3有计数依据的策略参数，不写死为文件格式常数。单条记录只含本事务本语句本piece的修改，不包含前次提交的累计patch。
+
+RowsetIndex/Manifest持久记录rowset布局、有效行范围、列段引用、存在Delta的列/范围和已吸收水位。它们与Delta/PK同批提交。扫描先枚举snapshot下rowset/范围，再对投影列按上述前缀作范围迭代，一次取得批记录并在列批中merge，不逐行点Get；只访问所需列。新Delta可改变Base范围，旧Base min/max不能单独用作组合扫描的裁剪依据。
+
+PK key为PrimaryKey namespace后接规范EncodedPrimaryKey；其value保存完整RowIdentity、当前RowLocation、可见版本及删除状态。点查只将PK映射为位置，再按范围/列读取值；不复制一套全行数据。更新/删除/重插、scan/lookup、maintenance共用身份和key编码。
+
+## 快照、提交与未来扩展
+
+`SnapshotDescriptor{CatalogId, SchemaVersion, ManifestVersion, CommitVersion}`为可序列化值合同，manifest/commit可为0代表初始空状态；没有进程地址或本地绝对路径。运行时StorageSnapshot另外持RocksDB native snapshot和文件租约，同一次native snapshot读取descriptor/manifest/Delta。描述值不能替代运行时pin，也不能任意重新打开后宣称历史仍在。
+
+同提交内先按statement ordinal、再按piece/操作顺序裁决；先选snapshot可见commit，再选该提交内最终操作，不把物理iterator顺序误当SQL语义。每语句固定前语句overlay，当前sink写入不能反馈本语句扫描。
+
+提交状态为`CommitOutcome{COMMITTED, REJECTED, UNKNOWN, transaction_id, commit_version}`。COMMITTED必须有正commit_version；REJECTED/UNKNOWN不得捏造已提交版本，均保留稳定transaction_id；UNKNOWN先查同DB持久收据/恢复，不盲重试。Delta、PK、删除/可见版本、catalog、manifest/吸收范围和收据同WriteBatch；默认WAL+sync。Base载荷不进入DB。
+
+H=1使用本地DB/native snapshot和原生任务调度；H>1未来传逻辑ID、版本、范围和对象定位，按fragment/split重新获取受授权的本地/远端读取句柄。当前mutex/DB指针/租约不是跨节点协议，不因值合同可序列化宣称分布式事务已完成。FE仍不施工。
+
+## 依赖闭包决定
+
+固定旧源码RocksDB `dd25101f21944f7edf5a8b83d3879995f53f793e`，不更新fork，不搬其嵌套Git、测试/示例/bench/build。以原CMake库源清单和头include闭包提取，保留完整Apache/GPL/BSD/第三方NOTICE，清单记录每文件原始哈希与本地修改。旧THIRD_PARTY_ROCKS.md的8d2149记录落后于实际源码，不能代替HEAD证据。
+
+DuckDB当前LZ4是命名空间隔离的plain/stream实现，没有HC。本轮复用它给Base与Rocks LZ4使用，不增加第二份LZ4或外部/MD二进制；Rocks的HC编码路径须如实不注册/拒绝，不能用plain冒充HC。默认所需LZ4及格式兼容的解码能力保留，具体适配修改入来源清单并测试。
+
+CRoaring仅在S2/S6需要稀疏位置/删除bitmap时审计迁入实际依赖，不为S1身份codec提前编译无消费者库；当前不迁旧bitmap wrapper。SHA256直接复用已有mbedTLS，不迁旧OpenSSL封装。RocksDB CMake重写为目标级C++20、静态CRT/PIC/RTTI/可移植ISA/Windows UTF-8文件名，不继承旧全局FORCE、/MD、vcpkg或工具/benchmark开关；默认原生配置不加载此扩展。
+
+CRoaring复用点已核对旧storage/src/position_set_codec.cpp及THIRD_PARTY_ROARING.md：已有portable Roaring、bounded deserialize/internal_validate、ordinal边界、union输入/输出/工作量准入；它不是RocksDB自身的编译依赖。本轮Delta envelope使用严格递增u32 positions，不新增第二份bitmap实现；后续压缩/删除集确有消费者时优先迁其验证/预算机制并纳入统一position encoding，不能直接照搬旧/MD二进制或无预算deserialize。旧OpenSSL SHA256封装与现有mbedTLS重复，明确不迁。

@@ -1,0 +1,39 @@
+{
+  "scope": "S1 pre-merge checkpoint: three requested deliverables implemented; final independent review and post-merge acceptance pending",
+  "base_commit": "cceef29ee8d3e6a7b8e7f7bc2bc379e5dafd0d4b",
+  "source_manifest": "../source_manifest.json",
+  "contracts": "../storage_contracts.md",
+  "evidence_root": ".superpowers/sdd/storage_s1/runs (private raw logs retained)",
+  "evidence": {
+    "s1-contracts-red-v2.log": "0pass/6fail; all not-implemented behavior",
+    "s1-hc-red.log": "2pass/1fail: unavailable HC-selecting configuration silently accepted",
+    "s1-minimal-native.log": "11pass/0skip after pruning CLI/dump/stress/test generators (8contracts+3native dependency)",
+    "s1-native-controls.log": "67pass/0skip: program families+native transactions+S1+three nativeParquet controls, before additional HC regression",
+    "s1-cli-controls.log": "7pass/0skip incl independent MySQL and explicit CBO query",
+    "s1-license-build.log": "2pass",
+    "s1-load-smoke.stdout": "actual dynamic extension loaded; SQL backend not registered",
+    "off_graph.json": "defaultOFF (no explicit flag); no RocksDB/contract/test targets",
+    "compile_contract.json": "actual Rocks/contracts C++20, nativeLZ4 C++17, allMT;100 contract header dependencies; no old include/link path"
+  },
+  "not_claimed": [
+    "S2 Base reader/writer or DataChunk ingestion implemented",
+    "S3 SQL transaction manager, resource accounting or crash recovery implemented",
+    "FE/distributed/Linux runtime acceptance",
+    "storage performance or RSS improvement"
+  ],
+  "vendor": {
+    "pin": "dd25101f21944f7edf5a8b83d3879995f53f793e",
+    "source_files": 998,
+    "adapted_files": [
+      "util/compression.cc",
+      "util/compression.h",
+      "db/column_family.cc"
+    ],
+    "nested_git": false
+  },
+  "latest_binaries": {
+    "build\\yihudb-migration-release\\duckdb.exe": "78eabdbedbdd16d4bf486c8c630012ced7384a6eaa501c0eb194fe6c420e75db",
+    "build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "dd496f7b8d5596d6763f9170179be1ed8e4bb7b7994a2b651a02892f84bb6bb0",
+    "build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "54f484a8bda4f881d739ecc8a6dad36a8bf6bbc2cb226e275eec9794403bb22f"
+  }
+}

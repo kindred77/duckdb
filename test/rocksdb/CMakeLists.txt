@@ -1,0 +1,6 @@
+duckdb_add_test_bundle(yihudb_rocks_tests
+  SOURCES test_storage_contracts.cpp test_native_dependency.cpp
+  LINK_LIBRARIES rocks_storage_contracts duckdb_rocksdb)
+if(WIN32)
+  link_extension_libraries(yihudb_rocks_tests_loadable_extension "")
+endif()
