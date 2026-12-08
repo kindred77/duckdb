@@ -23,7 +23,7 @@
   ],
   "vendor": {
     "pin": "dd25101f21944f7edf5a8b83d3879995f53f793e",
-    "source_files": 998,
+    "source_files": 951,
     "adapted_files": [
       "util/compression.cc",
       "util/compression.h",
