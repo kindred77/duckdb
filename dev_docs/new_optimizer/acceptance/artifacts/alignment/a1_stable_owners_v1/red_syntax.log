@@ -1,0 +1,10 @@
+In file included from [01m[K/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_memo.cpp:2[m[K:
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:57:15:[m[K [01;31m[Kerror: [m[Kstatic assertion failed: Copying a Memo must not duplicate session-local group and expression identities
+   57 | static_assert([01;31m[K!std::is_copy_constructible<Memo>::value[m[K && !std::is_copy_assignable<Memo>::value,
+      |               [01;31m[K^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~[m[K
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:59:15:[m[K [01;31m[Kerror: [m[Kstatic assertion failed: Moving a Memo must not invalidate statistics, provider and engine references
+   59 | static_assert([01;31m[K!std::is_move_constructible<Memo>::value[m[K && !std::is_move_assignable<Memo>::value,
+      |               [01;31m[K^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~[m[K
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_memo.cpp:63:19:[m[K [01;31m[Kerror: [m[Kstatic assertion failed: Published native snapshots must retain stable addresses and exclusive ownership
+   63 |                   [01;31m[K!std::is_move_constructible<NativeOperatorSnapshot>::value[m[K &&
+      |                   [01;31m[K^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~[m[K

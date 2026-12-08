@@ -1,0 +1,2 @@
+[1/2] Building CXX object test/optimizer/CMakeFiles/test_cbo_scheduler.dir/ub_test_cbo_scheduler.cpp.o
+[2/2] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension

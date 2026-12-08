@@ -1,0 +1,43 @@
+config: patterns=['[cbo_job_lifetime]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO scheduler releases all job resources after execution failure
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_scheduler.cpp:65
+    [90m62[0m      scheduler.ScheduleTask({SearchTaskType::EXPLORE, 1, 0, 0}, [resource]() { return true; });
+    [90m63[0m      resource.reset();
+    [90m64[0m      REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("job action failed"));
+  [31m>[0m [90m65[0m      REQUIRE(destroyed == 1);
+    [90m66[0m      REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("failed"));
+    [90m67[0m      REQUIRE(destroyed == 1);
+    [90m68[0m  }
+0 == 1
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO scheduler releases completed job resources before waking parents
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_scheduler.cpp:46
+    [90m43[0m  });
+    [90m44[0m  REQUIRE(scheduler.AddDependency(parent, child));
+    [90m45[0m  REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+  [31m>[0m [90m46[0m  REQUIRE(observed == 1);
+    [90m47[0m  REQUIRE(destroyed == 1);
+    [90m48[0m  REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+    [90m49[0m  REQUIRE(destroyed == 1);
+0 == 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/2] (0%): CBO scheduler releases completed job resources before waking parents
+[1/2] (50%): CBO scheduler releases completed job resources before waking parents took 0.024s
+[2/2] (100%): CBO scheduler releases all job resources after execution failure took 0.114s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '"cpp:duckdb_tests:CBO scheduler releases all job resources after execution failure","cpp:duckdb_tests:CBO scheduler releases completed job resources before waking parents"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '"cpp:duckdb_tests:CBO scheduler releases all job resources after execution failure","cpp:duckdb_tests:CBO scheduler releases completed job resources before waking parents"'

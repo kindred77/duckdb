@@ -1,5 +1,7 @@
 # S0 接口与生命周期合同
 
+> 2026-12-08 A0 更新：[框架目标合同](gporca_alignment_a0.md)规定核心职责、状态和适配例外，并优先于下文旧实现描述。Memo 统一保存逻辑/物理优化表达式；Group 注册请求，OptimizationContext 保存 plan/relational 要求、阶段及统计上下文；CostContext 固定表达式、请求号、具体子成本上下文、配方、派生属性/统计/成本及剪枝状态。Engine 按阶段创建根请求，typed Job 负责探索、实现、优化和等待/恢复，最终沿固定子选择抽取。下文现有 callback/provider/BestPlan API 作为迁移资产保留，尚未完成新合同实现；具体签名须随 A1–A4 切片更新。
+
 - 日期：2026-12-04；分支：`cbo_20261204`
 - 状态：S0 合同及 S1 Memo 已验收；S2 预算/调度首个切片已实现，规则/搜索/物理计划合同仍须在 S2–S5 逐项验收。
 - 依据：[设计](design.md)、[实施方案](implementation_plan.md)、[规则清单](rule_inventory.md)、[物理能力](physical_capabilities.md)

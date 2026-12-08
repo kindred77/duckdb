@@ -64,7 +64,7 @@ idx_t SearchTaskKeyHash::operator()(const SearchTaskKey &key) const {
 }
 
 struct SearchScheduler::Task {
-	std::function<bool()> callback;
+	unique_ptr<SearchJob> job;
 	vector<SearchTaskId> dependencies;
 	vector<SearchTaskId> waiters;
 	idx_t pending = 0;
@@ -98,6 +98,24 @@ void SearchScheduler::EnqueueReadyTask(SearchTaskId id) {
 }
 
 SearchTaskId SearchScheduler::ScheduleTask(SearchTaskKey key, std::function<bool()> callback) {
+	class CallbackJob final : public SearchJob {
+	public:
+		explicit CallbackJob(std::function<bool()> callback) : callback(std::move(callback)) {
+		}
+		SearchJobResult Execute() override {
+			return callback() ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
+		}
+
+	private:
+		std::function<bool()> callback;
+	};
+	if (!callback) {
+		return ScheduleJob(key, nullptr);
+	}
+	return ScheduleJob(key, make_uniq<CallbackJob>(std::move(callback)));
+}
+
+SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job) {
 	budget.CheckInterrupt();
 	if (failed) {
 		throw InternalException("Cannot extend a failed CBO scheduler");
@@ -106,14 +124,14 @@ SearchTaskId SearchScheduler::ScheduleTask(SearchTaskKey key, std::function<bool
 	if (existing != task_index.end()) {
 		return existing->second;
 	}
-	if (!callback) {
-		throw InternalException("CBO task has no callback");
+	if (!job) {
+		throw InternalException("CBO task has no job");
 	}
 	if (tasks.size() >= maximum_tasks) {
 		throw InvalidInputException("CBO task limit exceeded");
 	}
 	auto task = make_uniq<Task>();
-	task->callback = std::move(callback);
+	task->job = std::move(job);
 	auto id = SearchTaskId(tasks.size());
 	tasks.push_back(std::move(task));
 	task_index.emplace(key, id);
@@ -194,18 +212,19 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 			ready.pop_front();
 			task.queued = false;
 			task.running = true;
-			auto done = task.callback();
+			auto result = task.job->Execute();
 			task.running = false;
 			if (budget.IsExhausted()) {
 				EnqueueReadyTask(id);
 				running = false;
 				return SchedulerResult::BUDGET_EXHAUSTED;
 			}
-			if (done) {
+			if (result == SearchJobResult::COMPLETED) {
 				if (task.pending) {
 					throw InternalException("CBO task completed with unresolved dependencies");
 				}
 				task.complete = true;
+				task.job.reset();
 				completed++;
 				for (auto waiter : task.waiters) {
 					auto &parent = GetTask(waiter);
@@ -223,6 +242,11 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 	} catch (...) {
 		failed = true;
 		running = false;
+		for (auto &task : tasks) {
+			task->running = false;
+			task->job.reset();
+		}
+		ready.clear();
 		throw;
 	}
 	running = false;

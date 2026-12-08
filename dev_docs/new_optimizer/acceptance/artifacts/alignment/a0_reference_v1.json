@@ -1,0 +1,1114 @@
+{
+  "schema_version": 1,
+  "captured_utc": "2026-12-08T07:00:41.979573+00:00",
+  "reference_root": "/home/kindred/mywork/projects/cpp/yihudb/optimizer",
+  "reference_repository_head": "af834b1187d219fbdaffe86ffe7f35c1d03c6a23",
+  "optimizer_status": "",
+  "upstream_identity": "not established; local YihuDB reference only",
+  "scope": "A0 identity and declared framework states/methods; not implementation equivalence or acceptance",
+  "files": [
+    {
+      "path": "libgpopt/include/gpopt/search/CMemo.h",
+      "bytes": 4823,
+      "sha256": "e4691ac85d996963c6b690bb421b205dd75ef39e5374fff5a535ab2c6845a6ca"
+    },
+    {
+      "path": "libgpopt/src/search/CMemo.cpp",
+      "bytes": 20043,
+      "sha256": "b2c8df38424f105170ebf570557ebb44b0f2a7b8db41b4992371a32ca1efc039",
+      "defined_methods": [
+        "Add",
+        "BuildTreeMap",
+        "CMemo",
+        "CompleteExplorationStates",
+        "DeriveStatsIfAbsent",
+        "FNewGroup",
+        "FRehash",
+        "GroupMerge",
+        "MarkDuplicates",
+        "OsPrint",
+        "PdrgpLogicalSnapshot",
+        "PexprExtractPlan",
+        "PexprExtractSelectedPlan",
+        "Pgroup",
+        "PgroupInsert",
+        "ResetGroupStates",
+        "ResetStats",
+        "ResetTreeMap",
+        "SetRoot",
+        "Trace",
+        "UlDuplicateGroups",
+        "UlGrpExprs"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CGroup.h",
+      "bytes": 17733,
+      "sha256": "9949757c55bfcc21c675df4c29b45190a8a8da1d3e49104c51bf92733ee9eee5",
+      "declared_enums": {
+        "EState": [
+          "estUnexplored",
+          "estExploring",
+          "estExplored",
+          "estImplementing",
+          "estImplemented",
+          "estOptimizing",
+          "estOptimized",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CGroup.cpp",
+      "bytes": 65224,
+      "sha256": "4995b5954bb24ed5f9ed9097bac50f536cde6bb5fd389520a4a54b05c6f7a1e6",
+      "defined_methods": [
+        "AddDuplicateGrp",
+        "AppendStats",
+        "BuildTreeMap",
+        "CGroup",
+        "CleanupContexts",
+        "CostLowerBound",
+        "CreateDummyCostContext",
+        "CreateScalarExpression",
+        "DbgPrintWithProperties",
+        "EspDerive",
+        "FBetterPromise",
+        "FDuplicateGroups",
+        "FInitStats",
+        "FMatchGroups",
+        "FMatchNonScalarGroups",
+        "FResetStats",
+        "FStatsDerivable",
+        "HashValue",
+        "InitProperties",
+        "InitStats",
+        "Insert",
+        "MergeGroup",
+        "MoveDuplicateGExpr",
+        "OsPrint",
+        "OsPrintGrpOptCtxts",
+        "OsPrintGrpProps",
+        "OsPrintGrpScalarProps",
+        "PdrgpccLookupAllForRequest",
+        "PexprFiniteStatsBinding",
+        "PgexprAnyCTEConsumer",
+        "PgexprBest",
+        "PgexprBestPromise",
+        "PgexprFirst",
+        "PgexprNext",
+        "PocInsert",
+        "PocLookup",
+        "PocLookupBest",
+        "PocLookupBestForRequest",
+        "Ppoc",
+        "Pstats",
+        "PstatsCompute",
+        "PstatsInitEmpty",
+        "PstatsRecursiveDerive",
+        "RecursiveBuildTreeMap",
+        "ResetGroupJobQueues",
+        "ResetGroupState",
+        "ResetLinkMap",
+        "ResetStats",
+        "ResolveDuplicateMaster",
+        "SetId",
+        "SetJoinKeys",
+        "SetState",
+        "UpdateBestCost"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CGroupExpression.h",
+      "bytes": 10791,
+      "sha256": "8cbcf43e53af08d98a101bcaca6fbbfc98d44ec0508a11e605b9cc7133e88321",
+      "declared_enums": {
+        "EState": [
+          "estUnexplored",
+          "estExploring",
+          "estExplored",
+          "estImplementing",
+          "estImplemented",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CGroupExpression.cpp",
+      "bytes": 33005,
+      "sha256": "8acb20c361421489b29eabbca4a689eef08653a3cd346fa9f17e0b9ca03c345a",
+      "defined_methods": [
+        "CGroupExpression",
+        "CleanupContexts",
+        "ContainsCircularDependencies",
+        "CostCompute",
+        "CostLowerBound",
+        "DbgPrintWithProperties",
+        "FCostContextExists",
+        "FMatchNonScalarChildren",
+        "FTransitioned",
+        "HashValue",
+        "Init",
+        "Matches",
+        "OsPrint",
+        "OsPrintCostContexts",
+        "OsPrintWithPrefix",
+        "PccComputeCost",
+        "PccInsert",
+        "PccInsertBest",
+        "PccLookup",
+        "PccRemove",
+        "PdrgpccLookupAll",
+        "PostprocessTransform",
+        "PreprocessTransform",
+        "PrintXform",
+        "PstatsRecursiveDerive",
+        "ResetState",
+        "SetGroup",
+        "SetId",
+        "SetOptimizationLevel",
+        "SetState",
+        "Transform"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CBinding.h",
+      "bytes": 3283,
+      "sha256": "95a26f32b20034e4f933a9bc970113b36e928086f75038724daf37d61b105833"
+    },
+    {
+      "path": "libgpopt/src/search/CBinding.cpp",
+      "bytes": 13325,
+      "sha256": "08154f419e9a33e69a39805056c819a35ceae3e152f673d00f4778b85a4f41f4",
+      "defined_methods": [
+        "FAdvanceChildCursors",
+        "FExtractChildren",
+        "FInitChildCursors",
+        "PexprExpandPattern",
+        "PexprExtract",
+        "PexprFinalize",
+        "PgexprNext"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJob.h",
+      "bytes": 6936,
+      "sha256": "724dc9ec5ec46046b15173850177cf302b6d9ce5da3103a5d2d77210aac2d23d"
+    },
+    {
+      "path": "libgpopt/src/search/CJob.cpp",
+      "bytes": 1904,
+      "sha256": "f1613a6da12549573f0f3f4bd4a9979961f1d208b7eaaea9eb8c2d267f2660f1",
+      "defined_methods": [
+        "FResumeParent",
+        "OsPrint",
+        "Reset"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobFactory.h",
+      "bytes": 3968,
+      "sha256": "6febf6f2f1cf7f389db227980cd90434081501dc764574a506736e889aba7002"
+    },
+    {
+      "path": "libgpopt/src/search/CJobFactory.cpp",
+      "bytes": 6195,
+      "sha256": "a7ed2c4cf348f997fed513d0606e2e2d3897af34f95baecd49a36607098b7622",
+      "defined_methods": [
+        "CJobFactory",
+        "CleanupPools",
+        "PjCreate",
+        "Release",
+        "Truncate"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobQueue.h",
+      "bytes": 1884,
+      "sha256": "f489b1a4907318172c0d33c5dccf37cd32131d60d81b58d54083e4891dd527a5"
+    },
+    {
+      "path": "libgpopt/src/search/CJobQueue.cpp",
+      "bytes": 4821,
+      "sha256": "f3b08c4e53e5fb685082c2536f42c1497987043d37b2a0279464bb7b9d239914",
+      "defined_methods": [
+        "EjqrAdd",
+        "NotifyCompleted",
+        "OsPrintQueuedJobs"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CScheduler.h",
+      "bytes": 4894,
+      "sha256": "1d26a195d596b7daae5e73a1c49e456db3ba397e91939f5038144b2ecd2356c2"
+    },
+    {
+      "path": "libgpopt/src/search/CScheduler.cpp",
+      "bytes": 12832,
+      "sha256": "fa1c8fed97b736683008c143e09b8cdd2904c73db8bdd46188362a3917a681ff",
+      "defined_methods": [
+        "Add",
+        "CScheduler",
+        "Complete",
+        "CompleteQueued",
+        "EjrPostExecute",
+        "ExecuteJobs",
+        "FExecute",
+        "OsPrintActiveJobs",
+        "PjRetrieve",
+        "PreExecute",
+        "PrintStats",
+        "Resume",
+        "ResumeParent",
+        "Run",
+        "Schedule",
+        "Suspend"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CSchedulerContext.h",
+      "bytes": 2366,
+      "sha256": "2f41e669362aa2b13bc76482e2dfe07a7afa1f2c9b6b2adac6f44e3ae60e215b"
+    },
+    {
+      "path": "libgpopt/src/search/CSchedulerContext.cpp",
+      "bytes": 2184,
+      "sha256": "71785ff9a9e7ef26e2c662f92b4c4058ba5526b4a8b94e81f55ff413a0750e8e",
+      "defined_methods": [
+        "CSchedulerContext",
+        "Init"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobStateMachine.h",
+      "bytes": 6187,
+      "sha256": "b7d907a19f173992df4a4d8dc2da2c47a9c23027097c3fd422412fbc37c2cd6f"
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobGroup.h",
+      "bytes": 1787,
+      "sha256": "3a7bb3fc90c30a35f3c9e52947478261998cab09e51060d7cfde6b902d98536e"
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroup.cpp",
+      "bytes": 2310,
+      "sha256": "a6485d8a1b8b0a62316166ec5cdbb202337cbacf97757ecb9f96bf75a8066b7c",
+      "defined_methods": [
+        "Init",
+        "PgexprFirstUnschedLogical",
+        "PgexprFirstUnschedNonLogical"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobGroupExpression.h",
+      "bytes": 2490,
+      "sha256": "79096e2744631e74862ad675fda165c60e757348fb2c947db8cc9dcd0af43580"
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExpression.cpp",
+      "bytes": 1891,
+      "sha256": "98477f0ffa26ecb463429c33816d93be946cc3b6d8c83cce64b7ce9c09bae840",
+      "defined_methods": [
+        "Init",
+        "ScheduleTransformations"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobGroupExploration.h",
+      "bytes": 3362,
+      "sha256": "24a95969cbb118f2076752dc7c9e9282453cf2c4e6cfb230c02b0a0a142661f7",
+      "declared_enums": {
+        "EEvent": [
+          "eevStartedExploration",
+          "eevNewChildren",
+          "eevExplored",
+          "eevSentinel"
+        ],
+        "EState": [
+          "estInitialized",
+          "estExploringChildren",
+          "estCompleted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExploration.cpp",
+      "bytes": 7665,
+      "sha256": "d832145c41b4a5f65a630d01c3a9e7c1240cd0d02a49d98b99c5ddeea0704a91",
+      "defined_methods": [
+        "CJobGroupExploration",
+        "EevtExploreChildren",
+        "EevtStartExploration",
+        "FExecute",
+        "FScheduleGroupExpressions",
+        "Init",
+        "OsPrint",
+        "ScheduleJob"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobGroupImplementation.h",
+      "bytes": 3476,
+      "sha256": "2bbdb9eef2d373fe99ae93fee7e0eac9606cf4c59fd62c10f9412baa43cfe512",
+      "declared_enums": {
+        "EEvent": [
+          "eevExploring",
+          "eevExplored",
+          "eevImplementing",
+          "eevImplemented",
+          "eevSentinel"
+        ],
+        "EState": [
+          "estInitialized",
+          "estImplementingChildren",
+          "estCompleted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupImplementation.cpp",
+      "bytes": 8348,
+      "sha256": "c70c5c0c29a0383d37c8ca37f9a64534b6f752e0feb88f28ebbceb1206ea1d11",
+      "defined_methods": [
+        "CJobGroupImplementation",
+        "EevtImplementChildren",
+        "EevtStartImplementation",
+        "FExecute",
+        "FScheduleGroupExpressions",
+        "Init",
+        "OsPrint",
+        "ScheduleJob"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobGroupOptimization.h",
+      "bytes": 4293,
+      "sha256": "373b58f5f83a01c639e6be9a418f03ccf49c4e249b30791aae2ea6c889c14116",
+      "declared_enums": {
+        "EEvent": [
+          "eevImplementing",
+          "eevImplemented",
+          "eevOptimizing",
+          "eevOptimizedCurrentLevel",
+          "eevOptimized",
+          "eevSentinel"
+        ],
+        "EState": [
+          "estInitialized",
+          "estOptimizingChildren",
+          "estDampingOptimizationLevel",
+          "estCompleted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupOptimization.cpp",
+      "bytes": 11754,
+      "sha256": "f903ec90e31f875c4ed6437e58bae38f6f4c9a890704b173064c6e9828c8bb83",
+      "defined_methods": [
+        "CJobGroupOptimization",
+        "EevtCompleteOptimization",
+        "EevtOptimizeChildren",
+        "EevtStartOptimization",
+        "FExecute",
+        "FScheduleGroupExpressions",
+        "Init",
+        "OsPrint",
+        "ScheduleJob"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobGroupExpressionExploration.h",
+      "bytes": 3804,
+      "sha256": "5b41b3c09702fb9df72676de6654a72446e5d13ebdd395a9ccdef7112a240ef9",
+      "declared_enums": {
+        "EEvent": [
+          "eevExploringChildren",
+          "eevChildrenExplored",
+          "eevExploringSelf",
+          "eevSelfExplored",
+          "eevFinalized",
+          "eevSentinel"
+        ],
+        "EState": [
+          "estInitialized",
+          "estChildrenExplored",
+          "estSelfExplored",
+          "estCompleted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExpressionExploration.cpp",
+      "bytes": 9683,
+      "sha256": "8c484114716db4abfdb208ec82c521fc4273703ab4238e22f916cae6156f7c3a",
+      "defined_methods": [
+        "CJobGroupExpressionExploration",
+        "EevtExploreChildren",
+        "EevtExploreSelf",
+        "EevtFinalize",
+        "FExecute",
+        "Init",
+        "OsPrint",
+        "ScheduleApplicableTransformations",
+        "ScheduleChildGroupsJobs",
+        "ScheduleJob"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobGroupExpressionImplementation.h",
+      "bytes": 3906,
+      "sha256": "49aef4c77c0c3dadeaf7a01ebd7d9ef00d1ec5ecdd4c76b7ef8430701facc537",
+      "declared_enums": {
+        "EEvent": [
+          "eevImplementingChildren",
+          "eevChildrenImplemented",
+          "eevImplementingSelf",
+          "eevSelfImplemented",
+          "eevFinalized",
+          "eevSentinel"
+        ],
+        "EState": [
+          "estInitialized",
+          "estChildrenImplemented",
+          "estSelfImplemented",
+          "estCompleted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExpressionImplementation.cpp",
+      "bytes": 10077,
+      "sha256": "5d058a66ad8f1b91d9cb2c0a975447dbb0c0dbc90332113377b6dd63730856fd",
+      "defined_methods": [
+        "CJobGroupExpressionImplementation",
+        "EevtFinalize",
+        "EevtImplementChildren",
+        "EevtImplementSelf",
+        "FExecute",
+        "Init",
+        "OsPrint",
+        "ScheduleApplicableTransformations",
+        "ScheduleChildGroupsJobs",
+        "ScheduleJob"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobGroupExpressionOptimization.h",
+      "bytes": 6977,
+      "sha256": "5a705e54186fa2818f4ab8d4a847e12bf3942651eb891d47238aaf38e20ef454",
+      "declared_enums": {
+        "EEvent": [
+          "eevOptimizingChildren",
+          "eevChildrenOptimized",
+          "eevCheckingEnfdProps",
+          "eevOptimizingSelf",
+          "eevSelfOptimized",
+          "eevFinalized",
+          "eevSentinel"
+        ],
+        "EState": [
+          "estInitialized",
+          "estOptimizingChildren",
+          "estChildrenOptimized",
+          "estEnfdPropsChecked",
+          "estSelfOptimized",
+          "estCompleted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExpressionOptimization.cpp",
+      "bytes": 28583,
+      "sha256": "ffe9932eafe6754bdf7150cdafc56dccdb9d99f9d9f390df2209736d3b6ed030",
+      "defined_methods": [
+        "CJobGroupExpressionOptimization",
+        "Cleanup",
+        "ComputeCurrentChildRequirements",
+        "ConsumePendingChild",
+        "DeriveChildProps",
+        "DerivePrevChildProps",
+        "EevtAddEnforcers",
+        "EevtFinalize",
+        "EevtInitialize",
+        "EevtOptimizeChildren",
+        "EevtOptimizeSelf",
+        "FExecute",
+        "FScheduleCTEOptimization",
+        "FStartNextCombination",
+        "Init",
+        "InitChildGroupsOptimization",
+        "OsPrint",
+        "ResetChildState",
+        "ScheduleChildGroupsJobs",
+        "ScheduleJob"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CJobTransformation.h",
+      "bytes": 2691,
+      "sha256": "50eb798071b47be550b148f928dd3f1b1fa35efdc2281fc3af0011f57790a19e",
+      "declared_enums": {
+        "EEvent": [
+          "eevCompleted",
+          "eevSentinel"
+        ],
+        "EState": [
+          "estInitialized",
+          "estCompleted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CJobTransformation.cpp",
+      "bytes": 5261,
+      "sha256": "8d8b08787cca692e5bf99eb68d84d8d687a8892b8a0ce942f4521dcfce486319",
+      "defined_methods": [
+        "CJobTransformation",
+        "EevtTransform",
+        "FExecute",
+        "Init",
+        "OsPrint",
+        "ScheduleJob"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/COptimizationContext.h",
+      "bytes": 9976,
+      "sha256": "a7006de7045144b57ae09c50053c342177732d75c85e7f87fc16e1cc9466e911",
+      "declared_enums": {
+        "EState": [
+          "estUnoptimized",
+          "estOptimizing",
+          "estOptimized",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/base/COptimizationContext.cpp",
+      "bytes": 15514,
+      "sha256": "8009e672e47457396d1c8c903b917c8becc8434f1fab8498b0eb73b77c0ca40c",
+      "defined_methods": [
+        "FEqualContextIds",
+        "FEqualForStats",
+        "FHasOuterRefs",
+        "FOptimize",
+        "FOptimizeAgg",
+        "FOptimizeMotion",
+        "FOptimizeNLJoin",
+        "FOptimizeSort",
+        "Matches",
+        "MatchesInput",
+        "OsPrint",
+        "OsPrintWithPrefix",
+        "PgexprBest",
+        "PrppCTEProducer",
+        "SetBest"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CCostContext.h",
+      "bytes": 8796,
+      "sha256": "2ee540938171f9862936386b6edd184bb067588df1afe63ab586d3553dcc4cef",
+      "declared_enums": {
+        "EState": [
+          "estUncosted",
+          "estCosting",
+          "estCosted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/base/CCostContext.cpp",
+      "bytes": 30640,
+      "sha256": "42d25f887ef2934192713cccf7a044aea74fb6a4e1686bada119c007042c3c49",
+      "defined_methods": [
+        "BreakCostTiesForJoinPlans",
+        "CCostContext",
+        "CostCompute",
+        "DRowsPerHost",
+        "DerivePlanProps",
+        "DeriveStats",
+        "FBetterThan",
+        "FEqualChildSelections",
+        "FMatchesChildSelections",
+        "FNeedsNewStats",
+        "FOwnsStats",
+        "FValidStatsContext",
+        "IsThreeStageScalarDQACostCtxt",
+        "IsTwoStageScalarDQACostCtxt",
+        "IsValid",
+        "OsPrint",
+        "PstatsBaseline",
+        "SetChildContexts"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CReqdPropPlan.h",
+      "bytes": 5453,
+      "sha256": "3bdaf3ea2e99ded2168b355d90742df5bad09b179d73597621309fbf231438c8"
+    },
+    {
+      "path": "libgpopt/src/base/CReqdPropPlan.cpp",
+      "bytes": 20773,
+      "sha256": "25f405235eca67ce0a4c525a96aedd6eb2a09c54fc0fe584203f53c8dc3d563c",
+      "defined_methods": [
+        "CReqdPropPlan",
+        "Compute",
+        "ComputeReqdCTEs",
+        "ComputeReqdCols",
+        "Equals",
+        "FCompatible",
+        "FEqualForCostBounding",
+        "FProvidesReqdCols",
+        "FSatisfied",
+        "HashValue",
+        "InitReqdPartitionPropagation",
+        "OsPrint",
+        "PpfmCombineDerived",
+        "Pps",
+        "Prpp",
+        "PrppEmpty",
+        "PrppRemapForCTE",
+        "UlHashForCostBounding"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CReqdPropRelational.h",
+      "bytes": 2338,
+      "sha256": "53b218e3de7424aa13d92aa256a5c79553d8d328a4c366fefe88187a0f4503d7"
+    },
+    {
+      "path": "libgpopt/src/base/CReqdPropRelational.cpp",
+      "bytes": 5034,
+      "sha256": "7303d2c87a9176d83ab0853a279cbee6300b3cf14b4b89c382962b83475c5715",
+      "defined_methods": [
+        "CReqdPropRelational",
+        "Compute",
+        "GetReqdRelationalProps",
+        "IsEmpty",
+        "OsPrint",
+        "PrprelDifference"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CDrvdPropPlan.h",
+      "bytes": 4274,
+      "sha256": "3f5b72ba5a60360bb862e6406a379140fa4da1dbc1245ab11d64e252f14ecac3"
+    },
+    {
+      "path": "libgpopt/src/base/CDrvdPropPlan.cpp",
+      "bytes": 7450,
+      "sha256": "b0e048445e279c4b556fc70d4a3f914aef4dbad67734194cde463ca68e033ddb",
+      "defined_methods": [
+        "CDrvdPropPlan",
+        "CopyCTEProducerPlanProps",
+        "Derive",
+        "Equals",
+        "FSatisfies",
+        "HashValue",
+        "OsPrint",
+        "Pdpplan"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CDrvdPropRelational.h",
+      "bytes": 6739,
+      "sha256": "336b09da4dd801db754861b615248fef2a25155722d2777ec568cad826e8970b"
+    },
+    {
+      "path": "libgpopt/src/base/CDrvdPropRelational.cpp",
+      "bytes": 15971,
+      "sha256": "461bd1cb3ee9100440a828b9ee1d55a80de1d8295fff3f8dafa6a41b5e721ed7",
+      "defined_methods": [
+        "CDrvdPropRelational",
+        "Derive",
+        "DeriveChildFunctionalDependencies",
+        "DeriveCorrelatedApplyColumns",
+        "DeriveFunctionProperties",
+        "DeriveFunctionalDependencies",
+        "DeriveHasPartialIndexes",
+        "DeriveJoinDepth",
+        "DeriveKeyCollection",
+        "DeriveLocalFunctionalDependencies",
+        "DeriveMaxCard",
+        "DeriveNotNullColumns",
+        "DeriveOuterReferences",
+        "DeriveOutputColumns",
+        "DerivePartitionInfo",
+        "DerivePropertyConstraint",
+        "DeriveTableDescriptor",
+        "FSatisfies",
+        "GetCorrelatedApplyColumns",
+        "GetFunctionProperties",
+        "GetFunctionalDependencies",
+        "GetJoinDepth",
+        "GetKeyCollection",
+        "GetMaxCard",
+        "GetNotNullColumns",
+        "GetOuterReferences",
+        "GetOutputColumns",
+        "GetPartitionInfo",
+        "GetPropertyConstraint",
+        "GetRelationalProperties",
+        "GetTableDescriptor",
+        "HasPartialIndexes",
+        "OsPrint"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CDrvdPropScalar.h",
+      "bytes": 5536,
+      "sha256": "c3cf303e72cff98c8428fc16d837753909cd3d57bcc4d7eaa44e8791afa381f4"
+    },
+    {
+      "path": "libgpopt/src/base/CDrvdPropScalar.cpp",
+      "bytes": 11377,
+      "sha256": "f1a4a0865deb0bcd7ef12b8360557e897dd056dcf5d24c3b556b8f32dbb544ba",
+      "defined_methods": [
+        "CDrvdPropScalar",
+        "Derive",
+        "DeriveDefinedColumns",
+        "DeriveFunctionProperties",
+        "DeriveHasMultipleDistinctAggs",
+        "DeriveHasNonScalarFunction",
+        "DeriveHasScalarArrayCmp",
+        "DeriveHasScalarFuncProject",
+        "DeriveHasSubquery",
+        "DerivePartitionInfo",
+        "DeriveSetReturningFunctionColumns",
+        "DeriveTotalDistinctAggs",
+        "DeriveTotalOrderedAggs",
+        "DeriveUsedColumns",
+        "FSatisfies",
+        "GetDefinedColumns",
+        "GetDrvdScalarProps",
+        "GetFunctionProperties",
+        "GetPartitionInfo",
+        "GetSetReturningFunctionColumns",
+        "GetTotalDistinctAggs",
+        "GetUsedColumns",
+        "HasMultipleDistinctAggs",
+        "HasNonScalarFunction",
+        "HasScalarArrayCmp",
+        "HasScalarFuncProject",
+        "HasSubquery",
+        "OsPrint"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CEnfdOrder.h",
+      "bytes": 2196,
+      "sha256": "1dd3ff14db229230ac1579b87dd4e4b44fd3198d6ac1b9771ed8bebce23cefe7"
+    },
+    {
+      "path": "libgpopt/src/base/CEnfdOrder.cpp",
+      "bytes": 3337,
+      "sha256": "6ed5a8b5f22cb347c3f3b65970a85d6ccb8bdb9159abcb17102422983ca869ce",
+      "defined_methods": [
+        "CEnfdOrder",
+        "Epet",
+        "FCompatible",
+        "HashValue",
+        "OsPrint"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CEnfdDistribution.h",
+      "bytes": 2540,
+      "sha256": "e190a52234b8d967c2ff2a35c90d6f0db35bfd10bf1496f7eaa16ccef81ac518"
+    },
+    {
+      "path": "libgpopt/src/base/CEnfdDistribution.cpp",
+      "bytes": 6011,
+      "sha256": "86878c96d720b768c15889545f8ab89998fd53fad2d5b2e9f3378878bacbfced",
+      "defined_methods": [
+        "CEnfdDistribution",
+        "Epet",
+        "FCompatible",
+        "HashValue",
+        "OsPrint"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CEnfdRewindability.h",
+      "bytes": 2458,
+      "sha256": "bf476b0a5eaa24430db578666af34c60064cb17ae54d3f3ef95b40486b24f929"
+    },
+    {
+      "path": "libgpopt/src/base/CEnfdRewindability.cpp",
+      "bytes": 3302,
+      "sha256": "d8b8e56b3a904bb892e51bf9c85b961fae6954716dd1c85160fd43463e7c6a64",
+      "defined_methods": [
+        "CEnfdRewindability",
+        "Epet",
+        "FCompatible",
+        "HashValue",
+        "OsPrint"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CStateMachine.h",
+      "bytes": 11845,
+      "sha256": "fd26c1b858dd78e3a92d84e54e33d245df3288746e4ba12156bb9cd79cbb7a59"
+    },
+    {
+      "path": "libgpopt/include/gpopt/operators/CExpressionHandle.h",
+      "bytes": 11517,
+      "sha256": "5319eeaad259760ce32bc2c20ccd9ba97b9a3aef4c7a88068d1c3d3e2e4b32db"
+    },
+    {
+      "path": "libgpopt/src/operators/CExpressionHandle.cpp",
+      "bytes": 59530,
+      "sha256": "0514a24a9cb08bcb5ddffd730e3782b78d278830a2bac869491022f7ab16b585",
+      "defined_methods": [
+        "Arity",
+        "Attach",
+        "CExpressionHandle",
+        "ComputeChildReqdCols",
+        "ComputeChildReqdProps",
+        "ComputeReqdProps",
+        "CopyChildReqdProps",
+        "CopyStats",
+        "DeriveCorrelatedApplyColumns",
+        "DeriveCostContextStats",
+        "DeriveDefinedColumns",
+        "DeriveFunctionProperties",
+        "DeriveHasMultipleDistinctAggs",
+        "DeriveHasNonScalarFunction",
+        "DeriveHasPartialIndexes",
+        "DeriveHasScalarArrayCmp",
+        "DeriveHasScalarFuncProject",
+        "DeriveHasSubquery",
+        "DeriveJoinDepth",
+        "DeriveKeyCollection",
+        "DeriveMaxCard",
+        "DeriveNotNullColumns",
+        "DeriveOuterReferences",
+        "DeriveOutputColumns",
+        "DerivePartitionInfo",
+        "DerivePlanPropsForCostContext",
+        "DerivePlanStats",
+        "DeriveProducerStats",
+        "DerivePropertyConstraint",
+        "DeriveProps",
+        "DeriveRootStats",
+        "DeriveScalarFunctionProperties",
+        "DeriveScalarPartitionInfo",
+        "DeriveSetReturningFunctionColumns",
+        "DeriveStats",
+        "DeriveTableDescriptor",
+        "DeriveTotalDistinctAggs",
+        "DeriveUsedColumns",
+        "FAttachedToLeafPattern",
+        "FChildrenHaveVolatileFunc",
+        "FChildrenHaveVolatileFuncScan",
+        "FNextChildIndex",
+        "FScalarChild",
+        "FStatsDerived",
+        "GetDrvdScalarProps",
+        "GetRelationalProperties",
+        "GetReqdRelationalProps",
+        "InitReqdProps",
+        "PcrsUsedColumns",
+        "Pdp",
+        "Pdpplan",
+        "Pdrgpfd",
+        "PdrgpstatOuterRefs",
+        "PexprScalarExact",
+        "PexprScalarExactChild",
+        "PexprScalarRep",
+        "PexprScalarRepChild",
+        "PfpChild",
+        "PocChildOptimizationContext",
+        "Pop",
+        "PopGrandchild",
+        "Prpp",
+        "Pstats",
+        "PstatsDeriveLogical",
+        "SetChildOptimizationContext",
+        "UlFirstNonScalarChild",
+        "UlFirstOptimizedChildIndex",
+        "UlLastNonScalarChild",
+        "UlLastOptimizedChildIndex",
+        "UlNextOptimizedChildIndex",
+        "UlNonScalarChildren",
+        "UlPreviousOptimizedChildIndex"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/engine/CEngine.h",
+      "bytes": 12924,
+      "sha256": "4da507a407297c7190e27594e57709f4dbabe83efaba649dd8da0e1e9e576e02"
+    },
+    {
+      "path": "libgpopt/src/engine/CEngine.cpp",
+      "bytes": 82254,
+      "sha256": "e5914f3a5499931b280008d8f4cab9def0f9f8abd6b4c5a5d27c7e666ca2bcba",
+      "defined_methods": [
+        "AddEnforcers",
+        "ApplyTransformations",
+        "CEngine",
+        "CompleteExplorationBindings",
+        "DbgPrintExpr",
+        "DeriveStats",
+        "EolDamp",
+        "Explore",
+        "FAdvanceChildCombination",
+        "FCheckEnfdProps",
+        "FCheckReqdPartPropagation",
+        "FCheckReqdProps",
+        "FChildrenOptimized",
+        "FExplorationRuleComplete",
+        "FOptimize",
+        "FOptimizeChild",
+        "FPossibleDuplicateGroups",
+        "FProhibited",
+        "FSafeToPrune",
+        "FSafeToPruneWithDPEStats",
+        "FSeenExplorationBinding",
+        "FValidCTEAndPartitionProperties",
+        "FValidPlanSample",
+        "FinalizeExploration",
+        "FinalizeImplementation",
+        "FinalizeSearchStage",
+        "GetNumberOfBindings",
+        "Implement",
+        "Init",
+        "InitLogicalExpression",
+        "InsertExpressionChildren",
+        "InsertXformResult",
+        "Optimize",
+        "OptimizeGroupExpression",
+        "OsPrint",
+        "OsPrintMemoryConsumption",
+        "PccOptimizeChild",
+        "PccSelectChild",
+        "PdrgpocChildren",
+        "PdrgpocOptimizeChildren",
+        "PexprExtractPlan",
+        "PexprUnrank",
+        "PgexprFirst",
+        "PgexprOptimize",
+        "PgroupInsert",
+        "Pmemotmap",
+        "PocChild",
+        "PrintActivatedXforms",
+        "PrintOptCtxts",
+        "PrintRoot",
+        "ProcessTraceFlags",
+        "RecursiveOptimize",
+        "RememberExplorationBinding",
+        "SamplePlans",
+        "ScheduleMainJob",
+        "TransitionGroup",
+        "TransitionGroupExpression",
+        "UllRandomPlanId"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/engine/CPartialPlan.h",
+      "bytes": 2787,
+      "sha256": "1225dbeb4eee580809688686b1214ac7e4b1fe8b4d96371e0b055d74dfbb44b5"
+    },
+    {
+      "path": "libgpopt/src/engine/CPartialPlan.cpp",
+      "bytes": 9854,
+      "sha256": "ac4f8a6dc916e4f40f2a72c414a2a2981d75647ae55fa831837258373e531194",
+      "defined_methods": [
+        "CPartialPlan",
+        "CostCompute",
+        "Equals",
+        "ExtractChildrenCostingInfo",
+        "HashValue",
+        "RaiseExceptionIfStatsNull"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/xforms/CXform.h",
+      "bytes": 12275,
+      "sha256": "e95077d0fbbd8851de125401065ecc306355c2255fb3ff1abc2c7fee67b684d2"
+    },
+    {
+      "path": "libgpopt/src/xforms/CXform.cpp",
+      "bytes": 8267,
+      "sha256": "9730ea6b97a1c1ec4caaecc11c66cbc76925dea7f93ecb5129f2364f31dd8a5c",
+      "defined_methods": [
+        "CXform",
+        "FCheckPattern",
+        "FEqualIds",
+        "FPromising",
+        "IsApplyOnce",
+        "OsPrint",
+        "PbsBitmapIndexXforms",
+        "PbsHashJoinXforms",
+        "PbsHeterogeneousIndexXforms",
+        "PbsIndexJoinXforms",
+        "PbsJoinOrderInQueryXforms",
+        "PbsJoinOrderOnExhaustive2Xforms",
+        "PbsJoinOrderOnExhaustiveXforms",
+        "PbsJoinOrderOnGreedyXforms"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/xforms/CXformFactory.h",
+      "bytes": 2553,
+      "sha256": "06b1ff1e09a2538148930698ad8b0c90dc60afaade9a9e6bb6a36acbd85d68a9"
+    },
+    {
+      "path": "libgpopt/src/xforms/CXformFactory.cpp",
+      "bytes": 16359,
+      "sha256": "096a8c2ecb5b573c922b18d522bafc25023731841c52de87bb3eb1b863e95743",
+      "defined_methods": [
+        "Add",
+        "CXformFactory",
+        "Init",
+        "Instantiate",
+        "IsXformIdUsed",
+        "Pxf",
+        "Pxff",
+        "Shutdown"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/xforms/CXformResult.h",
+      "bytes": 1567,
+      "sha256": "9164828a921e7ecdb570f80da94a2e3cf265d44f6c330d86d4d2dffa42caaab4"
+    },
+    {
+      "path": "libgpopt/src/xforms/CXformResult.cpp",
+      "bytes": 2491,
+      "sha256": "4d9505bf60610079146f96f750d39bb476d578b78d63c620e568491128b2bef7",
+      "defined_methods": [
+        "Add",
+        "CXformResult",
+        "OsPrint",
+        "PexprNext"
+      ]
+    },
+    {
+      "path": "libgpopt/CMakeLists.txt",
+      "bytes": 969,
+      "sha256": "3b893e0b691b6cb6d864360fa906576a821f693cd2d1b97f3d7d6e815f5e54db"
+    },
+    {
+      "path": "CMakeLists.txt",
+      "bytes": 350,
+      "sha256": "5b8f57e44a4532576e63a9b77b7262fe260c010b5943b25f752bf28bc3ce74f8"
+    },
+    {
+      "path": "libgpos/include/gpos/memory/CMemoryPool.h",
+      "bytes": 9808,
+      "sha256": "a4a9844bda9f03d94131a16ffe4c6f30c30bbdc31e9259e7eac31bc206383eab"
+    }
+  ]
+}

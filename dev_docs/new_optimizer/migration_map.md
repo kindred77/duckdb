@@ -1,5 +1,9 @@
 # GPORCA 框架机制迁移映射
 
+2026-12-08 A0：已补齐 [类/方法/状态、所有权和适配例外对应表](gporca_alignment_a0.md)，并固定 [73 个参考文件的指纹](acceptance/artifacts/alignment/a0_reference_v1.json)及 [现有工作区处置清单](acceptance/artifacts/alignment/a0_worktree_v1.json)。这是后续实现的目标合同；不表示 A1–A4 已实现。参考仓库更新后按对应表规定比较相关文件，不覆盖已封存指纹。
+
+> 2026-12-08 路线更新：迁移标准已收紧为核心类职责、状态机与主要调用流程对齐，见 [新方向和优先级](gporca_alignment.md)。下文为历史来源审计及机制映射，不能作为现有实现完全对齐的证明。A0 将逐项补齐类/方法/状态对应、更新来源指纹并登记适配例外；旧目标模块表不再单独决定新核心结构。
+
 - 日期：2026-12-04。
 - 状态：S0 源码审计与后续实现合同；本文中的目标模块、接口和测试均为待实现项。
 - 关联：[设计](design.md)、[实施计划](implementation_plan.md)、[接口合同](interface_contracts.md)、[规则清单](rule_inventory.md)、[物理能力清单](physical_capabilities.md)、[基线](acceptance/s0_baseline.md)。
@@ -64,7 +68,7 @@
 | **Engine/阶段与预算**：`libgpopt/src/engine/CEngine.cpp:314,1425,1447,1633,1687,1869`；`libgpopt/src/search/CGroupExpression.cpp:813–845` | 阶段生命周期、探索闭包、实现、属性优化、搜索状态统计 | 不复制 `CQueryContext`、预处理/具体规则流程、TLS 元数据、bindThreshold 的边界语义或隐藏环境策略 | 原生 CostBasedOptimizer 统一入口；预算覆盖匹配、候选和上下文；显式 feasible incumbent/预算耗尽/无可行方案/取消；`cbo/cost_based_optimizer`、`search_engine` | 两个可比较原生候选；预算只返回已验证 incumbent，无 incumbent 明确失败；内部错误不伪装超预算；禁止吞错回整套旧 optimizer；S2–S4。 |
 | **Extract/最终构造**：`libgpopt/src/search/CMemo.cpp:324–397`；`libgpopt/src/engine/CEngine.cpp:1983` | 沿 root winner 和选定 child contexts 递归抽取、校验所需属性、统计与成本随胜者关联 | 当前输出仍为 ORCA `CExpression`，含 `EopPhysicalComputeScalar` 投影裁剪；不迁入 DXL、contract translator 或在抽取时重选子算法 | BestPlan → 原生构造服务 → 一个 DuckDB PhysicalPlan；复用布局、列引用解析、CTE/递归、依赖收集与 Arena；`cbo/physical_candidate`、`native_physical_plan_builder` | 抽取的算法/方向/enforcer 与定价记录相同；native root Verify、列映射、类型、重复行和 NULL；EXPLAIN/逻辑诊断无执行副作用；S4/S5。 |
 
-“可复用机制”不构成逐文件保留承诺。`CMemo`、`CGroup`、`CEngine`、`CCostContext`、`CReqdPropPlan` 本身已有算子/MD/统计/运行时耦合，不能列为“复制后仅改 include”的文件。
+不要求逐文件保留，但必须保留可核查的核心职责和流程对应。`CMemo`、`CGroup`、`CEngine`、`CCostContext`、`CReqdPropPlan` 本身已有算子/MD/统计/运行时耦合，不能列为“复制后仅改 include”的文件；这些耦合通过原生边界替换，不能据此省略对应的框架语义。
 
 ## 4. GPOS 基础设施逐项替换
 
