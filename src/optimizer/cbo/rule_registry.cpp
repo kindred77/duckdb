@@ -352,7 +352,7 @@ SearchTaskId NativeRuleSearch::ScheduleExpression(GroupExpressionId expression) 
 	                             make_uniq<ExpressionExplorationJob>(*this, expression));
 }
 
-SchedulerResult NativeRuleSearch::Explore() {
+SchedulerResult NativeRuleSearch::Explore(optional<GroupId> root) {
 	if (failed) {
 		throw InternalException("Cannot resume failed native rule search");
 	}
@@ -362,6 +362,9 @@ SchedulerResult NativeRuleSearch::Explore() {
 	budget.CheckInterrupt();
 	running = true;
 	try {
+		if (root) {
+			root = memo.ResolveGroup(*root);
+		}
 		vector<bool> enabled;
 		for (auto &rule : registry.rules) {
 			enabled.push_back(IsRuleEnabled(rule));
@@ -375,7 +378,15 @@ SchedulerResult NativeRuleSearch::Explore() {
 			running = false;
 			return SchedulerResult::COMPLETED;
 		}
-		scheduler.ScheduleJob({SearchTaskType::EXPLORE, 0, 0, CurrentRevision()}, make_uniq<ExplorationJob>(*this));
+		if (root && exploration.GetState(*root) == ExplorationState::EXPLORED) {
+			running = false;
+			return SchedulerResult::COMPLETED;
+		}
+		if (root) {
+			ScheduleGroup(*root);
+		} else {
+			scheduler.ScheduleJob({SearchTaskType::EXPLORE, 0, 0, CurrentRevision()}, make_uniq<ExplorationJob>(*this));
+		}
 		auto result = scheduler.ExecuteTasks();
 		running = false;
 		return result;

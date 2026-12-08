@@ -315,7 +315,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	RegisterNativePartitionedExecutionRules(registry);
 	NativeRuleSearch rules(native, memo, budget, registry, policy);
 	if (policy.enabled) {
-		rules.Explore();
+		rules.Explore(root);
 	}
 	CheckCurrent();
 	const auto &records = rules.GetCandidateRecords();

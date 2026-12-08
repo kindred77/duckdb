@@ -1,0 +1,34 @@
+{
+  "scope": "Root-reachable production exploration and completed closure budget reuse, not full Engine/implementation/optimization migration",
+  "base_commit": "7825c981afdb7fc084edfcce3cdc650bb2ad7abc",
+  "red": {
+    "build_steps": 15,
+    "passed": 2,
+    "failed": 1,
+    "cause": "Group-root overload stub still triggers unrelated group rules"
+  },
+  "initial_green": {
+    "build_steps": 15,
+    "focused_passed": 3
+  },
+  "completed_budget_red": {
+    "test_only_build_steps": 2,
+    "passed": 2,
+    "failed": 1,
+    "cause": "Completed root closure consumed84 vs83 optional work after logical epoch changed"
+  },
+  "final_green": {
+    "build_steps": 6,
+    "focused_passed": 3,
+    "cbo_passed": 485,
+    "cbo_skipped": 0,
+    "cbo_seconds": 111,
+    "source_hashes_unchanged": 60,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "production_caller": "CostBasedOptimizer now invokes rules.Explore(root)",
+  "format_passed": true,
+  "original_dirty_preserved": true,
+  "a4_complete": false
+}

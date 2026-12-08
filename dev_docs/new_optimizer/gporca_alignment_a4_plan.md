@@ -34,6 +34,7 @@
 
 - [x] Group exploration、expression exploration、transformation 分别持有实际状态和依赖；先等子组，再变换自身，继续处理新表达式。见 A4.2a 实施记录。
 - [x] 把 `NativeRuleSearch` 的 rule × group 全局饱和循环替换为 Group/Expression Job；规则类保留匹配、合法性、生成、插入及追溯服务。
+- [x] 生产探索收束到 root 可达组；已完成闭包在逻辑版本/规则策略有效时复用，不消耗重复可选工作，见 A4.2b。
 - [ ] Group implementation 等探索闭包，expression implementation 等子组；物理描述和变换来源统一入 Memo，物理插入不改逻辑统计 epoch。
 - [ ] 生命周期归 Group/GroupExpression，完成状态需对应有效闭包；merge、插入、失败回滚和策略/阶段变化不能沿用旧结论。
 - [ ] 用真实轨迹验证子先于自身、等待/恢复、新表达式、共享子组、合并、取消与预算；删除替代完的旧控制代码后提交。

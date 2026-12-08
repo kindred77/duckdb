@@ -101,7 +101,7 @@ public:
 	NativeRuleSearch &operator=(const NativeRuleSearch &) = delete;
 	NativeRuleSearch(NativeRuleSearch &&) = delete;
 	NativeRuleSearch &operator=(NativeRuleSearch &&) = delete;
-	SchedulerResult Explore();
+	SchedulerResult Explore(optional<GroupId> root = nullopt);
 	const vector<NativeCandidateRecord> &GetCandidateRecords() const;
 	const vector<NativeRuleTrigger> &GetRuleTriggers() const;
 
