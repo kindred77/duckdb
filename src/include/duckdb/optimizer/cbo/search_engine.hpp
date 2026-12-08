@@ -68,11 +68,19 @@ struct CostContextId : public TypedIndex<CostContextId> {
 	using TypedIndex::TypedIndex;
 };
 
+struct PlanStatistics {
+	shared_ptr<const NativeStatisticsSnapshot> current;
+	shared_ptr<const NativeStatisticsSnapshot> baseline;
+};
+
 struct CostContext {
 	CostContextState state = CostContextState::UNCOSTED;
 	bool pruned = false;
+	bool derive_plan_statistics = false;
 	idx_t optimization_request = 0;
 	CostInput input;
+	shared_ptr<const NativeStatisticsSnapshot> statistics;
+	shared_ptr<const NativeStatisticsSnapshot> baseline_statistics;
 	OptimizationContextId context;
 	OptimizationContextKey key;
 	ImplementationId implementation;
@@ -84,9 +92,15 @@ struct CostContext {
 	vector<shared_ptr<const CostContext>> children;
 	//! Session-local identity for bounded comparisons of shared selection graphs.
 	CostContextId id;
+	void DeriveStatistics(const Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget);
+	bool OwnsStatistics() const;
+	void RefineStatistics(const PlanStatistics &statistics, SearchBudget &budget);
 	bool IsExecutable() const {
 		return state == CostContextState::COSTED && !pruned && cost.feasible;
 	}
+
+private:
+	shared_ptr<const NativeStatisticsSnapshot> group_statistics;
 };
 
 struct OptimizationContext {
@@ -108,9 +122,11 @@ struct FinalizedCandidate {
 	ImplementationId implementation;
 	DerivedProperties properties;
 	CostInput cost;
+	optional<PlanStatistics> statistics;
 };
 
 struct SearchCandidate {
+	bool derive_plan_statistics = false;
 	idx_t optimization_request = 0;
 	ImplementationId implementation;
 	PhysicalOperatorId physical_operator;
@@ -122,9 +138,7 @@ struct SearchCandidate {
 	vector<GroupId> children;
 	CostInput cost;
 	//! Freeze the selected child-dependent recipe before validating properties or comparing costs.
-	std::function<optional<FinalizedCandidate>(const OptimizationContextKey &,
-	                                           const vector<shared_ptr<const CostContext>> &, SearchBudget &, bool)>
-	    finalize;
+	std::function<optional<FinalizedCandidate>(const CostContext &, SearchBudget &, bool)> finalize;
 	std::function<ChildOptimizationRequest(idx_t, const OptimizationContextKey &,
 	                                       const vector<shared_ptr<const CostContext>> &)>
 	    child_request;

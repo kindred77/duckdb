@@ -1204,9 +1204,10 @@ struct NativePhysicalCandidateProvider::State {
 			return properties;
 		};
 		candidate.finalize = [this, expression, version, properties, outputs, inputs,
-		                      request](const OptimizationContextKey &context_key,
-		                               const vector<shared_ptr<const CostContext>> &selected, SearchBudget &budget,
+		                      request](const CostContext &cost_context, SearchBudget &budget,
 		                               bool initial) -> optional<FinalizedCandidate> {
+			const auto &context_key = cost_context.key;
+			const auto &selected = cost_context.children;
 			const auto &required = context_key.required;
 			const auto &environment = context_key.environment;
 			NativeCandidateWork work {budget, initial};
@@ -1384,9 +1385,10 @@ struct NativePhysicalCandidateProvider::State {
 			return properties;
 		};
 		candidate.finalize = [this, expression, version, properties, outputs, inputs, implementation, pushed, request,
-		                      ordered_streaming](const OptimizationContextKey &context_key,
-		                                         const vector<shared_ptr<const CostContext>> &selected,
-		                                         SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+		                      ordered_streaming](const CostContext &cost_context, SearchBudget &budget,
+		                                         bool initial) -> optional<FinalizedCandidate> {
+			const auto &context_key = cost_context.key;
+			const auto &selected = cost_context.children;
 			const auto &environment = context_key.environment;
 			NativeCandidateWork work {budget, initial};
 			try {
@@ -1446,28 +1448,57 @@ struct NativePhysicalCandidateProvider::State {
 						result.properties.order.keys.push_back(std::move(key));
 					}
 				}
-				auto view = statistics.GetGroupStatistics(memo.GetChildGroups(expression)[0]);
-				auto output_view = statistics.GetExpressionStatistics(expression);
+				if (!selected[0]->statistics || !selected[0]->baseline_statistics) {
+					throw InternalException("Native SAMPLE statistics require a complete selected child pair");
+				}
+				vector<idx_t> mapping(outputs.size());
+				for (idx_t i = 0; i < outputs.size(); i++) {
+					work.Step();
+					mapping[outputs[i]] = inputs[i];
+				}
+				const auto &bindings = memo.GetOriginalOutputBindings(context_key.group);
+				optional<double> physical_rate;
+				if (!options.is_percentage && options.method == SampleMethod::SYSTEM_SAMPLE) {
+					physical_rate = MinValue(1.0, program.options->sample_rate);
+				}
+				auto derive_statistics = [&](const shared_ptr<const NativeStatisticsSnapshot> &source) {
+					work.Step();
+					auto view = NativeStatisticsView::Remap(source->CopyStatistics(budget), mapping, bindings, budget);
+					auto relation =
+					    RelationStatisticsHelper::ExtractSampleStats(view.relation, bindings, options, physical_rate);
+					if (!relation) {
+						throw InternalException("Native SAMPLE statistics lost the selected child domains");
+					}
+					view.relation = std::move(*relation);
+					view.rows = source->rows.IsValid() ? optional_idx(view.GetEstimatedRows()) : optional_idx();
+					view.source = view.rows.IsValid() ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
+					for (idx_t i = 0; i < view.columns.size(); i++) {
+						work.Step();
+						const auto &domain = view.relation.columns[i].current_domain;
+						view.columns[i].distinct_count = domain.source == DistinctCountSource::CARDINALITY
+						                                     ? optional_idx()
+						                                     : optional_idx(domain.distinct_count.GetIndex());
+					}
+					return make_shared_ptr<const NativeStatisticsSnapshot>(context_key.statistics, context_key.group,
+					                                                       view, budget);
+				};
+				PlanStatistics pair;
+				pair.baseline = derive_statistics(selected[0]->baseline_statistics);
+				pair.current = selected[0]->statistics == selected[0]->baseline_statistics
+				                   ? pair.baseline
+				                   : derive_statistics(selected[0]->statistics);
+				result.statistics = pair;
+				auto view = selected[0]->statistics->CopyStatistics(budget);
 				auto &cost = result.cost;
 				cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
 				cost.topology = environment.topology;
-				cost.inputs = {CostRelation::FromStatistics(view, selected[0]->cost.local_rows)};
-				cost.inputs[0].global_rows = selected[0]->cost.global_rows;
-				cost.inputs[0].has_unknown_rows = selected[0]->cost.statistics_unknown;
-				const auto fraction = options.is_percentage ? options.sample_size.GetValue<double>() / 100.0
-				                      : options.method == SampleMethod::SYSTEM_SAMPLE
-				                          ? MinValue(1.0, program.options->sample_rate)
-				                          : 1.0;
-				const auto global_rows = options.is_percentage
-				                             ? selected[0]->cost.global_rows * fraction
-				                             : MinValue(selected[0]->cost.global_rows * fraction,
-				                                        double(options.sample_size.GetValue<idx_t>()));
-				const auto local_rows = options.is_percentage ? selected[0]->cost.local_rows * fraction
-				                                              : MinValue(selected[0]->cost.local_rows * fraction,
-				                                                         double(options.sample_size.GetValue<idx_t>()));
-				cost.output = CostRelation::FromStatistics(output_view, local_rows);
-				cost.output.global_rows = global_rows;
-				cost.output.has_unknown_rows = selected[0]->cost.statistics_unknown;
+				cost.inputs = {CostRelation::FromStatistics(*selected[0]->statistics, selected[0]->cost.local_rows)};
+				cost.inputs[0].has_unknown_rows =
+				    cost.inputs[0].has_unknown_rows || selected[0]->cost.statistics_unknown;
+				const auto global_rows = pair.current->GetCardinalityForCost().GetDouble();
+				const auto local_rows = global_rows;
+				cost.output = CostRelation::FromStatistics(*pair.current, local_rows);
+				cost.output.has_unknown_rows = cost.output.has_unknown_rows || selected[0]->cost.statistics_unknown;
 				cost.parallel =
 				    !blocking && ((options.is_percentage && (pushed || !options.repeatable)) ||
 				                  (pushed && (program.limit_mode == NativeSampleLimitMode::BATCH ||
@@ -1515,6 +1546,70 @@ struct NativePhysicalCandidateProvider::State {
 		return candidate;
 	}
 
+	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
+	                      double expression_work, NativeCandidateWork &work) {
+		work.Step();
+		candidate.derive_plan_statistics = true;
+		const auto version = memo.GetVersion();
+		auto base = candidate.implementation;
+		auto cost = candidate.cost;
+		auto derive = candidate.derive;
+		candidate.finalize = [this, version, base, cost, derive, implementation,
+		                      expression_work](const CostContext &owner, SearchBudget &budget,
+		                                       bool initial) -> optional<FinalizedCandidate> {
+			NativeCandidateWork work {budget, initial};
+			try {
+				work.Step();
+				GetVersion();
+				if (version != memo.GetVersion() || !owner.statistics || !owner.baseline_statistics ||
+				    owner.children.size() != cost.inputs.size()) {
+					throw InternalException("Stale or incomplete native cost statistics");
+				}
+				FinalizedCandidate result;
+				result.cost = cost;
+				auto rows = owner.statistics->GetCardinalityForCost().GetDouble();
+				result.cost.output = CostRelation::FromStatistics(*owner.statistics, rows);
+				result.cost.output.global_rows = rows;
+				vector<reference<const DerivedProperties>> properties;
+				for (idx_t i = 0; i < owner.children.size(); i++) {
+					work.Step();
+					auto &child = owner.children[i];
+					if (!child || !child->statistics || !child->baseline_statistics) {
+						throw InternalException("Native cost statistics require the selected child pair");
+					}
+					auto input_rows = child->statistics->GetCardinalityForCost().GetDouble();
+					result.cost.inputs[i] = CostRelation::FromStatistics(*child->statistics, input_rows);
+					result.cost.inputs[i].global_rows = input_rows;
+					result.cost.inputs[i].has_unknown_rows =
+					    result.cost.inputs[i].has_unknown_rows || child->cost.statistics_unknown;
+					result.cost.output.has_unknown_rows =
+					    result.cost.output.has_unknown_rows || result.cost.inputs[i].has_unknown_rows;
+					properties.push_back(child->properties);
+				}
+				result.properties = derive(owner.key.required, properties);
+				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
+				if (result.cost.operation == CostOperation::VECTOR_PROJECTION) {
+					units = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
+				} else if (implementation == NativePhysicalImplementation::HASH_JOIN ||
+				           implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
+				}
+				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
+				const auto &recipe = *recipes[base.index];
+				vector<BoundOrderByNode> keys;
+				for (auto &key : recipe.enforced_keys) {
+					work.Step();
+					keys.push_back(key.Copy());
+				}
+				result.implementation = Register(recipe.expression, implementation, recipe.enforced_order,
+				                                 owner.statistics->GetCardinalityForPlan(), work, std::move(keys));
+				return result;
+			} catch (const NativeCandidateBudgetExhausted &) {
+				return nullopt;
+			}
+		};
+	}
+
 	void FinalizeSelectedRows(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                          double expression_work, NativeCandidateWork &work) {
 		work.Step();
@@ -1523,9 +1618,10 @@ struct NativePhysicalCandidateProvider::State {
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation,
-		                      expression_work](const OptimizationContextKey &context_key,
-		                                       const vector<shared_ptr<const CostContext>> &selected,
-		                                       SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+		                      expression_work](const CostContext &cost_context, SearchBudget &budget,
+		                                       bool initial) -> optional<FinalizedCandidate> {
+			const auto &context_key = cost_context.key;
+			const auto &selected = cost_context.children;
 			const auto &required = context_key.required;
 			NativeCandidateWork work {budget, initial};
 			try {
@@ -1593,10 +1689,11 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const auto limit = logical.limit;
 		auto finalize_rows = candidate.finalize;
-		candidate.finalize = [this, key_types, limit,
-		                      finalize_rows](const OptimizationContextKey &context_key,
-		                                     const vector<shared_ptr<const CostContext>> &selected,
-		                                     SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+		candidate.finalize = [this, key_types, limit, finalize_rows](const CostContext &cost_context,
+		                                                             SearchBudget &budget,
+		                                                             bool initial) -> optional<FinalizedCandidate> {
+			const auto &context_key = cost_context.key;
+			const auto &selected = cost_context.children;
 			const auto &required = context_key.required;
 			const auto &environment = context_key.environment;
 			NativeCandidateWork work {budget, initial};
@@ -1633,7 +1730,7 @@ struct NativePhysicalCandidateProvider::State {
 				const auto maximum = std::numeric_limits<idx_t>::max();
 				const auto capacity = sources > maximum / workers ? maximum : sources * workers;
 				auto memory = DescribeNativeTopKeyMemory(key_types, limit, capacity, [&]() { work.Step(); });
-				auto result = finalize_rows(context_key, selected, budget, initial);
+				auto result = finalize_rows(cost_context, budget, initial);
 				if (result) {
 					result->cost.fixed_memory_bytes = memory.initial_bytes;
 					result->cost.top_key_memory_bytes = memory.peak_bytes;
@@ -2144,10 +2241,22 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		result.implementation = Register(expression, implementation, {}, view.GetEstimatedRows(), work, {},
 		                                 std::move(group_statistics), std::move(aggregate_program));
-		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
+		if (implementation == NativePhysicalImplementation::TABLE_SCAN ||
+		    implementation == NativePhysicalImplementation::DUMMY_SCAN ||
+		    implementation == NativePhysicalImplementation::EMPTY_RESULT ||
+		    implementation == NativePhysicalImplementation::FILTER ||
 		    implementation == NativePhysicalImplementation::PROJECTION ||
-		    implementation == NativePhysicalImplementation::ORDER ||
-		    implementation == NativePhysicalImplementation::UNION_ALL) {
+		    implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
+		    implementation == NativePhysicalImplementation::HASH_JOIN ||
+		    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN ||
+		    implementation == NativePhysicalImplementation::ORDER) {
+			auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
+			                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
+			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
+			                 : double(expression_count);
+			FinalizePlanCost(result, implementation, units, work);
+		} else if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
+		           implementation == NativePhysicalImplementation::UNION_ALL) {
 			FinalizeSelectedRows(result, implementation, double(expression_count), work);
 		}
 		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
@@ -2505,7 +2614,7 @@ struct NativePhysicalCandidateProvider::State {
 		result.cost.topology = environment.topology;
 		result.implementation = Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
 		                                 view.GetEstimatedRows(), work, std::move(enforced_keys));
-		FinalizeSelectedRows(result, NativePhysicalImplementation::ORDER, collation_functions, work);
+		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, work);
 		result.executable = true;
 		return result;
 	}

@@ -2959,6 +2959,10 @@ TEST_CASE("Native SYSTEM row sampling does not reinterpret cost selectivity as i
 					REQUIRE(node->cost.local_rows == Approx(expected_local));
 					REQUIRE(recipe.estimated_cardinality == idx_t(std::ceil(expected_global)));
 					REQUIRE(selected.best->cost.global_rows == Approx(expected_global));
+					REQUIRE(node->statistics);
+					REQUIRE(node->baseline_statistics);
+					REQUIRE(node->statistics->GetCardinalityForCost().GetDouble() == Approx(expected_global));
+					REQUIRE(selected.best->statistics->GetCardinalityForCost().GetDouble() == Approx(expected_global));
 				}
 				for (auto &child : node->children) {
 					pending.push_back(child);

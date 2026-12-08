@@ -35,6 +35,7 @@ class LogicalSetOperation;
 class LogicalWindow;
 class RelationStatsExtractor;
 class NodeStatistics;
+class SampleOptions;
 
 struct SemiAntiJoinDomain {
 	CardinalityValue total_domain;
@@ -107,6 +108,9 @@ public:
 	                                          const vector<reference<const Expression>> &expressions,
 	                                          const vector<ColumnBinding> &bindings,
 	                                          optional_idx filtered_cardinality = optional_idx());
+	static optional<RelationStats> ExtractSampleStats(const RelationStats &child, const vector<ColumnBinding> &bindings,
+	                                                  const SampleOptions &options,
+	                                                  optional<double> physical_rate = {});
 	static optional<RelationStats> ExtractLimitStats(LogicalLimit &limit, const RelationStats &child_stats);
 	static RelationStats ExtractEmptyResultStats(LogicalEmptyResult &empty);
 	static optional<RelationStats> ProjectOutputStats(const RelationStats &stats, LogicalOperator &op);

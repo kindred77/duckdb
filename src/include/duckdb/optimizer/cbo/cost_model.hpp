@@ -8,6 +8,7 @@
 namespace duckdb {
 
 struct NativeStatisticsView;
+struct NativeStatisticsSnapshot;
 
 enum class CostOperation : uint8_t {
 	SCAN,
@@ -47,6 +48,7 @@ struct CostRelation {
 	bool has_unknown_rows = false;
 	bool has_variable_width = false;
 	static CostRelation FromStatistics(const NativeStatisticsView &statistics, double local_rows);
+	static CostRelation FromStatistics(const NativeStatisticsSnapshot &statistics, double local_rows);
 };
 
 struct CostResources {

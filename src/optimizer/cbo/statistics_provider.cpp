@@ -157,6 +157,14 @@ NativeStatisticsView NativeStatisticsSnapshot::CopyStatistics(SearchBudget &budg
 	return FreezeSnapshotView(statistics, budget);
 }
 
+CardinalityValue NativeStatisticsSnapshot::GetCardinalityForCost() const {
+	return statistics.relation.GetCardinalityForCost();
+}
+
+idx_t NativeStatisticsSnapshot::GetCardinalityForPlan() const {
+	return statistics.relation.GetCardinalityForPlan();
+}
+
 static bool SnapshotIdentifierEqual(const Identifier &left, const Identifier &right) {
 	return left.IsSet() == right.IsSet() && left.GetIdentifierName() == right.GetIdentifierName();
 }
@@ -273,6 +281,7 @@ void NativeStatisticsProvider::CheckCurrent() {
 	}
 	if (version.memo != memo.GetVersion()) {
 		cache.clear();
+		group_statistics.clear();
 		version.memo = memo.GetVersion();
 		CaptureCatalogs();
 	}
@@ -286,6 +295,57 @@ StatisticsVersion NativeStatisticsProvider::GetVersion() {
 NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group) {
 	CheckCurrent();
 	return DeriveGroup(group, 0);
+}
+
+NativeStatisticsView NativeStatisticsView::Remap(NativeStatisticsView source, const vector<idx_t> &mapping,
+                                                 const vector<ColumnBinding> &bindings, SearchBudget &budget) {
+	if (source.columns.size() != mapping.size() || source.relation.columns.size() != mapping.size() ||
+	    bindings.size() != mapping.size()) {
+		throw InvalidInputException("CBO plan statistics have an invalid output layout");
+	}
+	auto columns = std::move(source.columns);
+	auto relations = std::move(source.relation.columns);
+	source.columns.clear();
+	source.relation.columns.clear();
+	vector<idx_t> inverse(mapping.size());
+	for (idx_t i = 0; i < mapping.size(); i++) {
+		budget.RecordMandatoryWork();
+		source.columns.push_back(columns[mapping[i]]);
+		auto column = relations[mapping[i]];
+		column.binding = bindings[i];
+		source.relation.columns.push_back(std::move(column));
+		inverse[mapping[i]] = i;
+	}
+	for (auto &key : source.relation.unique_keys) {
+		for (auto &position : key) {
+			budget.RecordMandatoryWork();
+			if (position >= inverse.size()) {
+				throw InvalidInputException("CBO plan statistics have an invalid selected child key");
+			}
+			position = inverse[position];
+		}
+	}
+	return source;
+}
+
+shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetGroupStatisticsSnapshot(GroupId group) {
+	CheckCurrent();
+	auto found = group_statistics.find(group.index);
+	if (found != group_statistics.end()) {
+		return found->second;
+	}
+	auto result = make_shared_ptr<const NativeStatisticsSnapshot>(version, group, DeriveGroup(group, 0), budget);
+	group_statistics.emplace(group.index, result);
+	return result;
+}
+
+shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStatisticsSnapshot(
+    GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children) {
+	auto view = GetPlanStatistics(expression, children);
+	auto mapping =
+	    memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
+	view = NativeStatisticsView::Remap(std::move(view), mapping, memo.GetOriginalOutputBindings(group), budget);
+	return make_shared_ptr<const NativeStatisticsSnapshot>(GetVersion(), group, view, budget);
 }
 
 NativeStatisticsView NativeStatisticsProvider::GetExpressionStatistics(GroupExpressionId expression) {
@@ -325,31 +385,16 @@ NativeStatisticsProvider::GetPlanStatistics(GroupExpressionId expression,
 		    (source.rows.IsValid() && source.rows.GetIndex() != source.GetEstimatedRows())) {
 			throw InvalidInputException("CBO plan statistics have an invalid child layout or estimate");
 		}
-		auto input = source;
-		input.columns.clear();
-		input.relation.columns.clear();
-		vector<idx_t> inverse(mapping.size());
 		for (idx_t slot = 0; slot < mapping.size(); slot++) {
 			budget.RecordMandatoryWork();
-			auto position = mapping[slot];
-			const auto &column = source.columns[position];
+			const auto &column = source.columns[mapping[slot]];
 			if (!column.type.EqualsIncludingCollation(types[slot]) ||
 			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
 				throw InvalidInputException("CBO plan statistics change a selected child type");
 			}
-			input.columns.push_back(column);
-			input.relation.columns.push_back(source.relation.columns[position]);
-			inverse[position] = slot;
 		}
-		for (auto &key : input.relation.unique_keys) {
-			for (auto &position : key) {
-				budget.RecordMandatoryWork();
-				if (position >= inverse.size()) {
-					throw InvalidInputException("CBO plan statistics have an invalid selected child key");
-				}
-				position = inverse[position];
-			}
-		}
+		auto input =
+		    NativeStatisticsView::Remap(std::move(source), mapping, snapshot.GetChildOutputBindings()[i], budget);
 		inputs.push_back(std::move(input));
 	}
 	if (inputs.empty()) {
@@ -411,19 +456,7 @@ NativeStatisticsView NativeStatisticsProvider::DeriveGroup(GroupId group, idx_t 
 	auto result = DeriveExpression(expression, depth);
 	auto mapping =
 	    memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
-	auto &bindings = memo.GetOriginalOutputBindings(group);
-	auto columns = std::move(result.columns);
-	auto relation_columns = std::move(result.relation.columns);
-	for (idx_t i = 0; i < mapping.size(); i++) {
-		budget.RecordMandatoryWork();
-		result.columns.push_back(columns[mapping[i]]);
-		auto column = relation_columns[mapping[i]];
-		column.binding = bindings[i];
-		result.relation.columns.push_back(std::move(column));
-	}
-	// Key positions can change under group equivalence; do not retain positional evidence.
-	result.relation.unique_keys.clear();
-	return result;
+	return NativeStatisticsView::Remap(std::move(result), mapping, memo.GetOriginalOutputBindings(group), budget);
 }
 
 NativeStatisticsView

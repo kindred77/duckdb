@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/sampling_pushdown.hpp"
@@ -16,6 +17,8 @@
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
 
@@ -804,5 +807,272 @@ TEST_CASE("CBO selected statistics follow merged child slot permutations", "[cbo
 	REQUIRE(result.relation.columns[0].binding == memo.GetOperatorSnapshot(expression).GetOutputBindings()[0]);
 	REQUIRE(child->bindings == memo.GetOriginalOutputBindings(swapped));
 	REQUIRE(NumericStats::Min(*child->columns[0].statistics) == Value::INTEGER(9));
+	con.Rollback();
+}
+
+TEST_CASE("CBO native cost contexts own complete current and baseline statistics", "[cbo][cbo_cost_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_cost_stats AS SELECT i::INTEGER k FROM range(10) t(i)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(
+	    con, "SELECT a.k FROM cbo_cost_stats a JOIN cbo_cost_stats b ON a.k=b.k WHERE a.k<5 ORDER BY a.k"));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto incumbent = engine.CreateIncumbent(root, required);
+	REQUIRE(incumbent);
+	REQUIRE(incumbent->statistics);
+	REQUIRE(incumbent->baseline_statistics);
+	auto original = incumbent->statistics;
+	auto original_hash = original->HashValue();
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	vector<shared_ptr<const CostContext>> pending {result.best};
+	idx_t visited = 0;
+	while (!pending.empty()) {
+		auto cost = pending.back();
+		pending.pop_back();
+		REQUIRE(cost->IsExecutable());
+		REQUIRE(cost->statistics);
+		REQUIRE(cost->baseline_statistics);
+		REQUIRE(cost->statistics->version == statistics.GetVersion());
+		REQUIRE(cost->baseline_statistics->version == cost->statistics->version);
+		REQUIRE(cost->statistics->bindings == memo.GetOriginalOutputBindings(cost->key.group));
+		REQUIRE(cost->baseline_statistics->bindings == cost->statistics->bindings);
+		auto native = cost->statistics->CopyStatistics(budget);
+		REQUIRE(native.relation.GetCardinalityForCost().GetDouble() == cost->cost.global_rows);
+		REQUIRE(native.relation.columns.size() == cost->statistics->columns.size());
+		for (auto &child : cost->children) {
+			pending.push_back(child);
+		}
+		visited++;
+	}
+	REQUIRE(visited >= 5);
+	REQUIRE(incumbent->statistics == original);
+	REQUIRE(original->HashValue() == original_hash);
+	con.Rollback();
+}
+
+TEST_CASE("CBO native sort enforcers pass through the selected statistics pair", "[cbo][cbo_cost_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE cbo_enforced_stats(k INTEGER); INSERT INTO cbo_enforced_stats VALUES(2),(1)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT k FROM cbo_enforced_stats"));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
+	required.order.scope = PropertyScope::GLOBAL;
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	vector<shared_ptr<const CostContext>> pending {result.best};
+	bool saw_enforcer = false;
+	while (!pending.empty()) {
+		auto cost = pending.back();
+		pending.pop_back();
+		if (cost->enforcer) {
+			REQUIRE(cost->children.size() == 1);
+			REQUIRE(cost->statistics);
+			REQUIRE(cost->baseline_statistics);
+			REQUIRE(cost->statistics == cost->children[0]->statistics);
+			REQUIRE(cost->baseline_statistics == cost->children[0]->baseline_statistics);
+			saw_enforcer = true;
+		}
+		for (auto &child : cost->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(saw_enforcer);
+	con.Rollback();
+}
+
+namespace {
+CostContext StatisticsParent(Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget,
+                             GroupExpressionId expression, idx_t rows) {
+	auto group = memo.GetChildGroups(expression)[0];
+	auto view = provider.GetGroupStatistics(group);
+	auto child = make_shared_ptr<CostContext>();
+	child->state = CostContextState::COSTED;
+	child->key.group = group;
+	child->key.statistics = provider.GetVersion();
+	child->baseline_statistics =
+	    make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
+	RelationStatisticsHelper::ApplyCardinality(view.relation, rows);
+	view.rows = view.GetEstimatedRows();
+	child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
+	child->cost.global_rows = double(rows);
+	child->cost.local_rows = double(rows);
+	PhysicalExpressionDescriptor physical;
+	physical.origin = expression;
+	physical.implementation = PhysicalOperatorId(0);
+	auto insertion = memo.InsertPhysicalExpression(physical, {group});
+	CostContext parent;
+	parent.state = CostContextState::COSTING;
+	parent.derive_plan_statistics = true;
+	parent.expression = expression;
+	parent.physical_expression = insertion->expression;
+	parent.key.group = memo.GetExpressionGroup(expression);
+	parent.key.statistics = provider.GetVersion();
+	parent.children = {child};
+	return parent;
+}
+} // namespace
+
+TEST_CASE("CBO cost statistics derive each fixed current and baseline selection", "[cbo][cbo_cost_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_pair_stats AS SELECT i::INTEGER k FROM range(100) t(i)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT k FROM cbo_pair_stats"));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto first = StatisticsParent(memo, provider, budget, expression, 10);
+	first.DeriveStatistics(memo, provider, budget);
+	REQUIRE(first.statistics);
+	REQUIRE(first.baseline_statistics);
+	REQUIRE(first.statistics->estimated_rows == 10);
+	REQUIRE(first.baseline_statistics->estimated_rows == 100);
+	REQUIRE(first.statistics->bindings == memo.GetOriginalOutputBindings(root));
+	auto second = StatisticsParent(memo, provider, budget, expression, 5);
+	second.DeriveStatistics(memo, provider, budget);
+	REQUIRE(second.statistics->estimated_rows == 5);
+	REQUIRE(second.baseline_statistics->estimated_rows == 100);
+	REQUIRE(first.statistics->estimated_rows == 10);
+	REQUIRE(first.children[0]->statistics->estimated_rows == 10);
+	REQUIRE(provider.GetGroupStatistics(root).GetEstimatedRows() == 100);
+	con.Rollback();
+}
+
+TEST_CASE("CBO failed plan statistics never publish a partial pair", "[cbo][cbo_cost_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_pair_failure AS SELECT i::INTEGER k FROM range(100) t(i)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT k FROM cbo_pair_failure"));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto parent = StatisticsParent(memo, provider, budget, memo.GetRepresentativeExpressionId(root), 10);
+	auto child = make_shared_ptr<CostContext>(*parent.children[0]);
+	parent.children = {child};
+	SECTION("missing baseline") {
+		child->baseline_statistics = nullptr;
+		REQUIRE_THROWS_MATCHES(parent.DeriveStatistics(memo, provider, budget), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+	}
+	SECTION("valid baseline followed by a foreign current input") {
+		auto version = provider.GetVersion();
+		version.session++;
+		child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+		    version, child->key.group, child->statistics->CopyStatistics(budget), budget);
+		REQUIRE_THROWS_MATCHES(parent.DeriveStatistics(memo, provider, budget), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
+	}
+	SECTION("cancellation") {
+		con.Interrupt();
+		REQUIRE_THROWS_WITH(parent.DeriveStatistics(memo, provider, budget), Catch::Contains("Interrupted!"));
+	}
+	REQUIRE_FALSE(parent.statistics);
+	REQUIRE_FALSE(parent.baseline_statistics);
+	REQUIRE(parent.state == CostContextState::COSTING);
+	con.Rollback();
+}
+
+namespace {
+struct StatisticsFailureData : FunctionData {
+	shared_ptr<idx_t> calls = make_shared_ptr<idx_t>(0);
+	shared_ptr<idx_t> fail_on = make_shared_ptr<idx_t>(DConstants::INVALID_INDEX);
+	unique_ptr<FunctionData> Copy() const override {
+		auto copy = make_uniq<StatisticsFailureData>();
+		copy->calls = calls;
+		copy->fail_on = fail_on;
+		return std::move(copy);
+	}
+	bool Equals(const FunctionData &other) const override {
+		auto &data = other.Cast<StatisticsFailureData>();
+		return calls == data.calls && fail_on == data.fail_on;
+	}
+};
+} // namespace
+
+TEST_CASE("CBO current derivation failure after a successful baseline leaves no published pair",
+          "[cbo][cbo_cost_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_mid_stats AS SELECT i::INTEGER k FROM range(100) t(i)"));
+	con.BeginTransaction();
+	auto plan = BindStatisticsQuery(con, "SELECT abs(k) FROM cbo_mid_stats");
+	auto &function = plan->expressions[0]->Cast<BoundFunctionExpression>();
+	auto data = make_uniq<StatisticsFailureData>();
+	auto calls = data->calls;
+	auto fail_on = data->fail_on;
+	function.BindInfoMutable() = cow_ptr<FunctionData>(std::move(data));
+	function.FunctionMutable().SetStatisticsCallback([](ClientContext &, FunctionStatisticsInput &input) {
+		auto &state = input.bind_data->Cast<StatisticsFailureData>();
+		++*state.calls;
+		if (*state.calls == *state.fail_on) {
+			throw InvalidInputException("current statistics callback failure");
+		}
+		return input.child_stats[0].ToUnique();
+	});
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	provider.GetGroupStatisticsSnapshot(root);
+	REQUIRE(*calls > 0);
+	auto parent = StatisticsParent(memo, provider, budget, memo.GetRepresentativeExpressionId(root), 10);
+	*fail_on = *calls + 2;
+	REQUIRE_THROWS_WITH(parent.DeriveStatistics(memo, provider, budget),
+	                    Catch::Contains("current statistics callback failure"));
+	REQUIRE(*calls == *fail_on);
+	REQUIRE_FALSE(parent.statistics);
+	REQUIRE_FALSE(parent.baseline_statistics);
+	REQUIRE(parent.state == CostContextState::COSTING);
+	con.Rollback();
+}
+
+TEST_CASE("CBO physical statistics refinement validates both snapshots before replacement",
+          "[cbo][cbo_cost_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_refined_stats AS SELECT i::INTEGER k FROM range(100) t(i)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT k FROM cbo_refined_stats"));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto first = StatisticsParent(memo, provider, budget, expression, 10);
+	first.DeriveStatistics(memo, provider, budget);
+	auto other = StatisticsParent(memo, provider, budget, expression, 5);
+	other.DeriveStatistics(memo, provider, budget);
+	auto current = first.statistics;
+	auto baseline = first.baseline_statistics;
+	auto version = provider.GetVersion();
+	version.session++;
+	auto foreign =
+	    make_shared_ptr<const NativeStatisticsSnapshot>(version, root, baseline->CopyStatistics(budget), budget);
+	REQUIRE_THROWS_MATCHES(first.RefineStatistics({other.statistics, foreign}, budget), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO physical statistics")));
+	REQUIRE(first.statistics == current);
+	REQUIRE(first.baseline_statistics == baseline);
+	first.RefineStatistics({other.statistics, other.baseline_statistics}, budget);
+	REQUIRE(first.statistics->estimated_rows == 5);
+	REQUIRE(first.baseline_statistics->estimated_rows == 100);
+	REQUIRE(current->estimated_rows == 10);
 	con.Rollback();
 }

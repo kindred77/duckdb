@@ -36,6 +36,8 @@ struct NativeStatisticsView {
 	RelationStats relation;
 	vector<NativeColumnStatistics> columns;
 	idx_t GetEstimatedRows() const;
+	static NativeStatisticsView Remap(NativeStatisticsView source, const vector<idx_t> &mapping,
+	                                  const vector<ColumnBinding> &bindings, SearchBudget &budget);
 };
 
 struct NativeStatisticsSnapshot {
@@ -61,6 +63,8 @@ public:
 	bool operator==(const NativeStatisticsSnapshot &other) const;
 	hash_t HashValue() const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
+	CardinalityValue GetCardinalityForCost() const;
+	idx_t GetCardinalityForPlan() const;
 };
 
 //! Synchronous query-scoped estimates. No cross-query cache or mutable Memo payload access.
@@ -72,6 +76,10 @@ public:
 	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
 	StatisticsVersion GetVersion();
 	NativeStatisticsView GetGroupStatistics(GroupId group);
+	shared_ptr<const NativeStatisticsSnapshot> GetGroupStatisticsSnapshot(GroupId group);
+	shared_ptr<const NativeStatisticsSnapshot>
+	GetPlanStatisticsSnapshot(GroupExpressionId expression, GroupId group,
+	                          const vector<shared_ptr<const NativeStatisticsSnapshot>> &children);
 	NativeStatisticsView GetExpressionStatistics(GroupExpressionId expression);
 	NativeStatisticsView GetPlanStatistics(GroupExpressionId expression,
 	                                       const vector<shared_ptr<const NativeStatisticsSnapshot>> &children);
@@ -96,6 +104,7 @@ private:
 	StatisticsVersion version;
 	vector<CatalogVersion> catalogs;
 	unordered_map<idx_t, shared_ptr<const CachedStatistics>> cache;
+	unordered_map<idx_t, shared_ptr<const NativeStatisticsSnapshot>> group_statistics;
 };
 
 } // namespace duckdb

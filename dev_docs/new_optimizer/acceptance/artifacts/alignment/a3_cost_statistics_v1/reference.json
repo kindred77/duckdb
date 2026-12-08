@@ -1,0 +1,13 @@
+{
+  "matches_frozen_v1": true,
+  "files": [
+    {
+      "path": "libgpopt/src/base/CCostContext.cpp",
+      "sha256": "42d25f887ef2934192713cccf7a044aea74fb6a4e1686bada119c007042c3c49"
+    },
+    {
+      "path": "libgpopt/src/operators/CExpressionHandle.cpp",
+      "sha256": "0514a24a9cb08bcb5ddffd730e3782b78d278830a2bac869491022f7ab16b585"
+    }
+  ]
+}

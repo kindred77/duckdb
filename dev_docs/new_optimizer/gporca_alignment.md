@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-08。
-- 状态：A0、A1 基础合同已验收；A2 的统一物理 Memo、Group 成员列表、可恢复 Binding 和逻辑来源已接入；A3 的请求/成本对象、Group 请求注册、输入合同、完整统计快照及固定子统计派生服务已有验收切片。见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。Group/Expression Job 状态、完整计划统计与定价连接、A4 主流程仍开放。
+- 状态：A0、A1 基础合同已验收；A2 的统一物理 Memo、Group 成员列表、可恢复 Binding 和逻辑来源已接入；A3 的请求/成本对象、Group 请求注册、输入合同、完整统计快照及固定子统计派生服务已有验收切片。见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。Group/Expression Job 状态、子统计需求分解与资源准入核对、A4 主流程仍开放。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -57,7 +57,8 @@ A0 交付见下，A1 基础合同验收见实施记录；A2–A7 仍为待办，
 - [x] 逻辑/物理描述进入统一 Memo；保留原生配方，完成组成员、合并/回滚、逻辑 epoch 失效和逻辑来源切片。完整生命周期由后续 Job 驱动。
 - [x] 接入 OptimizationContext/CostContext、固定子成本选择、阶段/版本身份及 Group 请求注册；required relational properties、相关/CTE 输入身份已纳入请求键。
 - [x] 冻结完整原生统计，接入固定子快照的原生派生服务；对应合同测试与完整 CBO 回归见 A3.4a/b 实施记录。
-- [ ] 让实际 CostContext 成对拥有 current/baseline 输出统计，在原生定价和子统计需求分解中使用；缺少必要 baseline 时拒绝，不回退代表统计。
+- [x] 实际 CostContext 成对拥有 current/baseline 输出统计，接入首批原生定价与固定物理程序细化；缺少必要子 baseline 时拒绝，不回退代表统计。见 A3.4c。
+- [ ] 显式分解原生子统计需求，并核对完整统计与可执行/硬资源准入的合同。
 - [ ] 保持估计统计、baseline 和语义上界独立；预计行数下降不能授予聚合硬内存额度，缺少可信下界时不执行相应剪枝。
 - [ ] 随上述接入补齐实际请求/派生/定价、取消及原子发布回归；Group/Expression 状态与物理变换 Job 归 A4 接入。
 

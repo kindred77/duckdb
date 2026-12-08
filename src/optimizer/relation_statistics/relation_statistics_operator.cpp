@@ -10,6 +10,38 @@
 
 namespace duckdb {
 
+optional<RelationStats> RelationStatisticsHelper::ExtractSampleStats(const RelationStats &child,
+                                                                     const vector<ColumnBinding> &bindings,
+                                                                     const SampleOptions &options,
+                                                                     optional<double> physical_rate) {
+	options.Verify();
+	if (physical_rate && (!std::isfinite(*physical_rate) || *physical_rate < 0 || *physical_rate > 1)) {
+		throw InvalidInputException("Invalid native SAMPLE rate");
+	}
+	auto result = ProjectOutputStats(child, bindings);
+	if (!result) {
+		return {};
+	}
+	auto rows = result->cardinality;
+	if (options.is_percentage) {
+		auto percent = options.sample_size.GetValue<double>();
+		rows = rows * CardinalityValue(percent / 100.0);
+		if (percent == 0) {
+			result->max_cardinality = optional_idx(0);
+		}
+	} else {
+		if (physical_rate) {
+			rows = rows * CardinalityValue(*physical_rate);
+		}
+		auto count = options.sample_size.GetValue<idx_t>();
+		rows = MinValue(rows, CardinalityValue(count));
+		result->max_cardinality = optional_idx(
+		    result->max_cardinality.IsValid() ? MinValue(count, result->max_cardinality.GetIndex()) : count);
+	}
+	ApplyCardinality(*result, rows);
+	return result;
+}
+
 static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
                                                  const vector<reference<const RelationStats>> &children,
                                                  const vector<ColumnBinding> &bindings, CardinalityValue cardinality,
@@ -582,27 +614,7 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		if (!sample.sample_options) {
 			return {};
 		}
-		auto &options = *sample.sample_options;
-		options.Verify();
-		auto result = ProjectOutputStats(child_stats[0].get(), get_bindings());
-		if (!result) {
-			return {};
-		}
-		auto rows = result->cardinality;
-		if (options.is_percentage) {
-			auto percent = options.sample_size.GetValue<double>();
-			rows = rows * CardinalityValue(percent / 100.0);
-			if (percent == 0) {
-				result->max_cardinality = optional_idx(0);
-			}
-		} else {
-			auto count = options.sample_size.GetValue<idx_t>();
-			rows = MinValue(rows, CardinalityValue(count));
-			result->max_cardinality = optional_idx(
-			    result->max_cardinality.IsValid() ? MinValue(count, result->max_cardinality.GetIndex()) : count);
-		}
-		ApplyCardinality(*result, rows);
-		return result;
+		return ExtractSampleStats(child_stats[0].get(), get_bindings(), *sample.sample_options);
 	}
 	case LogicalOperatorType::LOGICAL_LIMIT: {
 		if (child_stats.size() != 1) {
