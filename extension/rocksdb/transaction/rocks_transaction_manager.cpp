@@ -1,0 +1,81 @@
+#include "duckdb/rocksdb/rocks_transaction_manager.hpp"
+
+namespace duckdb {
+namespace rocks_storage {
+
+RocksTransactionManager::RocksTransactionManager(AttachedDatabase &database, shared_ptr<StorageDomain> domain)
+    : TransactionManager(database), domain(std::move(domain)) {
+	if (!this->domain) {
+		throw InvalidInputException("Rocks transaction manager requires a storage domain");
+	}
+}
+RocksTransactionManager::~RocksTransactionManager() = default;
+Transaction &RocksTransactionManager::StartTransaction(Context &context, MetaTransaction &) {
+	auto transaction = make_uniq<RocksTransaction>(*this, context, *domain);
+	auto &result = *transaction;
+	lock_guard<mutex> guard(transaction_lock);
+	transactions.emplace(result, std::move(transaction));
+	return result;
+}
+unique_ptr<RocksTransaction> RocksTransactionManager::Take(Transaction &transaction) {
+	if (&transaction.manager != this) {
+		throw InvalidInputException("Rocks transaction belongs to a different manager");
+	}
+	lock_guard<mutex> guard(transaction_lock);
+	const auto found = transactions.find(transaction);
+	if (found == transactions.end()) {
+		throw InvalidInputException("Rocks transaction is not active in this manager");
+	}
+	auto result = std::move(found->second);
+	transactions.erase(found);
+	return result;
+}
+ErrorData RocksTransactionManager::CommitTransaction(ClientContext &, Transaction &transaction) {
+	auto owner = Take(transaction);
+	auto &storage = owner->Storage();
+	try {
+		if (!storage.HasWrites()) {
+			storage.FinishRead();
+			return {};
+		}
+		if (owner->IsReadOnly()) {
+			throw InternalException("Rocks transaction contains writes without native modification registration");
+		}
+		auto prepared = storage.PrepareCommit();
+		const auto id = std::to_string(prepared->TransactionId());
+		ErrorData rejected(ExceptionType::TRANSACTION,
+		                   "Storage transaction rejected by conflict validation (transaction_id=" + id + ")");
+		rejected.SetExtraInfo("transaction_id", id);
+		rejected.SetExtraInfo("commit_state", "REJECTED");
+		ErrorData unknown(ExceptionType::IO, "Storage commit outcome is UNKNOWN (transaction_id=" + id +
+		                                         "); reopen the catalog and resolve its receipt before retrying");
+		unknown.SetExtraInfo("transaction_id", id);
+		unknown.SetExtraInfo("commit_state", "UNKNOWN");
+		const auto outcome = storage.Commit(*prepared);
+		if (outcome.state == CommitState::COMMITTED) {
+			return {};
+		}
+		if (outcome.state == CommitState::REJECTED) {
+			storage.Rollback();
+			return rejected;
+		}
+		return unknown;
+	} catch (const std::exception &ex) {
+		storage.Rollback();
+		return ErrorData(ex);
+	}
+}
+void RocksTransactionManager::RollbackTransaction(ClientContext &, Transaction &transaction) {
+	auto owner = Take(transaction);
+	owner->Storage().Rollback();
+}
+void RocksTransactionManager::Checkpoint(ClientContext &, bool) {
+	domain->Flush();
+}
+idx_t RocksTransactionManager::ActiveTransactionCount() const {
+	lock_guard<mutex> guard(transaction_lock);
+	return transactions.size();
+}
+
+} // namespace rocks_storage
+} // namespace duckdb

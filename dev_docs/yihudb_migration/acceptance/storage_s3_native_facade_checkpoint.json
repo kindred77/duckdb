@@ -1,0 +1,57 @@
+{
+    "status":  "partial_S3_native_facade_checkpoint_not_S3_acceptance",
+    "date":  "2026-12-08",
+    "validated_parent":  "bdc5ffc5df8bff16f94fbf980547ff6b59447cce",
+    "build":  {
+                  "exit_code":  0,
+                  "elapsed_seconds":  10.443869200069457
+              },
+    "tests":  {
+                  "command":  [
+                                  "E:/software/msys64/ucrt64/bin/python.exe",
+                                  "build/yihudb-migration-release/test/unittest.py",
+                                  "--workers",
+                                  "1",
+                                  "[rocks_contracts]",
+                                  "[rocks_dependency]",
+                                  "[rocks_base]",
+                                  "[rocks_chunk]",
+                                  "[rocks_durability]",
+                                  "[rocks_transaction]",
+                                  "[rocks_snapshot]",
+                                  "[rocks_native_transaction]",
+                                  "[mysql_wire]",
+                                  "[mysql_session]",
+                                  "[mysql_server]",
+                                  "[mysql_client]",
+                                  "[mysql_terminal]",
+                                  "test/sql/transactions/transaction_errors.test",
+                                  "test/sql/transactions/test_validity_append_rollback.test",
+                                  "test/parquet/legacy_lz4.test",
+                                  "test/parquet/test_parquet_reader_compression.test",
+                                  "test/parquet/lz4_shared_dependency.test",
+                                  "test/sql/storage/wal/wal_fsync_failure.test",
+                                  "test/sql/settings/allowed_directories_atomic_update.test",
+                                  "test/sql/logging/file_system_logging_attach.test"
+                              ],
+                  "exit_code":  0
+              },
+    "passed":  116,
+    "skipped":  0,
+    "red_green":  "Native callbacks 0/3 RED -\u003e 56 storage controls and 116 combination pass",
+    "not_claimed":  [
+                        "SQL StorageExtension registered",
+                        "S3 complete",
+                        "WAL fault UNKNOWN recovered",
+                        "Linux or power-loss validation"
+                    ],
+    "source_sha256_after_validation":  {
+                                           "test/rocksdb/test_native_transaction.cpp":  "125e74a77cfdd944132d7fb1ace580f5ab026bc575adc0f33d5ea553f5fdf3cd",
+                                           "extension/rocksdb/include/duckdb/rocksdb/rocks_transaction_manager.hpp":  "5f3869b03c8f543824670bac5f73d9160e9abb554773050eca36a6106b8cfe8b",
+                                           "extension/rocksdb/transaction/rocks_transaction_manager.cpp":  "6bd333be00277ddba632acce8a124527aa76f45f07669e9e0a74009c868d36b8",
+                                           "extension/rocksdb/transaction/rocks_transaction.cpp":  "f325506283fdf4624b334c3f670ee11c8f1e08f5e4d5a2901006de93224e0119",
+                                           "extension/rocksdb/CMakeLists.txt":  "cad3885a9e2a177a628625e901df13e10c1ca7e42d3d3034e6b820671b85f42c",
+                                           "extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp":  "e36d2a85e636f72cfc5830697b0dfc55258005dfce16fc2e8ed70365ebdd2114",
+                                           "test/rocksdb/CMakeLists.txt":  "f3cd965219f3caf5117af7f6d2c56765cfe6d33b69fa438bd5f8aab408d3d73f"
+                                       }
+}
