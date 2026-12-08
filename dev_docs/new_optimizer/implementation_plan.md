@@ -1,5 +1,7 @@
 # DuckDB 原生 CBO 实施方案
 
+> 2026-12-08 路线更新：先按 [GPORCA 框架对齐清单](gporca_alignment.md) 的 A0–A7 推进核心调整，再承接本计划中的覆盖和产品验收。本文旧阶段划分及完成状态保留为历史，不证明新的框架职责和流程已经对齐；具体切片在实施前细化。本轮仅更新文档。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在 DuckDB 原生体系中构建直接输出 `PhysicalPlan` 的 CBO，复用现有规则及基础设施，迁入 GPORCA 通用机制并预留分布式优化合同。

@@ -1,5 +1,7 @@
 # S5/S6 执行计划
 
+> 2026-12-08 顺序调整：后续先执行 [GPORCA 框架对齐清单](gporca_alignment.md) A0–A4，再分批迁移能力并完成下述产品门。原 P0–P4 待办和证据保留，不因新方向而关闭；本文“沿用原生 Memo/搜索”的描述属于旧架构记录。当前仅更新文档，不恢复暂停的代码实施，默认切换仍在本轮范围之外。
+
 > **For agentic workers:** Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** 完成 S5 全覆盖、统一入口及 S6 校准、产品验收、默认切换和旧决策流程清理。
