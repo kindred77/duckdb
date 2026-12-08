@@ -36,8 +36,8 @@
 - [x] 把 `NativeRuleSearch` 的 rule × group 全局饱和循环替换为 Group/Expression Job；规则类保留匹配、合法性、生成、插入及追溯服务。
 - [x] 生产探索收束到 root 可达组；已完成闭包在逻辑版本/规则策略有效时复用，不消耗重复可选工作，见 A4.2b。
 - [x] Group implementation 等探索闭包，expression implementation 等子组；物理描述和变换来源统一入 Memo，物理插入不改逻辑统计 epoch。
-- [ ] 生命周期归 Group/GroupExpression，完成状态需对应有效闭包；merge、插入、失败回滚和策略/阶段变化不能沿用旧结论。
-- [ ] 用真实轨迹验证子先于自身、等待/恢复、新表达式、共享子组、合并、取消与预算；删除替代完的旧控制代码后提交。
+- [x] 生命周期归 Group/GroupExpression，完成状态对应有效闭包；merge、插入、失败回滚和策略/阶段变化的验证见生命周期审计与既有策略/阶段测试。
+- [x] 真实轨迹覆盖子先于自身、等待/恢复、新表达式、共享子组、合并、取消与预算；共享子组只有一组实际 Job，两个父任务共同等待。旧控制代码随对应切片移除。
 
 ### A4.2c 当前接口与接入（已验收切片）
 
@@ -74,8 +74,8 @@ A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历�
 
 - [x] root winner 沿已选 child CostContext 抽取；配方算法、方向、enforcer、统计版本与定价一致。实际 winner 构造、排序 enforcer、异常图拒绝及组合路径验证见实施记录。
 - [x] Scan/Filter/Project/Join + Sort 真实执行，覆盖零/正常预算和原生计划存活期；内部错误不伪装成预算或旧优化器 fallback。组合路径与原有错误传播门共同验证，不以单一成功查询证明错误边界。
-- [ ] 新表达式触发探索/实现/优化，重复请求合并等待，环、级别、阶段、预算耗尽和取消均可追踪。
-- [ ] 旧路径已删除的证据与行为回归一起提交；不把清理统一留到 A7。
+- [x] 新表达式触发探索/实现/优化，重复请求合并等待，环、级别、阶段、预算耗尽和取消均可追踪。逐项证据见 [A4 审计](gporca_alignment_a4_audit.md)。
+- [x] 旧路径已删除的证据与行为回归一起提交；不把清理统一留到 A7。生产无旧 Context/Evaluation 步进器、CallbackJob/ScheduleTask 或组候选枚举，便利适配仅在测试内。
 
 组合路径已补齐：同一带过滤、连接、投影及隐藏排序列的查询在 0/200000 两档预算下，实际构造两个 Scan、一个 Filter、一个 Join、一个 Sort 及 Projection。逐节点检查固定成本图与统计/配方；搜索对象销毁后同一物理根执行三次，比对重复行、NULL、名称和类型。正常预算轨迹包含实际完成的 Main/探索/实现/优化 Job，零预算工作为 0 且无伪造 STARTED。完整 CBO 500/500，见 [执行证据](acceptance/artifacts/alignment/a4_first_native_path_v1/result.json)。
 
@@ -83,8 +83,8 @@ A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历�
 
 ## A4.5：完成审计与 review
 
-- [ ] 逐项核对主计划、A0 FSM、接口/所有权、阶段与实际执行交付物，不用类名和枚举存在代替生产调用证明。
-- [ ] 验证实际 C++17 构建及适用回归，证据绑定源码和运行文件；完整产品/性能门仍按 A5–A7 范围登记。
+- [x] 逐项核对主计划、A0 FSM、接口/所有权、阶段与实际执行交付物，见 [A4 审计](gporca_alignment_a4_audit.md)。
+- [x] 实际 C++17 构建及完整 CBO 501/501，证据绑定 66 个源码/构建输入与 7 个运行文件；完整产品/性能门仍按 A5–A7 范围登记。
 - [ ] 一次 fresh whole-branch review，处理重要发现并补失败回归、提交和 push。
 - [ ] 只有全部上述要求被当前证据证明后关闭 A4。原有 bounded partition metadata RED、其他产品工作和 A5 能力边界须明确保留，不伪报验收。
 

@@ -1,0 +1,25 @@
+{
+  "scope": "Memo-owned actual Job lifecycle, shared group waits, logical insert/merge invalidation and failure rollback; final independent review still pending",
+  "base_commit": "d0c8b62499affc2a186d0fa4706b888c0a8cc6bf",
+  "characterization_only": true,
+  "initial_fixture_failure": "CrossProduct root has2 columns while Dummy has1, so arity check preceded intended cycle check; changed to samearity unary ancestor vs shared child, not production RED",
+  "green": {
+    "build_steps": 2,
+    "focused_passed": 3,
+    "cbo_passed": 501,
+    "cbo_skipped": 0,
+    "cbo_seconds": 117,
+    "source_hashes_unchanged": 66,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "checks": [
+    "One actual exploration/implementation/optimization job for shared group and one fixed shared child cost context",
+    "Two actual parent waiters on shared exploration",
+    "Insert/merge invalidates Optimized closure and produces second actual Main/ExploreGroup completion",
+    "Rejected samearity cyclic merge preserves version/lifecycle and repeat no work/events",
+    "Rule generation failure clears Memo search state and forbids reuse"
+  ],
+  "original_dirty_preserved": true,
+  "a4_complete": false
+}

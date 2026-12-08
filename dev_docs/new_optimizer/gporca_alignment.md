@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-09。
-- 状态：A0、A1 基础合同已验收；A2 的统一物理 Memo、Group 成员列表、可恢复 Binding 和逻辑来源已接入；A3 的请求/成本对象、Group 请求注册、输入合同、完整统计快照及固定子统计派生服务已有验收切片。见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。A4.1 表达式级变换入口已验收；A4.2a–c 已接入实际探索/实现 Job、物理模板、共享队列和当前版本根请求重绑。A4.3a 已接通实际优化 Job、优先级和原主调用顺序，并移除优化回调核心。Engine 阶段序列、最终执行/资源对照及 A4 审计仍开放。
+- 状态：A0–A3 数据合同及 A4 技术门已接入并逐项验证；实际探索/实现/优化 Job、Engine 阶段序列、当前统计与固定抽取、首条组合路径执行及生命周期/取消边界已通过完整 CBO 501/501。见 [A4 审计](gporca_alignment_a4_audit.md)与[实施记录](gporca_alignment_execution.md)。最终独立全分支 review 仍开放，A4 尚未关闭。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -59,16 +59,18 @@ A0 交付见下，A1 基础合同验收见实施记录；A2–A7 仍为待办，
 - [x] 冻结完整原生统计，接入固定子快照的原生派生服务；对应合同测试与完整 CBO 回归见 A3.4a/b 实施记录。
 - [x] 实际 CostContext 成对拥有 current/baseline 输出统计，接入首批原生定价与固定物理程序细化；缺少必要子 baseline 时拒绝，不回退代表统计。见 A3.4c。
 - [x] 显式分解原生子统计需求，验证 raw/canonical 列坐标、完整统计对的执行/抽取门及低估计不授予硬内存准入；见 A3.4d。
-- [ ] 保持估计统计、baseline 和语义上界独立；预计行数下降不能授予聚合硬内存额度，缺少可信下界时不执行相应剪枝。
+- [x] 保持估计统计、baseline 和语义上界独立；低估计不授予聚合硬内存额度，固定配方前无可信下界不剪枝。A3.4d 的 tiny retention 硬额度拒绝及现有 unknown-memory/lower-bound 回归在当前完整 CBO 通过，见 A4 审计。
 - [x] 首批路径的请求/派生/定价、取消与原子发布回归见 A3.4c/d；Group/Expression 状态与物理变换 Job 仍归 A4 接入。
 
 ### A4：第一条端到端路径
 
-- [ ] 以 Scan/Filter/Project/Join 与排序属性需求为首批范围，贯通逻辑变换、物理实现入 Memo、子请求、属性补齐、成本比较和固定计划执行。
-- [ ] 按参考 Job 的职责实现探索、实现、group 优化和 expression 优化状态转换；记录任务创建、等待、恢复、完成以及阶段结束轨迹。单线程执行不省略这些状态语义。
-- [ ] 验证新增表达式触发后续探索/优化、相同请求合并等待、环处理、搜索阶段、预算耗尽及取消。已经选中的子 cost context 不因其他候选更新而变化。
-- [ ] 从 root winner 沿选中的 child contexts 抽取，交给 `native_physical_plan_builder.*`；实际算法、方向和 enforcer 必须与定价记录一致。
-- [ ] 扩充 `test/optimizer/cbo_scheduler.cpp`、`cbo_search_engine.cpp` 和原生执行测试；通过仅关闭首批路径，不宣称全框架或全算子完成。
+- [x] 以 Scan/Filter/Project/Join 与排序属性需求为首批范围，贯通逻辑变换、物理实现入 Memo、子请求、属性补齐、成本比较和固定计划执行。
+- [x] 按参考 Job 的职责实现探索、实现、group 优化和 expression 优化状态转换；记录任务创建、等待、恢复、完成以及阶段结束轨迹。单线程执行不省略这些状态语义。
+- [x] 验证新增表达式触发后续探索/优化、相同请求合并等待、环处理、搜索阶段、预算耗尽及取消。已经选中的子 cost context 不因其他候选更新而变化。
+- [x] 从 root winner 沿选中的 child contexts 抽取，交给 `native_physical_plan_builder.*`；实际算法、方向和 enforcer 必须与定价记录一致。
+- [x] 扩充 `test/optimizer/cbo_scheduler.cpp`、`cbo_search_engine.cpp` 和原生执行测试；通过仅关闭首批路径，不宣称全框架或全算子完成。
+
+独立 review 门仍按 [A4 实施计划](gporca_alignment_a4_plan.md)保持开放；本节勾选只记录技术交付证据，不代表 A4 已完成 review。
 
 ### A5–A7：迁移与完整验收
 

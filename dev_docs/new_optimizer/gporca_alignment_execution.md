@@ -275,3 +275,11 @@ Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶�
 物理计划安装到原生 prepared statement 后，Memo、Binder、provider 和 Engine 均离开作用域。每档预算随后执行同一物理根三次；结果收集器核对根指针，逐格比较五行两列、NULL、重复值、名称和类型，不通过重新优化代替复用。该新增验证首次通过，没有新增生产代码，也不宣称 RED→GREEN。
 
 [仅测试的 2 步构建](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/build_result.json)成功，[组合专项](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/focused/tests.log) 1/1、[完整 CBO](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/cbo/tests.log) 500/500，0 失败、0 跳过，103 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_first_native_path_v1/result.json)。生命周期失效/合并/回滚清单及最终独立 review 仍须继续核对，不能仅凭这条成功执行路径关闭 A4。
+
+### A4.2/A4.4：生命周期、共享等待与回滚审计
+
+新增原生共享子组测试：两个独立 Projection 共用同一 Dummy 子组，实际只有一个 Group exploration、Group implementation 和对应请求的 Group optimization Job；两个父任务的 WAITING 指向同一探索任务。所选两个父成本对象持有同一已完成子 CostContext，Memo 只登记一个该请求。拒绝同列数祖先/后代组的环合并后，版本和 Optimized 状态保持，重复搜索不增加可选工作或任务事件。
+
+既有 Engine 合并测试增加实际生命周期及轨迹核对：插入与成功 merge 使旧 Optimized 闭包成为 Unexplored；下一次运行完成第二组 Main/探索事件，重新登记当前版本请求。规则生成异常测试增加状态检查，确认未提交候选不改 Memo，失败清空会话状态且不能复用。状态由 Memo 的 Group/GroupExpression 按会话和逻辑版本拥有，物理插入不失效；`MemoSearchRegistry` 析构清理已注册状态。既有规则选项切换测试、原生多阶段测试和预算/取消门覆盖其他失效原因，不另建第二套状态缓存。
+
+首次专项 2 通过、1 失败，原因是夹具用两列根组与一列子组测试环，先命中列数拒绝；改用同列数的一元父组后到达预期环检查，没有生产代码修改，不计作生产 RED。最终[仅测试的 2 步构建](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/build_result.json)成功，[生命周期专项](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/focused/tests.log) 3/3、[完整 CBO](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/cbo/tests.log) 501/501，0 失败、0 跳过，117 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。技术验收逐项汇总在 [A4 审计](gporca_alignment_a4_audit.md)；独立 review 完成前不关闭 A4。

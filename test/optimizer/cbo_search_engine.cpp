@@ -1842,7 +1842,7 @@ TEST_CASE("CBO group request registries isolate simultaneous native search sessi
 }
 
 TEST_CASE("CBO group requests invalidate logical merges and re-register canonical requests",
-          "[cbo][cbo_group_requests]") {
+          "[cbo][cbo_group_requests][cbo_lifecycle_audit]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -1854,17 +1854,34 @@ TEST_CASE("CBO group requests invalidate logical merges and re-register canonica
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 4)};
 	provider.seeds = {1};
 	{
-		SearchEngine engine(memo, statistics, budget, provider);
+		auto binder = Binder::CreateBinder(*con.context);
+		Optimizer optimizer(*binder, *con.context);
+		NativeRuleRegistry registry;
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
 		auto first = engine.Optimize(root, FrameworkRequest());
 		REQUIRE(first.best);
+		REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::OPTIMIZED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
 		auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+		REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::UNEXPLORED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
 		memo.MergeGroups(root, other);
+		REQUIRE(rules.GetMemoSearch().GetState(other) == MemoState::UNEXPLORED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
 		auto next = engine.Optimize(other, FrameworkRequest());
 		REQUIRE(next.best);
 		REQUIRE(next.best != first.best);
+		REQUIRE(next.best->key.statistics == statistics.GetVersion());
+		REQUIRE_FALSE(first.best->key.statistics == next.best->key.statistics);
+		REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::OPTIMIZED);
+		for (auto kind : {SearchTaskType::MAIN, SearchTaskType::EXPLORE_GROUP}) {
+			idx_t completed = 0;
+			for (const auto &event : engine.GetJobEvents()) {
+				completed += event.type == SearchEventType::COMPLETED && event.key.type == kind;
+			}
+			REQUIRE(completed == 2);
+		}
 		REQUIRE(next.best->key.group == memo.ResolveGroup(root));
 		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
 		REQUIRE(memo.GetOptimizationContextCount(other) == 1);
@@ -2785,5 +2802,75 @@ TEST_CASE("CBO stage reentry preserves prior results and poisons the owner", "[c
 		REQUIRE(event.stage != 99);
 	}
 	REQUIRE_THROWS_WITH(engine.CreateIncumbent(root, FrameworkRequest()), Catch::Contains("failed CBO search"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO native shared groups coalesce jobs and survive a rejected merge", "[cbo][cbo_lifecycle_audit]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto constant = [](idx_t table, int32_t value) -> unique_ptr<LogicalOperator> {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return std::move(plan);
+	};
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(constant(1, 11), constant(2, 22)));
+	auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	auto common = memo.GetChildGroups(memo.GetRepresentativeExpressionId(children[0]))[0];
+	REQUIRE(common == memo.GetChildGroups(memo.GetRepresentativeExpressionId(children[1]))[0]);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	NativeRuleRegistry registry;
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	REQUIRE(result.best->children.size() == 2);
+	auto left = result.best->children[0];
+	auto right = result.best->children[1];
+	REQUIRE(left->children.size() == 1);
+	REQUIRE(right->children.size() == 1);
+	REQUIRE(left->children[0] == right->children[0]);
+	auto shared = left->children[0];
+	REQUIRE(shared->key.group == common);
+	REQUIRE(memo.GetOptimizationContextCount(common) == 1);
+	SearchTaskId exploration;
+	for (auto kind : {SearchTaskType::EXPLORE_GROUP, SearchTaskType::IMPLEMENT_GROUP, SearchTaskType::OPTIMIZE}) {
+		idx_t created = 0;
+		for (const auto &event : engine.GetJobEvents()) {
+			auto object = kind == SearchTaskType::OPTIMIZE ? shared->context.index : common.index;
+			if (event.type == SearchEventType::CREATED && event.key.type == kind && event.key.object == object) {
+				created++;
+				if (kind == SearchTaskType::EXPLORE_GROUP) {
+					exploration = event.task;
+				}
+			}
+		}
+		REQUIRE(created == 1);
+	}
+	idx_t waiters = 0;
+	for (const auto &event : engine.GetJobEvents()) {
+		waiters += event.type == SearchEventType::WAITING && event.dependency == exploration;
+	}
+	REQUIRE(waiters == 2);
+	auto version = memo.GetVersion();
+	auto used = budget.GetConsumedWork();
+	auto events = engine.GetJobEvents().size();
+	REQUIRE_THROWS_WITH(memo.MergeGroups(children[0], common), Catch::Contains("cycle"));
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::OPTIMIZED);
+	REQUIRE(rules.GetMemoSearch().GetState(common) == MemoState::OPTIMIZED);
+	REQUIRE(engine.Optimize(root, required).best == result.best);
+	REQUIRE(budget.GetConsumedWork() == used);
+	REQUIRE(engine.GetJobEvents().size() == events);
 	con.Rollback();
 }

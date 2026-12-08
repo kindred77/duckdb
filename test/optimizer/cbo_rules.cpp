@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -520,7 +521,8 @@ TEST_CASE("CBO rule emission is bounded by the same query budget", "[cbo][cbo_ru
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 }
 
-TEST_CASE("CBO rule errors propagate before staged candidates enter the Memo", "[cbo][cbo_rules]") {
+TEST_CASE("CBO rule errors propagate before staged candidates enter the Memo",
+          "[cbo][cbo_rules][cbo_lifecycle_audit]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -539,6 +541,8 @@ TEST_CASE("CBO rule errors propagate before staged candidates enter the Memo", "
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE_THROWS_WITH(search.Explore(), Catch::Contains("native exploration generation failure"));
 	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(search.GetMemoSearch().GetState(root) == MemoState::UNEXPLORED);
+	REQUIRE_THROWS_WITH(search.Explore(root), Catch::Contains("failed native rule search"));
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(search.GetCandidateRecords().empty());
 	REQUIRE_FALSE(search.GetRuleTriggers().back().completed);

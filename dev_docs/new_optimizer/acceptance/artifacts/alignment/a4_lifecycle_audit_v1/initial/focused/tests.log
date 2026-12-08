@@ -1,0 +1,33 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_lifecycle_audit]'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native shared groups coalesce jobs and survive a rejected merge
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2868
+    [90m2865[0m  auto version = memo.GetVersion();
+    [90m2866[0m  auto used = budget.GetConsumedWork();
+    [90m2867[0m  auto events = engine.GetJobEvents().size();
+  [31m>[0m [90m2868[0m  REQUIRE_THROWS_WITH(memo.MergeGroups(root, common), Catch::Contains("cycle"));
+    [90m2869[0m  REQUIRE(memo.GetVersion() == version);
+    [90m2870[0m  REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::OPTIMIZED);
+    [90m2871[0m  REQUIRE(rules.GetMemoSearch().GetState(common) == MemoState::OPTIMIZED);
+"{"exception_type":"Invalid Input","exception_message":"Memo merge output arity mismatch"}" contains: "cycle"
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/3] (0%): CBO rule errors propagate before staged candidates enter the Memo
+[1/3] (33%): CBO rule errors propagate before staged candidates enter the Memo took 0.116s
+[2/3] (66%): CBO group requests invalidate logical merges and re-register canonical requests took 0.112s
+[3/3] (100%): CBO native shared groups coalesce jobs and survive a rejected merge took 0.116s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO group requests invalidate logical merges and re-register canonical requests","cpp:duckdb_tests:CBO native shared groups coalesce jobs and survive a rejected merge","cpp:duckdb_tests:CBO rule errors propagate before staged candidates enter the Memo"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 2 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native shared groups coalesce jobs and survive a rejected merge"'
