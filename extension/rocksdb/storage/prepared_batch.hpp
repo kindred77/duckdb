@@ -179,7 +179,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 	for (const auto &entry : core.finished.primary) {
 		if (entry.second) {
 			reserve_scratch(512 + entry.second->identity.encoded_primary_key.size() * 4);
-			batch.PutRecord(entry.first, EncodePrimaryTarget(*entry.second));
+			batch.PutRecord(entry.first, EncodeRowTarget(*entry.second));
 		} else {
 			batch.DeleteRecord(entry.first);
 		}

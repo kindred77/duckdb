@@ -1,0 +1,37 @@
+# name: test/sql/rocksdb/attach.test
+# description: Rocks catalog attaches durably and reopens through native storage callbacks
+# group: [rocks_catalog]
+
+require rocksdb
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_attached' AS rocks (TYPE rocksdb)
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name='rocks' AND schema_name='main'
+----
+1
+
+statement ok
+CREATE TABLE rocks.main.persisted(id BIGINT PRIMARY KEY, value VARCHAR)
+
+statement ok
+DETACH rocks
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_attached' AS renamed (TYPE rocksdb)
+
+query I
+SELECT count(*) FROM renamed.main.persisted
+----
+0
+
+statement ok
+DETACH renamed
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('rocks', 'renamed')
+----
+0

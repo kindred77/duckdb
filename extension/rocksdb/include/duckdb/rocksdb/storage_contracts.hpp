@@ -69,6 +69,14 @@ struct RowLocation {
 	bool operator==(const RowLocation &) const = default;
 };
 
+struct RowTarget {
+	RowIdentity identity;
+	RowLocation location;
+	bool operator==(const RowTarget &) const = default;
+};
+
+constexpr uint32_t ROW_TARGET_FIXED_BYTES = 6 + 4 + 42 + 38;
+
 struct DeltaKey {
 	KeyNamespace name_space;
 	LayoutEpoch layout_epoch;
@@ -118,6 +126,8 @@ int64_t DecodeBigIntPrimaryKey(std::string_view encoded);
 std::string DecodeStringPrimaryKey(std::string_view encoded);
 std::string EncodeRowIdentity(const RowIdentity &value);
 RowIdentity DecodeRowIdentity(std::string_view encoded);
+std::string EncodeRowTarget(const RowTarget &value);
+RowTarget DecodeRowTarget(std::string_view encoded);
 std::string EncodeRowLocation(const RowLocation &value);
 RowLocation DecodeRowLocation(std::string_view encoded);
 std::string EncodeNamespace(const KeyNamespace &value);

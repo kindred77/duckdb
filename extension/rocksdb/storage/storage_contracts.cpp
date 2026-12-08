@@ -228,6 +228,28 @@ std::string EncodeRowLocation(const RowLocation &value) {
 		Put(result, coordinate, 8);
 	return result;
 }
+std::string EncodeRowTarget(const RowTarget &value) {
+	Identity(value.identity);
+	Location(value.location);
+	Require(value.identity.encoded_primary_key.size() <= UINT32_MAX - 42, "row target exceeds v1 length");
+	const auto identity = EncodeRowIdentity(value.identity);
+	std::string result;
+	result.reserve(ROW_TARGET_FIXED_BYTES + value.identity.encoded_primary_key.size());
+	Header(result, "YHP1");
+	Put(result, identity.size(), 4);
+	result.append(identity);
+	result.append(EncodeRowLocation(value.location));
+	return result;
+}
+RowTarget DecodeRowTarget(std::string_view encoded) {
+	Reader input(encoded);
+	input.ReadHeader("YHP1");
+	const auto identity = input.Take(size_t(input.Get(4)));
+	const auto location = input.Take(38);
+	input.End();
+	const auto decoded_location = DecodeRowLocation(location);
+	return {DecodeRowIdentity(identity), decoded_location};
+}
 RowLocation DecodeRowLocation(std::string_view encoded) {
 	Reader input(encoded);
 	input.ReadHeader("YRL1");

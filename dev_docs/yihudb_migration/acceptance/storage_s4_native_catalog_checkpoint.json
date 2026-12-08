@@ -1,0 +1,200 @@
+{
+  "date": "2026-12-09",
+  "status": "S4_native_SQL_catalog_scan_checkpoint_not_final_acceptance",
+  "validated_parent": "9cac1484027e0fff7a5f18b4e0b5db317c31483a",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 15.310801000101492
+  },
+  "public_header_build": {
+    "exit_code": 0,
+    "elapsed_seconds": 491.09391340008005
+  },
+  "tests": {
+    "s4-sql-attach-red-v3": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "test/sql/rocksdb/attach.test",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "s4-native-attach-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "test/sql/rocksdb/attach.test",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "s4-native-ddl-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "test/sql/rocksdb/ddl.test",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "s4-cbo-scan-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_sql_scan]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "s4-cbo-scan-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/attach.test",
+        "test/sql/rocksdb/ddl.test",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "s4-cbo-copy-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/attach.test",
+        "test/sql/rocksdb/ddl.test",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "s4-native-catalog-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/attach.test",
+        "test/sql/rocksdb/ddl.test",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "s4-native-catalog-combination": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_contracts]",
+        "[rocks_dependency]",
+        "[rocks_base]",
+        "[rocks_chunk]",
+        "[rocks_durability]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_native_transaction]",
+        "[rocks_wal_fault]",
+        "[mysql_wire]",
+        "[mysql_session]",
+        "[mysql_server]",
+        "[mysql_client]",
+        "[mysql_terminal]",
+        "test/sql/transactions/transaction_errors.test",
+        "test/sql/transactions/test_validity_append_rollback.test",
+        "test/parquet/legacy_lz4.test",
+        "test/parquet/test_parquet_reader_compression.test",
+        "test/parquet/lz4_shared_dependency.test",
+        "test/sql/storage/wal/wal_fsync_failure.test",
+        "test/sql/settings/allowed_directories_atomic_update.test",
+        "test/sql/logging/file_system_logging_attach.test",
+        "[rocks_base_admission]",
+        "[rocks_base_parent_sync]",
+        "[rocks_primary_admission]",
+        "[rocks_catalog_names]",
+        "[rocks_zero_projection]",
+        "[rocks_deferred_resources]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/attach.test",
+        "test/sql/rocksdb/ddl.test",
+        "test/sql/table_function/range_named_arguments.test",
+        "test/sql/table_function/test_range_function.test",
+        "test/sql/table_function/duckdb_databases.test",
+        "test/sql/table_function/duckdb_constraints.test",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    }
+  },
+  "combination_counts": {
+    "passed": 144,
+    "failed": 0,
+    "skipped": 0
+  },
+  "source_sha256": {
+    "extension/rocksdb/CMakeLists.txt": "c6faffd005295c54c74026aacc620553d88ed1c88a40be15f34540c93335091e",
+    "extension/rocksdb/catalog/rocks_catalog.cpp": "7f91b2bef6d8f8c3bd6479122a509dc8e0a0fd5ba9b241a46f53d68d6cc42315",
+    "extension/rocksdb/execution/rocks_scan.cpp": "34cf3d8ee6c1435464992c227b340725242ea6569cc85089674cee399edd5b30",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_catalog.hpp": "3e10402cea6073a3c86595a1ea10c12abb42abe1e123b3a969d69541f0723451",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp": "ef76308b170a125b0614f6c299fbebcd8e9f23933616c99fc702308f3ff9b513",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "11305324a317392564df57dacb2652f03e06f8d38bf7a77e473026eab3fdb00e",
+    "extension/rocksdb/rocksdb_extension.cpp": "32d4a8da57dab65f4952961ffbd3c730d4e07ab570e7db8436c8cf3afece4256",
+    "extension/rocksdb/storage/storage_domain.cpp": "7d5817e7a13aed532a6fa0ad44042bf9b70c5b6744ef6a894059e1a3c5518aa0",
+    "extension/rocksdb/transaction/rocks_transaction.cpp": "bc0933eb5201dd857933d26d583e62ba78cd057e8bc3a75a6def6b53a4a0e17b",
+    "src/function/table_function.cpp": "b0a925c4e350bcdf492d9cce779c3435e043af5ef0b64c8522acac1be2b163fd",
+    "src/include/duckdb/function/table_function.hpp": "a9ff3efe743cd782f00afaf2c686950330a2a23dcb20715bd53065e894a6fd73",
+    "src/optimizer/cbo/cost_based_optimizer.cpp": "e90bede85ccaab54fe1c5ff07483b08f3559501006b32acd930bc2281c7c6b4e",
+    "test/rocksdb/CMakeLists.txt": "40fb639f2bd4679a61acd2dd81e899efc51fd0ac07be601d8183bd779e083b75",
+    "test/rocksdb/test_catalog_scan.cpp": "553c4e91b26ea004ac28ece1a70313c69646f8f54229b44545e3f2bfc6993bd1",
+    "test/sql/rocksdb/attach.test": "9ccf6c32375f58a620b4ece54b9b129ba3b16ac22b413be653615e0b4d073073",
+    "test/sql/rocksdb/ddl.test": "8163306794d41be032a61aa5c9336546c3ddd8e3949506fe27c0b9d318cecf88"
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "04a6853dc69c27787c1fcb4deb19e556977fc969c9013c3995c7e2d1b49ddcbd",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "aee013ef2d4554c95e055f4c2d9745c4eb2864caf0f807a576401c0e21221c74",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "ead6984b3946e4e79532085256c491a3137379328d0a68c7c6860a28ace04586"
+  },
+  "verified": [
+    "ATTACH and native main schema bootstrap",
+    "Persistent native CreateInfo and transactional DDL/rollback",
+    "Explicit primary key/type restrictions and CTAS rejection with native control",
+    "DataChunk fixture writes through same native transaction; SQL INSERT not implemented",
+    "Actual Base+Delta SQL count/sum/filter and parameter-free prepared query",
+    "Old transaction snapshot stable while new transaction sees updated value",
+    "Nonempty detach/reopen and alias change",
+    "Explicit safe bind copy capability admitted to CBO, disabled capability rejected; native table control admitted and executed",
+    "Shared BaseTableFunction behavior copy preserves new properties; no optimizer rule or cost rewrite"
+  ],
+  "limitations": [
+    "S4 remains active: filter pushdown pending (native residual works)",
+    "DROP/DETACH/failure/cancel lifetime matrix and catalog capacity need more evidence",
+    "Read-only native ATTACH open contract pending",
+    "Context-free catalog scan, additional DDL and database size reporting explicitly unsupported",
+    "Unknown statistics remain conservative; no external TSV",
+    "S5 SQL DML pending",
+    "S6 compaction/GC/resource/backpressure/process crash pending",
+    "S7 parallel/performance pending; no full/sanitizer/ABBA or hardware powerloss claim"
+  ]
+}

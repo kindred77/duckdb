@@ -567,6 +567,9 @@ public:
 	//! Whether or not the table function supports projection pushdown. If not supported a projection will be added
 	//! that filters out unused columns.
 	bool projection_pushdown;
+	//! Copy preserves the binding and its owners, and isolates mutable execution state.
+	//! Opt in only when FunctionData::Copy is safe before execution without a client context.
+	bool supports_bind_data_copy = false;
 	//! Whether or not the table function supports filter pushdown. If not supported a filter will be added
 	//! that applies the table filter directly.
 	bool filter_pushdown;

@@ -59,6 +59,9 @@ StorageDomain::StorageDomain(FileSystem &fs, BufferManager &manager, string root
 	state->core = make_shared_ptr<DomainCore>(fs, manager, std::move(root), catalog, options, native_options);
 }
 StorageDomain::~StorageDomain() = default;
+const StorageOptions &StorageDomain::Options() const {
+	return state->core->options;
+}
 unique_ptr<StorageSnapshot> StorageDomain::CaptureSnapshot() {
 	return make_uniq<StorageSnapshot>(*this);
 }
@@ -97,6 +100,7 @@ StorageDomainMetrics StorageDomain::Metrics() const {
 void StorageDomain::Flush() {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);
+	Require(!core.options.read_only, "Read-only Rocks storage cannot flush");
 	Require(!core.recovery, "Storage domain requires recovery");
 	try {
 		Check(core.db->FlushWAL(true));
@@ -215,6 +219,7 @@ uint64_t StorageTransaction::TransactionId() {
 void StorageTransaction::BeginStatement() {
 	auto &core = *state->core;
 	core.CheckActive();
+	Require(!core.snapshot->domain->options.read_only, "Read-only Rocks storage cannot begin a write statement");
 	Require(!core.statement, "Storage statement is already active");
 	core.statement_ordinal = core.next_statement;
 	core.next_statement = NextOrdinal(core.next_statement);
@@ -331,6 +336,27 @@ bool StorageTransaction::HasWrites() const {
 }
 StorageWriteMetrics StorageTransaction::WriteMetrics() const {
 	return state->core->write_metrics;
+}
+const SnapshotDescriptor &StorageTransaction::Descriptor() const {
+	return state->core->snapshot->descriptor;
+}
+bool StorageTransaction::HasCatalogChanges() const {
+	return state->core->pending.schema_changed || state->core->finished.schema_changed;
+}
+void StorageTransaction::SetCatalogRecordBytes(ObjectId object, std::string_view record) {
+	auto &core = *state->core;
+	core.CheckStatement();
+	try {
+		Require(object > 0 && object != UINT64_MAX, "Invalid native catalog object ID");
+		Require(record.size() <= core.snapshot->domain->options.max_metadata_bytes,
+		        "Native catalog record exceeds metadata budget");
+		core.Charge(Add(record.size(), 256, core.snapshot->domain->options.max_transaction_bytes));
+		core.pending.catalog.insert_or_assign(object, string(record));
+		core.pending.schema_changed = true;
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
 }
 StorageTableInfo StorageTransaction::Table(TableId table) const {
 	return state->core->Table(table);

@@ -19,9 +19,6 @@ const StorageColumn &Column(const StorageTableInfo &table, uint32_t id) {
 	throw InvalidInputException("Unknown storage column ID");
 }
 
-// YHP1 header/length, YRI1 fixed fields and encoded RowLocation.
-constexpr idx_t PRIMARY_TARGET_FIXED_BYTES = 6 + 4 + 42 + 38;
-
 template <class T>
 idx_t PrimaryKeySize(const T &value) {
 	if constexpr (std::is_same<T, string_t>::value) {
@@ -77,16 +74,6 @@ vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<Storag
 	}
 	Require(input.GetType() == LogicalType::VARCHAR, "Unsupported storage primary key type");
 	return PrimaryKeys<string_t>(input, limit, metrics);
-}
-
-RowTarget DecodePrimaryTarget(std::string_view bytes) {
-	Reader reader(bytes);
-	reader.ReadHeader("YHP1");
-	const auto length = reader.Get(4);
-	auto identity = DecodeRowIdentity(reader.Take(length));
-	auto location = DecodeRowLocation(reader.Take(38));
-	reader.End();
-	return {std::move(identity), location};
 }
 
 using Order = std::tuple<uint64_t, uint32_t, uint32_t, uint32_t>;
@@ -205,16 +192,6 @@ Order RecordOrder(const DeltaKey &key, const DeltaPosition &position, bool priva
 
 } // namespace
 
-string EncodePrimaryTarget(const RowTarget &target) {
-	const auto identity = EncodeRowIdentity(target.identity);
-	string result("YHP1\0\1", 6);
-	result.reserve(PRIMARY_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
-	UInt(result, identity.size(), 4);
-	result.append(identity);
-	result.append(EncodeRowLocation(target.location));
-	return result;
-}
-
 std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
                                        const MetadataChanges *pending, TableId table, TabletId tablet,
                                        std::string_view encoded_key) {
@@ -232,7 +209,7 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 	if (!bytes) {
 		return std::nullopt;
 	}
-	auto result = DecodePrimaryTarget(*bytes);
+	auto result = DecodeRowTarget(*bytes);
 	Require(result.identity.catalog_id == snapshot.domain->catalog && result.identity.table_id == table &&
 	            result.identity.encoded_primary_key == encoded_key && result.location.tablet_id == tablet,
 	        "Primary index namespace or identity mismatch");
@@ -279,8 +256,8 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 	Require(count <= UINT32_MAX - 1 - transaction.next_operation, "Storage statement operation space exhausted");
 	const auto limit = domain.options.max_transaction_bytes;
 	idx_t primary_bytes = 0;
-	Require(domain.options.max_metadata_bytes >= PRIMARY_TARGET_FIXED_BYTES, "Invalid primary target budget");
-	const auto key_limit = domain.options.max_metadata_bytes - PRIMARY_TARGET_FIXED_BYTES;
+	Require(domain.options.max_metadata_bytes >= ROW_TARGET_FIXED_BYTES, "Invalid primary target budget");
+	const auto key_limit = domain.options.max_metadata_bytes - ROW_TARGET_FIXED_BYTES;
 	if (primary_index < columns.size()) {
 		primary_bytes = PrimaryKeyBytes(input.data[primary_index], domain.options.max_record_bytes, key_limit);
 	}
@@ -333,7 +310,7 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		}
 		const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
 		                                       target.identity.encoded_primary_key);
-		const auto encoded_target = EncodePrimaryTarget(target);
+		const auto encoded_target = EncodeRowTarget(target);
 		Require(encoded_target.size() <= domain.options.max_metadata_bytes,
 		        "Primary target exceeds the metadata read budget");
 		transaction.pending.primary.insert_or_assign(
