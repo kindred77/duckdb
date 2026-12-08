@@ -1,0 +1,26 @@
+{
+  "scope": "G1 policy migration only; no product build/tests claimed",
+  "checks": {
+    "utf8_no_bom": true,
+    "markdown_links_outside_code_fences": true,
+    "no_obsolete_policy_lint_command": true,
+    "git_diff_check_exit": 0
+  },
+  "source_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "source_sha256": {
+    "AGENTS.md": "7d6851697c12ee269e7dfb9a598d5850b8b197264b2810f7a2463f1948e4d0b2",
+    "docs/agents/build-and-sites.md": "5865bb918e541adb9cf0d7694a94683d74da3514793cf6a3581c3a083b78a235",
+    "docs/agents/env-and-key-files.md": "ec7745229ead5a2d2aedcbd2d0c97244bcdd1bbffe5d5ed6838c8e040df9799d"
+  },
+  "target_sha256": {
+    "AGENTS.md": "20b3c2debf0b37f8f532d340c3044fb08c3858ca7cec5a96b31eb7b1fc8c80e5",
+    "dev_docs/agents/AGENTS.md": "8864a9c214192943a2c1a6ba84965f367b8a7d3161610d265c7b21d7902eec31",
+    "dev_docs/agents/build-and-sites.md": "7717993c6fc3cc11db40177d792e72dcb4046c0906f30e530ae65eb663d2eed3",
+    "dev_docs/agents/env-and-key-files.md": "82c7df8bc84ec052a5f884fb1c71c2a8eba3319df11065bd15daaaccea3df5a2",
+    "dev_docs/agents/migration-map.md": "47601cd34f0c3d21a9a499ac1ebd2cc8e8c1dde972b5dc0ec48245853dbdbbed"
+  },
+  "clause_review": "dev_docs/agents/migration-map.md",
+  "verification_note": "First link extraction matched a C++ lambda in a fenced example; corrected prose-only extraction, no product defect",
+  "execution": "Native, current cbo_20261204; commit/SSH push authorized",
+  "remaining": "P1-P4 programs/vendors and validation; storage later"
+}
