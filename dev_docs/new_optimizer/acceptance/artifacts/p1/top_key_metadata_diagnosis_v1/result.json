@@ -1,0 +1,40 @@
+{
+  "status": "bounded_metadata_diagnosis_completed",
+  "product_changed": false,
+  "scope": "Three in-memory 300000-row BIGINT layouts, one native metadata query, one configured worker. Segment-level oracle compares all 84 min/max/null summaries to independently generated values. Not a performance acceptance or current-source rebuild.",
+  "observations": [
+    "Column segment start resets within each row group. A whole-table sort by start alone mixes row groups. Fixture offsets in analysis are derived only for these contiguous insert-only tables, not a product row identity contract.",
+    "Each layout has 3 row groups and 28 BIGINT segments; exact segment min/max independently verified against all generated fixture values.",
+    "Ascending row-group ranges increase; descending ranges decrease; permuted ranges overlap. The final permuted partition has min=1, not 0; row-group ranges must not be synthesized from global extrema.",
+    "Existing get_partition_stats provides actual row_start, count/count_type and an accessor for owned statistics copies. PartitionedExecution already consumes this API but sorts ranges without preserving arrival order.",
+    "Atomic parallel scan claims row groups in index order but completion/processing overlap is not thereby proved. Locked/reordered/local-storage paths need separate treatment."
+  ],
+  "source_inspection": {
+    "src/storage/table/row_group.cpp": "7c2a1b4dc52b139d28d9738b80c533b7ea4f5577623ac5cde4c32e0823cec09f",
+    "src/storage/table/row_group_collection.cpp": "a359b71502e2844da185d11cafa6bc5d692d047d70e75e9f3d6defb8cf5d584d",
+    "src/storage/table/column_data.cpp": "44b71aaf704875fd51139db3e7701d0251781648ba6e7d8264774602c4445c09",
+    "src/storage/data_table.cpp": "45601a8b4f3d35d50336531ab488c236aceeb4b4d6651641e0ddd2945a8e5d5d",
+    "src/optimizer/partitioned_execution.cpp": "50c2ae3a7ab5a7089e64e98696b6a4d34a7e25c835311be801157ef7e353bc87",
+    "src/include/duckdb/function/partition_stats.hpp": "9d8de1dd54a3f0802f3d5edc71154eeb44a473ef86052e12836eef836a1101d9"
+  },
+  "next_action": "Reuse partition-statistics access to capture bounded owned per-source range summaries with real row starts. Keep physical range position distinct from execution arrival assumptions. Evaluate expected work independently of semantic bounds, and retain unknown/no-metadata fallback; do not introduce a second storage scan for optimization.",
+  "limitations": [
+    "The native engine binary is exactly the prior v3 runtime carrier. The shared branch has subsequently advanced; no new rebuild or complete source/runtime identity gate is claimed here.",
+    "Current source inspection hashes were captured after the diagnostic, not a pre/post frozen source manifest.",
+    "Group-level min/max is aggregated from independently checked segments here; direct get_partition_stats/MVCC/pending-write behavior has only been inspected, not executed in this diagnostic.",
+    "Min/max alone does not reveal within-partition key arrival, active worker overlap or correlation after joins/projections. No cost discount or ranking correction is implemented.",
+    "No full CBO/default/slow/config/vector, sanitizer or ABBA run was needed or performed."
+  ],
+  "prior_calibration": {
+    "path": "dev_docs/new_optimizer/acceptance/artifacts/p1/top_key_pruning_measurements_v3/result.json",
+    "sha256": "cae11b7a7c5351d1f28586df3133b0e8242d26e62dff5d5bc6e12e40123110ae",
+    "same_engine_binary": true
+  },
+  "materials": {
+    "analysis.json": "fd6a531d5241f177e2aa110de24d5f8c80efe43e2043739551854ce3302f0d15",
+    "analyze.py": "7f840533426ead73f8ea8dbaf029dfac589488ae29e9dd5436546b3cd0484226",
+    "input.sql": "5340d28efff6c942b78aa2a12d8a63b0729cc647bba6da832a92cc5b13ec3c79",
+    "run.json": "9f9f2b1ef22a299aef86bf93eecd60bb51238af0bc3dc2b650a0bcf93aee6700",
+    "stdout.json": "990f81647bbb1a8d6b739406e5ff12204722e28b75707fec348fac4dc6e17b23"
+  }
+}

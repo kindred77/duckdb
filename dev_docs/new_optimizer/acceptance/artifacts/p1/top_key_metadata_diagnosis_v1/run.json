@@ -1,0 +1,11 @@
+{
+  "exit_code": 0,
+  "duration_s": 2.7060611248016357,
+  "input_runtime_sha256": {
+    "build/reldebug/duckdb": "f4b883e80cd4638d14065eb0b68046a7adbc5cbe364850ac137a7c873fc117b6",
+    "build/cbo-progress/top_key_capture_v1/top_key_metadata_diagnosis_v1/input.sql": "5340d28efff6c942b78aa2a12d8a63b0729cc647bba6da832a92cc5b13ec3c79"
+  },
+  "unchanged": true,
+  "cpu_c_after": 55.0,
+  "scope": "Metadata diagnosis against the existing native engine binary; not a current-source rebuild or performance acceptance."
+}
