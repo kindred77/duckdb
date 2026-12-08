@@ -95,10 +95,15 @@ void StorageDomain::Flush() {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);
 	Require(!core.recovery, "Storage domain requires recovery");
-	Check(core.db->FlushWAL(true));
-	rocksdb::FlushOptions options;
-	options.wait = true;
-	Check(core.db->Flush(options));
+	try {
+		Check(core.db->FlushWAL(true));
+		rocksdb::FlushOptions options;
+		options.wait = true;
+		Check(core.db->Flush(options));
+	} catch (...) {
+		core.recovery = true;
+		throw;
+	}
 }
 
 StorageSnapshot::StorageSnapshot(StorageDomain &domain) : state(make_shared_ptr<State>()) {

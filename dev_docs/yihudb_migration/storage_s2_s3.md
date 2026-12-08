@@ -80,6 +80,8 @@ WAL故障取证进行中：真实FSWritableFileWrapper在Append前持续返回IO
 
 ## 验收记录
 
+目录持久化检查点：新增3项 `[rocks_native_durability]` 测试先得到0通过/3失败，接入后与WAL故障及Windows边界共7项通过。通过现有CompositeEnvWrapper包装原生FileSystem的Directory，目录同步同时执行宿主DirectorySync，保留传入Env的线程/时钟与故障注入行为；覆盖Fsync及FsyncWithDirOptions，不将Windows原生空实现当作持久化证明。初始化目录同步失败保留现场；Flush失败阻断新事务，已确认COMMITTED收据不改写。当前源码构建成功，`s3-directory-checkpoint-native` 123项组合回归通过、0跳过。未执行full/sanitizer，未新增真实断电证据。S3元数据规模/临时所有权审计与整体review仍未完成。
+
 原始构建/测试日志保留在本机`.superpowers/sdd/storage_s2_s3/runs/`，小型验收清单在阶段完成时归档到acceptance。当前Windows i9-9900K/D盘SSD，约618GiB可用；独立migration Release build，重型-j8/link2。初始fetch未发现远端新提交，无其他cl/ninja/link进程。
 
 S2证据：codec的RED为0通过/5失败；Base+durability RED为0通过/6失败；非零rowset范围RED为4通过/1失败，均已转绿。最终87项原生组合回归、7项CLI及实际扩展加载通过；之后仅测试诊断/UTF-8根路径增强，27项存储定向再次通过。无full/sanitizer。构建中明确使用shell目标更新duckdb.exe，不能把duckdb DLL目标当作CLI已更新；最初版本不一致导致的0项scan拒绝不计作行为RED。

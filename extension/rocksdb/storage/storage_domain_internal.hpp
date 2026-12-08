@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../io/native_environment.hpp"
+
 #include "duckdb/rocksdb/storage_domain.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
@@ -292,7 +294,7 @@ struct DomainCore {
 			}
 			fresh = true;
 		}
-		env = native_options.env;
+		env = DurableNativeEnvironment(fs, native_options.env);
 		cache = rocksdb::NewLRUCache(options.native_cache_bytes, -1, true);
 		write_buffers = std::make_shared<rocksdb::WriteBufferManager>(options.native_write_buffer_bytes,
 		                                                              std::shared_ptr<rocksdb::Cache> {}, true);
