@@ -39,6 +39,10 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
+#include <atomic>
+#include <exception>
+#include <thread>
+
 using namespace duckdb;
 
 namespace {
@@ -1412,10 +1416,14 @@ Value MatrixPoison(const LogicalType &type, OrderType direction) {
 }
 
 using TopKeyMatrixInputBuilder = std::function<unique_ptr<LogicalOperator>(Connection &, shared_ptr<Binder> &)>;
+using TopKeyMatrixExecutionProbe =
+    std::function<void(idx_t, PreparedStatement &, const vector<vector<shared_ptr<DynamicFilterData>>> &,
+                       const vector<optional_ptr<PhysicalOperator>> &)>;
 
 void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, idx_t threads, bool require_dynamic,
                        bool require_nondynamic, bool expect_top_key, const TopKeyMatrixInputBuilder &build_input = {},
-                       const string &full_group_oracle = {}, idx_t expected_key_limit = 4) {
+                       const string &full_group_oracle = {}, idx_t expected_key_limit = 4,
+                       const TopKeyMatrixExecutionProbe &before_execute = {}) {
 	auto expected = oracle.Query(full_group_oracle.empty() ? sql : full_group_oracle);
 	REQUIRE_NO_FAIL(*expected);
 	REQUIRE(expected->Collection().Count() > 0);
@@ -1624,6 +1632,9 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 	}
 	con.Commit();
 	for (idx_t plan = 0; plan < prepared.size(); plan++) {
+		if (before_execute) {
+			before_execute(plan, *prepared[plan], fresh, roots);
+		}
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
 			CAPTURE(plan, repeat);
 			for (idx_t i = 0; i < fresh[plan].size(); i++) {
@@ -2890,3 +2901,153 @@ TEST_CASE("CBO TopKey root exploration respects native semantic guards and key c
 		}
 	}
 }
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("CBO fixed TopKey roots recover after cancellation witnessed beyond an updated native boundary",
+          "[cbo][cbo_top_key_state][cbo_top_key_cancel]") {
+	for (bool generated : {false, true}) {
+		for (idx_t threads : {idx_t(1), idx_t(2)}) {
+			DYNAMIC_SECTION("generated=" << generated << " threads=" << threads) {
+				CAPTURE(generated, threads);
+				DuckDB db(nullptr);
+				DuckDB oracle_db(nullptr);
+				Connection con(db);
+				Connection oracle(oracle_db);
+				REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(threads) +
+				                          "; SET external_threads=1; SET debug_enable_cbo=false; "
+				                          "SET disabled_optimizers='compressed_materialization'; "
+				                          "SET max_execution_time=10000"));
+				REQUIRE_NO_FAIL(oracle.Query("SET threads=1; SET external_threads=1; SET debug_enable_cbo=false; "
+				                             "SET disabled_optimizers='compressed_materialization,group_by_top_key'; "
+				                             "SET max_execution_time=10000"));
+				const string setup = "CREATE TABLE cbo_top_key_source AS SELECT ((i*37)%10000)::BIGINT k, "
+				                     "i::BIGINT v FROM range(1000000) r(i)";
+				REQUIRE_NO_FAIL(con.Query(setup));
+				REQUIRE_NO_FAIL(oracle.Query(setup));
+				REQUIRE(TaskScheduler::GetScheduler(*con.context).NumberOfThreads() == threads);
+				const string sql = "SELECT k,count(*) n,sum(v) s FROM cbo_top_key_source GROUP BY k "
+				                   "ORDER BY k LIMIT 3 OFFSET 1";
+				TopKeyMatrixInputBuilder input;
+				if (generated) {
+					input = [&](Connection &connection, shared_ptr<Binder> &binder) {
+						auto logical = BindRuleTopN(connection, binder, sql);
+						Memo source;
+						auto root = source.InsertLogicalPlan(std::move(logical));
+						SearchBudget budget(*connection.context, 1000000);
+						auto binding = FindTopKeyRuleBinding(source, budget);
+						vector<idx_t> mapping;
+						auto candidate =
+						    NativeCandidatePlan::CreateTopKeyRewrite(source, binding, budget, *binder, mapping);
+						REQUIRE(candidate);
+						auto insertion = source.InsertEquivalentPlan(binding.group, std::move(*candidate), mapping);
+						REQUIRE(insertion);
+						return NativeRuleFragment::ExtractLogicalPlan(
+						    source, root,
+						    [&](GroupId group) {
+							    return source.ResolveGroup(group) == source.ResolveGroup(binding.group)
+							               ? insertion->expression
+							               : source.GetRepresentativeExpressionId(group);
+						    },
+						    budget, *binder);
+					};
+				}
+				idx_t cancellations = 0;
+				auto cancel = [&](idx_t plan, PreparedStatement &prepared,
+				                  const vector<vector<shared_ptr<DynamicFilterData>>> &fresh,
+				                  const vector<optional_ptr<PhysicalOperator>> &roots) {
+					CAPTURE(plan);
+					REQUIRE(fresh[plan].size() == 2);
+					REQUIRE(fresh[plan][0]);
+					REQUIRE(fresh[plan][1]);
+					auto snapshot = [](const shared_ptr<DynamicFilterData> &data) {
+						annotated_lock_guard<annotated_shared_mutex> lock(data->lock);
+						return make_pair(data->initialized.load(), data->constant);
+					};
+					bool interrupted = false;
+					for (idx_t attempt = 0; attempt < 3 && !interrupted; attempt++) {
+						CAPTURE(attempt);
+						vector<vector<pair<bool, Value>>> other_before(fresh.size());
+						for (idx_t other = 0; other < fresh.size(); other++) {
+							for (auto &state : fresh[other]) {
+								other_before[other].push_back(state ? snapshot(state) : make_pair(false, Value()));
+							}
+						}
+						const auto poison = Value::BIGINT(-1);
+						for (auto &state : fresh[plan]) {
+							state->SetValue(poison);
+						}
+						std::atomic<bool> ready {false}, finished {false}, witnessed {false};
+						std::exception_ptr worker_error;
+						auto &config = ClientConfig::GetConfig(*con.context);
+						auto previous_collector = config.get_result_collector;
+						idx_t collections = 0;
+						config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+							REQUIRE(&data.physical_plan->Root() == roots[plan].get());
+							collections++;
+							return PhysicalResultCollector::GetResultCollector(context, data);
+						};
+						std::thread interrupter([&]() {
+							ready.store(true);
+							try {
+								while (!finished.load()) {
+									auto boundary = snapshot(fresh[plan][1]);
+									if (boundary.first && !Value::NotDistinctFrom(boundary.second, poison)) {
+										witnessed.store(true);
+										con.Interrupt();
+										break;
+									}
+									std::this_thread::yield();
+								}
+							} catch (...) {
+								worker_error = std::current_exception();
+							}
+						});
+						while (!ready.load()) {
+							std::this_thread::yield();
+						}
+						unique_ptr<QueryResult> result;
+						try {
+							result = prepared.Execute();
+						} catch (...) {
+							finished.store(true);
+							interrupter.join();
+							config.get_result_collector = previous_collector;
+							throw;
+						}
+						finished.store(true);
+						interrupter.join();
+						config.get_result_collector = previous_collector;
+						if (worker_error) {
+							std::rethrow_exception(worker_error);
+						}
+						REQUIRE(collections == 1);
+						if (result->HasError()) {
+							REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
+							REQUIRE(result->GetError().find(InterruptException::INTERRUPT_MESSAGE) != string::npos);
+							REQUIRE(witnessed.load());
+							interrupted = true;
+							cancellations++;
+						}
+						for (idx_t other = 0; other < fresh.size(); other++) {
+							if (other == plan) {
+								continue;
+							}
+							for (idx_t state = 0; state < fresh[other].size(); state++) {
+								if (fresh[other][state]) {
+									auto after = snapshot(fresh[other][state]);
+									REQUIRE(after.first == other_before[other][state].first);
+									REQUIRE(Value::NotDistinctFrom(after.second, other_before[other][state].second));
+								}
+							}
+						}
+					}
+					REQUIRE(interrupted);
+				};
+				CheckTopKeyMatrix(con, oracle, sql, threads, true, false, true, input, {}, 4, cancel);
+				REQUIRE(cancellations == 2);
+			}
+		}
+	}
+}
+
+#endif

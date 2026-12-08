@@ -1,0 +1,4 @@
+[1/4] Building CXX object test/optimizer/CMakeFiles/test_cbo_top_key_filter.dir/ub_test_cbo_top_key_filter.cpp.o
+[2/4] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension
+[3/4] Updating .cache/clangd (reldebug)
+[4/4] repository
