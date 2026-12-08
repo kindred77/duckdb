@@ -42,6 +42,36 @@ TEST_CASE("Rocks row identity survives relocation and distinguishes deleted key 
 	REQUIRE(DecodeRowIdentity(EncodeRowIdentity(row)) == row);
 }
 
+TEST_CASE("Rocks row targets preserve identity and location in one bounded versioned handle",
+          "[rocks_contracts][rocks_row_target]") {
+	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3)), {10, 0}}, {3, 4, 5, 6}};
+	const auto encoded = EncodeRowTarget(target);
+	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\1", 6));
+	REQUIRE(encoded.size() == ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
+	REQUIRE(DecodeRowTarget(encoded) == target);
+	auto relocated = target;
+	relocated.location = {7, 8, 9, 10};
+	REQUIRE(EncodeRowTarget(relocated) != encoded);
+	REQUIRE(DecodeRowTarget(EncodeRowTarget(relocated)).identity == target.identity);
+	auto reincarnated = target;
+	reincarnated.identity.incarnation.creation_transaction++;
+	REQUIRE(DecodeRowTarget(EncodeRowTarget(reincarnated)).identity != target.identity);
+	for (size_t size = 0; size < encoded.size(); ++size) {
+		REQUIRE_THROWS_AS(DecodeRowTarget(std::string_view(encoded).substr(0, size)), std::invalid_argument);
+	}
+	REQUIRE_THROWS_AS(DecodeRowTarget(encoded + "tail"), std::invalid_argument);
+	auto unknown = encoded;
+	unknown[5] = 2;
+	REQUIRE_THROWS_AS(DecodeRowTarget(unknown), std::invalid_argument);
+	auto oversized = encoded;
+	for (size_t offset = 6; offset < 10; ++offset) {
+		oversized[offset] = char(0xff);
+	}
+	REQUIRE_THROWS_AS(DecodeRowTarget(oversized), std::invalid_argument);
+	target.location.layout_epoch = 0;
+	REQUIRE_THROWS_AS(EncodeRowTarget(target), std::invalid_argument);
+}
+
 TEST_CASE("Rocks namespace ranges isolate catalogs tables tablets and record domains", "[rocks_contracts]") {
 	KeyNamespace name {KeyDomain::PRIMARY_KEY, 1, 2, 3};
 	auto range = NamespaceRange(name);

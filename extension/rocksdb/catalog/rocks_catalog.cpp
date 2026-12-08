@@ -430,6 +430,7 @@ RocksCatalog &RocksTableEntry::Owner() {
 }
 virtual_column_map_t RocksTableEntry::GetVirtualColumns() const {
 	virtual_column_map_t result;
+	result.emplace(COLUMN_IDENTIFIER_ROW_ID, TableColumn("rowid", LogicalType::BLOB));
 	result.emplace(COLUMN_IDENTIFIER_EMPTY, TableColumn("__empty", LogicalType::BOOLEAN));
 	return result;
 }

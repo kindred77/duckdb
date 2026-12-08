@@ -10,6 +10,10 @@
 
 ## 复用审计与实施顺序
 
+稳定行定位适配审计（2026-12-09）：原生Binder::BindRowIdColumns按GetVirtualColumns返回的真实类型追加虚拟列，不强制BIGINT；现有StorageTransaction::Read(include_targets=true)已经产生同快照的RowIdentity+RowLocation，S1已有两者严格、带版本且无指针的codec。选择一个BLOB rowid作为原生DML载体，新增共享RowTarget组合codec只封装已有两个codec，不以物理ordinal冒充身份、不新增第二套定位索引或SQL计算。RowTarget值类型下沉到storage_contracts公共合同，调用方共用；目标只在投影需要时读取和编码，普通扫描继续不取目标。必须覆盖未知/截断/尾随格式、位置变化与生命周期变化、SQL真实读取/过滤/投影和更新前后身份，S5写入消费同一合同。此BLOB是版本化目标句柄，不承诺与DuckDB原生BIGINT rowid同型；当前布局信息只用于冲突/重定位校验，不等于永久物理地址。
+
+继续审计storage_data.cpp发现已有EncodePrimaryTarget/DecodePrimaryTarget组合codec，格式YHP1，固定90字节加编码PK。实施改为将该既有实现提升为EncodeRowTarget/DecodeRowTarget及共享ROW_TARGET_FIXED_BYTES，删除原私有实现和声明、迁移PK准备批次/写入验证/点查等全部调用方；保留同一YHP1字节格式，不新增组合格式或兼容别名。解码先校验整体边界和位置，再分配身份PK；编码先验证v1身份长度与位置。SQL输出编码的两个临时字符串由同一StorageReservation在编码前按最大目标长度双倍加256字节预留，向量最终载荷仍由原生BufferAllocator计费，不把大PK临时复制藏在宿主预算之外。
+
 已检索StorageExtension、Catalog/SchemaCatalogEntry/TableCatalogEntry、CatalogSet、DuckCatalog/DuckTransactionManager、TableFilterState/ColumnSegment::FilterSelection、CreateTableInfo二进制序列化、Identifier/identifier_tree_t、DataChunk及COLUMN_IDENTIFIER_EMPTY等原生API，以及S3 StorageSnapshot/Transaction/ReadData。
 
 1. 先扩展S3供数的零列投影：复用同一生命周期流处理Base、Delta、DELETE及事务overlay，原生DataChunk::SetChildCardinality表达逻辑行数；不从rowset物理行数直接返回COUNT答案。检索确认DataChunk支持零列与显式cardinality，现有ReadData仅多了一项拒绝空投影的限制。覆盖Base/Delta、删除、旧快照、pending/finished overlay及空范围，计数证明读取生命周期而非用户值列。
@@ -19,6 +23,12 @@
 5. SQL测试先RED再实现；S4非空fixture可由C++在同Native事务中写DataChunk验证SQL扫描，不添加仅为测试的产品SQL函数，也不把S5尚未接入的INSERT伪称可用。
 
 ## 当前状态
+
+本阶段整体审查候选（2026-12-09）：`s4-whole-candidate`60项通过、0跳过、15秒，覆盖共享合同、事务/快照/native WAL、名称、catalog/capacity/lifetime及attach/ddl/scan/readonly四个SQL文件。准备S4一次完整独立审查；未收到并处理审查结论前不勾选阶段完成，不开始以S5能力替代S4证据。
+
+2026-12-09稳定目标：`s4-row-target-red`2项失败，分别为共享codec未实现和SQL找不到rowid；现复用上移后的YHP1 codec，SQL虚拟rowid为BLOB，GetRowIdColumns继承原生单列合同并由Binder按实际BLOB类型消费。source只在请求该列时取同一生命周期流的targets；编码前严格宿主scratch预留，过滤在完整输出上执行。`s4-row-target-green`组合codec通过、SQL测试失败（测试以GetValue<string>把BLOB转换成转义文本，解码失败），改用StringValue::Get读取原始字节；`s4-row-target-bytes-green`2项通过。补YHP1精确头/尺寸、位置变化、未知版本/截断/尾随/溢出长度、非空Base/Delta、更新身份不变、重开后删除重插身份改变且真实count5/sum127，最终`s4-row-target-controls`12项通过、0跳过。此删除/插入fixture仍通过同Native事务的DataChunk接口，未冒称SQL DML完成。
+
+接下来的组合依据：本次将PK目标编码从storage_data私有实现提升至共享合同，准备批次、点查、写验证和SQL虚拟列均消费同一实现。12项合同/SQL验证不能覆盖已有提交/WAL/UNKNOWN和元数据预算/冲突；上一47项在codec迁移前，需一次合同、事务、快照、native manager、名称及S4 SQL/capacity/lifetime组合。无其他产品改动时不复跑协议/CLI/全库SQL或性能测试；组合稳定后做本阶段一次完整独立审查，再按证据处理必要问题，S4仍不提前勾选。
 
 2026-12-09取消/容量补证：源回调先输出实际5行，再通过原生Interrupt中断下一次scan；销毁scan/bind后原输出仍可读取，销毁输出后宿主计费回到基线，清除中断并rollback后SQL可继续。四类型真实SQL CAST失败后同会话仍可查询。16MB宿主预算下ATTACH在创建目录前OOM且计费回到原值；64MB下实际保留原生绑定计划达到有界准入，清理后全部释放；DETACH保留plan owner/entry/DB锁，增大预算后的重开仍被旧owner锁拒绝，释放plan后weak entry失效、宿主计费回原值、重开成功。当前4MiB租约组的容量效率仍是可优化边界，不声称精确RSS或无限计划容量。
 

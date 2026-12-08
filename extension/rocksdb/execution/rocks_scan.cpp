@@ -1,7 +1,9 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
@@ -25,13 +27,18 @@ struct RocksScanBind final : public FunctionData {
 };
 
 struct RocksScanState final : public GlobalTableFunctionState {
+	struct ProjectionColumn {
+		column_t column_id;
+		idx_t storage_index;
+	};
 	explicit RocksScanState(StorageTransaction &storage) : storage(storage) {
 	}
 	StorageTransaction &storage;
 	vector<TabletId> tablets;
 	vector<uint32_t> columns;
-	vector<idx_t> output_positions;
+	vector<ProjectionColumn> projection;
 	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
+	bool include_targets = false;
 	idx_t tablet = 0;
 	idx_t first = 0;
 	idx_t batch_rows = 0;
@@ -44,8 +51,9 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	auto state = make_uniq<RocksScanState>(storage);
 	state->tablets = storage.Table(bind.entry->oid).definition.tablets;
 	for (auto column : input.column_ids) {
-		if (column == COLUMN_IDENTIFIER_EMPTY) {
-			state->output_positions.push_back(DConstants::INVALID_INDEX);
+		if (column == COLUMN_IDENTIFIER_EMPTY || column == COLUMN_IDENTIFIER_ROW_ID) {
+			state->projection.push_back({column, DConstants::INVALID_INDEX});
+			state->include_targets |= column == COLUMN_IDENTIFIER_ROW_ID;
 			continue;
 		}
 		if (column >= bind.entry->GetColumns().PhysicalColumnCount()) {
@@ -53,7 +61,7 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		}
 		const auto id = uint32_t(column + 1);
 		const auto found = std::find(state->columns.begin(), state->columns.end(), id);
-		state->output_positions.push_back(found - state->columns.begin());
+		state->projection.push_back({column, idx_t(found - state->columns.begin())});
 		if (found == state->columns.end()) {
 			state->columns.push_back(id);
 		}
@@ -61,7 +69,7 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	if (input.filters) {
 		for (const auto &filter : input.filters->ColumnFilters()) {
 			const auto index = filter.GetIndex().GetIndex();
-			if (index >= state->output_positions.size()) {
+			if (index >= state->projection.size()) {
 				throw InternalException("Rocks scan filter column is out of range");
 			}
 			state->filters.emplace_back(index, TableFilterState::Initialize(context, filter.Filter()));
@@ -95,16 +103,29 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			continue;
 		}
 		const auto count = MinValue(MinValue(state.batch_rows, output.GetCapacity()), rowset.row_count - state.first);
-		auto batch = state.storage.Read(bind.entry->oid, tablet, 1, state.first, count, state.columns);
+		auto batch =
+		    state.storage.Read(bind.entry->oid, tablet, 1, state.first, count, state.columns, state.include_targets);
 		state.first += count;
 		if (!batch.data.size()) {
 			continue;
 		}
-		for (idx_t index = 0; index < state.output_positions.size(); ++index) {
-			if (state.output_positions[index] == DConstants::INVALID_INDEX) {
+		for (idx_t index = 0; index < state.projection.size(); ++index) {
+			const auto &column = state.projection[index];
+			if (column.column_id == COLUMN_IDENTIFIER_EMPTY) {
 				output.data[index].Reference(Value::BOOLEAN(true), count_t(batch.data.size()));
+			} else if (column.column_id == COLUMN_IDENTIFIER_ROW_ID) {
+				idx_t largest = 0;
+				for (const auto &target : batch.targets) {
+					largest =
+					    MaxValue<idx_t>(largest, ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
+				}
+				StorageReservation scratch(BufferManager::GetBufferManager(*context.db), largest * 2 + 256);
+				auto writer = FlatVector::Writer<string_t>(output.data[index], batch.data.size());
+				for (const auto &target : batch.targets) {
+					writer.WriteValue(EncodeRowTarget(target));
+				}
 			} else {
-				output.data[index].Reference(batch.data.data[state.output_positions[index]]);
+				output.data[index].Reference(batch.data.data[column.storage_index]);
 			}
 		}
 		output.SetChildCardinality(batch.data.size());

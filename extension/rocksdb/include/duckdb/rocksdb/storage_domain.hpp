@@ -54,11 +54,6 @@ struct StorageRowsetInfo {
 	uint32_t delta_rows_per_range;
 };
 
-struct RowTarget {
-	RowIdentity identity;
-	RowLocation location;
-};
-
 struct StorageReadMetrics {
 	uint64_t delta_ranges = 0;
 	uint64_t delta_records = 0;

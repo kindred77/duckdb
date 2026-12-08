@@ -162,6 +162,17 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 	REQUIRE_FALSE(result->HasError());
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5);
 	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 130);
+	result = RunQuery(writer, "SELECT id, rowid FROM rocks.main.t ORDER BY id");
+	REQUIRE(result->RowCount() == 5);
+	const auto first_row_target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(1, 0)));
+	for (idx_t row = 0; row < result->RowCount(); ++row) {
+		const auto target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(1, row)));
+		REQUIRE(target.identity.table_id == *table);
+		REQUIRE(DecodeBigIntPrimaryKey(target.identity.encoded_primary_key) ==
+		        result->Collection().GetValue(0, row).GetValue<int64_t>());
+		REQUIRE(target.location.tablet_id == 1);
+		REQUIRE(target.location.ordinal == row);
+	}
 	result = RunQuery(writer, "SELECT id FROM rocks.main.t WHERE value IS NULL OR value >= 40 ORDER BY id");
 	REQUIRE_FALSE(result->HasError());
 	REQUIRE(result->RowCount() == 3);
@@ -236,6 +247,8 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 	result = RunQuery(reader, "EXECUTE read_sum");
 	REQUIRE_FALSE(result->HasError());
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 220);
+	result = RunQuery(writer, "SELECT rowid FROM rocks.main.t WHERE id=1");
+	REQUIRE(DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, 0))) == first_row_target);
 	writer.BeginTransaction();
 	{
 		Parser parser(*writer.context);
@@ -310,6 +323,28 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 	result = RunQuery(writer, "SELECT count(*), sum(value) FROM rocks.main.t");
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5);
 	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 220);
+	result.reset();
+	writer.BeginTransaction();
+	auto &reopened_catalog = Catalog::GetCatalog(*writer.context, "rocks").Cast<RocksCatalog>();
+	auto &reinsert_native = reopened_catalog.TransactionFor(*writer.context);
+	reinsert_native.SetReadWrite();
+	auto &reinsert = reinsert_native.Storage();
+	const auto deleting = reinsert.Lookup(*table, 1, first_row_target.identity.encoded_primary_key);
+	REQUIRE(deleting);
+	REQUIRE(deleting->identity == first_row_target.identity);
+	reinsert.BeginStatement();
+	DataChunk empty;
+	reinsert.Stage(*table, 1, MutationKind::DELETE, empty, {}, std::span<const RowTarget>(&*deleting, 1));
+	reinsert.FinishStatement();
+	Insert(reinsert, *table, allocator, InsertStorage::DELTA, {{1, 7}});
+	writer.Commit();
+	result = RunQuery(writer, "SELECT rowid FROM rocks.main.t WHERE id=1");
+	const auto reincarnated = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, 0)));
+	REQUIRE(reincarnated.identity.encoded_primary_key == first_row_target.identity.encoded_primary_key);
+	REQUIRE(reincarnated.identity.incarnation != first_row_target.identity.incarnation);
+	result = RunQuery(writer, "SELECT count(*), sum(value) FROM rocks.main.t");
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5);
+	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 127);
 	result.reset();
 	Execute(writer, "DETACH rocks");
 }

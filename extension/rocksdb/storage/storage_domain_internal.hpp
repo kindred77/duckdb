@@ -688,7 +688,6 @@ struct TransactionCore {
 	bool prepared = false;
 };
 
-string EncodePrimaryTarget(const RowTarget &target);
 std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
                                        const MetadataChanges *pending, TableId table, TabletId tablet,
                                        std::string_view encoded_key);
