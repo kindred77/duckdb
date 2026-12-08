@@ -44,6 +44,12 @@ S3列批检查点：YDV1生产/消费、位置/生命周期/操作与列域校�
 
 故障注入审计：vendored RocksDB的SyncPoint类及宏在NDEBUG下被禁用，不能拿Release中未执行的hook当证据。S3优先复用RocksDB现有FileSystemWrapper/FSWritableFileWrapper和composite Env能力，通过后端本地配置在测试中包装真实WAL文件Append/Sync；测试可让底层Sync成功后返回IO错误，以验证“持久但Write报告不确定”的恢复窗口。不添加返回假成功的存储分支，也不建设另一套故障/文件系统框架。
 
+S3元数据运行时检查点（非S3完成）：StorageDomain实际持有一个native DB、共享cache/WBM与宿主一次预留；catalog身份先验证再打开DB，未知非空目录和不匹配身份不初始化。固定native snapshot读取表/rowset/catalog，snapshot共享DB owner，释放前保持独占打开与资源租约。事务/对象ID先持久预留高水位，再发号；只读完成不写WAL。事务的DDL及opaque native catalog记录按pending/finished语句分层，prepare冻结，同一sync WAL WriteBatch写入表/rowset/catalog/root版本/收据，保守版本冲突拒绝旧prepared结果。
+
+初始事务域RED为4通过/5失败；补元数据与发号后，原有合同/Base等合计34通过、数据运行时3项仍RED。新增5项元数据边界得到4通过/1失败，定位到layout变化错误增加schema version；分开逻辑schema与物理layout版本后，元数据边界及相邻控制35通过。元数据用例单列到test_domain_metadata.cpp；尚未完成的数据写集/直接Base/合并读3项RED保留在本机test_delta_transaction.cpp，后续S3必须正式接入bundle并全部转绿，不能用元数据检查点替代它们。
+
+当前资源和实现限制仍属S3活跃工作：事务数据Stage、投影合并读取、主键索引与生命周期、Base manifest/pin、Native TransactionManager facade、真实WAL错误的UNKNOWN恢复证据未完成。元数据快照当前有界加载表和默认rowset，需继续校验规模预算与准备阶段资源；提交门内的批次序列化也需随完整写集接线改为先准备再校验发布。当前故障失败返回UNKNOWN并阻断域的代码不是故障测试通过的证据。不得将这些未决转入S4/S6或宣布S3验收。
+
 ## 验收记录
 
 原始构建/测试日志保留在本机`.superpowers/sdd/storage_s2_s3/runs/`，小型验收清单在阶段完成时归档到acceptance。当前Windows i9-9900K/D盘SSD，约618GiB可用；独立migration Release build，重型-j8/link2。初始fetch未发现远端新提交，无其他cl/ninja/link进程。

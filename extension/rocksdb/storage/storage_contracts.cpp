@@ -62,28 +62,36 @@ void PrimaryKey(std::string_view encoded) {
 		StringKey(encoded, false);
 	}
 }
-void NameSpace(const KeyNamespace &value) {
-	Id(value.catalog_id);
-	switch (value.domain) {
+uint8_t DomainScope(KeyDomain domain) {
+	switch (domain) {
 	case KeyDomain::CATALOG:
 	case KeyDomain::COMMIT_RECEIPT:
-		Require(!value.table_id && !value.tablet_id, "catalog key has table or tablet coordinates");
-		return;
+		return 0;
 	case KeyDomain::TABLE_METADATA:
-		Id(value.table_id);
-		Require(!value.tablet_id, "table key has tablet coordinates");
-		return;
+		return 1;
 	case KeyDomain::TABLET_METADATA:
 	case KeyDomain::PRIMARY_KEY:
 	case KeyDomain::DELTA:
 	case KeyDomain::DELETE:
 	case KeyDomain::MANIFEST:
 	case KeyDomain::ROWSET_INDEX:
-		Id(value.table_id);
-		Id(value.tablet_id);
-		return;
+		return 2;
 	}
 	throw std::invalid_argument("unknown storage key domain");
+}
+void NameSpace(const KeyNamespace &value) {
+	Id(value.catalog_id);
+	const auto scope = DomainScope(value.domain);
+	if (scope > 0) {
+		Id(value.table_id);
+	} else {
+		Require(!value.table_id, "catalog key has table coordinates");
+	}
+	if (scope > 1) {
+		Id(value.tablet_id);
+	} else {
+		Require(!value.tablet_id, "key has unexpected tablet coordinates");
+	}
 }
 void IdentityFields(const RowIdentity &value) {
 	Id(value.catalog_id);
@@ -240,6 +248,12 @@ KeyNamespace DecodeNamespace(std::string_view encoded) {
 }
 KeyRange NamespaceRange(const KeyNamespace &value) {
 	auto prefix = EncodeNamespace(value);
+	return {prefix, Successor(prefix)};
+}
+KeyRange CatalogDomainRange(KeyDomain domain, CatalogId catalog) {
+	const auto scope = DomainScope(domain);
+	auto prefix = EncodeNamespace({domain, catalog, scope > 0 ? 1ULL : 0ULL, scope > 1 ? 1ULL : 0ULL});
+	prefix.resize(NAMESPACE_SIZE - 16);
 	return {prefix, Successor(prefix)};
 }
 bool KeyBelongsToNamespace(std::string_view key, const KeyNamespace &value) {

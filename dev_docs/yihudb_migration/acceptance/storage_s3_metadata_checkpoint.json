@@ -1,0 +1,80 @@
+{
+  "date": "2026-12-08",
+  "status": "partial_S3_metadata_checkpoint_not_S3_acceptance",
+  "validated_parent": "03d7fdcb84a2957ba0dcc25840fe2eed46a621b6",
+  "environment": "Windows MSVC Release, i9-9900K, D SSD, no sanitizers/full",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 13.3247952000238
+  },
+  "tests": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "[rocks_base]",
+      "[rocks_chunk]",
+      "[rocks_durability]",
+      "[rocks_transaction]",
+      "[rocks_snapshot]",
+      "[mysql_wire]",
+      "[mysql_session]",
+      "[mysql_server]",
+      "[mysql_client]",
+      "[mysql_terminal]",
+      "test/sql/transactions/transaction_errors.test",
+      "test/sql/transactions/test_validity_append_rollback.test",
+      "test/parquet/legacy_lz4.test",
+      "test/parquet/test_parquet_reader_compression.test",
+      "test/parquet/lz4_shared_dependency.test",
+      "test/sql/storage/wal/wal_fsync_failure.test",
+      "test/sql/settings/allowed_directories_atomic_update.test",
+      "test/sql/logging/file_system_logging_attach.test"
+    ],
+    "exit_code": 0,
+    "passed": 100,
+    "skipped": 0
+  },
+  "test_log_sha256": "09709f02b386fbaea1046c9d0ec4792d34d48e9e61bf5eab91a626b86bcbfd26",
+  "raw_evidence": ".superpowers/sdd/storage_s2_s3/runs/",
+  "red_green": [
+    "s3-domain-red: 4 passed / 5 failed",
+    "s3-foundation-progress: 34 passed / 3 unfinished data tests failed",
+    "s3-metadata-boundaries-red: 4 passed / 1 layout/schema failure",
+    "s3-metadata-layout-green: 35 passed",
+    "s3-metadata-checkpoint-native: 100 passed"
+  ],
+  "source_sha256_after_validation": {
+    "extension/rocksdb/CMakeLists.txt": "dd822db48d80286c2b6e2eb8a138222182a23de7b43e3eed14cbefce72bf7c14",
+    "extension/rocksdb/include/duckdb/rocksdb/native_delta_options.hpp": "e77c6e4c97450ba60bf3e509ee8c003f185709a0ec98a4ad36713431cec48d93",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "c1c09522c7127ccd9bf4724ad2ef2a9de37155f42a8440f54ccab2022bfdac77",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "2820229dfe1c472bd2dacd21252a5f303b9cfbb688e39c8cbd1859a64cb34678",
+    "extension/rocksdb/storage/storage_contracts.cpp": "d39a4559ce840062a10c243375b382f2d658f451002e35d127c315dea5409ee7",
+    "extension/rocksdb/storage/storage_domain.cpp": "5b9839b570aebf309abc9e130f4484ca78bd0e932b7553a394c32a04441809ac",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "9c646e8f6df05aa2ebf750a141e3ac2c437d705e09460a46547fa4522c36adc1",
+    "test/rocksdb/CMakeLists.txt": "4c56c84d5f5265b3829ec78a80c23268324c63279be9df809ce799553d738649",
+    "test/rocksdb/storage_test_helpers.hpp": "58cf30e7eb0ed95c9e13711eb1b96db786bc049c4206035a3fd319a7edeb97bc",
+    "test/rocksdb/test_domain_metadata.cpp": "7fb713c7efcb9b51e36774751f733cecf196c9901889df7efa40b82dcf736f9a",
+    "test/rocksdb/test_storage_contracts.cpp": "ca8d54cc3cbc7e77234db1be025d51ca500878d75a71139610e8cd4e7f8dc6d2"
+  },
+  "unfinished": [
+    "DataChunk mutation staging and fixed statement data overlay",
+    "PK/incarnation and Base+Delta projected reads",
+    "Base manifest publication and snapshot file pins",
+    "pre-gate full batch preparation and resource scale accounting",
+    "RocksTransaction and RocksTransactionManager facade",
+    "real native WAL fault injection, UNKNOWN/reopen evidence",
+    "three local data RED tests must be connected to test bundle and pass",
+    "final whole S2/S3 review and final acceptance"
+  ],
+  "not_claimed": [
+    "S3 complete",
+    "SQL backend registration",
+    "Linux validation",
+    "process crash or power-loss recovery",
+    "whole-product RSS bound"
+  ]
+}

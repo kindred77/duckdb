@@ -1,0 +1,183 @@
+#pragma once
+
+#include "duckdb/rocksdb/base_file.hpp"
+#include "duckdb/rocksdb/delta_store.hpp"
+
+#include <optional>
+#include <span>
+
+namespace duckdb {
+namespace rocks_storage {
+
+struct NativeDeltaOptions;
+
+struct StorageOptions {
+	idx_t max_transaction_bytes = 16 * 1024 * 1024;
+	idx_t max_metadata_bytes = 4 * 1024 * 1024;
+	idx_t max_record_bytes = 8 * 1024 * 1024;
+	idx_t max_private_base_bytes = 256 * 1024 * 1024;
+	idx_t native_cache_bytes = 8 * 1024 * 1024;
+	idx_t native_write_buffer_bytes = 8 * 1024 * 1024;
+	idx_t native_headroom_bytes = 4 * 1024 * 1024;
+	uint32_t delta_rows_per_range = STANDARD_VECTOR_SIZE;
+	uint32_t id_reservation_size = 1024;
+	BaseFileOptions base;
+};
+
+struct StorageColumn {
+	uint32_t column_id;
+	LogicalType type;
+	bool nullable = true;
+};
+
+struct StorageTableDefinition {
+	vector<StorageColumn> columns;
+	uint32_t primary_key_column;
+	vector<TabletId> tablets {1};
+};
+
+struct StorageTableInfo {
+	TableId table_id;
+	SchemaVersion schema_version;
+	CommitVersion write_version;
+	StorageTableDefinition definition;
+};
+
+struct StorageRowsetInfo {
+	RowsetId rowset_id;
+	LayoutEpoch layout_epoch;
+	idx_t row_count;
+	uint32_t delta_rows_per_range;
+};
+
+struct RowTarget {
+	RowIdentity identity;
+	RowLocation location;
+};
+
+struct StorageReadMetrics {
+	uint64_t delta_ranges = 0;
+	uint64_t delta_records = 0;
+	uint64_t primary_index_gets = 0;
+	uint64_t base_ranges = 0;
+};
+
+struct StorageDomainMetrics {
+	uint64_t native_sequence;
+	uint64_t write_attempts;
+	idx_t native_reserved_bytes;
+};
+
+struct StorageReadBatch {
+	StorageReadBatch();
+	~StorageReadBatch();
+	StorageReadBatch(StorageReadBatch &&) noexcept;
+	StorageReadBatch &operator=(StorageReadBatch &&) noexcept;
+	DataChunk data;
+	vector<RowTarget> targets;
+	StorageReadMetrics metrics;
+
+private:
+	friend class StorageSnapshot;
+	friend class StorageTransaction;
+	struct State;
+	unique_ptr<State> state;
+};
+
+class StorageDomain;
+class StorageTransaction;
+
+class StorageSnapshot {
+public:
+	explicit StorageSnapshot(StorageDomain &domain);
+	~StorageSnapshot();
+	const SnapshotDescriptor &Descriptor() const;
+	vector<TableId> Tables() const;
+	StorageTableInfo Table(TableId table) const;
+	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset = 1) const;
+	std::optional<string> CatalogRecord(ObjectId object) const;
+	vector<BaseFileRef> BaseFiles(TableId table, TabletId tablet, RowsetId rowset = 1) const;
+	StorageReadBatch Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+	                      std::span<const uint32_t> columns, bool include_targets = false) const;
+	std::optional<RowTarget> Lookup(TableId table, TabletId tablet, std::string_view encoded_primary_key) const;
+
+private:
+	friend class StorageTransaction;
+	friend class StorageDomain;
+	struct State;
+	shared_ptr<State> state;
+};
+
+class PreparedCommit {
+public:
+	explicit PreparedCommit(StorageTransaction &transaction);
+	~PreparedCommit();
+	uint64_t TransactionId() const;
+	const char *RejectionReason() const;
+
+private:
+	friend class StorageTransaction;
+	struct State;
+	unique_ptr<State> state;
+};
+
+enum class InsertStorage : uint8_t { DELTA, BASE };
+
+class StorageTransaction {
+public:
+	explicit StorageTransaction(StorageDomain &domain);
+	~StorageTransaction();
+	uint64_t TransactionId();
+	void BeginStatement();
+	TableId CreateTable(const StorageTableDefinition &definition);
+	void DropTable(TableId table);
+	void SetCatalogRecord(ObjectId object, std::optional<string> record);
+	void ReconfigureEmptyRowset(TableId table, TabletId tablet, RowsetId rowset, uint32_t rows_per_range);
+	void Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
+	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {},
+	           InsertStorage storage = InsertStorage::DELTA);
+	void FinishStatement();
+	void AbortStatement();
+	bool HasWrites() const;
+	StorageTableInfo Table(TableId table) const;
+	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset = 1) const;
+	std::optional<string> CatalogRecord(ObjectId object) const;
+	vector<BaseFileRef> BaseFiles(TableId table, TabletId tablet, RowsetId rowset = 1) const;
+	StorageReadBatch Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+	                      std::span<const uint32_t> columns, bool include_targets = false) const;
+	std::optional<RowTarget> Lookup(TableId table, TabletId tablet, std::string_view encoded_primary_key) const;
+	unique_ptr<PreparedCommit> PrepareCommit();
+	CommitOutcome Commit(PreparedCommit &prepared);
+	void FinishRead();
+	void Rollback() noexcept;
+
+private:
+	friend class PreparedCommit;
+	struct State;
+	shared_ptr<State> state;
+};
+
+class StorageDomain {
+public:
+	StorageDomain(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options = {});
+	StorageDomain(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
+	              const NativeDeltaOptions &native_options);
+	~StorageDomain();
+	unique_ptr<StorageSnapshot> CaptureSnapshot();
+	unique_ptr<StorageTransaction> Begin();
+	CommitOutcome ResolveCommit(uint64_t transaction_id) const;
+	bool NeedsRecovery() const;
+	bool IsFilePinned(ObjectId object) const;
+	StorageDomainMetrics Metrics() const;
+	void Flush();
+
+private:
+	friend class StorageSnapshot;
+	friend class StorageTransaction;
+	friend class PreparedCommit;
+	struct State;
+	shared_ptr<State> state;
+};
+
+} // namespace rocks_storage
+} // namespace duckdb
