@@ -20,6 +20,8 @@
 
 ## 当前状态
 
+2026-12-09过滤下推：`s4-filter-red`先在原生优化后scan能力断言失败；现在GlobalTableFunctionState初始化原生TableFilterState，在Base/Delta及事务overlay合并后复用ColumnSegment::FilterSelection与DataChunk::Slice，不另建谓词解释器。单列过滤按原生ProjectionIndex消费，过滤专用列保留供数、由上层投影删除；多列optional pruning hint不作剪枝，其必需残余表达式由DuckDB执行，GetStatistics仍未知，不按陈旧Base范围丢弃更新。`s4-filter-types-green`5项通过、0跳过，覆盖默认/CBO、四类型/NULL/IN/LIKE/复合残余、重复投影、更新值越界、空结果及首2048行全被过滤而后续Delta仍有数据；以原生存储SQL双向EXCEPT ALL作对照。S4仍待完整生命周期、取消/失败、容量及只读打开合同验收。
+
 2026-12-09一致性补强：持久SQL CreateTableInfo与物理StorageTableDefinition在同一事务视图中交叉校验列数、列ID、类型、可空性及主键位置，复用既有Definition转换和entry预算，不新增类型解释通路。四种不一致负例在修复前均被错误接受，修复后查询及DETACH/重开查询均明确拒绝；`s4-schema-match-green`共4项通过、0跳过，含SQL/CBO、attach和DDL相邻控制。首次Catch SECTION共用路径导致后续section重复建表，已改为独立路径；有效RED为`s4-schema-match-red2`的四个查询未报错反例。S4仍未关闭。
 
 上一检查点代码已提交e5c2c96caad并推送；合并优化器主线至81e144d7eae后构建成功，`s4-native-cbo-merge-green`3项通过、0跳过。144项组合证据仍对应合并前源码，不追溯改写其身份。

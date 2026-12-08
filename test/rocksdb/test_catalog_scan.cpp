@@ -4,6 +4,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -213,6 +214,45 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 	result = RunQuery(reader, "EXECUTE read_sum");
 	REQUIRE_FALSE(result->HasError());
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 220);
+	writer.BeginTransaction();
+	{
+		Parser parser(*writer.context);
+		parser.ParseQuery("SELECT id FROM rocks.main.t WHERE value >= 90");
+		Planner planner(*writer.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *writer.context);
+		auto plan = optimizer.Optimize(std::move(planner.plan));
+		vector<LogicalOperator *> pending {plan.get()};
+		idx_t filtered_scans = 0;
+		while (!pending.empty()) {
+			auto &node = *pending.back();
+			pending.pop_back();
+			if (node.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = node.Cast<LogicalGet>();
+				REQUIRE(get.function.filter_pushdown);
+				REQUIRE(get.table_filters.ColumnFilterCount() == 1);
+				++filtered_scans;
+			}
+			for (auto &child : node.children) {
+				pending.push_back(child.get());
+			}
+		}
+		REQUIRE(filtered_scans == 1);
+	}
+	writer.Rollback();
+	result = RunQuery(writer, "SELECT id FROM rocks.main.t WHERE value >= 90");
+	REQUIRE(result->RowCount() == 1);
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	result = RunQuery(writer, "SELECT count(*) FROM rocks.main.t WHERE value >= 1000");
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	result = RunQuery(writer, "SELECT count(*) FROM rocks.main.t WHERE value IS NULL");
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	result = RunQuery(writer, "SELECT id, id FROM rocks.main.t WHERE value >= 30 AND id < 5 ORDER BY id");
+	REQUIRE(result->RowCount() == 3);
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(result->Collection().GetValue(1, 2).GetValue<int64_t>() == 4);
+	result = RunQuery(writer, "SELECT count(*) FROM rocks.main.t WHERE value > id * 15 OR value IS NULL");
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
 	Execute(reader, "DEALLOCATE read_sum");
 	result.reset();
 	Execute(writer, "DETACH rocks");
@@ -222,4 +262,91 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 220);
 	result.reset();
 	Execute(writer, "DETACH rocks");
+}
+
+TEST_CASE("Rocks pushed filters match native SQL across types and empty batches", "[rocks_catalog][rocks_filters]") {
+	bool cbo = false;
+	SECTION("default optimizer") {
+		cbo = false;
+	}
+	SECTION("CBO") {
+		cbo = true;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath(cbo ? "filters-cbo" : "filters-default")) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, "SET debug_enable_cbo=" + string(cbo ? "true" : "false"));
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, s VARCHAR, d DOUBLE, b BOOLEAN)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &native = catalog.TransactionFor(*connection.context);
+	native.SetReadWrite();
+	auto &storage = native.Storage();
+	const auto schema = storage.CatalogName(0, "main");
+	const auto table = storage.CatalogName(*schema, "t");
+	REQUIRE(table);
+	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
+	const vector<uint32_t> columns {1, 2, 3, 4};
+	for (idx_t first = 0; first < STANDARD_VECTOR_SIZE + 2; first += STANDARD_VECTOR_SIZE) {
+		const auto count = first == 0 ? idx_t(STANDARD_VECTOR_SIZE) : idx_t(2);
+		DataChunk chunk;
+		chunk.Initialize(allocator,
+		                 {LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::DOUBLE, LogicalType::BOOLEAN});
+		{
+			auto ids = FlatVector::Writer<int64_t>(chunk.data[0], count);
+			auto strings = FlatVector::Writer<string_t>(chunk.data[1], count);
+			auto doubles = FlatVector::Writer<double>(chunk.data[2], count);
+			auto booleans = FlatVector::Writer<bool>(chunk.data[3], count);
+			for (idx_t row = 0; row < count; ++row) {
+				ids.WriteValue(int64_t(first + row));
+				if (first && row == 1) {
+					strings.WriteNull();
+					doubles.WriteNull();
+					booleans.WriteNull();
+				} else {
+					strings.WriteValue(first ? "z" : "a");
+					doubles.WriteValue(first ? 4.25 : 1.25);
+					booleans.WriteValue(first != 0);
+				}
+			}
+		}
+		storage.BeginStatement();
+		storage.Stage(*table, 1, MutationKind::INSERT, chunk, columns, {},
+		              first ? InsertStorage::DELTA : InsertStorage::BASE);
+		storage.FinishStatement();
+	}
+	connection.Commit();
+	Execute(connection, "CREATE TABLE control AS SELECT i::BIGINT id, "
+	                    "CASE WHEN i=2049 THEN NULL WHEN i=2048 THEN 'z' ELSE 'a' END::VARCHAR s, "
+	                    "CASE WHEN i=2049 THEN NULL WHEN i=2048 THEN 4.25 ELSE 1.25 END::DOUBLE d, "
+	                    "CASE WHEN i=2049 THEN NULL ELSE i=2048 END::BOOLEAN b FROM range(2050) r(i)");
+	const vector<string> predicates {"b",
+	                                 "NOT b",
+	                                 "b IS NULL",
+	                                 "s='z'",
+	                                 "s IS NOT NULL",
+	                                 "s IN ('a','z')",
+	                                 "s LIKE 'z%'",
+	                                 "d >= 4 AND d < 5",
+	                                 "d IS NULL",
+	                                 "d > 0 AND id > 2047",
+	                                 "d > id OR s IS NULL",
+	                                 "(s='z' AND b) OR (s IS NULL AND d IS NULL)",
+	                                 "id=2049",
+	                                 "id > 3000"};
+	for (const auto &predicate : predicates) {
+		INFO(predicate);
+		const auto rocks = "SELECT id, id, s, d, b FROM rocks.main.t WHERE " + predicate;
+		const auto control = "SELECT id, id, s, d, b FROM control WHERE " + predicate;
+		auto difference = RunQuery(connection, "SELECT count(*) FROM ((" + rocks + " EXCEPT ALL " + control +
+		                                           ") UNION ALL (" + control + " EXCEPT ALL " + rocks + ")) q");
+		REQUIRE(difference->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	}
+	auto count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE b");
+	REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
 }

@@ -2,6 +2,9 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/planner/table_filter_state.hpp"
+#include "duckdb/storage/table/column_segment.hpp"
 
 #include <algorithm>
 
@@ -28,6 +31,7 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	vector<TabletId> tablets;
 	vector<uint32_t> columns;
 	vector<idx_t> output_positions;
+	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
 	idx_t tablet = 0;
 	idx_t first = 0;
 	idx_t batch_rows = 0;
@@ -53,6 +57,16 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		if (found == state->columns.end()) {
 			state->columns.push_back(id);
 		}
+	}
+	if (input.filters) {
+		for (const auto &filter : input.filters->ColumnFilters()) {
+			const auto index = filter.GetIndex().GetIndex();
+			if (index >= state->output_positions.size()) {
+				throw InternalException("Rocks scan filter column is out of range");
+			}
+			state->filters.emplace_back(index, TableFilterState::Initialize(context, filter.Filter()));
+		}
+		// Multi-column filters are optional pruning hints; their residual expression remains in the plan.
 	}
 	const auto &options = catalog.Domain()->Options();
 	const idx_t overhead = options.delta_defer_overwrites ? 512 : 128;
@@ -94,6 +108,23 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			}
 		}
 		output.SetChildCardinality(batch.data.size());
+		idx_t remaining = output.size();
+		SelectionVector selection;
+		selection.Initialize(nullptr);
+		for (auto &filter : state.filters) {
+			if (remaining == 0) {
+				break;
+			}
+			ColumnSegment::FilterSelection(selection, output.data[filter.first], *filter.second, output.size(),
+			                               remaining);
+		}
+		if (remaining == 0) {
+			output.Reset();
+			continue;
+		}
+		if (remaining != output.size()) {
+			output.Slice(selection, remaining);
+		}
 		return;
 	}
 	output.SetChildCardinality(0);
@@ -108,7 +139,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &, unique_ptr<Funct
 	function.get_table_entry = [](optional_ptr<const FunctionData> data) -> optional_ptr<TableCatalogEntry> {
 		return data->Cast<RocksScanBind>().entry.get();
 	};
-	function.filter_pushdown = false;
+	function.filter_pushdown = true;
 	return function;
 }
 
