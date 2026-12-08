@@ -1,6 +1,6 @@
 # 已定口径与剩余决策
 
-2026-12-08；状态：主要架构选择已由用户逐项确认，实施计划编制中，尚未实施。本文件记录最新口径，覆盖旧设计和讨论中的相反提案。
+2026-12-08；状态：主要架构选择已由用户逐项确认；规范、MySQL程序及存储S1已完成当前Windows检查点，存储S2—S7仍待实施。本文件记录最新口径，覆盖旧设计和讨论中的相反提案。
 
 ## 已确认，不再反复讨论
 
@@ -30,12 +30,12 @@
 
 | 顺序 | 技术事项 | 要形成的具体结果 |
 | --- | --- | --- |
-| 1 | Base文件容器/布局与DuckDB复用边界 | 比较现有codec+原生FileSystem/压缩/缓冲、DuckDB列段可复用部分及Parquet适配；拿出扫描、投影、可替换列段、损坏校验、随机定位和依赖依据后选型。不先造新文件系统/缓存/编码框架，不直接把原生数据库文件当可独立搬运segment |
-| 2 | Delta键值粒度与稳定行身份 | 同时支持PK更新和列扫描、NULL/缺列、删除再插入；避免旧整块读改写和逐行scan点查；定义Base重写时rowset/layout身份与定位重映射，禁止裸row ordinal永远有效 |
+| 1 | Base文件容器/布局与DuckDB复用边界 | S1已审计选定独立不可变列page容器v1、按列目录和分层SHA256，复用FileSystem/allocator/BufferManager/LZ4/mbedTLS；具体合同见storage_contracts.md。实际读写/持久化/DataChunk边界在S2验证，不直接把原生数据库文件当可搬运segment |
+| 2 | Delta键值粒度与稳定行身份 | S1已确定按事务列批/行范围/提交次序写增量，逻辑身份为PK+创建事务/序号，物理rowset/layout/ordinal独立；namespace和描述符codec已验收。实际增量值读写、重定位、快照和PK生命周期消费在S3—S6继续实现 |
 | 3 | Base/Delta/本地catalog快照与事务协议 | SnapshotId/SchemaVersion/manifest/Delta可见水位、私有写集、statement固定overlay、防Halloween、DDL rollback、commit收据/UNKNOWN；先形成状态机与故障窗口表，再写代码 |
 | 4 | compaction与资源治理 | 按rowgroup/列债务与实际读合并成本调度，列段替换粒度、写放大、前后台份额、持续写入超过合并能力的背压、取消/关闭安全。目标有界债务，不每次Delta清零 |
 | 5 | 长快照/历史回收与大事务 | 最新可读Delta和历史保留分别计费；默认保留所有活跃快照所需版本，不静默过期；写集/历史硬边界资源不足在发布前明确失败。若要自动终止老查询或持久历史保留SLA，另给用户具体策略确认 |
-| 6 | 第三方与构建闭包 | 来源提取、许可/NOTICE、CRoaring/crypto/lz4实际复用、目标级C++20和统一CRT、独立构建；不影响CBO build及不带旧框架 |
+| 6 | 第三方与构建闭包 | S1已迁入固定RocksDB最小生产闭包及完整许可，目标级C++20/统一CRT，与原生Parquet共享LZ4，默认OFF无Rocks目标；CRoaring等仅在后续实际消费者出现时迁入所需原语。Linux和正式发布平台验收仍保留 |
 | 7 | 接入与测试 | 原生Catalog/scan/sink/MERGE、统计及CBO可选路径、协议/取消/进度；现有DuckDB runner覆盖新边界，旧工具不迁、旧成绩不当新验收 |
 
 这些事项多数影响正确性/性能，是本轮必须解决的活跃工作，不可仅登记遗留后关闭专项。各阈值和文件大小先由计数/实验校准，不向用户索要无证据常数。

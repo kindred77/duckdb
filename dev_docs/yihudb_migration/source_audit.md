@@ -65,3 +65,5 @@ MySQL只承诺既有线协议/已确认会话兼容，普通SQL使用DuckDB语�
 优先扩展DuckDB sqllogictest和Catch runner，使用SQL生成小型临时数据；协议层必要的字节/Socket断言也纳入现有C++测试框架。不复制原测试数据、Python/PowerShell测试工具、bench harness或历史大证据。新协议实现仍须具备认证/分帧/错误/取消/连接复用和流式资源测试，不能因为不搬旧工具就省略验证。
 
 设计确认后形成同目录设计与实施计划，分别覆盖协议/终端、规范/依赖、存储DataChunk及原生SQL集成。记录退出判据、依赖闭包、任务顺序、正确性/资源/回归证据与未测平台；不改变新优化器专项状态或默认选择。不将旧暂停优化的性能结论算作新仓库验收。
+
+S1实际提取结果：固定dd25101f的951份生产源码、头及许可文件，另有4份本地构建/来源文件，无嵌套Git。剔除原库清单中的CLI/dump/stress及测试生成器，仅保留核心sync-point机制。3份本地源码适配用于复用DuckDB LZ4及如实校验HC能力；全部文件的原始/适配哈希和Git blob已核对。精确复用判断、Base/Delta选择见[存储合同](storage_contracts.md)，完整来源见[source_manifest.json](source_manifest.json)与[依赖清单](../../third_party/rocksdb/SOURCE_MANIFEST.json)。旧THIRD_PARTY_ROCKS.md中的8d2149不是实际提取版本。
