@@ -1,0 +1,55 @@
+{
+    "status":  "partial_S3_prepare_checkpoint_not_S3_acceptance",
+    "date":  "2026-12-08",
+    "validated_parent":  "72a6666fcd69cd1579b745d3ea571c6d55e58202",
+    "build":  {
+                  "exit_code":  0,
+                  "elapsed_seconds":  13.478301899973303
+              },
+    "tests":  {
+                  "command":  [
+                                  "E:/software/msys64/ucrt64/bin/python.exe",
+                                  "build/yihudb-migration-release/test/unittest.py",
+                                  "--workers",
+                                  "1",
+                                  "[rocks_contracts]",
+                                  "[rocks_dependency]",
+                                  "[rocks_base]",
+                                  "[rocks_chunk]",
+                                  "[rocks_durability]",
+                                  "[rocks_transaction]",
+                                  "[rocks_snapshot]",
+                                  "[mysql_wire]",
+                                  "[mysql_session]",
+                                  "[mysql_server]",
+                                  "[mysql_client]",
+                                  "[mysql_terminal]",
+                                  "test/sql/transactions/transaction_errors.test",
+                                  "test/sql/transactions/test_validity_append_rollback.test",
+                                  "test/parquet/legacy_lz4.test",
+                                  "test/parquet/test_parquet_reader_compression.test",
+                                  "test/parquet/lz4_shared_dependency.test",
+                                  "test/sql/storage/wal/wal_fsync_failure.test",
+                                  "test/sql/settings/allowed_directories_atomic_update.test",
+                                  "test/sql/logging/file_system_logging_attach.test"
+                              ],
+                  "exit_code":  0
+              },
+    "passed":  113,
+    "skipped":  0,
+    "remaining":  [
+                      "Native transaction facade",
+                      "real WAL fault UNKNOWN recovery",
+                      "metadata/resource scale audit",
+                      "final review",
+                      "S4 S5 S6 implementation"
+                  ],
+    "source_sha256_after_validation":  {
+                                           "extension/rocksdb/storage/storage_domain_internal.hpp":  "b906059d5bcf7e4e4bb4519154b392598fc38e6fd6ee477db832a82a723ded17",
+                                           "test/rocksdb/test_delta_transaction.cpp":  "cd02c647fdb6185d311ffc83fdb4497e8c6ed3953b3fb21f8e013a5ac6c7f7c9",
+                                           "extension/rocksdb/storage/storage_data.cpp":  "bb41d4f338274637b5e970ceacb93793a4f142c3b1b16599e0c3f228a36cb768",
+                                           "extension/rocksdb/storage/storage_domain.cpp":  "04427b2edff7c22f61b12e931df1119f82551253f97e98bad1b13bd7bc224f28",
+                                           "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp":  "1568b205b2bfb009233d30b4cf8e4474bd0e1c0e777c417eb187edaf9385fea1",
+                                           "extension/rocksdb/storage/prepared_batch.hpp":  "2bb6a5a71565bea78f204e5999c930a8f17ec2daea1c81cb78a50eaaee4ca73b"
+                                       }
+}

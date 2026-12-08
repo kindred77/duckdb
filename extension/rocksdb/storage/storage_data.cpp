@@ -211,7 +211,10 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		}
 		const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
 		                                       target.identity.encoded_primary_key);
-		transaction.Charge(Add(key.size(), EncodePrimaryTarget(target).size(), domain.options.max_transaction_bytes));
+		const auto encoded_target = EncodePrimaryTarget(target);
+		Require(encoded_target.size() <= domain.options.max_metadata_bytes,
+		        "Primary target exceeds the metadata read budget");
+		transaction.Charge(Add(key.size(), encoded_target.size(), domain.options.max_transaction_bytes));
 		transaction.pending.primary.insert_or_assign(
 		    key, kind == MutationKind::DELETE ? std::nullopt : std::optional<RowTarget>(target));
 		auto &group = groups[target.location.ordinal / rowset.delta_rows_per_range];

@@ -4,6 +4,7 @@
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "rocksdb/cache.h"
 #include "rocksdb/db.h"
 #include "rocksdb/table.h"
@@ -41,7 +42,7 @@ using Reader = detail::StorageRecordReader<detail::StorageByteOrder::BIG>;
 
 struct Reservation {
 	Reservation(BufferManager &manager, idx_t bytes) : manager(manager), bytes(bytes) {
-		manager.ReserveMemory(bytes);
+		Acquire(manager, bytes);
 	}
 	~Reservation() {
 		manager.FreeReservedMemory(bytes);
@@ -51,9 +52,31 @@ struct Reservation {
 	void Take(idx_t amount) {
 		used = Add(used, amount, bytes);
 	}
+	void Resize(idx_t amount) {
+		Require(amount >= used, "Cannot release live storage reservation bytes");
+		if (amount > bytes) {
+			Acquire(manager, amount - bytes);
+		} else if (amount < bytes) {
+			manager.FreeReservedMemory(bytes - amount);
+		}
+		bytes = amount;
+	}
 	BufferManager &manager;
 	idx_t bytes;
 	idx_t used = 0;
+
+private:
+	static void Acquire(BufferManager &manager, idx_t amount) {
+		if (amount == 0 || manager.GetBufferPool().TryReserveMemory(MemoryTag::EXTENSION, amount, 0)) {
+			return;
+		}
+		manager.ReserveMemory(amount);
+		// Mandatory reservation may evict, but cached small charges must also fit.
+		if (manager.GetUsedMemory() > manager.GetMaxMemory()) {
+			manager.FreeReservedMemory(amount);
+			throw OutOfMemoryException("Storage reservation exceeds the host memory limit");
+		}
+	}
 };
 
 inline string Key(KeyDomain domain, CatalogId catalog, TableId table = 0, TabletId tablet = 0) {
@@ -299,14 +322,14 @@ struct DomainCore {
 		opened_transaction_high = transaction_high;
 	}
 	std::optional<string> Get(const rocksdb::ReadOptions &reads, const string &key) const {
-		string value;
-		const auto status = db->Get(reads, key, &value);
+		rocksdb::PinnableSlice value;
+		const auto status = db->Get(reads, db->DefaultColumnFamily(), key, &value);
 		if (status.IsNotFound()) {
 			return std::nullopt;
 		}
 		Check(status);
 		Require(value.size() <= options.max_metadata_bytes, "Storage metadata record exceeds budget");
-		return value;
+		return string(value.data(), value.size());
 	}
 	string GetRequired(const rocksdb::ReadOptions &reads, const string &key) const {
 		auto result = Get(reads, key);

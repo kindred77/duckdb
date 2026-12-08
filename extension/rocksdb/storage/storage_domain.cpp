@@ -2,6 +2,7 @@
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "storage_domain_internal.hpp"
+#include "prepared_batch.hpp"
 
 namespace duckdb {
 namespace rocks_storage {
@@ -18,6 +19,9 @@ struct StorageTransaction::State {
 };
 struct PreparedCommit::State {
 	shared_ptr<TransactionCore> core;
+	unique_ptr<Reservation> buffer;
+	unique_ptr<Reservation> metadata;
+	unique_ptr<PreparedWriteBatch> batch;
 	const char *reason = "";
 	bool consumed = false;
 };
@@ -358,66 +362,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	if (core.finished.schema_changed) {
 		descriptor.schema_version = NextVersion(current.schema_version);
 	}
-	rocksdb::WriteBatch batch;
-	for (const auto &entry : core.finished.tables) {
-		const auto key = Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.first);
-		if (entry.second) {
-			auto table = *entry.second;
-			if (core.finished.schema_changed) {
-				table.schema_version = descriptor.schema_version;
-			}
-			table.write_version = version;
-			Check(batch.Put(key, EncodeTable(table)));
-		} else {
-			Check(batch.Delete(key));
-		}
-	}
-	for (const auto &entry : core.finished.rowsets) {
-		Check(batch.Put(
-		    RowsetKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
-		    EncodeRowset(entry.second)));
-	}
-	for (const auto &entry : core.finished.catalog) {
-		const auto key = TaggedKey(KeyDomain::CATALOG, domain.catalog, 'C', entry.first);
-		if (entry.second) {
-			Check(batch.Put(key, *entry.second));
-		} else {
-			Check(batch.Delete(key));
-		}
-	}
-	for (const auto &entry : core.finished.deltas) {
-		auto key = entry.second->key;
-		key.commit_version = version;
-		const auto bytes = entry.second->record.View();
-		Check(batch.Put(EncodeDeltaKey(key), rocksdb::Slice(bytes.data(), bytes.size())));
-	}
-	for (const auto &entry : core.finished.primary) {
-		if (entry.second) {
-			Check(batch.Put(entry.first, EncodePrimaryTarget(*entry.second)));
-		} else {
-			Check(batch.Delete(entry.first));
-		}
-	}
-	for (const auto &entry : core.finished.bases) {
-		vector<BaseEntry> bases;
-		const auto previous = core.snapshot->bases.find(entry.first);
-		if (previous != core.snapshot->bases.end()) {
-			bases = previous->second;
-		}
-		for (auto base : entry.second) {
-			base.commit_version = version;
-			bases.push_back(std::move(base));
-		}
-		const auto bytes = EncodeManifest(bases);
-		Require(bytes.size() <= domain.options.max_metadata_bytes, "Base manifest exceeds metadata budget");
-		Check(batch.Put(
-		    ManifestKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
-		    bytes));
-	}
-	Check(batch.Put(Key(KeyDomain::CATALOG, domain.catalog), EncodeSnapshot(descriptor)));
-	Check(batch.Put(TaggedKey(KeyDomain::COMMIT_RECEIPT, domain.catalog, 'R', core.id), Number(version)));
-	Require(batch.GetDataSize() <= domain.options.max_transaction_bytes,
-	        "Serialized commit exceeds transaction budget");
+	item.batch->PublishVersions(descriptor);
 	item.consumed = true;
 	core.closed = true;
 	for (auto &entry : core.finished.bases) {
@@ -425,7 +370,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 			base.prepared->Retain();
 		}
 	}
-	const auto status = domain.Write(batch);
+	const auto status = domain.Write(*item.batch);
 	if (!status.ok()) {
 		domain.recovery = true;
 		item.reason = "native WAL commit outcome is unknown";
@@ -453,7 +398,21 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 	Require(!core.statement && transaction.HasWrites(), "Preparing commit requires finished write statements");
 	core.Id();
 	state->core = transaction.state->core;
-	core.prepared = true;
+	try {
+		auto &domain = *core.snapshot->domain;
+		const auto stamps = PublicationStampCount(core);
+		const auto metadata_bytes =
+		    Add(128, stamps * sizeof(PreparedWriteBatch::Stamp) * 2, domain.options.max_metadata_bytes);
+		state->buffer = make_uniq<Reservation>(domain.manager, 0);
+		state->metadata = make_uniq<Reservation>(domain.manager, metadata_bytes);
+		state->batch = make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps,
+		                                             domain.options.max_transaction_bytes);
+		BuildPreparedBatch(core, *state->batch);
+		core.prepared = true;
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
 }
 PreparedCommit::~PreparedCommit() = default;
 uint64_t PreparedCommit::TransactionId() const {
@@ -461,6 +420,9 @@ uint64_t PreparedCommit::TransactionId() const {
 }
 const char *PreparedCommit::RejectionReason() const {
 	return state->reason;
+}
+PreparedCommitMetrics PreparedCommit::Metrics() const {
+	return state->batch->Metrics();
 }
 
 } // namespace rocks_storage

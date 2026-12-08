@@ -356,3 +356,142 @@ TEST_CASE("Storage target key copies share the read metadata budget while value 
 	REQUIRE_THROWS(snapshot->Read(table, 1, 1, 0, 2, BOTH, true));
 	REQUIRE(snapshot->Read(table, 1, 1, 0, 2, BOTH, false).data.size() == 2);
 }
+
+TEST_CASE("Storage prepares an owned serialized batch with bounded native reservation before touching the WAL",
+          "[rocks_transaction][rocks_prepare]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("prepare-ownership"), 1);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	transaction->SetCatalogRecord(1, string(500, 'x'));
+	transaction->FinishStatement();
+	const auto memory = manager.GetUsedMemory();
+	const auto sequence = domain.Metrics().native_sequence;
+	auto prepared = transaction->PrepareCommit();
+	const auto metrics = prepared->Metrics();
+	REQUIRE(metrics.serialized_bytes > 500);
+	REQUIRE(metrics.mutation_count >= 3);
+	REQUIRE(metrics.native_buffer_capacity >= metrics.serialized_bytes);
+	REQUIRE(metrics.reserved_bytes >= metrics.native_buffer_capacity);
+	REQUIRE(metrics.reserved_bytes <= metrics.serialized_bytes * 8 + 4096);
+	REQUIRE(manager.GetUsedMemory() > memory);
+	REQUIRE(domain.Metrics().native_sequence == sequence);
+	REQUIRE_THROWS(transaction->BeginStatement());
+	{
+		auto foreign = domain.Begin();
+		REQUIRE_THROWS(foreign->Commit(*prepared));
+		foreign->FinishRead();
+	}
+	REQUIRE(transaction->Commit(*prepared).state == CommitState::COMMITTED);
+	REQUIRE_THROWS(transaction->Commit(*prepared));
+	prepared.reset();
+	REQUIRE(manager.GetUsedMemory() == memory);
+}
+
+TEST_CASE("Storage prepared batches stamp actual publication versions after unrelated commits",
+          "[rocks_transaction][rocks_prepare]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("prepare-stamps"), 1);
+	const auto first = Seed(domain);
+	const auto second = Seed(domain);
+	{
+		auto initial = domain.Begin();
+		initial->BeginStatement();
+		DataChunk values;
+		Rows(values, manager.GetBufferAllocator(), {{9, 90}});
+		initial->Stage(second, 1, MutationKind::INSERT, values, BOTH, {}, InsertStorage::BASE);
+		initial->FinishStatement();
+		REQUIRE(Commit(*initial).state == CommitState::COMMITTED);
+		auto target = domain.CaptureSnapshot()->Lookup(second, 1, EncodePrimaryKey(int64_t(9)));
+		REQUIRE(target.has_value());
+		auto patch = domain.Begin();
+		patch->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		{
+			auto writer = FlatVector::Writer<int64_t>(value.data[0], 1);
+			writer.WriteValue(99);
+		}
+		patch->Stage(second, 1, MutationKind::UPDATE, value, VALUE_ONLY, std::span<const RowTarget>(&*target, 1));
+		patch->FinishStatement();
+		REQUIRE(Commit(*patch).state == CommitState::COMMITTED);
+	}
+	const auto previous = domain.CaptureSnapshot()->Descriptor();
+	auto a = domain.Begin();
+	auto b = domain.Begin();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+	a->BeginStatement();
+	a->Stage(first, 1, MutationKind::INSERT, input, BOTH);
+	a->FinishStatement();
+	b->BeginStatement();
+	b->Stage(second, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+	b->FinishStatement();
+	auto b_prepared = b->PrepareCommit();
+	REQUIRE(b_prepared->Metrics().serialized_bytes > 0);
+	const auto a_commit = Commit(*a);
+	REQUIRE(a_commit.state == CommitState::COMMITTED);
+	const auto b_commit = b->Commit(*b_prepared);
+	REQUIRE(b_commit.state == CommitState::COMMITTED);
+	REQUIRE(b_commit.commit_version > a_commit.commit_version);
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->Descriptor().schema_version == previous.schema_version);
+	REQUIRE(snapshot->Descriptor().manifest_version == previous.manifest_version + 2);
+	REQUIRE(snapshot->Descriptor().commit_version == b_commit.commit_version);
+	REQUIRE(snapshot->Table(second).write_version == b_commit.commit_version);
+	auto result = snapshot->Read(second, 1, 1, 0, 2, BOTH);
+	REQUIRE(result.data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	REQUIRE(result.data.GetValue(1, 1).GetValue<int64_t>() == 10);
+	REQUIRE(domain.ResolveCommit(b_commit.transaction_id).commit_version == b_commit.commit_version);
+}
+
+TEST_CASE("Storage prepare budget failure happens before WAL publication and releases its native allocations",
+          "[rocks_transaction][rocks_prepare]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("prepare-budget"), 1);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	transaction->SetCatalogRecord(1, string(4096, 'x'));
+	transaction->FinishStatement();
+	const auto memory = manager.GetUsedMemory();
+	const auto sequence = domain.Metrics().native_sequence;
+	const auto limit = manager.GetMaxMemory();
+	manager.SetMemoryLimit(memory + 128);
+	REQUIRE_THROWS(transaction->PrepareCommit());
+	manager.SetMemoryLimit(limit);
+	REQUIRE(manager.GetUsedMemory() == memory);
+	REQUIRE(domain.Metrics().native_sequence == sequence);
+	transaction->Rollback();
+	REQUIRE_FALSE(domain.CaptureSnapshot()->CatalogRecord(1).has_value());
+}
+
+TEST_CASE("Storage rejects primary keys that would make their persisted target unreadable under its metadata budget",
+          "[rocks_transaction]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_metadata_bytes = 1024;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("primary-record-budget"), 1,
+	                     options);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	const auto table = transaction->CreateTable({{{1, LogicalType::VARCHAR, false}}, 1, {1}});
+	transaction->FinishStatement();
+	transaction->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+	const string key(1100, 'x');
+	{
+		auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
+		writer.WriteValue(string_t(key));
+	}
+	const std::array<uint32_t, 1> columns {1};
+	REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, columns));
+	REQUIRE_THROWS(transaction->FinishStatement());
+	REQUIRE_THROWS(transaction->PrepareCommit());
+	transaction->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->Tables().empty());
+}
