@@ -1,0 +1,1888 @@
+{
+  "status": "frozen_top_key_native_work_and_ranking_calibration_completed",
+  "product_changed": false,
+  "full_p1_or_product_performance_gate_closed": false,
+  "scope": "Ten predeclared synthetic BIGINT/count/sum cases, three independently fixed native query roots and a bounded actual CostBasedOptimizer entry. Actual native work reductions and per-case direct comparisons are evidence; no global optimality, worker overlap, no-regression or full-family conclusion follows from indistinguishable timing.",
+  "counts": {
+    "cases": 10,
+    "variants": 3,
+    "profiled_executions": 60,
+    "warmup_executions": 120,
+    "timed_executions": 1680,
+    "successful_fixed_executions": 1860,
+    "direct_comparisons": 30,
+    "expected_wrong_root_negative_controls": 1
+  },
+  "cases": [
+    {
+      "label": "ascending_t1_k4_g60000",
+      "distribution": "ascending",
+      "threads": 1,
+      "limit": 4,
+      "groups": 60000,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 4.81249,
+            "1": 0.5053455
+          },
+          "MAD_ms": {
+            "0": 0.9682400000000004,
+            "1": 0.083815
+          },
+          "cohort_gap_ms": {
+            "0": 6.08461,
+            "1": 0.6606345000000001
+          },
+          "gate_ms": 18.25383,
+          "decision": "indistinguishable"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 4.069005,
+            "2": 4.37571
+          },
+          "MAD_ms": {
+            "0": 0.23077499999999973,
+            "2": 0.37672499999999975
+          },
+          "cohort_gap_ms": {
+            "0": 0.42776000000000014,
+            "2": 0.1838949999999997
+          },
+          "gate_ms": 2.0,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 0.4443475,
+            "2": 3.9632
+          },
+          "MAD_ms": {
+            "1": 0.015381000000000006,
+            "2": 0.14552500000000013
+          },
+          "cohort_gap_ms": {
+            "1": 0.006940999999999975,
+            "2": 0.09962500000000052
+          },
+          "gate_ms": 2.0,
+          "decision": "first_faster"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 14336,
+            "scan_rows_scanned": 14336,
+            "scan_row_groups": 1,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 2048,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 410
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 14336,
+            "scan_rows_scanned": 14336,
+            "scan_row_groups": 1,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 2048,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 410
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 2324668.8984375,
+      "forced_pruned_model_cost": 3824668.8984375,
+      "public_cbo": {
+        "selected_cost": 2324668.8984375,
+        "top_key_count": 0,
+        "optional_work": 2515,
+        "mandatory_work": 2458,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "descending_t1_k4_g60000",
+      "distribution": "descending",
+      "threads": 1,
+      "limit": 4,
+      "groups": 60000,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 5.81144,
+            "1": 11.8318
+          },
+          "MAD_ms": {
+            "0": 0.33800500000000033,
+            "1": 0.4216500000000005
+          },
+          "cohort_gap_ms": {
+            "0": 0.11705499999999969,
+            "1": 0.03405000000000058
+          },
+          "gate_ms": 2.0,
+          "decision": "first_faster"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 5.520575,
+            "2": 5.538105
+          },
+          "MAD_ms": {
+            "0": 0.20365999999999973,
+            "2": 0.16486499999999982
+          },
+          "cohort_gap_ms": {
+            "0": 0.2719050000000003,
+            "2": 0.26577999999999946
+          },
+          "gate_ms": 2.0,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 11.5066,
+            "2": 5.688179999999999
+          },
+          "MAD_ms": {
+            "1": 0.30320000000000125,
+            "2": 0.32868999999999904
+          },
+          "cohort_gap_ms": {
+            "1": 0.08785000000000132,
+            "2": 0.5887199999999995
+          },
+          "gate_ms": 2.0,
+          "decision": "second_faster"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 300000,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 300000,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 2324668.8984375,
+      "forced_pruned_model_cost": 3824668.8984375,
+      "public_cbo": {
+        "selected_cost": 2324668.8984375,
+        "top_key_count": 0,
+        "optional_work": 2515,
+        "mandatory_work": 2458,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "permuted_t1_k4_g60000",
+      "distribution": "permuted",
+      "threads": 1,
+      "limit": 4,
+      "groups": 60000,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 4.66179,
+            "1": 1.783045
+          },
+          "MAD_ms": {
+            "0": 0.13445000000000018,
+            "1": 0.044869999999999965
+          },
+          "cohort_gap_ms": {
+            "0": 0.08701000000000025,
+            "1": 0.05959000000000003
+          },
+          "gate_ms": 2.0,
+          "decision": "second_faster"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 4.581215,
+            "2": 4.575975
+          },
+          "MAD_ms": {
+            "0": 0.09028999999999998,
+            "2": 0.10497999999999985
+          },
+          "cohort_gap_ms": {
+            "0": 0.048345000000000304,
+            "2": 0.09445000000000014
+          },
+          "gate_ms": 2.0,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 1.7545950000000001,
+            "2": 4.58526
+          },
+          "MAD_ms": {
+            "1": 0.027750000000000163,
+            "2": 0.13036999999999965
+          },
+          "cohort_gap_ms": {
+            "1": 0.017574999999999896,
+            "2": 0.03199000000000041
+          },
+          "gate_ms": 2.0,
+          "decision": "first_faster"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 291808,
+            "scan_rows_scanned": 291808,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 2072,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 2056
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 291808,
+            "scan_rows_scanned": 291808,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 2072,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 2056
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 2324668.8984375,
+      "forced_pruned_model_cost": 3824668.8984375,
+      "public_cbo": {
+        "selected_cost": 2324668.8984375,
+        "top_key_count": 0,
+        "optional_work": 2515,
+        "mandatory_work": 2458,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "permuted_t1_k1000_g60000",
+      "distribution": "permuted",
+      "threads": 1,
+      "limit": 1000,
+      "groups": 60000,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 5.874675,
+            "1": 6.132070000000001
+          },
+          "MAD_ms": {
+            "0": 0.5984700000000003,
+            "1": 0.48902000000000045
+          },
+          "cohort_gap_ms": {
+            "0": 0.2264450000000009,
+            "1": 1.5951049999999993
+          },
+          "gate_ms": 4.785314999999998,
+          "decision": "indistinguishable"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 5.331165,
+            "2": 5.3247
+          },
+          "MAD_ms": {
+            "0": 0.45568000000000053,
+            "2": 0.428855
+          },
+          "cohort_gap_ms": {
+            "0": 0.9926449999999996,
+            "2": 0.8321549999999993
+          },
+          "gate_ms": 2.9779349999999987,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 5.83169,
+            "2": 5.03749
+          },
+          "MAD_ms": {
+            "1": 0.2858450000000001,
+            "2": 0.17448499999999978
+          },
+          "cohort_gap_ms": {
+            "1": 0.6345949999999991,
+            "2": 0.6449249999999997
+          },
+          "gate_ms": 2.0,
+          "decision": "indistinguishable"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 261661,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 261661,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 2776273.660816682,
+      "forced_pruned_model_cost": 6666008.946215309,
+      "public_cbo": {
+        "selected_cost": 2776273.660816682,
+        "top_key_count": 0,
+        "optional_work": 2515,
+        "mandatory_work": 2458,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "permuted_t1_k4_g8",
+      "distribution": "permuted",
+      "threads": 1,
+      "limit": 4,
+      "groups": 8,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 3.301375,
+            "1": 2.795565
+          },
+          "MAD_ms": {
+            "0": 0.27146500000000007,
+            "1": 0.24073999999999995
+          },
+          "cohort_gap_ms": {
+            "0": 1.9411099999999997,
+            "1": 1.6973699999999998
+          },
+          "gate_ms": 5.823329999999999,
+          "decision": "indistinguishable"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 3.184015,
+            "2": 3.241455
+          },
+          "MAD_ms": {
+            "0": 0.18916999999999984,
+            "2": 0.18411500000000003
+          },
+          "cohort_gap_ms": {
+            "0": 0.29539000000000026,
+            "2": 0.11387999999999998
+          },
+          "gate_ms": 2.0,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 2.64401,
+            "2": 3.162885
+          },
+          "MAD_ms": {
+            "1": 0.07965,
+            "2": 0.09335000000000004
+          },
+          "cohort_gap_ms": {
+            "1": 0.048474999999999824,
+            "2": 0.06059999999999999
+          },
+          "gate_ms": 2.0,
+          "decision": "indistinguishable"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 197600,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 197600,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 1802407.8203125,
+      "forced_pruned_model_cost": 3302407.8203125,
+      "public_cbo": {
+        "selected_cost": 1802407.8203125,
+        "top_key_count": 0,
+        "optional_work": 2604,
+        "mandatory_work": 2493,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "ascending_t2_k4_g60000",
+      "distribution": "ascending",
+      "threads": 2,
+      "limit": 4,
+      "groups": 60000,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 18.88625,
+            "1": 3.51624
+          },
+          "MAD_ms": {
+            "0": 0.8211999999999993,
+            "1": 0.33952499999999985
+          },
+          "cohort_gap_ms": {
+            "0": 1.3309499999999979,
+            "1": 0.36456
+          },
+          "gate_ms": 3.9928499999999936,
+          "decision": "second_faster"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 19.37825,
+            "2": 19.371299999999998
+          },
+          "MAD_ms": {
+            "0": 1.0961499999999997,
+            "2": 1.043750000000001
+          },
+          "cohort_gap_ms": {
+            "0": 1.9734499999999997,
+            "2": 1.9448499999999989
+          },
+          "gate_ms": 5.920349999999999,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 3.8206350000000002,
+            "2": 19.8352
+          },
+          "MAD_ms": {
+            "1": 0.30341499999999977,
+            "2": 0.99545
+          },
+          "cohort_gap_ms": {
+            "1": 0.3476100000000004,
+            "2": 1.9139499999999998
+          },
+          "gate_ms": 5.7418499999999995,
+          "decision": "first_faster"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 28672,
+            "scan_rows_scanned": 28672,
+            "scan_row_groups": 2,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 4096,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 820
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 28672,
+            "scan_rows_scanned": 28672,
+            "scan_row_groups": 2,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 4096,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 820
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 2324668.8984375,
+      "forced_pruned_model_cost": 3824668.8984375,
+      "public_cbo": {
+        "selected_cost": 2324668.8984375,
+        "top_key_count": 0,
+        "optional_work": 2515,
+        "mandatory_work": 2458,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "descending_t2_k4_g60000",
+      "distribution": "descending",
+      "threads": 2,
+      "limit": 4,
+      "groups": 60000,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 22.3677,
+            "1": 15.8751
+          },
+          "MAD_ms": {
+            "0": 0.62955,
+            "1": 0.4207000000000001
+          },
+          "cohort_gap_ms": {
+            "0": 0.5311499999999967,
+            "1": 0.9662000000000006
+          },
+          "gate_ms": 2.898600000000002,
+          "decision": "second_faster"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 21.397,
+            "2": 21.264400000000002
+          },
+          "MAD_ms": {
+            "0": 0.7907000000000011,
+            "2": 0.7746000000000013
+          },
+          "cohort_gap_ms": {
+            "0": 1.7472499999999975,
+            "2": 1.579500000000003
+          },
+          "gate_ms": 5.241749999999993,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 15.52045,
+            "2": 21.611800000000002
+          },
+          "MAD_ms": {
+            "1": 0.9904000000000002,
+            "2": 1.0755000000000017
+          },
+          "cohort_gap_ms": {
+            "1": 1.8013999999999992,
+            "2": 2.0230500000000013
+          },
+          "gate_ms": 6.069150000000004,
+          "decision": "first_faster"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 84960,
+            "scan_rows_scanned": 84960,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 64480,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 12897
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 84960,
+            "scan_rows_scanned": 84960,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 62432,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 12487
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 2324668.8984375,
+      "forced_pruned_model_cost": 3824668.8984375,
+      "public_cbo": {
+        "selected_cost": 2324668.8984375,
+        "top_key_count": 0,
+        "optional_work": 2515,
+        "mandatory_work": 2458,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "permuted_t2_k4_g60000",
+      "distribution": "permuted",
+      "threads": 2,
+      "limit": 4,
+      "groups": 60000,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 5.253475,
+            "1": 1.642905
+          },
+          "MAD_ms": {
+            "0": 0.39636000000000005,
+            "1": 0.10108500000000009
+          },
+          "cohort_gap_ms": {
+            "0": 0.33711,
+            "1": 0.13097999999999987
+          },
+          "gate_ms": 2.0,
+          "decision": "second_faster"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 5.103665,
+            "2": 5.062745
+          },
+          "MAD_ms": {
+            "0": 0.3420000000000001,
+            "2": 0.26493999999999973
+          },
+          "cohort_gap_ms": {
+            "0": 0.02864500000000003,
+            "2": 0.379389999999999
+          },
+          "gate_ms": 2.0,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 1.62039,
+            "2": 4.9779800000000005
+          },
+          "MAD_ms": {
+            "1": 0.07709999999999995,
+            "2": 0.25839999999999996
+          },
+          "cohort_gap_ms": {
+            "1": 0.11274499999999987,
+            "2": 0.4188749999999999
+          },
+          "gate_ms": 2.0,
+          "decision": "first_faster"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 293856,
+            "scan_rows_scanned": 293856,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 4123,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 4102
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 293856,
+            "scan_rows_scanned": 293856,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 4123,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 4106
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 2324668.8984375,
+      "forced_pruned_model_cost": 3824668.8984375,
+      "public_cbo": {
+        "selected_cost": 2324668.8984375,
+        "top_key_count": 0,
+        "optional_work": 2515,
+        "mandatory_work": 2458,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "permuted_t2_k1000_g60000",
+      "distribution": "permuted",
+      "threads": 2,
+      "limit": 1000,
+      "groups": 60000,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 19.37995,
+            "1": 19.9559
+          },
+          "MAD_ms": {
+            "0": 8.32065,
+            "1": 7.91735
+          },
+          "cohort_gap_ms": {
+            "0": 19.1314,
+            "1": 19.3388
+          },
+          "gate_ms": 58.0164,
+          "decision": "indistinguishable"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 19.0248,
+            "2": 19.3897
+          },
+          "MAD_ms": {
+            "0": 7.586999999999999,
+            "2": 7.755049999999999
+          },
+          "cohort_gap_ms": {
+            "0": 16.24765,
+            "2": 15.778000000000002
+          },
+          "gate_ms": 48.74295,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 13.050049999999999,
+            "2": 11.6827
+          },
+          "MAD_ms": {
+            "1": 1.4654499999999988,
+            "2": 0.4903500000000003
+          },
+          "cohort_gap_ms": {
+            "1": 15.4317,
+            "2": 16.02575
+          },
+          "gate_ms": 48.07724999999999,
+          "decision": "indistinguishable"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 300000,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 300000,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "HASH_GROUP_BY",
+                "rows": 60000
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 2776273.660816682,
+      "forced_pruned_model_cost": 6666008.946215309,
+      "public_cbo": {
+        "selected_cost": 2776273.660816682,
+        "top_key_count": 0,
+        "optional_work": 2515,
+        "mandatory_work": 2458,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    },
+    {
+      "label": "permuted_t2_k4_g8",
+      "distribution": "permuted",
+      "threads": 2,
+      "limit": 4,
+      "groups": 8,
+      "comparisons": {
+        "1": {
+          "variants": [
+            0,
+            1
+          ],
+          "median_ms": {
+            "0": 6.753795,
+            "1": 5.864319999999999
+          },
+          "MAD_ms": {
+            "0": 4.89241,
+            "1": 4.0117
+          },
+          "cohort_gap_ms": {
+            "0": 10.059875,
+            "1": 8.109285000000002
+          },
+          "gate_ms": 30.179625,
+          "decision": "indistinguishable"
+        },
+        "2": {
+          "variants": [
+            0,
+            2
+          ],
+          "median_ms": {
+            "0": 6.32897,
+            "2": 6.2581299999999995
+          },
+          "MAD_ms": {
+            "0": 4.432805,
+            "2": 4.37027
+          },
+          "cohort_gap_ms": {
+            "0": 9.663485,
+            "2": 9.74815
+          },
+          "gate_ms": 29.24445,
+          "decision": "indistinguishable"
+        },
+        "3": {
+          "variants": [
+            1,
+            2
+          ],
+          "median_ms": {
+            "1": 2.98754,
+            "2": 6.021140000000001
+          },
+          "MAD_ms": {
+            "1": 1.496115,
+            "2": 4.136825
+          },
+          "cohort_gap_ms": {
+            "1": 7.009945,
+            "2": 8.431740000000001
+          },
+          "gate_ms": 25.295220000000004,
+          "decision": "indistinguishable"
+        }
+      },
+      "native_work_probes": {
+        "0": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          }
+        ],
+        "1": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 152048,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 1,
+            "top_key_output_rows": 152048,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          }
+        ],
+        "2": [
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          },
+          {
+            "scan_output_rows": 300000,
+            "scan_rows_scanned": 300000,
+            "scan_row_groups": 3,
+            "top_key_nodes": 0,
+            "top_key_output_rows": 0,
+            "group_by_nodes": [
+              {
+                "operator": "PERFECT_HASH_GROUP_BY",
+                "rows": 8
+              }
+            ]
+          }
+        ]
+      },
+      "forced_unpruned_model_cost": 1802407.8203125,
+      "forced_pruned_model_cost": 3302407.8203125,
+      "public_cbo": {
+        "selected_cost": 1802407.8203125,
+        "top_key_count": 0,
+        "optional_work": 2604,
+        "mandatory_work": 2493,
+        "logical_candidates": 2,
+        "groups": 10,
+        "expressions": 10
+      }
+    }
+  ],
+  "faster_feasible_candidate_than_public_auto": [
+    "ascending_t1_k4_g60000",
+    "permuted_t1_k4_g60000",
+    "ascending_t2_k4_g60000",
+    "descending_t2_k4_g60000",
+    "permuted_t2_k4_g60000"
+  ],
+  "pruned_slower_than_public_auto": [
+    "descending_t1_k4_g60000"
+  ],
+  "identity": {
+    "sources_unchanged": true,
+    "runtimes_unchanged": true,
+    "inputs_unchanged": true,
+    "probe_unchanged": true,
+    "driver_unchanged": true,
+    "affinity_unchanged": true,
+    "all_planned_checks_completed": true,
+    "source_manifest_digest": "0db57fce6bde36c575eefc731a9b244f7a1e8b3156016331d5be2bf33c572477",
+    "source_inputs": 19277,
+    "declared_extra_inputs_digest": "ab068f0d3aab85304f863f25e4a0e250a729e378467ec9bad50569f13c08c510",
+    "compiled_probe_sha256": "7ea3c8607866d1dbca6eea3e435f7eaa82211b0064f7e865b1c3637491a4e058",
+    "runtime_carriers": {
+      "build/reldebug/duckdb": "f4b883e80cd4638d14065eb0b68046a7adbc5cbe364850ac137a7c873fc117b6",
+      "build/reldebug/extension/core_functions/core_functions.duckdb_extension": "d78258196c71ea65d1695ed387e848b47575c8fd8cd6b7f89d7f12b5197f232d",
+      "build/reldebug/extension/icu/icu.duckdb_extension": "98c7ca7f633f1a25f306d4f601e07c04cee7a918edd14aea4b16ce841b3b908c",
+      "build/reldebug/extension/json/json.duckdb_extension": "1f1d2fa9a444d2b9d604947160b90575affcd4b45ed457822feb42a31b2e5575",
+      "build/reldebug/extension/parquet/parquet.duckdb_extension": "22801ede418fae3f65d3ea7ff3704bb70154189a16b1d343a754034e6aff7008",
+      "build/reldebug/extension/test/test.duckdb_extension": "225831135ed21bbb4fe8716a9cd6f4bbd06004e7ca03a818a98b36d94e8ff4a6",
+      "build/reldebug/repository/53edefdb7e/linux_amd64/core_functions.duckdb_extension": "e921e38f09293924de85811d5b93d243acbcccd43eae7e2c780da26ad7d5c74b",
+      "build/reldebug/repository/53edefdb7e/linux_amd64/icu.duckdb_extension": "55b6ecd68abc5625ad03cecf07dc309424e357235a6903e1dc05a28fdf766c92",
+      "build/reldebug/repository/53edefdb7e/linux_amd64/json.duckdb_extension": "72779f2ce0473abb2d1994d651270b20bab41bc37f5d5f7c1606b0a53fce3e56",
+      "build/reldebug/repository/53edefdb7e/linux_amd64/parquet.duckdb_extension": "b7bf651463f574d5a8be4c197ea3c0f7cbe203543c1c6bcd210310734d10c5f8",
+      "build/reldebug/repository/772630fe38/linux_amd64/core_functions.duckdb_extension": "d78258196c71ea65d1695ed387e848b47575c8fd8cd6b7f89d7f12b5197f232d",
+      "build/reldebug/repository/772630fe38/linux_amd64/icu.duckdb_extension": "98c7ca7f633f1a25f306d4f601e07c04cee7a918edd14aea4b16ce841b3b908c",
+      "build/reldebug/repository/772630fe38/linux_amd64/json.duckdb_extension": "1f1d2fa9a444d2b9d604947160b90575affcd4b45ed457822feb42a31b2e5575",
+      "build/reldebug/repository/772630fe38/linux_amd64/parquet.duckdb_extension": "22801ede418fae3f65d3ea7ff3704bb70154189a16b1d343a754034e6aff7008",
+      "build/reldebug/repository/772630fe38/linux_amd64/test.duckdb_extension": "225831135ed21bbb4fe8716a9cd6f4bbd06004e7ca03a818a98b36d94e8ff4a6",
+      "build/reldebug/src/libduckdb.so": "a30530ffe365ef94b7b76d706dc29312caf2522b5fc179a32f2f5f52c3f18c4e",
+      "build/reldebug/test/block_allocator_fault_injection": "4792e8c95ae41b9831a71a2ca55c33154bf619867cf5831e6ba739fc292fb216",
+      "build/reldebug/test/extension/cpp_api_demo.duckdb_extension": "5e18e6f9bf79502f8a62a93ba7a1b4561aa68497affa697ca26969904c2737a3",
+      "build/reldebug/test/extension/cpp_api_demo_fail.duckdb_extension": "0f2a8204d1fde30c6c29aba61e4b098e709134000800d4c0cc7a52aad3a524e4",
+      "build/reldebug/test/extension/debug_fs.duckdb_extension": "44d394eef71d8bc3fb5fd883f09bd05834f0866fd8e0db82a567108fe465906a",
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "ab75bd047c6a3305fc5981a02e9a9911b8333898a12429542644ef588f78f81a",
+      "build/reldebug/test/extension/explicit_extension_schema.duckdb_extension": "34d725956d9fbfb0bb733a3a487961d81b8321c38df96549f9203a48b44528f1",
+      "build/reldebug/test/extension/explicit_extension_schema_alias.duckdb_extension": "432e9144f2033910d84358473a75ba17723471251ed9d789513486d5cd191a88",
+      "build/reldebug/test/extension/loadable_dialect_extension_demo.duckdb_extension": "19cf4cc36c4e659de93409295ba9d3b90d3f32e8ff1492c67e3a019cf328deb5",
+      "build/reldebug/test/extension/loadable_extension_demo.duckdb_extension": "df4b4fd38e72e6e761e1dab4131c53759f638d048a4a16a027ecc9d86692b623",
+      "build/reldebug/test/extension/loadable_extension_demo_double.duckdb_extension": "d509759743c42a341ed9e08b56fc26574fb1e1f5195b19b4a3d20e5bdd80f478",
+      "build/reldebug/test/extension/loadable_extension_optimizer_demo.duckdb_extension": "f534e0dcbdf8ba1a177e9cc1a1903a0bf211db091edba35f0b4f36f049801960",
+      "build/reldebug/test/extension/loadable_grammar_extension_demo.duckdb_extension": "2434d596a1492343c1df91a0953d4f0387e5de3a5ae2df7a0b355da8a13dbdcd",
+      "build/reldebug/test/run": "2b8bdf8c002e0a8fe1398fe91096b0985dd207b5ae82e362d250ac04fd922120",
+      "build/reldebug/test/static_link_explicit_smoke": "c0c5a364718c8a6d42abcfc536c2e969b4212bdc97023c6db8b1446b168160d9",
+      "build/reldebug/test/static_link_smoke": "9d4958a60700295de4313d8104f3538b056b5a9d01f7bb29eca75fdb0d614ae0",
+      "build/reldebug/test/unittest": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6",
+      "build/reldebug/tools/plan_serializer": "1d0cad13767fd6c70dbc7917a6adc3c69b264beae2eee23bc25430eb00ef41c7"
+    },
+    "provider_sha256": {
+      "dev_docs/new_optimizer/acceptance/source_identity.py": "d7730ab70364d384a4e39b35a25d3d39e2b2883dbd959927a1a0a031cfe1b070",
+      "dev_docs/new_optimizer/acceptance/runtime_identity.py": "70c8e187a15f9c0cf29f9b5b38d3fec59319225226f6e86a7bae077080e33816"
+    },
+    "protocol_sha256": "38d45ac99acd75adf962b4e5c94de61829a39f17eb8c474718d2f84c3be0aa01",
+    "driver_sha256": "9ed7bae24f3326c5419d6c93509bef24b729aa28a83604ed37d518708bdc5482",
+    "raw_summary_sha256": "e88ad89985aecc8dd72e04d3ae502a61c0f46549773ddee6d93f27f5c2fbda9f",
+    "product_source_reference": "dev_docs/new_optimizer/acceptance/artifacts/p0/top_key_execution_cancel_v1/top_key_cancel_strict_focus/summary.json",
+    "product_source_reference_sha256": "b9d1f4f8ddd72c7b9bf2209586b9568cb5d4f2845ac28e3f55dcf59ecdc4dfbb",
+    "source_delta_from_that_reference": [
+      "AGENTS.md",
+      "dev_docs/new_optimizer/acceptance/runtime_identity.py",
+      "dev_docs/new_optimizer/acceptance/source_identity.py"
+    ],
+    "same_product_runtime_carriers_as_reference": true
+  },
+  "raw_run_location": "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3",
+  "raw_materials_retained_outside_git": {
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/analysis.json": "5ad017089aff4cab4464282e7e04eef92710e2a58cc115b6597a2419f92a29f8",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/costs_0.json": "97bc12c02477a3e694e8a972e0a6649ce136501f68df555d6854b84e53cb0c1e",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/costs_1.json": "4fe483b98bae60f8e07fea03b7fdb0877b62aff1d1807a3448994f946f1bf59b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/costs_2.json": "7bde575b9ff87e29f7a185485d959d8bdf553fc52447a81cf9ba9a81e2aff580",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/fixture.sql": "b7f2e108264c74b5ac67b22529ec00b484fdd2830ca68bee43967da239b25cf0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/physical_0.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/physical_1.txt": "9dc1c629d625f96351581fda2cccbcc76b87ce0dddd1040103eab1de34da105b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/physical_2.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/stderr.log": "ff8ed94d73d1e530aa669ad993de4d6447586e6fbd0cb9b3e6404aa7cde32d46",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t1_k4_g60000/stdout.log": "1a52b5b687b0d82773e2e7e22916612c5e119ce0d572278291f97124cb513114",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/analysis.json": "b46a366d881a1de759ac5db8a29bbdfd1193fd4754929da6ffe354c48569a53b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/costs_0.json": "2d29a0e365696909eb3cf175c2aabedebcc9e4a75d8238501c266e4f283ebe54",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/costs_1.json": "03cd1033c6ed3ef1b1051dcf90ef79c57c79227e00dafdf95052098271098708",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/costs_2.json": "7bde575b9ff87e29f7a185485d959d8bdf553fc52447a81cf9ba9a81e2aff580",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/fixture.sql": "b7f2e108264c74b5ac67b22529ec00b484fdd2830ca68bee43967da239b25cf0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/physical_0.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/physical_1.txt": "9dc1c629d625f96351581fda2cccbcc76b87ce0dddd1040103eab1de34da105b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/physical_2.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/stderr.log": "1c4e904c3ee77b68267444eee02e6f4a1b4ddca98d7ac84a71d0bab87ecf9450",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/ascending_t2_k4_g60000/stdout.log": "8b083e98f4587233280c8c472cb038d6c6b243cf292d4407383ad38043b08b4d",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/compile/stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/compile/stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/analysis.json": "4bc120f0beec51a28ce8060fc8f9f76633e6fc1ed3848dd2c5c1325039b0a597",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/costs_0.json": "97bc12c02477a3e694e8a972e0a6649ce136501f68df555d6854b84e53cb0c1e",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/costs_1.json": "4fe483b98bae60f8e07fea03b7fdb0877b62aff1d1807a3448994f946f1bf59b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/costs_2.json": "7bde575b9ff87e29f7a185485d959d8bdf553fc52447a81cf9ba9a81e2aff580",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/fixture.sql": "d5875987d4d55bcc873641cfd20bb70b4cd68a5c38cbf7f471756c2aa51637e6",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/physical_0.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/physical_1.txt": "9dc1c629d625f96351581fda2cccbcc76b87ce0dddd1040103eab1de34da105b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/physical_2.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/stderr.log": "9b0f194921cbd6fdc0a7dd29f6131ada935ae98f8aeb3a4712dd818fb9fa1517",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t1_k4_g60000/stdout.log": "23341dd1605f295a1f4c36d503eed41a2cc8b3ea3f86101ec67143268a6e7bc4",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/analysis.json": "c23f26d1dd2e6e6605d4ecd3f4a5990d928a48dc2036fc1623befcd4b8fbf6c9",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/costs_0.json": "2d29a0e365696909eb3cf175c2aabedebcc9e4a75d8238501c266e4f283ebe54",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/costs_1.json": "03cd1033c6ed3ef1b1051dcf90ef79c57c79227e00dafdf95052098271098708",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/costs_2.json": "7bde575b9ff87e29f7a185485d959d8bdf553fc52447a81cf9ba9a81e2aff580",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/fixture.sql": "d5875987d4d55bcc873641cfd20bb70b4cd68a5c38cbf7f471756c2aa51637e6",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/physical_0.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/physical_1.txt": "9dc1c629d625f96351581fda2cccbcc76b87ce0dddd1040103eab1de34da105b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/physical_2.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/stderr.log": "00cddd3693486af09ebd1e45ef1870d70ab289adfbf879790bb776adc916fb5f",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/descending_t2_k4_g60000/stdout.log": "c11bf910692b090f2afa9d91f6c37d46b784d0217db02097cf8f49f680cfdffe",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/analysis.json": "6bef94e3c06cffeeccf1bc92019ceef37034190892923fdc1ad55fac5a16a9f0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/costs_0.json": "e0b8ba54ba428d4de1289e22a3c02aae9125cdae2ddf8ca3cc2281d6f4ac1604",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/costs_1.json": "77306489ae8082f1370245ddecd616670e06c7e547c14770e377eb992850e559",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/costs_2.json": "7e93723a0171e4a4980f5c6aee721dec5832d936c9fec88f37755653d87aaad9",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/fixture.sql": "039720ba8d4ff574c67162a771098936fcdec62fc61e341c39e10f8d79fc2952",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/physical_0.txt": "5e425a5cb96e69e339995e464be66a35597675140d54098f93e950377038146e",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/physical_1.txt": "fb28cd013034b96ca5c6bac1c894584660bbf6dfd5e9617a853d39534dbfa864",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/physical_2.txt": "5e425a5cb96e69e339995e464be66a35597675140d54098f93e950377038146e",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/stderr.log": "bda6991f1aa0fc591374695d598631ad949f5a2814f017a583029771eed3eddb",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k1000_g60000/stdout.log": "1ef4fca332ed5166e86cc026ba8773a4370e4097935faefe946eddf20a8f6daf",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/analysis.json": "1a872a1d55db32885b5c889e7ba75265312e37e4d8106692509b0f37a6860d21",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/costs_0.json": "97bc12c02477a3e694e8a972e0a6649ce136501f68df555d6854b84e53cb0c1e",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/costs_1.json": "4fe483b98bae60f8e07fea03b7fdb0877b62aff1d1807a3448994f946f1bf59b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/costs_2.json": "7bde575b9ff87e29f7a185485d959d8bdf553fc52447a81cf9ba9a81e2aff580",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/fixture.sql": "2bf00e2d595ed8b88be30b2c7f5f3a7cb2783dd7d9a657e4532857f4da93d5d3",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/physical_0.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/physical_1.txt": "9dc1c629d625f96351581fda2cccbcc76b87ce0dddd1040103eab1de34da105b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/physical_2.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/stderr.log": "a02838aed6f4e0bb05c0fbe38b657a3ab43b238cd52e4a917d65067a78105f81",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g60000/stdout.log": "6c04982a9e03c3cdbccafb9b2f400edc259595efde078f7d38c13d8e39da2530",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/analysis.json": "761d342171b08e7575de63c47ba15cc8117cd52ff9b427c6dded264166cd065d",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/costs_0.json": "7d9c7112d3dc55d04f7a588ec8ef0d729e807afc5040d7b02ba00f36d8ef0ac1",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/costs_1.json": "8b4b036e8e64b721f8dce396ce998a233b99c0712edb172cd794ba2c4eae3931",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/costs_2.json": "e349af0d575ee95a09a234e15894d72660f1bc332db499f86bd5161e9aa02253",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/fixture.sql": "dd0758766287df68e986802cdfcee04318477fe0f82b6d8d3f860a734539f607",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/physical_0.txt": "41e0dd9e9ff7b54cdc2678b65a4e739ffd3c4b98b36944351557dea56fdd7097",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/physical_1.txt": "5c5f999a6ecf3e3e6ca92696ee92057ad9375738bebb81b68645c9595ae78b0c",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/physical_2.txt": "41e0dd9e9ff7b54cdc2678b65a4e739ffd3c4b98b36944351557dea56fdd7097",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/stderr.log": "3757959dc532d5cd93b370875448c2c43af06e497f52b0df78c355f21c5e4c15",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t1_k4_g8/stdout.log": "adad6b883853ce4328962702700c0c06ba59aebdaba2be795b01bb039fc72a66",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/analysis.json": "bb9a422191f61de682848a5f6bd00503a023fa9badc3d9ec563d8bdadaa6e707",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/costs_0.json": "2e1430da1dd2aa4e2c82fa53aea0f870638861d47ce7eb099b0219a8acb774eb",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/costs_1.json": "63c824528c055d6aa994ea9b62b579cc5136edebca5fe3a4a17d9d9e010c9129",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/costs_2.json": "7e93723a0171e4a4980f5c6aee721dec5832d936c9fec88f37755653d87aaad9",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/fixture.sql": "039720ba8d4ff574c67162a771098936fcdec62fc61e341c39e10f8d79fc2952",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/physical_0.txt": "5e425a5cb96e69e339995e464be66a35597675140d54098f93e950377038146e",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/physical_1.txt": "fb28cd013034b96ca5c6bac1c894584660bbf6dfd5e9617a853d39534dbfa864",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/physical_2.txt": "5e425a5cb96e69e339995e464be66a35597675140d54098f93e950377038146e",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/stderr.log": "52922bdb98447ea26b6a5d6d8c29d6d979501a74081c3a3860c89f77f453ef92",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k1000_g60000/stdout.log": "dec54d36a712cf0061dd8078161abd3e2b80a25c64e6c1983f2f89f24629efeb",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/analysis.json": "f71c1fdca72d8bcfaec4d7f700fbcb26d83be1ffdbfdbfdf77eeda6f942d00b6",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/costs_0.json": "2d29a0e365696909eb3cf175c2aabedebcc9e4a75d8238501c266e4f283ebe54",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/costs_1.json": "03cd1033c6ed3ef1b1051dcf90ef79c57c79227e00dafdf95052098271098708",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/costs_2.json": "7bde575b9ff87e29f7a185485d959d8bdf553fc52447a81cf9ba9a81e2aff580",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/fixture.sql": "2bf00e2d595ed8b88be30b2c7f5f3a7cb2783dd7d9a657e4532857f4da93d5d3",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/physical_0.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/physical_1.txt": "9dc1c629d625f96351581fda2cccbcc76b87ce0dddd1040103eab1de34da105b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/physical_2.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/stderr.log": "305a2cf10c09b55a3c3d5131abb783a90538620dc0c83951ca7495b54c0bce54",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g60000/stdout.log": "2ca9aac5f96f94548d4168f89f9c2f82966994928e9dab8c944251c51d8eafc6",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/analysis.json": "b7dff76600f0b9cfa7fb9ecb09152037d549ef2f522210c4cbfd77749e1f41fa",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/costs_0.json": "7d9c7112d3dc55d04f7a588ec8ef0d729e807afc5040d7b02ba00f36d8ef0ac1",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/costs_1.json": "b192a18d7a8663686644e9b6bae47d6b651662bcb6423e44c00fce5b5e7be281",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/costs_2.json": "e349af0d575ee95a09a234e15894d72660f1bc332db499f86bd5161e9aa02253",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/fixture.sql": "dd0758766287df68e986802cdfcee04318477fe0f82b6d8d3f860a734539f607",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/physical_0.txt": "41e0dd9e9ff7b54cdc2678b65a4e739ffd3c4b98b36944351557dea56fdd7097",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/physical_1.txt": "5c5f999a6ecf3e3e6ca92696ee92057ad9375738bebb81b68645c9595ae78b0c",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/physical_2.txt": "41e0dd9e9ff7b54cdc2678b65a4e739ffd3c4b98b36944351557dea56fdd7097",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/stderr.log": "bc3a19d90f708c3aa9dd46eb3be8e9b6ca4424332f26e10fac23007a42ea8423",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/permuted_t2_k4_g8/stdout.log": "fb304279c663a47197422006fcb41aa7b955608ce2f3ad629d3a9f733044dde8",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/probe": "7ea3c8607866d1dbca6eea3e435f7eaa82211b0064f7e865b1c3637491a4e058",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/probe.d": "dffd88cc692c57db0f3d7cab0e0285f780018ebbee31870ce3f9b6c4d8ccbb7f",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/protocol_frozen.json": "38d45ac99acd75adf962b4e5c94de61829a39f17eb8c474718d2f84c3be0aa01",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/summary.json": "e88ad89985aecc8dd72e04d3ae502a61c0f46549773ddee6d93f27f5c2fbda9f",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/temperatures.jsonl": "b0c49d7d63091d9f76c55a974cb35736ac84068e725a23831abb56353d0d9d0d",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/costs_0.json": "97bc12c02477a3e694e8a972e0a6649ce136501f68df555d6854b84e53cb0c1e",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/costs_1.json": "4fe483b98bae60f8e07fea03b7fdb0877b62aff1d1807a3448994f946f1bf59b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/costs_2.json": "7bde575b9ff87e29f7a185485d959d8bdf553fc52447a81cf9ba9a81e2aff580",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/fixture.sql": "b7f2e108264c74b5ac67b22529ec00b484fdd2830ca68bee43967da239b25cf0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/physical_0.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/physical_1.txt": "9dc1c629d625f96351581fda2cccbcc76b87ce0dddd1040103eab1de34da105b",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/physical_2.txt": "94276fd4abfb65946321e0903f520e80e76722999714f8e637d4c55b3498a0c0",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/stderr.log": "3a5ebd7ae6f0e7594e6977c4abdf61ecd674ec39f7327cef6ff3229451553f27",
+    "build/cbo-progress/top_key_capture_v1/top_key_pruning_measurements_v3/wrong_root/stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "invalid_predecessors": {
+    "v1": "Completed all cases but omitted the actual identity collector dependency; diagnostic only, never accepted as a complete tool-input gate.",
+    "v2": "Owned job stopped before merging shared-branch Root AGENTS input update; incomplete final identity closure, not product FAIL; output and interruption assessment retained."
+  },
+  "temperature_max_observed_c": 43.0,
+  "limitations": [
+    "Configured scheduler threads do not prove active worker overlap.",
+    "Profiler operator counters are native work observations; buffer metrics are not total RSS or a memory capacity proof.",
+    "Execute timings exclude planning/startup and full result validation; profiled probes are excluded from timed samples.",
+    "Workspace/runtime provenance includes independent existing catalog/API/thread fixes; this is not a clean-checkout release assertion.",
+    "P0-P4, full family/resource/platform/real workload/release/dependency gates remain open; CBO stays disabled by default."
+  ],
+  "published_materials": {
+    "probe.cpp": "3f89ff4a55c479571e97a7b70264c983ab1e7f6eebc1bd1d2e32b91a4dc1b2be",
+    "driver.py": "9ed7bae24f3326c5419d6c93509bef24b729aa28a83604ed37d518708bdc5482",
+    "protocol_frozen.json": "38d45ac99acd75adf962b4e5c94de61829a39f17eb8c474718d2f84c3be0aa01",
+    "seal.py": "9d8e4441f1d493e47b4b8a6f1ce9d9839360eaeba0be87dccdf7ad3331ba811a"
+  }
+}
