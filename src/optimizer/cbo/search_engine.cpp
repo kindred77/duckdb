@@ -278,7 +278,9 @@ struct SearchEngine::State {
 	bool pruning;
 	idx_t maximum;
 	bool running = false;
+	bool staging = false;
 	bool failed = false;
+	vector<SearchStageResult> stage_results;
 	optional<StatisticsVersion> statistics_version;
 	idx_t implementation_version = 0;
 	idx_t run = 0;
@@ -1224,6 +1226,10 @@ SearchEngine::~SearchEngine() = default;
 shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, RequiredProperties required,
                                                             SearchEnvironment environment, SearchStageId stage,
                                                             OptimizationInputs inputs) {
+	if (state->failed || state->running || state->staging) {
+		state->failed = true;
+		throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
+	}
 	try {
 		auto id = state->Begin(group, std::move(required), environment, stage, std::move(inputs));
 		state->running = false;
@@ -1237,6 +1243,11 @@ shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, Requi
 
 SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment,
                                     SearchStageId stage, OptimizationInputs inputs) {
+	return OptimizeStages(group, std::move(required), {stage}, environment, std::move(inputs));
+}
+
+SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties required, SearchEnvironment environment,
+                                         SearchStageId stage, OptimizationInputs inputs) {
 	try {
 		state->jobs.Prepare(stage.index);
 		auto id = state->Begin(group, required, environment, stage, inputs);
@@ -1270,6 +1281,70 @@ SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, 
 		state->running = false;
 		throw;
 	}
+}
+
+SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required,
+                                          const vector<SearchStageId> &stages, SearchEnvironment environment,
+                                          OptimizationInputs inputs) {
+	if (state->failed || state->running || state->staging) {
+		state->failed = true;
+		throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
+	}
+	try {
+		auto sequence = stages;
+		if (sequence.empty()) {
+			throw InvalidInputException("CBO search requires at least one stage");
+		}
+		unordered_set<idx_t> identities;
+		for (auto stage : sequence) {
+			state->budget.RecordMandatoryWork();
+			if (!stage.IsValid() || !identities.insert(stage.index).second) {
+				throw InvalidInputException("CBO search stages require valid unique identities");
+			}
+		}
+		state->staging = true;
+		state->stage_results.clear();
+		shared_ptr<const CostContext> best;
+		for (auto stage : sequence) {
+			auto result = OptimizeStage(group, required, environment, stage, inputs);
+			state->budget.CheckInterrupt();
+			auto statistics_version = state->statistics.GetVersion();
+			auto implementation_version = state->implementations.GetVersion();
+			auto current = [&](const shared_ptr<const CostContext> &plan) {
+				return plan && plan->IsExecutable() && plan->key.statistics == statistics_version &&
+				       plan->key.implementations == implementation_version;
+			};
+			if (!current(best)) {
+				best.reset();
+			}
+			if (result.best) {
+				if (!current(result.best)) {
+					throw InternalException("CBO stage completed with an invalid selection");
+				}
+				if (state->PreferPlan(result.best, best, true)) {
+					best = result.best;
+				}
+			}
+			state->stage_results.push_back({stage, result});
+			if (result.outcome == SearchOutcome::BUDGET_WITH_PLAN ||
+			    result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
+				state->staging = false;
+				return {best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN, std::move(best)};
+			}
+		}
+		state->staging = false;
+		return {best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, std::move(best)};
+	} catch (...) {
+		state->jobs.Clear();
+		state->failed = true;
+		state->running = false;
+		state->staging = false;
+		throw;
+	}
+}
+
+const vector<SearchStageResult> &SearchEngine::GetStageResults() const {
+	return state->stage_results;
 }
 
 const OptimizationContext &SearchEngine::GetOptimizationContext(OptimizationContextId id) const {

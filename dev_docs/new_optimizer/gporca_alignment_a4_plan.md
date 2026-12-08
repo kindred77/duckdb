@@ -54,19 +54,21 @@
 - [x] 将原生 provider 的按组候选枚举拆成 implementation template 与按优化请求准备配方的服务，去掉 provider 的搜索控制职责。
 - [x] Group optimization 驱动实现依赖和显式优化级别；expression optimization 持有固定前缀、后缀请求、等待、属性/enforcer、定价及下一组合状态。
 - [x] 请求完成状态继续由 OptimizationContext 管理；相同请求共用等待/完成，不修改已冻结子成本对象。
-- [ ] Main job/阶段调度由 SearchEngine 承担，覆盖单阶段及多阶段。A4.3a 已接入单次 Main 调度及阶段隔离/轨迹；仍需 Engine 自主管理序列、阶段结果和预算停止，不能只用调用者循环代替。原生全局逻辑 Memo epoch 与探索插入的关系必须明确处理，禁止使用旧版本统计继续定价。
+- [ ] Main job/阶段调度由 SearchEngine 承担，覆盖单阶段及多阶段。A4.3b 已接入 Engine 自主管理序列、阶段结果和预算停止，单阶段生产入口复用同一驱动；仍需完成原生多阶段 epoch、重入及取消边界验证。禁止使用旧版本统计继续定价。
 - [x] 避免在运行中的 scheduler 上用旧 Synchronize 路径销毁自身任务；重新登记、旧请求失效和 incumbent 生命周期须有失败测试。
 - [x] 迁移最后调用点后删除 `ScheduleTask`、`CallbackJob`、旧私有 Evaluation/Context 控制字段和生产全局 Explore 调用；测试闭包适配留在测试内。
 
-### A4.3b 阶段序列验收门（待实施）
+### A4.3b 阶段序列验收门（核心已接入，边界待验收）
 
-A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历阶段、调度 Main、抽取并记录阶段结果，随后由 `FinalizeSearchStage` 清理阶段状态。当前测试在调用者中循环 `Optimize`，只证明阶段隔离，不能证明 Engine 持有这一流程。
+A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历阶段、调度 Main、抽取并记录阶段结果，随后由 `FinalizeSearchStage` 清理阶段状态。原调用者循环只证明阶段隔离；现已由 `OptimizeStages` 持有阶段列表快照、逐阶段结果和最终选择，原生 root-ID 复用测试仍需迁入序列入口。
 
 - Engine 持有阶段序列和各阶段实际结果；现有单阶段生产入口经过同一驱动。空序列、无效或重复阶段身份在修改搜索状态前拒绝。
 - 所有阶段共享同一预算，耗尽后不再启动下一阶段；保留先前 winner 的前提是统计和实现版本仍有效，不能给旧图改阶段标签或混用不同阶段的父子成本对象。
 - 后续阶段的逻辑变换若改变全局 Memo epoch，旧阶段 winner 不再参与当前版本选择；当前阶段重新绑定的统计和 incumbent 是有效性依据。
 - 重入检查先于 `MemoSearch::Prepare` 和阶段结果清理，覆盖阶段间隙及 `CreateIncumbent`；回调吞掉重入异常也不能让外层搜索继续成功。
 - 轨迹证明实际阶段 Main 调度、阶段结果发布和预算停止；取消必须传播，不能留下可当作完成结果使用的半成品。扩展已有原生 root-ID 复用测试使用 Engine 序列，不能新增另一个调用者循环冒充接入。
+
+核心专项由 0/3 转为 3/3；阶段列表被回调修改的新增测试再现 3 通过、1 失败，改为 Engine 私有快照后 4/4。完整 CBO 496/496，详见 [A4.3b 实施证据](gporca_alignment_execution.md)。这些结果不关闭本节尚未验证的原生版本变化和中途取消门。
 
 ## A4.4：抽取、执行与边界门
 

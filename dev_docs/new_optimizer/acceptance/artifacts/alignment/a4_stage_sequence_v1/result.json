@@ -1,0 +1,39 @@
+{
+  "scope": "Engine-owned stage sequence, immutable stage configuration, actual stage results and shared-budget final selection; final native epoch/reentry/cancel and A4 audit remain open",
+  "base_commit": "24e05351a0580c24a9e708204044a7566172b64a",
+  "initial_fixture_compile_error": "DuckDB exception type prohibited in REQUIRE_THROWS_AS; use std::exception plus ExceptionMatches, not behavioral RED",
+  "initial_red": {
+    "passed": 0,
+    "failed": 3,
+    "causes": [
+      "no stage results",
+      "empty list accepted",
+      "stage budget stop missing"
+    ]
+  },
+  "initial_green": {
+    "build_steps": 18,
+    "focused_passed": 3,
+    "cbo_passed": 495,
+    "cbo_seconds": 121
+  },
+  "frozen_sequence_red": {
+    "passed": 3,
+    "failed": 1,
+    "cause": "caller callback changed accepted stage7 to99; borrowed stage vector altered actual scheduling"
+  },
+  "final_green": {
+    "build_steps": 6,
+    "focused_passed": 4,
+    "cbo_passed": 496,
+    "cbo_skipped": 0,
+    "cbo_seconds": 125,
+    "source_hashes_unchanged": 66,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "cpp17_without_sanitizer": true,
+  "original_dirty_preserved": true,
+  "reference_engine_matches_a0": true,
+  "a4_complete": false
+}

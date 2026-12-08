@@ -1,0 +1,170 @@
+diff --git a/src/include/duckdb/optimizer/cbo/search_engine.hpp b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+index 1263066c515..37a2c342d6f 100644
+--- a/src/include/duckdb/optimizer/cbo/search_engine.hpp
++++ b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+@@ -215,6 +215,11 @@ struct SearchResult {
+ 	shared_ptr<const CostContext> best;
+ };
+ 
++struct SearchStageResult {
++	SearchStageId stage;
++	SearchResult result;
++};
++
+ class SearchEngine {
+ public:
+ 	SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
+@@ -230,6 +235,9 @@ public:
+ 	                                              OptimizationInputs inputs = {});
+ 	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {},
+ 	                      SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
++	SearchResult OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStageId> &stages,
++	                            SearchEnvironment environment = {}, OptimizationInputs inputs = {});
++	const vector<SearchStageResult> &GetStageResults() const;
+ 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
+ 	const vector<SearchEvent> &GetJobEvents() const;
+ 	idx_t GetContextCount() const;
+diff --git a/src/optimizer/cbo/search_engine.cpp b/src/optimizer/cbo/search_engine.cpp
+index d1f4ac75230..35d76982bb9 100644
+--- a/src/optimizer/cbo/search_engine.cpp
++++ b/src/optimizer/cbo/search_engine.cpp
+@@ -1272,6 +1272,18 @@ SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required,
+ 	}
+ }
+ 
++SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required,
++                                          const vector<SearchStageId> &stages, SearchEnvironment environment,
++                                          OptimizationInputs inputs) {
++	return Optimize(group, std::move(required), environment, stages.empty() ? SearchStageId(0) : stages.front(),
++	                std::move(inputs));
++}
++
++const vector<SearchStageResult> &SearchEngine::GetStageResults() const {
++	static const vector<SearchStageResult> empty;
++	return empty;
++}
++
+ const OptimizationContext &SearchEngine::GetOptimizationContext(OptimizationContextId id) const {
+ 	if (!id.IsValid() || id.index >= state->contexts.size()) {
+ 		throw InternalException("Optimization context ID does not belong to this search");
+diff --git a/test/optimizer/cbo_search_engine.cpp b/test/optimizer/cbo_search_engine.cpp
+index e1ee4f60bb1..0799fb37c7d 100644
+--- a/test/optimizer/cbo_search_engine.cpp
++++ b/test/optimizer/cbo_search_engine.cpp
+@@ -5,6 +5,7 @@
+ #include "duckdb/planner/binder.hpp"
+ #include "catch.hpp"
+ #include "test_helpers.hpp"
++#include "test_exception_matcher.hpp"
+ #include "duckdb/optimizer/cbo/search_engine.hpp"
+ #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+ #include "duckdb/planner/operator/logical_projection.hpp"
+@@ -2558,3 +2559,108 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
+ 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+ 	con.Rollback();
+ }
++
++TEST_CASE("CBO engine owns stage scheduling and records independent results", "[cbo][cbo_stage_sequence]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
++	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
++	auto result = engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(4), SearchStageId(7)});
++	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++	REQUIRE(result.best);
++	const auto &stages = engine.GetStageResults();
++	REQUIRE(stages.size() == 2);
++	REQUIRE(stages[0].stage == SearchStageId(4));
++	REQUIRE(stages[1].stage == SearchStageId(7));
++	REQUIRE(stages[0].result.outcome == SearchOutcome::COMPLETED);
++	REQUIRE(stages[1].result.outcome == SearchOutcome::COMPLETED);
++	REQUIRE(stages[0].result.best);
++	REQUIRE(stages[1].result.best);
++	REQUIRE(stages[0].result.best->key.stage == SearchStageId(4));
++	REQUIRE(stages[1].result.best->key.stage == SearchStageId(7));
++	REQUIRE(stages[0].result.best->context != stages[1].result.best->context);
++	for (auto stage : {idx_t(4), idx_t(7)}) {
++		bool created = false;
++		bool completed = false;
++		for (auto &event : engine.GetJobEvents()) {
++			if (event.stage == stage && event.key.type == SearchTaskType::MAIN) {
++				created |= event.type == SearchEventType::CREATED;
++				completed |= event.type == SearchEventType::COMPLETED;
++			}
++		}
++		REQUIRE(created);
++		REQUIRE(completed);
++	}
++	con.Rollback();
++}
++
++TEST_CASE("CBO stage budget stop retains a compatible earlier winner", "[cbo][cbo_stage_sequence]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	SearchBudget budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	FrameworkProvider provider(memo);
++	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
++	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
++	provider.on_templates = [&]() {
++		if (!engine.GetStageResults().empty()) {
++			while (budget.TryConsumeWork(SearchWork::GENERATE)) {
++			}
++		}
++	};
++	auto result =
++	    engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(0), SearchStageId(1), SearchStageId(2)});
++	REQUIRE(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
++	REQUIRE(result.best);
++	REQUIRE(result.best->IsExecutable());
++	REQUIRE(result.best->key.stage == SearchStageId(0));
++	REQUIRE(result.best->key.statistics == statistics.GetVersion());
++	REQUIRE(result.best->key.implementations == provider.GetVersion());
++	const auto &stages = engine.GetStageResults();
++	REQUIRE(stages.size() == 2);
++	REQUIRE(stages[0].result.outcome == SearchOutcome::COMPLETED);
++	REQUIRE(stages[0].result.best == result.best);
++	REQUIRE(stages[1].result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN);
++	REQUIRE_FALSE(stages[1].result.best);
++	REQUIRE(budget.IsExhausted());
++	REQUIRE(budget.GetConsumedWork() == 10000);
++	for (auto &event : engine.GetJobEvents()) {
++		REQUIRE(event.stage != 2);
++	}
++	con.Rollback();
++}
++
++TEST_CASE("CBO engine rejects invalid stage sequences before scheduling", "[cbo][cbo_stage_sequence]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	for (auto stages : vector<vector<SearchStageId>> {{}, {SearchStageId()}, {SearchStageId(3), SearchStageId(3)}}) {
++		Memo memo;
++		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++		SearchBudget budget(*con.context, 10000);
++		NativeStatisticsProvider statistics(*con.context, memo, budget);
++		FrameworkProvider provider(memo);
++		provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
++		bool called = false;
++		provider.on_templates = [&]() {
++			called = true;
++		};
++		SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
++		REQUIRE_THROWS_MATCHES(engine.OptimizeStages(root, FrameworkRequest(), stages), std::exception,
++		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("stage")));
++		REQUIRE_FALSE(called);
++		REQUIRE(engine.GetJobEvents().empty());
++		REQUIRE(engine.GetStageResults().empty());
++		REQUIRE(budget.GetConsumedWork() == 0);
++	}
++	con.Rollback();
++}

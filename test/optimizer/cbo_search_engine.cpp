@@ -5,6 +5,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -2556,5 +2557,133 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 		REQUIRE(root_completed);
 	}
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	con.Rollback();
+}
+
+TEST_CASE("CBO engine owns stage scheduling and records independent results", "[cbo][cbo_stage_sequence]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	auto result = engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(4), SearchStageId(7)});
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	const auto &stages = engine.GetStageResults();
+	REQUIRE(stages.size() == 2);
+	REQUIRE(stages[0].stage == SearchStageId(4));
+	REQUIRE(stages[1].stage == SearchStageId(7));
+	REQUIRE(stages[0].result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(stages[1].result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(stages[0].result.best);
+	REQUIRE(stages[1].result.best);
+	REQUIRE(stages[0].result.best->key.stage == SearchStageId(4));
+	REQUIRE(stages[1].result.best->key.stage == SearchStageId(7));
+	REQUIRE(stages[0].result.best->context != stages[1].result.best->context);
+	for (auto stage : {idx_t(4), idx_t(7)}) {
+		bool created = false;
+		bool completed = false;
+		for (auto &event : engine.GetJobEvents()) {
+			if (event.stage == stage && event.key.type == SearchTaskType::MAIN) {
+				created |= event.type == SearchEventType::CREATED;
+				completed |= event.type == SearchEventType::COMPLETED;
+			}
+		}
+		REQUIRE(created);
+		REQUIRE(completed);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO stage budget stop retains a compatible earlier winner", "[cbo][cbo_stage_sequence]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	provider.on_templates = [&]() {
+		if (!engine.GetStageResults().empty()) {
+			while (budget.TryConsumeWork(SearchWork::GENERATE)) {
+			}
+		}
+	};
+	auto result =
+	    engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(0), SearchStageId(1), SearchStageId(2)});
+	REQUIRE(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+	REQUIRE(result.best);
+	REQUIRE(result.best->IsExecutable());
+	REQUIRE(result.best->key.stage == SearchStageId(0));
+	REQUIRE(result.best->key.statistics == statistics.GetVersion());
+	REQUIRE(result.best->key.implementations == provider.GetVersion());
+	const auto &stages = engine.GetStageResults();
+	REQUIRE(stages.size() == 2);
+	REQUIRE(stages[0].result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(stages[0].result.best == result.best);
+	REQUIRE(stages[1].result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN);
+	REQUIRE_FALSE(stages[1].result.best);
+	REQUIRE(budget.IsExhausted());
+	REQUIRE(budget.GetConsumedWork() == 10000);
+	for (auto &event : engine.GetJobEvents()) {
+		REQUIRE(event.stage != 2);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO engine rejects invalid stage sequences before scheduling", "[cbo][cbo_stage_sequence]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	for (auto stages : vector<vector<SearchStageId>> {{}, {SearchStageId()}, {SearchStageId(3), SearchStageId(3)}}) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+		bool called = false;
+		provider.on_templates = [&]() {
+			called = true;
+		};
+		SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+		REQUIRE_THROWS_MATCHES(engine.OptimizeStages(root, FrameworkRequest(), stages), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("stage")));
+		REQUIRE_FALSE(called);
+		REQUIRE(engine.GetJobEvents().empty());
+		REQUIRE(engine.GetStageResults().empty());
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO engine freezes the accepted stage sequence before callbacks", "[cbo][cbo_stage_sequence]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	vector<SearchStageId> stages {SearchStageId(4), SearchStageId(7)};
+	provider.on_templates = [&]() {
+		stages[1] = SearchStageId(99);
+	};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.OptimizeStages(root, FrameworkRequest(), stages);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(engine.GetStageResults().size() == 2);
+	REQUIRE(engine.GetStageResults()[1].stage == SearchStageId(7));
+	REQUIRE(engine.GetStageResults()[1].result.best->key.stage == SearchStageId(7));
 	con.Rollback();
 }

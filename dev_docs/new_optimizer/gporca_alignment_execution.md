@@ -247,3 +247,13 @@ Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶�
 正常合并 `90eea9e4aa9` 带入 `BaseTableFunction` 的 bind-data-copy 能力和公共复制语义；涉及公共头文件，合并前 492 项结果不能作为合并后的运行证据。保留原有未提交头文件改动，重新构建默认运行目标，单重负载、`-j1`、两 CPU affinity 和温控保护贯穿构建及回归。其间后续合并仅涉及未启用的 Rocks 扩展、对应测试及文档，未改变冻结的默认构建源码。
 
 [构建](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/build_result.json)成功退出，[完整 CBO 回归](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/cbo/tests.log) 492/492，0 失败、0 跳过，121 秒，无温控中止。66 个源码/构建输入及 7 个运行文件前后指纹一致。公共头文件的原有未提交 diff 保持相同，其余 40 个原有路径指纹不变，见[保留证据](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/preservation.json)及[集成结果](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/integration_result.json)。此项关闭本次公共接口合并的默认运行验证，不关闭阶段管理、A4 最终验收或其他原有 RED。
+
+### A4.3b：Engine 持有阶段序列与最终选择
+
+`OptimizeStages` 在进入实际 Job 前冻结并验证阶段列表，拒绝空、无效和重复身份；记录各阶段的实际结果，由 Engine 循环调用私有单阶段运行器。原 `Optimize` 生产入口经过同一驱动，Main → GroupOptimization → implementation/exploration 的真实流程没有第二份实现。阶段共享同一 SearchBudget，预算结果立即停止后续阶段；先前阶段的可执行 winner 仅在统计和实现版本仍有效时参与最终选择，保留原阶段及固定子图，不改标签。阶段结果与最终选择分开保存，因此第二阶段无 seed 且预算耗尽时，仍可返回第一阶段有效 winner。
+
+序列入口及 `CreateIncumbent` 在修改阶段状态前检查运行所有权；回调吞掉重入错误也会毒化外层搜索。原阶段生命周期仍在下一不同阶段的 `MemoSearch::Prepare` 中失效，阶段结果由驱动在每阶段结束时记录；这样保留相同有效阶段重复调用不消耗可选工作的既有合同。没有引入另一套规则策略或 GPORCA 依赖。原生跨阶段版本变化、重入时的生命周期保持和中途取消仍须专门补验，不能仅凭实现存在关闭这些门。
+
+接口桩沿用旧单阶段控制时，[行为 RED](acceptance/artifacts/alignment/a4_stage_sequence_v1/red_exception_matcher/focused/tests.log) 为 0/3，分别缺阶段结果、无效列表拒绝及预算停止。首次夹具使用仓库禁止的 DuckDB `REQUIRE_THROWS_AS`，改为现有 `ExceptionMatches`；该编译失败不算行为 RED。初版 Engine 驱动构建成功、专项 3/3、完整 CBO 495/495。随后回调将调用者第二阶段从 7 改为 99，[新增 RED](acceptance/artifacts/alignment/a4_stage_sequence_v1/red_frozen_sequence/focused/tests.log) 为 3 通过、1 失败；Engine 改持私有阶段快照后，实际调度仍为接受时的阶段 7。
+
+最终 [6 步构建](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/focused/tests.log) 4/4、[完整 CBO](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/cbo/tests.log) 496/496，0 失败、0 跳过，125 秒。66 个源码/构建输入与 7 个运行文件前后身份一致，格式、C++17/无 sanitizer、冻结参考 Engine 及原有修改保留检查通过，见[结果](acceptance/artifacts/alignment/a4_stage_sequence_v1/result.json)。A4.2 生命周期剩余轨迹、A4.4 原生组合执行与抽取边界、A4.5 完成审计和最终独立 review 均保持开放。
