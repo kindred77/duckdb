@@ -2,6 +2,11 @@
 
 This file provides guidance to coding agents when working with code in this repository.
 
+Read [the adapted product development policies](dev_docs/agents/AGENTS.md) first. They govern safety, validation scope,
+resource accounting, documentation and Git collaboration for this DuckDB-based product. The coding, Vector API and
+repository-specific guidance below still applies. Full-suite and sanitizer commands below are reference capabilities,
+not automatic authorization to run them; follow the product policies and the user's current instructions.
+
 ## Overview
 
 DuckDB is a high-performance analytical database system designed to be fast, reliable, portable, and easy to use. It is an analytical database management system with a rich SQL dialect, vectorized execution engine, and columnar storage format.
