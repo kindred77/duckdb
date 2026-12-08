@@ -289,3 +289,13 @@ Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶�
 独立 review 发现请求注册表缺桶返回 function-static vector，违反仓库 static lifetime 编译门。用临时目录解包的 Clang 18 前端及现有 LLVM 共享库，对 `memo.cpp` 使用当前构建的 C++17 包含路径和 `-Werror=exit-time-destructors -Werror=global-constructors` 做定向语法检查；[RED](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/red/clang.log) 精确命中该静态 vector。改为 MemoRequestRegistry 自身拥有不可变空桶，没有新增进程级生命周期；相同 [Clang 命令](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/result.json)成功退出。
 
 随后 [25 步默认目标构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/build_result.json)成功，[注册表专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/focused/tests.log) 5/5、[完整 CBO](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/cbo/tests.log) 501/501，0 失败、0 跳过，124 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式和原有修改保留检查通过，见[修复结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/result.json)。仅关闭 R7；R1–R6 保持开放，不能据此关闭五项目标或 A4。
+
+### 最终 review 修复 R3：任务 epoch 与算子候选规则
+
+两条同根 MEMO_VERSION 规则的[原代码 RED](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/red/focused/tests.log)命中两个断言：后排观察规则在同一新 epoch 被触发两次，其中一次早于新版本子闭包。TransformationJob 现在冻结入队 Memo 版本；版本已改变时不应用规则，结束旧任务，让父 Expression Job 按已有 FSM 重建子依赖及变换任务。
+
+单独 epoch 修复的专项通过，但首次完整 CBO 为 501 通过、1 失败：完整 UNION ALL 入口达到 100000 任务上限，诊断时 99606 已完成、可选工作 535816，失败任务是 revision 66 的 Transformation。现有 Expression Job 无条件为每个表达式调度全部启用规则；严格 epoch 重排放大了不匹配根的无效任务。冻结参考的 `ScheduleApplicableTransformations` 从算子候选 xform 集合调度，相关指纹已重验。新增 96 条不匹配 Filter 规则与一条 Projection 规则的 500 工作预算用例，[RED](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/red_rule_roots/focused/tests.log)为 1 通过、1 失败，实际提前耗尽。
+
+根类型/子数判定现提取为同一 `MemoPattern::CanMatchRoot` 原生谓词，匹配游标与 Expression Job 共用；只有根模式可能匹配的规则才分配 TransformationJob。逐规则预算/中断检查仍在，完整子树和 Cartesian binding 仍由原游标决定，没有增加任务上限或重置预算。临时诊断已从生产和测试代码移除，原补丁保留为证据；根规则第二项 RED 的源身份另存为[明确标注的事后重建记录](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/red_rule_roots/source_reconstructed.json)，核对早先冻结 epoch-guard 指纹及已捕获补丁的前后 git blob 身份，不冒充事前清单。
+
+最终 [20 步构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/build_result.json)成功，[R3 专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/focused/tests.log) 2/2、[UNION ALL 专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/union/tests.log) 1/1、[完整 CBO](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/cbo/tests.log) 503/503，0 失败、0 跳过，113 秒。66 个源码/构建输入和 7 个运行文件前后身份相同，格式及原有 41 路径保留检查通过，见[修复结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/result.json)。R1、R2、R4、R5、R6 仍开放，不关闭五项目标或 A4。

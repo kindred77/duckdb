@@ -1,0 +1,50 @@
+diff --git a/src/optimizer/cbo/search_scheduler.cpp b/src/optimizer/cbo/search_scheduler.cpp
+index c3e36d93c3a..c5736dc0057 100644
+--- a/src/optimizer/cbo/search_scheduler.cpp
++++ b/src/optimizer/cbo/search_scheduler.cpp
+@@ -117,7 +117,9 @@ SearchTaskId SearchScheduler::ScheduleJob(SearchTaskKey key, unique_ptr<SearchJo
+ 		throw InternalException("CBO task has no job");
+ 	}
+ 	if (tasks.size() >= maximum_tasks) {
+-		throw InvalidInputException("CBO task limit exceeded");
++		throw InvalidInputException(
++		    "CBO task limit exceeded: type=%llu object=%llu request=%llu revision=%llu work=%llu completed=%llu",
++		    idx_t(key.type), key.object, key.request, key.revision, budget.GetConsumedWork(), completed);
+ 	}
+ 	auto task = make_uniq<Task>();
+ 	task->key = key;
+diff --git a/test/optimizer/cbo_optimizer.cpp b/test/optimizer/cbo_optimizer.cpp
+index 97814e686a8..78b36719707 100644
+--- a/test/optimizer/cbo_optimizer.cpp
++++ b/test/optimizer/cbo_optimizer.cpp
+@@ -2944,13 +2944,28 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
+ 		NativeRuleRegistry registry;
+ 		RegisterNativeFilterRules(registry);
+ 		NativeRuleSearch rules(optimizer, memo, budget, registry);
+-		REQUIRE(rules.Explore() == (limit ? SchedulerResult::COMPLETED : SchedulerResult::BUDGET_EXHAUSTED));
++		try {
++			REQUIRE(rules.Explore() == (limit ? SchedulerResult::COMPLETED : SchedulerResult::BUDGET_EXHAUSTED));
++		} catch (const std::exception &error) {
++			FAIL("UNION exploration diagnostic: " << error.what() << "; groups=" << memo.GetGroupCount()
++			                                      << "; expressions=" << memo.GetExpressionCount() << "; memo_version="
++			                                      << memo.GetVersion() << "; optional_work=" << budget.GetConsumedWork()
++			                                      << "; triggers=" << rules.GetRuleTriggers().size());
++		}
+ 		NativeStatisticsProvider statistics(*con.context, memo, budget);
+ 		SelectedRowEstimateInspector provider(*con.context, memo, statistics);
+ 		RequiredProperties required;
+ 		required.columns = provider.GetOutputColumns(root, budget);
+ 		SearchEngine engine(memo, statistics, budget, provider, false);
+-		auto result = engine.Optimize(root, required);
++		SearchResult result {SearchOutcome::NO_FEASIBLE_PLAN, nullptr};
++		try {
++			result = engine.Optimize(root, required);
++		} catch (const std::exception &error) {
++			FAIL("UNION search diagnostic: " << error.what() << "; groups=" << memo.GetGroupCount() << "; expressions="
++			                                 << memo.GetExpressionCount() << "; memo_version=" << memo.GetVersion()
++			                                 << "; optional_work=" << budget.GetConsumedWork()
++			                                 << "; triggers=" << rules.GetRuleTriggers().size());
++		}
+ 		REQUIRE(result.best);
+ 		REQUIRE(provider.inspected_unions > 0);
+ 		REQUIRE(result.best->children.size() == 2);

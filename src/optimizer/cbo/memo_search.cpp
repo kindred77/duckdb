@@ -39,9 +39,12 @@ struct MemoSearch::State {
 	class TransformationJob final : public SearchJob {
 	public:
 		TransformationJob(State &search, GroupExpressionId expression, RuleId rule)
-		    : search(search), expression(expression), rule(rule) {
+		    : search(search), expression(expression), rule(rule), version(search.memo.GetVersion()) {
 		}
 		SearchJobResult Execute() override {
+			if (version != search.memo.GetVersion()) {
+				return SearchJobResult::COMPLETED;
+			}
 			return search.rules->ApplyRule(expression, rule) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
 		}
 
@@ -49,6 +52,7 @@ struct MemoSearch::State {
 		State &search;
 		GroupExpressionId expression;
 		RuleId rule;
+		const idx_t version;
 	};
 
 	class ExpressionExplorationJob final : public SearchJob {
@@ -87,6 +91,9 @@ struct MemoSearch::State {
 						}
 						if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 							return SearchJobResult::YIELD;
+						}
+						if (!search.rules->RuleMatchesRoot(expression, RuleId(r))) {
+							continue;
 						}
 						auto task =
 						    scheduler.ScheduleJob({SearchTaskType::TRANSFORM, expression.index, r, search.Revision()},

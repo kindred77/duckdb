@@ -108,6 +108,7 @@ public:
 	const vector<NativeRuleTrigger> &GetRuleTriggers() const;
 
 	vector<bool> GetEnabledExplorationRules() const;
+	bool RuleMatchesRoot(GroupExpressionId expression, RuleId rule) const;
 	bool ApplyRule(GroupExpressionId expression, RuleId rule);
 	MemoSearch &GetMemoSearch();
 

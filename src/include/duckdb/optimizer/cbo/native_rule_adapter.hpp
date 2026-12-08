@@ -17,6 +17,7 @@ public:
 	static MemoPattern CreateProjectionAggregatePattern();
 	static MemoPattern CreateFilterRegionPattern();
 	bool IsFullySpecified() const;
+	bool CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const;
 	static MemoPattern CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children = {});
 
 private:

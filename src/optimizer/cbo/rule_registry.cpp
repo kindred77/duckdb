@@ -112,6 +112,11 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 	return true;
 }
 
+bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule) const {
+	return registry.rules[rule.index].pattern.CanMatchRoot(memo.GetOperatorSnapshot(expression).GetOperator().type,
+	                                                       memo.GetChildGroups(expression).size());
+}
+
 bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
 	if (applying) {
 		throw InternalException("Cannot reenter native rule application");
