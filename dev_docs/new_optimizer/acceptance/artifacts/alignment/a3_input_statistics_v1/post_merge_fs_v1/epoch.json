@@ -1,0 +1,5 @@
+{
+  "head": "b93af526aeecc8d41c1352b514b2c271f31b56f9",
+  "scope": "CBO sources/tests plus incoming common filesystem source/header subset; not full closure",
+  "rocks_storage_enabled": false
+}
