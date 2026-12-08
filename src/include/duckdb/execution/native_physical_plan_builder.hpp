@@ -16,6 +16,10 @@ class LogicalDependencyList;
 class PhysicalOperator;
 class PhysicalPlan;
 class PhysicalPlanGenerator;
+class NativeWindowRecipe;
+class NativeSampleRecipe;
+class NativeTopNRecipe;
+class NativeTopKeyRecipe;
 
 enum class NativePhysicalImplementation : uint8_t {
 	TABLE_SCAN,
@@ -43,11 +47,20 @@ enum class NativePhysicalImplementation : uint8_t {
 	EXCEPT_DISTINCT,
 	INTERSECT_ALL,
 	INTERSECT_DISTINCT,
+	WINDOW,
+	SAMPLE,
+	SAMPLE_SCAN,
+	TOP_KEY_FILTER,
 };
 
 struct NativePhysicalPlanRecipe {
 	vector<idx_t> path;
 	NativePhysicalImplementation implementation;
+	bool single_source = false;
+	shared_ptr<const NativeWindowRecipe> window_program;
+	shared_ptr<const NativeSampleRecipe> sample_program;
+	shared_ptr<const NativeTopNRecipe> top_n_program;
+	shared_ptr<const NativeTopKeyRecipe> top_key_program;
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
@@ -62,9 +75,15 @@ public:
 
 private:
 	reference_map_t<LogicalOperator, NativePhysicalImplementation> implementations;
+	reference_set_t<LogicalOperator> single_sources;
+	reference_map_t<LogicalOperator, shared_ptr<const NativeWindowRecipe>> window_programs;
+	reference_map_t<LogicalOperator, shared_ptr<const NativeSampleRecipe>> sample_programs;
+	reference_map_t<LogicalOperator, shared_ptr<const NativeTopNRecipe>> top_n_programs;
+	reference_map_t<LogicalOperator, shared_ptr<const NativeTopKeyRecipe>> top_key_programs;
 
 private:
 	void Validate(ClientContext &context, LogicalOperator &logical, const vector<NativePhysicalPlanRecipe> &recipes);
 	PhysicalOperator &CreatePlan(PhysicalPlanGenerator &generator, LogicalOperator &op) const;
+	PhysicalOperator &CreatePlanInternal(PhysicalPlanGenerator &generator, LogicalOperator &op) const;
 };
 } // namespace duckdb

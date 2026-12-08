@@ -1,3 +1,4 @@
+#include "duckdb/common/exception.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -401,6 +402,29 @@ vector<column_binding_set_t> RelationProperties::ComputeUniqueSets(LogicalOperat
 	}
 	// we don't know if the operator preserves the unique sets of its children
 	return vector<column_binding_set_t>();
+}
+
+vector<column_binding_set_t>
+RelationProperties::GetOperatorUniqueSets(LogicalOperator &op, const vector<vector<column_binding_set_t>> &children) {
+	if (children.size() != op.children.size()) {
+		throw InvalidInputException("Native unique-set child arity mismatch");
+	}
+	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS);
+	for (idx_t i = 0; i < children.size(); i++) {
+		column_binding_set_t bindings;
+		for (auto &binding : op.children[i]->GetColumnBindings()) {
+			bindings.insert(binding);
+		}
+		for (auto &key : children[i]) {
+			for (auto &binding : key) {
+				if (!bindings.count(binding)) {
+					throw InvalidInputException("Native unique-set child binding is outside its output layout");
+				}
+			}
+		}
+		properties.unique_sets.emplace(*op.children[i], children[i]);
+	}
+	return properties.GetUniqueSets(op);
 }
 
 } // namespace duckdb

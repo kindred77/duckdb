@@ -1,4 +1,9 @@
+#include "duckdb/execution/top_key_plan.hpp"
+#include "duckdb/execution/top_n_plan.hpp"
+#include "duckdb/optimizer/group_by_top_key.hpp"
+#include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
@@ -64,8 +69,18 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
 		expected = LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 		break;
+	case NativePhysicalImplementation::SAMPLE_SCAN:
+	case NativePhysicalImplementation::SAMPLE:
+		expected = LogicalOperatorType::LOGICAL_SAMPLE;
+		break;
+	case NativePhysicalImplementation::WINDOW:
+		expected = LogicalOperatorType::LOGICAL_WINDOW;
+		break;
 	case NativePhysicalImplementation::ORDER:
 		expected = LogicalOperatorType::LOGICAL_ORDER_BY;
+		break;
+	case NativePhysicalImplementation::TOP_KEY_FILTER:
+		expected = LogicalOperatorType::LOGICAL_TOP_KEY_FILTER;
 		break;
 	case NativePhysicalImplementation::TOP_N:
 		expected = LogicalOperatorType::LOGICAL_TOP_N;
@@ -112,6 +127,25 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			return "Native set operation recipe has invalid arity, layout or semantics";
 		}
 	}
+	if (expected == LogicalOperatorType::LOGICAL_SAMPLE) {
+		auto &sample = op.Cast<LogicalSample>();
+		if (!sample.sample_options || sample.sample_options->method == SampleMethod::INVALID ||
+		    (sample.sample_options->method == SampleMethod::BERNOULLI_SAMPLE &&
+		     !sample.sample_options->is_percentage)) {
+			return "Native physical SAMPLE requires valid options";
+		}
+		if (implementation == NativePhysicalImplementation::SAMPLE_SCAN &&
+		    sample.sample_options->method != SampleMethod::SYSTEM_SAMPLE) {
+			return "Native sampling scan requires SYSTEM sampling";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+		auto &filter = op.Cast<LogicalTopKeyFilter>();
+		if (filter.orders.empty() || !filter.limit) {
+			return "Native physical TopKey requires keys and a nonzero key capacity";
+		}
+	}
+
 	if (expected == LogicalOperatorType::LOGICAL_TOP_N) {
 		auto &topn = op.Cast<LogicalTopN>();
 		if (topn.orders.empty() || topn.limit > std::numeric_limits<idx_t>::max() - topn.offset) {
@@ -178,6 +212,10 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 	if (recipes.empty() || recipes.size() > 100000) {
 		throw InternalException("Invalid native physical recipe count");
 	}
+	vector<NativeTopKeyPair> pairs;
+	if (!GroupByTopKey::DescribeExistingPairs(logical, pairs, [&]() { context.InterruptCheck(); })) {
+		throw InternalException("Native physical graph contains an unpaired TopKey filter");
+	}
 	for (auto &recipe : recipes) {
 		context.InterruptCheck();
 		if (recipe.path.size() > 1000) {
@@ -196,6 +234,61 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 		}
 		if (!implementations.emplace(current, recipe.implementation).second) {
 			throw InternalException("Duplicate native physical recipe path");
+		}
+		if (recipe.implementation == NativePhysicalImplementation::WINDOW) {
+			if (!recipe.window_program) {
+				throw InternalException("Missing frozen native Window program");
+			}
+			auto program = recipe.window_program->Copy();
+			if (program.child_types != current.get().children[0]->types ||
+			    program.output_types != current.get().types) {
+				throw InternalException("Frozen native Window program has a different input or output schema");
+			}
+			window_programs.emplace(current, recipe.window_program);
+		} else if (recipe.window_program) {
+			throw InternalException("Unexpected frozen Window program on another implementation");
+		}
+		if (recipe.implementation == NativePhysicalImplementation::SAMPLE ||
+		    recipe.implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
+			if (!recipe.sample_program) {
+				throw InternalException("Missing frozen native SAMPLE program");
+			}
+			auto program = recipe.sample_program->Copy();
+			if (program.scan_pushdown != (recipe.implementation == NativePhysicalImplementation::SAMPLE_SCAN)) {
+				throw InternalException("Native sampling scan recipe has a different implementation");
+			}
+			auto &options = *current.get().Cast<LogicalSample>().sample_options;
+			if (!program.options || program.options->method != options.method ||
+			    program.options->sample_size != options.sample_size ||
+			    program.options->is_percentage != options.is_percentage || program.options->seed != options.seed ||
+			    program.options->repeatable != options.repeatable) {
+				throw InternalException("Frozen native SAMPLE program has different options");
+			}
+			sample_programs.emplace(current, recipe.sample_program);
+		} else if (recipe.sample_program) {
+			throw InternalException("Unexpected frozen SAMPLE program on another implementation");
+		}
+		if (recipe.implementation == NativePhysicalImplementation::TOP_N) {
+			if (!recipe.top_n_program) {
+				throw InternalException("Missing frozen native TopN program");
+			}
+			recipe.top_n_program->Validate(context, current.get().Cast<LogicalTopN>());
+			top_n_programs.emplace(current, recipe.top_n_program);
+		} else if (recipe.top_n_program) {
+			throw InternalException("Unexpected frozen TopN program on another implementation");
+		}
+		if (recipe.implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
+			if (!recipe.top_key_program) {
+				throw InternalException("Missing frozen native TopKey program");
+			}
+			recipe.top_key_program->Validate(context, current.get().Cast<LogicalTopKeyFilter>());
+			top_key_programs.emplace(current, recipe.top_key_program);
+		} else if (recipe.top_key_program) {
+			throw InternalException("Unexpected frozen TopKey program on another implementation");
+		}
+
+		if (recipe.single_source) {
+			single_sources.insert(current);
 		}
 	}
 	vector<reference<LogicalOperator>> pending {logical};
@@ -231,6 +324,18 @@ unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
 }
 
 PhysicalOperator &NativePhysicalPlanBuilder::CreatePlan(PhysicalPlanGenerator &generator, LogicalOperator &op) const {
+	auto &result = CreatePlanInternal(generator, op);
+	if (single_sources.count(op)) {
+		generator.context.InterruptCheck();
+		if (result.GetSources().size() != 1) {
+			throw InternalException("Selected native single source proof does not match the constructed graph");
+		}
+	}
+	return result;
+}
+
+PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGenerator &generator,
+                                                                LogicalOperator &op) const {
 	auto entry = implementations.find(op);
 	if (entry == implementations.end()) {
 		throw InternalException("Missing selected native physical recipe");
@@ -243,6 +348,25 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlan(PhysicalPlanGenerator &g
 	case NativePhysicalImplementation::INTERSECT_ALL:
 	case NativePhysicalImplementation::INTERSECT_DISTINCT:
 		return generator.CreatePlan(op.Cast<LogicalSetOperation>());
+	case NativePhysicalImplementation::WINDOW: {
+		auto program = window_programs.find(op);
+		if (program == window_programs.end()) {
+			throw InternalException("Missing selected native Window program");
+		}
+		auto &child = generator.CreatePlanRecursive(*op.children[0]);
+		return BuildNativeWindowPlan(generator.context, generator, child, program->second->Copy(),
+		                             op.estimated_cardinality);
+	}
+	case NativePhysicalImplementation::SAMPLE_SCAN:
+	case NativePhysicalImplementation::SAMPLE: {
+		auto program = sample_programs.find(op);
+		if (program == sample_programs.end()) {
+			throw InternalException("Missing selected native SAMPLE program");
+		}
+		auto &child = generator.CreatePlanRecursive(*op.children[0]);
+		return BuildNativeSamplePlan(generator.context, generator, child, program->second->Copy(),
+		                             op.estimated_cardinality);
+	}
 	case NativePhysicalImplementation::TABLE_SCAN:
 		return generator.CreatePlan(op.Cast<LogicalGet>());
 	case NativePhysicalImplementation::DUMMY_SCAN:
@@ -253,8 +377,23 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlan(PhysicalPlanGenerator &g
 		return generator.CreatePlan(op.Cast<LogicalProjection>());
 	case NativePhysicalImplementation::ORDER:
 		return generator.CreatePlan(op.Cast<LogicalOrder>());
-	case NativePhysicalImplementation::TOP_N:
-		return generator.CreatePlan(op.Cast<LogicalTopN>());
+	case NativePhysicalImplementation::TOP_KEY_FILTER: {
+		auto program = top_key_programs.find(op);
+		if (program == top_key_programs.end()) {
+			throw InternalException("Missing selected native TopKey program");
+		}
+		auto &child = generator.CreatePlanRecursive(*op.children[0]);
+		return program->second->Build(generator.context, generator, op.Cast<LogicalTopKeyFilter>(), child);
+	}
+
+	case NativePhysicalImplementation::TOP_N: {
+		auto program = top_n_programs.find(op);
+		if (program == top_n_programs.end()) {
+			throw InternalException("Missing selected native TopN program");
+		}
+		auto &child = generator.CreatePlanRecursive(*op.children[0]);
+		return program->second->Build(generator.context, generator, op.Cast<LogicalTopN>(), child);
+	}
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 		return generator.CreatePlan(op.Cast<LogicalCrossProduct>());
 	case NativePhysicalImplementation::EMPTY_RESULT:

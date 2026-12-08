@@ -46,6 +46,7 @@ bool IsFilterRegionLegal(const MemoBinding &binding, NativeRuleContext &context)
 		has_filter = has_filter || op.type == LogicalOperatorType::LOGICAL_FILTER;
 		has_relation =
 		    has_relation || op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
 		    op.type == LogicalOperatorType::LOGICAL_PROJECTION || op.type == LogicalOperatorType::LOGICAL_EXCEPT ||
 		    op.type == LogicalOperatorType::LOGICAL_INTERSECT || op.type == LogicalOperatorType::LOGICAL_UNION;
 		for (auto &child : entry.first.get().children) {
@@ -65,11 +66,13 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 	rule.pattern = MemoPattern::CreateFilterRegionPattern();
 	rule.legal = IsFilterRegionLegal;
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, 64, 64, true);
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                64, 64, true);
 		if (!fragment) {
 			return;
 		}
 		vector<FilterRegionLeaf> leaves;
+		idx_t original_cross_products = 0;
 		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
 		while (!pending.empty()) {
 			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -77,6 +80,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			}
 			auto &op = pending.back().get();
 			pending.pop_back();
+			original_cross_products += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
 			for (auto &child : op.children) {
 				pending.push_back(*child);
 			}
@@ -104,6 +108,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
 		context.budget.CheckInterrupt();
 		bool changed = false;
+		idx_t remaining_cross_products = 0;
 		vector<bool> seen(leaves.size(), false);
 		pending = {*fragment->GetPlan()};
 		while (!pending.empty()) {
@@ -112,6 +117,12 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			}
 			auto &op = pending.back().get();
 			pending.pop_back();
+			remaining_cross_products += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+			try {
+				NativeOperatorSnapshot::ValidateSupportedOperator(op);
+			} catch (NotImplementedException &) {
+				return;
+			}
 			for (auto &child : op.children) {
 				pending.push_back(*child);
 			}
@@ -149,6 +160,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 				return;
 			}
 		}
+		changed = changed || remaining_cross_products != original_cross_products;
 		if (!changed) {
 			return;
 		}

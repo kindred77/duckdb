@@ -19,6 +19,19 @@ bool OptimizationContextKey::operator==(const OptimizationContextKey &other) con
 }
 
 namespace {
+bool DominatesMemory(const CostEstimate &left, const CostEstimate &right) {
+	if (left.peak_memory_bytes > right.peak_memory_bytes) {
+		return false;
+	}
+	if ((left.reclaimable_memory_bytes || right.reclaimable_memory_bytes) &&
+	    left.peak_memory_bytes != right.peak_memory_bytes) {
+		// Different peaks can induce different pinned allocations in an ancestor.
+		return false;
+	}
+	return left.peak_memory_bytes - left.reclaimable_memory_bytes <=
+	       right.peak_memory_bytes - right.reclaimable_memory_bytes;
+}
+
 hash_t MixContextHash(hash_t seed, hash_t value) {
 	return CombineHash(Hash(seed), value);
 }
@@ -50,6 +63,21 @@ hash_t HashContextKey(const OptimizationContextKey &key) {
 		hash = MixContextHash(hash, Hash(distribution.hash_function.c_str(), distribution.hash_function.size()));
 		hash = MixContextHash(hash, Hash(distribution.nulls_colocated));
 	}
+	hash = MixContextHash(hash, Hash(key.required.single_source));
+	hash = MixContextHash(hash, Hash(key.required.sample_scan_input));
+	hash = MixContextHash(hash, Hash(key.required.source_batch_index));
+	hash = MixContextHash(hash, Hash(key.required.preserve_source_order));
+	for (auto fact : {key.required.native_source_batch_index, key.required.native_single_source}) {
+		hash = MixContextHash(hash, Hash(bool(fact)));
+		if (fact) {
+			hash = MixContextHash(hash, Hash(*fact));
+		}
+	}
+	hash = MixContextHash(hash, Hash(bool(key.required.native_source_order)));
+	if (key.required.native_source_order) {
+		hash = MixContextHash(hash, Hash(static_cast<uint8_t>(*key.required.native_source_order)));
+	}
+
 	auto &rewind = key.required.rewindability;
 	hash = MixContextHash(hash, Hash(rewind.rescan + 2 * rewind.replay + 4 * rewind.mark_restore));
 	for (auto &column : key.required.correlations) {
@@ -220,18 +248,17 @@ struct SearchEngine::State {
 
 	void ValidateCandidate(const Context &context, const SearchCandidate &candidate) {
 		budget.RecordMandatoryWork();
-		if (!candidate.implementation.IsValid() || !candidate.expression.IsValid() || !candidate.derive ||
-		    (!candidate.children.empty() && !candidate.child_request) ||
+		if (!candidate.implementation.IsValid() || !candidate.expression.IsValid() ||
+		    (!candidate.derive && !candidate.finalize) || (!candidate.children.empty() && !candidate.child_request) ||
 		    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != context.key.group) {
 			throw InternalException("Invalid CBO implementation descriptor");
 		}
-		if (candidate.children.size() != candidate.cost.inputs.size()) {
+		if (!candidate.finalize && candidate.children.size() != candidate.cost.inputs.size()) {
 			throw InternalException("CBO implementation child arity mismatch");
 		}
 	}
 
-	CostInput CostForContext(const SearchCandidate &candidate, const OptimizationContextKey &key) {
-		auto input = candidate.cost;
+	CostInput CostForContext(CostInput input, const OptimizationContextKey &key) {
 		if (!std::isfinite(input.executions) || input.executions <= 0) {
 			throw InvalidInputException("CBO implementation needs positive finite executions");
 		}
@@ -241,6 +268,9 @@ struct SearchEngine::State {
 	}
 
 	bool PreferPlan(const shared_ptr<const BestPlan> &left, const shared_ptr<const BestPlan> &right, bool mandatory) {
+		if (right && left->cost.memory_check_deferred != right->cost.memory_check_deferred) {
+			return !left->cost.memory_check_deferred;
+		}
 		if (!right || left->cost.total != right->cost.total) {
 			return !right || left->cost.total < right->cost.total;
 		}
@@ -280,7 +310,8 @@ struct SearchEngine::State {
 
 	bool Dominates(const shared_ptr<const BestPlan> &left, const shared_ptr<const BestPlan> &right, bool mandatory) {
 		if (!(left->properties == right->properties) || left->cost.total > right->cost.total ||
-		    left->cost.peak_memory_bytes > right->cost.peak_memory_bytes ||
+		    (left->cost.memory_check_deferred && !right->cost.memory_check_deferred) ||
+		    !DominatesMemory(left->cost, right->cost) ||
 		    (left->cost.memory_is_estimate && !right->cost.memory_is_estimate)) {
 			return false;
 		}
@@ -301,8 +332,24 @@ struct SearchEngine::State {
 
 	void Submit(Context &context, OptimizationContextId id, const SearchCandidate &candidate,
 	            const vector<shared_ptr<const BestPlan>> &children, bool initial = false) {
-		auto properties = candidate.derive(context.key.required, ChildPropertyReferences(children));
-		CheckStable();
+		FinalizedCandidate finalized;
+		if (candidate.finalize) {
+			auto result = candidate.finalize(context.key.required, context.key.environment, children, budget, initial);
+			CheckStable();
+			if (!result) {
+				return;
+			}
+			finalized = std::move(*result);
+			if (!finalized.implementation.IsValid()) {
+				throw InternalException("Invalid finalized implementation identity");
+			}
+		} else {
+			finalized.implementation = candidate.implementation;
+			finalized.properties = candidate.derive(context.key.required, ChildPropertyReferences(children));
+			finalized.cost = candidate.cost;
+			CheckStable();
+		}
+		auto properties = std::move(finalized.properties);
 		properties.Validate(context.key.environment.topology);
 		auto &types =
 		    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(context.key.group)).GetOperator().types;
@@ -318,14 +365,21 @@ struct SearchEngine::State {
 		for (auto &child : children) {
 			child_costs.push_back(child->cost);
 		}
-		auto input = CostForContext(candidate, context.key);
+		auto input = CostForContext(std::move(finalized.cost), context.key);
 		if (pruning && !initial) {
 			auto lower = costs.GetLowerBound(input, context.key.environment.resources);
+			auto reclaimable_children =
+			    std::any_of(child_costs.begin(), child_costs.end(), [](const CostEstimate &child) {
+				    return child.reclaimable_memory_bytes > 0 || child.memory_check_deferred;
+			    });
 			for (auto &incumbent : context.frontier) {
 				if (!VisitFrontier(false)) {
 					return;
 				}
-				if (incumbent->properties == properties && incumbent->cost.total < lower.total &&
+				if (!reclaimable_children && !incumbent->cost.reclaimable_memory_bytes &&
+				    !incumbent->cost.memory_check_deferred && !lower.memory_check_deferred &&
+				    !lower.reclaimable_memory_bytes && incumbent->properties == properties &&
+				    incumbent->cost.total < lower.total &&
 				    incumbent->cost.peak_memory_bytes <= lower.peak_memory_bytes &&
 				    (!incumbent->cost.memory_is_estimate || lower.memory_is_estimate)) {
 					pruned++;
@@ -343,14 +397,14 @@ struct SearchEngine::State {
 		auto plan = make_shared_ptr<BestPlan>();
 		plan->context = id;
 		plan->key = context.key;
-		plan->implementation = candidate.implementation;
+		plan->implementation = finalized.implementation;
 		plan->expression = candidate.expression;
 		plan->enforcer = candidate.enforcer;
 		plan->properties = std::move(properties);
 		plan->cost = cost;
 		plan->children = children;
 		plan->selection = ++selection;
-		if (initial) {
+		if (initial && PreferPlan(plan, context.seed_plan, true)) {
 			context.seed_plan = plan;
 		}
 		if (PreferPlan(plan, context.best, initial)) {
@@ -398,22 +452,26 @@ struct SearchEngine::State {
 			throw InternalException("CBO incumbent has cyclic child contexts");
 		}
 		context.seed_active = true;
-		auto candidate =
-		    implementations.GetSeedCandidate(context.key.group, context.key.required, context.key.environment, budget);
+		auto candidates =
+		    implementations.GetSeedCandidates(context.key.group, context.key.required, context.key.environment, budget);
 		CheckStable();
-		if (candidate && candidate->executable) {
-			ValidateCandidate(context, *candidate);
+		for (auto &candidate : candidates) {
+			budget.RecordMandatoryWork();
+			if (!candidate.executable) {
+				continue;
+			}
+			ValidateCandidate(context, candidate);
 			vector<shared_ptr<const BestPlan>> children;
 			bool feasible = true;
-			for (idx_t i = 0; i < candidate->children.size(); i++) {
-				auto request = candidate->child_request(i, context.key.required, ChildPropertyReferences(children));
+			for (idx_t i = 0; i < candidate.children.size(); i++) {
+				auto request = candidate.child_request(i, context.key.required, ChildPropertyReferences(children));
 				CheckStable();
-				auto child = GetContext(MakeKey(candidate->children[i], std::move(request.required),
+				auto child = GetContext(MakeKey(candidate.children[i], std::move(request.required),
 				                                request.environment ? *request.environment : context.key.environment),
 				                        mandatory);
 				if (!child) {
-					context.seed_active = false;
-					return;
+					feasible = false;
+					break;
 				}
 				Seed(*child, mandatory, depth + 1);
 				auto &child_context = *contexts[child->index];
@@ -425,9 +483,10 @@ struct SearchEngine::State {
 				children.push_back(std::move(child_plan));
 			}
 			if (feasible) {
-				Submit(context, id, *candidate, children, true);
+				Submit(context, id, candidate, children, true);
 			}
 		}
+
 		context.seed_active = false;
 		context.seeded = !budget.IsExhausted() || mandatory;
 	}
@@ -458,12 +517,14 @@ struct SearchEngine::State {
 				return true;
 			}
 			ValidateCandidate(context, candidate);
-			auto input = CostForContext(candidate, context.key);
-			auto lower = costs.GetLowerBound(input, context.key.environment.resources);
-			if (!lower.feasible) {
-				pruned++;
-				evaluation.complete = true;
-				return true;
+			if (!candidate.finalize) {
+				auto input = CostForContext(candidate.cost, context.key);
+				auto lower = costs.GetLowerBound(input, context.key.environment.resources);
+				if (!lower.feasible) {
+					pruned++;
+					evaluation.complete = true;
+					return true;
+				}
 			}
 		}
 		while (true) {

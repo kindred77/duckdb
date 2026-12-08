@@ -45,13 +45,18 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::HASH_JOIN:
 	case CostOperation::NESTED_LOOP_JOIN:
 		return 2;
+	case CostOperation::SAMPLE_SCAN:
+	case CostOperation::SAMPLE:
+	case CostOperation::WINDOW:
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
+	case CostOperation::VECTOR_PROJECTION:
 	case CostOperation::HASH_AGGREGATE:
 	case CostOperation::PARTITIONED_AGGREGATE:
 	case CostOperation::PERFECT_HASH_AGGREGATE:
 	case CostOperation::SORT:
 	case CostOperation::TOP_N:
+	case CostOperation::TOP_KEY_FILTER:
 	case CostOperation::UNNEST:
 	case CostOperation::LIMIT:
 	case CostOperation::MATERIALIZE:
@@ -101,11 +106,39 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	ValidateCostNumber(input.allocated_groups);
 	ValidateCostNumber(input.retained_rows);
 	ValidateCostNumber(input.group_state_bytes);
+	if (input.aggregate_memory_bytes) {
+		ValidateCostNumber(*input.aggregate_memory_bytes);
+		if (input.operation != CostOperation::HASH_AGGREGATE) {
+			throw InvalidInputException("Native aggregate memory requires a hash aggregate cost");
+		}
+	}
 	ValidateCostNumber(input.sort_key_bytes);
 	ValidateCostNumber(input.sort_payload_bytes);
+	if (input.sample_memory_bytes) {
+		ValidateCostNumber(*input.sample_memory_bytes);
+		if ((input.operation != CostOperation::SAMPLE && input.operation != CostOperation::SAMPLE_SCAN) ||
+		    *input.sample_memory_bytes < input.fixed_memory_bytes) {
+			throw InvalidInputException("Invalid native SAMPLE memory cost");
+		}
+	}
+	if (input.top_key_memory_bytes) {
+		ValidateCostNumber(*input.top_key_memory_bytes);
+		if (input.operation != CostOperation::TOP_KEY_FILTER ||
+		    *input.top_key_memory_bytes < input.fixed_memory_bytes) {
+			throw InvalidInputException("Invalid native TopKey memory cost");
+		}
+	}
+	if (input.operation == CostOperation::TOP_KEY_FILTER &&
+	    (!input.top_key_memory_bytes || !input.retained_rows || !input.sort_key_bytes || input.can_spill ||
+	     input.can_spill_while_scanning)) {
+		throw InvalidInputException("Native TopKey cost requires bounded key state without spill");
+	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
 	ValidateCostNumber(input.executions);
+	if (input.can_spill_while_scanning && !input.can_spill) {
+		throw InvalidInputException("CBO source eviction requires spill support");
+	}
 	if (!input.executions) {
 		throw InvalidInputException("CBO executions must be positive");
 	}
@@ -115,6 +148,25 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	for (auto &relation : input.inputs) {
 		ValidateRelation(relation, input.topology);
+	}
+	if (!input.window_inputs.empty() &&
+	    ((input.operation != CostOperation::EXCEPT_ALL && input.operation != CostOperation::INTERSECT_ALL) ||
+	     input.window_inputs.size() != input.inputs.size())) {
+		throw InvalidInputException("CBO bag cost needs one Window description per input");
+	}
+	for (idx_t index = 0; index < input.window_inputs.size(); index++) {
+		auto &window = input.window_inputs[index];
+		ValidateRelation(window.grouping, input.topology);
+		ValidateCostNumber(window.sort_key_bytes);
+		ValidateCostNumber(window.sort_payload_bytes);
+		if (window.grouping.global_rows != input.inputs[index].global_rows ||
+		    window.grouping.local_rows != input.inputs[index].local_rows ||
+		    (window.partitioned && !window.grouping.width_bytes) ||
+		    (!window.partitioned && (window.grouping.width_bytes || window.sort_key_bytes ||
+		                             window.sort_payload_bytes || window.variable_sort_width)) ||
+		    (!window.sort_key_bytes && (window.sort_payload_bytes || window.variable_sort_width))) {
+			throw InvalidInputException("CBO bag Window description does not match its input");
+		}
 	}
 	if ((input.operation == CostOperation::HASH_JOIN || input.operation == CostOperation::NESTED_LOOP_JOIN) &&
 	    input.build_child >= 2) {
@@ -130,6 +182,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		throw InvalidInputException("CBO perfect hash aggregate needs explicit dense slots");
 	}
 	CostEstimate result;
+	result.memory_check_deferred = input.memory_check_deferred;
+	result.memory_is_estimate = input.memory_check_deferred;
 	result.global_rows = input.output.global_rows;
 	result.local_rows = input.output.local_rows;
 	result.executions = input.executions;
@@ -140,7 +194,54 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		RejectCost(result, CostRejection::THREADS);
 		return result;
 	}
+	if (input.operation != CostOperation::WINDOW && !input.window_stages.empty()) {
+		throw InvalidInputException("Only Window cost can own lowering stages");
+	}
+	if (input.operation == CostOperation::WINDOW) {
+		if (input.window_stages.empty() || input.window_stages.size() > 10000 || !input.window_inputs.empty() ||
+		    input.fixed_memory_bytes || input.extra_cpu_work || input.groups || input.allocated_groups ||
+		    input.retained_rows || input.group_state_bytes || input.sort_key_bytes || input.sort_payload_bytes ||
+		    input.variable_state || input.can_spill || input.can_spill_while_scanning || input.aggregate_memory_bytes ||
+		    input.memory_check_deferred || input.sample_memory_bytes || input.top_key_memory_bytes ||
+		    input.sample_blocking) {
+			throw InvalidInputException("Invalid fixed Window cost pipeline");
+		}
+		auto same_relation = [](const CostRelation &a, const CostRelation &b) {
+			return a.global_rows == b.global_rows && a.local_rows == b.local_rows && a.width_bytes == b.width_bytes &&
+			       a.has_unknown_rows == b.has_unknown_rows && a.has_variable_width == b.has_variable_width;
+		};
+		CostEstimate running;
+		if (!children.empty()) {
+			running = children[0];
+		}
+		auto previous = input.inputs[0];
+		for (auto stage : input.window_stages) {
+			if (!stage.window_stages.empty() || !stage.window_inputs.empty() || stage.executions != 1 ||
+			    stage.inputs.size() != 1 || !same_relation(stage.inputs[0], previous) ||
+			    (stage.operation != CostOperation::MATERIALIZE && stage.operation != CostOperation::SORT &&
+			     stage.operation != CostOperation::TOP_N && stage.operation != CostOperation::PROJECTION &&
+			     stage.operation != CostOperation::VECTOR_PROJECTION &&
+			     stage.operation != CostOperation::PASS_THROUGH)) {
+				throw InvalidInputException("Invalid fixed Window cost stage");
+			}
+			stage.executions = input.executions;
+			stage.topology = input.topology;
+			stage.threads = input.threads;
+			stage.parallel = input.parallel;
+			previous = stage.output;
+			running = EstimateInternal(stage, resources, {running}, lower_bound);
+			if (!running.feasible) {
+				return running;
+			}
+		}
+		if (!same_relation(previous, input.output)) {
+			throw InvalidInputException("Window cost pipeline output does not match its descriptor");
+		}
+		running.child_cost = children.empty() ? 0 : children[0].total;
+		return running;
+	}
 	double child_memory = 0;
+	double child_resident_memory = 0;
 	double child_startup = 0;
 	for (auto &child : children) {
 		ValidateCostNumber(child.total);
@@ -149,6 +250,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		ValidateCostNumber(child.read_bytes);
 		ValidateCostNumber(child.write_bytes);
 		ValidateCostNumber(child.peak_memory_bytes);
+		ValidateCostNumber(child.reclaimable_memory_bytes);
+		if (child.reclaimable_memory_bytes > child.peak_memory_bytes) {
+			throw InvalidInputException("CBO reclaimable child memory exceeds its peak");
+		}
 		ValidateCostNumber(child.spill_bytes);
 		if (child.startup > child.total) {
 			throw InvalidInputException("CBO child startup exceeds its total cost");
@@ -163,9 +268,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		result.write_bytes = AddCost(result.write_bytes, child.write_bytes);
 		result.spill_bytes = AddCost(result.spill_bytes, child.spill_bytes);
 		child_memory = AddCost(child_memory, child.peak_memory_bytes);
+		child_resident_memory =
+		    AddCost(child_resident_memory, child.peak_memory_bytes - child.reclaimable_memory_bytes);
 		child_startup = AddCost(child_startup, child.startup);
 		result.statistics_unknown = result.statistics_unknown || child.statistics_unknown;
 		result.memory_is_estimate = result.memory_is_estimate || child.memory_is_estimate;
+		result.memory_check_deferred = result.memory_check_deferred || child.memory_check_deferred;
 	}
 	double cpu = input.extra_cpu_work;
 	double read_bytes = 0;
@@ -184,46 +292,68 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		read_bytes = 0;
 		break;
 	case CostOperation::UNION_ALL:
+		// UNION ALL connects child pipelines without a row-processing operator.
+		read_bytes = 0;
+		cpu = AddCost(cpu, double(input.inputs.size()));
+		break;
 	case CostOperation::UNION_DISTINCT:
 	case CostOperation::EXCEPT_ALL:
 	case CostOperation::EXCEPT_DISTINCT:
 	case CostOperation::INTERSECT_ALL:
 	case CostOperation::INTERSECT_DISTINCT: {
-		const bool union_all = input.operation == CostOperation::UNION_ALL;
 		const bool union_distinct = input.operation == CostOperation::UNION_DISTINCT;
 		const bool bag_join =
 		    input.operation == CostOperation::EXCEPT_ALL || input.operation == CostOperation::INTERSECT_ALL;
 		double rows = 0;
-		for (auto &relation : input.inputs) {
+		for (idx_t index = 0; index < input.inputs.size(); index++) {
+			auto &relation = input.inputs[index];
 			rows = AddCost(rows, relation.local_rows);
 			if (bag_join) {
-				cpu = AddCost(cpu, MultiplyCost(relation.local_rows, std::log2(MaxValue(2.0, relation.local_rows))));
-				memory = AddCost(memory, MultiplyCost(relation.local_rows, AddCost(relation.width_bytes, 8)));
-				write_bytes = AddCost(write_bytes, MultiplyCost(relation.local_rows, AddCost(relation.width_bytes, 8)));
+				if (input.window_inputs.empty() || input.window_inputs[index].partitioned) {
+					double key_words = 1;
+					if (!input.window_inputs.empty()) {
+						auto &window = input.window_inputs[index];
+						if (window.sort_key_bytes) {
+							key_words = MaxValue(1.0, std::ceil(window.sort_key_bytes / double(sizeof(uint64_t))));
+							auto row_width = AddCost(window.sort_key_bytes, window.sort_payload_bytes);
+							cpu = AddCost(cpu, MultiplyCost(MultiplyCost(2, relation.local_rows),
+							                                std::ceil(row_width / double(sizeof(uint64_t)))));
+							auto bytes = MultiplyCost(relation.local_rows, row_width);
+							write_bytes = AddCost(write_bytes, bytes);
+							read_bytes = AddCost(read_bytes, bytes);
+							memory = AddCost(memory, bytes);
+							variable_memory = variable_memory || window.variable_sort_width;
+						}
+					}
+					cpu = AddCost(cpu, MultiplyCost(MultiplyCost(relation.local_rows,
+					                                             std::log2(MaxValue(2.0, relation.local_rows))),
+					                                key_words));
+				}
+				if (input.window_inputs.empty()) {
+					memory = AddCost(memory, MultiplyCost(relation.local_rows, AddCost(relation.width_bytes, 8)));
+					write_bytes =
+					    AddCost(write_bytes, MultiplyCost(relation.local_rows, AddCost(relation.width_bytes, 8)));
+				}
 			}
-			if (!union_all) {
-				variable_memory = variable_memory || relation.has_variable_width || relation.has_unknown_rows;
-				memory_rows_unknown = memory_rows_unknown || relation.has_unknown_rows;
-			}
+			variable_memory = variable_memory || relation.has_variable_width || relation.has_unknown_rows;
+			memory_rows_unknown = memory_rows_unknown || relation.has_unknown_rows;
 		}
 		cpu = AddCost(cpu, AddCost(rows, input.output.local_rows));
-		if (!union_all && !union_distinct) {
+		if (!union_distinct) {
 			auto &build = input.inputs[1];
 			result.build_rows = build.local_rows;
 			result.probe_rows = input.inputs[0].local_rows;
 			memory = AddCost(memory, MultiplyCost(build.local_rows, AddCost(build.width_bytes, bag_join ? 8 : 0)));
 		}
-		if (!union_all && !bag_join) {
+		if (!bag_join) {
 			result.groups = input.groups;
 			result.group_state_bytes = input.group_state_bytes;
 			cpu = AddCost(cpu, rows);
 			memory = AddCost(memory, MultiplyCost(input.groups, input.group_state_bytes));
 		}
-		if (!union_all) {
-			startup_cpu = cpu;
-			startup_bytes = read_bytes;
-			child_startup = result.child_cost;
-		}
+		startup_cpu = cpu;
+		startup_bytes = AddCost(read_bytes, write_bytes);
+		child_startup = result.child_cost;
 		break;
 	}
 	case CostOperation::SCAN:
@@ -233,6 +363,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
+		break;
+	case CostOperation::VECTOR_PROJECTION:
+		read_bytes = 0;
+		cpu = AddCost(cpu, std::ceil(input.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE)));
 		break;
 	case CostOperation::UNNEST:
 		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
@@ -275,7 +409,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		startup_cpu = AddCost(AddCost(input.inputs[0].local_rows, input.extra_cpu_work), perfect ? slots : 0);
 		startup_bytes = read_bytes;
 		child_startup = result.child_cost;
-		memory = AddCost(memory, MultiplyCost(slots, input.group_state_bytes));
+		memory = input.aggregate_memory_bytes ? MaxValue(memory, *input.aggregate_memory_bytes)
+		                                      : AddCost(memory, MultiplyCost(slots, input.group_state_bytes));
 		variable_memory = variable_memory || input.output.has_unknown_rows;
 		memory_rows_unknown = input.output.has_unknown_rows;
 		break;
@@ -308,13 +443,37 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		break;
 	}
+	case CostOperation::TOP_KEY_FILTER: {
+		const auto words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));
+		const auto per_row = AddCost(words, std::log2(MaxValue(2.0, input.retained_rows)));
+		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, per_row));
+		startup_cpu = MultiplyCost(MinValue(input.inputs[0].local_rows, double(STANDARD_VECTOR_SIZE)), per_row);
+		read_bytes = 0;
+		if (!lower_bound) {
+			memory = *input.top_key_memory_bytes;
+		}
+		break;
+	}
+
 	case CostOperation::LIMIT:
 		cpu = AddCost(cpu, MinValue(input.inputs[0].local_rows, input.output.local_rows));
+		break;
+	case CostOperation::SAMPLE_SCAN:
+		read_bytes = 0;
+		DUCKDB_EXPLICIT_FALLTHROUGH;
+	case CostOperation::SAMPLE:
+		if (!lower_bound && input.sample_memory_bytes) {
+			memory = MaxValue(memory, *input.sample_memory_bytes);
+		}
+		if (input.sample_blocking) {
+			startup_cpu = cpu;
+			write_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
+		}
 		break;
 	case CostOperation::MATERIALIZE:
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
 		startup_cpu = cpu;
-		write_bytes = MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes);
+		write_bytes = MultiplyCost(input.inputs[0].local_rows, input.output.width_bytes);
 		memory = AddCost(memory, write_bytes);
 		variable_memory = variable_memory || input.inputs[0].has_variable_width || input.inputs[0].has_unknown_rows;
 		memory_rows_unknown = input.inputs[0].has_unknown_rows;
@@ -322,25 +481,56 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	default:
 		throw InternalException("Unknown CBO cost operation");
 	}
-	result.memory_is_estimate = result.memory_is_estimate || memory_rows_unknown || (memory > 0 && variable_memory);
+	for (auto &window : input.window_inputs) {
+		if (!window.partitioned) {
+			continue;
+		}
+		auto &grouping = window.grouping;
+		auto bytes = MultiplyCost(grouping.local_rows, grouping.width_bytes);
+		auto packing = MultiplyCost(MultiplyCost(2, grouping.local_rows),
+		                            std::ceil(grouping.width_bytes / double(sizeof(uint64_t))));
+		cpu = AddCost(cpu, packing);
+		startup_cpu = AddCost(startup_cpu, packing);
+		read_bytes = AddCost(read_bytes, bytes);
+		write_bytes = AddCost(write_bytes, bytes);
+		startup_bytes = AddCost(startup_bytes, MultiplyCost(2, bytes));
+		memory = AddCost(memory, bytes);
+		variable_memory = variable_memory || grouping.has_variable_width;
+		memory_rows_unknown = memory_rows_unknown || grouping.has_unknown_rows;
+		result.statistics_unknown = result.statistics_unknown || grouping.has_unknown_rows;
+	}
+	result.memory_is_estimate = result.memory_is_estimate || memory_rows_unknown || variable_memory;
 	if (resources.require_known_memory && result.memory_is_estimate) {
 		RejectCost(result, CostRejection::UNKNOWN_MEMORY);
 		return result;
 	}
+	auto own_resident_memory = input.can_spill ? input.fixed_memory_bytes : memory;
+	auto own_reclaimable = memory - own_resident_memory;
+	auto own_retained = memory;
+	auto child_retained = child_memory;
 	if (AddCost(child_memory, memory) > resources.memory_limit_bytes) {
-		auto resident_floor = AddCost(child_memory, input.fixed_memory_bytes);
-		if (!input.can_spill || resources.memory_limit_bytes <= resident_floor) {
+		auto resident_floor = AddCost(child_resident_memory, own_resident_memory);
+		if (resources.memory_limit_bytes <= resident_floor) {
 			RejectCost(result, CostRejection::MEMORY);
 			return result;
 		}
-		auto spillable = memory - input.fixed_memory_bytes;
+		// Subtract from the budget, not from a potentially much larger estimate.
+		own_retained = MaxValue(own_resident_memory, MaxValue(0.0, resources.memory_limit_bytes - child_memory));
+		own_retained = MinValue(memory, own_retained);
+		child_retained =
+		    MaxValue(child_resident_memory, MinValue(child_memory, resources.memory_limit_bytes - own_retained));
+		// Retain the existing full-pass charge when this operator starts spilling.
+		auto spillable = AddCost(own_retained < memory ? own_reclaimable : 0, child_memory - child_retained);
 		read_bytes = AddCost(read_bytes, spillable);
 		write_bytes = AddCost(write_bytes, spillable);
 		result.spill_bytes = AddCost(result.spill_bytes, MultiplyCost(MultiplyCost(2, spillable), input.executions));
 		startup_bytes = AddCost(startup_bytes, MultiplyCost(2, spillable));
-		memory = resources.memory_limit_bytes - child_memory;
 	}
-	result.peak_memory_bytes = AddCost(child_memory, memory);
+	result.peak_memory_bytes = MinValue(resources.memory_limit_bytes, AddCost(child_retained, own_retained));
+	result.reclaimable_memory_bytes =
+	    MinValue(result.peak_memory_bytes,
+	             AddCost(MaxValue(0.0, child_retained - child_resident_memory),
+	                     input.can_spill_while_scanning ? MaxValue(0.0, own_retained - own_resident_memory) : 0));
 	cpu = MultiplyCost(cpu, input.executions);
 	read_bytes = MultiplyCost(read_bytes, input.executions);
 	write_bytes = MultiplyCost(write_bytes, input.executions);
@@ -354,7 +544,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	auto byte_cost = AddCost(read_bytes, write_bytes) / bytes_per_unit;
 	result.total = AddCost(result.child_cost, AddCost(cpu / double(input.threads), byte_cost));
 	if (input.operation == CostOperation::SORT || input.operation == CostOperation::TOP_N ||
-	    input.operation == CostOperation::MATERIALIZE) {
+	    input.operation == CostOperation::MATERIALIZE ||
+	    ((input.operation == CostOperation::SAMPLE || input.operation == CostOperation::SAMPLE_SCAN) &&
+	     input.sample_blocking)) {
 		result.startup = result.total;
 	} else {
 		result.startup = MinValue(result.total, AddCost(child_startup, AddCost(startup_cpu / double(input.threads),

@@ -30,7 +30,8 @@ void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 		return true;
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, 64, 64, true);
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                64, 64, true);
 		if (!fragment) {
 			return;
 		}

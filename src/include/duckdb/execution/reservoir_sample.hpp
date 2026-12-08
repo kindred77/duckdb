@@ -256,6 +256,7 @@ struct SelectionVectorHelper {
 
 class ReservoirSample : public BlockingSample {
 public:
+	static idx_t GetChunkCapacity(idx_t sample_count);
 	static constexpr const SampleType TYPE = SampleType::RESERVOIR_SAMPLE;
 
 	constexpr static idx_t FIXED_SAMPLE_SIZE_MULTIPLIER = 10;
@@ -373,6 +374,8 @@ class ReservoirSamplePercentage : public BlockingSample {
 	constexpr static idx_t RESERVOIR_THRESHOLD = 100000;
 
 public:
+	static idx_t GetInitialSampleSize(double percentage);
+	static idx_t GetReservoirThreshold();
 	static constexpr const SampleType TYPE = SampleType::RESERVOIR_PERCENTAGE_SAMPLE;
 
 	ReservoirSamplePercentage(Allocator &allocator, double percentage, int64_t seed = -1);

@@ -12,6 +12,7 @@
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 
@@ -30,6 +31,7 @@ class LogicalFilter;
 class LogicalGet;
 class LogicalLimit;
 class LogicalProjection;
+class LogicalSetOperation;
 class LogicalWindow;
 class RelationStatsExtractor;
 class NodeStatistics;
@@ -74,6 +76,12 @@ public:
 	                                                    const vector<ColumnBinding> &bindings);
 	static optional<RelationStats> ExtractProjectionStats(LogicalProjection &projection,
 	                                                      const RelationStats &child_stats, ClientContext &context);
+	static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &setop,
+	                                                        const vector<reference<const RelationStats>> &child_stats);
+	//! Origins describe complete native populations and must match each input's positional layout.
+	static optional<RelationStats>
+	ExtractSetOperationStats(LogicalSetOperation &setop, const vector<reference<const RelationStats>> &child_stats,
+	                         const vector<vector<optional<TableColumnOrigin>>> &child_origins);
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
 	                                                       const RelationStats &child_stats, ClientContext &context);
 	//! Reuse the caller snapshot for aggregate input refinements.

@@ -33,6 +33,8 @@ public:
 	idx_t offset;
 	//! SQL offset before row group pruning removed rows from the scan.
 	optional_idx unpruned_offset;
+	//! An unordered grouped OFFSET converted to this order still requires its original warning.
+	bool warn_unordered_offset = false;
 	//! Dynamic table filter (if any)
 	shared_ptr<DynamicFilterData> dynamic_filter;
 

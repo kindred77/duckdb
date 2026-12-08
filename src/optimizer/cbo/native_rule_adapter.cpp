@@ -44,7 +44,7 @@ bool MemoPattern::IsFullySpecified() const {
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
 		pending.pop_back();
-		if (current.group_leaf || current.projection_order) {
+		if (current.group_leaf || current.projection_order || current.projection_aggregate) {
 			return false;
 		}
 		for (auto &child : current.children) {
@@ -77,6 +77,13 @@ MemoPattern MemoPattern::CreateFilterRegionPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
 	result.filter_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateProjectionAggregatePattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.projection_aggregate = true;
 	return result;
 }
 
@@ -151,6 +158,7 @@ public:
 				case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 					supported = children.size() == 1;
 					break;
+				case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 				case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 				case LogicalOperatorType::LOGICAL_EXCEPT:
 				case LogicalOperatorType::LOGICAL_INTERSECT:
@@ -175,13 +183,16 @@ public:
 				expanded = MemoPattern::CreateOperatorPattern(type, std::move(child_patterns));
 				matched = expanded;
 			}
-			if (pattern.projection_order) {
+			if (pattern.projection_order || pattern.projection_aggregate) {
 				if (children.size() != 1) {
 					continue;
 				}
 				if (type == LogicalOperatorType::LOGICAL_PROJECTION) {
-					expanded = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateProjectionOrderPattern()});
-				} else if (type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+					auto next = pattern.projection_aggregate ? MemoPattern::CreateProjectionAggregatePattern()
+					                                         : MemoPattern::CreateProjectionOrderPattern();
+					expanded = MemoPattern::CreateOperatorPattern(type, {next});
+				} else if (type == (pattern.projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
+				                                                 : LogicalOperatorType::LOGICAL_ORDER_BY)) {
 					expanded = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
 				} else {
 					continue;

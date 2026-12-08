@@ -1,0 +1,12 @@
+src/include/duckdb/planner/operator/logical_top_n.hpp
+src/include/duckdb/execution/top_n_plan.hpp
+src/execution/physical_plan/plan_top_n.cpp
+src/optimizer/cbo/native_operator_view.cpp
+src/optimizer/cbo/memo.cpp
+src/optimizer/group_by_top_key.cpp
+src/include/duckdb/optimizer/group_by_top_key.hpp
+src/optimizer/cbo/native_candidate_plan.cpp
+src/optimizer/cbo/native_topn_rules.cpp
+src/include/duckdb/storage/serialization/logical_operator.json
+src/storage/serialization/serialize_logical_operator.cpp
+test/optimizer/cbo_top_key_filter.cpp

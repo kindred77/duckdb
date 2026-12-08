@@ -19,6 +19,7 @@ class PhysicalStreamingWindow : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::STREAMING_WINDOW;
 
+	static idx_t GetMaxBufferSize();
 	static bool IsStreamingFunction(ClientContext &context, BoundWindowExpression &wexpr);
 
 public:

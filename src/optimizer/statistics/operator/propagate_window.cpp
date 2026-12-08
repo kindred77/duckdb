@@ -1,3 +1,4 @@
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -12,8 +13,14 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalWind
 	// first propagate to the child
 	node_stats = PropagateStatistics(window.children[0]);
 
+	PropagateWindowExpressions(window);
+	return std::move(node_stats);
+}
+
+void StatisticsPropagator::PropagateWindowExpressions(LogicalWindow &window) {
 	// then propagate to each of the order expressions
 	for (auto &window_expr : window.expressions) {
+		context.InterruptCheck();
 		auto &over_expr = window_expr->Cast<BoundWindowExpression>();
 		// statistics can be propagated more than once: replace the statistics of an earlier run
 		over_expr.PartitionsStatsMutable().clear();
@@ -72,7 +79,6 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalWind
 			}
 		}
 	}
-	return std::move(node_stats);
 }
 
 } // namespace duckdb

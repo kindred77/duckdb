@@ -6,6 +6,7 @@
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 
+#include <algorithm>
 #include <limits>
 
 using namespace duckdb;
@@ -45,6 +46,7 @@ public:
 	vector<idx_t> seeds;
 	idx_t version = 0;
 	idx_t enumerations = 0;
+	bool multiple_seed_alternatives = false;
 	std::function<void()> on_enumerate;
 
 	idx_t GetVersion() const override {
@@ -54,14 +56,35 @@ public:
 	                                           const SearchEnvironment &, SearchBudget &) override {
 		for (auto id : seeds) {
 			for (auto &candidate : candidates) {
-				if (candidate.implementation.index == id &&
-				    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) == group &&
-				    candidate.derive(required, {}).Satisfies(required, LocalTopology())) {
+				if (candidate.implementation.index != id ||
+				    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != group) {
+					continue;
+				}
+				if (candidate.finalize ||
+				    (candidate.derive && candidate.derive(required, {}).Satisfies(required, LocalTopology()))) {
 					return candidate;
 				}
 			}
 		}
 		return nullopt;
+	}
+	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
+		if (!multiple_seed_alternatives) {
+			return PhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget);
+		}
+		vector<SearchCandidate> result;
+		for (auto id : seeds) {
+			for (auto &candidate : candidates) {
+				if (candidate.implementation.index == id &&
+				    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) == group &&
+				    (candidate.finalize ||
+				     (candidate.derive && candidate.derive(required, {}).Satisfies(required, environment.topology)))) {
+					result.push_back(candidate);
+				}
+			}
+		}
+		return result;
 	}
 	SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required, const SearchEnvironment &,
 	                                   SearchBudget &budget) override {
@@ -334,6 +357,152 @@ TEST_CASE("CBO parent resource feasibility retains a slower smaller child", "[cb
 	REQUIRE(result.best->cost.peak_memory_bytes == 55);
 	REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
 	con.Rollback();
+}
+
+TEST_CASE("CBO frontier retains an evictable child with a larger peak", "[cbo][cbo_spill_frontier]") {
+	for (auto pruning : {false, true}) {
+		for (auto reverse : {false, true}) {
+			DuckDB db(nullptr);
+			Connection con(db);
+			con.BeginTransaction();
+			vector<unique_ptr<Expression>> middle_expressions;
+			middle_expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+			auto middle = make_uniq<LogicalProjection>(TableIndex(1), std::move(middle_expressions));
+			middle->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+			vector<unique_ptr<Expression>> root_expressions;
+			root_expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+			auto plan = make_uniq<LogicalProjection>(TableIndex(2), std::move(root_expressions));
+			plan->children.push_back(std::move(middle));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(plan));
+			auto root_expression = memo.GetRepresentativeExpressionId(root);
+			auto middle_group = memo.GetChildGroups(root_expression)[0];
+			auto middle_expression = memo.GetRepresentativeExpressionId(middle_group);
+			auto leaf_group = memo.GetChildGroups(middle_expression)[0];
+			SearchBudget budget(*con.context, 100000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			FrameworkProvider provider(memo);
+			auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(leaf_group), 1, 0);
+			auto pinned = FrameworkLeaf(middle_expression, 2, 0);
+			pinned.children = {leaf_group};
+			pinned.cost.operation = CostOperation::SORT;
+			CostRelation rows;
+			rows.global_rows = rows.local_rows = 10;
+			rows.width_bytes = 8;
+			pinned.cost.output = rows;
+			pinned.cost.inputs = {rows};
+			pinned.cost.can_spill = true;
+			pinned.child_request = [](idx_t, const RequiredProperties &,
+			                          const vector<reference<const DerivedProperties>> &) {
+				return FrameworkRequest();
+			};
+			auto evictable = pinned;
+			evictable.implementation = ImplementationId(3);
+			evictable.cost.extra_cpu_work = 1;
+			evictable.cost.fixed_memory_bytes = 20;
+			evictable.cost.can_spill_while_scanning = true;
+			auto parent = FrameworkLeaf(root_expression, 4, 0);
+			parent.children = {middle_group};
+			parent.cost.operation = CostOperation::PROJECTION;
+			parent.cost.inputs = {rows};
+			parent.cost.fixed_memory_bytes = 30;
+			parent.child_request = pinned.child_request;
+			provider.candidates = {leaf, pinned, evictable, parent};
+			if (reverse) {
+				std::reverse(provider.candidates.begin(), provider.candidates.end());
+			}
+			provider.seeds = {1, 2, 4};
+			SearchEnvironment environment;
+			environment.resources.memory_limit_bytes = 100;
+			SearchEngine engine(memo, statistics, budget, provider, pruning);
+			auto result = engine.Optimize(root, FrameworkRequest(), environment);
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			REQUIRE(result.best);
+			REQUIRE(result.best->children[0]->implementation == ImplementationId(3));
+			REQUIRE(result.best->cost.peak_memory_bytes == 100);
+			REQUIRE(result.best->cost.reclaimable_memory_bytes == 50);
+			con.Rollback();
+		}
+	}
+}
+
+TEST_CASE("CBO frontier preserves allocations needed above a pinned source", "[cbo][cbo_spill_frontier]") {
+	for (auto pruning : {false, true}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		con.BeginTransaction();
+		unique_ptr<LogicalOperator> plan = make_uniq<LogicalDummyScan>(TableIndex(0));
+		for (idx_t table = 1; table <= 3; table++) {
+			vector<unique_ptr<Expression>> expressions;
+			expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+			auto node = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+			node->children.push_back(std::move(plan));
+			plan = std::move(node);
+		}
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		auto root_expression = memo.GetRepresentativeExpressionId(root);
+		auto middle_group = memo.GetChildGroups(root_expression)[0];
+		auto middle_expression = memo.GetRepresentativeExpressionId(middle_group);
+		auto child_group = memo.GetChildGroups(middle_expression)[0];
+		auto child_expression = memo.GetRepresentativeExpressionId(child_group);
+		auto leaf_group = memo.GetChildGroups(child_expression)[0];
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(leaf_group), 1, 0);
+		auto small = FrameworkLeaf(child_expression, 2, 0);
+		CostRelation rows;
+		rows.global_rows = rows.local_rows = 10;
+		rows.width_bytes = 6;
+		small.children = {leaf_group};
+		small.cost.operation = CostOperation::SORT;
+		small.cost.output = rows;
+		small.cost.inputs = {rows};
+		small.cost.fixed_memory_bytes = 20;
+		small.cost.can_spill = small.cost.can_spill_while_scanning = true;
+		small.child_request = [](idx_t, const RequiredProperties &,
+		                         const vector<reference<const DerivedProperties>> &) {
+			return FrameworkRequest();
+		};
+		auto large = small;
+		large.implementation = ImplementationId(3);
+		large.cost.fixed_memory_bytes = 30;
+		large.cost.inputs[0].width_bytes = 7;
+		large.cost.extra_cpu_work = 100;
+		auto middle = small;
+		middle.implementation = ImplementationId(4);
+		middle.expression = middle_expression;
+		middle.children = {child_group};
+		middle.cost.can_spill_while_scanning = false;
+		auto parent = FrameworkLeaf(root_expression, 5, 0);
+		parent.cost.operation = CostOperation::PROJECTION;
+		parent.children = {middle_group};
+		parent.cost.inputs = {rows};
+		parent.cost.fixed_memory_bytes = 65;
+		parent.child_request = small.child_request;
+		provider.candidates = {leaf, small, large, middle, parent};
+		provider.seeds = {1, 2, 4, 5};
+		SearchEnvironment environment;
+		environment.resources.memory_limit_bytes = 140;
+		NativeCostModel model;
+		auto small_cost = model.Estimate(small.cost, environment.resources, {CostEstimate()});
+		auto large_cost = model.Estimate(large.cost, environment.resources, {CostEstimate()});
+		REQUIRE(small_cost.peak_memory_bytes == 80);
+		REQUIRE(large_cost.peak_memory_bytes == 100);
+		REQUIRE(small_cost.peak_memory_bytes - small_cost.reclaimable_memory_bytes == 20);
+		REQUIRE(large_cost.peak_memory_bytes - large_cost.reclaimable_memory_bytes == 30);
+		auto small_middle = model.Estimate(middle.cost, environment.resources, {small_cost});
+		auto large_middle = model.Estimate(middle.cost, environment.resources, {large_cost});
+		REQUIRE_FALSE(model.Estimate(parent.cost, environment.resources, {small_middle}).feasible);
+		REQUIRE(model.Estimate(parent.cost, environment.resources, {large_middle}).feasible);
+		SearchEngine engine(memo, statistics, budget, provider, pruning);
+		auto result = engine.Optimize(root, FrameworkRequest(), environment);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		REQUIRE(result.best->children[0]->children[0]->implementation == ImplementationId(3));
+		con.Rollback();
+	}
 }
 
 TEST_CASE("CBO dependent child requests retain useful stronger properties", "[cbo][cbo_search_engine]") {
@@ -813,4 +982,543 @@ TEST_CASE("CBO optional frontier comparisons consume query work", "[cbo][cbo_sea
 	REQUIRE(engine.GetFrontierComparisonCount() > 0);
 	REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) >= engine.GetFrontierComparisonCount());
 	con.Rollback();
+}
+
+TEST_CASE("CBO finalized implementations replace provisional cost and resource bounds", "[cbo][cbo_window_finalize]") {
+	const auto pruning = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto dynamic = FrameworkLeaf(expression, 2, 1000);
+	dynamic.cost.fixed_memory_bytes = 1000000;
+	dynamic.finalize = [](const RequiredProperties &, const SearchEnvironment &,
+	                      const vector<shared_ptr<const BestPlan>> &children, SearchBudget &, bool) {
+		REQUIRE(children.empty());
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(20);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.extra_cpu_work = 2;
+		result.cost.fixed_memory_bytes = 4;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {FrameworkLeaf(expression, 1, 50), dynamic};
+	provider.seeds = {1};
+	SearchEnvironment environment;
+	environment.executions = 3;
+	environment.resources.memory_limit_bytes = 16;
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, FrameworkRequest(), environment);
+	REQUIRE(result.best);
+	REQUIRE(result.best->implementation == ImplementationId(20));
+	REQUIRE(result.best->cost.total == 6);
+	REQUIRE(result.best->cost.peak_memory_bytes == 4);
+	con.Rollback();
+}
+
+TEST_CASE("CBO finalization freezes each actual child choice including zero budget", "[cbo][cbo_window_finalize]") {
+	const auto limit = GENERATE(idx_t(0), idx_t(10000));
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto child_expression = memo.GetRepresentativeExpressionId(child);
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto parent = FrameworkLeaf(expression, 4, 999);
+	parent.children = {child};
+	parent.cost.operation = CostOperation::PROJECTION;
+	parent.cost.inputs = {CostRelation()};
+	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		return FrameworkRequest();
+	};
+	parent.finalize = [](const RequiredProperties &, const SearchEnvironment &,
+	                     const vector<shared_ptr<const BestPlan>> &children, SearchBudget &, bool) {
+		REQUIRE(children.size() == 1);
+		const bool ordered = !children[0]->properties.order.keys.empty();
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(ordered ? 41 : 40);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.operation = CostOperation::PROJECTION;
+		result.cost.inputs = {CostRelation()};
+		result.cost.extra_cpu_work = ordered ? 1 : 100;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6, true), parent};
+	provider.seeds = {1, 2, 4};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.best);
+	REQUIRE(result.best->implementation == ImplementationId(limit ? 41 : 40));
+	REQUIRE(result.best->cost.total == (limit ? 7 : 102));
+	REQUIRE(result.best->cost.child_cost == (limit ? 6 : 2));
+	REQUIRE(result.best->children[0]->implementation == ImplementationId(limit ? 2 : 1));
+	if (!limit) {
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO rejects absent invalid or stale finalization results", "[cbo][cbo_window_finalize]") {
+	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3));
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto candidate = FrameworkLeaf(expression, 1, 5);
+	candidate.finalize = [&](const RequiredProperties &, const SearchEnvironment &,
+	                         const vector<shared_ptr<const BestPlan>> &, SearchBudget &, bool) {
+		if (!mode) {
+			return optional<FinalizedCandidate>();
+		}
+		FinalizedCandidate result;
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		if (mode != 1) {
+			result.implementation = ImplementationId(20);
+		}
+		if (mode == 2) {
+			provider.version++;
+		}
+		if (mode == 3) {
+			result.properties.columns[0].type = LogicalType::VARCHAR;
+		}
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {candidate};
+	provider.seeds = {1};
+	SearchEngine engine(memo, statistics, budget, provider);
+	if (!mode) {
+		REQUIRE_FALSE(engine.Optimize(root, FrameworkRequest()).best);
+	} else if (mode == 1) {
+		REQUIRE_THROWS_WITH(engine.Optimize(root, FrameworkRequest()), Catch::Contains("finalized implementation"));
+	} else if (mode == 2) {
+		REQUIRE_THROWS_WITH(engine.Optimize(root, FrameworkRequest()), Catch::Contains("Inputs changed"));
+	} else {
+		REQUIRE_THROWS_WITH(engine.Optimize(root, FrameworkRequest()), Catch::Contains("schema"));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO finalizer-only seeds do not inspect unused provisional metadata", "[cbo][cbo_window_finalize]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto candidate = FrameworkLeaf(expression, 1, 999);
+	candidate.derive = {};
+	candidate.cost.inputs = {CostRelation()};
+	candidate.cost.executions = std::numeric_limits<double>::quiet_NaN();
+	candidate.finalize = [](const RequiredProperties &, const SearchEnvironment &,
+	                        const vector<shared_ptr<const BestPlan>> &children, SearchBudget &, bool mandatory) {
+		REQUIRE(mandatory);
+		REQUIRE(children.empty());
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(20);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.extra_cpu_work = 3;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {candidate};
+	provider.seeds = {1};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.best);
+	REQUIRE(result.best->implementation == ImplementationId(20));
+	REQUIRE(result.best->cost.total == 3);
+	REQUIRE(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO child frontiers retain complete partition source capabilities", "[cbo][cbo_window_partition_source]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto logical = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	logical->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto root = memo.InsertLogicalPlan(std::move(logical));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto child_expression = memo.GetRepresentativeExpressionId(child);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto capable = FrameworkLeaf(child_expression, 2, 6);
+	capable.derive = [](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		DerivedProperties result;
+		static_cast<PlanProperties &>(result) = FrameworkRequest();
+		result.partition_source.source = optional_idx(17);
+		result.partition_source.columns = {optional_idx(0)};
+		return result;
+	};
+	auto parent = FrameworkLeaf(expression, 4, 999);
+	parent.children = {child};
+	parent.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		return FrameworkRequest();
+	};
+	parent.finalize = [](const RequiredProperties &, const SearchEnvironment &,
+	                     const vector<shared_ptr<const BestPlan>> &children, SearchBudget &, bool) {
+		REQUIRE(children.size() == 1);
+		const bool available = children[0]->properties.partition_source.source.IsValid();
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(available ? 51 : 50);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.operation = CostOperation::PROJECTION;
+		result.cost.inputs = {CostRelation()};
+		result.cost.extra_cpu_work = available ? 1 : 100;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), capable, parent};
+	provider.seeds = {1, 4};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.best);
+	REQUIRE(result.best->implementation == ImplementationId(51));
+	REQUIRE(result.best->cost.total == 7);
+	REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+	con.Rollback();
+}
+
+TEST_CASE("CBO normally admitted plans precede deferred memory checks", "[cbo][cbo_deferred_memory]") {
+	for (auto pruning : {false, true}) {
+		for (auto estimated : {false, true}) {
+			DuckDB db(nullptr);
+			Connection con(db);
+			con.BeginTransaction();
+			vector<unique_ptr<Expression>> expressions;
+			expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+			auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+			plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(plan));
+			auto expression = memo.GetRepresentativeExpressionId(root);
+			auto child = memo.GetChildGroups(expression)[0];
+			auto child_expression = memo.GetRepresentativeExpressionId(child);
+			SearchBudget budget(*con.context, 100000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			FrameworkProvider provider(memo);
+			auto deferred = FrameworkLeaf(child_expression, 1, 1);
+			deferred.cost.memory_check_deferred = true;
+			auto admitted = FrameworkLeaf(child_expression, 2, 100);
+			admitted.cost.fixed_memory_bytes = 4;
+			admitted.cost.variable_state = estimated;
+			auto parent = FrameworkLeaf(expression, 3, 0);
+			parent.children = {child};
+			parent.cost.operation = CostOperation::PROJECTION;
+			parent.cost.inputs = {CostRelation()};
+			parent.child_request = [](idx_t, const RequiredProperties &,
+			                          const vector<reference<const DerivedProperties>> &) {
+				return FrameworkRequest();
+			};
+			provider.candidates = {deferred, admitted, parent};
+			provider.seeds = {1, 3};
+			SearchEngine engine(memo, statistics, budget, provider, pruning);
+			auto result = engine.Optimize(root, FrameworkRequest());
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			REQUIRE(result.best);
+			REQUIRE_FALSE(result.best->cost.memory_check_deferred);
+			REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+			con.Rollback();
+		}
+	}
+}
+
+TEST_CASE("CBO zero-budget seed alternatives retain the normally admitted choice", "[cbo][cbo_seed_alternatives]") {
+	for (auto reverse : {false, true}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		con.BeginTransaction();
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		auto child = memo.GetChildGroups(expression)[0];
+		auto child_expression = memo.GetRepresentativeExpressionId(child);
+		SearchBudget budget(*con.context, 0);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		provider.multiple_seed_alternatives = true;
+		auto deferred = FrameworkLeaf(child_expression, 1, 1);
+		deferred.cost.memory_check_deferred = true;
+		auto admitted = FrameworkLeaf(child_expression, 2, 100);
+		admitted.cost.fixed_memory_bytes = 4;
+		auto parent = FrameworkLeaf(expression, 3, 0);
+		parent.children = {child};
+		parent.cost.operation = CostOperation::PROJECTION;
+		parent.cost.inputs = {CostRelation()};
+		parent.child_request = [](idx_t, const RequiredProperties &,
+		                          const vector<reference<const DerivedProperties>> &) {
+			return FrameworkRequest();
+		};
+		provider.candidates = {deferred, admitted, parent};
+		provider.seeds = reverse ? vector<idx_t> {2, 1, 3} : vector<idx_t> {1, 2, 3};
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, FrameworkRequest());
+		REQUIRE(result.best);
+		REQUIRE_FALSE(result.best->cost.memory_check_deferred);
+		REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+		REQUIRE(budget.GetConsumedWork() == 0);
+		REQUIRE(provider.enumerations == 0);
+		con.Rollback();
+	}
+}
+
+TEST_CASE("CBO zero-budget seed alternatives check children before dropping a fallback",
+          "[cbo][cbo_seed_alternatives]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.multiple_seed_alternatives = true;
+	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1);
+	auto preferred = FrameworkLeaf(expression, 2, 1);
+	preferred.children = {child};
+	preferred.cost.operation = CostOperation::PROJECTION;
+	preferred.cost.inputs = {CostRelation()};
+	preferred.child_request = [](idx_t, const RequiredProperties &,
+	                             const vector<reference<const DerivedProperties>> &) {
+		return FrameworkRequest(true);
+	};
+	auto fallback = preferred;
+	fallback.implementation = ImplementationId(3);
+	fallback.cost.memory_check_deferred = true;
+	fallback.child_request = [](idx_t, const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		return FrameworkRequest();
+	};
+	provider.candidates = {leaf, preferred, fallback};
+	provider.seeds = {1, 2, 3};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.best);
+	REQUIRE(result.best->implementation == ImplementationId(3));
+	REQUIRE(result.best->cost.memory_check_deferred);
+	REQUIRE(budget.GetConsumedWork() == 0);
+	REQUIRE(provider.enumerations == 0);
+	con.Rollback();
+}
+
+TEST_CASE("Source capabilities separate cached search contexts at zero and normal budget",
+          "[cbo][cbo_source_properties]") {
+	for (idx_t limit : {idx_t(0), idx_t(100000)}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		con.BeginTransaction();
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, limit);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		for (idx_t mask = 0; mask < 4; mask++) {
+			auto leaf = FrameworkLeaf(expression, mask + 1, double(mask + 1));
+			leaf.derive = [mask](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+				DerivedProperties result;
+				static_cast<PlanProperties &>(result) = FrameworkRequest();
+				result.source_batch_index = bool(mask & 1);
+				result.preserve_source_order = bool(mask & 2);
+				result.native_source_order =
+				    (mask & 2) ? OrderPreservationType::FIXED_ORDER : OrderPreservationType::NO_ORDER;
+				return result;
+			};
+			provider.candidates.push_back(leaf);
+			provider.seeds.push_back(mask + 1);
+		}
+		SearchEngine engine(memo, statistics, budget, provider);
+		vector<OptimizationContextId> contexts;
+		for (idx_t mask = 0; mask < 4; mask++) {
+			auto required = FrameworkRequest();
+			required.source_batch_index = bool(mask & 1);
+			required.preserve_source_order = bool(mask & 2);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			REQUIRE(result.best->implementation == ImplementationId(mask + 1));
+			for (auto id : contexts) {
+				REQUIRE_FALSE(id == result.best->context);
+			}
+			contexts.push_back(result.best->context);
+		}
+		vector<OptimizationContextId> exact_contexts;
+		for (auto order : {OrderPreservationType::FIXED_ORDER, OrderPreservationType::NO_ORDER}) {
+			auto required = FrameworkRequest();
+			required.native_source_order = order;
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			REQUIRE(result.best->implementation ==
+			        ImplementationId(order == OrderPreservationType::FIXED_ORDER ? 3 : 1));
+			for (auto id : contexts) {
+				REQUIRE_FALSE(id == result.best->context);
+			}
+			for (auto id : exact_contexts) {
+				REQUIRE_FALSE(id == result.best->context);
+			}
+			exact_contexts.push_back(result.best->context);
+			auto repeated = engine.Optimize(root, required);
+			REQUIRE(repeated.best->context == result.best->context);
+			REQUIRE(repeated.best->implementation == result.best->implementation);
+		}
+		auto absent = FrameworkRequest();
+		absent.native_source_order = OrderPreservationType::INSERTION_ORDER;
+		REQUIRE_FALSE(engine.Optimize(root, absent).best);
+		for (idx_t mask = 4; mask > 0; mask--) {
+			auto required = FrameworkRequest();
+			required.source_batch_index = bool((mask - 1) & 1);
+			required.preserve_source_order = bool((mask - 1) & 2);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best->implementation == ImplementationId(mask));
+			REQUIRE(result.best->context == contexts[mask - 1]);
+		}
+		if (!limit) {
+			REQUIRE(budget.GetConsumedWork() == 0);
+			REQUIRE(provider.enumerations == 0);
+		}
+		con.Rollback();
+	}
+}
+
+TEST_CASE("Exact source order survives child dominance when ancestor work differs", "[cbo][cbo_source_properties]") {
+	for (auto pruning : {false, true}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		con.BeginTransaction();
+		auto parent = make_uniq<LogicalProjection>(TableIndex(1), vector<unique_ptr<Expression>> {});
+		parent->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		parent->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(parent));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		auto child_group = memo.GetChildGroups(expression)[0];
+		auto child_expression = memo.GetRepresentativeExpressionId(child_group);
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		for (idx_t id : {idx_t(1), idx_t(2)}) {
+			auto leaf = FrameworkLeaf(child_expression, id, double(id));
+			leaf.derive = [id](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+				DerivedProperties result;
+				static_cast<PlanProperties &>(result) = FrameworkRequest();
+				result.preserve_source_order = true;
+				result.native_source_order =
+				    id == 1 ? OrderPreservationType::INSERTION_ORDER : OrderPreservationType::FIXED_ORDER;
+				return result;
+			};
+			provider.candidates.push_back(leaf);
+		}
+		auto candidate = FrameworkLeaf(expression, 3, 0);
+		candidate.children = {child_group};
+		candidate.child_request = [](idx_t, const RequiredProperties &,
+		                             const vector<reference<const DerivedProperties>> &) {
+			return FrameworkRequest();
+		};
+		candidate.finalize = [](const RequiredProperties &, const SearchEnvironment &,
+		                        const vector<shared_ptr<const BestPlan>> &children, SearchBudget &, bool) {
+			FinalizedCandidate result;
+			result.implementation = ImplementationId(3);
+			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+			result.cost.operation = CostOperation::PROJECTION;
+			result.cost.inputs = {CostRelation()};
+			result.cost.extra_cpu_work =
+			    children[0]->properties.native_source_order &&
+			            *children[0]->properties.native_source_order == OrderPreservationType::FIXED_ORDER
+			        ? 0
+			        : 100;
+			return optional<FinalizedCandidate>(std::move(result));
+		};
+		provider.candidates.push_back(candidate);
+		provider.seeds = {1, 2, 3};
+		SearchEngine engine(memo, statistics, budget, provider, pruning);
+		auto result = engine.Optimize(root, FrameworkRequest());
+		REQUIRE(result.best);
+		REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+		REQUIRE(result.best->cost.total == 2);
+		con.Rollback();
+	}
+}
+
+TEST_CASE("Exact false source declarations separate cached contexts and mandatory winners", "[cbo][cbo_source_exact]") {
+	for (idx_t limit : {idx_t(0), idx_t(100000)}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		con.BeginTransaction();
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, limit);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		for (idx_t mask = 0; mask < 4; mask++) {
+			auto leaf = FrameworkLeaf(expression, mask + 1, double(mask + 1));
+			leaf.derive = [mask](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+				DerivedProperties result;
+				static_cast<PlanProperties &>(result) = FrameworkRequest();
+				result.source_batch_index = bool(mask & 1);
+				result.single_source = bool(mask & 2);
+				result.native_source_batch_index = bool(mask & 1);
+				result.native_single_source = bool(mask & 2);
+				return result;
+			};
+			provider.candidates.push_back(leaf);
+			provider.seeds.push_back(mask + 1);
+		}
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto any = engine.Optimize(root, FrameworkRequest());
+		REQUIRE(any.best);
+		vector<OptimizationContextId> contexts;
+		for (idx_t mask = 0; mask < 4; mask++) {
+			auto required = FrameworkRequest();
+			required.native_source_batch_index = bool(mask & 1);
+			required.native_single_source = bool(mask & 2);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			REQUIRE(result.best->implementation == ImplementationId(mask + 1));
+			REQUIRE_FALSE(result.best->context == any.best->context);
+			for (auto context : contexts) {
+				REQUIRE_FALSE(context == result.best->context);
+			}
+			contexts.push_back(result.best->context);
+			REQUIRE(engine.Optimize(root, required).best->context == result.best->context);
+		}
+		if (!limit) {
+			REQUIRE(budget.GetConsumedWork() == 0);
+			REQUIRE(provider.enumerations == 0);
+		}
+		con.Rollback();
+	}
 }

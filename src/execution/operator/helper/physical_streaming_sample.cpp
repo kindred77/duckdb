@@ -47,6 +47,10 @@ public:
 	idx_t system_rows_seen;
 };
 
+idx_t PhysicalStreamingSample::GetStateSize() {
+	return sizeof(StreamingSampleOperatorState);
+}
+
 void PhysicalStreamingSample::SystemSamplePercent(DataChunk &input, DataChunk &result, OperatorState &state_p) const {
 	// system sampling: we throw one dice per chunk
 	auto &state = state_p.Cast<StreamingSampleOperatorState>();

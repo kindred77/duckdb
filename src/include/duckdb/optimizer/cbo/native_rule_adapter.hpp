@@ -18,6 +18,7 @@ public:
 	static MemoPattern CreateGroupPattern();
 	static MemoPattern CreateJoinRegionPattern();
 	static MemoPattern CreateProjectionOrderPattern();
+	static MemoPattern CreateProjectionAggregatePattern();
 	static MemoPattern CreateFilterRegionPattern();
 	bool IsFullySpecified() const;
 	static MemoPattern CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children = {});
@@ -27,6 +28,7 @@ private:
 	bool group_leaf = true;
 	bool join_region = false;
 	bool projection_order = false;
+	bool projection_aggregate = false;
 	bool filter_region = false;
 	bool allow_scan = false;
 	LogicalOperatorType type = LogicalOperatorType::LOGICAL_INVALID;

@@ -11,6 +11,7 @@
 #include "duckdb/common/sorting/sort_strategy.hpp"
 
 namespace duckdb {
+class TupleDataLayout;
 
 class HashedSort : public SortStrategy {
 public:
@@ -27,6 +28,8 @@ public:
 	           const vector<BoundOrderByNode> &order_bys, const Types &payload_types,
 	           const vector<unique_ptr<BaseStatistics>> &partitions_stats, idx_t estimated_cardinality,
 	           bool require_payload = false);
+	//! The materialized grouping rows, before any single-key sort bypass.
+	shared_ptr<TupleDataLayout> CreateGroupingLayout() const;
 
 public:
 	//===--------------------------------------------------------------------===//

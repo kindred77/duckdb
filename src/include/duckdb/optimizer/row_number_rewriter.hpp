@@ -14,9 +14,12 @@
 namespace duckdb {
 
 class Optimizer;
+class LogicalWindow;
+class LogicalGet;
 
 class RowNumberRewriter {
 public:
+	static bool CanRewrite(const LogicalWindow &window, const LogicalGet &get);
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
 
 private:

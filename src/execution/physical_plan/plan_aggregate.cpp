@@ -75,13 +75,8 @@ static bool CheckSingleValuePartitions(ClientContext &context, const BaseTableFu
 
 bool PhysicalPlanGenerator::HasSingleValuePartitions(ClientContext &context, const LogicalGet &get,
                                                      const vector<idx_t> &output_columns) {
-	vector<idx_t> projections;
-	for (auto index : get.projection_ids) {
-		projections.push_back(index.GetIndex());
-	}
-	vector<column_t> columns(output_columns.begin(), output_columns.end());
-	return CheckSingleValuePartitions(context, get.function, get.bind_data.get(), get.GetColumnIds(), projections,
-	                                  columns);
+	vector<column_t> source_columns;
+	return HasSingleValuePartitions(context, get, output_columns, source_columns);
 }
 
 bool PhysicalPlanGenerator::HasSingleValuePartitions(ClientContext &context,
@@ -391,6 +386,38 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 	auto &proj = Make<PhysicalProjection>(std::move(types), std::move(expressions), child.estimated_cardinality);
 	proj.children.push_back(child);
 	return proj;
+}
+
+bool PhysicalPlanGenerator::HasSingleValuePartitions(ClientContext &context, const LogicalGet &get,
+                                                     const vector<idx_t> &output_columns,
+                                                     vector<column_t> &source_columns) {
+	source_columns.clear();
+	vector<idx_t> projections;
+	for (auto projection : get.projection_ids) {
+		projections.push_back(projection.GetIndex());
+	}
+	vector<column_t> columns(output_columns.begin(), output_columns.end());
+	if (!get.function.projection_pushdown) {
+		for (auto &column : columns) {
+			auto position = idx_t(column);
+			if (!projections.empty()) {
+				if (position >= projections.size()) {
+					return false;
+				}
+				position = projections[position];
+			}
+			if (position >= get.GetColumnIds().size() || get.GetColumnIds()[position].IsVirtualColumn()) {
+				return false;
+			}
+			column = get.GetColumnIds()[position].GetPrimaryIndex();
+		}
+	}
+	if (!CheckSingleValuePartitions(context, get.function, get.bind_data.get(), get.GetColumnIds(), projections,
+	                                columns)) {
+		return false;
+	}
+	source_columns = std::move(columns);
+	return true;
 }
 
 } // namespace duckdb

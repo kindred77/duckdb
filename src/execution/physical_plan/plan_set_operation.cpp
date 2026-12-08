@@ -12,6 +12,9 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/function/window/rows_functions.hpp"
 #include "duckdb/function/window_function.hpp"
+#include "duckdb/execution/set_operation_plan.hpp"
+#include "duckdb/common/sorting/hashed_sort.hpp"
+#include "duckdb/common/types/row/tuple_data_layout.hpp"
 
 namespace duckdb {
 
@@ -67,6 +70,39 @@ static vector<LogicalType> GetComparisonTypes(ClientContext &context, const Logi
 		types.push_back(std::move(type));
 	}
 	return types;
+}
+
+vector<SetOperationWindowMaterialization>
+GetSetOperationWindowMaterializations(ClientContext &context, const LogicalSetOperation &op,
+                                      const vector<vector<LogicalType>> &input_types) {
+	if (!op.setop_all ||
+	    (op.type != LogicalOperatorType::LOGICAL_EXCEPT && op.type != LogicalOperatorType::LOGICAL_INTERSECT) ||
+	    input_types.size() != 2 || input_types[0] != input_types[1]) {
+		throw InternalException("Invalid fixed bag Window description");
+	}
+	auto comparison_types = GetComparisonTypes(context, op, input_types[0], input_types[1]);
+	if (op.correlated_column_count > comparison_types.size()) {
+		throw InternalException("Invalid correlated bag columns");
+	}
+	vector<SetOperationWindowMaterialization> result;
+	for (auto &types : input_types) {
+		auto expressions = CreatePartitionedRowNumExpression(context, comparison_types, op.correlated_column_count);
+		auto &window = expressions[0]->Cast<BoundWindowExpression>();
+		SetOperationWindowMaterialization description;
+		if (!window.Partitions().empty()) {
+			HashedSort sort(context, window.Partitions(), window.OrderBy(), types, window.PartitionsStats(), 0);
+			auto layout = sort.CreateGroupingLayout();
+			description.row_width = layout->GetRowWidth();
+			description.variable_width = !layout->AllConstant();
+			description.partitioned = true;
+			description.sort_key_width = sort.sort->GetKeyLayout().GetRowWidth();
+			description.sort_payload_width = sort.sort->GetPayloadLayout().GetRowWidth();
+			description.variable_sort_width =
+			    !sort.sort->GetKeyLayout().AllConstant() || !sort.sort->GetPayloadLayout().AllConstant();
+		}
+		result.push_back(description);
+	}
+	return result;
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSetOperation &op) {

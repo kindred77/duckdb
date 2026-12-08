@@ -48,8 +48,10 @@ public:
 	StatisticsVersion GetVersion();
 	NativeStatisticsView GetGroupStatistics(GroupId group);
 	NativeStatisticsView GetExpressionStatistics(GroupExpressionId expression);
+	bool HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression, idx_t count);
 
 private:
+	struct CachedStatistics;
 	struct CatalogVersion {
 		reference<Catalog> catalog;
 		optional_idx version;
@@ -65,7 +67,7 @@ private:
 	SearchBudget &budget;
 	StatisticsVersion version;
 	vector<CatalogVersion> catalogs;
-	unordered_map<idx_t, NativeStatisticsView> cache;
+	unordered_map<idx_t, shared_ptr<const CachedStatistics>> cache;
 };
 
 } // namespace duckdb

@@ -67,6 +67,8 @@ public:
 
 	shared_ptr<TupleDataLayout> GetLayoutPtr() const;
 	const TupleDataLayout &GetLayout() const;
+	static shared_ptr<TupleDataLayout> CreateLayout(vector<LogicalType> group_types, vector<AggregateObject> aggregates,
+	                                                TupleDataValidityType group_validity);
 	idx_t MaxThreads(GlobalSinkState &sink) const;
 	static void SetMultiScan(GlobalSinkState &sink);
 

@@ -35,6 +35,8 @@ struct NativePartitionEstimate {
 };
 
 class NativeCandidatePlan;
+class Binder;
+class SearchBudget;
 
 class Memo {
 public:
@@ -55,21 +57,28 @@ public:
 	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
 	//! Stable coordinates at group creation; does not materialize any logical plan.
 	const vector<ColumnBinding> &GetOriginalOutputBindings(GroupId group) const;
-	//! Extract the representative logical plan without cost-based selection.
-	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupId group) const;
-	//! Extract this expression with representative children, without cost-based selection.
-	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupExpressionId expression) const;
+	//! Copy canonical coordinates for inspection; repeated instances can share bindings.
+	unique_ptr<LogicalOperator> CopyRepresentativePlan(GroupId group) const;
+	unique_ptr<LogicalOperator> CopyRepresentativePlan(GroupExpressionId expression) const;
+	//! Export an executable tree in the requested group's original output coordinates.
+	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupId group, Binder &binder, SearchBudget &budget) const;
+	//! Export this expression in its owning group's original output coordinates.
+	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupExpressionId expression, Binder &binder,
+	                                               SearchBudget &budget) const;
 	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
 	GroupExpressionId GetRepresentativeExpressionId(GroupId group) const;
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
+	GroupExpressionId GetPartitionedSource(GroupExpressionId expression) const;
 	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
 	//! Return the original owning group; use ResolveGroup to follow later merges.
 	GroupId GetExpressionGroup(GroupExpressionId expression) const;
 	idx_t GetGroupCount() const;
 	idx_t GetExpressionCount() const;
 	idx_t GetVersion() const;
+	idx_t GetMaximumDepth() const;
+	idx_t GetMaximumNodes() const;
 
 private:
 	struct Group {
@@ -88,14 +97,19 @@ private:
 		unique_ptr<NativeOperatorSnapshot> snapshot;
 		vector<GroupId> children;
 		idx_t occurrence;
-		GroupExpressionId partitioned_order_source;
+		GroupExpressionId partitioned_cover_source;
+		GroupExpressionId top_key_cover_source;
+		idx_t top_key_cover_occurrence = 0;
 		optional<NativePartitionEstimate> partition_estimate;
 	};
 	GroupId InsertLogicalPlanInternal(unique_ptr<LogicalOperator> plan, idx_t depth);
 	MemoInsertion InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
 	                                            GroupExpressionId scan_source = GroupExpressionId(),
-	                                            GroupExpressionId partitioned_order_source = GroupExpressionId(),
-	                                            optional<NativePartitionEstimate> partition_estimate = nullopt);
+	                                            GroupExpressionId partitioned_cover_source = GroupExpressionId(),
+	                                            optional<NativePartitionEstimate> partition_estimate = nullopt,
+	                                            bool row_number_output = false,
+	                                            GroupExpressionId top_key_cover_source = GroupExpressionId(),
+	                                            idx_t top_key_cover_occurrence = 0);
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
 	hash_t HashGroupExpression(const GroupExpression &expression) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;

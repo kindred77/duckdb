@@ -1,4 +1,5 @@
 #include "duckdb/common/sorting/sort_strategy.hpp"
+#include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/sorting/full_sort.hpp"
 #include "duckdb/common/sorting/hashed_sort.hpp"
 #include "duckdb/common/sorting/natural_sort.hpp"
@@ -38,18 +39,45 @@ unique_ptr<SortStrategy> SortStrategy::Factory(ClientContext &client,
                                                const vector<BoundOrderByNode> &order_bys, const Types &payload_types,
                                                const vector<unique_ptr<BaseStatistics>> &partitions_stats,
                                                const OperatorPartitionInfo &partition_info, idx_t estimated_cardinality,
-                                               bool require_payload, optional_idx partition_limit) {
+                                               bool require_payload, optional_idx partition_limit,
+                                               optional_ptr<SortStrategyDescription> description) {
+	if (description) {
+		*description = SortStrategyDescription();
+	}
 	if (partition_info.RequiresPartitionColumns()) {
 		return make_uniq<PartitionedSort>(client, order_bys, payload_types, partition_info, require_payload,
-		                                  partition_limit);
+		                                  partition_limit, description);
 	} else if (!partition_bys.empty()) {
-		return make_uniq<HashedSort>(client, partition_bys, order_bys, payload_types, partitions_stats,
-		                             estimated_cardinality, require_payload);
+		auto result = make_uniq<HashedSort>(client, partition_bys, order_bys, payload_types, partitions_stats,
+		                                    estimated_cardinality, require_payload);
+		if (description) {
+			description->kind = SortStrategyKind::HASHED;
+			auto grouping = result->CreateGroupingLayout();
+			description->grouping_width = grouping->GetRowWidth();
+			description->variable_grouping = !grouping->AllConstant();
+			description->key_width = result->sort->GetKeyLayout().GetRowWidth();
+			description->payload_width = result->sort->GetPayloadLayout().GetRowWidth();
+			description->variable_sort =
+			    !result->sort->GetKeyLayout().AllConstant() || !result->sort->GetPayloadLayout().AllConstant();
+		}
+		return std::move(result);
 	} else if (!order_bys.empty()) {
 		if (TopNSort::CanOptimize(partition_limit, estimated_cardinality)) {
+			if (description) {
+				description->kind = SortStrategyKind::TOP_N;
+				description->retained_rows = partition_limit.GetIndex();
+			}
 			return make_uniq<TopNSort>(client, order_bys, payload_types, partition_limit);
 		}
-		return make_uniq<FullSort>(client, order_bys, payload_types, require_payload, partition_limit);
+		auto result = make_uniq<FullSort>(client, order_bys, payload_types, require_payload, partition_limit);
+		if (description) {
+			description->kind = SortStrategyKind::FULL;
+			description->key_width = result->sort->GetKeyLayout().GetRowWidth();
+			description->payload_width = result->sort->GetPayloadLayout().GetRowWidth();
+			description->variable_sort =
+			    !result->sort->GetKeyLayout().AllConstant() || !result->sort->GetPayloadLayout().AllConstant();
+		}
+		return std::move(result);
 	} else {
 		return make_uniq<NaturalSort>(payload_types);
 	}

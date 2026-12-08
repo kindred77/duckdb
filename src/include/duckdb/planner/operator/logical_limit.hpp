@@ -38,6 +38,7 @@ public:
 
 	//! Warns that an OFFSET skips rows of an input whose row order is not guaranteed
 	static void WarnUnorderedOffset(ClientContext &context);
+	bool RequiresOffsetOrderWarning(bool preserves_order) const;
 
 protected:
 	void ResolveTypes() override;

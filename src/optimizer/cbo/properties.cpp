@@ -119,15 +119,45 @@ void PlanProperties::Validate(const LocalTopology &topology) const {
 
 bool PlanProperties::operator==(const PlanProperties &other) const {
 	return columns == other.columns && order == other.order && distribution == other.distribution &&
-	       rewindability == other.rewindability && single_value_partitions == other.single_value_partitions &&
-	       correlations == other.correlations;
+	       rewindability == other.rewindability && single_source == other.single_source &&
+	       sample_scan_input == other.sample_scan_input && source_batch_index == other.source_batch_index &&
+	       preserve_source_order == other.preserve_source_order && native_source_order == other.native_source_order &&
+	       native_source_batch_index == other.native_source_batch_index &&
+	       native_single_source == other.native_single_source &&
+	       single_value_partitions == other.single_value_partitions && correlations == other.correlations;
+}
+
+bool DerivedProperties::operator==(const DerivedProperties &other) const {
+	return static_cast<const PlanProperties &>(*this) == static_cast<const PlanProperties &>(other) &&
+	       partition_source.source == other.partition_source.source &&
+	       partition_source.columns == other.partition_source.columns;
 }
 
 void DerivedProperties::Validate(const LocalTopology &topology) const {
 	PlanProperties::Validate(topology);
+	if ((native_source_batch_index && *native_source_batch_index != source_batch_index) ||
+	    (native_single_source && *native_single_source != single_source)) {
+		throw InvalidInputException("Native source declarations contradict their positive proofs");
+	}
 	unordered_set<idx_t> slots;
 	for (auto &column : columns) {
 		slots.insert(column.slot);
+	}
+	if (!partition_source.source.IsValid()) {
+		if (!partition_source.columns.empty()) {
+			throw InvalidInputException("Native partition source columns require a source identity");
+		}
+	} else {
+		for (auto &column : columns) {
+			if (column.slot >= partition_source.columns.size()) {
+				throw InvalidInputException("Native partition source has an incomplete output layout");
+			}
+		}
+		for (idx_t i = 0; i < partition_source.columns.size(); i++) {
+			if (partition_source.columns[i].IsValid() && !slots.count(i)) {
+				throw InvalidInputException("Native partition source refers to a missing output slot");
+			}
+		}
 	}
 	for (auto &key : order.keys) {
 		if (!slots.count(key.slot)) {
@@ -160,7 +190,16 @@ bool DerivedProperties::Satisfies(const RequiredProperties &required, const Loca
 			return false;
 		}
 	}
-	return order.Satisfies(required.order) && distribution.Satisfies(required.distribution) &&
+	return (!required.sample_scan_input || sample_scan_input) && (!required.single_source || single_source) &&
+	       (!required.source_batch_index || source_batch_index) &&
+	       (!required.preserve_source_order || preserve_source_order) &&
+	       (!required.native_source_order || native_source_order == required.native_source_order) &&
+	       (!required.native_source_batch_index ||
+	        (*required.native_source_batch_index ? source_batch_index
+	                                             : native_source_batch_index == required.native_source_batch_index)) &&
+	       (!required.native_single_source ||
+	        (*required.native_single_source ? single_source : native_single_source == required.native_single_source)) &&
+	       order.Satisfies(required.order) && distribution.Satisfies(required.distribution) &&
 	       rewindability.Satisfies(required.rewindability) &&
 	       (required.single_value_partitions.empty() || single_value_partitions == required.single_value_partitions);
 }
@@ -172,6 +211,12 @@ PropertyEnforcement EnforceProperties(const RequiredProperties &required, const 
 	auto structural = required;
 	structural.order = OrderSpec();
 	structural.rewindability = RewindabilitySpec();
+	structural.single_source = false;
+	structural.source_batch_index = false;
+	structural.preserve_source_order = false;
+	structural.native_source_order = nullopt;
+	structural.native_source_batch_index = nullopt;
+	structural.native_single_source = nullopt;
 	if (!derived.Satisfies(structural, topology)) {
 		return result;
 	}
@@ -191,7 +236,17 @@ PropertyEnforcement EnforceProperties(const RequiredProperties &required, const 
 		}
 		result.enforcers.push_back(PropertyEnforcer::SORT);
 		result.properties.single_value_partitions.clear();
+		result.properties.partition_source = NativePartitionSource();
+		result.properties.sample_scan_input = false;
 		result.properties.order = required.order;
+		result.properties.single_source =
+		    capabilities.sort_single_source || capabilities.sort_native_single_source.value_or(false);
+		result.properties.native_single_source = capabilities.sort_native_single_source;
+		result.properties.source_batch_index =
+		    capabilities.sort_source_batch_index || capabilities.sort_native_source_batch_index.value_or(false);
+		result.properties.native_source_batch_index = capabilities.sort_native_source_batch_index;
+		result.properties.preserve_source_order = capabilities.sort_preserve_source_order;
+		result.properties.native_source_order = capabilities.sort_native_source_order;
 		result.properties.rewindability = capabilities.sort_rewindability;
 	}
 	if (!result.properties.rewindability.Satisfies(required.rewindability)) {
@@ -200,6 +255,16 @@ PropertyEnforcement EnforceProperties(const RequiredProperties &required, const 
 		}
 		result.enforcers.push_back(PropertyEnforcer::MATERIALIZE);
 		result.properties.single_value_partitions.clear();
+		result.properties.partition_source = NativePartitionSource();
+		result.properties.sample_scan_input = false;
+		result.properties.single_source =
+		    capabilities.materialize_single_source || capabilities.materialize_native_single_source.value_or(false);
+		result.properties.native_single_source = capabilities.materialize_native_single_source;
+		result.properties.source_batch_index = capabilities.materialize_source_batch_index ||
+		                                       capabilities.materialize_native_source_batch_index.value_or(false);
+		result.properties.native_source_batch_index = capabilities.materialize_native_source_batch_index;
+		result.properties.preserve_source_order = capabilities.materialize_preserve_source_order;
+		result.properties.native_source_order = capabilities.materialize_native_source_order;
 		result.properties.rewindability.rescan = true;
 		result.properties.rewindability.replay = true;
 	}

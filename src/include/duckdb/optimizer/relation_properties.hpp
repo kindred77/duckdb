@@ -77,6 +77,10 @@ public:
 	bool IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Expression>> &keys);
 	//! The sets of columns the output of the operator is distinct on (cached)
 	const vector<column_binding_set_t> &GetUniqueSets(LogicalOperator &op);
+	//! Derive one node with supplied structural child proofs, without inspecting child subtrees.
+	static vector<column_binding_set_t> GetOperatorUniqueSets(LogicalOperator &op,
+	                                                          const vector<vector<column_binding_set_t>> &children);
+
 	//! Proven alias merges in dependency order (see ColumnAlias).
 	//! Work is batched and independent of key inference; separate CTE references remain separate row streams.
 	vector<ColumnAlias> GetColumnAliases(LogicalOperator &op, const vector<idx_t> &columns);

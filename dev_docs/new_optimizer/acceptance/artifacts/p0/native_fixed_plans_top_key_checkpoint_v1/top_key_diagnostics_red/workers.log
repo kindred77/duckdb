@@ -1,0 +1,75 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_top_key_state]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO logical-only explain retains selected unordered OFFSET diagnostics
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2598
+    [90m2595[0m  const string prefix = kind == 0 ? "" : kind == 2 ? "EXPLAIN (SQL) " : "EXPLAIN ";
+    [90m2596[0m  auto warned =
+    [90m2597[0m      con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 1");
+  [31m>[0m [90m2598[0m  REQUIRE(warned->HasError());
+    [90m2599[0m  REQUIRE(warned->GetError().find("row order is not guaranteed") != string::npos);
+    [90m2600[0m  REQUIRE_NO_FAIL(
+    [90m2601[0m      con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 0"));
+false
+budget := 0
+kind := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2598
+    [90m2595[0m  const string prefix = kind == 0 ? "" : kind == 2 ? "EXPLAIN (SQL) " : "EXPLAIN ";
+    [90m2596[0m  auto warned =
+    [90m2597[0m      con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 1");
+  [31m>[0m [90m2598[0m  REQUIRE(warned->HasError());
+    [90m2599[0m  REQUIRE(warned->GetError().find("row order is not guaranteed") != string::npos);
+    [90m2600[0m  REQUIRE_NO_FAIL(
+    [90m2601[0m      con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 0"));
+false
+budget := 0
+kind := 3
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2598
+    [90m2595[0m  const string prefix = kind == 0 ? "" : kind == 2 ? "EXPLAIN (SQL) " : "EXPLAIN ";
+    [90m2596[0m  auto warned =
+    [90m2597[0m      con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 1");
+  [31m>[0m [90m2598[0m  REQUIRE(warned->HasError());
+    [90m2599[0m  REQUIRE(warned->GetError().find("row order is not guaranteed") != string::npos);
+    [90m2600[0m  REQUIRE_NO_FAIL(
+    [90m2601[0m      con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 0"));
+false
+budget := 1000000 (0xf4240)
+kind := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2598
+    [90m2595[0m  const string prefix = kind == 0 ? "" : kind == 2 ? "EXPLAIN (SQL) " : "EXPLAIN ";
+    [90m2596[0m  auto warned =
+    [90m2597[0m      con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 1");
+  [31m>[0m [90m2598[0m  REQUIRE(warned->HasError());
+    [90m2599[0m  REQUIRE(warned->GetError().find("row order is not guaranteed") != string::npos);
+    [90m2600[0m  REQUIRE_NO_FAIL(
+    [90m2601[0m      con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 0"));
+false
+budget := 1000000 (0xf4240)
+kind := 3
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/10] (0%): CBO paired top key plans own fresh producer and receiver state
+[1/10] (10%): CBO paired top key plans own fresh producer and receiver state took 0.033s
+[2/10] (20%): CBO scan snapshot state isolation preserves required predicates took 0.027s
+[3/10] (30%): CBO scan snapshot state isolation preserves nulls first rows took 0.048s
+[4/10] (40%): CBO rejects top key plans without a matching complete upper region took 0.408s
+[5/10] (50%): CBO native TopN snapshots rebuild independent executable boundaries took 0.057s
+[6/10] (60%): CBO fixed TopKey native key and source matrix matches an unpruned oracle took 7.287s
+[7/10] (70%): CBO fixed roots isolate multiple TopKey pairs over separate scan occurrences took 0.395s
+[8/10] (80%): CBO rooted TopKey rule retains the unpruned alternative without runtime state took 0.422s
+[9/10] (90%): CBO grouped unordered LIMIT retains fallback and generates a complete paired alternative took 0.191s
+[10/10] (100%): CBO logical-only explain retains selected unordered OFFSET diagnostics took 0.198s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO fixed TopKey native key and source matrix matches an unpruned oracle","cpp:duckdb_tests:CBO fixed roots isolate multiple TopKey pairs over separate scan occurrences","cpp:duckdb_tests:CBO grouped unordered LIMIT retains fallback and generates a complete paired alternative","cpp:duckdb_tests:CBO logical-only explain retains selected unordered OFFSET diagnostics","cpp:duckdb_tests:CBO native TopN snapshots rebuild independent executable boundaries","cpp:duckdb_tests:CBO paired top key plans own fresh producer and receiver state","cpp:duckdb_tests:CBO rejects top key plans without a matching complete upper region","cpp:duckdb_tests:CBO rooted TopKey rule retains the unpruned alternative without runtime state","cpp:duckdb_tests:CBO scan snapshot state isolation preserves nulls first rows","cpp:duckdb_tests:CBO scan snapshot state isolation preserves required predicates"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 35 passed, 1 failed, 0 skipped in 16s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO logical-only explain retains selected unordered OFFSET diagnostics"'

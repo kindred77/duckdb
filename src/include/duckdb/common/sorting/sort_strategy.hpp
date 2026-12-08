@@ -15,6 +15,19 @@ namespace duckdb {
 class ParallelHyperLogLogLocalState;
 class TupleDataCollection;
 
+enum class SortStrategyKind : uint8_t { NATURAL, HASHED, FULL, TOP_N };
+
+struct SortStrategyDescription {
+	SortStrategyKind kind = SortStrategyKind::NATURAL;
+	bool partitioned = false;
+	idx_t grouping_width = 0;
+	bool variable_grouping = false;
+	idx_t key_width = 0;
+	idx_t payload_width = 0;
+	bool variable_sort = false;
+	idx_t retained_rows = 0;
+};
+
 class SortStrategy {
 public:
 	using Types = vector<LogicalType>;
@@ -25,8 +38,8 @@ public:
 	                                        const vector<BoundOrderByNode> &order_bys, const Types &payload_types,
 	                                        const vector<unique_ptr<BaseStatistics>> &partitions_stats,
 	                                        const OperatorPartitionInfo &partition_info, idx_t estimated_cardinality,
-	                                        bool require_payload = false,
-	                                        optional_idx partition_limit = optional_idx());
+	                                        bool require_payload = false, optional_idx partition_limit = optional_idx(),
+	                                        optional_ptr<SortStrategyDescription> description = nullptr);
 
 	explicit SortStrategy(const Types &input_types, optional_idx partition_limit = optional_idx());
 	virtual ~SortStrategy() = default;

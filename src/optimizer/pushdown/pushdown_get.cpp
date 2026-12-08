@@ -92,6 +92,9 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_GET);
 	auto &get = op->Cast<LogicalGet>();
+	if (get.extra_info.sample_options) {
+		return FinishPushdown(std::move(op));
+	}
 
 	for (auto &filter : filters) {
 		NormalizeColumnRefAliases(filter->filter, get);

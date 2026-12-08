@@ -123,6 +123,7 @@ bool NativeRuleSearch::ApplyRule(GroupId group, RuleId rule_id) {
 	vector<NativeCandidateEmitter::Candidate> staged;
 	vector<vector<idx_t>> completed_bindings;
 	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
+	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
 	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS;
 	auto result =
 	    NativeRuleAdapter::EnumerateBindings(memo, group, rule.pattern, budget, [&](const MemoBinding &binding) {

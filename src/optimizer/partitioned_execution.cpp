@@ -20,6 +20,23 @@ PartitionedExecution::PartitionedExecution(Optimizer &optimizer_p, unique_ptr<Lo
       num_threads(TaskScheduler::GetScheduler(optimizer.context).NumberOfThreads()) {
 }
 
+bool PartitionedExecution::CanPartitionWindow(const LogicalWindow &window) {
+	if (window.expressions.empty() || window.expressions[0]->GetExpressionClass() != ExpressionClass::BOUND_WINDOW) {
+		return false;
+	}
+	const auto &first = window.expressions[0]->Cast<BoundWindowExpression>();
+	if (first.Partitions().empty()) {
+		return false;
+	}
+	for (idx_t i = 1; i < window.expressions.size(); i++) {
+		if (window.expressions[i]->GetExpressionClass() != ExpressionClass::BOUND_WINDOW ||
+		    !first.PartitionsAreEquivalent(window.expressions[i]->Cast<BoundWindowExpression>())) {
+			return false;
+		}
+	}
+	return true;
+}
+
 struct PartitionedExecutionConfig {
 	//! Maximum number of columns to try to use for splitting ranges
 	static constexpr idx_t MAXIMUM_COLUMNS = 3;
@@ -52,9 +69,10 @@ static bool PartitionedExecutionGetColumns(LogicalOperator &op, vector<Partition
 		if (agg.grouping_sets.size() > 1 || !agg.grouping_functions.empty() || agg.groups.empty()) {
 			return false; // Only regular grouped aggregations
 		}
-		for (auto &group : agg.groups) {
+		for (idx_t group_index = 0; group_index < agg.groups.size(); group_index++) {
+			auto &group = agg.groups[group_index];
 			if (group->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				columns.emplace_back(columns.size(), *group); // We can partition on any colref
+				columns.emplace_back(group_index, *group); // We can partition on any colref
 			}
 		}
 		return true;
@@ -70,15 +88,13 @@ static bool PartitionedExecutionGetColumns(LogicalOperator &op, vector<Partition
 		return true;
 	}
 	case LogicalOperatorType::LOGICAL_WINDOW: {
-		const auto &expr = op.expressions[0]->Cast<BoundWindowExpression>();
-		for (idx_t expr_idx = 1; expr_idx < op.expressions.size(); expr_idx++) {
-			if (!expr.PartitionsAreEquivalent(op.expressions[expr_idx]->Cast<BoundWindowExpression>())) {
-				return false;
-			}
+		if (!PartitionedExecution::CanPartitionWindow(op.Cast<LogicalWindow>())) {
+			return false;
 		}
-		for (auto &partition : expr.Partitions()) {
-			if (partition->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				columns.emplace_back(columns.size(), *partition);
+		const auto &partitions = op.expressions[0]->Cast<BoundWindowExpression>().Partitions();
+		for (idx_t i = 0; i < partitions.size(); i++) {
+			if (partitions[i]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				columns.emplace_back(i, *partitions[i]);
 			}
 		}
 		return true;
@@ -503,7 +519,14 @@ void PartitionedExecutionSplitPipeline(Optimizer &optimizer, unique_ptr<LogicalO
 
 		// Create filter operator
 		unique_ptr<LogicalOperator> filter = make_uniq<LogicalFilter>();
-		const auto &column = copy_columns[columns[range_col_idx].original_idx];
+		auto selected =
+		    std::find_if(copy_columns.begin(), copy_columns.end(), [&](const PartitionedExecutionColumn &col) {
+			    return col.original_idx == columns[range_col_idx].original_idx;
+		    });
+		if (selected == copy_columns.end()) {
+			throw InternalException("PartitionedExecutionSplitPipeline lost the range column");
+		}
+		const auto &column = *selected;
 
 		// Create lower bound filter
 		if (!range.min.IsNull()) {
@@ -626,14 +649,25 @@ OrderPartitionInfo PartitionedExecution::GetOrderPartitions(LogicalOperator &op,
 	if (op.type != LogicalOperatorType::LOGICAL_ORDER_BY) {
 		return {};
 	}
+	return GetRangePartitions(op, checkpoint);
+}
+
+OrderPartitionInfo PartitionedExecution::GetRangePartitions(LogicalOperator &op,
+                                                            const std::function<void()> &checkpoint) {
+	if (op.type != LogicalOperatorType::LOGICAL_ORDER_BY &&
+	    op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+	    op.type != LogicalOperatorType::LOGICAL_WINDOW) {
+		return {};
+	}
 	auto info = GetSplitInfo(op, checkpoint);
 	if (!info) {
 		return {};
 	}
-	if (op.Cast<LogicalOrder>().orders[0].type == OrderType::DESCENDING) {
+	if (info->columns[info->range_col_idx].order_type == OrderType::DESCENDING) {
 		std::reverse(info->ranges.begin(), info->ranges.end());
 	}
 	OrderPartitionInfo result;
+	result.key_index = info->columns[info->range_col_idx].original_idx;
 	for (auto &range : info->ranges) {
 		if (checkpoint) {
 			checkpoint();

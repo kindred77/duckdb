@@ -1,3 +1,4 @@
+#include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
@@ -238,28 +239,54 @@ void ReplaceRangeKey(const WindowBoundary boundary, unique_ptr<Expression> &expr
 
 }; // namespace
 
-PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
-	D_ASSERT(op.children.size() == 1);
-
-	//	Extract the UCCs for simplifications
-	auto &child = *op.children[0];
-	const auto uccs = ApplyFunctionalDependencies::GetUniqueColumnCombinations(child);
-	const auto bindings = child.GetColumnBindings();
-
-	op.estimated_cardinality = op.EstimateCardinality(context);
-	reference<PhysicalOperator> plan = CreatePlanRecursive(child);
-#ifdef DEBUG
-	for (auto &expr : op.expressions) {
-		D_ASSERT(expr->IsWindow());
+NativeWindowPlan NativeWindowPlan::Copy() const {
+	NativeWindowPlan result;
+	result.child_types = child_types;
+	result.input_types = input_types;
+	result.output_types = output_types;
+	result.partition_limit = partition_limit;
+	for (auto &expression : hoisted) {
+		result.hoisted.push_back(expression->Copy());
 	}
-#endif
+	for (auto &group : groups) {
+		NativeWindowGroup copy;
+		copy.mode = group.mode;
+		copy.partition_columns = group.partition_columns;
+		copy.types = group.types;
+		for (auto &expression : group.expressions) {
+			copy.expressions.push_back(expression->Copy());
+		}
+		result.groups.push_back(std::move(copy));
+	}
+	for (auto &expression : projection) {
+		result.projection.push_back(expression->Copy());
+	}
+	return result;
+}
 
-	op.estimated_cardinality = op.EstimateCardinality(context);
-
+NativeWindowPlan CreateNativeWindowPlan(ClientContext &context, LogicalWindow &op,
+                                        const vector<column_binding_set_t> &uccs, const vector<ColumnBinding> &bindings,
+                                        bool single_source, const NativeWindowPartitionCheck &partition_check) {
 	// Slice types
 	auto types = op.types;
 	const auto input_width = types.size() - op.expressions.size();
 	types.resize(input_width);
+	NativeWindowPlan result;
+	result.child_types = types;
+	result.output_types = op.types;
+	result.partition_limit = op.partition_limit;
+	if (bindings.size() != input_width) {
+		throw InternalException("Native Window input binding layout mismatch");
+	}
+	auto check_partition = [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &columns) {
+		for (auto &expression : partitions) {
+			if (expression->GetExpressionType() != ExpressionType::BOUND_REF ||
+			    expression->Cast<BoundReferenceExpression>().Index() >= input_width) {
+				return false;
+			}
+		}
+		return partition_check && partition_check(partitions, columns);
+	};
 
 	//	Evaluate volatile keys exactly once per row by projecting them below the window operators
 	vector<unique_ptr<Expression>> hoisted;
@@ -280,25 +307,17 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 			HoistVolatileKey(order.expression, input_width, hoisted);
 		}
 	}
-	if (!hoisted.empty()) {
-		vector<unique_ptr<Expression>> select_list;
-		for (idx_t i = 0; i < input_width; ++i) {
-			select_list.emplace_back(make_uniq<BoundReferenceExpression>(types[i], i));
-		}
-		for (auto &key : hoisted) {
-			types.emplace_back(key->GetReturnType());
-			select_list.emplace_back(std::move(key));
-		}
-		auto &proj = Make<PhysicalProjection>(types, std::move(select_list), op.estimated_cardinality);
-		proj.children.push_back(plan);
-		plan = proj;
+	for (auto &key : hoisted) {
+		types.emplace_back(key->GetReturnType());
 	}
+	result.hoisted = std::move(hoisted);
 	const auto input_types = types;
+	result.input_types = input_types;
 
 	// Identify streaming windows, partitioned windows and degenerate frames (0,1)
 	using Columns = vector<column_t>;
 	const bool enable_optimizer = Settings::Get<EnableOptimizerSetting>(context);
-	const bool can_stream = enable_optimizer && (plan.get().GetSources().size() == 1);
+	const bool can_stream = enable_optimizer && single_source;
 	vector<idx_t> blocking_windows;
 	vector<idx_t> streaming_windows;
 	vector<idx_t> partitioned_windows;
@@ -311,8 +330,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 			degenerate_frames.emplace_back(expr_idx);
 		} else if (can_stream && PhysicalStreamingWindow::IsStreamingFunction(context, wexpr)) {
 			streaming_windows.push_back(expr_idx);
-		} else if (!wexpr.Partitions().empty() &&
-		           HasSingleValuePartitions(context, wexpr.Partitions(), plan, partition_columns)) {
+		} else if (!wexpr.Partitions().empty() && check_partition(wexpr.Partitions(), partition_columns)) {
 			partitioned_windows.push_back(expr_idx);
 		} else {
 			blocking_windows.push_back(expr_idx);
@@ -423,35 +441,24 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 		window_expressions.emplace_back(std::move(matching));
 	}
 
-	// Build the window operators
+	// Freeze the groups before constructing any physical operator.
 	for (idx_t i = 0; i < window_expressions.size(); ++i) {
-		// Extract the matching expressions
 		const auto &matching = window_expressions[i];
-		vector<unique_ptr<Expression>> select_list;
+		NativeWindowGroup group;
 		for (const auto &expr_idx : matching) {
-			select_list.emplace_back(std::move(op.expressions[expr_idx]));
+			group.expressions.emplace_back(std::move(op.expressions[expr_idx]));
 			types.emplace_back(op.types[input_width + expr_idx]);
 		}
-
-		// Chain the new window operator on top of the plan
+		group.types = types;
 		if (i >= special_count) {
-			auto &window = Make<PhysicalWindow>(context, types, std::move(select_list), op.estimated_cardinality,
-			                                    op.partition_limit);
-			window.children.push_back(plan);
-			plan = window;
+			group.mode = NativeWindowMode::BLOCKING;
 		} else if (has_streaming) {
-			auto &window = Make<PhysicalStreamingWindow>(types, std::move(select_list), op.estimated_cardinality,
-			                                             op.partition_limit);
-			window.children.push_back(plan);
-			plan = window;
+			group.mode = NativeWindowMode::STREAMING;
 		} else {
-			const auto expr_idx = matching[0];
-			auto &partitions = partitioned_columns[expr_idx];
-			auto &window = Make<PhysicalWindow>(context, types, std::move(select_list), op.estimated_cardinality,
-			                                    std::move(partitions), op.partition_limit);
-			window.children.push_back(plan);
-			plan = window;
+			group.mode = NativeWindowMode::PARTITIONED;
+			group.partition_columns = std::move(partitioned_columns[matching[0]]);
 		}
+		result.groups.emplace_back(std::move(group));
 	}
 
 	// Put everything back into place if it moved
@@ -471,11 +478,94 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 		select_list[input_width + expr_idx] = binder.BindScalarWindowFunction(wexpr, input_types);
 	}
 
-	auto &proj = Make<PhysicalProjection>(op.types, std::move(select_list), op.estimated_cardinality);
-	proj.children.push_back(plan);
-	plan = proj;
+	result.projection = std::move(select_list);
+	return result;
+}
 
-	return plan;
+PhysicalOperator &BuildNativeWindowPlan(ClientContext &context, PhysicalPlanGenerator &generator,
+                                        PhysicalOperator &child, NativeWindowPlan recipe, idx_t estimated_cardinality) {
+	if (child.GetTypes().size() != recipe.child_types.size() ||
+	    recipe.projection.size() != recipe.output_types.size()) {
+		throw InternalException("Native Window recipe layout mismatch");
+	}
+	for (idx_t i = 0; i < recipe.child_types.size(); i++) {
+		if (!child.GetTypes()[i].EqualsIncludingCollation(recipe.child_types[i])) {
+			throw InternalException("Native Window recipe input type mismatch");
+		}
+	}
+	reference<PhysicalOperator> plan(child);
+	if (!recipe.hoisted.empty()) {
+		vector<unique_ptr<Expression>> select_list;
+		for (idx_t i = 0; i < recipe.child_types.size(); i++) {
+			select_list.push_back(make_uniq<BoundReferenceExpression>(recipe.child_types[i], i));
+		}
+		for (auto &key : recipe.hoisted) {
+			select_list.push_back(std::move(key));
+		}
+		auto &projection =
+		    generator.Make<PhysicalProjection>(recipe.input_types, std::move(select_list), estimated_cardinality);
+		projection.children.push_back(plan);
+		plan = projection;
+	}
+	auto &input = plan.get();
+	const bool has_streaming =
+	    std::any_of(recipe.groups.begin(), recipe.groups.end(),
+	                [](const NativeWindowGroup &group) { return group.mode == NativeWindowMode::STREAMING; });
+	if (has_streaming && (!Settings::Get<EnableOptimizerSetting>(context) || input.GetSources().size() != 1)) {
+		throw InternalException("Selected native Window streaming source proof is no longer legal");
+	}
+	for (auto &group : recipe.groups) {
+		context.InterruptCheck();
+		if (group.expressions.empty()) {
+			throw InternalException("Empty native Window recipe group");
+		}
+		if (group.mode == NativeWindowMode::PARTITIONED) {
+			vector<column_t> columns;
+			auto &expression = group.expressions[0]->Cast<BoundWindowExpression>();
+			if (!PhysicalPlanGenerator::HasSingleValuePartitions(context, expression.Partitions(), input, columns) ||
+			    columns != group.partition_columns) {
+				throw InternalException("Selected native Window partition proof is no longer legal");
+			}
+			auto &window = generator.Make<PhysicalWindow>(context, group.types, std::move(group.expressions),
+			                                              estimated_cardinality, std::move(group.partition_columns),
+			                                              recipe.partition_limit);
+			window.children.push_back(plan);
+			plan = window;
+		} else if (group.mode == NativeWindowMode::STREAMING) {
+			auto &window = generator.Make<PhysicalStreamingWindow>(group.types, std::move(group.expressions),
+			                                                       estimated_cardinality, recipe.partition_limit);
+			window.children.push_back(plan);
+			plan = window;
+		} else if (group.mode == NativeWindowMode::BLOCKING) {
+			auto &window = generator.Make<PhysicalWindow>(context, group.types, std::move(group.expressions),
+			                                              estimated_cardinality, recipe.partition_limit);
+			window.children.push_back(plan);
+			plan = window;
+		} else {
+			throw InternalException("Invalid native Window recipe mode");
+		}
+	}
+	auto &projection =
+	    generator.Make<PhysicalProjection>(recipe.output_types, std::move(recipe.projection), estimated_cardinality);
+	projection.children.push_back(plan);
+	return projection;
+}
+
+PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
+	D_ASSERT(op.children.size() == 1);
+	auto &child = *op.children[0];
+	const auto uccs = ApplyFunctionalDependencies::GetUniqueColumnCombinations(child);
+	const auto bindings = child.GetColumnBindings();
+	op.estimated_cardinality = op.EstimateCardinality(context);
+	auto &plan = CreatePlanRecursive(child);
+	op.estimated_cardinality = op.EstimateCardinality(context);
+	const bool single_source = Settings::Get<EnableOptimizerSetting>(context) && plan.GetSources().size() == 1;
+	auto recipe =
+	    CreateNativeWindowPlan(context, op, uccs, bindings, single_source,
+	                           [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &columns) {
+		                           return HasSingleValuePartitions(context, partitions, plan, columns);
+	                           });
+	return BuildNativeWindowPlan(context, *this, plan, std::move(recipe), op.estimated_cardinality);
 }
 
 } // namespace duckdb

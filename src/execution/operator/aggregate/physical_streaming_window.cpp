@@ -190,6 +190,10 @@ StreamingWindowGlobalState::StreamingWindowGlobalState(ClientContext &client) {
 	local_state = make_uniq<StreamingWindowState>(client);
 }
 
+idx_t PhysicalStreamingWindow::GetMaxBufferSize() {
+	return idx_t(StreamingWindowState::MAX_BUFFER);
+}
+
 bool PhysicalStreamingWindow::IsStreamingFunction(ClientContext &client, BoundWindowExpression &wexpr) {
 	if (!wexpr.Partitions().empty() || !wexpr.OrderBy().empty() || !wexpr.ArgOrders().empty() ||
 	    wexpr.WindowExclude() != WindowExcludeMode::NO_OTHER) {

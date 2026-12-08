@@ -48,7 +48,8 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		return limit.limit_val.GetConstantValue() <= std::numeric_limits<idx_t>::max() - offset;
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, 100000, 1000);
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                100000, 1000);
 		if (!fragment) {
 			return;
 		}
@@ -88,6 +89,26 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(rule));
+	for (auto type : {LogicalOperatorType::LOGICAL_TOP_N, LogicalOperatorType::LOGICAL_LIMIT}) {
+		NativeRuleDefinition top_key;
+		top_key.name = type == LogicalOperatorType::LOGICAL_TOP_N ? "group_by_top_key" : "grouped_limit_to_top_key";
+		top_key.category = NativeRuleClass::EXPLORE;
+		top_key.dependency = NativeRuleDependency::BINDING_REGION;
+		top_key.option = OptimizerType::GROUP_BY_TOP_KEY;
+		top_key.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateProjectionAggregatePattern()});
+		top_key.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+			return !context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation();
+		};
+		top_key.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+			vector<idx_t> mapping;
+			auto candidate = NativeCandidatePlan::CreateTopKeyRewrite(context.memo, binding, context.budget,
+			                                                          context.optimizer.binder, mapping);
+			if (candidate) {
+				emit.EmitPlanCandidate(std::move(*candidate), std::move(mapping));
+			}
+		};
+		registry.RegisterRule(std::move(top_key));
+	}
 }
 
 } // namespace duckdb

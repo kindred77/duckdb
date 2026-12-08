@@ -1,6 +1,7 @@
 add_library_unity(
   duckdb_physical_plan
   OBJECT
+  native_plan_scope.cpp
   native_physical_plan_builder.cpp
   plan_aggregate.cpp
   plan_any_join.cpp

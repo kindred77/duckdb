@@ -15,6 +15,8 @@
 
 namespace duckdb {
 class Optimizer;
+class ClientContext;
+class LogicalTopN;
 class LogicalCTERef;
 class LogicalAggregate;
 class FilterTargetCacheState;
@@ -51,6 +53,11 @@ public:
 	                                     vector<PushdownFilterTarget> &targets,
 	                                     EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
 	                                     bool cross_secure_views = false);
+
+	//! Only verified TopN/aggregate/TopKey pairs may cross their own pruning occurrences.
+	static void GetTopNFilterTargets(ClientContext &context, LogicalTopN &op,
+	                                 const vector<JoinFilterPushdownColumn> &columns,
+	                                 vector<PushdownFilterTarget> &targets);
 
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op);
 

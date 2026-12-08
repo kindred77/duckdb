@@ -60,6 +60,11 @@ public:
 	PropagateExpressionStatistics(unique_ptr<Expression> &expr,
 	                              column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics);
 
+	//! Propagate one owned aggregate/Window node using supplied child metadata, without visiting its child.
+	void PropagateOperatorExpressions(LogicalOperator &node,
+	                                  column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics,
+	                                  unique_ptr<NodeStatistics> child_statistics);
+
 	column_binding_map_t<unique_ptr<BaseStatistics>> GetStatisticsMap() {
 		return std::move(statistics_map);
 	}
@@ -119,6 +124,7 @@ private:
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalLimit &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalOrder &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalWindow &op, unique_ptr<LogicalOperator> &node_ptr);
+	void PropagateWindowExpressions(LogicalWindow &window);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalUnnest &op, unique_ptr<LogicalOperator> &node_ptr);
 
 	unique_ptr<NodeStatistics> PropagateChildren(LogicalOperator &node, unique_ptr<LogicalOperator> &node_ptr);

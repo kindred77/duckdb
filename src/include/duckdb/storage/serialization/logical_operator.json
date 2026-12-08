@@ -243,6 +243,12 @@
         "name": "unpruned_offset",
         "type": "optional_idx",
         "default": "optional_idx()"
+      },
+      {
+        "id": 204,
+        "name": "warn_unordered_offset",
+        "type": "bool",
+        "default": "false"
       }
     ],
     "constructor": [

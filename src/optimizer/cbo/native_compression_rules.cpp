@@ -59,7 +59,7 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 			statistics_map_t statistics_map;
 			NativeStatisticsProvider statistics(context.optimizer.context, context.memo, context.budget);
 			auto fragment = NativeRuleFragment::CopyBinding(
-			    context.memo, binding, context.budget, 64, 64, false,
+			    context.memo, binding, context.budget, context.optimizer.binder, 64, 64, false,
 			    [&](const MemoBinding &node, unique_ptr<LogicalOperator> &logical, const vector<idx_t> &positions) {
 				    auto view = statistics.GetGroupStatistics(node.group);
 				    auto bindings = logical->GetColumnBindings();

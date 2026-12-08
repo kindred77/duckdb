@@ -194,3 +194,229 @@ TEST_CASE("CBO native single value batches are independent of hash distribution"
 	derived.single_value_partitions = {2};
 	REQUIRE_THROWS_WITH(derived.Validate(LocalTopology()), Catch::Contains("partition"));
 }
+
+TEST_CASE("CBO single physical source proof is independent of distribution and workers", "[cbo][cbo_single_source]") {
+	auto derived = PropertyInput();
+	derived.distribution.type = DistributionType::SINGLE;
+	derived.distribution.placements = {0};
+	RequiredProperties required;
+	auto unconstrained = required;
+	required.single_source = true;
+	CHECK_FALSE(required == unconstrained);
+	CHECK_FALSE(derived.Satisfies(required, LocalTopology {1, 1}));
+	CHECK_FALSE(derived.Satisfies(required, LocalTopology {1, 8}));
+	derived.single_source = true;
+	REQUIRE(derived.Satisfies(required, LocalTopology {1, 8}));
+	derived.single_source = false;
+	required.order.keys = {PropertyOrder()};
+	EnforcerCapabilities capabilities;
+	capabilities.sort = true;
+	REQUIRE_FALSE(EnforceProperties(required, derived, LocalTopology(), capabilities).feasible);
+	capabilities.sort_single_source = true;
+	auto sorted = EnforceProperties(required, derived, LocalTopology(), capabilities);
+	REQUIRE(sorted.feasible);
+	REQUIRE(sorted.properties.single_source);
+	REQUIRE(sorted.enforcers == vector<PropertyEnforcer> {PropertyEnforcer::SORT});
+}
+
+TEST_CASE("CBO partition source capabilities retain identity and stop at enforcers",
+          "[cbo][cbo_window_partition_source]") {
+	auto source = PropertyInput();
+	source.partition_source.source = optional_idx(17);
+	source.partition_source.columns = {optional_idx(0), optional_idx(1)};
+	auto other = source;
+	other.partition_source.columns = {optional_idx(1), optional_idx(0)};
+	REQUIRE_FALSE(source == other);
+	other = source;
+	other.partition_source.source = optional_idx(18);
+	REQUIRE_FALSE(source == other);
+	RequiredProperties required;
+	required.order.keys = {PropertyOrder()};
+	EnforcerCapabilities capabilities;
+	capabilities.sort = true;
+	auto sorted = EnforceProperties(required, source, LocalTopology(), capabilities);
+	REQUIRE(sorted.feasible);
+	REQUIRE_FALSE(sorted.properties.partition_source.source.IsValid());
+	required.order.keys.clear();
+	required.rewindability.replay = true;
+	capabilities.materialize = true;
+	auto materialized = EnforceProperties(required, source, LocalTopology(), capabilities);
+	REQUIRE(materialized.feasible);
+	REQUIRE_FALSE(materialized.properties.partition_source.source.IsValid());
+	source.partition_source.source.SetInvalid();
+	REQUIRE_THROWS_WITH(source.Validate(LocalTopology()), Catch::Contains("partition source"));
+}
+
+TEST_CASE("Native source requirements are independent and enforcers declare new facts",
+          "[cbo][cbo_source_properties]") {
+	auto derived = PropertyInput();
+	derived.single_source = true;
+	RequiredProperties batch;
+	batch.source_batch_index = true;
+	RequiredProperties preserve;
+	preserve.preserve_source_order = true;
+	REQUIRE_FALSE(batch == RequiredProperties());
+	REQUIRE_FALSE(preserve == RequiredProperties());
+	REQUIRE_FALSE(batch == preserve);
+	REQUIRE_FALSE(derived.Satisfies(batch, LocalTopology()));
+	REQUIRE_FALSE(derived.Satisfies(preserve, LocalTopology()));
+	derived.single_source = false;
+	derived.source_batch_index = true;
+	derived.preserve_source_order = true;
+	derived.native_source_order = OrderPreservationType::FIXED_ORDER;
+	REQUIRE(derived.Satisfies(batch, LocalTopology {1, 8}));
+	REQUIRE(derived.Satisfies(preserve, LocalTopology {1, 8}));
+	auto other = derived;
+	other.native_source_order = OrderPreservationType::INSERTION_ORDER;
+	REQUIRE_FALSE(other == derived);
+	other = derived;
+	other.source_batch_index = false;
+	REQUIRE_FALSE(other == derived);
+	other = derived;
+	other.preserve_source_order = false;
+	REQUIRE_FALSE(other == derived);
+	RequiredProperties ordered;
+	ordered.order.keys = {PropertyOrder()};
+	EnforcerCapabilities caps;
+	caps.sort = true;
+	auto sorted = EnforceProperties(ordered, derived, LocalTopology(), caps);
+	REQUIRE(sorted.feasible);
+	REQUIRE_FALSE(sorted.properties.source_batch_index);
+	REQUIRE_FALSE(sorted.properties.preserve_source_order);
+	REQUIRE_FALSE(sorted.properties.native_source_order);
+	ordered.source_batch_index = true;
+	ordered.preserve_source_order = true;
+	REQUIRE_FALSE(EnforceProperties(ordered, derived, LocalTopology(), caps).feasible);
+	caps.sort_source_batch_index = true;
+	caps.sort_preserve_source_order = true;
+	caps.sort_native_source_order = OrderPreservationType::FIXED_ORDER;
+	sorted = EnforceProperties(ordered, PropertyInput(), LocalTopology(), caps);
+	REQUIRE(sorted.feasible);
+	REQUIRE(sorted.properties.source_batch_index);
+	REQUIRE(sorted.properties.preserve_source_order);
+	REQUIRE(*sorted.properties.native_source_order == OrderPreservationType::FIXED_ORDER);
+	RequiredProperties rewind;
+	rewind.rewindability.replay = true;
+	caps.materialize = true;
+	auto materialized = EnforceProperties(rewind, derived, LocalTopology(), caps);
+	REQUIRE(materialized.feasible);
+	REQUIRE_FALSE(materialized.properties.source_batch_index);
+	REQUIRE_FALSE(materialized.properties.preserve_source_order);
+	REQUIRE_FALSE(materialized.properties.native_source_order);
+}
+
+TEST_CASE("Exact native source order requirements reject unknown and different classifications",
+          "[cbo][cbo_source_properties]") {
+	RequiredProperties required;
+	required.native_source_order = OrderPreservationType::FIXED_ORDER;
+	REQUIRE_FALSE(required == RequiredProperties());
+	auto derived = PropertyInput();
+	REQUIRE_FALSE(derived.Satisfies(required, LocalTopology()));
+	derived.native_source_order = OrderPreservationType::INSERTION_ORDER;
+	derived.preserve_source_order = true;
+	REQUIRE_FALSE(derived.Satisfies(required, LocalTopology()));
+	derived.native_source_order = OrderPreservationType::FIXED_ORDER;
+	REQUIRE(derived.Satisfies(required, LocalTopology()));
+	required.native_source_order = OrderPreservationType::NO_ORDER;
+	REQUIRE_FALSE(derived.Satisfies(required, LocalTopology()));
+	derived.native_source_order = OrderPreservationType::NO_ORDER;
+	REQUIRE(derived.Satisfies(required, LocalTopology()));
+}
+
+TEST_CASE("Exact negative source requirements need declarations and enforcers replace them",
+          "[cbo][cbo_source_exact]") {
+	auto unknown = PropertyInput();
+	RequiredProperties batch;
+	batch.native_source_batch_index = false;
+	RequiredProperties multiple;
+	multiple.native_single_source = false;
+	REQUIRE_FALSE(unknown.Satisfies(batch, LocalTopology()));
+	REQUIRE_FALSE(unknown.Satisfies(multiple, LocalTopology()));
+	REQUIRE_FALSE(batch == RequiredProperties());
+	REQUIRE_FALSE(multiple == RequiredProperties());
+	REQUIRE_FALSE(batch == multiple);
+	auto known = unknown;
+	known.native_source_batch_index = false;
+	known.native_single_source = false;
+	REQUIRE_FALSE(known == unknown);
+	REQUIRE(known.Satisfies(batch, LocalTopology()));
+	REQUIRE(known.Satisfies(multiple, LocalTopology()));
+	known.source_batch_index = true;
+	known.native_source_batch_index = true;
+	known.single_source = true;
+	known.native_single_source = true;
+	REQUIRE_FALSE(known.Satisfies(batch, LocalTopology()));
+	REQUIRE_FALSE(known.Satisfies(multiple, LocalTopology()));
+	batch.native_source_batch_index = true;
+	multiple.native_single_source = true;
+	REQUIRE(known.Satisfies(batch, LocalTopology()));
+	REQUIRE(known.Satisfies(multiple, LocalTopology()));
+	auto positive = unknown;
+	positive.source_batch_index = true;
+	positive.single_source = true;
+	REQUIRE(positive.Satisfies(batch, LocalTopology()));
+	REQUIRE(positive.Satisfies(multiple, LocalTopology()));
+	auto invalid = known;
+	invalid.native_source_batch_index = false;
+	REQUIRE_THROWS(invalid.Validate(LocalTopology()));
+	invalid = known;
+	invalid.native_single_source = false;
+	REQUIRE_THROWS(invalid.Validate(LocalTopology()));
+	RequiredProperties ordered;
+	ordered.order.keys = {PropertyOrder()};
+	EnforcerCapabilities caps;
+	caps.sort = true;
+	auto sorted = EnforceProperties(ordered, known, LocalTopology(), caps);
+	REQUIRE(sorted.feasible);
+	REQUIRE_FALSE(sorted.properties.native_source_batch_index);
+	REQUIRE_FALSE(sorted.properties.native_single_source);
+	ordered.native_source_batch_index = true;
+	ordered.native_single_source = true;
+	REQUIRE_FALSE(EnforceProperties(ordered, unknown, LocalTopology(), caps).feasible);
+	caps.sort_native_source_batch_index = true;
+	caps.sort_native_single_source = true;
+	sorted = EnforceProperties(ordered, unknown, LocalTopology(), caps);
+	REQUIRE(sorted.feasible);
+	REQUIRE(sorted.properties.source_batch_index);
+	REQUIRE(sorted.properties.single_source);
+	RequiredProperties rewind;
+	rewind.rewindability.replay = true;
+	rewind.native_source_batch_index = false;
+	rewind.native_single_source = true;
+	caps.materialize = true;
+	REQUIRE_FALSE(EnforceProperties(rewind, known, LocalTopology(), caps).feasible);
+	caps.materialize_native_source_batch_index = false;
+	caps.materialize_native_single_source = true;
+	auto materialized = EnforceProperties(rewind, known, LocalTopology(), caps);
+	REQUIRE(materialized.feasible);
+	REQUIRE_FALSE(*materialized.properties.native_source_batch_index);
+	REQUIRE(*materialized.properties.native_single_source);
+}
+
+TEST_CASE("Native sample scan input proof is independent and cannot survive enforcers",
+          "[cbo][cbo_sample_scan_input]") {
+	auto derived = PropertyInput();
+	RequiredProperties required;
+	required.sample_scan_input = true;
+	REQUIRE_FALSE(derived.Satisfies(required, LocalTopology()));
+	REQUIRE_FALSE(required == RequiredProperties());
+	auto plain = derived;
+	derived.sample_scan_input = true;
+	REQUIRE_FALSE(derived == plain);
+	REQUIRE(derived.Satisfies(required, LocalTopology()));
+	EnforcerCapabilities caps;
+	caps.sort = true;
+	caps.materialize = true;
+	RequiredProperties ordered;
+	ordered.order.keys = {PropertyOrder()};
+	auto sorted = EnforceProperties(ordered, derived, LocalTopology(), caps);
+	REQUIRE(sorted.feasible);
+	REQUIRE_FALSE(sorted.properties.sample_scan_input);
+	ordered.sample_scan_input = true;
+	REQUIRE_FALSE(EnforceProperties(ordered, derived, LocalTopology(), caps).feasible);
+	RequiredProperties replay;
+	replay.rewindability.replay = true;
+	auto materialized = EnforceProperties(replay, derived, LocalTopology(), caps);
+	REQUIRE(materialized.feasible);
+	REQUIRE_FALSE(materialized.properties.sample_scan_input);
+}

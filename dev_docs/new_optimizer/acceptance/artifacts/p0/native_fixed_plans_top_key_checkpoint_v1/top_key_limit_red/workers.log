@@ -1,0 +1,98 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_top_key_state]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO grouped unordered LIMIT retains fallback and generates a complete paired alternative
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2478
+    [90m2475[0m          REQUIRE(budget.GetConsumedWork() == 0);
+    [90m2476[0m      }
+    [90m2477[0m  } else {
+  [31m>[0m [90m2478[0m      REQUIRE(rules.GetCandidateRecords().size() == 1);
+    [90m2479[0m      auto &record = rules.GetCandidateRecords()[0];
+    [90m2480[0m      REQUIRE(record.source == source);
+    [90m2481[0m      REQUIRE(memo.ResolveGroup(record.target) == memo.ResolveGroup(group));
+0 == 1
+sql := "SELECT k,count(*) FROM cbo_top_key_source GROUP BY k LIMIT 3"
+mode := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2478
+    [90m2475[0m          REQUIRE(budget.GetConsumedWork() == 0);
+    [90m2476[0m      }
+    [90m2477[0m  } else {
+  [31m>[0m [90m2478[0m      REQUIRE(rules.GetCandidateRecords().size() == 1);
+    [90m2479[0m      auto &record = rules.GetCandidateRecords()[0];
+    [90m2480[0m      REQUIRE(record.source == source);
+    [90m2481[0m      REQUIRE(memo.ResolveGroup(record.target) == memo.ResolveGroup(group));
+0 == 1
+sql := "SELECT count(*) FROM cbo_top_key_source GROUP BY k LIMIT 3"
+mode := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2478
+    [90m2475[0m          REQUIRE(budget.GetConsumedWork() == 0);
+    [90m2476[0m      }
+    [90m2477[0m  } else {
+  [31m>[0m [90m2478[0m      REQUIRE(rules.GetCandidateRecords().size() == 1);
+    [90m2479[0m      auto &record = rules.GetCandidateRecords()[0];
+    [90m2480[0m      REQUIRE(record.source == source);
+    [90m2481[0m      REQUIRE(memo.ResolveGroup(record.target) == memo.ResolveGroup(group));
+0 == 1
+sql := "SELECT k AS key,count(*) n FROM cbo_top_key_source GROUP BY k LIMIT 3 OFFSET 0"
+mode := 2
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 3):
+
+[0/10] (0%): CBO paired top key plans own fresh producer and receiver state
+[1/10] (10%): CBO paired top key plans own fresh producer and receiver state took 0.033s
+[2/10] (20%): CBO scan snapshots do not retain a previous top key pruning boundary took 0.025s
+[3/10] (30%): CBO scan snapshot state isolation preserves required predicates took 0.026s
+[4/10] (40%): CBO scan snapshot state isolation preserves nulls first rows took 0.046s
+[5/10] (50%): CBO rejects top key plans without a matching complete upper region took 0.116s
+[6/10] (60%): CBO native TopN snapshots rebuild independent executable boundaries took 0.028s
+[7/10] (70%): CBO fixed TopKey native key and source matrix matches an unpruned oracle took 5.535s
+[8/10] (80%): CBO fixed roots isolate multiple TopKey pairs over separate scan occurrences took 0.177s
+[9/10] (90%): CBO rooted TopKey rule retains the unpruned alternative without runtime state took 0.400s
+[10/10] (100%): CBO grouped unordered LIMIT retains fallback and generates a complete paired alternative took 0.239s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO fixed TopKey native key and source matrix matches an unpruned oracle","cpp:duckdb_tests:CBO fixed roots isolate multiple TopKey pairs over separate scan occurrences","cpp:duckdb_tests:CBO grouped unordered LIMIT retains fallback and generates a complete paired alternative","cpp:duckdb_tests:CBO native TopN snapshots rebuild independent executable boundaries","cpp:duckdb_tests:CBO paired top key plans own fresh producer and receiver state","cpp:duckdb_tests:CBO rejects top key plans without a matching complete upper region","cpp:duckdb_tests:CBO rooted TopKey rule retains the unpruned alternative without runtime state","cpp:duckdb_tests:CBO scan snapshot state isolation preserves nulls first rows","cpp:duckdb_tests:CBO scan snapshot state isolation preserves required predicates","cpp:duckdb_tests:CBO scan snapshots do not retain a previous top key pruning boundary"'[0m
+
+.........................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO unordered grouped OFFSET warns at selected fixed construction and not in probes
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2546
+    [90m2543[0m  RandomEngine::Get(*con.context).SetSeed(123);
+    [90m2544[0m  REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+    [90m2545[0m  REQUIRE(RandomEngine::Get(*con.context).NextRandomInteger64() == expected_rng.NextRandomInteger64());
+  [31m>[0m [90m2546[0m  REQUIRE(rules.GetCandidateRecords().size() == 1);
+    [90m2547[0m  auto paired = memo.ExtractLogicalPlan(rules.GetCandidateRecords()[0].insertion.expression, *binder, budget);
+    [90m2548[0m  REQUIRE(FindLogicalTopKey(*paired).limit == 4);
+    [90m2549[0m  Memo selected;
+0 == 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO scan snapshots reject row-filtering dynamic state
+[1/10] (10%): CBO scan snapshots reject row-filtering dynamic state took 0.048s
+[2/10] (20%): CBO scan snapshots retain static optional pruning hints took 0.025s
+[3/10] (30%): CBO top key snapshots own parameters without live boundaries took 0.025s
+[4/10] (40%): CBO top key occurrences remain separate over the same memo child took 0.027s
+[5/10] (50%): CBO top key statistics do not treat key limit as a row or domain bound took 0.025s
+[6/10] (60%): CBO top key statistics preserve native column ranges and nullability took 0.233s
+[7/10] (70%): CBO top key snapshots reject malformed key and limit parameters took 0.239s
+[8/10] (80%): CBO top key imports retain atomic depth and node limits took 0.225s
+[9/10] (90%): Frozen TopN recipes validate modes parameters and planning scope took 0.462s
+[10/10] (100%): CBO unordered grouped OFFSET warns at selected fixed construction and not in probes took 0.051s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO scan snapshots reject row-filtering dynamic state","cpp:duckdb_tests:CBO scan snapshots retain static optional pruning hints","cpp:duckdb_tests:CBO top key imports retain atomic depth and node limits","cpp:duckdb_tests:CBO top key occurrences remain separate over the same memo child","cpp:duckdb_tests:CBO top key snapshots own parameters without live boundaries","cpp:duckdb_tests:CBO top key snapshots reject malformed key and limit parameters","cpp:duckdb_tests:CBO top key statistics do not treat key limit as a row or domain bound","cpp:duckdb_tests:CBO top key statistics preserve native column ranges and nullability","cpp:duckdb_tests:CBO unordered grouped OFFSET warns at selected fixed construction and not in probes","cpp:duckdb_tests:Frozen TopN recipes validate modes parameters and planning scope"'[0m
+
+......................... [ 50%]
+.................................................. [100%]
+❌ ran tests: 33 passed, 2 failed, 0 skipped in 13s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO grouped unordered LIMIT retains fallback and generates a complete paired alternative","cpp:duckdb_tests:CBO unordered grouped OFFSET warns at selected fixed construction and not in probes"'

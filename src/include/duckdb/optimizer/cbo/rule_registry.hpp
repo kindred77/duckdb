@@ -13,6 +13,8 @@ struct NativeRulePolicy;
 enum class NativeRuleDependency : uint8_t {
 	MEMO_VERSION,
 	BINDING_EXPRESSIONS,
+	//! Matched expressions and opaque input root types; input subtrees remain opaque.
+	BINDING_REGION,
 	//! Opaque children expose immutable layouts only; their expressions and estimates must not be inspected.
 	BINDING_LAYOUTS
 };

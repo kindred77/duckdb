@@ -359,6 +359,9 @@ static optional<RelationColumnStats>
 EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
                     const vector<vector<optional<TableColumnOrigin>>> &child_origins, idx_t column_index,
                     ColumnBinding binding) {
+	if (child_origins.size() != children.size()) {
+		return {};
+	}
 	DistinctCount total(0, DistinctCountSource::COMBINED);
 	DistinctCount current(0, DistinctCountSource::CARDINALITY);
 	for (idx_t child_index = 0; child_index < children.size(); child_index++) {
@@ -382,8 +385,10 @@ EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
 	return RelationColumnStats(binding, total, current, children[0].get().columns[column_index].name);
 }
 
-static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &setop,
-                                                        const vector<reference<const RelationStats>> &child_stats) {
+optional<RelationStats>
+RelationStatisticsHelper::ExtractSetOperationStats(LogicalSetOperation &setop,
+                                                   const vector<reference<const RelationStats>> &child_stats,
+                                                   const vector<vector<optional<TableColumnOrigin>>> &child_origins) {
 	if (child_stats.empty()) {
 		return {};
 	}
@@ -419,14 +424,6 @@ static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &set
 		break;
 	default:
 		return {};
-	}
-
-	vector<vector<optional<TableColumnOrigin>>> child_origins;
-	if (setop.type == LogicalOperatorType::LOGICAL_UNION && child_stats.size() > 1) {
-		child_origins.reserve(child_stats.size());
-		for (idx_t child_index = 0; child_index < child_stats.size(); child_index++) {
-			child_origins.push_back(ColumnOriginHelper::GetTableColumnOrigins(*setop.children[child_index]));
-		}
 	}
 
 	auto bindings = setop.GetColumnBindings();
@@ -475,6 +472,19 @@ static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &set
 	result.CapCurrentDomainsToCardinality();
 	result.Verify(bindings);
 	return result;
+}
+
+optional<RelationStats>
+RelationStatisticsHelper::ExtractSetOperationStats(LogicalSetOperation &setop,
+                                                   const vector<reference<const RelationStats>> &child_stats) {
+	vector<vector<optional<TableColumnOrigin>>> child_origins;
+	if (setop.type == LogicalOperatorType::LOGICAL_UNION && child_stats.size() > 1) {
+		child_origins.reserve(child_stats.size());
+		for (idx_t child_index = 0; child_index < child_stats.size(); child_index++) {
+			child_origins.push_back(ColumnOriginHelper::GetTableColumnOrigins(*setop.children[child_index]));
+		}
+	}
+	return ExtractSetOperationStats(setop, child_stats, child_origins);
 }
 
 RelationStats RelationStatisticsHelper::ExtractExplainStats(LogicalOperator &op) {
@@ -554,6 +564,8 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		}
 		return ExtractFilterStats(child_stats[0], op.expressions, child_bindings, get_bindings());
 	}
+	// TopKey keeps a conservative superset; its key limit bounds neither rows nor domains.
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		return child_stats.size() == 1 ? ProjectOutputStats(child_stats[0].get(), get_bindings())
 		                               : optional<RelationStats>();
@@ -562,6 +574,36 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		                               : optional<RelationStats>();
 	case LogicalOperatorType::LOGICAL_UNNEST:
 		return ExtractUnnestStats(op, child_stats[0].get(), context);
+	case LogicalOperatorType::LOGICAL_SAMPLE: {
+		if (child_stats.size() != 1) {
+			return {};
+		}
+		auto &sample = op.Cast<LogicalSample>();
+		if (!sample.sample_options) {
+			return {};
+		}
+		auto &options = *sample.sample_options;
+		options.Verify();
+		auto result = ProjectOutputStats(child_stats[0].get(), get_bindings());
+		if (!result) {
+			return {};
+		}
+		auto rows = result->cardinality;
+		if (options.is_percentage) {
+			auto percent = options.sample_size.GetValue<double>();
+			rows = rows * CardinalityValue(percent / 100.0);
+			if (percent == 0) {
+				result->max_cardinality = optional_idx(0);
+			}
+		} else {
+			auto count = options.sample_size.GetValue<idx_t>();
+			rows = MinValue(rows, CardinalityValue(count));
+			result->max_cardinality = optional_idx(
+			    result->max_cardinality.IsValid() ? MinValue(count, result->max_cardinality.GetIndex()) : count);
+		}
+		ApplyCardinality(*result, rows);
+		return result;
+	}
 	case LogicalOperatorType::LOGICAL_LIMIT: {
 		if (child_stats.size() != 1) {
 			return {};

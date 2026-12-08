@@ -272,24 +272,48 @@ public:
 };
 
 // this implements a sorted window functions variant
+idx_t PhysicalWindow::GetOrderIndex(const vector<unique_ptr<Expression>> &expressions) {
+	if (expressions.empty()) {
+		throw InternalException("Cannot describe an empty Window group");
+	}
+	idx_t index = 0;
+	idx_t max_orders = 0;
+	for (idx_t i = 0; i < expressions.size(); i++) {
+		auto &window = expressions[i]->Cast<BoundWindowExpression>();
+		if (window.OrderBy().size() > max_orders) {
+			index = i;
+			max_orders = window.OrderBy().size();
+		}
+	}
+	return index;
+}
+
+SortStrategyDescription PhysicalWindow::DescribeSort(ClientContext &context,
+                                                     const vector<unique_ptr<Expression>> &expressions,
+                                                     const vector<LogicalType> &input_types,
+                                                     const vector<column_t> &partition_columns,
+                                                     idx_t estimated_cardinality, optional_idx partition_limit) {
+	auto &window = expressions[GetOrderIndex(expressions)]->Cast<BoundWindowExpression>();
+	OperatorPartitionInfo partitions(partition_columns);
+	SortStrategyDescription result;
+	auto strategy =
+	    SortStrategy::Factory(context, window.Partitions(), window.OrderBy(), input_types, window.PartitionsStats(),
+	                          partitions, estimated_cardinality, false, partition_limit, &result);
+	return result;
+}
+
 PhysicalWindow::PhysicalWindow(PhysicalPlan &physical_plan, ClientContext &context, vector<LogicalType> types,
                                vector<unique_ptr<Expression>> select_list_p, idx_t estimated_cardinality,
                                vector<column_t> partitions, optional_idx partition_limit)
     : PhysicalOperator(physical_plan, TYPE, std::move(types), estimated_cardinality),
-      select_list(std::move(select_list_p)), order_idx(0), is_order_dependent(false),
+      select_list(std::move(select_list_p)), order_idx(GetOrderIndex(select_list)), is_order_dependent(false),
       partition_info(std::move(partitions)), partition_limit(partition_limit) {
-	idx_t max_orders = 0;
 	for (idx_t i = 0; i < select_list.size(); ++i) {
 		auto &expr = select_list[i];
 		D_ASSERT(expr->GetExpressionClass() == ExpressionClass::BOUND_WINDOW);
 		auto &bound_window = expr->Cast<BoundWindowExpression>();
 		if (bound_window.Partitions().empty() && bound_window.OrderBy().empty()) {
 			is_order_dependent = true;
-		}
-
-		if (bound_window.OrderBy().size() > max_orders) {
-			order_idx = i;
-			max_orders = bound_window.OrderBy().size();
 		}
 	}
 

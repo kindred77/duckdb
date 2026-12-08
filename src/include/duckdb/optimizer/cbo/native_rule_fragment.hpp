@@ -12,11 +12,12 @@ public:
 	//! Final extraction may wrap a selected node while preserving its output layout.
 	using ExtractNodeCallback =
 	    std::function<void(const MemoBinding &, unique_ptr<LogicalOperator> &, const vector<idx_t> &)>;
+	using ExtractLayoutCallback = std::function<void(const LogicalOperator &)>;
 	NativeRuleFragment(const NativeRuleFragment &) = delete;
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
 	NativeRuleFragment(NativeRuleFragment &&) = default;
 	static optional<NativeRuleFragment> CopyBinding(const Memo &memo, const MemoBinding &binding, SearchBudget &budget,
-	                                                idx_t maximum_nodes = 64, idx_t maximum_depth = 64,
+	                                                Binder &binder, idx_t maximum_nodes = 64, idx_t maximum_depth = 64,
 	                                                bool rewrite_scans = false, ExtractNodeCallback on_copy = {},
 	                                                bool preserve_partition_estimates = false);
 	//! Extract a complete fixed logical selection as mandatory work after search.
@@ -25,7 +26,8 @@ public:
 	                                                      SearchBudget &budget, Binder &binder);
 	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, const MemoBinding &binding,
 	                                                      SearchBudget &budget, Binder &binder,
-	                                                      ExtractNodeCallback on_extract = {});
+	                                                      ExtractNodeCallback on_extract = {},
+	                                                      ExtractLayoutCallback on_layout = {});
 	unique_ptr<LogicalOperator> &GetPlan();
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<idx_t> &GetOutputMapping() const;
@@ -45,7 +47,7 @@ private:
 		unique_ptr<LogicalOperator> plan;
 		vector<idx_t> output_positions;
 	};
-	NativeRuleFragment(const Memo &memo, SearchBudget &budget, idx_t maximum_nodes, idx_t maximum_depth,
+	NativeRuleFragment(const Memo &memo, SearchBudget &budget, Binder &binder, idx_t maximum_nodes, idx_t maximum_depth,
 	                   bool mandatory = false);
 	void CheckCurrent() const;
 	void ConsumeWork();
@@ -56,6 +58,7 @@ private:
 private:
 	const Memo &memo;
 	SearchBudget &budget;
+	Binder &binder;
 	idx_t version;
 	idx_t maximum_nodes;
 	idx_t maximum_depth;
@@ -71,6 +74,7 @@ private:
 	};
 	vector<PartitionNode> partition_nodes;
 	ExtractNodeCallback on_extract;
+	ExtractLayoutCallback on_layout;
 	unique_ptr<LogicalOperator> plan;
 	vector<Boundary> boundaries;
 	vector<ColumnBinding> output_bindings;

@@ -1,4 +1,7 @@
 #include "duckdb/execution/operator/filter/physical_top_key_filter.hpp"
+#include "duckdb/execution/top_key_plan.hpp"
+#include "duckdb/common/types/row/tuple_data_layout.hpp"
+#include <limits>
 
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/sorting/topn_heap.hpp"
@@ -193,6 +196,74 @@ public:
 		}
 	}
 };
+
+NativeTopKeyMemory DescribeNativeTopKeyMemory(const vector<LogicalType> &key_types, idx_t limit, idx_t state_capacity,
+                                              const std::function<void()> &checkpoint) {
+	if (key_types.empty() || !limit || !state_capacity) {
+		throw InvalidInputException("Invalid native TopKey memory description");
+	}
+	auto cap = [](double value) {
+		return MinValue(std::numeric_limits<double>::max(), value);
+	};
+	vector<pair<reference<const LogicalType>, idx_t>> pending;
+	for (auto &type : key_types) {
+		pending.emplace_back(type, 0);
+	}
+	idx_t type_nodes = 0;
+	while (!pending.empty()) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		auto entry = pending.back();
+		pending.pop_back();
+		if (++type_nodes > 100000 || entry.second >= 1000) {
+			throw InvalidInputException("Native TopKey memory type traversal limit exceeded");
+		}
+		auto &type = entry.first.get();
+		switch (type.id()) {
+		case LogicalTypeId::STRUCT:
+			for (auto &child : StructType::GetChildTypes(type)) {
+				pending.emplace_back(child.second, entry.second + 1);
+			}
+			break;
+		case LogicalTypeId::LIST:
+			pending.emplace_back(ListType::GetChildType(type), entry.second + 1);
+			break;
+		case LogicalTypeId::ARRAY:
+			pending.emplace_back(ArrayType::GetChildType(type), entry.second + 1);
+			break;
+		default:
+			break;
+		}
+	}
+	TupleDataLayout layout;
+	layout.Initialize(key_types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+	const auto row_width = MaxValue(1.0, double(layout.GetRowWidth()));
+	NativeTopKeyMemory result;
+	for (auto &type : key_types) {
+		if (!TypeIsConstantSize(type.InternalType())) {
+			result.variable_width = true;
+		} else {
+			result.key_bytes = cap(result.key_bytes + double(GetTypeIdSize(type.InternalType())) + 1);
+		}
+	}
+	if (result.variable_width) {
+		result.key_bytes = cap(result.key_bytes + row_width + double(key_types.size()));
+	}
+	const auto fixed_local = double(sizeof(TopKeyFilterState)) +
+	                         double(TopKeyFilterState::SEEN_HASH_SLOTS) * sizeof(hash_t) +
+	                         double(6 * STANDARD_VECTOR_SIZE) * sizeof(sel_t);
+	result.initial_bytes = double(sizeof(TopKeyFilterGlobalState)) + fixed_local;
+	const auto vectors =
+	    cap(double(STANDARD_VECTOR_SIZE) * cap(4 * row_width + sizeof(hash_t) + sizeof(string_t) + result.key_bytes +
+	                                           sizeof(bool) + 2 * double(key_types.size()) * sizeof(bool)));
+	const auto metadata = cap(double(type_nodes) * (7 * sizeof(Vector) + 2 * sizeof(ExpressionExecutor)));
+	const auto heap = cap(double(limit) * cap(sizeof(string) + 4 * sizeof(data_ptr_t) + result.key_bytes));
+	const auto local_peak = cap(fixed_local + vectors + metadata + heap + sizeof(ChunkHasher) + 3 * result.key_bytes);
+	result.peak_bytes = cap(double(sizeof(TopKeyFilterGlobalState)) + double(STANDARD_VECTOR_SIZE) * row_width +
+	                        double(state_capacity) * local_peak);
+	return result;
+}
 
 void PhysicalTopKeyFilter::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
 	// every output column only references or slices the input

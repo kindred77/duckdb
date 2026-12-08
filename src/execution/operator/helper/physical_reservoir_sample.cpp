@@ -90,6 +90,10 @@ unique_ptr<GlobalSourceState> PhysicalReservoirSample::GetGlobalSourceState(Clie
 	return make_uniq<SampleGlobalSourceState>();
 }
 
+idx_t PhysicalReservoirSample::GetStateSize() {
+	return sizeof(SampleGlobalSinkState) + sizeof(SampleGlobalSourceState);
+}
+
 ProgressData PhysicalReservoirSample::GetProgress(ClientContext &context, GlobalSourceState &gstate) const {
 	auto &state = gstate.Cast<SampleGlobalSourceState>();
 	if (state.finished.load(std::memory_order_relaxed)) {

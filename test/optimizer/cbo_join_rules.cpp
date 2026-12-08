@@ -111,12 +111,13 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 	REQUIRE(scans == 3);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order'"));
 	for (auto expression : alternatives) {
-		auto selected = memo.ExtractLogicalPlan(expression);
+		auto mapping = memo.GetGroupSlotMapping(root, memo.GetExpressionGroup(expression));
+		auto selected = memo.ExtractLogicalPlan(expression, *planner.binder, budget);
 		auto actual_bindings = selected->GetColumnBindings();
 		vector<unique_ptr<Expression>> columns;
 		for (idx_t i = 0; i < outputs.size(); i++) {
-			REQUIRE(std::find(actual_bindings.begin(), actual_bindings.end(), outputs[i]) != actual_bindings.end());
-			columns.push_back(make_uniq<BoundColumnRefExpression>(types[i], outputs[i]));
+			REQUIRE(mapping[i] < actual_bindings.size());
+			columns.push_back(make_uniq<BoundColumnRefExpression>(types[i], actual_bindings[mapping[i]]));
 		}
 		auto projection = make_uniq<LogicalProjection>(planner.binder->GenerateTableIndex(), std::move(columns));
 		projection->children.push_back(std::move(selected));

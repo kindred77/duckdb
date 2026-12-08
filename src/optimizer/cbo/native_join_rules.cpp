@@ -47,7 +47,8 @@ public:
 
 private:
 	void GenerateAlternativesInternal() {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget);
+		auto fragment =
+		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
 		if (!fragment || !IsSupportedJoinRegion(*fragment->GetPlan()) ||
 		    !graph.BuildForEnumeration(extractor, *fragment->GetPlan())) {
 			return;
@@ -140,7 +141,8 @@ private:
 			if (!TryConsumeWork()) {
 				return;
 			}
-			auto candidate = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget);
+			auto candidate =
+			    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
 			if (!candidate) {
 				return;
 			}

@@ -26,9 +26,18 @@ struct AggregateStateSpillPlan {
 	vector<LogicalType> exported_types;
 };
 
+enum class AggregateStateMemoryKind : uint8_t { FIXED, EXPORTABLE, UNKNOWN };
+
+struct AggregateStateMemoryInfo {
+	AggregateStateMemoryKind kind = AggregateStateMemoryKind::FIXED;
+	unique_ptr<AggregateStateSpillPlan> export_plan;
+};
+
 //! Converts native aggregate states to and from a spillable columnar representation.
 class AggregateStateSpilling {
 public:
+	//! Describes state ownership without allocating or registering execution state.
+	static AggregateStateMemoryInfo DescribeStateMemory(const TupleDataLayout &layout);
 	//! Returns a spill plan if the layout contains arena-backed states that can be serialized
 	//! safely, or nullptr if the layout's states cannot or need not be spilled
 	static unique_ptr<AggregateStateSpillPlan> TryCreateSpillPlan(const TupleDataLayout &layout);

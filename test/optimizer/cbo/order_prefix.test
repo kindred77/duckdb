@@ -1,0 +1,25 @@
+# name: test/optimizer/cbo/order_prefix.test
+# description: Range split ORDER prefixes use ordering equality for signed zero
+# group: [cbo]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+SET profiling_renderer_settings=MAP {'operator_casing':'upper'};
+
+statement ok
+CREATE TABLE prefix_zero AS SELECT i::INTEGER k,
+CASE WHEN i%2=0 THEN '-0'::DOUBLE ELSE '0'::DOUBLE END c
+FROM range(5000000) t(i);
+
+query II
+EXPLAIN SELECT k FROM prefix_zero ORDER BY c,k;
+----
+logical_opt	<REGEX>:.*ORDER_BY.*

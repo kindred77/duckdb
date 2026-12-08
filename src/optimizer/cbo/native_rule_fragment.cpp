@@ -2,6 +2,13 @@
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -11,6 +18,62 @@ namespace {
 struct FragmentBudgetExhausted {};
 struct FragmentCoverageUnavailable {};
 
+unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op, Binder &binder) {
+	unordered_map<TableIndex, TableIndex> bindings;
+	auto rebind = [&](TableIndex &index) {
+		if (!index.IsValid()) {
+			return;
+		}
+		auto found = bindings.find(index);
+		if (found == bindings.end()) {
+			found = bindings.emplace(index, binder.GenerateTableIndex()).first;
+		}
+		index = found->second;
+	};
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+		rebind(op.Cast<LogicalProjection>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_GET:
+		rebind(op.Cast<LogicalGet>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		rebind(op.Cast<LogicalDummyScan>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_UNNEST:
+		rebind(op.Cast<LogicalUnnest>().unnest_index);
+		break;
+	case LogicalOperatorType::LOGICAL_WINDOW:
+		rebind(op.Cast<LogicalWindow>().window_index);
+		break;
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+		auto &aggregate = op.Cast<LogicalAggregate>();
+		rebind(aggregate.group_index);
+		rebind(aggregate.aggregate_index);
+		rebind(aggregate.groupings_index);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT:
+		rebind(op.Cast<LogicalSetOperation>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		if (op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK) {
+			rebind(op.Cast<LogicalComparisonJoin>().mark_index);
+		}
+		break;
+	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+		for (auto &column : op.Cast<LogicalEmptyResult>().bindings) {
+			rebind(column.table_index);
+		}
+		break;
+	default:
+		break;
+	}
+	return bindings;
+}
+
 bool OwnsFragmentOutputs(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
 	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
@@ -19,9 +82,9 @@ bool OwnsFragmentOutputs(LogicalOperatorType type) {
 }
 } // namespace
 
-NativeRuleFragment::NativeRuleFragment(const Memo &memo_p, SearchBudget &budget_p, idx_t maximum_nodes_p,
-                                       idx_t maximum_depth_p, bool mandatory_p)
-    : memo(memo_p), budget(budget_p), version(memo.GetVersion()), maximum_nodes(maximum_nodes_p),
+NativeRuleFragment::NativeRuleFragment(const Memo &memo_p, SearchBudget &budget_p, Binder &binder_p,
+                                       idx_t maximum_nodes_p, idx_t maximum_depth_p, bool mandatory_p)
+    : memo(memo_p), budget(budget_p), binder(binder_p), version(memo.GetVersion()), maximum_nodes(maximum_nodes_p),
       maximum_depth(maximum_depth_p), mandatory(mandatory_p) {
 	if (!maximum_nodes || !maximum_depth || maximum_nodes > 100000 || maximum_depth > 1000) {
 		throw InvalidInputException("Native rule fragment limits are outside supported bounds");
@@ -47,11 +110,11 @@ void NativeRuleFragment::ConsumeWork() {
 }
 
 optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, const MemoBinding &binding,
-                                                             SearchBudget &budget, idx_t maximum_nodes,
+                                                             SearchBudget &budget, Binder &binder, idx_t maximum_nodes,
                                                              idx_t maximum_depth, bool rewrite_scans,
                                                              ExtractNodeCallback on_copy,
                                                              bool preserve_partition_estimates) {
-	NativeRuleFragment result(memo, budget, maximum_nodes, maximum_depth);
+	NativeRuleFragment result(memo, budget, binder, maximum_nodes, maximum_depth);
 	result.rewrite_scans = rewrite_scans;
 	result.preserve_partition_estimates = preserve_partition_estimates;
 	if (binding.expression.IsValid()) {
@@ -82,10 +145,12 @@ NativeRuleFragment::ExtractLogicalPlan(const Memo &memo, GroupId root,
                                        const std::function<GroupExpressionId(GroupId)> &select, SearchBudget &budget,
                                        Binder &binder) {
 	const auto version = memo.GetVersion();
+	const auto maximum_depth = MinValue<idx_t>(1000, memo.GetMaximumDepth());
+	const auto maximum_nodes = MinValue<idx_t>(100000, memo.GetMaximumNodes());
 	idx_t nodes = 0;
 	std::function<MemoBinding(GroupId, idx_t)> bind = [&](GroupId group, idx_t depth) {
 		budget.RecordMandatoryWork();
-		if (memo.GetVersion() != version || depth >= 1000 || ++nodes > 100000) {
+		if (memo.GetVersion() != version || depth >= maximum_depth || ++nodes > maximum_nodes) {
 			throw InvalidInputException("CBO logical selection changed or exceeded extraction limits");
 		}
 		auto canonical = memo.ResolveGroup(group);
@@ -114,9 +179,12 @@ NativeRuleFragment::ExtractLogicalPlan(const Memo &memo, GroupId root,
 
 unique_ptr<LogicalOperator> NativeRuleFragment::ExtractLogicalPlan(const Memo &memo, const MemoBinding &binding,
                                                                    SearchBudget &budget, Binder &binder,
-                                                                   ExtractNodeCallback on_extract) {
-	NativeRuleFragment extractor(memo, budget, 100000, 1000, true);
+                                                                   ExtractNodeCallback on_extract,
+                                                                   ExtractLayoutCallback on_layout) {
+	NativeRuleFragment extractor(memo, budget, binder, MinValue<idx_t>(100000, memo.GetMaximumNodes()),
+	                             MinValue<idx_t>(1000, memo.GetMaximumDepth()), true);
 	extractor.on_extract = std::move(on_extract);
+	extractor.on_layout = std::move(on_layout);
 	idx_t nodes = 0;
 	auto result = extractor.CopyNode(binding, 0, nodes);
 	bool identity = true;
@@ -126,9 +194,13 @@ unique_ptr<LogicalOperator> NativeRuleFragment::ExtractLogicalPlan(const Memo &m
 	if (identity) {
 		return std::move(result.plan);
 	}
+	if (++nodes > extractor.maximum_nodes) {
+		throw InvalidInputException("Native rule fragment layout node limit exceeded");
+	}
 	auto bindings = result.plan->GetColumnBindings();
 	vector<unique_ptr<Expression>> expressions;
 	for (auto position : result.output_positions) {
+		extractor.ConsumeWork();
 		expressions.push_back(make_uniq<BoundColumnRefExpression>(result.plan->types[position], bindings[position]));
 	}
 	auto projection = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(expressions));
@@ -167,7 +239,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		boundaries.push_back({*carrier, binding.group, carrier->type, bindings, types});
 		return {std::move(carrier), std::move(positions)};
 	}
-	if (!mandatory && memo.GetPartitionedOrderSource(binding.expression).IsValid()) {
+	if (!mandatory && memo.GetPartitionedSource(binding.expression).IsValid()) {
 		throw FragmentCoverageUnavailable();
 	}
 	auto owner = memo.GetExpressionGroup(binding.expression);
@@ -178,6 +250,13 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	}
 	auto node = snapshot.CopyOperatorWithoutChildren();
 	CheckCurrent();
+	const bool positional_inputs = node->type == LogicalOperatorType::LOGICAL_UNION ||
+	                               node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	                               node->type == LogicalOperatorType::LOGICAL_INTERSECT;
+	const bool restore_input_layout = positional_inputs || node->type == LogicalOperatorType::LOGICAL_WINDOW;
+	if (positional_inputs && !node->expressions.empty()) {
+		throw InternalException("Native set operation has unexpected scalar expressions");
+	}
 	column_binding_map_t<ColumnBinding> replacements;
 	for (idx_t i = 0; i < binding.children.size(); i++) {
 		if (binding.children[i].group != child_groups[i]) {
@@ -193,10 +272,47 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		for (idx_t slot = 0; slot < original.size(); slot++) {
 			preserves_order = preserves_order && child.output_positions[slot] == slot;
 			ConsumeWork();
-			auto target = actual[child.output_positions[slot]];
-			auto inserted = replacements.emplace(original[slot], target);
-			if (!inserted.second && inserted.first->second != target) {
-				throw InternalException("Ambiguous native fragment input binding");
+			if (child.output_positions[slot] >= actual.size() ||
+			    !child.plan->types[child.output_positions[slot]].EqualsIncludingCollation(
+			        snapshot.GetChildOutputTypes()[i][slot])) {
+				throw InternalException("Native fragment child output type or position changed");
+			}
+		}
+		if (restore_input_layout && (!preserves_order || actual.size() != original.size())) {
+			if (++nodes > maximum_nodes) {
+				throw InvalidInputException("Native rule fragment layout node limit exceeded");
+			}
+			vector<unique_ptr<Expression>> expressions;
+			for (auto position : child.output_positions) {
+				ConsumeWork();
+				expressions.push_back(
+				    make_uniq<BoundColumnRefExpression>(child.plan->types[position], actual[position]));
+			}
+			auto projection = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(expressions));
+			projection->estimated_cardinality = child.plan->estimated_cardinality;
+			projection->has_estimated_cardinality = child.plan->has_estimated_cardinality;
+			projection->children.push_back(std::move(child.plan));
+			projection->ResolveOperatorTypes();
+			if (on_layout) {
+				on_layout(*projection);
+				CheckCurrent();
+			}
+			child.plan = std::move(projection);
+			actual = child.plan->GetColumnBindings();
+			for (idx_t slot = 0; slot < child.output_positions.size(); slot++) {
+				ConsumeWork();
+				child.output_positions[slot] = slot;
+			}
+			preserves_order = true;
+		}
+		if (!positional_inputs) {
+			for (idx_t slot = 0; slot < original.size(); slot++) {
+				ConsumeWork();
+				auto target = actual[child.output_positions[slot]];
+				auto inserted = replacements.emplace(original[slot], target);
+				if (!inserted.second && inserted.first->second != target) {
+					throw InternalException("Ambiguous native fragment input binding");
+				}
 			}
 		}
 		auto projection = LogicalOperatorVisitor::GetProjectionMap(*node, i);
@@ -218,6 +334,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		}
 		node->children.push_back(std::move(child.plan));
 	}
+	auto instance_bindings =
+	    mandatory ? RebindFragmentInstance(*node, binder) : unordered_map<TableIndex, TableIndex>();
 	LogicalOperatorVisitor::EnumerateExpressions(*node, [&](optional_ptr<unique_ptr<Expression>> expression) {
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
@@ -225,6 +343,11 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			    auto found = replacements.find(ref.Binding());
 			    if (!ref.Depth() && found != replacements.end()) {
 				    slot = ref.WithBinding(found->second);
+			    } else if (!ref.Depth()) {
+				    auto instance = instance_bindings.find(ref.Binding().table_index);
+				    if (instance != instance_bindings.end()) {
+					    slot = ref.WithBinding(ColumnBinding(instance->second, ref.Binding().column_index));
+				    }
 			    }
 		    });
 	});
@@ -240,7 +363,10 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	for (auto original : snapshot.GetOutputBindings()) {
 		ConsumeWork();
 		auto found = replacements.find(original);
-		if (!OwnsFragmentOutputs(node->type) && found != replacements.end()) {
+		auto instance = instance_bindings.find(original.table_index);
+		if (instance != instance_bindings.end()) {
+			original.table_index = instance->second;
+		} else if (!OwnsFragmentOutputs(node->type) && found != replacements.end()) {
 			original = found->second;
 		}
 		auto positions = actual_positions.find(original);

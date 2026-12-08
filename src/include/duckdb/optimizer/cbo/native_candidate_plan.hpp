@@ -4,6 +4,9 @@
 
 namespace duckdb {
 
+class NativeStatisticsProvider;
+struct MemoBinding;
+
 struct CandidateExpressionId : public TypedIndex<CandidateExpressionId> {
 	using TypedIndex::TypedIndex;
 };
@@ -28,7 +31,23 @@ public:
 	static NativeCandidatePlan CreatePartitionedOrder(const Memo &memo, GroupExpressionId source,
 	                                                  vector<Value> boundaries, TableIndex union_index,
 	                                                  const std::function<void()> &checkpoint = {},
-	                                                  vector<idx_t> row_counts = {}, vector<idx_t> overlaps = {});
+	                                                  vector<idx_t> row_counts = {}, vector<idx_t> overlaps = {},
+	                                                  idx_t key_index = 0,
+	                                                  optional_ptr<NativeStatisticsProvider> statistics = nullptr);
+	static NativeCandidatePlan CreatePartitionedAggregate(const Memo &memo, GroupExpressionId source,
+	                                                      vector<Value> boundaries, TableIndex union_index,
+	                                                      idx_t key_index, const std::function<void()> &checkpoint = {},
+	                                                      vector<idx_t> row_counts = {}, vector<idx_t> overlaps = {});
+	static NativeCandidatePlan CreatePartitionedWindow(const Memo &memo, GroupExpressionId source,
+	                                                   vector<Value> boundaries, TableIndex union_index,
+	                                                   idx_t key_index, const std::function<void()> &checkpoint = {},
+	                                                   vector<idx_t> row_counts = {}, vector<idx_t> overlaps = {});
+	static optional<NativeCandidatePlan> CreateRowNumberScan(const Memo &memo, GroupExpressionId window,
+	                                                         GroupExpressionId get, TableIndex projection_index,
+	                                                         const std::function<void()> &checkpoint = {});
+	static optional<NativeCandidatePlan> CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
+	                                                         SearchBudget &budget, Binder &binder,
+	                                                         vector<idx_t> &output_mapping);
 	CandidateExpressionId AddExpression(unique_ptr<NativeOperatorSnapshot> snapshot,
 	                                    vector<NativeCandidateInput> children);
 	//! A registered scan rewrite preserves the source evaluation occurrence, not its row set.
@@ -39,6 +58,12 @@ public:
 	idx_t GetExpressionCount() const;
 
 private:
+	static NativeCandidatePlan CreatePartitionedRange(const Memo &memo, GroupExpressionId source,
+	                                                  vector<Value> boundaries, TableIndex union_index,
+	                                                  const std::function<void()> &checkpoint, vector<idx_t> row_counts,
+	                                                  vector<idx_t> overlaps, idx_t key_index,
+	                                                  optional_ptr<NativeStatisticsProvider> statistics,
+	                                                  LogicalOperatorType expected_type);
 	friend class Memo;
 	friend class NativeRuleFragment;
 	void SetPartitionEstimate(CandidateExpressionId expression, NativePartitionEstimate estimate, const Memo &memo);
@@ -49,9 +74,19 @@ private:
 		optional<NativePartitionEstimate> partition_estimate;
 	};
 	vector<CandidateExpression> expressions;
-	GroupExpressionId partitioned_order_source;
-	CandidateExpressionId partitioned_order_root;
-	optional_ptr<const Memo> partitioned_order_memo;
+	GroupExpressionId top_key_source;
+	GroupId top_key_target;
+	CandidateExpressionId top_key_root;
+	CandidateExpressionId top_key_pruner;
+	optional_ptr<const Memo> top_key_memo;
+	vector<idx_t> top_key_mapping;
+	unique_ptr<NativeCandidatePlan> top_key_replay;
+	GroupExpressionId row_number_window;
+	GroupExpressionId row_number_get;
+	optional_ptr<const Memo> row_number_memo;
+	GroupExpressionId partitioned_cover_source;
+	CandidateExpressionId partitioned_cover_root;
+	optional_ptr<const Memo> partitioned_cover_memo;
 	optional_ptr<const Memo> partition_statistics_memo;
 };
 

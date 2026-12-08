@@ -123,6 +123,8 @@ public:
 	                                     PhysicalOperator &child, vector<column_t> &partition_columns);
 	static bool HasSingleValuePartitions(ClientContext &context, const LogicalGet &get,
 	                                     const vector<idx_t> &output_columns);
+	static bool HasSingleValuePartitions(ClientContext &context, const LogicalGet &get,
+	                                     const vector<idx_t> &output_columns, vector<column_t> &source_columns);
 	static bool CanUsePartitionedAggregate(const LogicalAggregate &op);
 	//! Checks native perfect hash eligibility; fills missing small-integer group statistics.
 	static bool CanUsePerfectHashAggregate(ClientContext &context, LogicalAggregate &op, vector<idx_t> &bits_per_group);

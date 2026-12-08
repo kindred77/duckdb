@@ -115,12 +115,16 @@ HashedSortGlobalSinkState::HashedSortGlobalSinkState(ClientContext &client, cons
 		++max_bits;
 	}
 
-	grouping_types_ptr = make_shared_ptr<TupleDataLayout>();
-	auto &payload_types = hashed_sort.payload_types;
+	grouping_types_ptr = hashed_sort.CreateGroupingLayout();
+	Rehash(hashed_sort.estimated_cardinality);
+}
+
+shared_ptr<TupleDataLayout> HashedSort::CreateGroupingLayout() const {
+	auto result = make_shared_ptr<TupleDataLayout>();
 	auto types = payload_types;
 	types.push_back(LogicalType::HASH);
-	grouping_types_ptr->Initialize(types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-	Rehash(hashed_sort.estimated_cardinality);
+	result->Initialize(std::move(types), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+	return result;
 }
 
 unique_ptr<PartitionedTupleData> HashedSortGlobalSinkState::CreatePartition(idx_t new_bits) const {

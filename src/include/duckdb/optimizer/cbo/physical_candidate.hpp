@@ -1,10 +1,18 @@
 #pragma once
 
+#include "duckdb/common/enums/order_preservation_type.hpp"
+
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 
 namespace duckdb {
+class NativeAggregateRecipe;
+
+struct NativePhysicalSourceCapabilities {
+	OrderPreservationType source_order = OrderPreservationType::INSERTION_ORDER;
+	bool supports_batch_index = false;
+};
 
 struct NativePhysicalCandidateRecipe {
 	GroupExpressionId expression;
@@ -14,6 +22,9 @@ struct NativePhysicalCandidateRecipe {
 	idx_t estimated_cardinality;
 	vector<BoundOrderByNode> enforced_keys;
 	vector<shared_ptr<const BaseStatistics>> group_statistics;
+	shared_ptr<const NativeWindowRecipe> window_program;
+	shared_ptr<const NativeAggregateRecipe> aggregate_program;
+	shared_ptr<const NativeSampleRecipe> sample_program;
 };
 
 //! Query-local fixed native implementations. Registration never constructs a physical operator.
@@ -24,9 +35,19 @@ public:
 	idx_t GetVersion() const override;
 	StatisticsVersion GetStatisticsVersion() const;
 	vector<PropertyColumn> GetOutputColumns(GroupId group, SearchBudget &budget);
+	//! Structural unique keys in the requested group's stable output slots; never estimated NDV.
+	vector<vector<idx_t>> GetUniqueSets(GroupId group, SearchBudget &budget);
+	optional<vector<column_t>> GetSingleValuePartitionColumns(const BestPlan &input, const vector<idx_t> &columns,
+	                                                          SearchBudget &budget);
+
 	const NativePhysicalCandidateRecipe &GetRecipe(ImplementationId implementation) const;
+	//! Native source facts of the selected recipe graph, without constructing operators or execution state.
+	NativePhysicalSourceCapabilities GetSourceCapabilities(const BestPlan &input, SearchBudget &budget,
+	                                                       bool initial = true) const;
 	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
 	                                           const SearchEnvironment &environment, SearchBudget &budget) override;
+	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget) override;
 	SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required,
 	                                   const SearchEnvironment &environment, SearchBudget &budget) override;
 

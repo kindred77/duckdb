@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/optimizer/cbo/properties.hpp"
+#include "duckdb/common/optional.hpp"
 
 #include <limits>
 
@@ -28,7 +29,12 @@ enum class CostOperation : uint8_t {
 	INTERSECT_DISTINCT,
 	LIMIT,
 	MATERIALIZE,
-	PASS_THROUGH
+	PASS_THROUGH,
+	VECTOR_PROJECTION,
+	WINDOW,
+	SAMPLE,
+	SAMPLE_SCAN,
+	TOP_KEY_FILTER
 };
 
 enum class CostRejection : uint8_t { NONE, CHILD, THREADS, MEMORY, UNKNOWN_MEMORY };
@@ -50,24 +56,47 @@ struct CostResources {
 	bool operator==(const CostResources &other) const;
 };
 
+struct CostWindowInput {
+	CostRelation grouping;
+	//! Partition sorting may be bypassed at execution; grouping materialization remains.
+	bool partitioned = false;
+	//! Native packed sort layouts for the coarse sorting proxy, when available.
+	double sort_key_bytes = 0;
+	double sort_payload_bytes = 0;
+	bool variable_sort_width = false;
+};
+
 struct CostInput {
 	CostOperation operation = CostOperation::SCAN;
 	CostRelation output;
 	vector<CostRelation> inputs;
+	//! Native internal Window grouping layouts, in input order.
+	vector<CostWindowInput> window_inputs;
+	//! Fixed native Window lowering stages; external child costs enter the pipeline once.
+	vector<CostInput> window_stages;
 	LocalTopology topology;
 	idx_t threads = 1;
 	bool parallel = false;
 	bool can_spill = false;
+	//! Spillable state remains evictable while this operator produces its output.
+	bool can_spill_while_scanning = false;
 	idx_t build_child = 1;
 	double groups = 0;
 	//! Dense perfect hash slots, including unoccupied entries.
 	double allocated_groups = 0;
 	double retained_rows = 0;
 	double group_state_bytes = 0;
+	//! Native aggregate peak, including row blocks and hash slots; resident floor is a subset.
+	optional<double> aggregate_memory_bytes;
+	optional<double> sample_memory_bytes;
+	optional<double> top_key_memory_bytes;
+	bool sample_blocking = false;
 	//! Native packed sort layouts; zero key width uses the relation-width estimate.
 	double sort_key_bytes = 0;
 	double sort_payload_bytes = 0;
 	bool variable_state = false;
+	//! Conditional native allocations still require runtime admission, not spill credit.
+	bool memory_check_deferred = false;
 	double fixed_memory_bytes = 0;
 	double extra_cpu_work = 0;
 	double executions = 1;
@@ -86,6 +115,8 @@ struct CostEstimate {
 	double write_bytes = 0;
 	double spill_bytes = 0;
 	double peak_memory_bytes = 0;
+	//! Part of the overlapping peak that can be evicted while producing output.
+	double reclaimable_memory_bytes = 0;
 	double global_rows = 0;
 	double local_rows = 0;
 	double build_rows = 0;
@@ -95,6 +126,7 @@ struct CostEstimate {
 	idx_t threads = 1;
 	bool statistics_unknown = false;
 	bool memory_is_estimate = false;
+	bool memory_check_deferred = false;
 };
 
 //! Non-negative additive work. Changing overlap semantics requires a new pruning proof.

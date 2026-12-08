@@ -39,6 +39,46 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
 	return PropagateExpression(expr);
 }
 
+void StatisticsPropagator::PropagateOperatorExpressions(
+    LogicalOperator &node, column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics,
+    unique_ptr<NodeStatistics> child_statistics) {
+	if (node.type != LogicalOperatorType::LOGICAL_WINDOW &&
+	    node.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		throw NotImplementedException("Local function statistics require an aggregate or Window node");
+	}
+	if (node.children.size() != 1) {
+		throw InvalidInputException("Local function statistics require one child layout");
+	}
+	auto bindings = node.children[0]->GetColumnBindings();
+	auto &types = node.children[0]->types;
+	if (bindings.size() != types.size()) {
+		throw InvalidInputException("Local function statistics have an invalid input layout");
+	}
+	column_binding_map_t<LogicalType> allowed;
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		context.InterruptCheck();
+		allowed.emplace(bindings[i], types[i]);
+	}
+	for (auto &entry : column_statistics) {
+		context.InterruptCheck();
+		auto found = allowed.find(entry.first);
+		if (found == allowed.end() || !entry.second ||
+		    !entry.second->GetType().EqualsIncludingCollation(found->second)) {
+			throw InvalidInputException("Local function statistics refer to a foreign or invalid input binding");
+		}
+	}
+	statistics_map = std::move(column_statistics);
+	node_stats = std::move(child_statistics);
+	if (node.type == LogicalOperatorType::LOGICAL_WINDOW) {
+		PropagateWindowExpressions(node.Cast<LogicalWindow>());
+	} else {
+		for (auto &expression : node.expressions) {
+			context.InterruptCheck();
+			PropagateExpression(expression);
+		}
+	}
+}
+
 void StatisticsPropagator::ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &node) {
 	node = make_uniq<LogicalEmptyResult>(std::move(node));
 	// A parent may retain this replacement as an already propagated child.

@@ -53,6 +53,12 @@ struct ChildOptimizationRequest {
 	optional<SearchEnvironment> environment;
 };
 
+struct FinalizedCandidate {
+	ImplementationId implementation;
+	DerivedProperties properties;
+	CostInput cost;
+};
+
 struct SearchCandidate {
 	ImplementationId implementation;
 	GroupExpressionId expression;
@@ -61,6 +67,10 @@ struct SearchCandidate {
 	bool enforcer = false;
 	vector<GroupId> children;
 	CostInput cost;
+	//! Freeze the selected child-dependent recipe before validating properties or comparing costs.
+	std::function<optional<FinalizedCandidate>(const RequiredProperties &, const SearchEnvironment &,
+	                                           const vector<shared_ptr<const BestPlan>> &, SearchBudget &, bool)>
+	    finalize;
 	std::function<ChildOptimizationRequest(idx_t, const RequiredProperties &,
 	                                       const vector<reference<const DerivedProperties>> &)>
 	    child_request;
@@ -80,6 +90,16 @@ public:
 	virtual idx_t GetVersion() const = 0;
 	virtual optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
 	                                                   const SearchEnvironment &environment, SearchBudget &budget) = 0;
+	//! A bounded set of native incumbent choices, independent of optional exploration.
+	virtual vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                                  const SearchEnvironment &environment, SearchBudget &budget) {
+		vector<SearchCandidate> result;
+		auto seed = GetSeedCandidate(group, required, environment, budget);
+		if (seed) {
+			result.push_back(std::move(*seed));
+		}
+		return result;
+	}
 	//! Enumeration checks the shared budget and returns complete=false when it stops early.
 	virtual SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required,
 	                                           const SearchEnvironment &environment, SearchBudget &budget) = 0;

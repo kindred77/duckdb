@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/common/uhugeint.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -11,6 +12,11 @@
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/storage/statistics/bignum_stats.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -19,6 +25,12 @@
 #include <limits>
 
 namespace duckdb {
+
+struct NativeStatisticsProvider::CachedStatistics {
+	NativeStatisticsView statistics;
+	//! Borrowed catalog origins stay inside this query-scoped provider.
+	vector<optional<TableColumnOrigin>> origins;
+};
 
 static double EstimateTypeWidth(const LogicalType &type, bool &variable, SearchBudget &budget, idx_t depth = 0) {
 	budget.RecordMandatoryWork();
@@ -120,6 +132,54 @@ NativeStatisticsView NativeStatisticsProvider::GetExpressionStatistics(GroupExpr
 	return DeriveExpression(expression, 0);
 }
 
+bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression,
+                                                      idx_t count) {
+	CheckCurrent();
+	if (&expected_memo != &memo) {
+		return false;
+	}
+	const auto &snapshot = memo.GetOperatorSnapshot(expression);
+	const auto &op = snapshot.GetOperator();
+	if (op.type != LogicalOperatorType::LOGICAL_ORDER_BY || count >= op.Cast<LogicalOrder>().orders.size()) {
+		return false;
+	}
+	const auto &bindings = snapshot.GetChildOutputBindings()[0];
+	auto input = GetGroupStatistics(memo.GetChildGroups(expression)[0]);
+	for (idx_t i = 0; i < count; i++) {
+		budget.RecordMandatoryWork();
+		const auto &key = *op.Cast<LogicalOrder>().orders[i].expression;
+		if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    key.Cast<BoundColumnRefExpression>().Depth()) {
+			return false;
+		}
+		auto found = std::find(bindings.begin(), bindings.end(), key.Cast<BoundColumnRefExpression>().Binding());
+		if (found == bindings.end()) {
+			return false;
+		}
+		const auto &column = input.columns[idx_t(found - bindings.begin())];
+		if (!column.type.EqualsIncludingCollation(key.GetReturnType()) || !column.statistics ||
+		    column.statistics->CanHaveNull()) {
+			return false;
+		}
+		const auto &stats = *column.statistics;
+		bool constant = false;
+		if (stats.GetStatsType() == StatisticsType::NUMERIC_STATS) {
+			constant = NumericStats::HasMinMax(stats) && NumericStats::Min(stats) == NumericStats::Max(stats);
+		} else if (stats.GetStatsType() == StatisticsType::STRING_STATS) {
+			constant = StringStats::GetMinType(stats) == StringStatsType::EXACT_STATS &&
+			           StringStats::GetMaxType(stats) == StringStatsType::EXACT_STATS &&
+			           StringStats::Min(stats) == StringStats::Max(stats);
+		} else if (stats.GetStatsType() == StatisticsType::BIGNUM_STATS) {
+			constant = BignumStats::HasMinMax(stats) && BignumStats::Min(stats) == BignumStats::Max(stats);
+		}
+		if (!constant) {
+			return false;
+		}
+	}
+	CheckCurrent();
+	return true;
+}
+
 NativeStatisticsView NativeStatisticsProvider::DeriveGroup(GroupId group, idx_t depth) {
 	auto expression = memo.GetRepresentativeExpressionId(group);
 	auto result = DeriveExpression(expression, depth);
@@ -148,16 +208,48 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 	}
 	auto found = cache.find(expression.index);
 	if (found != cache.end()) {
-		return found->second;
+		return found->second->statistics;
 	}
 	auto &snapshot = memo.GetOperatorSnapshot(expression);
+	auto covered_source = memo.GetPartitionedSource(expression);
+	if (covered_source.IsValid()) {
+		auto result = DeriveExpression(covered_source, depth + 1);
+		auto &bindings = snapshot.GetOutputBindings();
+		D_ASSERT(result.relation.columns.size() == bindings.size());
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			budget.RecordMandatoryWork();
+			result.relation.columns[i].binding = bindings[i];
+		}
+		if (memo.GetVersion() != memo_version) {
+			throw InternalException("Memo changed during CBO statistics derivation");
+		}
+		CheckCurrent();
+		auto entry = make_shared_ptr<CachedStatistics>();
+		entry->statistics = result;
+		entry->origins = cache.at(covered_source.index)->origins;
+		cache.emplace(expression.index, std::move(entry));
+		return result;
+	}
 	auto node = snapshot.CopyOperatorWithoutChildren();
 	vector<NativeStatisticsView> children;
 	vector<reference<const RelationStats>> child_stats;
+	vector<vector<optional<TableColumnOrigin>>> child_origins;
 	bool known_rows = true;
 	for (auto group : memo.GetChildGroups(expression)) {
 		children.push_back(DeriveGroup(group, depth + 1));
 		known_rows = known_rows && children.back().rows.IsValid();
+		auto representative = memo.GetRepresentativeExpressionId(group);
+		auto entry = cache.at(representative.index);
+		vector<optional<TableColumnOrigin>> origins;
+		if (!entry->origins.empty()) {
+			auto mapping = memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(representative),
+			                                        [&]() { budget.RecordMandatoryWork(); });
+			for (auto position : mapping) {
+				budget.RecordMandatoryWork();
+				origins.push_back(entry->origins[position]);
+			}
+		}
+		child_origins.push_back(std::move(origins));
 	}
 	for (idx_t i = 0; i < children.size(); i++) {
 		auto &bindings = snapshot.GetChildOutputBindings()[i];
@@ -182,8 +274,9 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 				if (prefix >= partition->total_rows) {
 					return source_rows;
 				}
-				auto estimate = static_cast<long double>(source_rows) * prefix / partition->total_rows;
-				return estimate >= static_cast<long double>(source_rows) ? source_rows : static_cast<idx_t>(estimate);
+				auto estimate = uhugeint_t(source_rows) * uhugeint_t(prefix) / uhugeint_t(partition->total_rows);
+				D_ASSERT(estimate.upper == 0);
+				return static_cast<idx_t>(estimate.lower);
 			};
 			partition_rows = cumulative_rows(partition->upper_rows) - cumulative_rows(partition->lower_rows);
 			partition_rows_known = source.rows.IsValid();
@@ -213,6 +306,10 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 		node->children.clear();
 		relation =
 		    RelationStatisticsHelper::ExtractAggregationStats(node->Cast<LogicalAggregate>(), child_stats[0], context);
+	} else if (node->type == LogicalOperatorType::LOGICAL_UNION || node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	           node->type == LogicalOperatorType::LOGICAL_INTERSECT) {
+		relation = RelationStatisticsHelper::ExtractSetOperationStats(node->Cast<LogicalSetOperation>(), child_stats,
+		                                                              child_origins);
 	} else if (node->type == LogicalOperatorType::LOGICAL_TOP_N) {
 		auto &topn = node->Cast<LogicalTopN>();
 		LogicalLimit limit(BoundLimitNode::ConstantValue(topn.limit), BoundLimitNode::ConstantValue(topn.offset));
@@ -238,6 +335,13 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 		if (result.source == StatisticsSource::UNKNOWN) {
 			result.source = StatisticsSource::NATIVE_ESTIMATE;
 		}
+	}
+	vector<optional<TableColumnOrigin>> origins;
+	if (node->type == LogicalOperatorType::LOGICAL_GET && !partition) {
+		budget.RecordMandatoryWork();
+		origins = ColumnOriginHelper::GetTableColumnOrigins(*node);
+	} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		origins.resize(result.relation.columns.size());
 	}
 	for (idx_t i = 0; i < result.relation.columns.size(); i++) {
 		budget.RecordMandatoryWork();
@@ -277,15 +381,19 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 		} else if (node->type == LogicalOperatorType::LOGICAL_FILTER ||
 		           node->type == LogicalOperatorType::LOGICAL_ORDER_BY ||
 		           node->type == LogicalOperatorType::LOGICAL_TOP_N ||
+		           node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
 		           node->type == LogicalOperatorType::LOGICAL_UNNEST ||
+		           node->type == LogicalOperatorType::LOGICAL_WINDOW ||
 		           node->type == LogicalOperatorType::LOGICAL_LIMIT ||
+		           node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
 		           node->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
 		           (node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		            node->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER)) {
 			input_binding = result.relation.columns[i].binding;
 		}
 		if (input_binding) {
-			for (auto &child : children) {
+			for (idx_t child_index = 0; child_index < children.size(); child_index++) {
+				auto &child = children[child_index];
 				auto slot = child.relation.FindColumn(*input_binding);
 				if (!slot.IsValid()) {
 					continue;
@@ -293,6 +401,10 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 				auto &source = child.columns[slot.GetIndex()];
 				if (column.type.EqualsIncludingCollation(source.type)) {
 					column.statistics = source.statistics;
+					if (node->type == LogicalOperatorType::LOGICAL_PROJECTION &&
+					    slot.GetIndex() < child_origins[child_index].size()) {
+						origins[i] = child_origins[child_index][slot.GetIndex()];
+					}
 					if (!column.distinct_count.IsValid() && source.distinct_count.IsValid()) {
 						column.distinct_count =
 						    MinValue(source.distinct_count.GetIndex(), result.relation.cardinality.GetIndex());
@@ -310,7 +422,17 @@ NativeStatisticsView NativeStatisticsProvider::DeriveExpression(GroupExpressionI
 		throw InternalException("Memo changed during CBO statistics derivation");
 	}
 	CheckCurrent();
-	cache.emplace(expression.index, result);
+	auto entry = make_shared_ptr<CachedStatistics>();
+	entry->statistics = result;
+	bool has_origin = false;
+	for (auto &origin : origins) {
+		budget.RecordMandatoryWork();
+		has_origin = has_origin || origin.has_value();
+	}
+	if (has_origin) {
+		entry->origins = std::move(origins);
+	}
+	cache.emplace(expression.index, std::move(entry));
 	return result;
 }
 

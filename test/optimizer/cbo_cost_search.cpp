@@ -255,6 +255,78 @@ TEST_CASE("CBO cost cannot spill mandatory resident state", "[cbo][cbo_cost_sear
 	REQUIRE_FALSE(model.Estimate(sort, resources, {child}).feasible);
 }
 
+TEST_CASE("CBO parent state can share memory with an evictable child", "[cbo][cbo_spill_memory]") {
+	NativeCostModel model;
+	CostResources resources;
+	resources.memory_limit_bytes = 100;
+	CostInput sort;
+	sort.operation = CostOperation::SORT;
+	sort.output = CostRows(100);
+	sort.inputs = {CostRows(100)};
+	sort.fixed_memory_bytes = 20;
+	sort.can_spill = true;
+	sort.can_spill_while_scanning = true;
+	auto child = model.Estimate(sort, resources, {CostEstimate()});
+	REQUIRE(child.feasible);
+	REQUIRE(child.peak_memory_bytes == 100);
+	REQUIRE(child.reclaimable_memory_bytes == 80);
+
+	CostInput aggregate;
+	aggregate.operation = CostOperation::HASH_AGGREGATE;
+	aggregate.inputs = {sort.output};
+	aggregate.output = CostRows(1);
+	aggregate.groups = 1;
+	aggregate.group_state_bytes = 24;
+	auto parent = model.Estimate(aggregate, resources, {child});
+	REQUIRE(parent.feasible);
+	REQUIRE(parent.peak_memory_bytes == 100);
+	REQUIRE(parent.reclaimable_memory_bytes == 56);
+	REQUIRE(parent.spill_bytes > child.spill_bytes);
+	REQUIRE(parent.total > child.total);
+	REQUIRE(model.GetLowerBound(aggregate, resources).total <= parent.total);
+	auto grandparent = model.Estimate(aggregate, resources, {parent});
+	REQUIRE(grandparent.feasible);
+	REQUIRE(grandparent.peak_memory_bytes == 100);
+	REQUIRE(grandparent.reclaimable_memory_bytes == 32);
+	REQUIRE(grandparent.spill_bytes > parent.spill_bytes);
+
+	// Sink spilling alone does not promise that source buffers can be reclaimed.
+	sort.can_spill_while_scanning = false;
+	auto pinned = model.Estimate(sort, resources, {CostEstimate()});
+	REQUIRE(pinned.feasible);
+	REQUIRE(pinned.reclaimable_memory_bytes == 0);
+	REQUIRE_FALSE(model.Estimate(aggregate, resources, {pinned}).feasible);
+
+	aggregate.group_state_bytes = 81;
+	REQUIRE_FALSE(model.Estimate(aggregate, resources, {child}).feasible);
+
+	sort.can_spill_while_scanning = true;
+	sort.can_spill = false;
+	REQUIRE_THROWS_WITH(model.GetLowerBound(sort, resources), Catch::Contains("requires spill support"));
+	for (auto invalid :
+	     {-1.0, 101.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+		child.reclaimable_memory_bytes = invalid;
+		REQUIRE_THROWS(model.Estimate(aggregate, resources, {child}));
+	}
+}
+
+TEST_CASE("CBO spill retention stays within the limit after large estimates", "[cbo][cbo_spill_memory]") {
+	NativeCostModel model;
+	CostResources resources;
+	resources.memory_limit_bytes = 100;
+	CostInput sort;
+	sort.operation = CostOperation::SORT;
+	sort.inputs = {CostRows(1, std::ldexp(1.0, 60))};
+	sort.output = CostRows(1);
+	sort.fixed_memory_bytes = 20;
+	sort.can_spill = sort.can_spill_while_scanning = true;
+	auto result = model.Estimate(sort, resources, {CostEstimate()});
+	REQUIRE(result.feasible);
+	REQUIRE(result.peak_memory_bytes == 100);
+	REQUIRE(result.reclaimable_memory_bytes == 80);
+	REQUIRE(std::isfinite(result.spill_bytes));
+}
+
 TEST_CASE("CBO nested-loop cost includes materialized build rows", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;
@@ -451,4 +523,222 @@ TEST_CASE("CBO set operation costs retain compound state and nary routing", "[cb
 	REQUIRE_FALSE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).feasible);
 	input.operation = CostOperation::UNION_ALL;
 	REQUIRE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).feasible);
+}
+
+TEST_CASE("CBO internal Window costs preserve resource and lower-bound contracts", "[cbo][cbo_bag_window_cost]") {
+	NativeCostModel model;
+	CostInput input;
+	input.operation = CostOperation::EXCEPT_ALL;
+	input.inputs = {CostRows(10), CostRows(20)};
+	input.output = CostRows(5);
+	input.window_inputs = {{CostRows(10, 17), true}, {CostRows(20, 17), true}};
+	CostResources resources;
+	resources.require_known_memory = true;
+	auto base = model.Estimate(input, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(base.feasible);
+	REQUIRE_FALSE(base.memory_is_estimate);
+	REQUIRE(model.GetLowerBound(input, resources).total <= base.total);
+	input.window_inputs[0].sort_key_bytes = 24;
+	input.window_inputs[0].sort_payload_bytes = 8;
+	auto packed = model.Estimate(input, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(packed.feasible);
+	REQUIRE(packed.cpu_work > base.cpu_work);
+	REQUIRE(packed.write_bytes > base.write_bytes);
+	REQUIRE(packed.read_bytes > base.read_bytes);
+	REQUIRE(packed.peak_memory_bytes > base.peak_memory_bytes);
+	REQUIRE(packed.startup > base.startup);
+	REQUIRE(model.GetLowerBound(input, resources).total <= packed.total);
+	input.window_inputs[0].variable_sort_width = true;
+	REQUIRE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).rejection ==
+	        CostRejection::UNKNOWN_MEMORY);
+	input.window_inputs[0].variable_sort_width = false;
+	input.window_inputs[0].sort_key_bytes = std::numeric_limits<double>::quiet_NaN();
+	REQUIRE_THROWS(model.GetLowerBound(input, resources));
+	input.window_inputs[0].sort_key_bytes = 0;
+	REQUIRE_THROWS(model.GetLowerBound(input, resources));
+	input.window_inputs[0].sort_payload_bytes = 0;
+	input.window_inputs[0].variable_sort_width = true;
+	REQUIRE_THROWS(model.GetLowerBound(input, resources));
+	input.window_inputs[0].variable_sort_width = false;
+	input.window_inputs[0].grouping.width_bytes *= 4;
+	auto wider = model.Estimate(input, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(wider.cpu_work > base.cpu_work);
+	REQUIRE(wider.write_bytes > base.write_bytes);
+	REQUIRE(wider.peak_memory_bytes > base.peak_memory_bytes);
+	resources.memory_limit_bytes = wider.peak_memory_bytes - 1;
+	REQUIRE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).rejection == CostRejection::MEMORY);
+	resources.memory_limit_bytes = std::numeric_limits<double>::max();
+	input.window_inputs[0].grouping.has_variable_width = true;
+	REQUIRE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).rejection ==
+	        CostRejection::UNKNOWN_MEMORY);
+	resources.require_known_memory = false;
+	auto variable = model.Estimate(input, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(variable.feasible);
+	REQUIRE(variable.memory_is_estimate);
+	REQUIRE_FALSE(variable.statistics_unknown);
+	input.window_inputs[0].grouping.has_unknown_rows = true;
+	REQUIRE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).statistics_unknown);
+	input.window_inputs[0].grouping.width_bytes = std::numeric_limits<double>::quiet_NaN();
+	REQUIRE_THROWS(model.GetLowerBound(input, resources));
+	input.window_inputs[0].grouping.width_bytes = 17;
+	input.window_inputs[0].grouping.local_rows--;
+	REQUIRE_THROWS(model.GetLowerBound(input, resources));
+	input.window_inputs[0].grouping.local_rows++;
+	input.window_inputs.pop_back();
+	REQUIRE_THROWS(model.GetLowerBound(input, resources));
+}
+
+TEST_CASE("CBO UNION ALL routing does not reread or process child rows", "[cbo][cbo_setops][cbo_union_routing]") {
+	NativeCostModel model;
+	CostInput input;
+	input.operation = CostOperation::UNION_ALL;
+	input.inputs = {CostRows(100, 16), CostRows(200, 32)};
+	input.output = CostRows(300, 32);
+	CostEstimate left;
+	left.total = 10;
+	left.startup = 1;
+	left.cpu_work = 9;
+	left.read_bytes = 4096;
+	left.peak_memory_bytes = 16;
+	CostEstimate right;
+	right.total = 20;
+	right.startup = 2;
+	right.cpu_work = 18;
+	right.read_bytes = 8192;
+	right.peak_memory_bytes = 32;
+	auto routing = model.Estimate(input, CostResources(), {left, right});
+	REQUIRE(routing.feasible);
+	REQUIRE(routing.child_cost == 30);
+	REQUIRE(routing.read_bytes == 12288);
+	REQUIRE(routing.write_bytes == 0);
+	REQUIRE(routing.peak_memory_bytes == 48);
+	REQUIRE(routing.total > routing.child_cost);
+
+	input.inputs = {CostRows(100000000, 4096), CostRows(200000000, 4096)};
+	input.output = CostRows(300000000, 4096);
+	auto large = model.Estimate(input, CostResources(), {left, right});
+	REQUIRE(large.feasible);
+	REQUIRE(large.cpu_work == routing.cpu_work);
+	REQUIRE(large.read_bytes == routing.read_bytes);
+	REQUIRE(large.total == routing.total);
+	REQUIRE(model.GetLowerBound(input, CostResources()).total <= large.total);
+
+	input.inputs.push_back(CostRows(0));
+	auto nary = model.Estimate(input, CostResources(), {left, right, CostEstimate()});
+	REQUIRE(nary.feasible);
+	REQUIRE(nary.cpu_work > large.cpu_work);
+	REQUIRE(nary.read_bytes == routing.read_bytes);
+}
+
+TEST_CASE("CBO Window pipelines compose fixed native stages and retain resource bounds",
+          "[cbo][cbo_window_pipeline_cost]") {
+	NativeCostModel model;
+	CostInput pipeline;
+	pipeline.operation = CostOperation::WINDOW;
+	pipeline.inputs = {CostRows(100)};
+	pipeline.output = CostRows(100, 16);
+	CostInput materialize;
+	materialize.operation = CostOperation::MATERIALIZE;
+	materialize.inputs = pipeline.inputs;
+	materialize.output = CostRows(100, 40);
+	materialize.can_spill = true;
+	CostInput project;
+	project.operation = CostOperation::PROJECTION;
+	project.inputs = {materialize.output};
+	project.output = pipeline.output;
+	project.extra_cpu_work = 300;
+	pipeline.window_stages = {materialize, project};
+	auto child = model.Estimate(CostScan(100), {}, {});
+	auto first = model.Estimate(materialize, {}, {child});
+	CHECK(first.write_bytes - child.write_bytes == 4000);
+	auto expected = model.Estimate(project, {}, {first});
+	auto actual = model.Estimate(pipeline, {}, {child});
+	REQUIRE(actual.feasible);
+	CHECK(actual.total == expected.total);
+	CHECK(actual.cpu_work == expected.cpu_work);
+	CHECK(actual.read_bytes == expected.read_bytes);
+	CHECK(actual.write_bytes == expected.write_bytes);
+	CHECK(actual.startup == expected.startup);
+	CHECK(actual.peak_memory_bytes == expected.peak_memory_bytes);
+	CHECK(actual.child_cost == child.total);
+	CHECK(model.GetLowerBound(pipeline, {}).total <= actual.total);
+	pipeline.executions = 3;
+	materialize.executions = 3;
+	project.executions = 3;
+	auto repeated = model.Estimate(pipeline, {}, {child});
+	auto repeated_first = model.Estimate(materialize, {}, {child});
+	CHECK(repeated.total == model.Estimate(project, {}, {repeated_first}).total);
+	CostResources resources;
+	resources.memory_limit_bytes = 400;
+	auto spilled = model.Estimate(pipeline, resources, {child});
+	REQUIRE(spilled.feasible);
+	CHECK(spilled.spill_bytes > 0);
+	pipeline.window_stages[0].can_spill = false;
+	CHECK_FALSE(model.Estimate(pipeline, resources, {child}).feasible);
+	pipeline.window_stages[0].variable_state = true;
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(pipeline, resources, {child}).rejection == CostRejection::UNKNOWN_MEMORY);
+	pipeline.window_stages[0].operation = CostOperation::WINDOW;
+	CHECK_THROWS(model.GetLowerBound(pipeline, {}));
+	pipeline.window_stages.clear();
+	CHECK_THROWS(model.GetLowerBound(pipeline, {}));
+}
+
+TEST_CASE("CBO native aggregate memory includes its resident floor once", "[cbo][cbo_aggregate_memory]") {
+	NativeCostModel model;
+	CostResources resources;
+	resources.memory_limit_bytes = 100;
+	CostInput aggregate;
+	aggregate.operation = CostOperation::HASH_AGGREGATE;
+	aggregate.output = CostRows(3);
+	aggregate.inputs = {CostRows(100)};
+	aggregate.groups = 3;
+	aggregate.group_state_bytes = 24;
+	aggregate.fixed_memory_bytes = 24;
+	aggregate.aggregate_memory_bytes = 96;
+	aggregate.can_spill = aggregate.can_spill_while_scanning = true;
+	auto result = model.Estimate(aggregate, resources, {CostEstimate()});
+	REQUIRE(result.feasible);
+	REQUIRE(result.peak_memory_bytes == 96);
+	REQUIRE(result.reclaimable_memory_bytes == 72);
+	aggregate.aggregate_memory_bytes = 200;
+	result = model.Estimate(aggregate, resources, {CostEstimate()});
+	REQUIRE(result.feasible);
+	REQUIRE(result.peak_memory_bytes == 100);
+	REQUIRE(result.reclaimable_memory_bytes == 76);
+	REQUIRE(result.spill_bytes > 0);
+	aggregate.aggregate_memory_bytes = 8;
+	result = model.Estimate(aggregate, resources, {CostEstimate()});
+	REQUIRE(result.peak_memory_bytes == 24);
+	REQUIRE(result.reclaimable_memory_bytes == 0);
+	aggregate.aggregate_memory_bytes = std::numeric_limits<double>::quiet_NaN();
+	REQUIRE_THROWS(model.GetLowerBound(aggregate, resources));
+	aggregate.aggregate_memory_bytes = 96;
+	aggregate.operation = CostOperation::PERFECT_HASH_AGGREGATE;
+	REQUIRE_THROWS_WITH(model.GetLowerBound(aggregate, resources), Catch::Contains("requires a hash aggregate"));
+}
+
+TEST_CASE("CBO deferred native memory remains unknown to strict admission", "[cbo][cbo_aggregate_memory]") {
+	NativeCostModel model;
+	CostResources resources;
+	resources.memory_limit_bytes = 100;
+	auto input = CostScan(1);
+	input.memory_check_deferred = true;
+	auto result = model.Estimate(input, resources, {});
+	REQUIRE(result.feasible);
+	REQUIRE(result.memory_check_deferred);
+	REQUIRE(result.memory_is_estimate);
+	REQUIRE(result.reclaimable_memory_bytes == 0);
+	CostInput parent;
+	parent.operation = CostOperation::PROJECTION;
+	parent.inputs = {input.output};
+	parent.output = input.output;
+	auto combined = model.Estimate(parent, resources, {result});
+	REQUIRE(combined.memory_check_deferred);
+	REQUIRE(combined.memory_is_estimate);
+	resources.require_known_memory = true;
+	REQUIRE(model.Estimate(input, resources, {}).rejection == CostRejection::UNKNOWN_MEMORY);
+	input.memory_check_deferred = false;
+	input.variable_state = true;
+	REQUIRE(model.Estimate(input, resources, {}).rejection == CostRejection::UNKNOWN_MEMORY);
 }

@@ -1,5 +1,32 @@
+#include "duckdb/execution/top_key_plan.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
+#include "duckdb/execution/sample_plan.hpp"
+#include "duckdb/planner/operator/logical_sample.hpp"
+#include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/execution/radix_ht_memory.hpp"
+#include "duckdb/execution/radix_partitioned_hashtable.hpp"
+#include "duckdb/execution/aggregate_state_spilling.hpp"
+#include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/execution/ht_entry.hpp"
+#include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/operator/aggregate/physical_window.hpp"
+#include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
+#include "duckdb/common/sorting/sort_strategy.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/set_operation_plan.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
@@ -48,6 +75,14 @@ double NativeCandidateAdd(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left + right);
 }
 
+idx_t NativeCandidateEstimatedRows(double rows) {
+	if (!std::isfinite(rows) || rows < 0) {
+		throw InternalException("Invalid selected native row estimate");
+	}
+	const auto maximum = std::numeric_limits<idx_t>::max();
+	return rows >= double(maximum) ? maximum : idx_t(std::ceil(rows));
+}
+
 DerivedProperties NativeCandidateProperties(vector<PropertyColumn> columns) {
 	DerivedProperties result;
 	result.columns = std::move(columns);
@@ -55,6 +90,202 @@ DerivedProperties NativeCandidateProperties(vector<PropertyColumn> columns) {
 	result.distribution.scope = PartitionScope::HOST;
 	result.distribution.placements = {0};
 	return result;
+}
+
+NativePhysicalSourceCapabilities
+DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplementation implementation,
+                                 const vector<NativePhysicalSourceCapabilities> &children,
+                                 optional_ptr<const NativeWindowPlan> window_program = nullptr,
+                                 optional_ptr<NativeCandidateWork> work = nullptr,
+                                 optional_ptr<const NativeSamplePlan> sample_program = nullptr) {
+	auto inherited_order = [&]() {
+		for (auto &child : children) {
+			if (child.source_order != OrderPreservationType::INSERTION_ORDER) {
+				return child.source_order;
+			}
+		}
+		return OrderPreservationType::INSERTION_ORDER;
+	};
+	switch (implementation) {
+	case NativePhysicalImplementation::TABLE_SCAN: {
+		auto &function = op.Cast<LogicalGet>().function;
+		return {function.order_preservation_type, bool(function.get_partition_data)};
+	}
+	case NativePhysicalImplementation::DUMMY_SCAN:
+	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
+	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
+	case NativePhysicalImplementation::PREPARE:
+		return {OrderPreservationType::INSERTION_ORDER, false};
+	case NativePhysicalImplementation::EMPTY_RESULT:
+	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+		return {OrderPreservationType::INSERTION_ORDER, true};
+	case NativePhysicalImplementation::ORDER:
+	case NativePhysicalImplementation::TOP_N:
+		return {OrderPreservationType::FIXED_ORDER, true};
+	case NativePhysicalImplementation::HASH_AGGREGATE:
+	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
+	case NativePhysicalImplementation::UNION_DISTINCT:
+	case NativePhysicalImplementation::EXCEPT_DISTINCT:
+	case NativePhysicalImplementation::INTERSECT_DISTINCT:
+		return {OrderPreservationType::NO_ORDER, false};
+	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::EXCEPT_ALL:
+	case NativePhysicalImplementation::INTERSECT_ALL:
+		return {OrderPreservationType::NO_ORDER, false};
+	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+		if (PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type)) {
+			return {OrderPreservationType::NO_ORDER, false};
+		}
+		return {inherited_order(), children[0].supports_batch_index};
+	case NativePhysicalImplementation::CROSS_PRODUCT:
+		return {inherited_order(), children[0].supports_batch_index};
+	case NativePhysicalImplementation::UNION_ALL: {
+		bool batch = true;
+		for (auto &child : children) {
+			batch = batch && child.supports_batch_index;
+		}
+		return {inherited_order(), batch};
+	}
+	case NativePhysicalImplementation::TOP_KEY_FILTER:
+	case NativePhysicalImplementation::FILTER:
+	case NativePhysicalImplementation::PROJECTION:
+	case NativePhysicalImplementation::STREAMING_LIMIT:
+	case NativePhysicalImplementation::UNNEST:
+		return children[0];
+	case NativePhysicalImplementation::SAMPLE_SCAN:
+	case NativePhysicalImplementation::SAMPLE:
+		if (!sample_program || !sample_program->options) {
+			throw InternalException("Selected native source has no frozen SAMPLE program");
+		}
+		if (sample_program->options->method == SampleMethod::RESERVOIR_SAMPLE ||
+		    sample_program->limit_mode == NativeSampleLimitMode::BATCH) {
+			return {OrderPreservationType::INSERTION_ORDER, false};
+		}
+		return children[0];
+	case NativePhysicalImplementation::WINDOW: {
+		if (!window_program) {
+			throw InternalException("Selected native source has no frozen Window program");
+		}
+		auto result = children[0];
+		for (auto &group : window_program->groups) {
+			if (work) {
+				work->Step();
+			}
+			if (group.mode == NativeWindowMode::STREAMING) {
+				continue;
+			}
+			if (group.mode != NativeWindowMode::BLOCKING && group.mode != NativeWindowMode::PARTITIONED) {
+				throw InternalException("Selected native source has an invalid Window mode");
+			}
+			auto index = PhysicalWindow::GetOrderIndex(group.expressions);
+			auto &expr = group.expressions[index]->Cast<BoundWindowExpression>();
+			result.supports_batch_index = expr.Partitions().empty();
+			result.source_order = !expr.Partitions().empty() ? OrderPreservationType::NO_ORDER
+			                      : expr.OrderBy().empty()   ? OrderPreservationType::INSERTION_ORDER
+			                                                 : OrderPreservationType::FIXED_ORDER;
+		}
+		return result;
+	}
+	case NativePhysicalImplementation::EXPLAIN:
+		return {OrderPreservationType::INSERTION_ORDER,
+		        op.Cast<LogicalExplain>().explain_type != ExplainType::EXPLAIN_ANALYZE};
+	default:
+		throw InternalException("Missing selected native source capability descriptor");
+	}
+}
+
+void SetNativeSourceProperties(DerivedProperties &properties, const NativePhysicalSourceCapabilities &caps,
+                               bool preserve_insertion_order) {
+	properties.native_source_order = caps.source_order;
+	properties.source_batch_index = caps.supports_batch_index;
+	properties.native_source_batch_index = caps.supports_batch_index;
+	properties.preserve_source_order =
+	    caps.source_order == OrderPreservationType::FIXED_ORDER ||
+	    (caps.source_order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order);
+}
+
+optional<vector<NativePhysicalSourceCapabilities>>
+NativeChildSourceCapabilities(const vector<reference<const DerivedProperties>> &children) {
+	vector<NativePhysicalSourceCapabilities> result;
+	for (auto &child : children) {
+		if (!child.get().native_source_order ||
+		    (!child.get().native_source_batch_index && !child.get().source_batch_index)) {
+			return nullopt;
+		}
+		result.push_back({*child.get().native_source_order, child.get().source_batch_index});
+	}
+	return result;
+}
+
+optional<bool> NativeSingleSourceProof(const DerivedProperties &properties) {
+	if (properties.native_single_source) {
+		return properties.native_single_source;
+	}
+	return properties.single_source ? optional<bool>(true) : nullopt;
+}
+
+bool IsNativeSampleScanInput(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_GET) {
+		return false;
+	}
+	auto &get = op.Cast<LogicalGet>();
+	return get.function.sampling_pushdown && !get.table_filters.HasFilters() && !get.dynamic_filters &&
+	       !get.extra_info.sample_options && get.children.empty();
+}
+
+bool HasNativeSourceRequest(const RequiredProperties &required) {
+	return required.sample_scan_input || required.single_source || required.source_batch_index ||
+	       required.preserve_source_order || required.native_source_order || required.native_source_batch_index ||
+	       required.native_single_source;
+}
+
+RequiredProperties NativeSourceRequest(const RequiredProperties &required) {
+	RequiredProperties result;
+	result.source_batch_index = required.source_batch_index;
+	result.preserve_source_order = required.preserve_source_order;
+	result.native_source_order = required.native_source_order;
+	result.native_source_batch_index = required.native_source_batch_index;
+	result.native_single_source = required.native_single_source;
+	return result;
+}
+enum class NativeSourceKind : uint8_t { SINGLE, PROBE, MULTIPLE };
+
+NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplementation implementation) {
+	switch (implementation) {
+	case NativePhysicalImplementation::TOP_KEY_FILTER:
+	case NativePhysicalImplementation::FILTER:
+	case NativePhysicalImplementation::PROJECTION:
+	case NativePhysicalImplementation::STREAMING_LIMIT:
+	case NativePhysicalImplementation::UNNEST:
+	case NativePhysicalImplementation::CROSS_PRODUCT:
+		return NativeSourceKind::PROBE;
+	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+		return PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type) ? NativeSourceKind::MULTIPLE
+		                                                                       : NativeSourceKind::PROBE;
+	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::UNION_ALL:
+	case NativePhysicalImplementation::EXCEPT_ALL:
+	case NativePhysicalImplementation::INTERSECT_ALL:
+		return NativeSourceKind::MULTIPLE;
+	case NativePhysicalImplementation::TABLE_SCAN:
+	case NativePhysicalImplementation::DUMMY_SCAN:
+	case NativePhysicalImplementation::EMPTY_RESULT:
+	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+	case NativePhysicalImplementation::ORDER:
+	case NativePhysicalImplementation::TOP_N:
+	case NativePhysicalImplementation::HASH_AGGREGATE:
+	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
+	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
+	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
+	case NativePhysicalImplementation::UNION_DISTINCT:
+	case NativePhysicalImplementation::EXCEPT_DISTINCT:
+	case NativePhysicalImplementation::INTERSECT_DISTINCT:
+	case NativePhysicalImplementation::EXPLAIN:
+	case NativePhysicalImplementation::PREPARE:
+		return NativeSourceKind::SINGLE;
+	default:
+		throw InternalException("Missing native physical source capability");
+	}
 }
 
 vector<NativePhysicalImplementation> NativeImplementations(LogicalOperatorType type) {
@@ -67,6 +298,10 @@ vector<NativePhysicalImplementation> NativeImplementations(LogicalOperatorType t
 		return {NativePhysicalImplementation::FILTER};
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return {NativePhysicalImplementation::PROJECTION};
+	case LogicalOperatorType::LOGICAL_SAMPLE:
+		return {NativePhysicalImplementation::SAMPLE_SCAN, NativePhysicalImplementation::SAMPLE};
+	case LogicalOperatorType::LOGICAL_WINDOW:
+		return {NativePhysicalImplementation::WINDOW};
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		return {NativePhysicalImplementation::HASH_JOIN, NativePhysicalImplementation::NESTED_LOOP_JOIN};
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
@@ -75,6 +310,8 @@ vector<NativePhysicalImplementation> NativeImplementations(LogicalOperatorType t
 		        NativePhysicalImplementation::PARTITIONED_AGGREGATE};
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		return {NativePhysicalImplementation::ORDER};
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
+		return {NativePhysicalImplementation::TOP_KEY_FILTER};
 	case LogicalOperatorType::LOGICAL_TOP_N:
 		return {NativePhysicalImplementation::TOP_N};
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
@@ -105,24 +342,51 @@ struct NativePhysicalCandidateProvider::State {
 	unordered_map<hash_t, vector<ImplementationId>> recipe_index;
 	mutable idx_t observed_memo_version;
 	mutable idx_t provider_version;
+	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
 	string default_collation;
 	idx_t perfect_hash_threshold;
+	bool enable_optimizer;
+	bool statistics_enabled;
+	bool preserve_insertion_order;
+	bool sample_pushdown_enabled;
+	idx_t sample_threads;
 
 	State(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
 	    : context(context), memo(memo), statistics(statistics), observed_memo_version(memo.GetVersion()),
 	      provider_version(NextNativeProviderVersion()),
 	      default_collation(Settings::Get<DefaultCollationSetting>(context)),
-	      perfect_hash_threshold(Settings::Get<PerfectHtThresholdSetting>(context)) {
+	      perfect_hash_threshold(Settings::Get<PerfectHtThresholdSetting>(context)),
+	      enable_optimizer(Settings::Get<EnableOptimizerSetting>(context)),
+	      statistics_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)),
+	      preserve_insertion_order(Settings::Get<PreserveInsertionOrderSetting>(context)),
+	      sample_pushdown_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)),
+	      sample_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()) {
 	}
 
 	idx_t GetVersion() const {
+		if (TaskScheduler::GetScheduler(context).NumberOfThreads() != sample_threads) {
+			throw InternalException("Native SAMPLE thread policy changed during planning");
+		}
+		if (Settings::Get<PreserveInsertionOrderSetting>(context) != preserve_insertion_order) {
+			throw InternalException("Native physical source order policy changed during planning");
+		}
+		if (statistics_enabled != !Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)) {
+			throw InternalException("Native aggregate statistics policy changed during planning");
+		}
+		if (Settings::Get<EnableOptimizerSetting>(context) != enable_optimizer) {
+			throw InternalException("Native Window optimizer policy changed during planning");
+		}
 		if (Settings::Get<DefaultCollationSetting>(context) != default_collation) {
 			throw InternalException("Native physical candidate collation changed during planning");
 		}
 		if (Settings::Get<PerfectHtThresholdSetting>(context) != perfect_hash_threshold) {
 			throw InternalException("Native physical candidate perfect hash threshold changed during planning");
 		}
+		if (sample_pushdown_enabled != !Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)) {
+			throw InternalException("Native sampling pushdown policy changed during planning");
+		}
 		if (observed_memo_version != memo.GetVersion()) {
+			unique_sets_cache.clear();
 			observed_memo_version = memo.GetVersion();
 			provider_version = NextNativeProviderVersion();
 		}
@@ -145,11 +409,121 @@ struct NativePhysicalCandidateProvider::State {
 		return result;
 	}
 
+	vector<vector<idx_t>> UniqueSetsForExpression(GroupExpressionId expression, NativeCandidateWork &work, idx_t depth,
+	                                              idx_t &nodes, unordered_set<idx_t> &active) {
+		work.Step();
+		if (depth >= 1000) {
+			throw InvalidInputException("Native unique-set dependency limit exceeded");
+		}
+		const auto version = memo.GetVersion();
+		auto cached = unique_sets_cache.find(expression.index);
+		if (cached == unique_sets_cache.end()) {
+			if (!active.insert(expression.index).second) {
+				return {};
+			}
+			if (++nodes > 100000) {
+				throw InvalidInputException("Native unique-set dependency limit exceeded");
+			}
+			auto &snapshot = memo.GetOperatorSnapshot(expression);
+			auto node = snapshot.CopyOperatorWithoutChildren();
+			vector<vector<column_binding_set_t>> child_keys;
+			auto &children = memo.GetChildGroups(expression);
+			for (idx_t i = 0; i < children.size(); i++) {
+				auto keys = UniqueSets(children[i], work, depth + 1, nodes, active);
+				auto &bindings = snapshot.GetChildOutputBindings()[i];
+				vector<column_binding_set_t> translated;
+				for (auto &key : keys) {
+					column_binding_set_t columns;
+					for (auto slot : key) {
+						work.Step();
+						if (slot >= bindings.size()) {
+							throw InternalException("Native unique-set child slot is outside its layout");
+						}
+						columns.insert(bindings[slot]);
+					}
+					translated.push_back(std::move(columns));
+				}
+				child_keys.push_back(std::move(translated));
+				node->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], bindings));
+			}
+			node->ResolveOperatorTypes();
+			work.Step();
+			auto keys = RelationProperties::GetOperatorUniqueSets(*node, child_keys);
+			column_binding_map_t<idx_t> output_slots;
+			auto &bindings = snapshot.GetOutputBindings();
+			for (idx_t i = 0; i < bindings.size(); i++) {
+				work.Step();
+				output_slots.emplace(bindings[i], i);
+			}
+			vector<vector<idx_t>> result;
+			for (auto &key : keys) {
+				vector<idx_t> slots;
+				for (auto &binding : key) {
+					work.Step();
+					auto found = output_slots.find(binding);
+					if (found == output_slots.end()) {
+						throw InternalException("Native unique-set proof escaped its output layout");
+					}
+					slots.push_back(found->second);
+				}
+				std::sort(slots.begin(), slots.end());
+				slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+				result.push_back(std::move(slots));
+			}
+			std::sort(result.begin(), result.end());
+			result.erase(std::unique(result.begin(), result.end()), result.end());
+			work.Step();
+			if (memo.GetVersion() != version) {
+				throw InternalException("Memo changed during native unique-set derivation");
+			}
+			active.erase(expression.index);
+			cached = unique_sets_cache.emplace(expression.index, std::move(result)).first;
+		}
+		return cached->second;
+	}
+
+	vector<vector<idx_t>> UniqueSets(GroupId group, NativeCandidateWork &work, idx_t depth, idx_t &nodes,
+	                                 unordered_set<idx_t> &active) {
+		work.Step();
+		const auto version = memo.GetVersion();
+		vector<vector<idx_t>> result;
+		for (auto expression : memo.GetGroupExpressions(group)) {
+			auto keys = UniqueSetsForExpression(expression, work, depth, nodes, active);
+			auto mapping = Slots(group, memo.GetExpressionGroup(expression), work);
+			vector<idx_t> inverse(mapping.size());
+			for (idx_t i = 0; i < mapping.size(); i++) {
+				work.Step();
+				inverse[mapping[i]] = i;
+			}
+			for (auto &key : keys) {
+				vector<idx_t> slots;
+				for (auto slot : key) {
+					work.Step();
+					if (slot >= inverse.size()) {
+						throw InternalException("Native unique-set owner slot is outside its layout");
+					}
+					slots.push_back(inverse[slot]);
+				}
+				std::sort(slots.begin(), slots.end());
+				result.push_back(std::move(slots));
+			}
+		}
+		std::sort(result.begin(), result.end());
+		result.erase(std::unique(result.begin(), result.end()), result.end());
+		work.Step();
+		if (memo.GetVersion() != version) {
+			throw InternalException("Memo changed during native unique-set remapping");
+		}
+		return result;
+	}
+
 	ImplementationId Register(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                          const OrderSpec &order, idx_t estimated_cardinality, NativeCandidateWork &work,
 	                          vector<BoundOrderByNode> enforced_keys = {},
-	                          vector<shared_ptr<const BaseStatistics>> group_statistics = {}) {
+	                          vector<shared_ptr<const BaseStatistics>> group_statistics = {},
+	                          shared_ptr<const NativeAggregateRecipe> aggregate_program = nullptr) {
 		auto hash = CombineHash(Hash(expression.index), Hash(memo.GetVersion()));
+		hash = CombineHash(hash, Hash(estimated_cardinality));
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
 		for (auto &key : order.keys) {
 			work.Step();
@@ -165,7 +539,8 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto &recipe = *recipes[id.index];
 				if (recipe.expression == expression && recipe.implementation == implementation &&
-				    recipe.memo_version == memo.GetVersion() && recipe.enforced_order == order) {
+				    recipe.memo_version == memo.GetVersion() && recipe.enforced_order == order &&
+				    recipe.estimated_cardinality == estimated_cardinality) {
 					return id;
 				}
 			}
@@ -175,9 +550,16 @@ struct NativePhysicalCandidateProvider::State {
 			throw InvalidInputException("Native physical recipe limit exceeded");
 		}
 		auto id = ImplementationId(recipes.size());
-		recipes.push_back(make_uniq<NativePhysicalCandidateRecipe>(
-		    NativePhysicalCandidateRecipe {expression, implementation, order, memo.GetVersion(), estimated_cardinality,
-		                                   std::move(enforced_keys), std::move(group_statistics)}));
+		recipes.push_back(
+		    make_uniq<NativePhysicalCandidateRecipe>(NativePhysicalCandidateRecipe {expression,
+		                                                                            implementation,
+		                                                                            order,
+		                                                                            memo.GetVersion(),
+		                                                                            estimated_cardinality,
+		                                                                            std::move(enforced_keys),
+		                                                                            std::move(group_statistics),
+		                                                                            {},
+		                                                                            std::move(aggregate_program)}));
 		recipe_index[hash].push_back(id);
 		return id;
 	}
@@ -251,10 +633,170 @@ struct NativePhysicalCandidateProvider::State {
 		work.budget.CheckInterrupt();
 	}
 
-	bool PreparePerfectHashAggregate(const NativeOperatorSnapshot &snapshot, GroupId child, NativeCandidateWork &work,
-	                                 CostInput &cost, vector<shared_ptr<const BaseStatistics>> &group_statistics) {
-		auto copied = snapshot.CopyOperatorWithoutChildren();
-		auto &aggregate = copied->Cast<LogicalAggregate>();
+	double AggregateHashBytes(double rows) {
+		if (rows >= double(uint64_t(1) << 62)) {
+			return std::numeric_limits<double>::max();
+		}
+		return double(GroupedAggregateHashTable::GetCapacityForCount(NativeCandidateEstimatedRows(rows))) *
+		       double(sizeof(ht_entry_t));
+	}
+
+	void PrepareHashAggregateMemory(LogicalAggregate &aggregate, const SearchEnvironment &environment,
+	                                NativeCandidateWork &work, CostInput &cost) {
+		auto &buffer_manager = BufferManager::GetBufferManager(context);
+		const auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+		const auto block_size = buffer_manager.GetBlockAllocSize();
+		const auto operator_limit = buffer_manager.GetOperatorMemoryLimit();
+		const auto budget = MinValue(environment.resources.memory_limit_bytes, double(buffer_manager.GetMaxMemory()));
+		vector<BoundAggregateExpression *> bindings;
+		for (auto &expr : aggregate.expressions) {
+			work.Step();
+			auto &bound = expr->Cast<BoundAggregateExpression>();
+			if (bound.GetOrderBys()) {
+				FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
+				work.budget.CheckInterrupt();
+			}
+			bindings.push_back(&bound);
+		}
+		cost.group_state_bytes = 0;
+		cost.fixed_memory_bytes = 0;
+		cost.aggregate_memory_bytes = 0;
+		cost.can_spill = true;
+		cost.can_spill_while_scanning = true;
+		cost.memory_check_deferred = false;
+		double empty_state_bytes = 0;
+		auto describe = [&](const TupleDataLayout &layout, double groups, bool distinct, bool emits_on_empty) {
+			work.Step();
+			const auto width = layout.GetRowWidth();
+			if (width > block_size) {
+				throw InternalException("Native aggregate row exceeds its reservation block");
+			}
+			auto state = AggregateStateSpilling::DescribeStateMemory(layout);
+			work.budget.CheckInterrupt();
+			cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes, double(width));
+			cost.can_spill = cost.can_spill && state.kind != AggregateStateMemoryKind::UNKNOWN;
+			cost.can_spill_while_scanning =
+			    cost.can_spill_while_scanning && layout.AllConstant() && state.kind == AggregateStateMemoryKind::FIXED;
+			const auto empty_state = emits_on_empty ? double(width) : 0;
+			empty_state_bytes = NativeCandidateAdd(empty_state_bytes, empty_state);
+			if (!cost.inputs[0].has_unknown_rows && cost.inputs[0].local_rows == 0) {
+				cost.aggregate_memory_bytes = NativeCandidateAdd(*cost.aggregate_memory_bytes, empty_state);
+				cost.fixed_memory_bytes = NativeCandidateAdd(cost.fixed_memory_bytes, empty_state);
+				return;
+			}
+			RadixHTMemoryConfig memory(width, layout.AllConstant(), bool(state.export_plan), threads, operator_limit,
+			                           block_size);
+			const auto sink_bits = MaxValue(memory.InitialSinkRadixBits(threads), memory.MaximumSinkRadixBits());
+			const auto sink_capacity = memory.SinkCapacity();
+			// The capacity-sized reservation is a demand estimate, not mandatory occupied row storage.
+			const auto sink_floor = memory.MinimumReservation(sink_bits, sink_capacity, 0);
+			const auto occupancy =
+			    MinValue(sink_capacity, GroupedAggregateHashTable::GetCapacityForCount(
+			                                MinValue<idx_t>(sink_capacity, NativeCandidateEstimatedRows(groups))));
+			auto demand = memory.MinimumReservation(sink_bits, occupancy);
+			demand += threads * (sink_capacity - occupancy) * sizeof(ht_entry_t);
+			const auto materialized =
+			    distinct || groups > double(GroupedAggregateHashTable::ResizeThreshold(sink_capacity))
+			        ? MaxValue(groups, cost.inputs[0].local_rows)
+			        : MaxValue(groups, MinValue(cost.inputs[0].local_rows, groups * double(threads)));
+			const auto tuples_per_block = block_size / width;
+			auto row_bytes = [&](double rows) {
+				return MinValue(std::numeric_limits<double>::max(),
+				                std::ceil(rows / double(tuples_per_block)) * double(block_size));
+			};
+			auto peak = NativeCandidateAdd(row_bytes(materialized),
+			                               MaxValue(AggregateHashBytes(materialized),
+			                                        double(threads) * double(sink_capacity) * sizeof(ht_entry_t)));
+			peak = MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
+			const auto source_bits = peak > budget ? memory.ExternalRadixBits(0, false) : sink_bits;
+			const auto partitions = double(uint64_t(1) << source_bits);
+			const auto partition_rows = std::ceil(materialized / partitions);
+			const auto source_workers = MinValue(double(threads), partitions);
+			const auto source_floor = MinValue(
+			    std::numeric_limits<double>::max(),
+			    source_workers * NativeCandidateAdd(row_bytes(partition_rows), AggregateHashBytes(partition_rows)));
+			const auto resident = MaxValue(double(sink_floor), source_floor);
+			cost.fixed_memory_bytes = NativeCandidateAdd(cost.fixed_memory_bytes, resident);
+			cost.aggregate_memory_bytes = NativeCandidateAdd(*cost.aggregate_memory_bytes, MaxValue(peak, resident));
+		};
+		vector<GroupingSet> grouping_sets = aggregate.grouping_sets;
+		if (grouping_sets.empty()) {
+			GroupingSet all;
+			for (auto index : ProjectionIndex::GetIndexes(aggregate.groups.size())) {
+				work.Step();
+				all.insert(index);
+			}
+			grouping_sets.push_back(std::move(all));
+		}
+		vector<unique_ptr<Expression>> distinct_expressions;
+		vector<unique_ptr<Expression>> shared_filters;
+		idx_t next_reference = 0;
+		for (auto &expression : aggregate.expressions) {
+			work.Step();
+			auto copy = expression->Copy();
+			auto &aggr = copy->Cast<BoundAggregateExpression>();
+			if (aggr.IsDistinct()) {
+				// Native extraction gives each DISTINCT argument its own projected column.
+				for (auto &child : aggr.GetChildrenMutable()) {
+					work.Step();
+					child = make_uniq<BoundReferenceExpression>(child->GetReturnType(), next_reference++);
+				}
+				if (aggr.GetFilter()) {
+					auto &filter = aggr.GetFilterMutable();
+					idx_t index = next_reference++;
+					for (idx_t i = 0; i < shared_filters.size(); i++) {
+						work.Step();
+						if (!filter->IsVolatile() && Expression::Equals(*shared_filters[i], *filter)) {
+							index = i;
+							break;
+						}
+					}
+					// Only filter equality matters here; no expression is evaluated.
+					if (index >= shared_filters.size()) {
+						index = shared_filters.size();
+						shared_filters.push_back(filter->Copy());
+					}
+					filter = make_uniq<BoundReferenceExpression>(filter->GetReturnType(), index);
+				}
+			}
+			distinct_expressions.push_back(std::move(copy));
+		}
+		auto distinct_info = DistinctAggregateCollectionInfo::Create(distinct_expressions);
+		work.budget.CheckInterrupt();
+		for (auto &set : grouping_sets) {
+			work.Step();
+			vector<LogicalType> types;
+			for (auto index : set) {
+				work.Step();
+				types.push_back(aggregate.groups[index]->GetReturnType());
+			}
+			auto layout = RadixPartitionedHashTable::CreateLayout(std::move(types),
+			                                                      AggregateObject::CreateAggregateObjects(bindings),
+			                                                      TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+			describe(*layout, set.empty() ? 1 : cost.groups, false, set.empty());
+			if (distinct_info) {
+				DistinctAggregateData data(*distinct_info, set, &aggregate.groups, aggregate.distinct_validity);
+				for (auto &table : data.radix_tables) {
+					work.Step();
+					if (table) {
+						describe(table->GetLayout(), cost.inputs[0].local_rows, true, false);
+					}
+				}
+			}
+		}
+		cost.can_spill_while_scanning = cost.can_spill_while_scanning && cost.can_spill;
+		if (cost.fixed_memory_bytes > budget) {
+			// Sink allocates the HT only after receiving rows; empty inputs can still finish.
+			cost.memory_check_deferred = true;
+			cost.aggregate_memory_bytes = empty_state_bytes;
+			cost.fixed_memory_bytes = empty_state_bytes;
+			cost.can_spill_while_scanning = false;
+		}
+	}
+
+	bool PreparePerfectHashAggregate(const NativeOperatorSnapshot &snapshot, LogicalAggregate &aggregate, GroupId child,
+	                                 NativeCandidateWork &work, CostInput &cost,
+	                                 vector<shared_ptr<const BaseStatistics>> &group_statistics) {
 		aggregate.group_stats.resize(aggregate.groups.size());
 		auto child_view = statistics.GetGroupStatistics(child);
 		const auto &bindings = snapshot.GetChildOutputBindings()[0];
@@ -315,9 +857,792 @@ struct NativePhysicalCandidateProvider::State {
 		return true;
 	}
 
+	optional<vector<column_t>> PartitionColumns(const BestPlan &input, const vector<idx_t> &columns,
+	                                            SearchBudget &budget) {
+		budget.RecordMandatoryWork();
+		const auto implementation_version = GetVersion();
+		const auto statistics_version = statistics.GetVersion();
+		if (input.key.implementations != implementation_version || !(input.key.statistics == statistics_version)) {
+			throw InternalException("Stale native partition source selection");
+		}
+		input.properties.Validate(input.key.environment.topology);
+		auto &source = input.properties.partition_source;
+		if (!source.source.IsValid()) {
+			return {};
+		}
+		vector<idx_t> positions;
+		for (auto column : columns) {
+			budget.RecordMandatoryWork();
+			if (column >= source.columns.size()) {
+				throw InvalidInputException("Native partition request refers to an invalid output slot");
+			}
+			if (!source.columns[column].IsValid()) {
+				return {};
+			}
+			positions.push_back(source.columns[column].GetIndex());
+		}
+		auto &op = memo.GetOperatorSnapshot(GroupExpressionId(source.source.GetIndex())).GetOperator();
+		if (op.type != LogicalOperatorType::LOGICAL_GET) {
+			throw InternalException("Native partition source is not a selected scan");
+		}
+		vector<column_t> normalized;
+		const bool available =
+		    PhysicalPlanGenerator::HasSingleValuePartitions(context, op.Cast<LogicalGet>(), positions, normalized);
+		budget.RecordMandatoryWork();
+		if (GetVersion() != implementation_version || !(statistics.GetVersion() == statistics_version)) {
+			throw InternalException("Stale native partition source metadata");
+		}
+		if (!available) {
+			return {};
+		}
+		return normalized;
+	}
+
+	unique_ptr<LogicalOperator> PrepareFunctionMetadata(GroupExpressionId expression, NativeCandidateWork &work,
+	                                                    optional_ptr<const BestPlan> selected_input = nullptr) {
+		work.Step();
+		const auto implementation_version = GetVersion();
+		const auto statistics_version = statistics.GetVersion();
+		auto &snapshot = memo.GetOperatorSnapshot(expression);
+		const auto &children = memo.GetChildGroups(expression);
+		if (children.size() != 1 || snapshot.GetChildOutputBindings().size() != 1) {
+			throw InternalException("Native function metadata requires one child layout");
+		}
+		auto node = snapshot.CopyOperatorWithoutChildren();
+		auto &bindings = snapshot.GetChildOutputBindings()[0];
+		auto &types = snapshot.GetChildOutputTypes()[0];
+		node->children.push_back(make_uniq<LogicalEmptyResult>(types, bindings));
+		node->ResolveOperatorTypes();
+		if (!statistics_enabled) {
+			return node;
+		}
+		auto input = statistics.GetGroupStatistics(children[0]);
+		if (input.columns.size() != bindings.size()) {
+			throw InternalException("Native function metadata has a different input column count");
+		}
+		column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			work.Step();
+			if (!types[i].EqualsIncludingCollation(input.columns[i].type)) {
+				throw InternalException("Native function metadata has a different input type");
+			}
+			if (input.columns[i].statistics) {
+				columns.emplace(bindings[i], make_uniq<BaseStatistics>(input.columns[i].statistics->Copy()));
+			}
+		}
+		unique_ptr<NodeStatistics> rows;
+		if (selected_input) {
+			rows = selected_input->cost.statistics_unknown
+			           ? make_uniq<NodeStatistics>()
+			           : make_uniq<NodeStatistics>(NativeCandidateEstimatedRows(selected_input->cost.global_rows));
+		} else {
+			rows = input.rows.IsValid() ? make_uniq<NodeStatistics>(input.GetEstimatedRows())
+			                            : make_uniq<NodeStatistics>();
+		}
+		auto binder = Binder::CreateBinder(context);
+		Optimizer optimizer(*binder, context);
+		StatisticsPropagator propagator(optimizer, node);
+		propagator.PropagateOperatorExpressions(*node, std::move(columns), std::move(rows));
+		work.Step();
+		if (GetVersion() != implementation_version || !(statistics.GetVersion() == statistics_version)) {
+			throw InternalException("Stale native aggregate function metadata");
+		}
+		auto &original = snapshot.GetOperator();
+		if (node->expressions.size() != original.expressions.size()) {
+			throw InternalException("Native function metadata changed its output arity");
+		}
+		for (idx_t i = 0; i < node->expressions.size(); i++) {
+			work.Step();
+			if (!node->expressions[i]->GetReturnType().EqualsIncludingCollation(
+			        original.expressions[i]->GetReturnType())) {
+				throw InternalException("Native function metadata changed its output type");
+			}
+		}
+		return node;
+	}
+
+	NativeWindowPlan DescribeWindow(GroupExpressionId expression, optional_ptr<const BestPlan> input,
+	                                NativeCandidateWork &work) {
+		auto &snapshot = memo.GetOperatorSnapshot(expression);
+		auto child = memo.GetChildGroups(expression)[0];
+		auto &bindings = snapshot.GetChildOutputBindings()[0];
+		auto node = PrepareFunctionMetadata(expression, work, input);
+		idx_t nodes = 0;
+		unordered_set<idx_t> active;
+		vector<column_binding_set_t> unique_sets;
+		for (auto &key : UniqueSets(child, work, 0, nodes, active)) {
+			column_binding_set_t native;
+			for (auto slot : key) {
+				work.Step();
+				native.insert(bindings[slot]);
+			}
+			unique_sets.push_back(std::move(native));
+		}
+		auto child_slots = Slots(child, memo.ResolveGroup(child), work);
+		ColumnBindingResolver resolver;
+		resolver.VisitOperator(*node);
+		work.Step();
+		auto result = CreateNativeWindowPlan(
+		    context, node->Cast<LogicalWindow>(), unique_sets, bindings, input && input->properties.single_source,
+		    [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &normalized) {
+			    if (!input) {
+				    return false;
+			    }
+			    vector<idx_t> slots;
+			    for (auto &partition : partitions) {
+				    work.Step();
+				    if (partition->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+					    return false;
+				    }
+				    auto index = partition->Cast<BoundReferenceExpression>().Index();
+				    if (index >= child_slots.size()) {
+					    return false;
+				    }
+				    slots.push_back(child_slots[index]);
+			    }
+			    auto columns = PartitionColumns(*input, slots, work.budget);
+			    if (!columns) {
+				    return false;
+			    }
+			    normalized = std::move(*columns);
+			    return true;
+		    });
+		work.Step();
+		return result;
+	}
+
+	idx_t WindowExpressionWork(const Expression &root, NativeCandidateWork &work) const {
+		vector<pair<reference<const Expression>, idx_t>> pending {{root, 0}};
+		idx_t count = 0;
+		while (!pending.empty()) {
+			work.Step();
+			auto entry = pending.back();
+			pending.pop_back();
+			if (++count > 100000 || entry.second >= 1000) {
+				throw InvalidInputException("Native Window cost expression limit exceeded");
+			}
+			ExpressionIterator::EnumerateChildren(
+			    entry.first.get(), [&](const Expression &child) { pending.emplace_back(child, entry.second + 1); });
+		}
+		return count;
+	}
+
+	CostInput WindowCost(GroupExpressionId expression, const NativeWindowPlan &program,
+	                     const CostEstimate &selected_input, const SearchEnvironment &environment,
+	                     NativeCandidateWork &work) {
+		auto child = memo.GetChildGroups(expression)[0];
+		auto view = statistics.GetGroupStatistics(child);
+		CostInput result;
+		result.operation = CostOperation::WINDOW;
+		result.inputs = {CostRelation::FromStatistics(view, selected_input.local_rows)};
+		result.inputs[0].global_rows = selected_input.global_rows;
+		result.inputs[0].has_unknown_rows = selected_input.statistics_unknown;
+		const auto estimated_rows = NativeCandidateEstimatedRows(selected_input.global_rows);
+		result.topology = environment.topology;
+		auto current = result.inputs[0];
+		auto types = program.child_types;
+		auto relation = [&](const vector<LogicalType> &schema) {
+			work.Step();
+			TupleDataLayout layout;
+			layout.Initialize(schema, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+			auto value = current;
+			value.width_bytes = double(layout.GetRowWidth());
+			value.has_variable_width = !layout.AllConstant();
+			return value;
+		};
+		auto stage = [&](CostOperation operation, const CostRelation &output) -> CostInput & {
+			work.Step();
+			CostInput next;
+			next.operation = operation;
+			next.inputs = {current};
+			next.output = output;
+			next.topology = environment.topology;
+			result.window_stages.push_back(std::move(next));
+			current = output;
+			return result.window_stages.back();
+		};
+		if (!program.hoisted.empty()) {
+			auto &hoist = stage(CostOperation::PROJECTION, relation(program.input_types));
+			for (auto &key : program.hoisted) {
+				hoist.extra_cpu_work = NativeCandidateAdd(
+				    hoist.extra_cpu_work, double(WindowExpressionWork(*key, work)) * current.local_rows);
+			}
+			hoist.fixed_memory_bytes = current.width_bytes * double(STANDARD_VECTOR_SIZE);
+			hoist.variable_state = current.has_variable_width;
+			types = program.input_types;
+		}
+		for (auto &group : program.groups) {
+			work.Step();
+			if (group.mode != NativeWindowMode::STREAMING) {
+				auto description =
+				    PhysicalWindow::DescribeSort(context, group.expressions, types, group.partition_columns,
+				                                 estimated_rows, program.partition_limit);
+				work.Step();
+				if (description.kind == SortStrategyKind::HASHED) {
+					auto grouping = current;
+					grouping.width_bytes = double(description.grouping_width);
+					grouping.has_variable_width = description.variable_grouping;
+					auto &packed = stage(CostOperation::MATERIALIZE, grouping);
+					packed.can_spill = true;
+					packed.extra_cpu_work =
+					    2 * current.local_rows * std::ceil(current.width_bytes / double(sizeof(uint64_t)));
+				}
+				if (description.kind == SortStrategyKind::FULL || description.kind == SortStrategyKind::HASHED) {
+					auto &sorted = stage(CostOperation::SORT, current);
+					sorted.sort_key_bytes = double(description.key_width);
+					sorted.sort_payload_bytes = double(description.payload_width);
+					sorted.variable_state = description.variable_sort;
+					sorted.can_spill = true;
+				} else if (description.kind == SortStrategyKind::TOP_N) {
+					auto &topn = stage(CostOperation::TOP_N, current);
+					topn.retained_rows = double(description.retained_rows);
+					topn.variable_state = true;
+				} else {
+					auto &materialized = stage(CostOperation::MATERIALIZE, current);
+					materialized.can_spill = true;
+				}
+			}
+			auto input_width = current.width_bytes;
+			auto &functions = stage(CostOperation::PROJECTION, relation(group.types));
+			functions.variable_state = true;
+			functions.fixed_memory_bytes = current.width_bytes * double(STANDARD_VECTOR_SIZE);
+			if (group.mode == NativeWindowMode::STREAMING) {
+				functions.fixed_memory_bytes = NativeCandidateAdd(
+				    functions.fixed_memory_bytes,
+				    2 * double(PhysicalStreamingWindow::GetMaxBufferSize() + STANDARD_VECTOR_SIZE) * input_width);
+			}
+			for (auto &expression : group.expressions) {
+				functions.extra_cpu_work = NativeCandidateAdd(
+				    functions.extra_cpu_work, double(WindowExpressionWork(*expression, work)) * current.local_rows);
+				auto &window = expression->Cast<BoundWindowExpression>();
+				double state_width = double(sizeof(uint64_t));
+				if (window.AggregateFunction() && window.AggregateFunction()->HasStateSizeCallback()) {
+					AggregateStateInput input(*window.AggregateFunction(), window.BindInfo().get());
+					state_width = double(window.AggregateFunction()->GetStateSizeCallback()(input));
+					work.Step();
+				}
+				const auto state_rows = group.mode == NativeWindowMode::STREAMING
+				                            ? double(PhysicalStreamingWindow::GetMaxBufferSize())
+				                            : current.local_rows;
+				functions.fixed_memory_bytes =
+				    NativeCandidateAdd(functions.fixed_memory_bytes, state_rows * state_width);
+			}
+			types = group.types;
+		}
+		bool vector_only = true;
+		double projection_work = 0;
+		auto &original = memo.GetOperatorSnapshot(expression).GetOperator();
+		for (idx_t i = 0; i < program.projection.size(); i++) {
+			work.Step();
+			auto &item = *program.projection[i];
+			const bool direct = item.GetExpressionClass() == ExpressionClass::BOUND_REF;
+			vector_only = vector_only && direct;
+			if (!direct && i >= program.child_types.size()) {
+				projection_work = NativeCandidateAdd(
+				    projection_work,
+				    double(WindowExpressionWork(*original.expressions[i - program.child_types.size()], work)));
+			}
+		}
+		auto &projection = stage(vector_only ? CostOperation::VECTOR_PROJECTION : CostOperation::PROJECTION,
+		                         relation(program.output_types));
+		projection.extra_cpu_work = projection_work * current.local_rows;
+		if (!vector_only) {
+			projection.fixed_memory_bytes = current.width_bytes * double(STANDARD_VECTOR_SIZE);
+			projection.variable_state = true;
+		}
+		result.output = current;
+		return result;
+	}
+
+	optional<SearchCandidate> Window(GroupExpressionId expression, const RequiredProperties &required,
+	                                 const SearchEnvironment &environment, NativeCandidateWork &work) {
+		const auto version = memo.GetVersion();
+		auto child = memo.GetChildGroups(expression)[0];
+		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
+		auto properties = NativeCandidateProperties(Columns(canonical, work));
+		auto outputs = Slots(memo.GetExpressionGroup(expression), canonical, work);
+		auto inputs = Slots(child, memo.ResolveGroup(child), work);
+		RequiredProperties request;
+		request.columns = Columns(memo.ResolveGroup(child), work);
+		if (required.single_source || !required.single_value_partitions.empty()) {
+			auto fallback = DescribeWindow(expression, nullptr, work);
+			if (fallback.groups.empty()) {
+				request.single_source = required.single_source;
+				for (auto slot : required.single_value_partitions) {
+					work.Step();
+					auto found = std::find(outputs.begin(), outputs.end(), slot);
+					if (found == outputs.end() || idx_t(found - outputs.begin()) >= inputs.size()) {
+						return nullopt;
+					}
+					request.single_value_partitions.push_back(inputs[idx_t(found - outputs.begin())]);
+				}
+			} else if (!required.single_value_partitions.empty()) {
+				return nullopt;
+			}
+		}
+		SearchCandidate candidate;
+		candidate.expression = expression;
+		candidate.children = {child};
+		candidate.implementation = Register(expression, NativePhysicalImplementation::WINDOW, {},
+		                                    statistics.GetExpressionStatistics(expression).GetEstimatedRows(), work);
+		candidate.child_request = [request](idx_t index, const RequiredProperties &,
+		                                    const vector<reference<const DerivedProperties>> &) {
+			if (index) {
+				throw InternalException("Window candidate has an invalid child index");
+			}
+			return ChildOptimizationRequest(request);
+		};
+		candidate.derive = [properties](const RequiredProperties &,
+		                                const vector<reference<const DerivedProperties>> &) {
+			return properties;
+		};
+		candidate.finalize = [this, expression, version, properties, outputs, inputs,
+		                      request](const RequiredProperties &required, const SearchEnvironment &environment,
+		                               const vector<shared_ptr<const BestPlan>> &selected, SearchBudget &budget,
+		                               bool initial) -> optional<FinalizedCandidate> {
+			NativeCandidateWork work {budget, initial};
+			try {
+				work.Step();
+				if (version != memo.GetVersion() || selected.size() != 1 || !selected[0]) {
+					throw InternalException("Stale or incomplete Window candidate");
+				}
+				auto program = DescribeWindow(expression, *selected[0], work);
+				FinalizedCandidate result;
+				result.properties = properties;
+				const auto &input = selected[0]->properties;
+				if (input.native_source_order && (input.native_source_batch_index || input.source_batch_index)) {
+					SetNativeSourceProperties(
+					    result.properties,
+					    DescribeNativeSourceCapabilities(
+					        memo.GetOperatorSnapshot(expression).GetOperator(), NativePhysicalImplementation::WINDOW,
+					        {{*input.native_source_order, input.source_batch_index}}, program, work),
+					    preserve_insertion_order);
+				}
+				bool blocking = false;
+				for (auto &group : program.groups) {
+					work.Step();
+					blocking = blocking || group.mode != NativeWindowMode::STREAMING;
+				}
+				result.properties.single_source = blocking || input.single_source;
+				result.properties.native_single_source =
+				    blocking ? optional<bool>(true) : NativeSingleSourceProof(input);
+				if (!blocking) {
+					result.properties.order.scope = input.order.scope;
+					for (auto key : input.order.keys) {
+						work.Step();
+						auto position = std::find(inputs.begin(), inputs.end(), key.slot);
+						if (position == inputs.end()) {
+							break;
+						}
+						key.slot = outputs[idx_t(position - inputs.begin())];
+						result.properties.order.keys.push_back(std::move(key));
+					}
+				}
+				if (program.groups.empty()) {
+					if (input.partition_source.source.IsValid()) {
+						result.properties.partition_source.source = input.partition_source.source;
+						result.properties.partition_source.columns.resize(properties.columns.size());
+						for (idx_t i = 0; i < inputs.size(); i++) {
+							work.Step();
+							result.properties.partition_source.columns[outputs[i]] =
+							    input.partition_source.columns[inputs[i]];
+						}
+					}
+					if (input.single_value_partitions == request.single_value_partitions) {
+						result.properties.single_value_partitions = required.single_value_partitions;
+					}
+				}
+				result.cost = WindowCost(expression, program, selected[0]->cost, environment, work);
+				auto rows = NativeCandidateEstimatedRows(selected[0]->cost.global_rows);
+				work.Step();
+				if (recipes.size() >= 100000) {
+					throw InvalidInputException("Native physical recipe limit exceeded");
+				}
+				result.implementation = ImplementationId(recipes.size());
+				recipes.push_back(make_uniq<NativePhysicalCandidateRecipe>(
+				    NativePhysicalCandidateRecipe {expression,
+				                                   NativePhysicalImplementation::WINDOW,
+				                                   {},
+				                                   memo.GetVersion(),
+				                                   rows,
+				                                   {},
+				                                   {},
+				                                   make_shared_ptr<const NativeWindowRecipe>(std::move(program))}));
+				return result;
+			} catch (const NativeCandidateBudgetExhausted &) {
+				return nullopt;
+			}
+		};
+		candidate.executable = true;
+		return candidate;
+	}
+
+	unique_ptr<LogicalOperator> CopyNativeSampleInput(const BestPlan &input, NativeCandidateWork &work, idx_t depth,
+	                                                  idx_t &nodes) {
+		work.Step();
+		if (depth >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("Native sample cardinality description exceeds its limit");
+		}
+		auto &recipe = *recipes.at(input.implementation.index);
+		if (input.key.implementations != provider_version || recipe.memo_version != memo.GetVersion()) {
+			throw InternalException("Stale native sample cardinality selection");
+		}
+		if (input.enforcer) {
+			if (input.children.size() != 1 || !input.children[0] ||
+			    recipe.implementation != NativePhysicalImplementation::ORDER) {
+				throw InternalException("Invalid native sample cardinality enforcer");
+			}
+			return CopyNativeSampleInput(*input.children[0], work, depth + 1, nodes);
+		}
+		if (input.expression != recipe.expression ||
+		    input.children.size() != memo.GetChildGroups(recipe.expression).size()) {
+			throw InternalException("Native sample cardinality selection has a different expression or arity");
+		}
+		auto result = memo.GetOperatorSnapshot(recipe.expression).CopyOperatorWithoutChildren();
+		for (auto &child : input.children) {
+			if (!child) {
+				throw InternalException("Native sample cardinality selection has a missing child");
+			}
+			result->children.push_back(CopyNativeSampleInput(*child, work, depth + 1, nodes));
+		}
+		return result;
+	}
+
+	optional<SearchCandidate> Sample(GroupExpressionId expression, NativePhysicalImplementation implementation,
+	                                 const RequiredProperties &required, const SearchEnvironment &environment,
+	                                 NativeCandidateWork &work, bool ordered_streaming = false) {
+		if (!required.single_value_partitions.empty()) {
+			return nullopt;
+		}
+		const auto version = memo.GetVersion();
+		auto child = memo.GetChildGroups(expression)[0];
+		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
+		auto properties = NativeCandidateProperties(Columns(canonical, work));
+		auto outputs = Slots(memo.GetExpressionGroup(expression), canonical, work);
+		auto inputs = Slots(child, memo.ResolveGroup(child), work);
+		auto &options = *memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalSample>().sample_options;
+		if (ordered_streaming && (options.method != SampleMethod::SYSTEM_SAMPLE || options.is_percentage)) {
+			return nullopt;
+		}
+		const bool reservoir = options.method == SampleMethod::RESERVOIR_SAMPLE;
+		const bool pushed = implementation == NativePhysicalImplementation::SAMPLE_SCAN;
+		if (pushed && (!sample_pushdown_enabled || options.method != SampleMethod::SYSTEM_SAMPLE)) {
+			return nullopt;
+		}
+		RequiredProperties request;
+		request.columns = Columns(memo.ResolveGroup(child), work);
+		request.sample_scan_input = pushed;
+		if (!reservoir) {
+			for (auto key : required.order.keys) {
+				work.Step();
+				auto position = std::find(outputs.begin(), outputs.end(), key.slot);
+				if (position == outputs.end()) {
+					return nullopt;
+				}
+				key.slot = inputs[idx_t(position - outputs.begin())];
+				request.order.keys.push_back(std::move(key));
+			}
+			request.order.scope = required.order.scope;
+		}
+		SearchCandidate candidate;
+		candidate.expression = expression;
+		candidate.children = {child};
+		auto estimated = statistics.GetExpressionStatistics(expression).GetEstimatedRows();
+		if (ordered_streaming) {
+			work.Step();
+			if (recipes.size() >= 100000) {
+				throw InvalidInputException("Native physical recipe limit exceeded");
+			}
+			candidate.implementation = ImplementationId(recipes.size());
+			recipes.push_back(make_uniq<NativePhysicalCandidateRecipe>(
+			    NativePhysicalCandidateRecipe {expression, implementation, {}, version, estimated}));
+		} else {
+			candidate.implementation = Register(expression, implementation, {}, estimated, work);
+		}
+		const bool serial_input =
+		    ordered_streaming || (!pushed && options.method == SampleMethod::SYSTEM_SAMPLE && !options.is_percentage);
+		candidate.child_request = [request, environment,
+		                           serial_input](idx_t index, const RequiredProperties &,
+		                                         const vector<reference<const DerivedProperties>> &) {
+			if (index) {
+				throw InternalException("SAMPLE candidate has an invalid child index");
+			}
+			ChildOptimizationRequest result(request);
+			if (serial_input) {
+				auto serial = environment;
+				serial.resources.max_threads = 1;
+				result.environment = serial;
+			}
+			return result;
+		};
+		candidate.derive = [properties](const RequiredProperties &,
+		                                const vector<reference<const DerivedProperties>> &) {
+			return properties;
+		};
+		candidate.finalize = [this, expression, version, properties, outputs, inputs, implementation, pushed, request,
+		                      ordered_streaming](const RequiredProperties &required,
+		                                         const SearchEnvironment &environment,
+		                                         const vector<shared_ptr<const BestPlan>> &selected,
+		                                         SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+			NativeCandidateWork work {budget, initial};
+			try {
+				work.Step();
+				GetVersion();
+				if (version != memo.GetVersion() || selected.size() != 1 || !selected[0]) {
+					throw InternalException("Stale or incomplete SAMPLE candidate");
+				}
+				auto &input = selected[0]->properties;
+				if (pushed &&
+				    (!input.sample_scan_input || recipes.at(selected[0]->implementation.index)->implementation !=
+				                                     NativePhysicalImplementation::TABLE_SCAN)) {
+					throw InternalException("Native sampling scan selection lost its eligible leaf");
+				}
+				if (!input.native_source_order || !input.native_source_batch_index) {
+					throw InternalException("Native SAMPLE child has unknown source capabilities");
+				}
+				auto &options =
+				    *memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalSample>().sample_options;
+				idx_t described_nodes = 0;
+				auto native_input = CopyNativeSampleInput(*selected[0], work, 0, described_nodes);
+				auto child_rows = native_input->EstimateCardinality(context);
+				work.Step();
+				const bool preserve =
+				    *input.native_source_order == OrderPreservationType::FIXED_ORDER ||
+				    (*input.native_source_order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order);
+				auto program = CreateNativeSamplePlan(
+				    options, child_rows, preserve, preserve && sample_threads > 1 && *input.native_source_batch_index);
+				if (ordered_streaming) {
+					if (!preserve) {
+						return nullopt;
+					}
+					program.limit_mode = NativeSampleLimitMode::STREAMING_ORDERED;
+				}
+				program.scan_pushdown = pushed;
+				const bool blocking = options.method == SampleMethod::RESERVOIR_SAMPLE;
+				const bool owned = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
+				FinalizedCandidate result;
+				result.properties = properties;
+				SetNativeSourceProperties(
+				    result.properties,
+				    DescribeNativeSourceCapabilities(memo.GetOperatorSnapshot(expression).GetOperator(), implementation,
+				                                     {{*input.native_source_order, *input.native_source_batch_index}},
+				                                     nullptr, work, program),
+				    preserve_insertion_order);
+				result.properties.single_source = owned || input.single_source;
+				result.properties.native_single_source = owned ? optional<bool>(true) : NativeSingleSourceProof(input);
+				if (!blocking) {
+					result.properties.order.scope = input.order.scope;
+					for (auto key : input.order.keys) {
+						work.Step();
+						auto position = std::find(inputs.begin(), inputs.end(), key.slot);
+						if (position == inputs.end()) {
+							break;
+						}
+						key.slot = outputs[idx_t(position - inputs.begin())];
+						result.properties.order.keys.push_back(std::move(key));
+					}
+				}
+				auto view = statistics.GetGroupStatistics(memo.GetChildGroups(expression)[0]);
+				auto output_view = statistics.GetExpressionStatistics(expression);
+				auto &cost = result.cost;
+				cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
+				cost.topology = environment.topology;
+				cost.inputs = {CostRelation::FromStatistics(view, selected[0]->cost.local_rows)};
+				cost.inputs[0].global_rows = selected[0]->cost.global_rows;
+				cost.inputs[0].has_unknown_rows = selected[0]->cost.statistics_unknown;
+				const auto fraction = options.is_percentage ? options.sample_size.GetValue<double>() / 100.0
+				                      : options.method == SampleMethod::SYSTEM_SAMPLE
+				                          ? MinValue(1.0, program.options->sample_rate)
+				                          : 1.0;
+				const auto global_rows = options.is_percentage
+				                             ? selected[0]->cost.global_rows * fraction
+				                             : MinValue(selected[0]->cost.global_rows * fraction,
+				                                        double(options.sample_size.GetValue<idx_t>()));
+				const auto local_rows = options.is_percentage ? selected[0]->cost.local_rows * fraction
+				                                              : MinValue(selected[0]->cost.local_rows * fraction,
+				                                                         double(options.sample_size.GetValue<idx_t>()));
+				cost.output = CostRelation::FromStatistics(output_view, local_rows);
+				cost.output.global_rows = global_rows;
+				cost.output.has_unknown_rows = selected[0]->cost.statistics_unknown;
+				cost.parallel =
+				    !blocking && ((options.is_percentage && (pushed || !options.repeatable)) ||
+				                  (pushed && (program.limit_mode == NativeSampleLimitMode::BATCH ||
+				                              program.limit_mode == NativeSampleLimitMode::STREAMING_PARALLEL)));
+				cost.threads = cost.parallel ? MinValue(sample_threads, MinValue(environment.resources.max_threads,
+				                                                                 environment.topology.workers_per_host))
+				                             : 1;
+				cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
+				const auto memory = DescribeNativeSampleMemory(
+				    program, selected[0]->cost.local_rows, cost.inputs[0].width_bytes, inputs.size(), sample_threads,
+				    view.relation.max_cardinality.IsValid() && view.relation.max_cardinality.GetIndex() == 0);
+				cost.fixed_memory_bytes = memory.initial_bytes;
+				cost.sample_memory_bytes = memory.peak_bytes;
+				cost.variable_state = true;
+				cost.extra_cpu_work = options.method == SampleMethod::SYSTEM_SAMPLE && options.is_percentage
+				                          ? std::ceil(selected[0]->cost.local_rows / double(STANDARD_VECTOR_SIZE))
+				                          : selected[0]->cost.local_rows;
+				if (pushed) {
+					cost.extra_cpu_work = 0;
+				}
+				if (blocking) {
+					cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work,
+					                                         local_rows * (1 + std::log2(MaxValue(2.0, local_rows))));
+				}
+				work.Step();
+				if (recipes.size() >= 100000) {
+					throw InvalidInputException("Native physical recipe limit exceeded");
+				}
+				result.implementation = ImplementationId(recipes.size());
+				recipes.push_back(make_uniq<NativePhysicalCandidateRecipe>(
+				    NativePhysicalCandidateRecipe {expression,
+				                                   implementation,
+				                                   {},
+				                                   version,
+				                                   NativeCandidateEstimatedRows(global_rows),
+				                                   {},
+				                                   {},
+				                                   {},
+				                                   {},
+				                                   make_shared_ptr<const NativeSampleRecipe>(std::move(program))}));
+				return result;
+			} catch (const NativeCandidateBudgetExhausted &) {
+				return nullopt;
+			}
+		};
+		candidate.executable = true;
+		return candidate;
+	}
+
+	void FinalizeSelectedRows(SearchCandidate &candidate, NativePhysicalImplementation implementation,
+	                          double expression_work, NativeCandidateWork &work) {
+		work.Step();
+		const auto version = memo.GetVersion();
+		auto base = candidate.implementation;
+		auto cost = candidate.cost;
+		auto derive = candidate.derive;
+		candidate.finalize = [this, version, base, cost, derive, implementation,
+		                      expression_work](const RequiredProperties &required, const SearchEnvironment &environment,
+		                                       const vector<shared_ptr<const BestPlan>> &selected, SearchBudget &budget,
+		                                       bool initial) -> optional<FinalizedCandidate> {
+			NativeCandidateWork work {budget, initial};
+			try {
+				work.Step();
+				GetVersion();
+				const bool concatenate = implementation == NativePhysicalImplementation::UNION_ALL;
+				if (version != memo.GetVersion() || selected.empty() || selected.size() != cost.inputs.size() ||
+				    (!concatenate && selected.size() != 1)) {
+					throw InternalException("Stale or incomplete selected-row candidate");
+				}
+				FinalizedCandidate result;
+				result.cost = cost;
+				result.cost.output.global_rows = 0;
+				result.cost.output.local_rows = 0;
+				result.cost.output.has_unknown_rows = false;
+				vector<reference<const DerivedProperties>> properties;
+				for (idx_t i = 0; i < selected.size(); i++) {
+					work.Step();
+					if (!selected[i]) {
+						throw InternalException("Selected-row candidate is missing a child");
+					}
+					const auto &child = selected[i]->cost;
+					if (!std::isfinite(child.global_rows) || child.global_rows < 0 ||
+					    !std::isfinite(child.local_rows) || child.local_rows < 0) {
+						throw InternalException("Invalid selected child row estimate");
+					}
+					properties.push_back(selected[i]->properties);
+					auto &input = result.cost.inputs[i];
+					input.global_rows = child.global_rows;
+					input.local_rows = child.local_rows;
+					input.has_unknown_rows = child.statistics_unknown;
+					result.cost.output.global_rows =
+					    NativeCandidateAdd(result.cost.output.global_rows, child.global_rows);
+					result.cost.output.local_rows = NativeCandidateAdd(result.cost.output.local_rows, child.local_rows);
+					result.cost.output.has_unknown_rows =
+					    result.cost.output.has_unknown_rows || child.statistics_unknown;
+				}
+				result.properties = derive(required, properties);
+				auto units = result.cost.operation == CostOperation::VECTOR_PROJECTION
+				                 ? std::ceil(result.cost.output.local_rows / double(STANDARD_VECTOR_SIZE))
+				                 : result.cost.output.local_rows;
+				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
+				const auto &recipe = *recipes[base.index];
+				vector<BoundOrderByNode> keys;
+				for (auto &key : recipe.enforced_keys) {
+					work.Step();
+					keys.push_back(key.Copy());
+				}
+				result.implementation =
+				    Register(recipe.expression, implementation, recipe.enforced_order,
+				             NativeCandidateEstimatedRows(result.cost.output.global_rows), work, std::move(keys));
+				return result;
+			} catch (const NativeCandidateBudgetExhausted &) {
+				return nullopt;
+			}
+		};
+	}
+
+	void FinalizeTopKeyStateCapacity(SearchCandidate &candidate, const LogicalTopKeyFilter &logical,
+	                                 NativeCandidateWork &work) {
+		vector<LogicalType> key_types;
+		for (auto &order : logical.orders) {
+			work.Step();
+			key_types.push_back(order.expression->GetReturnType());
+		}
+		const auto limit = logical.limit;
+		auto finalize_rows = candidate.finalize;
+		candidate.finalize = [this, key_types, limit,
+		                      finalize_rows](const RequiredProperties &required, const SearchEnvironment &environment,
+		                                     const vector<shared_ptr<const BestPlan>> &selected, SearchBudget &budget,
+		                                     bool initial) -> optional<FinalizedCandidate> {
+			NativeCandidateWork work {budget, initial};
+			try {
+				work.Step();
+				GetVersion();
+				if (selected.size() != 1 || !selected[0]) {
+					throw InternalException("Stale or incomplete selected TopKey input");
+				}
+				vector<pair<reference<const BestPlan>, idx_t>> pending {{*selected[0], 0}};
+				idx_t nodes = 0;
+				idx_t sources = 0;
+				while (!pending.empty()) {
+					work.Step();
+					auto entry = pending.back();
+					pending.pop_back();
+					if (++nodes > 100000 || entry.second >= 1000) {
+						throw InvalidInputException("Native TopKey source traversal limit exceeded");
+					}
+					auto &plan = entry.first.get();
+					if (plan.children.empty()) {
+						sources++;
+					}
+					for (auto &child : plan.children) {
+						if (!child) {
+							throw InternalException("Selected TopKey input source is missing");
+						}
+						pending.emplace_back(*child, entry.second + 1);
+					}
+				}
+				const auto workers = MaxValue<idx_t>(
+				    1, MinValue(TaskScheduler::GetScheduler(context).NumberOfThreads(),
+				                MinValue(environment.resources.max_threads, environment.topology.workers_per_host)));
+				const auto maximum = std::numeric_limits<idx_t>::max();
+				const auto capacity = sources > maximum / workers ? maximum : sources * workers;
+				auto memory = DescribeNativeTopKeyMemory(key_types, limit, capacity, [&]() { work.Step(); });
+				auto result = finalize_rows(required, environment, selected, budget, initial);
+				if (result) {
+					result->cost.fixed_memory_bytes = memory.initial_bytes;
+					result->cost.top_key_memory_bytes = memory.peak_bytes;
+				}
+				return result;
+			} catch (const NativeCandidateBudgetExhausted &) {
+				return nullopt;
+			}
+		};
+	}
+
 	optional<SearchCandidate> Build(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                                const RequiredProperties &required, const SearchEnvironment &environment,
-	                                NativeCandidateWork &work) {
+	                                NativeCandidateWork &work, bool ordered_streaming = false) {
 		work.Step();
 		const auto version = memo.GetVersion();
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
@@ -329,13 +1654,40 @@ struct NativePhysicalCandidateProvider::State {
 		    !NativePhysicalPlanBuilder::IsSupported(op, implementation, children.size())) {
 			return nullopt;
 		}
+		if (implementation == NativePhysicalImplementation::WINDOW) {
+			return Window(expression, required, environment, work);
+		}
+		if (required.sample_scan_input &&
+		    (implementation != NativePhysicalImplementation::TABLE_SCAN || !IsNativeSampleScanInput(op))) {
+			return nullopt;
+		}
+		if (implementation == NativePhysicalImplementation::SAMPLE ||
+		    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
+			return Sample(expression, implementation, required, environment, work, ordered_streaming);
+		}
+		const auto source_kind = NativeSources(op, implementation);
+		if (required.single_source && source_kind == NativeSourceKind::MULTIPLE) {
+			return nullopt;
+		}
 		vector<shared_ptr<const BaseStatistics>> group_statistics;
+		shared_ptr<const NativeAggregateRecipe> aggregate_program;
 		SearchCandidate result;
 		result.expression = expression;
 		result.children = children;
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 		auto output_slots = Slots(memo.GetExpressionGroup(expression), canonical, work);
 		auto properties = NativeCandidateProperties(Columns(canonical, work));
+		properties.sample_scan_input =
+		    implementation == NativePhysicalImplementation::TABLE_SCAN && IsNativeSampleScanInput(op);
+		if (implementation == NativePhysicalImplementation::TABLE_SCAN &&
+		    op.Cast<LogicalGet>().function.get_partition_info) {
+			properties.partition_source.source = optional_idx(expression.index);
+			properties.partition_source.columns.resize(properties.columns.size());
+			for (idx_t i = 0; i < output_slots.size(); i++) {
+				work.Step();
+				properties.partition_source.columns[output_slots[i]] = optional_idx(i);
+			}
+		}
 		vector<RequiredProperties> child_requests;
 		for (auto child : children) {
 			work.Step();
@@ -343,13 +1695,18 @@ struct NativePhysicalCandidateProvider::State {
 			request.columns = Columns(memo.ResolveGroup(child), work);
 			child_requests.push_back(std::move(request));
 		}
+		if (source_kind == NativeSourceKind::PROBE) {
+			child_requests[0].single_source = required.single_source;
+		}
 		vector<optional_idx> output_to_input(properties.columns.size());
 		vector<optional_idx> input_to_output(child_requests.size() == 1 ? child_requests[0].columns.size() : 0);
 		column_binding_map_t<idx_t> input_slots;
-		const bool transparent = implementation == NativePhysicalImplementation::PROJECTION ||
+		const bool transparent = implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
+		                         implementation == NativePhysicalImplementation::PROJECTION ||
 		                         implementation == NativePhysicalImplementation::FILTER ||
 		                         implementation == NativePhysicalImplementation::STREAMING_LIMIT;
-		const bool partition_transparent = implementation == NativePhysicalImplementation::PROJECTION ||
+		const bool partition_transparent = implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
+		                                   implementation == NativePhysicalImplementation::PROJECTION ||
 		                                   implementation == NativePhysicalImplementation::FILTER;
 		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
 		if (!required.single_value_partitions.empty() && !partition_transparent) {
@@ -497,10 +1854,49 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			return ChildOptimizationRequest(std::move(request));
 		};
-		result.derive = [properties, input_to_output, transparent, partition_input,
+		result.derive = [this, expression, implementation, properties, input_to_output, output_to_input, transparent,
+		                 partition_transparent, partition_input, source_kind,
 		                 partition_output = required.single_value_partitions](
 		                    const RequiredProperties &, const vector<reference<const DerivedProperties>> &selected) {
 			auto derived = properties;
+			auto sources = NativeChildSourceCapabilities(selected);
+			if (sources && selected.size() == memo.GetChildGroups(expression).size()) {
+				SetNativeSourceProperties(
+				    derived,
+				    DescribeNativeSourceCapabilities(memo.GetOperatorSnapshot(expression).GetOperator(), implementation,
+				                                     *sources),
+				    preserve_insertion_order);
+			}
+			if (partition_transparent && !selected.empty() && selected[0].get().partition_source.source.IsValid()) {
+				auto &source = selected[0].get().partition_source;
+				derived.partition_source.source = source.source;
+				derived.partition_source.columns.resize(properties.columns.size());
+				bool mapped = false;
+				for (idx_t i = 0; i < output_to_input.size(); i++) {
+					if (!output_to_input[i].IsValid()) {
+						continue;
+					}
+					auto input = output_to_input[i].GetIndex();
+					if (input >= source.columns.size()) {
+						throw InternalException("Native partition source lost an input slot");
+					}
+					derived.partition_source.columns[i] = source.columns[input];
+					mapped = mapped || source.columns[input].IsValid();
+				}
+				if (!mapped) {
+					derived.partition_source = NativePartitionSource();
+				}
+			}
+			derived.single_source =
+			    source_kind == NativeSourceKind::SINGLE ||
+			    (source_kind == NativeSourceKind::PROBE && !selected.empty() && selected[0].get().single_source);
+			if (source_kind == NativeSourceKind::SINGLE) {
+				derived.native_single_source = true;
+			} else if (source_kind == NativeSourceKind::MULTIPLE) {
+				derived.native_single_source = false;
+			} else if (!selected.empty()) {
+				derived.native_single_source = NativeSingleSourceProof(selected[0]);
+			}
 			if (!partition_input.empty() && !selected.empty() &&
 			    selected[0].get().single_value_partitions == partition_input) {
 				derived.single_value_partitions = partition_output;
@@ -560,6 +1956,23 @@ struct NativePhysicalCandidateProvider::State {
 			if (implementation == NativePhysicalImplementation::INTERSECT_DISTINCT) {
 				result.cost.operation = CostOperation::INTERSECT_DISTINCT;
 			}
+			if (setop.setop_all && setop.type != LogicalOperatorType::LOGICAL_UNION) {
+				auto descriptions =
+				    GetSetOperationWindowMaterializations(context, setop, snapshot.GetChildOutputTypes());
+				work.budget.CheckInterrupt();
+				for (idx_t index = 0; index < descriptions.size(); index++) {
+					work.Step();
+					CostWindowInput window;
+					window.grouping = result.cost.inputs[index];
+					window.grouping.width_bytes = double(descriptions[index].row_width);
+					window.grouping.has_variable_width = descriptions[index].variable_width;
+					window.partitioned = descriptions[index].partitioned;
+					window.sort_key_bytes = double(descriptions[index].sort_key_width);
+					window.sort_payload_bytes = double(descriptions[index].sort_payload_width);
+					window.variable_sort_width = descriptions[index].variable_sort_width;
+					result.cost.window_inputs.push_back(std::move(window));
+				}
+			}
 			result.cost.groups = result.cost.output.local_rows;
 			result.cost.group_state_bytes = NativeCandidateAdd(64, result.cost.output.width_bytes);
 			result.cost.variable_state = !setop.setop_all || setop.type != LogicalOperatorType::LOGICAL_UNION;
@@ -585,9 +1998,22 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::FILTER:
 			result.cost.operation = CostOperation::FILTER;
 			break;
-		case NativePhysicalImplementation::PROJECTION:
+		case NativePhysicalImplementation::PROJECTION: {
 			result.cost.operation = CostOperation::PROJECTION;
+			bool vector_only = true;
+			for (auto &expression : op.expressions) {
+				work.Step();
+				vector_only = vector_only && (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
+				                              (expression->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+				                               TypeIsConstantSize(expression->GetReturnType().InternalType())));
+			}
+			if (vector_only) {
+				result.cost.operation = CostOperation::VECTOR_PROJECTION;
+				result.cost.extra_cpu_work = double(expression_count) *
+				                             std::ceil(result.cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE));
+			}
 			break;
+		}
 		case NativePhysicalImplementation::UNNEST:
 			result.cost.operation = CostOperation::UNNEST;
 			break;
@@ -605,8 +2031,20 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 		case NativePhysicalImplementation::HASH_AGGREGATE:
 		case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
+			auto prepared = PrepareFunctionMetadata(expression, work);
+			auto &aggregate = prepared->Cast<LogicalAggregate>();
+			idx_t prepared_expressions = 0;
+			bool can_push = true;
+			if (!InspectExpressions(aggregate, work, prepared_expressions, can_push) ||
+			    !NativePhysicalPlanBuilder::IsSupported(aggregate, implementation, children.size()) ||
+			    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
+				return nullopt;
+			}
+			result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(),
+			                                      double(prepared_expressions) * result.cost.inputs[0].local_rows);
 			const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
-			if (perfect && !PreparePerfectHashAggregate(snapshot, children[0], work, result.cost, group_statistics)) {
+			if (perfect &&
+			    !PreparePerfectHashAggregate(snapshot, aggregate, children[0], work, result.cost, group_statistics)) {
 				return nullopt;
 			}
 			result.cost.operation =
@@ -622,7 +2060,7 @@ struct NativePhysicalCandidateProvider::State {
 				                     : result.cost.inputs[0].local_rows));
 			}
 			result.cost.variable_state = true;
-			for (auto &item : op.expressions) {
+			for (auto &item : aggregate.expressions) {
 				work.Step();
 				auto &aggregate = item->Cast<BoundAggregateExpression>();
 				if (!aggregate.Function().HasStateSizeCallback()) {
@@ -635,6 +2073,10 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				work.budget.CheckInterrupt();
 			}
+			if (implementation == NativePhysicalImplementation::HASH_AGGREGATE) {
+				PrepareHashAggregateMemory(aggregate, environment, work, result.cost);
+			}
+			aggregate_program = make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 			break;
 		}
 		case NativePhysicalImplementation::ORDER: {
@@ -656,6 +2098,27 @@ struct NativePhysicalCandidateProvider::State {
 			                result.cost);
 			break;
 		}
+		case NativePhysicalImplementation::TOP_KEY_FILTER: {
+			auto &filter = op.Cast<LogicalTopKeyFilter>();
+			vector<LogicalType> key_types;
+			for (auto &order : filter.orders) {
+				work.Step();
+				key_types.push_back(order.expression->GetReturnType());
+			}
+			const auto capacity = MaxValue<idx_t>(
+			    1, MinValue(TaskScheduler::GetScheduler(context).NumberOfThreads(),
+			                MinValue(environment.resources.max_threads, environment.topology.workers_per_host)));
+			auto memory = DescribeNativeTopKeyMemory(key_types, filter.limit, capacity, [&]() { work.Step(); });
+			result.cost.operation = CostOperation::TOP_KEY_FILTER;
+			result.cost.parallel = true;
+			result.cost.retained_rows = double(filter.limit);
+			result.cost.sort_key_bytes = memory.key_bytes;
+			result.cost.fixed_memory_bytes = memory.initial_bytes;
+			result.cost.top_key_memory_bytes = memory.peak_bytes;
+			result.cost.variable_state = memory.variable_width;
+			break;
+		}
+
 		case NativePhysicalImplementation::TOP_N: {
 			auto &topn = op.Cast<LogicalTopN>();
 			result.cost.operation = CostOperation::TOP_N;
@@ -672,9 +2135,287 @@ struct NativePhysicalCandidateProvider::State {
 		if (version != memo.GetVersion()) {
 			throw InternalException("Memo changed during native physical candidate registration");
 		}
-		result.implementation =
-		    Register(expression, implementation, {}, view.GetEstimatedRows(), work, {}, std::move(group_statistics));
+		result.implementation = Register(expression, implementation, {}, view.GetEstimatedRows(), work, {},
+		                                 std::move(group_statistics), std::move(aggregate_program));
+		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
+		    implementation == NativePhysicalImplementation::PROJECTION ||
+		    implementation == NativePhysicalImplementation::ORDER ||
+		    implementation == NativePhysicalImplementation::UNION_ALL) {
+			FinalizeSelectedRows(result, implementation, double(expression_count), work);
+		}
+		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
+			FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);
+		}
 		result.executable = true;
+		return result;
+	}
+
+	enum class SourceRequestRouting : uint8_t { OWN, PASS, ALL, PROBE, SAMPLE_BATCH, SAMPLE_ORDERED, SAMPLE_PARALLEL };
+	struct SourceRequestVariant {
+		SourceRequestRouting routing;
+		optional<OrderPreservationType> order;
+		optional_idx first_non_insertion;
+		optional<bool> single_source;
+		optional_idx no_batch_child;
+	};
+
+	vector<SourceRequestVariant> SourceVariants(GroupExpressionId expression,
+	                                            NativePhysicalImplementation implementation,
+	                                            const RequiredProperties &required,
+	                                            const SearchEnvironment &environment, NativeCandidateWork &work) {
+		work.Step();
+		auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
+		auto routing = SourceRequestRouting::OWN;
+		switch (implementation) {
+		case NativePhysicalImplementation::TOP_KEY_FILTER:
+		case NativePhysicalImplementation::FILTER:
+		case NativePhysicalImplementation::PROJECTION:
+		case NativePhysicalImplementation::STREAMING_LIMIT:
+		case NativePhysicalImplementation::UNNEST:
+			routing = SourceRequestRouting::PASS;
+			break;
+		case NativePhysicalImplementation::UNION_ALL:
+			routing = SourceRequestRouting::ALL;
+			break;
+		case NativePhysicalImplementation::CROSS_PRODUCT:
+			routing = SourceRequestRouting::PROBE;
+			break;
+		case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+			if (!PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type)) {
+				routing = SourceRequestRouting::PROBE;
+			}
+			break;
+		case NativePhysicalImplementation::SAMPLE_SCAN:
+		case NativePhysicalImplementation::SAMPLE: {
+			auto &options = *op.Cast<LogicalSample>().sample_options;
+			if (options.method != SampleMethod::RESERVOIR_SAMPLE &&
+			    !(options.method == SampleMethod::SYSTEM_SAMPLE && !options.is_percentage)) {
+				return {{SourceRequestRouting::PASS, nullopt, optional_idx(), nullopt, optional_idx()}};
+			}
+			DerivedProperties facts;
+			SetNativeSourceProperties(facts, {OrderPreservationType::INSERTION_ORDER, false}, preserve_insertion_order);
+			facts.single_source = true;
+			facts.native_single_source = true;
+			const bool own_ok = facts.Satisfies(NativeSourceRequest(required), environment.topology);
+			if (options.method == SampleMethod::RESERVOIR_SAMPLE) {
+				return own_ok ? vector<SourceRequestVariant> {{SourceRequestRouting::OWN, nullopt, optional_idx(),
+				                                               nullopt, optional_idx()}}
+				              : vector<SourceRequestVariant> {};
+			}
+			vector<SourceRequestVariant> result;
+			if (sample_threads > 1 && own_ok) {
+				result.push_back(
+				    {SourceRequestRouting::SAMPLE_BATCH, nullopt, optional_idx(), nullopt, optional_idx()});
+			}
+			result.push_back({SourceRequestRouting::SAMPLE_ORDERED, nullopt, optional_idx(), nullopt, optional_idx()});
+			if (!required.preserve_source_order) {
+				for (auto order : {OrderPreservationType::NO_ORDER, OrderPreservationType::INSERTION_ORDER}) {
+					if ((order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order) ||
+					    (required.native_source_order && *required.native_source_order != order)) {
+						continue;
+					}
+					result.push_back(
+					    {SourceRequestRouting::SAMPLE_PARALLEL, order, optional_idx(), nullopt, optional_idx()});
+				}
+			}
+			return result;
+		}
+		case NativePhysicalImplementation::WINDOW: {
+			auto program = DescribeWindow(expression, nullptr, work);
+			bool blocking = false;
+			for (auto &group : program.groups) {
+				work.Step();
+				blocking = blocking || group.mode != NativeWindowMode::STREAMING;
+			}
+			if (!blocking) {
+				return {{SourceRequestRouting::PASS, nullopt, optional_idx(), nullopt, optional_idx()}};
+			}
+			DerivedProperties facts;
+			SetNativeSourceProperties(facts,
+			                          DescribeNativeSourceCapabilities(
+			                              op, implementation, {NativePhysicalSourceCapabilities()}, program, work),
+			                          preserve_insertion_order);
+			facts.single_source = true;
+			facts.native_single_source = true;
+			vector<SourceRequestVariant> result;
+			if (facts.Satisfies(NativeSourceRequest(required), environment.topology)) {
+				result.push_back({SourceRequestRouting::OWN, nullopt, optional_idx(), nullopt, optional_idx()});
+				result.push_back({SourceRequestRouting::OWN, nullopt, optional_idx(), false, optional_idx()});
+			}
+			result.push_back({SourceRequestRouting::PASS, nullopt, optional_idx(), true, optional_idx()});
+			return result;
+		}
+		default:
+			break;
+		}
+		if (routing == SourceRequestRouting::PASS) {
+			return {{routing, nullopt, optional_idx(), nullopt, optional_idx()}};
+		}
+		if (routing == SourceRequestRouting::OWN) {
+			DerivedProperties facts;
+			SetNativeSourceProperties(facts, DescribeNativeSourceCapabilities(op, implementation, {}),
+			                          preserve_insertion_order);
+			facts.single_source = NativeSources(op, implementation) == NativeSourceKind::SINGLE;
+			facts.native_single_source = facts.single_source;
+			return facts.Satisfies(NativeSourceRequest(required), environment.topology)
+			           ? vector<SourceRequestVariant> {{routing, nullopt, optional_idx(), nullopt, optional_idx()}}
+			           : vector<SourceRequestVariant> {};
+		}
+		if (routing == SourceRequestRouting::ALL && required.native_single_source && *required.native_single_source) {
+			return {};
+		}
+		vector<OrderPreservationType> orders;
+		if (required.native_source_order) {
+			orders.push_back(*required.native_source_order);
+		} else if (required.preserve_source_order) {
+			orders.push_back(OrderPreservationType::FIXED_ORDER);
+			if (preserve_insertion_order) {
+				orders.push_back(OrderPreservationType::INSERTION_ORDER);
+			}
+		} else {
+			return {{routing, nullopt, optional_idx(), nullopt, optional_idx()}};
+		}
+		vector<SourceRequestVariant> result;
+		auto order_request = NativeSourceRequest(required);
+		order_request.native_source_batch_index = nullopt;
+		order_request.native_single_source = nullopt;
+		for (auto order : orders) {
+			work.Step();
+			DerivedProperties facts;
+			SetNativeSourceProperties(facts, {order, true}, preserve_insertion_order);
+			if (!facts.Satisfies(order_request, environment.topology)) {
+				continue;
+			}
+			if (order == OrderPreservationType::INSERTION_ORDER) {
+				result.push_back({routing, order, optional_idx(), nullopt, optional_idx()});
+			} else {
+				for (idx_t i = 0; i < memo.GetChildGroups(expression).size(); i++) {
+					work.Step();
+					result.push_back({routing, order, optional_idx(i), nullopt, optional_idx()});
+				}
+			}
+		}
+		return result;
+	}
+
+	vector<SearchCandidate> SourceSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                             const SearchEnvironment &environment, NativeCandidateWork &work) {
+		vector<SearchCandidate> result;
+		if (!SupportsRequest(group, required, environment, work)) {
+			return result;
+		}
+		idx_t descriptors = 0;
+		for (auto expression : memo.GetGroupExpressions(group)) {
+			work.Step();
+			for (auto implementation : NativeImplementations(memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+				auto candidate = Build(expression, implementation, required, environment, work);
+				if (!candidate) {
+					continue;
+				}
+				for (auto variant : SourceVariants(expression, implementation, required, environment, work)) {
+					const bool negative_batch =
+					    required.native_source_batch_index && !*required.native_source_batch_index;
+					auto branches = negative_batch && variant.routing == SourceRequestRouting::ALL
+					                    ? candidate->children.size()
+					                    : idx_t(1);
+					for (idx_t branch = 0; branch < branches; branch++) {
+						work.Step();
+						auto size = MaxValue<idx_t>(candidate->children.size(), 1);
+						if (size > 100000 - descriptors) {
+							throw InvalidInputException("Native source request alternatives exceed their limit");
+						}
+						descriptors += size;
+						auto selection = variant;
+						if (negative_batch && (variant.routing == SourceRequestRouting::ALL ||
+						                       variant.routing == SourceRequestRouting::PROBE)) {
+							selection.no_batch_child =
+							    optional_idx(variant.routing == SourceRequestRouting::ALL ? branch : 0);
+						}
+						auto choice = *candidate;
+						if (variant.routing == SourceRequestRouting::SAMPLE_ORDERED) {
+							auto streaming = Build(expression, implementation, required, environment, work, true);
+							if (!streaming) {
+								continue;
+							}
+							choice = std::move(*streaming);
+						}
+						auto child_request = choice.child_request;
+						choice.child_request = [child_request,
+						                        selection](idx_t index, const RequiredProperties &required,
+						                                   const vector<reference<const DerivedProperties>> &previous) {
+							auto result = child_request(index, required, previous);
+							auto &request = result.required;
+							if (selection.routing == SourceRequestRouting::SAMPLE_BATCH) {
+								request.preserve_source_order = true;
+								request.source_batch_index = true;
+								request.native_source_batch_index = true;
+							} else if (selection.routing == SourceRequestRouting::SAMPLE_ORDERED ||
+							           selection.routing == SourceRequestRouting::SAMPLE_PARALLEL) {
+								request.single_source = required.single_source;
+								request.source_batch_index = required.source_batch_index;
+								request.native_source_batch_index = required.native_source_batch_index;
+								request.native_single_source = required.native_single_source;
+								request.native_source_order = required.native_source_order;
+								if (selection.routing == SourceRequestRouting::SAMPLE_ORDERED) {
+									request.preserve_source_order = true;
+								} else {
+									request.native_source_order = selection.order;
+								}
+							} else if (selection.routing == SourceRequestRouting::PASS) {
+								request.single_source = request.single_source || required.single_source;
+
+								request.source_batch_index = required.source_batch_index;
+								request.preserve_source_order = required.preserve_source_order;
+								request.native_source_order = required.native_source_order;
+								request.native_source_batch_index = required.native_source_batch_index;
+								request.native_single_source = required.native_single_source;
+							} else if (selection.routing != SourceRequestRouting::OWN) {
+								const bool batch =
+								    required.source_batch_index || required.native_source_batch_index.value_or(false);
+								const bool relevant = selection.routing == SourceRequestRouting::ALL || index == 0;
+								request.source_batch_index = batch && relevant;
+								if (batch && relevant && required.native_source_batch_index) {
+									request.native_source_batch_index = true;
+								}
+								if (selection.routing == SourceRequestRouting::PROBE && index == 0) {
+									request.native_single_source = required.native_single_source;
+								}
+								if (selection.order && (!selection.first_non_insertion.IsValid() ||
+								                        index <= selection.first_non_insertion.GetIndex())) {
+									request.native_source_order =
+									    selection.first_non_insertion.IsValid() &&
+									            index == selection.first_non_insertion.GetIndex()
+									        ? *selection.order
+									        : OrderPreservationType::INSERTION_ORDER;
+								}
+							}
+							if (selection.single_source) {
+								if (*selection.single_source) {
+									request.single_source = true;
+									if (!request.native_single_source) {
+										request.native_single_source = true;
+									}
+								} else {
+									request.native_single_source = false;
+								}
+							}
+							if (selection.no_batch_child.IsValid() && index == selection.no_batch_child.GetIndex()) {
+								request.native_source_batch_index = false;
+							}
+							return result;
+						};
+						result.push_back(std::move(choice));
+					}
+				}
+			}
+		}
+		auto sort = Sort(group, required, environment, work);
+		if (sort) {
+			if (descriptors >= 100000) {
+				throw InvalidInputException("Native source request alternatives exceed their limit");
+			}
+			result.push_back(std::move(*sort));
+		}
 		return result;
 	}
 
@@ -716,6 +2457,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto properties = NativeCandidateProperties(columns);
 		properties.order = required.order;
+		properties.single_source = true;
+		properties.native_single_source = true;
+		SetNativeSourceProperties(properties, {OrderPreservationType::FIXED_ORDER, true}, preserve_insertion_order);
 		if (!properties.Satisfies(required, environment.topology)) {
 			return nullopt;
 		}
@@ -750,6 +2494,7 @@ struct NativePhysicalCandidateProvider::State {
 		result.cost.topology = environment.topology;
 		result.implementation = Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
 		                                 view.GetEstimatedRows(), work, std::move(enforced_keys));
+		FinalizeSelectedRows(result, NativePhysicalImplementation::ORDER, collation_functions, work);
 		result.executable = true;
 		return result;
 	}
@@ -766,6 +2511,13 @@ struct NativePhysicalCandidateProvider::State {
 		auto structural = required;
 		structural.order = OrderSpec();
 		structural.single_value_partitions.clear();
+		structural.single_source = false;
+		structural.sample_scan_input = false;
+		structural.source_batch_index = false;
+		structural.preserve_source_order = false;
+		structural.native_source_order = nullopt;
+		structural.native_source_batch_index = nullopt;
+		structural.native_single_source = nullopt;
 		return properties.Satisfies(structural, environment.topology);
 	}
 };
@@ -807,6 +2559,10 @@ optional<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidate(Grou
 	if (!state->SupportsRequest(group, required, environment, work)) {
 		return nullopt;
 	}
+	if (HasNativeSourceRequest(required)) {
+		auto candidates = state->SourceSeedCandidates(group, required, environment, work);
+		return candidates.empty() ? nullopt : optional<SearchCandidate>(std::move(candidates[0]));
+	}
 	auto expression = state->memo.GetRepresentativeExpressionId(group);
 	for (auto implementation : NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type)) {
 		auto candidate = state->Build(expression, implementation, required, environment, work);
@@ -817,6 +2573,51 @@ optional<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidate(Grou
 	}
 	return state->Sort(group, required, environment, work);
 }
+vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(GroupId group,
+                                                                           const RequiredProperties &required,
+                                                                           const SearchEnvironment &environment,
+                                                                           SearchBudget &budget) {
+	vector<SearchCandidate> result;
+	if (HasNativeSourceRequest(required)) {
+		NativeCandidateWork work {budget, true};
+		return state->SourceSeedCandidates(state->memo.ResolveGroup(group), required, environment, work);
+	}
+	auto first = GetSeedCandidate(group, required, environment, budget);
+	if (!first) {
+		return result;
+	}
+	const auto first_kind = GetRecipe(first->implementation).implementation;
+	const bool deferred = first->cost.memory_check_deferred ||
+	                      first_kind == NativePhysicalImplementation::SAMPLE_SCAN ||
+	                      first_kind == NativePhysicalImplementation::SAMPLE;
+	result.push_back(std::move(*first));
+	if (!deferred) {
+		return result;
+	}
+	NativeCandidateWork work {budget, true};
+	group = state->memo.ResolveGroup(group);
+	auto expression = state->memo.GetRepresentativeExpressionId(group);
+	for (auto implementation : NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+		work.Step();
+		if (implementation == NativePhysicalImplementation::SAMPLE ||
+		    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
+			auto streaming = state->Build(expression, implementation, required, environment, work, true);
+			if (streaming) {
+				result.push_back(std::move(*streaming));
+			}
+		}
+		if (implementation == first_kind) {
+			continue;
+		}
+		auto candidate = state->Build(expression, implementation, required, environment, work);
+		if (candidate && (required.order.keys.empty() ||
+		                  candidate->derive(required, {}).Satisfies(required, environment.topology))) {
+			result.push_back(std::move(*candidate));
+		}
+	}
+	return result;
+}
+
 SearchCandidateBatch NativePhysicalCandidateProvider::GetCandidates(GroupId group, const RequiredProperties &required,
                                                                     const SearchEnvironment &environment,
                                                                     SearchBudget &budget) {
@@ -835,6 +2636,13 @@ SearchCandidateBatch NativePhysicalCandidateProvider::GetCandidates(GroupId grou
 				if (candidate) {
 					result.candidates.push_back(std::move(*candidate));
 				}
+				if (implementation == NativePhysicalImplementation::SAMPLE ||
+				    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
+					auto streaming = state->Build(expression, implementation, required, environment, work, true);
+					if (streaming) {
+						result.candidates.push_back(std::move(*streaming));
+					}
+				}
 			}
 		}
 		auto sort = state->Sort(group, required, environment, work);
@@ -846,4 +2654,73 @@ SearchCandidateBatch NativePhysicalCandidateProvider::GetCandidates(GroupId grou
 	}
 	return result;
 }
+vector<vector<idx_t>> NativePhysicalCandidateProvider::GetUniqueSets(GroupId group, SearchBudget &budget) {
+	state->GetVersion();
+	state->statistics.GetVersion();
+	NativeCandidateWork work {budget, true};
+	idx_t nodes = 0;
+	unordered_set<idx_t> active;
+	return state->UniqueSets(group, work, 0, nodes, active);
+}
+
+optional<vector<column_t>> NativePhysicalCandidateProvider::GetSingleValuePartitionColumns(const BestPlan &input,
+                                                                                           const vector<idx_t> &columns,
+                                                                                           SearchBudget &budget) {
+	return state->PartitionColumns(input, columns, budget);
+}
+
+NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapabilities(const BestPlan &input,
+                                                                                        SearchBudget &budget,
+                                                                                        bool initial) const {
+	NativeCandidateWork work {budget, initial};
+	const auto implementation_version = state->GetVersion();
+	const auto statistics_version = state->statistics.GetVersion();
+	idx_t nodes = 0;
+	std::function<NativePhysicalSourceCapabilities(const BestPlan &, idx_t)> describe;
+	describe = [&](const BestPlan &selected, idx_t depth) -> NativePhysicalSourceCapabilities {
+		work.Step();
+		if (depth >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("Selected native source graph exceeds its limit");
+		}
+		if (selected.key.implementations != implementation_version ||
+		    !(selected.key.statistics == statistics_version)) {
+			throw InternalException("Stale native source selection");
+		}
+		auto &recipe = GetRecipe(selected.implementation);
+		const auto expected_children =
+		    selected.enforcer ? idx_t(1) : state->memo.GetChildGroups(recipe.expression).size();
+		if (selected.children.size() != expected_children || selected.expression != recipe.expression) {
+			throw InternalException("Selected native source graph has a different recipe or arity");
+		}
+		vector<NativePhysicalSourceCapabilities> children;
+		for (auto &child : selected.children) {
+			if (!child) {
+				throw InternalException("Selected native source graph has a missing child");
+			}
+			children.push_back(describe(*child, depth + 1));
+		}
+		if (selected.enforcer) {
+			if (recipe.implementation != NativePhysicalImplementation::ORDER) {
+				throw InternalException("Selected native source enforcer is not a sort");
+			}
+			return {OrderPreservationType::FIXED_ORDER, true};
+		}
+		auto &op = state->memo.GetOperatorSnapshot(recipe.expression).GetOperator();
+		if (recipe.window_program) {
+			auto program = recipe.window_program->Copy();
+			return DescribeNativeSourceCapabilities(op, recipe.implementation, children, program, work);
+		}
+		if (recipe.sample_program) {
+			auto program = recipe.sample_program->Copy();
+			return DescribeNativeSourceCapabilities(op, recipe.implementation, children, nullptr, work, program);
+		}
+		return DescribeNativeSourceCapabilities(op, recipe.implementation, children);
+	};
+	auto result = describe(input, 0);
+	if (state->GetVersion() != implementation_version || !(state->statistics.GetVersion() == statistics_version)) {
+		throw InternalException("Stale native source metadata");
+	}
+	return result;
+}
+
 } // namespace duckdb

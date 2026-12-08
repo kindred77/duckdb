@@ -1,6 +1,6 @@
 # name: test/optimizer/cbo/rule_semantics.test
 # description: Native CBO rule composition, also run by the CBO SQL integration driver
-# group: [optimizer]
+# group: [cbo]
 
 statement ok
 CREATE TABLE cf(k INTEGER,v INTEGER,s VARCHAR,p STRUCT(a INTEGER,b INTEGER[]));

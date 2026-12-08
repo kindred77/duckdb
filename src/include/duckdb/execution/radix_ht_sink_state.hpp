@@ -12,6 +12,7 @@
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/aggregate_state_spilling.hpp"
 #include "duckdb/execution/radix_ht_adaptivity.hpp"
+#include "duckdb/execution/radix_ht_memory.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
@@ -67,17 +68,18 @@ private:
 
 public:
 	//! Width of tuples
+	const RadixHTMemoryConfig memory_config;
 	const idx_t row_width;
 	//! Capacity of HTs during the Sink
 	const idx_t sink_capacity;
 
 private:
 	//! Sink radix bits to initialize with
-	static constexpr idx_t MAXIMUM_INITIAL_SINK_RADIX_BITS = 4;
+	static constexpr idx_t MAXIMUM_INITIAL_SINK_RADIX_BITS = RadixHTMemoryConfig::MAXIMUM_INITIAL_SINK_RADIX_BITS;
 
 public:
 	//! Maximum Sink radix bits (independent of threads)
-	static constexpr idx_t MAXIMUM_FINAL_SINK_RADIX_BITS = 8;
+	static constexpr idx_t MAXIMUM_FINAL_SINK_RADIX_BITS = RadixHTMemoryConfig::MAXIMUM_FINAL_SINK_RADIX_BITS;
 
 private:
 	//! Initial radix bits for this sink or recursive iteration
@@ -94,14 +96,9 @@ private:
 	//! Limit extrapolation while only a small part of the source has been consumed.
 	static constexpr double MAXIMUM_WORK_ESTIMATE_MULTIPLIER = 16;
 
-	//! Thresholds at which we reduce the sink radix bits
-	//! This needed to reduce cache misses when we have very wide rows
-	static constexpr idx_t ROW_WIDTH_THRESHOLD_ONE = 32;
-	static constexpr idx_t ROW_WIDTH_THRESHOLD_TWO = 64;
-
 public:
 	//! If we have this many or less threads, we grow the HT, otherwise we abandon
-	static constexpr idx_t GROW_STRATEGY_THREAD_THRESHOLD = 2;
+	static constexpr idx_t GROW_STRATEGY_THREAD_THRESHOLD = RadixHTMemoryConfig::GROW_STRATEGY_THREAD_THRESHOLD;
 	//! If we fill this many blocks per partition, we trigger a repartition
 	static constexpr double BLOCK_FILL_FACTOR = 0.5;
 	//! By how many bits to repartition if a repartition is triggered

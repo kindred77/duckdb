@@ -39,16 +39,22 @@ static bool FieldHasArenaReferences(const LogicalType &type, const AggregateStat
 }
 
 unique_ptr<AggregateStateSpillPlan> AggregateStateSpilling::TryCreateSpillPlan(const TupleDataLayout &layout) {
+	return DescribeStateMemory(layout).export_plan;
+}
+
+AggregateStateMemoryInfo AggregateStateSpilling::DescribeStateMemory(const TupleDataLayout &layout) {
+	AggregateStateMemoryInfo result;
 	auto &aggregates = layout.GetAggregates();
 	if (aggregates.empty()) {
-		return nullptr;
+		return result;
 	}
 	auto plan = make_uniq<AggregateStateSpillPlan>();
 	plan->serializers.reserve(aggregates.size());
 	for (auto &aggr : aggregates) {
 		if (aggr.function.HasStateDestructorCallback()) {
 			// the state owns resources beyond the arena
-			return nullptr;
+			result.kind = AggregateStateMemoryKind::UNKNOWN;
+			return result;
 		}
 		if (aggr.function.HasGetStateTypeCallback()) {
 			plan->serializers.emplace_back(aggr.function.GetStateType(aggr.GetFunctionData()), aggr.function,
@@ -59,7 +65,8 @@ unique_ptr<AggregateStateSpillPlan> AggregateStateSpilling::TryCreateSpillPlan(c
 		auto combined = ExportAggregateFunction::TryGetCombinedStateSerializer(aggr.function, aggr.GetFunctionData());
 		if (!combined) {
 			// the aggregate cannot describe its state, and it is not a combine_aggr over states that can
-			return nullptr;
+			result.kind = AggregateStateMemoryKind::UNKNOWN;
+			return result;
 		}
 		plan->serializers.push_back(std::move(*combined));
 	}
@@ -73,13 +80,15 @@ unique_ptr<AggregateStateSpillPlan> AggregateStateSpilling::TryCreateSpillPlan(c
 		}
 	}
 	if (!arena_backed) {
-		return nullptr;
+		return result;
 	}
 	plan->exported_types = layout.GetTypes();
 	for (auto &serializer : plan->serializers) {
 		plan->exported_types.push_back(serializer.layout.type);
 	}
-	return plan;
+	result.kind = AggregateStateMemoryKind::EXPORTABLE;
+	result.export_plan = std::move(plan);
+	return result;
 }
 
 void AggregateStateSpilling::ExportStates(ClientContext &context, const TupleDataLayout &layout,

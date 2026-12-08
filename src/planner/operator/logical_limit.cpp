@@ -44,6 +44,11 @@ void LogicalLimit::WarnUnorderedOffset(ClientContext &context) {
 	                   "preserve_insertion_order=false. Add an ORDER BY to make the result deterministic.");
 }
 
+bool LogicalLimit::RequiresOffsetOrderWarning(bool preserves_order) const {
+	const bool zero_offset = offset_val.Type() == LimitNodeType::CONSTANT_VALUE && offset_val.GetConstantValue() == 0;
+	return offset_val.Type() != LimitNodeType::UNSET && !zero_offset && !preserves_order;
+}
+
 void LogicalLimit::ResolveTypes() {
 	types = children[0]->types;
 }

@@ -554,10 +554,21 @@ void ReservoirSample::ExpandSerializedSample() {
 	std::swap(reservoir_chunk, new_res_chunk);
 }
 
+idx_t ReservoirSample::GetChunkCapacity(idx_t count) {
+	return count + FIXED_SAMPLE_SIZE_MULTIPLIER * MinValue<idx_t>(count, FIXED_SAMPLE_SIZE);
+}
+
+idx_t ReservoirSamplePercentage::GetInitialSampleSize(double percentage) {
+	return idx_t((percentage / 100.0) * RESERVOIR_THRESHOLD);
+}
+
+idx_t ReservoirSamplePercentage::GetReservoirThreshold() {
+	return RESERVOIR_THRESHOLD;
+}
+
 template <typename T>
 T ReservoirSample::GetReservoirChunkCapacity() const {
-	return static_cast<T>(sample_count +
-	                      (FIXED_SAMPLE_SIZE_MULTIPLIER * MinValue<idx_t>(sample_count, FIXED_SAMPLE_SIZE)));
+	return static_cast<T>(GetChunkCapacity(sample_count));
 }
 
 idx_t ReservoirSample::FillReservoir(DataChunk &chunk) {
@@ -828,7 +839,7 @@ ReservoirSamplePercentage::ReservoirSamplePercentage(double percentage, int64_t 
 ReservoirSamplePercentage::ReservoirSamplePercentage(Allocator &allocator, double percentage, int64_t seed)
     : BlockingSample(seed), allocator(allocator), sample_percentage(percentage / 100.0), current_count(0),
       is_finalized(false) {
-	reservoir_sample_size = (idx_t)(sample_percentage * RESERVOIR_THRESHOLD);
+	reservoir_sample_size = GetInitialSampleSize(percentage);
 	current_sample = make_uniq<ReservoirSample>(allocator, reservoir_sample_size, base_reservoir_sample->random());
 	type = SampleType::RESERVOIR_PERCENTAGE_SAMPLE;
 }

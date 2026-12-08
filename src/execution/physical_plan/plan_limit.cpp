@@ -170,8 +170,7 @@ static PhysicalOperator *TryCreateLimitedDistinct(PhysicalPlanGenerator &generat
 }
 
 void PhysicalPlanGenerator::ValidateLimitOffsetOrder(ClientContext &context, LogicalLimit &op, PhysicalOperator &plan) {
-	bool zero_offset = op.offset_val.Type() == LimitNodeType::CONSTANT_VALUE && op.offset_val.GetConstantValue() == 0;
-	if (op.offset_val.Type() != LimitNodeType::UNSET && !zero_offset && !PreserveInsertionOrder(context, plan)) {
+	if (op.RequiresOffsetOrderWarning(PreserveInsertionOrder(context, plan))) {
 		LogicalLimit::WarnUnorderedOffset(context);
 	}
 }

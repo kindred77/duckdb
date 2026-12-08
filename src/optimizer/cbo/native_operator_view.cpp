@@ -1,10 +1,16 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
@@ -24,6 +30,80 @@ static vector<unique_ptr<Expression>> CopyExpressions(const vector<unique_ptr<Ex
 	return result;
 }
 
+static bool IsCapturedDynamicHint(const Expression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expression.Cast<BoundFunctionExpression>();
+	return function.Function().GetName() == OptionalFilterScalarFun::NAME && function.BindInfo() &&
+	       ExpressionFilter::ContainsInternalFunction(function, DynamicFilterScalarFun::NAME);
+}
+
+static void ValidateCapturedScanFilter(const Expression &expression) {
+	if (IsCapturedDynamicHint(expression)) {
+		return;
+	}
+	if (expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expression.Cast<BoundConjunctionExpression>().GetChildren()) {
+			ValidateCapturedScanFilter(*child);
+		}
+		return;
+	}
+	if (ExpressionFilter::ContainsInternalFunction(expression, DynamicFilterScalarFun::NAME)) {
+		throw NotImplementedException("Memo cannot snapshot live scan filter state");
+	}
+}
+
+// Pruning-only hints belong to the producer execution, not to an independent scan snapshot.
+static unique_ptr<Expression> RemoveCapturedDynamicHints(unique_ptr<Expression> expression) {
+	if (IsCapturedDynamicHint(*expression)) {
+		return nullptr;
+	}
+	if (expression->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		auto &children = expression->Cast<BoundConjunctionExpression>().GetChildrenMutable();
+		vector<unique_ptr<Expression>> retained;
+		for (auto &child : children) {
+			auto copy = RemoveCapturedDynamicHints(std::move(child));
+			if (copy) {
+				retained.push_back(std::move(copy));
+			}
+		}
+		if (retained.empty()) {
+			return nullptr;
+		}
+		if (retained.size() == 1) {
+			return std::move(retained[0]);
+		}
+		children = std::move(retained);
+	}
+	return expression;
+}
+
+static TableFilterSet CopyCapturedScanFilters(const TableFilterSet &source) {
+	TableFilterSet result;
+	auto copy_filter = [](const TableFilter &filter) -> unique_ptr<TableFilter> {
+		auto &source_filter = ExpressionFilter::GetExpressionFilter(filter, "Memo scan snapshot");
+		auto expression = RemoveCapturedDynamicHints(source_filter.expr->Copy());
+		if (!expression) {
+			return nullptr;
+		}
+		return make_uniq<ExpressionFilter>(std::move(expression), source_filter.column_indexes);
+	};
+	for (auto &entry : source.ColumnFilters()) {
+		auto filter = copy_filter(entry.Filter());
+		if (filter) {
+			result.PushFilter(entry.GetIndex(), std::move(filter));
+		}
+	}
+	for (auto &entry : source.GetMultiColumnFilters()) {
+		auto filter = copy_filter(*entry);
+		if (filter) {
+			result.PushMultiColumnFilter(std::move(filter));
+		}
+	}
+	return result;
+}
+
 void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &node) {
 	switch (node.type) {
 	case LogicalOperatorType::LOGICAL_UNION:
@@ -32,6 +112,7 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 	case LogicalOperatorType::LOGICAL_UNNEST:
+	case LogicalOperatorType::LOGICAL_WINDOW:
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
@@ -39,10 +120,19 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 		return;
-	case LogicalOperatorType::LOGICAL_TOP_N:
-		if (node.Cast<LogicalTopN>().dynamic_filter) {
-			throw NotImplementedException("Memo cannot snapshot live TopN filter state");
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER: {
+		auto &filter = node.Cast<LogicalTopKeyFilter>();
+		if (filter.orders.empty() || !filter.limit) {
+			throw NotImplementedException("Memo cannot snapshot malformed TopKey filter");
 		}
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_SAMPLE:
+		if (!node.Cast<LogicalSample>().sample_options) {
+			throw NotImplementedException("Memo cannot snapshot SAMPLE without options");
+		}
+		return;
+	case LogicalOperatorType::LOGICAL_TOP_N:
 		return;
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = node.Cast<LogicalGet>();
@@ -52,6 +142,10 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 		if (get.bind_info || get.dynamic_filters) {
 			throw NotImplementedException("Memo cannot snapshot opaque or live scan state");
 		}
+		get.table_filters.VisitFilters([](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+			auto &expression = ExpressionFilter::GetExpressionFilter(filter, "Memo scan snapshot");
+			ValidateCapturedScanFilter(*expression.expr);
+		});
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
@@ -66,12 +160,21 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 
 CapturedNativeOperator NativeOperatorSnapshot::CaptureOperator(unique_ptr<LogicalOperator> node) {
 	ValidateSupportedOperator(*node);
+	if (node->type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = node->Cast<LogicalGet>();
+		get.table_filters = CopyCapturedScanFilters(get.table_filters);
+	}
 	CapturedNativeOperator result;
 	result.snapshot = make_uniq<NativeOperatorSnapshot>();
 	result.snapshot->bindings = node->GetColumnBindings();
 	for (auto &child : node->children) {
 		result.snapshot->child_bindings.push_back(child->GetColumnBindings());
 		result.snapshot->child_types.push_back(child->types);
+	}
+	if (node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+		node->Cast<LogicalTopKeyFilter>().dynamic_filter.reset();
+	} else if (node->type == LogicalOperatorType::LOGICAL_TOP_N) {
+		node->Cast<LogicalTopN>().dynamic_filter.reset();
 	}
 	result.children = std::move(node->children);
 	result.snapshot->node = std::move(node);
@@ -121,6 +224,17 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(
 	case LogicalOperatorType::LOGICAL_UNNEST:
 		result = make_uniq<LogicalUnnest>(node->Cast<LogicalUnnest>().unnest_index);
 		break;
+	case LogicalOperatorType::LOGICAL_SAMPLE: {
+		auto sample = make_uniq<LogicalSample>(node->Cast<LogicalSample>().sample_options->Copy(), nullptr);
+		sample->children.clear();
+		result = std::move(sample);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_WINDOW: {
+		auto &source = node->Cast<LogicalWindow>();
+		result = make_uniq<LogicalWindow>(source.window_index, source.partition_limit);
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		result = make_uniq<LogicalProjection>(node->Cast<LogicalProjection>().table_index,
 		                                      vector<unique_ptr<Expression>> {});
@@ -160,6 +274,15 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(
 		result = std::move(order);
 		break;
 	}
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER: {
+		auto &source = node->Cast<LogicalTopKeyFilter>();
+		vector<BoundOrderByNode> orders;
+		for (auto &order : source.orders) {
+			orders.push_back(order.Copy());
+		}
+		result = make_uniq<LogicalTopKeyFilter>(std::move(orders), source.limit);
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_TOP_N: {
 		auto &source = node->Cast<LogicalTopN>();
 		vector<BoundOrderByNode> orders;
@@ -168,6 +291,7 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(
 		}
 		auto topn = make_uniq<LogicalTopN>(std::move(orders), source.limit, source.offset);
 		topn->unpruned_offset = source.unpruned_offset;
+		topn->warn_unordered_offset = source.warn_unordered_offset;
 		result = std::move(topn);
 		break;
 	}
@@ -260,7 +384,9 @@ const vector<vector<LogicalType>> &NativeOperatorSnapshot::GetChildOutputTypes()
 }
 
 bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
-	return node->type == LogicalOperatorType::LOGICAL_GET || node->HasVolatileExpressions() || node->HasSideEffects();
+	return node->type == LogicalOperatorType::LOGICAL_GET || node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
+	       node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER || node->HasVolatileExpressions() ||
+	       node->HasSideEffects();
 }
 
 } // namespace duckdb

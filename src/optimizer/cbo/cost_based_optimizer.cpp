@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/function/table/table_scan.hpp"
@@ -91,6 +93,10 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 	if (HasOptimizerCallbacks(context)) {
 		return false;
 	}
+	vector<NativeTopKeyPair> pairs;
+	if (!GroupByTopKey::DescribeExistingPairs(plan, pairs, [&]() { context.InterruptCheck(); })) {
+		return false;
+	}
 	vector<pair<reference<const LogicalOperator>, idx_t>> pending {{plan, initial_depth}};
 	idx_t nodes = 0;
 	idx_t expressions = 0;
@@ -125,7 +131,9 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		      NativePhysicalImplementation::EMPTY_RESULT,   NativePhysicalImplementation::UNNEST,
 		      NativePhysicalImplementation::UNION_ALL,      NativePhysicalImplementation::UNION_DISTINCT,
 		      NativePhysicalImplementation::EXCEPT_ALL,     NativePhysicalImplementation::EXCEPT_DISTINCT,
-		      NativePhysicalImplementation::INTERSECT_ALL,  NativePhysicalImplementation::INTERSECT_DISTINCT}) {
+		      NativePhysicalImplementation::INTERSECT_ALL,  NativePhysicalImplementation::INTERSECT_DISTINCT,
+		      NativePhysicalImplementation::WINDOW,         NativePhysicalImplementation::SAMPLE,
+		      NativePhysicalImplementation::SAMPLE_SCAN,    NativePhysicalImplementation::TOP_KEY_FILTER}) {
 			if (NativePhysicalPlanBuilder::IsSupported(op, implementation, op.children.size())) {
 				supported = true;
 				break;
@@ -188,6 +196,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperato
 	if (plan->type == LogicalOperatorType::LOGICAL_EXPLAIN) {
 		auto &explain = plan->Cast<LogicalExplain>();
 		if (explain.explain_type == ExplainType::EXPLAIN_SQL) {
+			EmitSelectedWarnings(selected);
 			selected.logical = explain.CreateSQLResult(context, binder.GenerateTableIndex());
 			selected.recipes = {{{}, NativePhysicalImplementation::COLUMN_DATA_SCAN}};
 			return selected;
@@ -196,6 +205,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperato
 		auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
 		if (explain.explain_type == ExplainType::EXPLAIN_STANDARD && (!renderer || !renderer->RendersSinglePlan()) &&
 		    Settings::Get<ExplainOutputSetting>(context) == ExplainOutputType::OPTIMIZED_ONLY) {
+			EmitSelectedWarnings(selected);
 			selected.logical = LogicalExplain::CreateResult(context, binder.GenerateTableIndex(),
 			                                                {{"logical_opt", explain.logical_plan_opt}});
 			selected.recipes = {{{}, NativePhysicalImplementation::COLUMN_DATA_SCAN}};
@@ -213,6 +223,15 @@ NativeSelectedPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperato
 	selected.logical = std::move(plan);
 	CheckCurrent();
 	return selected;
+}
+
+void CostBasedOptimizer::EmitSelectedWarnings(NativeSelectedPlan &selected) {
+	for (idx_t i = 0; i < selected.unordered_offset_warnings; i++) {
+		CheckCurrent();
+		LogicalLimit::WarnUnorderedOffset(context);
+	}
+	selected.unordered_offset_warnings = 0;
+	CheckCurrent();
 }
 
 void CostBasedOptimizer::CheckCurrent() const {
@@ -285,6 +304,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	info.initial_contexts = engine.GetContextCount();
 	CheckCurrent();
 	NativeRuleRegistry registry;
+	RegisterNativeRowNumberRules(registry);
 	RegisterNativeAggregateRules(registry);
 	RegisterNativeSetOperationRules(registry);
 	RegisterNativeJoinRules(registry);

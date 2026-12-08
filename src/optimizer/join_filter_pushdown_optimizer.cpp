@@ -1,6 +1,9 @@
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
+#include "duckdb/optimizer/group_by_top_key.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
 
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/execution/operator/join/physical_comparison_join.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
@@ -274,8 +277,10 @@ class FilterTargetFinder {
 public:
 	explicit FilterTargetFinder(FilterTargetMode mode,
 	                            EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
-	                            bool cross_secure_views = false, optional_ptr<FilterTargetCacheState> cache = nullptr)
-	    : mode(mode), equality_propagation(equality_propagation), cross_secure_views(cross_secure_views), cache(cache) {
+	                            bool cross_secure_views = false, optional_ptr<FilterTargetCacheState> cache = nullptr,
+	                            optional_ptr<reference_set_t<LogicalOperator>> top_key_filters = nullptr)
+	    : mode(mode), equality_propagation(equality_propagation), cross_secure_views(cross_secure_views), cache(cache),
+	      top_key_filters(top_key_filters) {
 	}
 
 	void Find(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns, FilterTargets &targets) {
@@ -327,6 +332,7 @@ private:
 	const EqualityPropagation equality_propagation;
 	const bool cross_secure_views;
 	optional_ptr<FilterTargetCacheState> cache;
+	optional_ptr<reference_set_t<LogicalOperator>> top_key_filters;
 	reference_map_t<const LogicalOperator, bool> skippable_subtrees;
 	reference_map_t<const LogicalOperator, shared_ptr<filter_equality_graph_t>> equality_graphs;
 };
@@ -786,6 +792,12 @@ void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &s
 			FindTargets(*op.children[1], state, targets);
 		}
 		break;
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
+		if (top_key_filters && top_key_filters->find(op) != top_key_filters->end()) {
+			FindTargets(*op.children[0], state, targets);
+		}
+		break;
+
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_FILTER:
 		FindTargets(*op.children[0], state, targets);
@@ -857,6 +869,31 @@ void JoinFilterPushdownOptimizer::GetPushdownFilterTargets(LogicalOperator &op,
 	FilterTargetFinder finder(FilterTargetMode::SCANS, equality_propagation, cross_secure_views);
 	FilterTargets result(true);
 	finder.Find(op, columns, result);
+	for (auto &target : result.targets) {
+		targets.emplace_back(target.op.Cast<LogicalGet>(), std::move(target.columns));
+	}
+}
+
+void JoinFilterPushdownOptimizer::GetTopNFilterTargets(ClientContext &context, LogicalTopN &op,
+                                                       const vector<JoinFilterPushdownColumn> &columns,
+                                                       vector<PushdownFilterTarget> &targets) {
+	vector<NativeTopKeyPair> pairs;
+	if (op.children.size() != 1 ||
+	    !GroupByTopKey::DescribeExistingPairs(op, pairs, [&]() { context.InterruptCheck(); })) {
+		return;
+	}
+	reference_set_t<LogicalOperator> allowed;
+	for (auto &pair : pairs) {
+		reference<LogicalOperator> node = op;
+		for (auto index : pair.filter_path) {
+			context.InterruptCheck();
+			node = *node.get().children[index];
+		}
+		allowed.insert(node);
+	}
+	FilterTargetFinder finder(FilterTargetMode::SCANS, EqualityPropagation::DISABLED, false, nullptr, allowed);
+	FilterTargets result(true);
+	finder.Find(*op.children[0], columns, result);
 	for (auto &target : result.targets) {
 		targets.emplace_back(target.op.Cast<LogicalGet>(), std::move(target.columns));
 	}

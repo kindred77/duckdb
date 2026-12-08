@@ -2,6 +2,8 @@
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/optimizer/sampling_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/main/config.hpp"
@@ -10,6 +12,7 @@
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
@@ -66,7 +69,136 @@ unique_ptr<LogicalOperator> StatisticsConstants(idx_t table, bool swapped) {
 	plan->ResolveOperatorTypes();
 	return std::move(plan);
 }
+
+unique_ptr<LogicalOperator> BindStatisticsQuery(Connection &con, const string &sql) {
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	SamplingPushdown pushdown(*con.context);
+	planner.plan = pushdown.Optimize(std::move(planner.plan));
+	planner.plan->ResolveOperatorTypes();
+	return std::move(planner.plan);
+}
 } // namespace
+
+TEST_CASE("CBO UNION domains retain native complete-population origins", "[cbo][cbo_statistics][cbo_union_origins]") {
+	string left = "SELECT k,v FROM cu_origin_a";
+	string right = "SELECT k,v FROM cu_origin_b";
+	bool analyze = true;
+	bool aliased_input = false;
+	SECTION("direct sources") {
+	}
+	SECTION("reordered references") {
+		left = "SELECT v,k FROM cu_origin_a";
+		right = "SELECT v,k FROM cu_origin_b";
+	}
+	SECTION("duplicated references") {
+		left = "SELECT v,k,v FROM cu_origin_a";
+		right = "SELECT v,k,v FROM cu_origin_b";
+	}
+	SECTION("computed expression and a direct reference") {
+		left = "SELECT k+1,v FROM cu_origin_a";
+		right = "SELECT k+1,v FROM cu_origin_b";
+	}
+	SECTION("merged input groups reorder cached origins") {
+		left = "SELECT 42,v FROM cu_origin_a";
+		right = "SELECT 42,v FROM cu_origin_b";
+		aliased_input = true;
+	}
+	SECTION("filters do not describe complete populations") {
+		left += " WHERE k=0";
+		right += " WHERE k=2";
+	}
+	SECTION("order remains a native origin boundary") {
+		left = "SELECT * FROM (SELECT k,v FROM cu_origin_a ORDER BY k) t";
+		right = "SELECT * FROM (SELECT k,v FROM cu_origin_b ORDER BY k) t";
+	}
+	SECTION("sampled scans do not describe complete populations") {
+		left += " TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42)";
+		right += " TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42)";
+	}
+	SECTION("sources without explicit ANALYZE") {
+		analyze = false;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE cu_origin_a AS SELECT (i%2)::INTEGER k,(i%7)::INTEGER v FROM range(1000) t(i);"
+	              "CREATE TABLE cu_origin_b AS SELECT (2+i%2)::INTEGER k,(3+i%5)::INTEGER v FROM range(1000) t(i)"));
+	if (analyze) {
+		REQUIRE_NO_FAIL(con.Query("ANALYZE cu_origin_a; ANALYZE cu_origin_b"));
+	}
+	const auto sql = left + " UNION ALL " + right;
+	con.BeginTransaction();
+	auto native_plan = BindStatisticsQuery(con, sql);
+	optional_ptr<LogicalOperator> native_union = *native_plan;
+	while (native_union->type != LogicalOperatorType::LOGICAL_UNION) {
+		REQUIRE(native_union->children.size() == 1);
+		native_union = *native_union->children[0];
+	}
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(BindStatisticsQuery(con, sql));
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	while (memo.GetOperatorSnapshot(expression).GetOperator().type != LogicalOperatorType::LOGICAL_UNION) {
+		auto &children = memo.GetChildGroups(expression);
+		REQUIRE(children.size() == 1);
+		group = children[0];
+		expression = memo.GetRepresentativeExpressionId(group);
+	}
+	auto version = memo.GetVersion();
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	if (aliased_input) {
+		auto before = statistics.GetExpressionStatistics(expression);
+		auto input = memo.GetChildGroups(expression)[0];
+		auto original = memo.GetRepresentativeExpressionId(input);
+		auto &snapshot = memo.GetOperatorSnapshot(original);
+		REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
+		auto swapped = snapshot.CopyOperatorWithoutChildren();
+		std::swap(swapped->expressions[0], swapped->expressions[1]);
+		swapped->children.push_back(
+		    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0], snapshot.GetChildOutputBindings()[0]));
+		swapped->ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(swapped));
+		auto alias = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(original)).group;
+		memo.MergeGroups(alias, input, {1, 0});
+		auto representative = memo.GetRepresentativeExpressionId(input);
+		auto mapping = memo.GetGroupSlotMapping(input, memo.GetExpressionGroup(representative));
+		REQUIRE(mapping.size() == 2);
+		REQUIRE(mapping[0] == 1);
+		REQUIRE(mapping[1] == 0);
+		version = memo.GetVersion();
+		REQUIRE(statistics.GetExpressionStatistics(expression).GetEstimatedRows() == before.GetEstimatedRows());
+	}
+	vector<RelationStats> child_stats;
+	for (auto child : memo.GetChildGroups(expression)) {
+		child_stats.push_back(statistics.GetGroupStatistics(child).relation);
+	}
+	vector<reference<const RelationStats>> child_views;
+	for (auto &child : child_stats) {
+		child_views.push_back(child);
+	}
+	// Identical positional facts isolate origin handling in the native node service.
+	auto native = RelationStatisticsHelper::ExtractOperatorStats(*native_union, *con.context, child_views);
+	REQUIRE(native);
+	auto view = statistics.GetExpressionStatistics(expression);
+	REQUIRE(view.relation.columns.size() == native->columns.size());
+	for (idx_t i = 0; i < native->columns.size(); i++) {
+		auto &expected = native->columns[i];
+		auto &actual = view.relation.columns[i];
+		REQUIRE(actual.current_domain.distinct_count.GetDouble() ==
+		        Approx(expected.current_domain.distinct_count.GetDouble()).margin(1e-8));
+		REQUIRE(actual.total_domain.distinct_count.GetDouble() ==
+		        Approx(expected.total_domain.distinct_count.GetDouble()).margin(1e-8));
+		REQUIRE(actual.total_domain.source == expected.total_domain.source);
+	}
+	REQUIRE(statistics.GetExpressionStatistics(expression).GetEstimatedRows() == view.GetEstimatedRows());
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(budget.GetConsumedWork() == 0);
+	REQUIRE(budget.GetMandatoryWorkCount() > 0);
+	con.Rollback();
+}
 
 TEST_CASE("CBO statistics retain unknown NDV and cache immutable source estimates", "[cbo][cbo_statistics]") {
 	DuckDB db(nullptr);
@@ -358,5 +490,65 @@ TEST_CASE("CBO nested width overflow saturates to a finite estimate", "[cbo][cbo
 	auto view = provider.GetGroupStatistics(root);
 	REQUIRE(std::isfinite(view.width_bytes));
 	REQUIRE(view.width_bytes > 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO window statistics retain input bounds across group aliases", "[cbo][cbo_window_statistics]") {
+	bool aliased_input = false;
+	SECTION("direct input") {
+	}
+	SECTION("primed cache and reordered input slots") {
+		aliased_input = true;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root =
+	    memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT a,b,row_number() OVER () n FROM (SELECT 7 a,9 b) t"));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	while (memo.GetOperatorSnapshot(expression).GetOperator().type != LogicalOperatorType::LOGICAL_WINDOW) {
+		auto &children = memo.GetChildGroups(expression);
+		REQUIRE(children.size() == 1);
+		expression = memo.GetRepresentativeExpressionId(children[0]);
+	}
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto input = memo.GetChildGroups(expression)[0];
+	if (aliased_input) {
+		statistics.GetExpressionStatistics(expression);
+		auto original = memo.GetRepresentativeExpressionId(input);
+		auto &snapshot = memo.GetOperatorSnapshot(original);
+		REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
+		auto swapped = snapshot.CopyOperatorWithoutChildren();
+		std::swap(swapped->expressions[0], swapped->expressions[1]);
+		swapped->children.push_back(
+		    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0], snapshot.GetChildOutputBindings()[0]));
+		swapped->ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(swapped));
+		auto alias = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(original)).group;
+		memo.MergeGroups(alias, input, {1, 0});
+		auto representative = memo.GetRepresentativeExpressionId(input);
+		auto mapping = memo.GetGroupSlotMapping(input, memo.GetExpressionGroup(representative));
+		REQUIRE(mapping == vector<idx_t> {1, 0});
+	}
+	auto child = statistics.GetGroupStatistics(input);
+	auto result = statistics.GetExpressionStatistics(expression);
+	REQUIRE(result.rows.IsValid());
+	REQUIRE(result.rows.GetIndex() == 1);
+	REQUIRE(result.columns.size() == 3);
+	for (idx_t i = 0; i < 2; i++) {
+		auto expected = Value::INTEGER(i == 0 ? 7 : 9);
+		REQUIRE(child.columns[i].statistics);
+		REQUIRE(NumericStats::Min(*child.columns[i].statistics) == expected);
+		REQUIRE(result.columns[i].statistics);
+		REQUIRE(NumericStats::Min(*result.columns[i].statistics) == expected);
+		REQUIRE(NumericStats::Max(*result.columns[i].statistics) == expected);
+		REQUIRE_FALSE(result.columns[i].statistics->CanHaveNull());
+		REQUIRE(result.columns[i].distinct_count.GetIndex() == 1);
+	}
+	if (result.columns[2].statistics) {
+		REQUIRE(result.columns[2].statistics->GetType() == LogicalType::BIGINT);
+	}
 	con.Rollback();
 }

@@ -10,11 +10,19 @@
 
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/logical_operator.hpp"
+#include <functional>
 
 namespace duckdb {
 
 class LogicalAggregate;
 class Optimizer;
+class Binder;
+
+struct NativeTopKeyPair {
+	vector<idx_t> filter_path;
+	//! Selectivity and key-type preference only; scan placement still requires validation.
+	bool dynamic_filter_candidate = false;
+};
 
 //! Bounds the input of a grouped aggregate whose Top-N orders by a prefix of the group keys:
 //!
@@ -49,6 +57,16 @@ public:
 	explicit GroupByTopKey(Optimizer &optimizer);
 
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
+	//! Describes closed pairs without mutating the graph or creating runtime filter state.
+	static bool DescribeExistingPairs(const LogicalOperator &root, vector<NativeTopKeyPair> &pairs,
+	                                  const std::function<void()> &checkpoint = {});
+	//! Rewrites one owned TopN root without allocating or binding execution-time filters.
+	static bool TryRewriteTopNRoot(LogicalOperator &root, Binder &binder, const std::function<void()> &checkpoint = {});
+	//! Replays materialization in the exact output coordinates of an owned rewrite program.
+	static bool TryRewriteTopNRoot(LogicalOperator &root, TableIndex projection_index,
+	                               const std::function<void()> &checkpoint = {});
+	static bool TryRewriteRoot(unique_ptr<LogicalOperator> &root, TableIndex projection_index,
+	                           const std::function<void()> &checkpoint = {});
 
 private:
 	//! A matched TOP_N -> PROJECTION* -> AGGREGATE chain
@@ -57,6 +75,7 @@ private:
 		idx_t limit = 0;
 		//! The number of projections between the Top-N and the aggregate
 		idx_t depth = 0;
+		idx_t remaining_copy_nodes = 100000;
 		//! The keys of the ORDER BY prefix as expressions over the input of the aggregate
 		vector<BoundOrderByNode> prefix;
 	};
@@ -64,11 +83,21 @@ private:
 private:
 	//! LIMIT over a grouped aggregate -> Top-N over the aggregate
 	unique_ptr<LogicalOperator> LimitToTopN(unique_ptr<LogicalOperator> op);
-	bool TryMatch(LogicalOperator &op, TopKeyMatch &match);
+	static unique_ptr<LogicalOperator> ConvertUnorderedLimit(unique_ptr<LogicalOperator> op,
+	                                                         const std::function<void()> &emit_warning,
+	                                                         const std::function<void()> &checkpoint);
+	static bool TryMatch(const LogicalOperator &op, TopKeyMatch &match, bool existing_filter = false);
 	void Rewrite(LogicalAggregate &aggregate, TopKeyMatch &match);
+	static bool TryRewriteTopNRootInternal(LogicalOperator &root,
+	                                       const std::function<TableIndex()> &allocate_projection,
+	                                       const std::function<void()> &checkpoint);
+	static void RewriteWithoutDynamicFilter(LogicalAggregate &aggregate, TopKeyMatch &match,
+	                                        const std::function<TableIndex()> &allocate_projection,
+	                                        const std::function<void()> &checkpoint);
 	//! Computes the keys that are not columns of the input in a projection below the aggregate
-	unique_ptr<LogicalOperator> MaterializeKeys(LogicalAggregate &aggregate, unique_ptr<LogicalOperator> input,
-	                                            vector<BoundOrderByNode> &keys);
+	static unique_ptr<LogicalOperator> MaterializeKeys(LogicalAggregate &aggregate, unique_ptr<LogicalOperator> input,
+	                                                   vector<BoundOrderByNode> &keys, TableIndex projection_index,
+	                                                   const std::function<void()> &checkpoint);
 
 private:
 	Optimizer &optimizer;

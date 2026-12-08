@@ -284,6 +284,10 @@ void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression
 }
 
 void ProjectionPullup::Optimize(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
+	if (op->HasProjectionMap()) {
+		// Anchor the caller's output layout before moving projections.
+		op = LogicalProjection::CreateIdentity(optimizer.binder.GenerateTableIndex(), std::move(op));
+	}
 	OptimizeSubtree(optimizer, op, op);
 }
 

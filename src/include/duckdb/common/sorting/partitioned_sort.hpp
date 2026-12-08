@@ -16,7 +16,8 @@ class PartitionedSort : public SortStrategy {
 public:
 	PartitionedSort(ClientContext &client, const vector<BoundOrderByNode> &order_bys, const Types &payload_types,
 	                const OperatorPartitionInfo &partition_info, bool require_payload = false,
-	                optional_idx partition_limit = optional_idx());
+	                optional_idx partition_limit = optional_idx(),
+	                optional_ptr<SortStrategyDescription> description = nullptr);
 
 public:
 	//===--------------------------------------------------------------------===//

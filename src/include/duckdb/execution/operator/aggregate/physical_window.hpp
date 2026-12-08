@@ -15,9 +15,17 @@ namespace duckdb {
 
 //! PhysicalWindow implements window functions
 //! It assumes that all functions have a common partitioning and ordering
+struct SortStrategyDescription;
+
 class PhysicalWindow : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::WINDOW;
+	static idx_t GetOrderIndex(const vector<unique_ptr<Expression>> &expressions);
+	static SortStrategyDescription DescribeSort(ClientContext &context,
+	                                            const vector<unique_ptr<Expression>> &expressions,
+	                                            const vector<LogicalType> &input_types,
+	                                            const vector<column_t> &partition_columns, idx_t estimated_cardinality,
+	                                            optional_idx partition_limit);
 
 public:
 	PhysicalWindow(PhysicalPlan &physical_plan, ClientContext &context, vector<LogicalType> types,

@@ -1,4 +1,13 @@
+#include "duckdb/execution/top_key_plan.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
+#include "duckdb/execution/top_n_plan.hpp"
+#include "duckdb/optimizer/group_by_top_key.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -24,6 +33,9 @@ public:
 		    memo, binding, budget, binder,
 		    [&](const MemoBinding &node, unique_ptr<LogicalOperator> &logical, const vector<idx_t> &positions) {
 			    Attach(node, logical, positions);
+		    },
+		    [&](const LogicalOperator &projection) {
+			    implementations.emplace(projection, NativePhysicalImplementation::PROJECTION);
 		    });
 		if (implementations.find(*result.logical) == implementations.end()) {
 			if (result.logical->type != LogicalOperatorType::LOGICAL_PROJECTION ||
@@ -34,8 +46,9 @@ public:
 			result.logical->estimated_cardinality = result.logical->children[0]->estimated_cardinality;
 			result.logical->has_estimated_cardinality = true;
 		}
+		FreezeBoundaryPrograms(binder.context, *result.logical);
 		idx_t count = 0;
-		Collect(*result.logical, {}, result.recipes, count);
+		Collect(*result.logical, {}, result.recipes, count, result.unordered_offset_warnings);
 		CheckCurrent();
 		return result;
 	}
@@ -50,7 +63,14 @@ private:
 	idx_t nodes = 0;
 	reference_set_t<const BestPlan> active;
 	reference_map_t<const MemoBinding, reference<const BestPlan>> selected_nodes;
-	reference_map_t<LogicalOperator, NativePhysicalImplementation> implementations;
+	reference_map_t<const MemoBinding, vector<ColumnBinding>> selected_outputs;
+	reference_map_t<const LogicalOperator, NativePhysicalImplementation> implementations;
+	reference_map_t<const LogicalOperator, bool> single_sources;
+	reference_map_t<const LogicalOperator, bool> offset_warnings;
+	reference_map_t<const LogicalOperator, shared_ptr<const NativeWindowRecipe>> window_programs;
+	reference_map_t<const LogicalOperator, shared_ptr<const NativeSampleRecipe>> sample_programs;
+	reference_map_t<const LogicalOperator, shared_ptr<const NativeTopNRecipe>> top_n_programs;
+	reference_map_t<const LogicalOperator, shared_ptr<const NativeTopKeyRecipe>> top_key_programs;
 
 	void CheckCurrent() const {
 		budget.CheckInterrupt();
@@ -141,8 +161,51 @@ private:
 			base = *base.get().children[0];
 		}
 		const auto &base_recipe = provider.GetRecipe(base.get().implementation);
+		if (logical->type == LogicalOperatorType::LOGICAL_LIMIT) {
+			if (base.get().children.size() != 1 || !base.get().children[0]) {
+				throw InternalException("Selected LIMIT diagnostic has an invalid child");
+			}
+			offset_warnings.emplace(*logical, logical->Cast<LogicalLimit>().RequiresOffsetOrderWarning(
+			                                      base.get().children[0]->properties.preserve_source_order));
+		}
 		logical->estimated_cardinality = base_recipe.estimated_cardinality;
 		logical->has_estimated_cardinality = true;
+		if (base_recipe.aggregate_program) {
+			if (logical->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || binding.children.size() != 1) {
+				throw InternalException("Selected aggregate metadata has a different operator layout");
+			}
+			auto child = selected_outputs.find(binding.children[0]);
+			const auto &original = memo.GetOperatorSnapshot(base.get().expression).GetChildOutputBindings()[0];
+			if (child == selected_outputs.end() || child->second.size() != original.size()) {
+				throw InternalException("Selected aggregate metadata lost its child output mapping");
+			}
+			column_binding_map_t<ColumnBinding> replacements;
+			for (idx_t i = 0; i < original.size(); i++) {
+				budget.RecordMandatoryWork();
+				replacements.emplace(original[i], child->second[i]);
+			}
+			auto expressions = base_recipe.aggregate_program->Copy();
+			if (expressions.size() != logical->expressions.size()) {
+				throw InternalException("Selected aggregate metadata has a different expression count");
+			}
+			for (idx_t i = 0; i < expressions.size(); i++) {
+				budget.RecordMandatoryWork();
+				if (!expressions[i]->GetReturnType().EqualsIncludingCollation(
+				        logical->expressions[i]->GetReturnType())) {
+					throw InternalException("Selected aggregate metadata changed its return type");
+				}
+				ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+				    expressions[i], [&](BoundColumnRefExpression &reference, unique_ptr<Expression> &slot) {
+					    budget.RecordMandatoryWork();
+					    auto found = replacements.find(reference.Binding());
+					    if (reference.Depth() || found == replacements.end()) {
+						    throw InternalException("Selected aggregate metadata contains a foreign input binding");
+					    }
+					    slot = reference.WithBinding(found->second);
+				    });
+			}
+			logical->expressions = std::move(expressions);
+		}
 		if (base_recipe.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
 			auto &aggregate = logical->Cast<LogicalAggregate>();
 			if (aggregate.groups.size() != base_recipe.group_statistics.size()) {
@@ -154,7 +217,21 @@ private:
 				aggregate.group_stats.push_back(make_uniq<BaseStatistics>(stats->Copy()));
 			}
 		}
+		if (base_recipe.implementation == NativePhysicalImplementation::WINDOW) {
+			if (!base_recipe.window_program) {
+				throw InternalException("Selected Window has no frozen native program");
+			}
+			window_programs.emplace(*logical, base_recipe.window_program);
+		}
+		if (base_recipe.implementation == NativePhysicalImplementation::SAMPLE ||
+		    base_recipe.implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
+			if (!base_recipe.sample_program) {
+				throw InternalException("Selected SAMPLE has no frozen native program");
+			}
+			sample_programs.emplace(*logical, base_recipe.sample_program);
+		}
 		implementations.emplace(*logical, base_recipe.implementation);
+		single_sources.emplace(*logical, base.get().properties.single_source);
 		for (auto it = enforcers.rbegin(); it != enforcers.rend(); ++it) {
 			budget.RecordMandatoryWork();
 			auto &plan = it->get();
@@ -196,12 +273,61 @@ private:
 			order->estimated_cardinality = recipe.estimated_cardinality;
 			order->has_estimated_cardinality = true;
 			implementations.emplace(*order, NativePhysicalImplementation::ORDER);
+			single_sources.emplace(*order, plan.properties.single_source);
 			logical = std::move(order);
+		}
+		auto bindings = logical->GetColumnBindings();
+		vector<ColumnBinding> outputs;
+		for (auto position : positions) {
+			budget.RecordMandatoryWork();
+			if (position >= bindings.size()) {
+				throw InternalException("Selected node has an invalid output position");
+			}
+			outputs.push_back(bindings[position]);
+		}
+		selected_outputs.emplace(binding, std::move(outputs));
+	}
+
+	void FreezeBoundaryPrograms(ClientContext &context, LogicalOperator &logical) {
+		vector<NativeTopKeyPair> pairs;
+		if (!GroupByTopKey::DescribeExistingPairs(logical, pairs, [&]() { budget.RecordMandatoryWork(); })) {
+			throw InternalException("Selected native graph contains an unpaired TopKey filter");
+		}
+		for (auto &pair : pairs) {
+			reference<LogicalOperator> node = logical;
+			for (auto index : pair.filter_path) {
+				budget.RecordMandatoryWork();
+				node = *node.get().children[index];
+			}
+			auto &filter = node.get().Cast<LogicalTopKeyFilter>();
+			auto program = make_shared_ptr<NativeTopKeyRecipe>(context, filter, pair.dynamic_filter_candidate);
+			program->Bind(context, filter);
+			top_key_programs.emplace(node, std::move(program));
+		}
+		vector<pair<reference<LogicalOperator>, idx_t>> pending {{logical, 0}};
+		idx_t count = 0;
+		while (!pending.empty()) {
+			budget.RecordMandatoryWork();
+			auto entry = pending.back();
+			pending.pop_back();
+			if (++count > 100000 || entry.second >= 1000) {
+				throw InvalidInputException("Native boundary program freezing limit exceeded");
+			}
+			auto &node = entry.first.get();
+			if (node.type == LogicalOperatorType::LOGICAL_TOP_N) {
+				auto &topn = node.Cast<LogicalTopN>();
+				auto program = make_shared_ptr<NativeTopNRecipe>(context, topn);
+				program->Bind(context, topn);
+				top_n_programs.emplace(node, std::move(program));
+			}
+			for (auto &child : node.children) {
+				pending.emplace_back(*child, entry.second + 1);
+			}
 		}
 	}
 
-	void Collect(LogicalOperator &logical, vector<idx_t> path, vector<NativePhysicalPlanRecipe> &recipes,
-	             idx_t &count) {
+	bool Collect(LogicalOperator &logical, vector<idx_t> path, vector<NativePhysicalPlanRecipe> &recipes, idx_t &count,
+	             idx_t &warning_count) {
 		budget.RecordMandatoryWork();
 		if (path.size() >= 1000 || ++count > 100000) {
 			throw InvalidInputException("Native selection construction graph limit exceeded");
@@ -210,12 +336,47 @@ private:
 		if (entry == implementations.end()) {
 			throw InternalException("Missing native selection construction recipe");
 		}
+		auto recipe_index = recipes.size();
 		recipes.push_back({path, entry->second});
+		auto warning = offset_warnings.find(logical);
+		if ((warning != offset_warnings.end() && warning->second) ||
+		    (logical.type == LogicalOperatorType::LOGICAL_TOP_N && logical.Cast<LogicalTopN>().warn_unordered_offset)) {
+			warning_count++;
+		}
+		auto program = window_programs.find(logical);
+		if (program != window_programs.end()) {
+			recipes.back().window_program = program->second;
+		}
+		auto top_key = top_key_programs.find(logical);
+		if (top_key != top_key_programs.end()) {
+			recipes.back().top_key_program = top_key->second;
+		}
+		auto topn = top_n_programs.find(logical);
+		if (topn != top_n_programs.end()) {
+			recipes.back().top_n_program = topn->second;
+		}
+		auto sample = sample_programs.find(logical);
+		if (sample != sample_programs.end()) {
+			recipes.back().sample_program = sample->second;
+		}
+		bool child_single_source = false;
 		for (idx_t i = 0; i < logical.children.size(); i++) {
 			auto child_path = path;
 			child_path.push_back(i);
-			Collect(*logical.children[i], std::move(child_path), recipes, count);
+			auto single_source = Collect(*logical.children[i], std::move(child_path), recipes, count, warning_count);
+			if (!i) {
+				child_single_source = single_source;
+			}
 		}
+		auto proof = single_sources.find(logical);
+		if (proof != single_sources.end()) {
+			recipes[recipe_index].single_source = proof->second;
+		} else if (entry->second == NativePhysicalImplementation::PROJECTION && logical.children.size() == 1) {
+			recipes[recipe_index].single_source = child_single_source;
+		} else {
+			throw InternalException("Missing native selection source capability");
+		}
+		return recipes[recipe_index].single_source;
 	}
 };
 } // namespace

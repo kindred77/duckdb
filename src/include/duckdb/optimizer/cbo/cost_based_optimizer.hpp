@@ -53,6 +53,7 @@ private:
 	NativeSelectedPlan SelectPlan(unique_ptr<LogicalOperator> plan);
 	NativeSelectedPlan SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth);
 	void CheckCurrent() const;
+	void EmitSelectedWarnings(NativeSelectedPlan &selected);
 
 private:
 	Binder &binder;

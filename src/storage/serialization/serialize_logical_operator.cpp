@@ -930,6 +930,7 @@ void LogicalTopN::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<idx_t>(201, "limit", limit);
 	serializer.WritePropertyWithDefault<idx_t>(202, "offset", offset);
 	serializer.WritePropertyWithDefault<optional_idx>(203, "unpruned_offset", unpruned_offset, optional_idx());
+	serializer.WritePropertyWithDefault<bool>(204, "warn_unordered_offset", warn_unordered_offset, false);
 }
 
 unique_ptr<LogicalOperator> LogicalTopN::Deserialize(Deserializer &deserializer) {
@@ -938,6 +939,7 @@ unique_ptr<LogicalOperator> LogicalTopN::Deserialize(Deserializer &deserializer)
 	auto offset = deserializer.ReadPropertyWithDefault<idx_t>(202, "offset");
 	auto result = duckdb::unique_ptr<LogicalTopN>(new LogicalTopN(std::move(orders), limit, offset));
 	deserializer.ReadPropertyWithExplicitDefault<optional_idx>(203, "unpruned_offset", result->unpruned_offset, optional_idx());
+	deserializer.ReadPropertyWithExplicitDefault<bool>(204, "warn_unordered_offset", result->warn_unordered_offset, false);
 	return std::move(result);
 }
 

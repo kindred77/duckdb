@@ -666,11 +666,25 @@ static idx_t SystemRowsSelection(const ScanSamplingInfo &sampling_info, idx_t st
 	if (rate >= 1) {
 		return count;
 	}
+	// Keep the phase bounded even for transaction-local row IDs beyond double's integer precision.
+	auto phase = sampling_info.sample_phase;
+	auto factor = rate;
+	for (auto row = start_row; row; row >>= 1) {
+		if (row & 1) {
+			phase += factor;
+			if (phase >= 1) {
+				phase -= 1;
+			}
+		}
+		factor *= 2;
+		if (factor >= 1) {
+			factor -= 1;
+		}
+	}
 	idx_t result_count = 0;
 	for (idx_t i = 0; i < count; i++) {
-		auto row_idx = start_row + i;
-		auto before = std::floor(LossyNumericCast<double>(row_idx) * rate + sampling_info.sample_phase);
-		auto after = std::floor(LossyNumericCast<double>(row_idx + 1) * rate + sampling_info.sample_phase);
+		auto before = std::floor(LossyNumericCast<double>(i) * rate + phase);
+		auto after = std::floor(LossyNumericCast<double>(i + 1) * rate + phase);
 		if (after > before) {
 			sel.set_index(result_count++, i);
 		}

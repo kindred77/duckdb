@@ -37,6 +37,7 @@ void TableScanState::Initialize(TableScanInput input, optional_ptr<ClientContext
                                 optional_ptr<SampleOptions> table_sampling, idx_t estimated_table_row_count) {
 	filters.Initialize(context, input);
 	column_ids = std::move(input.column_ids);
+	sampling_info = ScanSamplingInfo {};
 	if (table_sampling) {
 		sampling_info.do_system_sample = table_sampling->method == SampleMethod::SYSTEM_SAMPLE;
 		if (table_sampling->is_percentage) {
@@ -63,7 +64,7 @@ void TableScanState::Initialize(TableScanInput input, optional_ptr<ClientContext
 			                                                   : -1);
 			sampling_info.sample_phase = random.NextRandom();
 		}
-		if (table_sampling->seed.IsValid()) {
+		if (table_sampling->seed.IsValid() && (!table_sampling->is_percentage || table_sampling->repeatable)) {
 			table_state.GetRandomEngine().SetSeed(table_sampling->seed.GetIndex());
 		}
 	}
@@ -291,6 +292,9 @@ CollectionScanState::CollectionScanState(TableScanState &parent_p)
 }
 
 RandomEngine &CollectionScanState::GetRandomEngine() {
+	if (parent.sampling_info.do_system_sample && parent.sampling_info.is_percentage && this != &parent.table_state) {
+		return parent.table_state.GetRandomEngine();
+	}
 	if (!random) {
 		random = make_uniq<RandomEngine>();
 	}

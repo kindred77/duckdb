@@ -42,13 +42,19 @@ RadixPartitionedHashTable::RadixPartitionedHashTable(GroupingSet &grouping_set_p
 	}
 	SetGroupingValues();
 
-	auto group_types_copy = group_types;
-	group_types_copy.emplace_back(LogicalType::HASH);
+	layout_ptr = CreateLayout(group_types, AggregateObject::CreateAggregateObjects(op.bindings), group_validity);
+}
 
+shared_ptr<TupleDataLayout> RadixPartitionedHashTable::CreateLayout(vector<LogicalType> group_types,
+                                                                    vector<AggregateObject> aggregates,
+                                                                    TupleDataValidityType group_validity) {
+	if (group_types.empty()) {
+		group_types.emplace_back(LogicalType::TINYINT);
+	}
+	group_types.emplace_back(LogicalType::HASH);
 	auto layout = make_shared_ptr<TupleDataLayout>();
-	auto aggregate_objects = AggregateObject::CreateAggregateObjects(op.bindings);
-	layout->Initialize(std::move(group_types_copy), std::move(aggregate_objects), group_validity);
-	layout_ptr = std::move(layout);
+	layout->Initialize(std::move(group_types), std::move(aggregates), group_validity);
+	return layout;
 }
 
 void RadixPartitionedHashTable::SetGroupingValues() {
@@ -159,21 +165,29 @@ void RadixHTGlobalSinkState::ResetConfigForNewIteration(ClientContext &context_p
 	SetReservationFloor(context_p, config.GetRadixBits());
 }
 
-idx_t RadixHTGlobalSinkState::CalculateMinimumReservation(const idx_t radix_bits) const {
-	const auto tuples_per_block = block_alloc_size / radix_ht.GetLayout().GetRowWidth();
+idx_t RadixHTMemoryConfig::MinimumReservation(const idx_t radix_bits, const idx_t sink_capacity) const {
 	const auto ht_count =
-	    LossyNumericCast<idx_t>(static_cast<double>(config.sink_capacity) / GroupedAggregateHashTable::LOAD_FACTOR);
+	    LossyNumericCast<idx_t>(static_cast<double>(sink_capacity) / GroupedAggregateHashTable::LOAD_FACTOR);
+	return MinimumReservation(radix_bits, sink_capacity, ht_count);
+}
+
+idx_t RadixHTMemoryConfig::MinimumReservation(const idx_t radix_bits, const idx_t sink_capacity,
+                                              const idx_t tuple_count) const {
+	const auto tuples_per_block = block_alloc_size / row_width;
 	const auto num_partitions = RadixPartitioning::NumberOfPartitions(radix_bits);
-	const auto count_per_partition = ht_count / num_partitions;
+	const auto count_per_partition = tuple_count / num_partitions;
 	auto blocks_per_partition = (count_per_partition + tuples_per_block) / tuples_per_block;
-	if (!radix_ht.GetLayout().AllConstant()) {
+	if (!all_constant) {
 		blocks_per_partition += 1;
 	}
-	const auto ht_size =
-	    num_partitions * blocks_per_partition * block_alloc_size + config.sink_capacity * sizeof(ht_entry_t);
+	const auto ht_size = num_partitions * blocks_per_partition * block_alloc_size + sink_capacity * sizeof(ht_entry_t);
 
 	// This really is the minimum reservation that we can do
-	return number_of_threads * ht_size;
+	return threads * ht_size;
+}
+
+idx_t RadixHTGlobalSinkState::CalculateMinimumReservation(const idx_t radix_bits) const {
+	return config.memory_config.MinimumReservation(radix_bits, config.sink_capacity);
 }
 
 RadixHTGlobalSinkState::~RadixHTGlobalSinkState() {
@@ -212,7 +226,10 @@ void RadixHTGlobalSinkState::Destroy() {
 // LCOV_EXCL_STOP
 
 RadixHTConfig::RadixHTConfig(RadixHTGlobalSinkState &sink_p)
-    : sink(sink_p), row_width(sink.radix_ht.GetLayout().GetRowWidth()), sink_capacity(SinkCapacity()),
+    : sink(sink_p),
+      memory_config(sink.radix_ht.GetLayout().GetRowWidth(), sink.radix_ht.GetLayout().AllConstant(),
+                    bool(sink.spill_plan), sink.number_of_threads, sink.memory_limit, sink.block_alloc_size),
+      row_width(memory_config.row_width), sink_capacity(SinkCapacity()),
       initial_sink_radix_bits(InitialSinkRadixBits(sink.number_of_threads)), sink_radix_bits(initial_sink_radix_bits),
       maximum_sink_radix_bits(MaximumSinkRadixBits()) {
 	static_assert(MAXIMUM_INITIAL_SINK_RADIX_BITS <= MAXIMUM_FINAL_SINK_RADIX_BITS,
@@ -232,9 +249,13 @@ void RadixHTConfig::ResetForNewIteration(const idx_t scheduled_workers) {
 }
 
 // Budget row blocks and optional heap or exported-state blocks across workers, with headroom for repartitioning.
+idx_t RadixHTMemoryConfig::PartitioningBytesPerPartition() const {
+	const idx_t blocks_per_partition = all_constant && !state_export ? 2 : 4;
+	return threads * block_alloc_size * blocks_per_partition;
+}
+
 idx_t RadixHTConfig::PartitioningBytesPerPartition() const {
-	const idx_t blocks_per_partition = sink.radix_ht.GetLayout().AllConstant() && !sink.spill_plan ? 2 : 4;
-	return sink.number_of_threads * sink.block_alloc_size * blocks_per_partition;
+	return memory_config.PartitioningBytesPerPartition();
 }
 
 void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
@@ -390,25 +411,31 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external
 	sink_radix_bits = radix_bits;
 }
 
-idx_t RadixHTConfig::InitialSinkRadixBits(const idx_t num_threads) const {
+RadixHTMemoryConfig::RadixHTMemoryConfig(idx_t row_width_p, bool all_constant_p, bool state_export_p, idx_t threads_p,
+                                         idx_t memory_limit_p, idx_t block_alloc_size_p)
+    : row_width(row_width_p), all_constant(all_constant_p), state_export(state_export_p), threads(threads_p),
+      memory_limit(memory_limit_p), block_alloc_size(block_alloc_size_p) {
+	D_ASSERT(row_width > 0);
+	D_ASSERT(threads > 0);
+	D_ASSERT(block_alloc_size > 0);
+}
+
+idx_t RadixHTMemoryConfig::InitialSinkRadixBits(const idx_t num_threads) {
 	return MinValue(RadixPartitioning::RadixBitsOfPowerOfTwo(NextPowerOfTwo(num_threads)),
 	                MAXIMUM_INITIAL_SINK_RADIX_BITS);
 }
-
-idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
+idx_t RadixHTMemoryConfig::ExternalRadixBits(const idx_t reservation, const bool dynamic) const {
 	// Going to many partitions is great for reducing memory usage during the GetData phase
 	// However, we can't go to, e.g., 256 partitions when we have 8 threads and 200 MiB of memory
 	// Because we'll have too many pages in memory to do the partitioning in the first place
 
-	const auto reservation = sink.temporary_memory_state->GetReservation();
 	// An unspillable arena cannot fund a larger partitioning working set.
-	const auto use_reservation = dynamic && (sink.spill_plan || reservation <= sink.memory_limit);
-	const auto memory_limit = use_reservation ? reservation : sink.memory_limit / 2;
+	const auto use_reservation = dynamic && (state_export || reservation <= this->memory_limit);
+	const auto memory_limit = use_reservation ? reservation : this->memory_limit / 2;
 	const auto max_partitions = memory_limit / PartitioningBytesPerPartition();
 
 	// Compute number of bits, rounded down, at least as much as initial bits
-	const auto bits =
-	    MaxValue(RadixPartitioning::RadixBits(max_partitions) - 1, InitialSinkRadixBits(sink.number_of_threads));
+	const auto bits = MaxValue(RadixPartitioning::RadixBits(max_partitions) - 1, InitialSinkRadixBits(threads));
 
 	// Avoid returning 0 or underflowed bits
 	if (max_partitions == 0 || bits == 0) {
@@ -418,10 +445,9 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 	// Capped by global maximum
 	return MinValue(bits, MAXIMUM_FINAL_SINK_RADIX_BITS);
 }
-
-idx_t RadixHTConfig::MaximumSinkRadixBits() const {
-	if (sink.number_of_threads <= GROW_STRATEGY_THREAD_THRESHOLD) {
-		return InitialSinkRadixBits(sink.number_of_threads); // Don't repartition unless we go external
+idx_t RadixHTMemoryConfig::MaximumSinkRadixBits() const {
+	if (threads <= GROW_STRATEGY_THREAD_THRESHOLD) {
+		return InitialSinkRadixBits(threads); // Don't repartition unless we go external
 	}
 	// If rows are very wide we have to reduce the number of partitions, otherwise cache misses get out of hand
 	idx_t bits = DConstants::INVALID_INDEX;
@@ -432,21 +458,40 @@ idx_t RadixHTConfig::MaximumSinkRadixBits() const {
 	} else {
 		bits = MAXIMUM_FINAL_SINK_RADIX_BITS;
 	}
-	if (sink.radix_ht.GetLayout().AllConstant()) {
+	if (all_constant) {
 		// Allow enough fixed-width partitions to keep the available workers busy.
-		bits = MaxValue(bits, RadixPartitioning::RadixBitsOfPowerOfTwo(NextPowerOfTwo(sink.number_of_threads)));
+		bits = MaxValue(bits, RadixPartitioning::RadixBitsOfPowerOfTwo(NextPowerOfTwo(threads)));
 	}
 	// Capped by external radix bits
-	return MinValue(bits, ExternalRadixBits(false));
+	return MinValue(bits, ExternalRadixBits(0, false));
 }
-
-idx_t RadixHTConfig::SinkCapacity() const {
-	if (sink.number_of_threads <= GROW_STRATEGY_THREAD_THRESHOLD) {
+idx_t RadixHTMemoryConfig::SinkCapacity() const {
+	if (threads <= GROW_STRATEGY_THREAD_THRESHOLD) {
 		// Grow strategy, start off a bit bigger
 		return 262144;
 	}
 	// Start with a small local table and grow when repeated groups justify it
 	return 32768;
+}
+
+idx_t RadixHTMemoryConfig::RequiredSinkReservation(const idx_t minimum_reservation) const {
+	return (minimum_reservation + threads * block_alloc_size) / 8 * 10;
+}
+
+idx_t RadixHTConfig::InitialSinkRadixBits(const idx_t num_threads) const {
+	return RadixHTMemoryConfig::InitialSinkRadixBits(num_threads);
+}
+
+idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
+	return memory_config.ExternalRadixBits(sink.temporary_memory_state->GetReservation(), dynamic);
+}
+
+idx_t RadixHTConfig::MaximumSinkRadixBits() const {
+	return memory_config.MaximumSinkRadixBits();
+}
+
+idx_t RadixHTConfig::SinkCapacity() const {
+	return memory_config.SinkCapacity();
 }
 
 RadixHTLocalSinkState::RadixHTLocalSinkState(ClientContext &, const RadixPartitionedHashTable &radix_ht)
@@ -786,8 +831,7 @@ void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState &gstat
 	auto &temporary_memory_state = *gstate.temporary_memory_state;
 	const auto aggregate_allocator_size = ht.GetAggregateAllocator()->AllocationSize();
 	// Account for tuple metadata and the headroom deducted by GetThreadLimit.
-	const auto minimum_reservation =
-	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10;
+	const auto minimum_reservation = gstate.config.memory_config.RequiredSinkReservation(gstate.minimum_reservation);
 	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.number_of_threads +
 	                                             minimum_reservation);
 	// Grow from current demand, not the previous request, which might not have been granted.

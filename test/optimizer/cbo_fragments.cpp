@@ -1,3 +1,4 @@
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -5,6 +6,17 @@
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
+#include "duckdb/optimizer/projection_pullup.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -37,17 +49,36 @@ vector<MemoBinding> FragmentBindings(const Memo &memo, GroupId group, SearchBudg
 	        }) == MemoMatchResult::COMPLETED);
 	return bindings;
 }
+
+string FragmentBindingTrace(LogicalOperator &op) {
+	string trace = op.GetName() + " outputs:";
+	for (auto binding : op.GetColumnBindings()) {
+		trace += " " + binding.ToString();
+	}
+	for (auto &expression : op.expressions) {
+		if (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			trace += " ref:" + expression->Cast<BoundColumnRefExpression>().Binding().ToString();
+		}
+	}
+	trace += "\n";
+	for (auto &child : op.children) {
+		trace += FragmentBindingTrace(*child);
+	}
+	return trace;
+}
+
 } // namespace
 
 TEST_CASE("CBO owned fragments copy only explicit bindings and reuse leaf groups", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(FragmentConstants(1));
 	SearchBudget budget(*con.context, 1000);
 	auto bindings = FragmentBindings(memo, root, budget, FragmentProjectionPattern());
 	REQUIRE(bindings.size() == 1);
-	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
 	REQUIRE(fragment);
 	fragment->GetPlan()->Cast<LogicalProjection>().expressions[0] =
 	    make_uniq<BoundConstantExpression>(Value::INTEGER(99));
@@ -75,6 +106,7 @@ TEST_CASE("CBO owned fragments copy only explicit bindings and reuse leaf groups
 TEST_CASE("CBO owned fragments preserve aliases and permuted output coordinates", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
 	Memo memo;
 	auto left = memo.InsertLogicalPlan(FragmentConstants(1));
 	auto right = memo.InsertLogicalPlan(FragmentConstants(2, true));
@@ -94,8 +126,9 @@ TEST_CASE("CBO owned fragments preserve aliases and permuted output coordinates"
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {FragmentProjectionPattern()}));
 	REQUIRE(bindings.size() == 2);
 	for (auto &binding : bindings) {
-		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget);
+		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, *binder);
 		REQUIRE(fragment);
+		INFO(FragmentBindingTrace(*fragment->GetPlan()));
 		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(fragment->GetPlan())));
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(CHECK_COLUMN(result, 0, {9}));
@@ -103,24 +136,58 @@ TEST_CASE("CBO owned fragments preserve aliases and permuted output coordinates"
 	}
 }
 
+TEST_CASE("Projection pullup preserves implicit root output permutations", "[cbo][cbo_root_layout]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	binder->GenerateTableIndex();
+	auto projection = FragmentConstants(binder->GenerateTableIndex().index);
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
+	vector<int32_t> expected {9, 7};
+	SECTION("permuted outputs") {
+	}
+	SECTION("repeated output") {
+		filter->projection_map.push_back(ProjectionIndex(1));
+		expected.push_back(9);
+	}
+	filter->children.push_back(std::move(projection));
+	unique_ptr<LogicalOperator> logical = std::move(filter);
+	Optimizer optimizer(*binder, *con.context);
+	ProjectionPullup::Optimize(optimizer, logical);
+	logical->ResolveOperatorTypes();
+	INFO(FragmentBindingTrace(*logical));
+	REQUIRE(logical->GetColumnBindings().size() == expected.size());
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(logical)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 1);
+	REQUIRE(result->ColumnCount() == expected.size());
+	for (idx_t col = 0; col < expected.size(); col++) {
+		REQUIRE(result->Collection().GetValue(col, 0) == Value::INTEGER(expected[col]));
+	}
+}
+
 TEST_CASE("CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(FragmentConstants(1));
 	SearchBudget matching(*con.context, 1000);
 	auto bindings = FragmentBindings(memo, root, matching, FragmentProjectionPattern());
 	SearchBudget empty(*con.context, 0);
-	REQUIRE_FALSE(NativeRuleFragment::CopyBinding(memo, bindings[0], empty));
-	REQUIRE_THROWS_WITH(NativeRuleFragment::CopyBinding(memo, bindings[0], matching, 1),
+	REQUIRE_FALSE(NativeRuleFragment::CopyBinding(memo, bindings[0], empty, *binder));
+	REQUIRE_THROWS_WITH(NativeRuleFragment::CopyBinding(memo, bindings[0], matching, *binder, 1),
 	                    Catch::Contains("fragment node limit"));
 	auto opaque = FragmentBindings(memo, root, matching, MemoPattern::CreateGroupPattern());
-	REQUIRE_THROWS_WITH(NativeRuleFragment::CopyBinding(memo, opaque[0], matching), Catch::Contains("opaque group"));
+	REQUIRE_THROWS_WITH(NativeRuleFragment::CopyBinding(memo, opaque[0], matching, *binder),
+	                    Catch::Contains("opaque group"));
 }
 
 TEST_CASE("CBO owned fragments retain opaque child groups without materializing them", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
 	Memo memo;
 	auto plan = FragmentConstants(2);
 	plan->children[0] = FragmentConstants(1);
@@ -130,7 +197,7 @@ TEST_CASE("CBO owned fragments retain opaque child groups without materializing 
 	                                                  {MemoPattern::CreateGroupPattern()});
 	auto bindings = FragmentBindings(memo, root, budget, pattern);
 	REQUIRE(bindings.size() == 1);
-	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, 2);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder, 2);
 	REQUIRE(fragment);
 	REQUIRE(fragment->GetPlan()->children[0]->children.empty());
 	REQUIRE(fragment->GetPlan()->children[0]->types ==
@@ -146,6 +213,7 @@ TEST_CASE("CBO owned fragments retain opaque child groups without materializing 
 TEST_CASE("CBO opaque fragment layouts preserve permuted group aliases", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
 	auto mixed = [](idx_t table, bool swapped) {
 		vector<unique_ptr<Expression>> expressions;
 		expressions.push_back(make_uniq<BoundConstantExpression>(swapped ? Value("x") : Value::INTEGER(7)));
@@ -171,7 +239,7 @@ TEST_CASE("CBO opaque fragment layouts preserve permuted group aliases", "[cbo][
 	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                  {MemoPattern::CreateGroupPattern()});
 	auto bindings = FragmentBindings(memo, root, budget, pattern);
-	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, 2);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder, 2);
 	REQUIRE(fragment);
 	REQUIRE(fragment->GetPlan()->children[0]->types ==
 	        vector<LogicalType>({LogicalType::VARCHAR, LogicalType::INTEGER}));
@@ -179,7 +247,7 @@ TEST_CASE("CBO opaque fragment layouts preserve permuted group aliases", "[cbo][
 	REQUIRE(candidate);
 	NativeCandidateSink sink(memo, budget);
 	REQUIRE(sink.InsertPlanCandidate(RuleId(0), source, root, std::move(*candidate)));
-	auto result = con.Query(make_uniq<LogicalPlanStatement>(memo.ExtractLogicalPlan(root)));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(memo.ExtractLogicalPlan(root, *binder, budget)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(result, 0, {"x"}));
 	REQUIRE(CHECK_COLUMN(result, 1, {7}));
@@ -188,11 +256,12 @@ TEST_CASE("CBO opaque fragment layouts preserve permuted group aliases", "[cbo][
 TEST_CASE("CBO owned fragments reject stale state and replaced native boundaries", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(FragmentConstants(1));
 	SearchBudget budget(*con.context, 1000);
 	auto bindings = FragmentBindings(memo, root, budget, FragmentProjectionPattern());
-	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
 	REQUIRE(fragment);
 	SECTION("stale Memo version") {
 		memo.InsertLogicalPlan(FragmentConstants(3));
@@ -208,6 +277,7 @@ TEST_CASE("CBO owned fragments reject stale state and replaced native boundaries
 TEST_CASE("CBO fragment roots report mappings in requested group coordinates", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
 	Memo memo;
 	auto left = memo.InsertLogicalPlan(FragmentConstants(1));
 	auto right = memo.InsertLogicalPlan(FragmentConstants(2, true));
@@ -216,7 +286,7 @@ TEST_CASE("CBO fragment roots report mappings in requested group coordinates", "
 	auto bindings = FragmentBindings(memo, left, budget, FragmentProjectionPattern());
 	REQUIRE(bindings.size() == 2);
 	for (auto &binding : bindings) {
-		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget);
+		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, *binder);
 		REQUIRE(fragment);
 		auto actual = fragment->GetPlan()->GetColumnBindings();
 		auto &mapping = fragment->GetOutputMapping();
@@ -228,4 +298,227 @@ TEST_CASE("CBO fragment roots report mappings in requested group coordinates", "
 			REQUIRE(value == Value::INTEGER(mapping[i] == 0 ? 7 : 9));
 		}
 	}
+}
+
+TEST_CASE("CBO repeated multirow groups preserve independent cross product columns", "[cbo][cbo_cross_layout]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT l.x,r.x FROM (SELECT unnest([1,2]) x) l CROSS JOIN (SELECT unnest([1,2]) x) r");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto binder = planner.binder;
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	bool merged = false;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto id = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			continue;
+		}
+		auto children = memo.GetChildGroups(id);
+		REQUIRE(children.size() == 2);
+		memo.MergeGroups(children[0], children[1]);
+		merged = true;
+		break;
+	}
+	REQUIRE(merged);
+	SearchBudget budget(*con.context, 0);
+	auto check = [&](auto &result) {
+		REQUIRE_NO_FAIL(result);
+		REQUIRE(result.ColumnCount() == 2);
+		vector<string> pairs;
+		auto rows = result.Collection().GetRows();
+		for (idx_t row = 0; row < result.RowCount(); row++) {
+			pairs.push_back(rows.GetValue(0, row).ToString() + "," + rows.GetValue(1, row).ToString());
+		}
+		std::sort(pairs.begin(), pairs.end());
+		REQUIRE(pairs == vector<string> {"1,1", "1,2", "2,1", "2,2"});
+	};
+	SECTION("logical export and reoptimization") {
+		auto logical = NativeRuleFragment::ExtractLogicalPlan(memo, root, {}, budget, *binder);
+		INFO(FragmentBindingTrace(*logical));
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(logical)));
+		check(*result);
+		con.Rollback();
+	}
+	SECTION("fixed physical export") {
+		auto prepared = con.Prepare("SELECT 0::INTEGER a,0::INTEGER b");
+		REQUIRE_FALSE(prepared->HasError());
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto best = engine.CreateIncumbent(root, required);
+		REQUIRE(best);
+		auto selected = NativePlanSelection::Extract(memo, root, *best, provider, budget, *binder);
+		INFO(FragmentBindingTrace(*selected.logical));
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+		optional_ptr<const PhysicalOperator> fixed_root = owner.physical_plan->Root();
+		con.Commit();
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == fixed_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			check(*result);
+		}
+		config.get_result_collector = nullptr;
+	}
+}
+
+TEST_CASE("CBO set operation extraction restores each child's output coordinates", "[cbo][cbo_setop_layout]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	binder->GenerateTableIndex();
+	auto left_index = binder->GenerateTableIndex();
+	auto right_index = binder->GenerateTableIndex();
+	LogicalOperatorType type = LogicalOperatorType::LOGICAL_UNION;
+	vector<string> expected {"7,9", "9,7"};
+	SECTION("UNION ALL") {
+	}
+	SECTION("EXCEPT ALL") {
+		type = LogicalOperatorType::LOGICAL_EXCEPT;
+		expected = {"7,9"};
+	}
+	SECTION("INTERSECT ALL") {
+		type = LogicalOperatorType::LOGICAL_INTERSECT;
+		expected.clear();
+	}
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(FragmentConstants(left_index.index));
+	auto right = memo.InsertLogicalPlan(FragmentConstants(right_index.index, true));
+	memo.MergeGroups(left, right, {1, 0});
+	auto logical = make_uniq<LogicalSetOperation>(binder->GenerateTableIndex(), 2, FragmentConstants(left_index.index),
+	                                              FragmentConstants(right_index.index, true), type, true);
+	logical->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(logical));
+	SearchBudget budget(*con.context, 10000);
+	auto selected = NativeRuleFragment::ExtractLogicalPlan(memo, root, {}, budget, *binder);
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(selected)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->ColumnCount() == 2);
+	auto rows = result->Collection().GetRows();
+	vector<string> actual;
+	for (idx_t row = 0; row < result->Collection().Count(); row++) {
+		actual.push_back(rows.GetValue(0, row).ToString() + "," + rows.GetValue(1, row).ToString());
+	}
+	std::sort(actual.begin(), actual.end());
+	REQUIRE(actual == expected);
+
+	auto prepared = con.Prepare("SELECT 0::INTEGER a,0::INTEGER b");
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	SearchBudget fixed_budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, fixed_budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, fixed_budget);
+	SearchEngine engine(memo, statistics, fixed_budget, provider);
+	auto best = engine.CreateIncumbent(root, required);
+	REQUIRE(best);
+	auto native = NativePlanSelection::Extract(memo, root, *best, provider, fixed_budget, *binder);
+	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(native.logical), native.recipes);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = std::move(physical);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<const PhysicalOperator> fixed_root = owner.physical_plan->Root();
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == fixed_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	auto fixed = prepared->Execute();
+	REQUIRE_NO_FAIL(*fixed);
+	auto fixed_rows = fixed->Collection().GetRows();
+	actual.clear();
+	for (idx_t row = 0; row < fixed->Collection().Count(); row++) {
+		actual.push_back(fixed_rows.GetValue(0, row).ToString() + "," + fixed_rows.GetValue(1, row).ToString());
+	}
+	std::sort(actual.begin(), actual.end());
+	REQUIRE(actual == expected);
+	REQUIRE(fixed_budget.GetConsumedWork() == 0);
+	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("CBO Window extraction restores the frozen input layout after group aliases",
+          "[cbo][cbo_window_input_layout]") {
+	const auto mixed = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a,b,max(b) OVER () FROM (SELECT " + string(mixed ? "'x'" : "9::INTEGER") +
+	                  " a,7::INTEGER b) t");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto window = std::move(planner.plan);
+	while (window->type != LogicalOperatorType::LOGICAL_WINDOW) {
+		REQUIRE(window->children.size() == 1);
+		auto child = std::move(window->children[0]);
+		window = std::move(child);
+	}
+	window->ResolveOperatorTypes();
+	const auto input_types = window->children[0]->types;
+	vector<unique_ptr<Expression>> constants;
+	constants.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	constants.push_back(make_uniq<BoundConstantExpression>(mixed ? Value("x") : Value::INTEGER(9)));
+	auto permuted = make_uniq<LogicalProjection>(planner.binder->GenerateTableIndex(), std::move(constants));
+	permuted->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	Memo memo;
+	auto canonical = memo.InsertLogicalPlan(std::move(permuted));
+	auto root = memo.InsertLogicalPlan(std::move(window));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto raw_child = memo.GetChildGroups(expression)[0];
+	memo.MergeGroups(canonical, raw_child, {1, 0});
+	SearchBudget budget(*con.context, 0);
+	std::function<MemoBinding(GroupId)> bind = [&](GroupId group) {
+		MemoBinding result;
+		result.group = group;
+		result.expression = memo.GetRepresentativeExpressionId(group);
+		result.memo_version = memo.GetVersion();
+		for (auto child : memo.GetChildGroups(result.expression)) {
+			result.children.push_back(bind(child));
+		}
+		return result;
+	};
+	idx_t windows = 0;
+	idx_t layouts = 0;
+	auto logical = NativeRuleFragment::ExtractLogicalPlan(
+	    memo, bind(root), budget, *planner.binder,
+	    [&](const MemoBinding &, unique_ptr<LogicalOperator> &node, const vector<idx_t> &) {
+		    if (node->type != LogicalOperatorType::LOGICAL_WINDOW) {
+			    return;
+		    }
+		    windows++;
+		    CHECK(node->children[0]->types == input_types);
+		    auto &aggregate = node->expressions[0]->Cast<BoundWindowExpression>();
+		    REQUIRE(aggregate.GetChildren().size() == 1);
+		    CHECK(aggregate.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding() ==
+		          node->children[0]->GetColumnBindings()[1]);
+	    },
+	    [&](const LogicalOperator &) { layouts++; });
+	REQUIRE(windows == 1);
+	REQUIRE(layouts == 1);
+	REQUIRE(budget.GetConsumedWork() == 0);
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(logical)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().Count() == 1);
+	if (mixed) {
+		REQUIRE(CHECK_COLUMN(result, 0, {"x"}));
+	} else {
+		REQUIRE(CHECK_COLUMN(result, 0, {9}));
+	}
+	REQUIRE(CHECK_COLUMN(result, 1, {7}));
+	REQUIRE(CHECK_COLUMN(result, 2, {7}));
+	con.Rollback();
 }

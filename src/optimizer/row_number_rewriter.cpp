@@ -11,34 +11,24 @@ bool RowNumberRewriter::CanOptimize(LogicalOperator &op) {
 	if (op.type != LogicalOperatorType::LOGICAL_WINDOW) {
 		return false;
 	}
-	if (op.expressions.size() != 1) {
+	if (op.children.size() != 1 || op.children[0]->type != LogicalOperatorType::LOGICAL_GET) {
 		return false;
 	}
+	return CanRewrite(op.Cast<LogicalWindow>(), op.children[0]->Cast<LogicalGet>());
+}
 
-	//	If we have window fusion enabled, then we are also filtering on the row number,
-	//	which reduces the number of scanned rows. This is faster than scanning them all
-	//	and discarding most of them.
-	auto &window = op.Cast<LogicalWindow>();
-	if (window.partition_limit.IsValid()) {
+bool RowNumberRewriter::CanRewrite(const LogicalWindow &window, const LogicalGet &get) {
+	if (window.expressions.size() != 1 || window.partition_limit.IsValid()) {
 		return false;
 	}
-
-	auto &expression = op.expressions[0];
+	const auto &expression = window.expressions[0];
 	if (expression->GetExpressionType() != ExpressionType::WINDOW_ROW_NUMBER) {
 		return false;
 	}
-	auto &window_expr = expression->Cast<BoundWindowExpression>();
+	const auto &window_expr = expression->Cast<BoundWindowExpression>();
 	if (!window_expr.Partitions().empty() || !window_expr.OrderBy().empty()) {
 		return false;
 	}
-
-	// Should be followed by a get
-	auto &window_ch = op.children[0];
-	if (window_ch->type != LogicalOperatorType::LOGICAL_GET) {
-		return false;
-	}
-
-	auto &get = window_ch->Cast<LogicalGet>();
 
 	// the get must support the row_number virtual column
 	if (get.virtual_columns.find(COLUMN_IDENTIFIER_ROW_NUMBER) == get.virtual_columns.end()) {

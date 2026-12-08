@@ -1,5 +1,9 @@
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/main/settings.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -23,6 +27,7 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/sampling_pushdown.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
@@ -64,6 +69,102 @@ idx_t OptimizerPhysicalCount(const PhysicalOperator &plan, PhysicalOperatorType 
 	}
 	return count;
 }
+class SelectedRowEstimateInspector : public NativePhysicalCandidateProvider {
+public:
+	SelectedRowEstimateInspector(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
+	    : NativePhysicalCandidateProvider(context, memo, statistics) {
+	}
+
+	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
+	                                           const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto candidate = NativePhysicalCandidateProvider::GetSeedCandidate(group, required, environment, budget);
+		if (candidate) {
+			Wrap(*candidate);
+		}
+		return candidate;
+	}
+
+	SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required,
+	                                   const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto batch = NativePhysicalCandidateProvider::GetCandidates(group, required, environment, budget);
+		for (auto &candidate : batch.candidates) {
+			Wrap(candidate);
+		}
+		return batch;
+	}
+
+	idx_t inspected = 0;
+	idx_t inspected_projections = 0;
+	idx_t inspected_sorts = 0;
+	idx_t inspected_scalar = 0;
+	idx_t inspected_enforcers = 0;
+	idx_t inspected_unions = 0;
+
+private:
+	void Wrap(SearchCandidate &candidate) {
+		if (candidate.cost.operation != CostOperation::PROJECTION &&
+		    candidate.cost.operation != CostOperation::VECTOR_PROJECTION &&
+		    candidate.cost.operation != CostOperation::UNION_ALL && candidate.cost.operation != CostOperation::SORT) {
+			return;
+		}
+		auto finalize = std::move(candidate.finalize);
+		auto cost = candidate.cost;
+		auto derive = candidate.derive;
+		auto implementation = candidate.implementation;
+		candidate.finalize = [this, finalize, cost, derive,
+		                      implementation](const RequiredProperties &required, const SearchEnvironment &environment,
+		                                      const vector<shared_ptr<const BestPlan>> &selected, SearchBudget &budget,
+		                                      bool initial) -> optional<FinalizedCandidate> {
+			optional<FinalizedCandidate> result;
+			if (finalize) {
+				result = finalize(required, environment, selected, budget, initial);
+			} else {
+				FinalizedCandidate value;
+				value.implementation = implementation;
+				vector<reference<const DerivedProperties>> properties;
+				for (auto &child : selected) {
+					properties.push_back(child->properties);
+				}
+				value.properties = derive(required, properties);
+				value.cost = cost;
+				result = std::move(value);
+			}
+			if (result) {
+				REQUIRE_FALSE(selected.empty());
+				REQUIRE(result->cost.inputs.size() == selected.size());
+				double global_rows = 0;
+				double local_rows = 0;
+				bool unknown = false;
+				for (idx_t i = 0; i < selected.size(); i++) {
+					CAPTURE(result->cost.operation, selected[i]->expression.index, i);
+					REQUIRE(result->cost.inputs[i].global_rows == selected[i]->cost.global_rows);
+					REQUIRE(result->cost.inputs[i].local_rows == selected[i]->cost.local_rows);
+					REQUIRE(result->cost.inputs[i].has_unknown_rows == selected[i]->cost.statistics_unknown);
+					global_rows += selected[i]->cost.global_rows;
+					local_rows += selected[i]->cost.local_rows;
+					unknown = unknown || selected[i]->cost.statistics_unknown;
+				}
+				REQUIRE(result->cost.output.global_rows == global_rows);
+				REQUIRE(result->cost.output.local_rows == local_rows);
+				REQUIRE(result->cost.output.has_unknown_rows == unknown);
+				const auto &recipe = GetRecipe(result->implementation);
+				REQUIRE(recipe.estimated_cardinality == idx_t(global_rows));
+				inspected_enforcers += !recipe.enforced_order.keys.empty();
+				inspected_scalar += result->cost.operation == CostOperation::PROJECTION;
+				inspected++;
+				if (result->cost.operation == CostOperation::SORT) {
+					inspected_sorts++;
+				} else if (result->cost.operation == CostOperation::UNION_ALL) {
+					inspected_unions++;
+				} else {
+					inspected_projections++;
+				}
+			}
+			return result;
+		};
+	}
+};
+
 } // namespace
 
 TEST_CASE("CBO unified native optimizer returns an executable zero quota incumbent", "[cbo][cbo_optimizer]") {
@@ -140,7 +241,7 @@ TEST_CASE("CBO unsupported native input is rejected before entering search", "[c
 	Connection con(db);
 	con.BeginTransaction();
 	shared_ptr<Binder> binder;
-	auto logical = BindOptimizerQuery(con, "SELECT row_number() OVER () FROM range(3)", binder);
+	auto logical = BindOptimizerQuery(con, "SELECT * FROM range(3) TABLESAMPLE SYSTEM (50 PERCENT)", binder);
 	REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
 	CostBasedOptimizer optimizer(*binder, *con.context);
 	REQUIRE_THROWS_WITH(optimizer.Optimize(std::move(logical)), Catch::Contains("outside"));
@@ -676,31 +777,49 @@ TEST_CASE("CBO perfect hash eligibility keeps sparse distinct and grouping sets 
 	con.Rollback();
 }
 
-TEST_CASE("CBO perfect hash winner executes ordered aggregate state after search destruction",
+TEST_CASE("CBO aggregate winners execute fixed and ordered states after search destruction",
           "[cbo][cbo_optimizer][cbo_perfect_aggregate]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE co_perfect_exec(k INTEGER,v INTEGER); "
 	                          "INSERT INTO co_perfect_exec SELECT (i%4)-2,i%11 FROM range(10000) t(i); "
 	                          "INSERT INTO co_perfect_exec VALUES(NULL,12),(-2,NULL),(NULL,NULL)"));
-	const string sql = "SELECT k,sum(v),count(*),list(v ORDER BY v DESC NULLS FIRST) "
-	                   "FROM co_perfect_exec GROUP BY k ORDER BY k NULLS FIRST";
+	bool ordered_state = false;
+	string aggregates = "sum(v),count(*),min(v),max(v)";
+	SECTION("fixed state perfect hash") {
+	}
+	SECTION("ordered state hash") {
+		ordered_state = true;
+		aggregates = "sum(v),count(*),list(v ORDER BY v DESC NULLS FIRST)";
+	}
+	const string sql = "SELECT k," + aggregates + " FROM co_perfect_exec GROUP BY k ORDER BY k NULLS FIRST";
 	auto expected = con.Query(sql);
 	REQUIRE_NO_FAIL(*expected);
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
+	optional_ptr<const PhysicalOperator> fixed_root;
 	{
 		shared_ptr<Binder> binder;
 		auto logical = BindOptimizerQuery(con, sql, binder);
 		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
 		CostBasedOptimizer optimizer(*binder, *con.context);
 		auto physical = optimizer.Optimize(std::move(logical));
-		REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) == 1);
+		REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) ==
+		        (ordered_state ? 0 : 1));
+		REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) ==
+		        (ordered_state ? 1 : 0));
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+		fixed_root = owner.physical_plan->Root();
 	}
 	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == fixed_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
 	for (idx_t repeat = 0; repeat < 3; repeat++) {
 		auto result = prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
@@ -713,6 +832,7 @@ TEST_CASE("CBO perfect hash winner executes ordered aggregate state after search
 			}
 		}
 	}
+	config.get_result_collector = nullptr;
 }
 
 TEST_CASE("CBO searches and executes native partitioned aggregation from Hive files",
@@ -1440,6 +1560,178 @@ TEST_CASE("CBO explores native ordered range splits under the optimizer policy",
 	con.Rollback();
 }
 
+TEST_CASE("CBO range selection retains the key after constant ORDER prefixes", "[cbo][cbo_partition_prefix]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cp_prefix AS SELECT i::INTEGER k,42::DOUBLE c,"
+	                          "'fixed'::VARCHAR s,CASE WHEN i%2=0 THEN '-0'::DOUBLE ELSE '0'::DOUBLE END z "
+	                          "FROM range(5000000) t(i)"));
+	for (const auto &sql :
+	     {"SELECT k FROM cp_prefix ORDER BY c ASC,k DESC", "SELECT k FROM cp_prefix ORDER BY c DESC,k ASC",
+	      "SELECT k FROM cp_prefix ORDER BY s,c,k DESC", "SELECT k FROM cp_prefix ORDER BY z ASC,k DESC",
+	      "SELECT k FROM cp_prefix ORDER BY z DESC,k ASC"}) {
+		INFO(sql);
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, sql, binder);
+		Memo memo;
+		memo.InsertLogicalPlan(std::move(logical));
+		Optimizer native(*binder, *con.context);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleRegistry registry;
+		RegisterNativePartitionedExecutionRules(registry);
+		NativeRuleSearch rules(native, memo, budget, registry);
+		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+		REQUIRE_FALSE(rules.GetCandidateRecords().empty());
+		for (auto &record : rules.GetCandidateRecords()) {
+			REQUIRE(memo.GetPartitionedOrderSource(record.insertion.expression) == record.source);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			idx_t rows = 0;
+			for (auto branch : memo.GetChildGroups(record.insertion.expression)) {
+				rows += statistics.GetGroupStatistics(branch).GetEstimatedRows();
+			}
+			REQUIRE(rows == 5000000);
+		}
+		con.Rollback();
+	}
+}
+
+TEST_CASE("CBO explores group-disjoint native aggregate ranges", "[cbo][cbo_partition_aggregate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cp_group AS SELECT i::INTEGER k,"
+	                          "(i%10)::TINYINT r FROM range(5000000) t(i)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT k,r,count(*) FROM cp_group GROUP BY k,r", binder);
+	Memo memo;
+	memo.InsertLogicalPlan(std::move(logical));
+	Optimizer native(*binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativePartitionedExecutionRules(registry);
+	NativeRuleSearch rules(native, memo, budget, registry);
+	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+	REQUIRE_FALSE(rules.GetCandidateRecords().empty());
+	for (auto &record : rules.GetCandidateRecords()) {
+		REQUIRE(memo.GetOperatorSnapshot(record.source).GetOperator().type ==
+		        LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		REQUIRE(memo.GetOperatorSnapshot(record.insertion.expression).GetOperator().type ==
+		        LogicalOperatorType::LOGICAL_UNION);
+		REQUIRE(memo.GetPartitionedSource(record.insertion.expression) == record.source);
+		REQUIRE_FALSE(memo.GetPartitionedOrderSource(record.insertion.expression).IsValid());
+		REQUIRE(memo.GetOperatorSnapshot(record.insertion.expression)
+		            .GetOperator()
+		            .Cast<LogicalSetOperation>()
+		            .allow_out_of_order);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		auto original = statistics.GetExpressionStatistics(record.source);
+		auto split = statistics.GetExpressionStatistics(record.insertion.expression);
+		REQUIRE(split.rows.IsValid() == original.rows.IsValid());
+		REQUIRE(split.GetEstimatedRows() == original.GetEstimatedRows());
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO sampled range exploration requires repeatable input", "[cbo][cbo_sampled_cover]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cp_sample AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
+	bool repeatable = false;
+	SECTION("unseeded sample") {
+	}
+	SECTION("repeatable sample") {
+		repeatable = true;
+	}
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con,
+	                                  "SELECT k FROM cp_sample TABLESAMPLE SYSTEM (50 PERCENT) " +
+	                                      string(repeatable ? "REPEATABLE (42) " : "") + "ORDER BY k",
+	                                  binder);
+	SamplingPushdown pushdown(*con.context);
+	Memo memo;
+	memo.InsertLogicalPlan(pushdown.Optimize(std::move(logical)));
+	Optimizer native(*binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativePartitionedExecutionRules(registry);
+	NativeRuleSearch rules(native, memo, budget, registry);
+	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+	REQUIRE(rules.GetCandidateRecords().empty() == !repeatable);
+	con.Rollback();
+}
+
+TEST_CASE("CBO fixed sampled range covers execute the complete sampled row set", "[cbo][cbo_sampled_fixed]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE cp_sample_fixed AS SELECT i::INTEGER k FROM range(500000) t(i); "
+	              "CREATE TABLE cp_sample_reference AS SELECT k FROM cp_sample_fixed "
+	              "TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42)"));
+	auto expected = con.Query("SELECT k FROM cp_sample_reference ORDER BY k");
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->RowCount() > 0);
+	REQUIRE(expected->RowCount() < 500000);
+	const string sql = "SELECT k FROM cp_sample_fixed TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42) ORDER BY k";
+	for (auto cut : {245760, 250001}) {
+		CAPTURE(cut);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, sql, binder);
+		SamplingPushdown pushdown(*con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(pushdown.Optimize(std::move(logical)));
+		GroupExpressionId source;
+		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			auto id = GroupExpressionId(i);
+			if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+				source = id;
+			}
+		}
+		REQUIRE(source.IsValid());
+		auto source_group = memo.GetExpressionGroup(source);
+		auto candidate = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(cut)},
+		                                                             binder->GenerateTableIndex());
+		auto inserted = memo.InsertEquivalentPlan(source_group, std::move(candidate));
+		REQUIRE(inserted);
+		SearchBudget extraction(*con.context, 0);
+		auto selected = NativeRuleFragment::ExtractLogicalPlan(
+		    memo, root,
+		    [&](GroupId group) {
+			    return group == memo.ResolveGroup(source_group) ? inserted->expression : GroupExpressionId();
+		    },
+		    extraction, *binder);
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 100000;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(selected));
+		REQUIRE(optimizer.GetInfo().optional_work > 0);
+		REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::UNION) == 1);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+		optional_ptr<const PhysicalOperator> selected_root = owner.physical_plan->Root();
+		con.Commit();
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == selected_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto actual = prepared->Execute();
+			REQUIRE_NO_FAIL(*actual);
+			string error;
+			auto equal = ColumnDataCollection::ResultEquals(expected->Collection(), actual->Collection(), error);
+			INFO(error);
+			REQUIRE(equal);
+		}
+		config.get_result_collector = nullptr;
+	}
+}
+
 TEST_CASE("CBO partition scan pushdown retains native range cardinalities", "[cbo][cbo_partition_scan]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1503,11 +1795,15 @@ TEST_CASE("CBO partition scan pushdown retains native range cardinalities", "[cb
 TEST_CASE("CBO fixed range partitions restore hidden keys and execute repeatedly", "[cbo][cbo_partition_cover]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_fixed(k INTEGER,id INTEGER,s VARCHAR); "
-	                          "INSERT INTO cp_fixed VALUES(-3,1,'low'),(0,2,'A'),(0,3,'a'),"
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_fixed(k INTEGER,id INTEGER,s VARCHAR,c DOUBLE DEFAULT 42); "
+	                          "INSERT INTO cp_fixed(k,id,s) VALUES(-3,1,'low'),(0,2,'A'),(0,3,'a'),"
 	                          "(5,4,chr(0)||'b'),(NULL,5,NULL),(NULL,6,'é')"));
-	for (const auto &sql : {"SELECT s,k,id FROM cp_fixed ORDER BY k ASC NULLS LAST,id DESC",
-	                        "SELECT s FROM cp_fixed ORDER BY k DESC NULLS FIRST,id ASC"}) {
+	vector<std::pair<string, idx_t>> queries {{"SELECT s,k,id FROM cp_fixed ORDER BY k ASC NULLS LAST,id DESC", 0},
+	                                          {"SELECT s FROM cp_fixed ORDER BY k DESC NULLS FIRST,id ASC", 0},
+	                                          {"SELECT s FROM cp_fixed ORDER BY c ASC,k DESC NULLS FIRST,id ASC", 1},
+	                                          {"SELECT s FROM cp_fixed ORDER BY c DESC,k ASC NULLS LAST,id DESC", 1}};
+	for (const auto &query : queries) {
+		const auto &sql = query.first;
 		INFO(sql);
 		auto expected = con.Query(sql);
 		REQUIRE_NO_FAIL(*expected);
@@ -1528,8 +1824,11 @@ TEST_CASE("CBO fixed range partitions restore hidden keys and execute repeatedly
 		}
 		REQUIRE(source.IsValid());
 		auto source_group = memo.GetExpressionGroup(source);
+		SearchBudget proof_budget(*con.context, 0);
+		NativeStatisticsProvider statistics(*con.context, memo, proof_budget);
 		auto candidate = NativeCandidatePlan::CreatePartitionedOrder(
-		    memo, source, {Value::INTEGER(0), Value::INTEGER(3)}, binder->GenerateTableIndex());
+		    memo, source, {Value::INTEGER(0), Value::INTEGER(3)}, binder->GenerateTableIndex(), {}, {}, {},
+		    query.second, statistics);
 		auto inserted = memo.InsertEquivalentPlan(source_group, std::move(candidate));
 		REQUIRE(inserted);
 		SearchBudget budget(*con.context, 0);
@@ -1569,6 +1868,156 @@ TEST_CASE("CBO fixed range partitions restore hidden keys and execute repeatedly
 		}
 		config.get_result_collector = nullptr;
 	}
+}
+
+TEST_CASE("CBO fixed aggregate ranges preserve NULL groups and aggregate semantics", "[cbo][cbo_partition_aggregate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_fixed(k INTEGER,id INTEGER,s VARCHAR,c DOUBLE DEFAULT 42); "
+	                          "INSERT INTO cp_fixed(k,id,s) VALUES(-3,1,'low'),(0,2,'A'),(0,3,'a'),"
+	                          "(5,4,chr(0)||'b'),(NULL,5,NULL),(NULL,6,'é')"));
+	vector<std::pair<string, idx_t>> queries {
+	    {"SELECT k,count(*),sum(id),count(DISTINCT s) FROM cp_fixed GROUP BY k ORDER BY k NULLS FIRST", 0},
+	    {"SELECT id%2 p,k,count(*) FROM cp_fixed GROUP BY p,k ORDER BY p,k NULLS FIRST", 1},
+	    {"SELECT k,id,grouping(id),count(*) FROM cp_fixed GROUP BY GROUPING SETS((k),(k,id)) "
+	     "ORDER BY k NULLS FIRST,id NULLS FIRST,grouping(id)",
+	     0}};
+	for (const auto &query : queries) {
+		const auto &sql = query.first;
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, sql, binder);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(logical));
+		GroupExpressionId source;
+		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
+			    LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				source = GroupExpressionId(i);
+			}
+		}
+		REQUIRE(source.IsValid());
+		auto source_group = memo.GetExpressionGroup(source);
+		auto candidate = NativeCandidatePlan::CreatePartitionedAggregate(
+		    memo, source, {Value::INTEGER(0), Value::INTEGER(3)}, binder->GenerateTableIndex(), query.second);
+		auto inserted = memo.InsertEquivalentPlan(source_group, std::move(candidate));
+		REQUIRE(inserted);
+		SearchBudget budget(*con.context, 0);
+		auto selected = NativeRuleFragment::ExtractLogicalPlan(
+		    memo, root,
+		    [&](GroupId group) {
+			    return group == memo.ResolveGroup(source_group) ? inserted->expression : GroupExpressionId();
+		    },
+		    budget, *binder);
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 0;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(selected));
+		REQUIRE(optimizer.GetInfo().optional_work == 0);
+		REQUIRE(physical->Root().types == expected->GetTypes());
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+		optional_ptr<const PhysicalOperator> selected_root = owner.physical_plan->Root();
+		con.Commit();
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == selected_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == expected->Collection().Count());
+			auto actual_rows = result->Collection().GetRows();
+			auto expected_rows = expected->Collection().GetRows();
+			for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+				for (idx_t col = 0; col < result->ColumnCount(); col++) {
+					REQUIRE(Value::NotDistinctFrom(actual_rows.GetValue(col, row), expected_rows.GetValue(col, row)));
+				}
+			}
+		}
+		config.get_result_collector = nullptr;
+	}
+}
+
+TEST_CASE("CBO aggregate ranges reject grouping sets that omit the key", "[cbo][cbo_partition_aggregate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE cp_omitted(k INTEGER,id INTEGER); INSERT INTO cp_omitted VALUES(1,1),(2,1)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical =
+	    BindOptimizerQuery(con, "SELECT k,id,count(*) FROM cp_omitted GROUP BY GROUPING SETS((k,id),(id))", binder);
+	Memo memo;
+	memo.InsertLogicalPlan(std::move(logical));
+	GroupExpressionId source;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto id = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			source = id;
+		}
+	}
+	REQUIRE(source.IsValid());
+	auto version = memo.GetVersion();
+	auto expressions = memo.GetExpressionCount();
+	REQUIRE_THROWS_WITH(NativeCandidatePlan::CreatePartitionedAggregate(memo, source, {Value::INTEGER(2)},
+	                                                                    binder->GenerateTableIndex(), 0),
+	                    Catch::Contains("every grouping set"));
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(memo.GetExpressionCount() == expressions);
+	con.Rollback();
+}
+
+TEST_CASE("CBO later range keys require native constant prefix evidence", "[cbo][cbo_partition_prefix]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_proof AS SELECT i::INTEGER k,42::DOUBLE c FROM range(3) t(i)"));
+	bool supply_statistics = true;
+	bool foreign_memo = false;
+	SECTION("missing evidence") {
+		supply_statistics = false;
+	}
+	SECTION("foreign Memo evidence") {
+		foreign_memo = true;
+	}
+	SECTION("varying prefix") {
+		REQUIRE_NO_FAIL(con.Query("UPDATE cp_proof SET c=43 WHERE k=1"));
+	}
+	SECTION("nullable prefix") {
+		REQUIRE_NO_FAIL(con.Query("UPDATE cp_proof SET c=NULL WHERE k=1"));
+	}
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT k FROM cp_proof ORDER BY c,k", binder);
+	Memo memo;
+	memo.InsertLogicalPlan(std::move(logical));
+	GroupExpressionId source;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto id = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+			source = id;
+		}
+	}
+	REQUIRE(source.IsValid());
+	Memo other;
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, foreign_memo ? other : memo, budget);
+	auto expressions = memo.GetExpressionCount();
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS_WITH(NativeCandidatePlan::CreatePartitionedOrder(
+	                        memo, source, {Value::INTEGER(1)}, binder->GenerateTableIndex(), {}, {}, {}, 1,
+	                        supply_statistics ? optional_ptr<NativeStatisticsProvider>(statistics) : nullptr),
+	                    Catch::Contains("certified constant ORDER prefix"));
+	REQUIRE(memo.GetExpressionCount() == expressions);
+	REQUIRE(memo.GetVersion() == version);
+	con.Rollback();
 }
 
 TEST_CASE("CBO explores native compression around a materializing order", "[cbo][cbo_compression]") {
@@ -1689,4 +2138,845 @@ TEST_CASE("CBO compression exploration obeys quota and native disabled options",
 	REQUIRE(rules.GetCandidateRecords().empty());
 	REQUIRE(memo.GetExpressionCount() == count);
 	con.Rollback();
+}
+
+TEST_CASE("CBO certified range covers retain source statistics without branch weights",
+          "[cbo][cbo_partition_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_unweighted AS SELECT i::INTEGER k FROM range(10) t(i)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT k FROM cp_unweighted ORDER BY k", binder);
+	bool known = true;
+	SECTION("known source") {
+	}
+	SECTION("unknown source") {
+		OptimizerInputGet(*logical).function.cardinality = nullptr;
+		known = false;
+	}
+	Memo memo;
+	memo.InsertLogicalPlan(std::move(logical));
+	GroupExpressionId source;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto expression = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+			source = expression;
+		}
+	}
+	REQUIRE(source.IsValid());
+	auto candidate = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(3), Value::INTEGER(6)},
+	                                                             binder->GenerateTableIndex());
+	auto inserted = memo.InsertEquivalentPlan(memo.GetExpressionGroup(source), std::move(candidate));
+	REQUIRE(inserted);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto original = statistics.GetExpressionStatistics(source);
+	auto combined = statistics.GetExpressionStatistics(inserted->expression);
+	REQUIRE(original.rows.IsValid() == known);
+	REQUIRE(combined.rows.IsValid() == original.rows.IsValid());
+	REQUIRE(combined.GetEstimatedRows() == original.GetEstimatedRows());
+	REQUIRE(combined.columns.size() == original.columns.size());
+	REQUIRE(combined.relation.columns[0].binding ==
+	        memo.GetOperatorSnapshot(inserted->expression).GetOutputBindings()[0]);
+	con.Rollback();
+}
+
+TEST_CASE("CBO range weights round cumulative counts and follow descending branch order",
+          "[cbo][cbo_partition_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_rounding AS SELECT i::INTEGER k FROM range(10) t(i)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	string direction = "ASC";
+	vector<idx_t> expected {1, 3, 6};
+	vector<idx_t> weights {1, 2, 4};
+	SECTION("ascending") {
+	}
+	SECTION("descending") {
+		direction = "DESC";
+		expected = {6, 3, 1};
+	}
+	SECTION("large cumulative weights") {
+		weights = {std::numeric_limits<idx_t>::max() - 1, 0, 1};
+		expected = {9, 0, 1};
+	}
+	auto logical = BindOptimizerQuery(con, "SELECT k FROM cp_rounding ORDER BY k " + direction, binder);
+	Memo memo;
+	memo.InsertLogicalPlan(std::move(logical));
+	GroupExpressionId source;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto expression = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+			source = expression;
+		}
+	}
+	REQUIRE(source.IsValid());
+	auto candidate = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(3), Value::INTEGER(6)},
+	                                                             binder->GenerateTableIndex(), {}, weights);
+	auto inserted = memo.InsertEquivalentPlan(memo.GetExpressionGroup(source), std::move(candidate));
+	REQUIRE(inserted);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto &branches = memo.GetChildGroups(inserted->expression);
+	REQUIRE(branches.size() == expected.size());
+	for (idx_t i = 0; i < branches.size(); i++) {
+		auto view = statistics.GetGroupStatistics(branches[i]);
+		REQUIRE(view.rows.IsValid());
+		REQUIRE(view.GetEstimatedRows() == expected[i]);
+	}
+	REQUIRE(statistics.GetExpressionStatistics(inserted->expression).GetEstimatedRows() == 10);
+	con.Rollback();
+}
+
+TEST_CASE("CBO rejects overflowing partition weights without changing the Memo", "[cbo][cbo_partition_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_overflow(k INTEGER); INSERT INTO cp_overflow VALUES(1),(2)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT k FROM cp_overflow ORDER BY k", binder);
+	Memo memo;
+	memo.InsertLogicalPlan(std::move(logical));
+	GroupExpressionId source;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto expression = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+			source = expression;
+		}
+	}
+	REQUIRE(source.IsValid());
+	auto groups = memo.GetGroupCount();
+	auto expressions = memo.GetExpressionCount();
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS_WITH(NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(2)},
+	                                                                binder->GenerateTableIndex(), {},
+	                                                                {std::numeric_limits<idx_t>::max(), 1}),
+	                    Catch::Contains("partition row weights overflow"));
+	REQUIRE(memo.GetGroupCount() == groups);
+	REQUIRE(memo.GetExpressionCount() == expressions);
+	REQUIRE(memo.GetVersion() == version);
+	con.Rollback();
+}
+
+TEST_CASE("CBO compressed range branches preserve estimates and fixed execution", "[cbo][cbo_partition_compression]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_compressed AS SELECT i::INTEGER k, "
+	                          "CASE WHEN i%3=0 THEN NULL ELSE 'a' END s FROM range(10) t(i)"));
+	const string sql = "SELECT k,s FROM cp_compressed ORDER BY k";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, sql, binder);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(logical));
+	GroupExpressionId source;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto expression = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+			source = expression;
+		}
+	}
+	REQUIRE(source.IsValid());
+	auto candidate = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(3), Value::INTEGER(6)},
+	                                                             binder->GenerateTableIndex(), {}, {1, 2, 4});
+	auto inserted = memo.InsertEquivalentPlan(memo.GetExpressionGroup(source), std::move(candidate));
+	REQUIRE(inserted);
+	auto branches = memo.GetChildGroups(inserted->expression);
+	vector<idx_t> expected {1, 3, 6};
+	REQUIRE(branches.size() == expected.size());
+	Optimizer native(*binder, *con.context);
+	SearchBudget budget(*con.context, 200000);
+	NativeRuleRegistry registry;
+	RegisterNativeCompressionRules(registry);
+	NativeRuleSearch rules(native, memo, budget, registry);
+	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	unordered_map<idx_t, GroupExpressionId> choices;
+	for (auto &record : rules.GetCandidateRecords()) {
+		for (idx_t i = 0; i < branches.size(); i++) {
+			if (memo.ResolveGroup(record.target) != memo.ResolveGroup(branches[i])) {
+				continue;
+			}
+			auto view = statistics.GetExpressionStatistics(record.insertion.expression);
+			REQUIRE(view.rows.IsValid());
+			REQUIRE(view.source == StatisticsSource::NATIVE_ESTIMATE);
+			REQUIRE(view.GetEstimatedRows() == expected[i]);
+			choices.emplace(memo.ResolveGroup(record.target).index, record.insertion.expression);
+		}
+	}
+	REQUIRE(choices.size() == 3);
+	REQUIRE(statistics.GetExpressionStatistics(inserted->expression).GetEstimatedRows() == 10);
+	choices[memo.ResolveGroup(memo.GetExpressionGroup(source)).index] = inserted->expression;
+	auto selected = NativeRuleFragment::ExtractLogicalPlan(
+	    memo, root,
+	    [&](GroupId group) {
+		    auto found = choices.find(group.index);
+		    return found == choices.end() ? GroupExpressionId() : found->second;
+	    },
+	    budget, *binder);
+	CostBasedOptimizerOptions options;
+	options.optional_work_limit = 0;
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	auto physical = optimizer.Optimize(std::move(selected));
+	REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::UNION) == 1);
+	REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::ORDER_BY) == 3);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = std::move(physical);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<const PhysicalOperator> selected_root = owner.physical_plan->Root();
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == selected_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 10);
+		auto values = result->Collection().GetRows();
+		for (idx_t row = 0; row < 10; row++) {
+			REQUIRE(values.GetValue(0, row).GetValue<int32_t>() == int32_t(row));
+			auto payload = values.GetValue(1, row);
+			if (row % 3 == 0) {
+				REQUIRE(payload.IsNull());
+			} else {
+				REQUIRE(payload.GetValue<string>() == "a");
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("CBO public Window entry constructs a fixed native plan", "[cbo][cbo_window_entry]") {
+	const auto optional_work = GENERATE(idx_t(0), idx_t(200000));
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE co_window_entry AS SELECT i::INTEGER i FROM range(12) t(i)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> rejected_binder;
+	auto rejected = BindOptimizerQuery(con, "SELECT * FROM range(12)", rejected_binder);
+	REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *rejected));
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(
+	    con, "SELECT i,row_number() OVER () n,sum(i) OVER (PARTITION BY i%3) s FROM co_window_entry", binder);
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+	CostBasedOptimizerOptions options;
+	options.optional_work_limit = optional_work;
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	auto physical = optimizer.Optimize(std::move(logical));
+	REQUIRE(physical);
+	REQUIRE(optimizer.GetInfo().had_incumbent);
+	REQUIRE(optimizer.GetInfo().search_finished);
+	REQUIRE(optimizer.GetInfo().physical_built);
+	REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::WINDOW) ==
+	        (Settings::Get<EnableOptimizerSetting>(*con.context) ? 1 : 2));
+	REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::STREAMING_WINDOW) ==
+	        (Settings::Get<EnableOptimizerSetting>(*con.context) ? 1 : 0));
+	con.Rollback();
+}
+
+TEST_CASE("CBO fixed Window ranges preserve complete partitions and native recipes", "[cbo][cbo_window_ranges]") {
+	const auto optional_work = GENERATE(idx_t(0), idx_t(200000));
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_window(k INTEGER,id INTEGER,v INTEGER,s VARCHAR); "
+	                          "INSERT INTO cp_window VALUES(-3,1,10,'a'),(0,2,20,'B'),(0,3,NULL,'c'),"
+	                          "(5,4,40,'d'),(NULL,5,50,NULL),(NULL,6,60,'é')"));
+	vector<std::pair<string, idx_t>> queries {
+	    {"SELECT id,k,row_number() OVER(PARTITION BY k ORDER BY id),sum(v) OVER(PARTITION BY k ORDER BY id ROWS "
+	     "BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM cp_window ORDER BY id",
+	     0},
+	    {"SELECT id,k,lead(s,1,'x') OVER(PARTITION BY k ORDER BY id),count(DISTINCT s) OVER(PARTITION BY k),list(v) "
+	     "OVER(PARTITION BY k ORDER BY id ROWS 1 PRECEDING) FROM cp_window ORDER BY id",
+	     0},
+	    {"SELECT id,k,row_number() OVER(PARTITION BY id%2,k ORDER BY id),sum(v) OVER(PARTITION BY k,id%2 ORDER BY id "
+	     "DESC ROWS 1 PRECEDING) FROM cp_window ORDER BY id",
+	     1},
+	    {"SELECT id,k,list(s ORDER BY id DESC) OVER(PARTITION BY k ORDER BY id ROWS 1 PRECEDING) FROM cp_window ORDER "
+	     "BY id",
+	     0},
+	    {"SELECT id,k,row_number() OVER(PARTITION BY k ORDER BY id) n FROM cp_window QUALIFY n<=1 ORDER BY id", 0},
+	    {"SELECT id,k,row_number() OVER(PARTITION BY k ORDER BY id) FROM cp_window WHERE id<0 ORDER BY id", 0}};
+	for (const auto &query : queries) {
+		const auto &sql = query.first;
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, sql, binder);
+		if (sql.find("QUALIFY") != string::npos) {
+			reference<LogicalOperator> node(*logical);
+			while (node.get().type != LogicalOperatorType::LOGICAL_WINDOW) {
+				node = *node.get().children[0];
+			}
+			node.get().Cast<LogicalWindow>().partition_limit = optional_idx(1);
+		}
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(logical));
+		GroupExpressionId source;
+		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
+			    LogicalOperatorType::LOGICAL_WINDOW) {
+				source = GroupExpressionId(i);
+			}
+		}
+		REQUIRE(source.IsValid());
+		auto source_group = memo.GetExpressionGroup(source);
+		auto candidate = NativeCandidatePlan::CreatePartitionedWindow(
+		    memo, source, {Value::INTEGER(0), Value::INTEGER(3)}, binder->GenerateTableIndex(), query.second);
+		auto inserted = memo.InsertEquivalentPlan(source_group, std::move(candidate));
+		REQUIRE(inserted);
+		SearchBudget budget(*con.context, 0);
+		auto selected = NativeRuleFragment::ExtractLogicalPlan(
+		    memo, root,
+		    [&](GroupId group) {
+			    return group == memo.ResolveGroup(source_group) ? inserted->expression : GroupExpressionId();
+		    },
+		    budget, *binder);
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = optional_work;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(selected));
+		REQUIRE(optimizer.GetInfo().optional_work <= optional_work);
+		if (sql.find("id<0") == string::npos) {
+			REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::UNION) > 0);
+		}
+		REQUIRE(physical->Root().types == expected->GetTypes());
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+		optional_ptr<const PhysicalOperator> selected_root = owner.physical_plan->Root();
+		con.Commit();
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == selected_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == expected->Collection().Count());
+			auto actual_rows = result->Collection().GetRows();
+			auto expected_rows = expected->Collection().GetRows();
+			for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+				for (idx_t col = 0; col < result->ColumnCount(); col++) {
+					REQUIRE(Value::NotDistinctFrom(actual_rows.GetValue(col, row), expected_rows.GetValue(col, row)));
+				}
+			}
+		}
+		config.get_result_collector = nullptr;
+	}
+}
+
+TEST_CASE("CBO Window ranges reject incomplete partitions, effects and invalid covers", "[cbo][cbo_window_ranges]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_window_barrier(k INTEGER,id INTEGER); INSERT INTO cp_window_barrier "
+	                          "VALUES (1,10),(2,20),(NULL,30)"));
+	vector<std::pair<string, idx_t>> queries {
+	    {"SELECT row_number() OVER(PARTITION BY k),sum(id) OVER(PARTITION BY id) FROM cp_window_barrier", 0},
+	    {"SELECT row_number() OVER() FROM cp_window_barrier", 0},
+	    {"SELECT row_number() OVER(PARTITION BY id%2,k) FROM cp_window_barrier", 0},
+	    {"SELECT sum(random()) OVER(PARTITION BY k) FROM cp_window_barrier", 0},
+	    {"SELECT row_number() OVER(PARTITION BY k) FROM (SELECT k+CAST(random() AS INTEGER) k FROM cp_window_barrier)",
+	     0}};
+	for (const auto &query : queries) {
+		INFO(query.first);
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, query.first, binder);
+		Memo memo;
+		memo.InsertLogicalPlan(std::move(logical));
+		GroupExpressionId window;
+		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
+			    LogicalOperatorType::LOGICAL_WINDOW) {
+				window = GroupExpressionId(i);
+			}
+		}
+		REQUIRE(window.IsValid());
+		auto version = memo.GetVersion();
+		REQUIRE_THROWS(NativeCandidatePlan::CreatePartitionedWindow(memo, window, {Value::INTEGER(2)},
+		                                                            binder->GenerateTableIndex(), query.second));
+		REQUIRE(memo.GetVersion() == version);
+		con.Rollback();
+	}
+}
+
+TEST_CASE("CBO native Window range rules preserve key indices and optional policy", "[cbo][cbo_window_range_rule]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE cp_window_rule AS SELECT i::INTEGER k,CASE WHEN i=0 THEN NULL ELSE i::INTEGER END "
+	    "n,42::DOUBLE c,(i%10)::TINYINT r,'fixed'::VARCHAR s,'x'::BLOB b FROM range(5000000) t(i)"));
+	const vector<std::pair<string, bool>> cases {
+	    {"row_number() OVER(PARTITION BY k)", true},
+	    {"row_number() OVER(PARTITION BY k%2,k),rank() OVER(PARTITION BY k,k%2)", true},
+	    {"row_number() OVER(PARTITION BY n)", false},
+	    {"row_number() OVER(PARTITION BY c)", false},
+	    {"row_number() OVER(PARTITION BY r)", false},
+	    {"row_number() OVER(PARTITION BY s)", false},
+	    {"row_number() OVER(PARTITION BY b)", false},
+	    {"row_number() OVER(PARTITION BY rowid)", false},
+	    {"row_number() OVER(PARTITION BY k+1)", false},
+	    {"row_number() OVER(PARTITION BY k),rank() OVER(PARTITION BY r)", false},
+	    {"row_number() OVER()", false},
+	    {"sum(random()) OVER(PARTITION BY k)", false}};
+	for (idx_t mode = 0; mode < 3; mode++) {
+		for (const auto &query : cases) {
+			CAPTURE(mode, query.first);
+			con.BeginTransaction();
+			shared_ptr<Binder> binder;
+			auto sql = "SELECT " + query.first + " FROM cp_window_rule";
+			auto logical = BindOptimizerQuery(con, sql, binder);
+			Memo memo;
+			memo.InsertLogicalPlan(std::move(logical));
+			Optimizer optimizer(*binder, *con.context);
+			NativeRuleRegistry registry;
+			RegisterNativePartitionedExecutionRules(registry);
+			NativeRulePolicy policy;
+			if (mode == 1) {
+				policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
+			}
+			SearchBudget budget(*con.context, mode == 2 ? 0 : 100000);
+			NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+			REQUIRE(search.Explore() == (mode == 2 ? SchedulerResult::BUDGET_EXHAUSTED : SchedulerResult::COMPLETED));
+			REQUIRE(search.GetCandidateRecords().size() == (mode == 0 && query.second ? 1 : 0));
+			for (const auto &record : search.GetCandidateRecords()) {
+				REQUIRE(memo.GetPartitionedSource(record.insertion.expression) == record.source);
+				REQUIRE_FALSE(memo.GetPartitionedOrderSource(record.insertion.expression).IsValid());
+				NativeStatisticsProvider statistics(*con.context, memo, budget);
+				idx_t rows = 0;
+				for (auto group : memo.GetChildGroups(record.insertion.expression)) {
+					rows += statistics.GetGroupStatistics(group).GetEstimatedRows();
+				}
+				REQUIRE(rows == 5000000);
+				REQUIRE(statistics.GetExpressionStatistics(record.insertion.expression).GetEstimatedRows() == 5000000);
+			}
+			if (mode == 0) {
+				auto version = memo.GetVersion();
+				REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+				REQUIRE(memo.GetVersion() == version);
+			}
+			con.Rollback();
+		}
+	}
+}
+
+TEST_CASE("CBO native filters extract comma joins without losing source occurrences", "[cbo][cbo_cross_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE cf_fact(k INTEGER,v INTEGER); INSERT INTO cf_fact VALUES (1,10),(1,20),(2,NULL),(NULL,7); CREATE "
+	    "TABLE cf_dim(k INTEGER,s VARCHAR); INSERT INTO cf_dim VALUES (1,'a'),(1,'b'),(2,'c'),(NULL,'z')"));
+	const vector<string> queries {"SELECT f.k,f.v,d.s FROM cf_fact f,cf_dim d WHERE f.k=d.k ORDER BY 1,2 NULLS LAST,3",
+	                              "SELECT f.k,f.v,d.s,lead(f.v) OVER(PARTITION BY f.k ORDER BY f.v NULLS LAST,d.s) "
+	                              "FROM cf_fact f,cf_dim d WHERE f.k=d.k ORDER BY 1,2 NULLS LAST,3"};
+	for (const auto &sql : queries) {
+		CAPTURE(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		for (idx_t mode = 0; mode < 3; mode++) {
+			CAPTURE(mode);
+			auto prepared = con.Prepare(sql);
+			REQUIRE_FALSE(prepared->HasError());
+			con.BeginTransaction();
+			shared_ptr<Binder> binder;
+			auto logical = BindOptimizerQuery(con, sql, binder);
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(logical));
+			GroupExpressionId source;
+			for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+				auto id = GroupExpressionId(i);
+				if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER) {
+					source = id;
+				}
+			}
+			REQUIRE(source.IsValid());
+			Optimizer optimizer(*binder, *con.context);
+			NativeRuleRegistry registry;
+			RegisterNativeFilterRules(registry);
+			NativeRulePolicy policy;
+			if (mode == 1) {
+				policy.disabled.insert(OptimizerType::FILTER_PUSHDOWN);
+			}
+			SearchBudget budget(*con.context, mode == 2 ? 0 : 100000);
+			NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+			REQUIRE(search.Explore() == (mode == 2 ? SchedulerResult::BUDGET_EXHAUSTED : SchedulerResult::COMPLETED));
+			if (mode) {
+				REQUIRE(search.GetCandidateRecords().empty());
+				con.Rollback();
+				continue;
+			}
+			REQUIRE_FALSE(search.GetCandidateRecords().empty());
+			GroupExpressionId alternative;
+			auto target = memo.ResolveGroup(memo.GetExpressionGroup(source));
+			for (const auto &record : search.GetCandidateRecords()) {
+				if (memo.ResolveGroup(record.target) == target) {
+					alternative = record.insertion.expression;
+				}
+			}
+			REQUIRE(alternative.IsValid());
+			auto version = memo.GetVersion();
+			REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+			REQUIRE(memo.GetVersion() == version);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider);
+			auto best = engine.Optimize(root, required);
+			REQUIRE(best.best);
+			vector<shared_ptr<const BestPlan>> pending {best.best};
+			while (!pending.empty()) {
+				auto current = pending.back();
+				pending.pop_back();
+				auto &recipe = provider.GetRecipe(current->implementation);
+				if (recipe.implementation == NativePhysicalImplementation::WINDOW) {
+					REQUIRE(current->children.size() == 1);
+					REQUIRE(current->cost.global_rows == current->children[0]->cost.global_rows);
+					REQUIRE(current->cost.local_rows == current->children[0]->cost.local_rows);
+					REQUIRE(recipe.estimated_cardinality == idx_t(current->children[0]->cost.global_rows));
+				}
+				for (auto &child : current->children) {
+					pending.push_back(child);
+				}
+			}
+			auto selected = NativeRuleFragment::ExtractLogicalPlan(
+			    memo, root, [&](GroupId group) { return group == target ? alternative : GroupExpressionId(); }, budget,
+			    *binder);
+			CostBasedOptimizerOptions options;
+			options.optional_work_limit = 0;
+			CostBasedOptimizer builder(*binder, *con.context, options);
+			auto physical = builder.Optimize(std::move(selected));
+			REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_JOIN) > 0);
+			REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::CROSS_PRODUCT) == 0);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan = std::move(physical);
+			owner.properties.always_require_rebind = false;
+			optional_ptr<const PhysicalOperator> selected_root = owner.physical_plan->Root();
+			con.Commit();
+			auto &config = ClientConfig::GetConfig(*con.context);
+			config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+				REQUIRE(&data.physical_plan->Root() == selected_root.get());
+				return PhysicalResultCollector::GetResultCollector(context, data);
+			};
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto actual = prepared->Execute();
+				REQUIRE_NO_FAIL(*actual);
+				REQUIRE(actual->GetTypes() == expected->GetTypes());
+				REQUIRE(actual->Collection().Count() == expected->Collection().Count());
+				auto a = actual->Collection().GetRows();
+				auto e = expected->Collection().GetRows();
+				for (idx_t r = 0; r < expected->Collection().Count(); r++) {
+					for (idx_t c = 0; c < expected->ColumnCount(); c++) {
+						REQUIRE(Value::NotDistinctFrom(a.GetValue(c, r), e.GetValue(c, r)));
+					}
+				}
+			}
+			config.get_result_collector = nullptr;
+		}
+	}
+}
+
+TEST_CASE("CBO comma-filter regions retain effect barriers and arbitrary predicate fallback",
+          "[cbo][cbo_cross_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE cf_guard_a(k INTEGER); INSERT INTO cf_guard_a VALUES (1),(2),(NULL); CREATE TABLE cf_guard_b(k "
+	    "INTEGER); INSERT INTO cf_guard_b VALUES (1),(1),(2),(NULL); CREATE SEQUENCE cf_guard_seq"));
+	for (const auto &sql :
+	     {"SELECT a.v,b.k FROM (SELECT k,nextval('cf_guard_seq') v FROM cf_guard_a) a,cf_guard_b b WHERE a.k=b.k",
+	      "SELECT a.k,b.k FROM cf_guard_a a,cf_guard_b b WHERE false"}) {
+		INFO(sql);
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, sql, binder);
+		Memo memo;
+		memo.InsertLogicalPlan(std::move(logical));
+		auto count = memo.GetExpressionCount();
+		Optimizer optimizer(*binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeFilterRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+		REQUIRE(search.GetCandidateRecords().empty());
+		REQUIRE(memo.GetExpressionCount() == count);
+		con.Rollback();
+	}
+	auto sequence = con.Query("SELECT nextval('cf_guard_seq')");
+	REQUIRE_NO_FAIL(*sequence);
+	REQUIRE(CHECK_COLUMN(sequence, 0, {1}));
+	const string sql = "SELECT a.k,b.k FROM cf_guard_a a,cf_guard_b b WHERE (a.k+b.k)%2=0 ORDER BY 1,2";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, sql, binder);
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+	con.Rollback();
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto actual = con.Query(sql);
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Collection().Count() == expected->Collection().Count());
+	auto a = actual->Collection().GetRows();
+	auto e = expected->Collection().GetRows();
+	for (idx_t r = 0; r < expected->Collection().Count(); r++) {
+		for (idx_t c = 0; c < expected->ColumnCount(); c++) {
+			REQUIRE(Value::NotDistinctFrom(a.GetValue(c, r), e.GetValue(c, r)));
+		}
+	}
+}
+
+TEST_CASE("CBO row-preserving candidates retain selected child cardinality", "[cbo][cbo_selected_rows]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE cf_fact AS SELECT (i%10)::INTEGER AS k,CASE WHEN i=0 THEN NULL ELSE i::INTEGER END AS v "
+	    "FROM range(100) t(i); CREATE TABLE cf_dim AS SELECT (i%10)::INTEGER AS k,"
+	    "CASE WHEN i=0 THEN NULL ELSE i::VARCHAR END AS s FROM range(100) t(i)"));
+	const string unordered =
+	    "SELECT k,v+1 AS shifted,s,n,sum(n) OVER (ORDER BY k,v NULLS LAST,s NULLS LAST) FROM "
+	    "(SELECT f.k,f.v,d.s,row_number() OVER(PARTITION BY f.k ORDER BY f.v NULLS LAST,d.s NULLS LAST) AS n "
+	    "FROM cf_fact f,cf_dim d WHERE f.k=d.k) t";
+	const string ordered = unordered + " ORDER BY k,shifted NULLS LAST,s NULLS LAST";
+	for (idx_t limit : {idx_t(0), idx_t(1000000)}) {
+		for (bool enforce_order : {false, true}) {
+			CAPTURE(limit, enforce_order);
+			con.BeginTransaction();
+			shared_ptr<Binder> binder;
+			auto logical = BindOptimizerQuery(con, enforce_order ? unordered : ordered, binder);
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(logical));
+			Optimizer optimizer(*binder, *con.context);
+			SearchBudget budget(*con.context, limit);
+			NativeRuleRegistry registry;
+			RegisterNativeFilterRules(registry);
+			NativeRuleSearch rules(optimizer, memo, budget, registry);
+			REQUIRE(rules.Explore() == (limit ? SchedulerResult::COMPLETED : SchedulerResult::BUDGET_EXHAUSTED));
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			SelectedRowEstimateInspector provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			if (enforce_order) {
+				required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
+			}
+			SearchEngine engine(memo, statistics, budget, provider, false);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			REQUIRE(provider.inspected > 0);
+			REQUIRE(provider.inspected_projections > 0);
+			REQUIRE(provider.inspected_scalar > 0);
+			REQUIRE(provider.inspected_sorts > 0);
+			if (enforce_order) {
+				REQUIRE(provider.inspected_enforcers > 0);
+			}
+			if (!enforce_order) {
+				auto version = memo.GetVersion();
+				auto unknown = make_shared_ptr<BestPlan>(*result.best->children[0]);
+				unknown->cost.statistics_unknown = true;
+				SearchBudget control_budget(*con.context, 1000000);
+				SearchEnvironment environment;
+				auto candidate = provider.GetSeedCandidate(root, required, environment, control_budget);
+				REQUIRE(candidate);
+				REQUIRE(candidate->finalize);
+				auto finalized = candidate->finalize(required, environment, {unknown}, control_budget, false);
+				REQUIRE(finalized);
+				REQUIRE(finalized->cost.inputs[0].has_unknown_rows);
+				REQUIRE(finalized->cost.output.has_unknown_rows);
+				REQUIRE(memo.GetVersion() == version);
+			}
+			con.Rollback();
+		}
+	}
+	auto expected = con.Query(ordered);
+	REQUIRE_NO_FAIL(*expected);
+	for (idx_t limit : {idx_t(0), idx_t(1000000)}) {
+		auto prepared = con.Prepare(ordered);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, ordered, binder);
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = limit;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(logical));
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+		optional_ptr<const PhysicalOperator> selected_root = owner.physical_plan->Root();
+		con.Commit();
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == selected_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto actual = prepared->Execute();
+			REQUIRE_NO_FAIL(*actual);
+			REQUIRE(actual->GetTypes() == expected->GetTypes());
+			REQUIRE(actual->Collection().Count() == expected->Collection().Count());
+			auto a = actual->Collection().GetRows();
+			auto e = expected->Collection().GetRows();
+			for (idx_t r = 0; r < expected->Collection().Count(); r++) {
+				for (idx_t c = 0; c < expected->ColumnCount(); c++) {
+					REQUIRE(Value::NotDistinctFrom(a.GetValue(c, r), e.GetValue(c, r)));
+				}
+			}
+		}
+		config.get_result_collector = nullptr;
+	}
+}
+
+TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_union_selected_rows]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ur_fact AS SELECT (i%10)::INTEGER AS k,CASE WHEN i=0 THEN NULL ELSE "
+	                          "i::INTEGER END AS v FROM range(100) t(i); "
+	                          "CREATE TABLE ur_dim AS SELECT (i%10)::INTEGER AS k,CASE WHEN i=0 THEN NULL ELSE "
+	                          "i::VARCHAR END AS s FROM range(100) t(i)"));
+	const string branch = "SELECT f.k,f.v,d.s FROM ur_fact f,ur_dim d WHERE f.k=d.k";
+	const string sql = branch + " UNION ALL " + branch;
+	for (idx_t limit : {idx_t(0), idx_t(1000000)}) {
+		CAPTURE(limit);
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, sql, binder);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(logical));
+		Optimizer optimizer(*binder, *con.context);
+		SearchBudget budget(*con.context, limit);
+		NativeRuleRegistry registry;
+		RegisterNativeFilterRules(registry);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		REQUIRE(rules.Explore() == (limit ? SchedulerResult::COMPLETED : SchedulerResult::BUDGET_EXHAUSTED));
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		SelectedRowEstimateInspector provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider, false);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		REQUIRE(provider.inspected_unions > 0);
+		REQUIRE(result.best->children.size() == 2);
+		NativePhysicalCandidateProvider controls(*con.context, memo, statistics);
+		SearchBudget control_budget(*con.context, 1000000);
+		SearchEnvironment environment;
+		auto candidate = controls.GetSeedCandidate(root, required, environment, control_budget);
+		REQUIRE(candidate);
+		REQUIRE(candidate->cost.operation == CostOperation::UNION_ALL);
+		REQUIRE(candidate->finalize);
+		auto version = memo.GetVersion();
+		auto representative_rows = statistics.GetGroupStatistics(root).GetEstimatedRows();
+		struct RowCase {
+			double left;
+			double right;
+			double sum;
+			idx_t hint;
+			bool left_unknown;
+			bool right_unknown;
+		};
+		const auto maximum = std::numeric_limits<double>::max();
+		const vector<RowCase> cases {{0, 0, 0, 0, false, false},
+		                             {0, 17, 17, 17, false, true},
+		                             {0.25, 0.5, 0.75, 1, true, false},
+		                             {maximum, maximum, maximum, std::numeric_limits<idx_t>::max(), false, true}};
+		for (const auto &entry : cases) {
+			CAPTURE(entry.left, entry.right);
+			auto left = make_shared_ptr<BestPlan>(*result.best->children[0]);
+			auto right = make_shared_ptr<BestPlan>(*result.best->children[1]);
+			left->cost.global_rows = left->cost.local_rows = entry.left;
+			right->cost.global_rows = right->cost.local_rows = entry.right;
+			left->cost.statistics_unknown = entry.left_unknown;
+			right->cost.statistics_unknown = entry.right_unknown;
+			auto finalized = candidate->finalize(required, environment, {left, right}, control_budget, false);
+			REQUIRE(finalized);
+			REQUIRE(finalized->cost.inputs[0].global_rows == entry.left);
+			REQUIRE(finalized->cost.inputs[1].global_rows == entry.right);
+			REQUIRE(finalized->cost.inputs[0].local_rows == entry.left);
+			REQUIRE(finalized->cost.inputs[1].local_rows == entry.right);
+			REQUIRE(finalized->cost.output.global_rows == entry.sum);
+			REQUIRE(finalized->cost.output.local_rows == entry.sum);
+			REQUIRE(finalized->cost.output.has_unknown_rows == (entry.left_unknown || entry.right_unknown));
+			REQUIRE(controls.GetRecipe(finalized->implementation).estimated_cardinality == entry.hint);
+		}
+		for (auto invalid : {-1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+			auto left = make_shared_ptr<BestPlan>(*result.best->children[0]);
+			auto right = result.best->children[1];
+			left->cost.global_rows = invalid;
+			REQUIRE_THROWS_MATCHES(
+			    candidate->finalize(required, environment, {left, right}, control_budget, false), std::exception,
+			    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Invalid selected child row estimate")));
+			left->cost.global_rows = 1;
+			left->cost.local_rows = invalid;
+			REQUIRE_THROWS_MATCHES(
+			    candidate->finalize(required, environment, {left, right}, control_budget, false), std::exception,
+			    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Invalid selected child row estimate")));
+		}
+		REQUIRE_THROWS_MATCHES(
+		    candidate->finalize(required, environment, {}, control_budget, false), std::exception,
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete selected-row candidate")));
+		REQUIRE_THROWS_MATCHES(
+		    candidate->finalize(required, environment, {result.best->children[0]}, control_budget, false),
+		    std::exception,
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete selected-row candidate")));
+		REQUIRE_THROWS_MATCHES(
+		    candidate->finalize(required, environment, {shared_ptr<const BestPlan>(), result.best->children[1]},
+		                        control_budget, false),
+		    std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("missing a child")));
+		REQUIRE(memo.GetVersion() == version);
+		REQUIRE(statistics.GetGroupStatistics(root).GetEstimatedRows() == representative_rows);
+		con.Rollback();
+	}
+	const string ordered = sql + " ORDER BY 1,2 NULLS LAST,3 NULLS LAST";
+	auto expected = con.Query(ordered);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->Collection().Count() == 2000);
+	for (idx_t limit : {idx_t(0), idx_t(1000000)}) {
+		auto prepared = con.Prepare(ordered);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, ordered, binder);
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = limit;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(logical));
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+		optional_ptr<const PhysicalOperator> selected_root = owner.physical_plan->Root();
+		con.Commit();
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == selected_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto actual = prepared->Execute();
+			REQUIRE_NO_FAIL(*actual);
+			REQUIRE(actual->GetTypes() == expected->GetTypes());
+			REQUIRE(actual->Collection().Count() == expected->Collection().Count());
+			auto a = actual->Collection().GetRows();
+			auto e = expected->Collection().GetRows();
+			for (idx_t r = 0; r < expected->Collection().Count(); r++) {
+				for (idx_t c = 0; c < expected->ColumnCount(); c++) {
+					REQUIRE(Value::NotDistinctFrom(a.GetValue(c, r), e.GetValue(c, r)));
+				}
+			}
+		}
+		config.get_result_collector = nullptr;
+	}
 }

@@ -1,3 +1,8 @@
+#include "duckdb/optimizer/row_number_rewriter.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
@@ -6,6 +11,44 @@
 #include "duckdb/optimizer/set_operation_aggregate.hpp"
 
 namespace duckdb {
+
+namespace {
+struct RowNumberGenerationExhausted {};
+} // namespace
+
+void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
+	NativeRuleDefinition rule;
+	rule.name = "native_row_number_scan";
+	rule.category = NativeRuleClass::EXPLORE;
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	rule.option = OptimizerType::ROW_NUMBER_REWRITER;
+	rule.pattern = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_WINDOW, {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET)});
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return RowNumberRewriter::CanRewrite(
+		    context.memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalWindow>(),
+		    context.memo.GetOperatorSnapshot(binding.children[0].expression).GetOperator().Cast<LogicalGet>());
+	};
+	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto checkpoint = [&]() {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw RowNumberGenerationExhausted();
+			}
+		};
+		try {
+			auto candidate = NativeCandidatePlan::CreateRowNumberScan(
+			    context.memo, binding.expression, binding.children[0].expression,
+			    context.optimizer.binder.GenerateTableIndex(), checkpoint);
+			if (candidate) {
+				auto mapping = context.memo.GetGroupSlotMapping(context.memo.GetExpressionGroup(binding.expression),
+				                                                binding.group, checkpoint);
+				emit.EmitPlanCandidate(std::move(*candidate), std::move(mapping));
+			}
+		} catch (const RowNumberGenerationExhausted &) {
+		}
+	};
+	registry.RegisterRule(std::move(rule));
+}
 
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
@@ -23,7 +66,8 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		       !op.HasVolatileExpressions();
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget);
+		auto fragment =
+		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
 		if (!fragment) {
 			return;
 		}
@@ -56,7 +100,8 @@ void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
 			    .setop_all;
 		};
 		bag.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-			auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget);
+			auto fragment =
+			    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
 			if (!fragment) {
 				return;
 			}
