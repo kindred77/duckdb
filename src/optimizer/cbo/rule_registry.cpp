@@ -111,7 +111,8 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 	return true;
 }
 
-bool NativeRuleSearch::ApplyRule(GroupId group, RuleId rule_id) {
+bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
+	auto group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 	auto &rule = registry.rules[rule_id.index];
 	if (!IsRuleEnabled(rule)) {
 		return true;
@@ -126,7 +127,7 @@ bool NativeRuleSearch::ApplyRule(GroupId group, RuleId rule_id) {
 	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
 	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS;
 	auto result =
-	    NativeRuleAdapter::EnumerateBindings(memo, group, rule.pattern, budget, [&](const MemoBinding &binding) {
+	    NativeRuleAdapter::EnumerateBindings(memo, expression, rule.pattern, budget, [&](const MemoBinding &binding) {
 		    vector<idx_t> binding_key {rule_id.index};
 		    if (once) {
 			    if (!BuildBindingKey(binding, binding_key)) {
@@ -179,15 +180,16 @@ bool NativeRuleSearch::ApplyRule(GroupId group, RuleId rule_id) {
 
 class NativeRuleSearch::TransformationJob final : public SearchJob {
 public:
-	TransformationJob(NativeRuleSearch &search, GroupId group, RuleId rule) : search(search), group(group), rule(rule) {
+	TransformationJob(NativeRuleSearch &search, GroupExpressionId expression, RuleId rule)
+	    : search(search), expression(expression), rule(rule) {
 	}
 	SearchJobResult Execute() override {
-		return search.ApplyRule(group, rule) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
+		return search.ApplyRule(expression, rule) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
 	}
 
 private:
 	NativeRuleSearch &search;
-	GroupId group;
+	GroupExpressionId expression;
 	RuleId rule;
 };
 
@@ -225,8 +227,14 @@ SchedulerResult NativeRuleSearch::Explore() {
 					if (memo.ResolveGroup(group) != group) {
 						continue;
 					}
-					scheduler.ScheduleJob({SearchTaskType::EXPLORE, g, r, revision},
-					                      make_uniq<TransformationJob>(*this, group, RuleId(r)));
+					for (auto expression : memo.GetLogicalGroupExpressions(group)) {
+						if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+							running = false;
+							return SchedulerResult::BUDGET_EXHAUSTED;
+						}
+						scheduler.ScheduleJob({SearchTaskType::EXPLORE, expression.index, r, revision},
+						                      make_uniq<TransformationJob>(*this, expression, RuleId(r)));
+					}
 				}
 			}
 			auto result = scheduler.ExecuteTasks();

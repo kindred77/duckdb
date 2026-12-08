@@ -1,0 +1,22 @@
+{
+  "scope": "Expression-root binding and actual native transformation scheduling; not complete Group/Expression lifecycle or Engine migration",
+  "base_commit": "9963bb596793e6b34c6a39cb6bb1056e50a6900c",
+  "red": {
+    "passed": 0,
+    "failed": 3,
+    "assertions_failed": 4
+  },
+  "green": {
+    "build_steps": 19,
+    "focused_passed": 3,
+    "cbo_passed": 482,
+    "cbo_skipped": 0,
+    "cbo_seconds": 115,
+    "source_hashes_unchanged": 60,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "format_passed": true,
+  "original_dirty_preserved": true,
+  "a4_complete": false
+}
