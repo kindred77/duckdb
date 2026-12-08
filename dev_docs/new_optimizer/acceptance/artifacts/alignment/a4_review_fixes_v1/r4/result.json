@@ -1,0 +1,34 @@
+{
+  "review_finding": "R4",
+  "base_commit": "025741f11d227def4852884ba58904d5be86ebe4",
+  "red": {
+    "passed": 0,
+    "failed": 2,
+    "causes": [
+      "External rule facade reads previous provider after normal destruction and invalid constructor",
+      "Replacement provider rejected by permanent MemoSearch attachment",
+      "Foreign Memo or budget accepted"
+    ]
+  },
+  "green": {
+    "build_steps": 23,
+    "focused_passed": 2,
+    "cbo_passed": 505,
+    "cbo_skipped": 0,
+    "cbo_seconds": 117,
+    "source_hashes_unchanged": 66,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "engine_owns_job_factory": true,
+  "permanent_provider_setter_removed": true,
+  "session_validation_precedes_registries": true,
+  "original_dirty_preserved": true,
+  "remaining_review_findings": [
+    "R1",
+    "R2",
+    "R5",
+    "R6"
+  ],
+  "a4_complete": false
+}

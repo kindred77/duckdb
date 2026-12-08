@@ -239,6 +239,7 @@ public:
 	                            SearchEnvironment environment = {}, OptimizationInputs inputs = {});
 	const vector<SearchStageResult> &GetStageResults() const;
 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
+	MemoState GetMemoState(GroupId group) const;
 	const vector<SearchEvent> &GetJobEvents() const;
 	idx_t GetContextCount() const;
 	idx_t GetPrunedCandidateCount() const;

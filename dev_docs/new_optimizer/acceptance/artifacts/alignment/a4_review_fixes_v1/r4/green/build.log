@@ -1,0 +1,23 @@
+[1/23] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+[2/23] Building CXX object src/main/CMakeFiles/duckdb_main.dir/ub_duckdb_main.cpp.o
+[3/23] Linking CXX static library src/libduckdb_static.a
+[4/23] Linking CXX shared library src/libduckdb.so
+[5/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o
+[6/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_scheduler.dir/ub_test_cbo_scheduler.cpp.o
+[7/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_rules.dir/ub_test_cbo_rules.cpp.o
+[8/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o
+[9/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_native_rules.dir/ub_test_cbo_native_rules.cpp.o
+[10/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_join_rules.dir/ub_test_cbo_join_rules.cpp.o
+[11/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_extraction.dir/ub_test_cbo_extraction.cpp.o
+[12/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_sql_driver.dir/ub_test_cbo_sql_driver.cpp.o
+[13/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o
+[14/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o
+[15/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_candidates.dir/ub_test_cbo_physical_candidates.cpp.o
+[16/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_plan_selection.dir/ub_test_cbo_plan_selection.cpp.o
+[17/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[18/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_top_key_filter.dir/ub_test_cbo_top_key_filter.cpp.o
+[19/23] Building CXX object test/optimizer/CMakeFiles/test_cbo_client.dir/ub_test_cbo_client.cpp.o
+[20/23] Linking CXX shared library extension/test/test.duckdb_extension
+[21/23] Linking CXX executable test/block_allocator_fault_injection
+[22/23] Linking CXX executable duckdb
+[23/23] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension

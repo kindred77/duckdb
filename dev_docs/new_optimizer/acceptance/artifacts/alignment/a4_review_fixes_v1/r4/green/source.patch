@@ -1,0 +1,275 @@
+diff --git a/src/include/duckdb/optimizer/cbo/memo_search.hpp b/src/include/duckdb/optimizer/cbo/memo_search.hpp
+index c031706a028..1b5c961b3e6 100644
+--- a/src/include/duckdb/optimizer/cbo/memo_search.hpp
++++ b/src/include/duckdb/optimizer/cbo/memo_search.hpp
+@@ -14,7 +14,6 @@ public:
+ 	~MemoSearch();
+ 	MemoSearch(const MemoSearch &) = delete;
+ 	MemoSearch &operator=(const MemoSearch &) = delete;
+-	void SetImplementations(PhysicalCandidateProvider &implementations);
+ 	void Prepare(idx_t stage = 0);
+ 	bool HasExplorationRules() const;
+ 	MemoState GetState(GroupId group) const;
+diff --git a/src/include/duckdb/optimizer/cbo/rule_registry.hpp b/src/include/duckdb/optimizer/cbo/rule_registry.hpp
+index ea6559236ee..f902297cff2 100644
+--- a/src/include/duckdb/optimizer/cbo/rule_registry.hpp
++++ b/src/include/duckdb/optimizer/cbo/rule_registry.hpp
+@@ -110,6 +110,7 @@ public:
+ 	vector<bool> GetEnabledExplorationRules() const;
+ 	bool RuleMatchesRoot(GroupExpressionId expression, RuleId rule) const;
+ 	bool ApplyRule(GroupExpressionId expression, RuleId rule);
++	void ValidateSession(const Memo &memo, const SearchBudget &budget) const;
+ 	MemoSearch &GetMemoSearch();
+ 
+ private:
+diff --git a/src/include/duckdb/optimizer/cbo/search_engine.hpp b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+index 4082d1ef045..26d60ab0a5d 100644
+--- a/src/include/duckdb/optimizer/cbo/search_engine.hpp
++++ b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+@@ -239,6 +239,7 @@ public:
+ 	                            SearchEnvironment environment = {}, OptimizationInputs inputs = {});
+ 	const vector<SearchStageResult> &GetStageResults() const;
+ 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
++	MemoState GetMemoState(GroupId group) const;
+ 	const vector<SearchEvent> &GetJobEvents() const;
+ 	idx_t GetContextCount() const;
+ 	idx_t GetPrunedCandidateCount() const;
+diff --git a/src/optimizer/cbo/memo_search.cpp b/src/optimizer/cbo/memo_search.cpp
+index a72e681b405..f1bb74db14e 100644
+--- a/src/optimizer/cbo/memo_search.cpp
++++ b/src/optimizer/cbo/memo_search.cpp
+@@ -386,12 +386,6 @@ MemoSearch::MemoSearch(Memo &memo, SearchBudget &budget, optional_ptr<NativeRule
+     : state(make_uniq<State>(memo, budget, rules, implementations)) {
+ }
+ MemoSearch::~MemoSearch() = default;
+-void MemoSearch::SetImplementations(PhysicalCandidateProvider &implementations) {
+-	if (state->implementations && state->implementations.get() != &implementations) {
+-		throw InternalException("Cannot replace a Memo physical factory");
+-	}
+-	state->implementations = implementations;
+-}
+ void MemoSearch::Prepare(idx_t stage) {
+ 	auto enabled = state->rules ? state->rules->GetEnabledExplorationRules() : vector<bool>();
+ 	auto version = state->implementations ? optional<idx_t>(state->implementations->GetVersion()) : nullopt;
+diff --git a/src/optimizer/cbo/rule_registry.cpp b/src/optimizer/cbo/rule_registry.cpp
+index 370791c3f84..84a75e50c18 100644
+--- a/src/optimizer/cbo/rule_registry.cpp
++++ b/src/optimizer/cbo/rule_registry.cpp
+@@ -206,6 +206,15 @@ vector<bool> NativeRuleSearch::GetEnabledExplorationRules() const {
+ 	return enabled;
+ }
+ 
++void NativeRuleSearch::ValidateSession(const Memo &session_memo, const SearchBudget &session_budget) const {
++	if (&memo != &session_memo || &budget != &session_budget) {
++		throw InvalidInputException("Native rule search belongs to another CBO session");
++	}
++	if (failed || running || applying) {
++		throw InternalException("Native rule search session is unavailable");
++	}
++}
++
+ MemoSearch &NativeRuleSearch::GetMemoSearch() {
+ 	return *jobs;
+ }
+diff --git a/src/optimizer/cbo/search_engine.cpp b/src/optimizer/cbo/search_engine.cpp
+index a070fb0fa32..ae675cf3f3a 100644
+--- a/src/optimizer/cbo/search_engine.cpp
++++ b/src/optimizer/cbo/search_engine.cpp
+@@ -262,13 +262,19 @@ struct SearchEngine::State {
+ 	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum, optional_ptr<NativeRuleSearch> rules,
+ 	      bool collect_trace)
+ 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
+-	      maximum(maximum), requests(memo),
+-	      owned_jobs(rules ? nullptr : make_uniq<MemoSearch>(memo, budget, nullptr, &implementations)),
+-	      jobs(rules ? rules->GetMemoSearch() : *owned_jobs), collect_trace(collect_trace) {
+-		jobs.SetImplementations(implementations);
++	      maximum(ValidateSession(memo, budget, maximum, rules)), requests(memo),
++	      jobs(memo, budget, rules, &implementations), collect_trace(collect_trace) {
++	}
++
++	static idx_t ValidateSession(const Memo &memo, const SearchBudget &budget, idx_t maximum,
++	                             optional_ptr<NativeRuleSearch> rules) {
+ 		if (!maximum || maximum > 100000) {
+ 			throw InvalidInputException("CBO context limit must be between 1 and 100000");
+ 		}
++		if (rules) {
++			rules->ValidateSession(memo, budget);
++		}
++		return maximum;
+ 	}
+ 	Memo &memo;
+ 	NativeStatisticsProvider &statistics;
+@@ -290,8 +296,7 @@ struct SearchEngine::State {
+ 	vector<unique_ptr<OptimizationContext>> contexts;
+ 	unordered_map<idx_t, SearchTaskId> context_tasks;
+ 	MemoRequestRegistry requests;
+-	unique_ptr<MemoSearch> owned_jobs;
+-	MemoSearch &jobs;
++	MemoSearch jobs;
+ 	bool collect_trace;
+ 	vector<SearchEvent> events;
+ 	struct RootRequest {
+@@ -1354,6 +1359,10 @@ const OptimizationContext &SearchEngine::GetOptimizationContext(OptimizationCont
+ 	return *state->contexts[id.index];
+ }
+ 
++MemoState SearchEngine::GetMemoState(GroupId group) const {
++	return state->jobs.GetState(group);
++}
++
+ const vector<SearchEvent> &SearchEngine::GetJobEvents() const {
+ 	return state->events;
+ }
+diff --git a/test/optimizer/cbo_search_engine.cpp b/test/optimizer/cbo_search_engine.cpp
+index e447a5962f1..fa9063b4808 100644
+--- a/test/optimizer/cbo_search_engine.cpp
++++ b/test/optimizer/cbo_search_engine.cpp
+@@ -1861,20 +1861,20 @@ TEST_CASE("CBO group requests invalidate logical merges and re-register canonica
+ 		SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
+ 		auto first = engine.Optimize(root, FrameworkRequest());
+ 		REQUIRE(first.best);
+-		REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::OPTIMIZED);
++		REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
+ 		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
+ 		auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+-		REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::UNEXPLORED);
++		REQUIRE(engine.GetMemoState(root) == MemoState::UNEXPLORED);
+ 		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+ 		memo.MergeGroups(root, other);
+-		REQUIRE(rules.GetMemoSearch().GetState(other) == MemoState::UNEXPLORED);
++		REQUIRE(engine.GetMemoState(other) == MemoState::UNEXPLORED);
+ 		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
+ 		auto next = engine.Optimize(other, FrameworkRequest());
+ 		REQUIRE(next.best);
+ 		REQUIRE(next.best != first.best);
+ 		REQUIRE(next.best->key.statistics == statistics.GetVersion());
+ 		REQUIRE_FALSE(first.best->key.statistics == next.best->key.statistics);
+-		REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::OPTIMIZED);
++		REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
+ 		for (auto kind : {SearchTaskType::MAIN, SearchTaskType::EXPLORE_GROUP}) {
+ 			idx_t completed = 0;
+ 			for (const auto &event : engine.GetJobEvents()) {
+@@ -2339,7 +2339,7 @@ TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo
+ 	REQUIRE(result.best->statistics->version == result.best->key.statistics);
+ 	REQUIRE(result.best->baseline_statistics->version == result.best->key.statistics);
+ 	if (!exhaust) {
+-		REQUIRE(rules.GetMemoSearch().GetState(root) >= MemoState::IMPLEMENTED);
++		REQUIRE(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
+ 		auto used = budget.GetConsumedWork();
+ 		auto repeated = engine.Optimize(root, required);
+ 		REQUIRE(repeated.outcome == SearchOutcome::COMPLETED);
+@@ -2867,10 +2867,112 @@ TEST_CASE("CBO native shared groups coalesce jobs and survive a rejected merge",
+ 	auto events = engine.GetJobEvents().size();
+ 	REQUIRE_THROWS_WITH(memo.MergeGroups(children[0], common), Catch::Contains("cycle"));
+ 	REQUIRE(memo.GetVersion() == version);
+-	REQUIRE(rules.GetMemoSearch().GetState(root) == MemoState::OPTIMIZED);
+-	REQUIRE(rules.GetMemoSearch().GetState(common) == MemoState::OPTIMIZED);
++	REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
++	REQUIRE(engine.GetMemoState(common) == MemoState::OPTIMIZED);
+ 	REQUIRE(engine.Optimize(root, required).best == result.best);
+ 	REQUIRE(budget.GetConsumedWork() == used);
+ 	REQUIRE(engine.GetJobEvents().size() == events);
+ 	con.Rollback();
+ }
++
++namespace {
++class SessionFrameworkProvider : public FrameworkProvider {
++public:
++	explicit SessionFrameworkProvider(const Memo &memo) : FrameworkProvider(memo) {
++	}
++	idx_t GetVersion() const override {
++		version_reads++;
++		return FrameworkProvider::GetVersion();
++	}
++	mutable idx_t version_reads = 0;
++};
++} // namespace
++
++TEST_CASE("CBO rule services outlive engines without retaining physical providers", "[cbo][cbo_review_r4]") {
++	const auto invalid = GENERATE(false, true);
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	SearchBudget budget(*con.context, 100000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	NativeRuleRegistry registry;
++	NativeRuleDefinition observe;
++	observe.name = "session_epoch_observer";
++	observe.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN);
++	observe.legal = [](const MemoBinding &, NativeRuleContext &) {
++		return false;
++	};
++	observe.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
++	};
++	registry.RegisterRule(std::move(observe));
++	NativeRuleSearch rules(optimizer, memo, budget, registry);
++	SessionFrameworkProvider first(memo);
++	first.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 1)};
++	first.seeds = {1};
++	if (invalid) {
++		REQUIRE_THROWS_WITH(SearchEngine(memo, statistics, budget, first, true, 0, &rules),
++		                    Catch::Contains("context limit"));
++	} else {
++		SearchEngine engine(memo, statistics, budget, first, true, 100000, &rules);
++		auto result = engine.Optimize(root, FrameworkRequest());
++		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++		REQUIRE(result.best->implementation == ImplementationId(1));
++	}
++	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
++	auto reads = first.version_reads;
++	auto triggers = rules.GetRuleTriggers().size();
++	REQUIRE(rules.Explore(root) == SchedulerResult::COMPLETED);
++	CHECK(first.version_reads == reads);
++	REQUIRE(rules.GetRuleTriggers().size() > triggers);
++	SessionFrameworkProvider next(memo);
++	next.version = 1;
++	next.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 2, 1)};
++	next.seeds = {2};
++	auto run_next = [&]() {
++		SearchEngine engine(memo, statistics, budget, next, true, 100000, &rules);
++		auto result = engine.Optimize(root, FrameworkRequest());
++		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++		REQUIRE(result.best->implementation == ImplementationId(2));
++	};
++	REQUIRE_NOTHROW(run_next());
++	con.Rollback();
++}
++
++TEST_CASE("CBO engine rejects rule services from another memo or budget before work", "[cbo][cbo_review_r4]") {
++	const auto other_memo = GENERATE(false, true);
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	Memo foreign;
++	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
++	auto foreign_root = foreign.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
++	SearchBudget budget(*con.context, 10000);
++	SearchBudget foreign_budget(*con.context, 10000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	SessionFrameworkProvider provider(memo);
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	NativeRuleRegistry registry;
++	NativeRuleSearch rules(optimizer, other_memo ? foreign : memo, other_memo ? budget : foreign_budget, registry);
++	auto version = memo.GetVersion();
++	auto foreign_version = foreign.GetVersion();
++	auto mandatory = budget.GetMandatoryWorkCount();
++	auto foreign_mandatory = foreign_budget.GetMandatoryWorkCount();
++	CHECK_THROWS_WITH(SearchEngine(memo, statistics, budget, provider, true, 100000, &rules),
++	                  Catch::Contains("session"));
++	CHECK(provider.version_reads == 0);
++	CHECK(budget.GetConsumedWork() == 0);
++	CHECK(budget.GetMandatoryWorkCount() == mandatory);
++	CHECK(foreign_budget.GetConsumedWork() == 0);
++	CHECK(foreign_budget.GetMandatoryWorkCount() == foreign_mandatory);
++	CHECK(memo.GetVersion() == version);
++	CHECK(foreign.GetVersion() == foreign_version);
++	CHECK(memo.GetOptimizationContextCount(root) == 0);
++	CHECK(foreign.GetOptimizationContextCount(foreign_root) == 0);
++	con.Rollback();
++}

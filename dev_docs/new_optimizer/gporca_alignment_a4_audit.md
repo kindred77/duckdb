@@ -12,7 +12,7 @@
 | 2：实际 FSM 和 typed Job | Memo 的 Group/GroupExpression 按会话与逻辑版本拥有生命周期；Main → GroupOptimization → GroupImplementation → GroupExploration，经 expression/transform Job 完成子组及自身工作。优化 Job 分别持有级别和固定子选择组合状态。 | 指定表达式根的匹配 RED、子先于自身的闭包 RED、优先级 LOW/HIGH 顺序 RED、实际依赖等待/恢复、属性失败无 SelfOptimized、生命周期/共享任务审计均已验证；见 [优化 Job](acceptance/artifacts/alignment/a4_optimization_jobs_v1/result.json)与[生命周期审计](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。技术门通过。 |
 | 3：首条 Scan/Filter/Project/Join + Sort 路径 | CostBasedOptimizer 直接使用 SearchEngine 的统一 Main/Job；物理模板入同一 Memo，按请求准备固定配方；NativePlanSelection 沿 winner 的 children 抽取，NativePhysicalPlanBuilder 构造所选算法。 | [组合执行](acceptance/artifacts/alignment/a4_first_native_path_v1/result.json)在 0/200000 两档预算验证实际 Scan2、Filter、Project、Join、Sort。每个固定物理根在所有搜索对象销毁后执行三次，逐格比较重复、NULL、名称、类型；另有实际 Join winner 算法及 Sort enforcer 构造测试。技术门通过。 |
 | 4：恢复、级别、阶段、预算、取消和清理 | SearchScheduler 拥有 Job 与依赖，单队列共享 SearchBudget。Engine 冻结阶段列表、记录阶段结果、选择当前版本有效 winner；无预算重置。选定 CostContext 不可变。 | [阶段序列](acceptance/artifacts/alignment/a4_stage_sequence_v1/result.json)的实际阶段结果、预算停止和调用者列表变动均有 RED→GREEN；[阶段边界](acceptance/artifacts/alignment/a4_stage_boundaries_v1/result.json)覆盖延迟到第二阶段的真实 Memo 变换、root ID 复用、吞掉重入异常及成本准备后取消。旧控制删除见下表。技术门通过。 |
-| 5：最终审计、独立 review、提交/push | 本表核对主计划、A0 状态合同和每个技术门；各完成切片已经独立提交，最后 review 针对整个 A0–A4 范围。 | 当前完整 CBO 501/501，0 跳过；源码/运行身份及工作区保留证据如下。独立 reviewer 的结论及重要问题修复仍待完成，**本项未完成**。 |
+| 5：最终审计、独立 review、提交/push | 本表核对主计划、A0 状态合同和每个技术门；各完成切片已经独立提交，最后 review 针对整个 A0–A4 范围。 | 当前完整 CBO 501/501，0 跳过；源码/运行身份及工作区保留证据如下。独立 review 已完成，剩余重要问题修复仍待完成，**本项未完成**。 |
 
 ## 生命周期与异常门
 
@@ -39,7 +39,7 @@
 
 review 前基线[构建](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/build_result.json)和[完整 CBO](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/cbo/tests.log)：501/501，0 失败、0 跳过，117 秒；生命周期专项 3/3。当前生成构建使用 C++17，无 sanitizer；构建 `-j1`、测试单 worker、两 CPU affinity，并由既有温控驱动保护。66 个源码/构建输入及 7 个运行文件在测试前后身份一致，见[结果](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。
 
-review 修复中的最新验证为 [R3 完整 CBO 503/503](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/cbo/tests.log)，0 跳过、113 秒；R3 与 R7 已关闭，其余五项 Important 仍阻断 A4，详见 [review 记录](gporca_alignment_a4_review.md)。
+review 修复中的最新验证为 [R4 完整 CBO 505/505](acceptance/artifacts/alignment/a4_review_fixes_v1/r4/green/cbo/tests.log)，0 跳过、117 秒；R3、R4 与 R7 已关闭，其余四项 Important 仍阻断 A4，详见 [review 记录](gporca_alignment_a4_review.md)。
 
 原有 41 路径工作保持：公共 `table_function.hpp` 的原有未提交 diff 与[合并前记录](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/preservation.json)相同，其余 40 路径字节指纹相同。没有 reset、stash、强推或另建 worktree，完成切片仅显式暂存本任务路径。
 

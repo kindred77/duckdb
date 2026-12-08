@@ -262,13 +262,19 @@ struct SearchEngine::State {
 	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum, optional_ptr<NativeRuleSearch> rules,
 	      bool collect_trace)
 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
-	      maximum(maximum), requests(memo),
-	      owned_jobs(rules ? nullptr : make_uniq<MemoSearch>(memo, budget, nullptr, &implementations)),
-	      jobs(rules ? rules->GetMemoSearch() : *owned_jobs), collect_trace(collect_trace) {
-		jobs.SetImplementations(implementations);
+	      maximum(ValidateSession(memo, budget, maximum, rules)), requests(memo),
+	      jobs(memo, budget, rules, &implementations), collect_trace(collect_trace) {
+	}
+
+	static idx_t ValidateSession(const Memo &memo, const SearchBudget &budget, idx_t maximum,
+	                             optional_ptr<NativeRuleSearch> rules) {
 		if (!maximum || maximum > 100000) {
 			throw InvalidInputException("CBO context limit must be between 1 and 100000");
 		}
+		if (rules) {
+			rules->ValidateSession(memo, budget);
+		}
+		return maximum;
 	}
 	Memo &memo;
 	NativeStatisticsProvider &statistics;
@@ -290,8 +296,7 @@ struct SearchEngine::State {
 	vector<unique_ptr<OptimizationContext>> contexts;
 	unordered_map<idx_t, SearchTaskId> context_tasks;
 	MemoRequestRegistry requests;
-	unique_ptr<MemoSearch> owned_jobs;
-	MemoSearch &jobs;
+	MemoSearch jobs;
 	bool collect_trace;
 	vector<SearchEvent> events;
 	struct RootRequest {
@@ -1352,6 +1357,10 @@ const OptimizationContext &SearchEngine::GetOptimizationContext(OptimizationCont
 		throw InternalException("Optimization context ID does not belong to this search");
 	}
 	return *state->contexts[id.index];
+}
+
+MemoState SearchEngine::GetMemoState(GroupId group) const {
+	return state->jobs.GetState(group);
 }
 
 const vector<SearchEvent> &SearchEngine::GetJobEvents() const {

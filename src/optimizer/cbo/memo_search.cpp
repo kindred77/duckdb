@@ -386,12 +386,6 @@ MemoSearch::MemoSearch(Memo &memo, SearchBudget &budget, optional_ptr<NativeRule
     : state(make_uniq<State>(memo, budget, rules, implementations)) {
 }
 MemoSearch::~MemoSearch() = default;
-void MemoSearch::SetImplementations(PhysicalCandidateProvider &implementations) {
-	if (state->implementations && state->implementations.get() != &implementations) {
-		throw InternalException("Cannot replace a Memo physical factory");
-	}
-	state->implementations = implementations;
-}
 void MemoSearch::Prepare(idx_t stage) {
 	auto enabled = state->rules ? state->rules->GetEnabledExplorationRules() : vector<bool>();
 	auto version = state->implementations ? optional<idx_t>(state->implementations->GetVersion()) : nullopt;

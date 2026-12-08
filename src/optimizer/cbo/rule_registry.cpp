@@ -206,6 +206,15 @@ vector<bool> NativeRuleSearch::GetEnabledExplorationRules() const {
 	return enabled;
 }
 
+void NativeRuleSearch::ValidateSession(const Memo &session_memo, const SearchBudget &session_budget) const {
+	if (&memo != &session_memo || &budget != &session_budget) {
+		throw InvalidInputException("Native rule search belongs to another CBO session");
+	}
+	if (failed || running || applying) {
+		throw InternalException("Native rule search session is unavailable");
+	}
+}
+
 MemoSearch &NativeRuleSearch::GetMemoSearch() {
 	return *jobs;
 }
