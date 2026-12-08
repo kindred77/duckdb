@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -8,6 +9,10 @@ namespace dbserver {
 namespace proto {
 
 constexpr uint32_t kMaxPayloadPerFrame = 0xFFFFFF;
+
+constexpr size_t LenencIntSize(uint64_t value) {
+	return value < 251 ? 1 : value <= 0xffff ? 3 : value <= 0xffffff ? 4 : 9;
+}
 
 struct PacketHeader {
 	uint32_t length = 0; // 本帧 payload 长度（不含 4 字节头）

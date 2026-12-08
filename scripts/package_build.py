@@ -245,7 +245,9 @@ def copy_package_licenses(target_dir, source_files):
 
     components = set()
     for source in source_files:
-        parts = os.path.normpath(os.path.relpath(source)).split(os.path.sep)
+        # Normalize both sides: Windows may expose the working directory through
+        # an 8.3 alias while an absolute input resolves to its long spelling.
+        parts = os.path.normpath(os.path.relpath(os.path.realpath(source), os.path.realpath(os.curdir))).split(os.path.sep)
         if len(parts) >= 3 and parts[0] == 'third_party':
             components.add(os.path.join(parts[0], parts[1]))
     for component in sorted(components):

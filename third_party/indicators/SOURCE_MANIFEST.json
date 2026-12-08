@@ -1,0 +1,29 @@
+{
+  "source_repository": "git@github.com:kindred77/indicators.git",
+  "source_commit": "f2a0783140ab90ca0a8f01bf92c0adaaa5e9fa4e",
+  "selected_source_sha256": {
+    "include/indicators/block_progress_bar.hpp": "49a49e5f6c328d9b1e9db7e15ed3bdd0d3f0622dc852e010d03885a74726c377",
+    "include/indicators/color.hpp": "35c2b90601f4de3f57bea9208e80b9c2ccc94014d5c54b72e21af76f22cab42c",
+    "include/indicators/cursor_control.hpp": "2cd95d8569b9e114bf286c1d9d4ab2769126a4aa88855cb9547aae7295401f5c",
+    "include/indicators/cursor_movement.hpp": "bea6ad93f6fdc31418a21cd356989d25c23e8adbf362195f42d7e72b31901fdc",
+    "include/indicators/display_width.hpp": "16e7a4b829058b127caa7f1070ba9ad289d020485e26c5c994d073e405f5b752",
+    "include/indicators/dynamic_progress.hpp": "4750141e163488f30792dfd7857a15bf318b49a3b0345987b7c4e64c73495e15",
+    "include/indicators/font_style.hpp": "2ef541fe501d22a37effb53d93d29d56dfddf51a096453e52ea21a4860f51e63",
+    "include/indicators/indeterminate_progress_bar.hpp": "cf89d38f762dfda2995242b14d26d08ab4c69f74aaa8585f12db50ad48b44e3b",
+    "include/indicators/multi_progress.hpp": "735b3778a0ce3d0ba8967787cfbcf702561b71c943ac6b807458e11f33617ae9",
+    "include/indicators/progress_bar.hpp": "51ebff76cb22273b3eb19c53a8e6fc4ea7d4ebfed4a828c77960278290aa280f",
+    "include/indicators/progress_spinner.hpp": "d29de97a08742293da628a3a7d88b18d850f74f872fd0e20b4cd9b0a937e75e6",
+    "include/indicators/progress_type.hpp": "b46eaf7685f79015f319618bdb89c08bb18023191f0519fec2c1f3aa0e461bef",
+    "include/indicators/setting.hpp": "31369361651441541a0843e455f908de15982fedcb736d332975450cca8e813e",
+    "include/indicators/termcolor.hpp": "1ac367560ac278681cf0bf3ac229368f88014f885c888f3d5f661c7c2f382c0f",
+    "include/indicators/terminal_size.hpp": "ac1bb35f6caf3af3075a68ff4b7abacfd361b23a77c1688d12fcc0f38b5e61f2",
+    "include/indicators/details/stream_helper.hpp": "64a5f72c637c0ec67e69c721c939669bfde68de8f947ded8f44a729cf9edf6c0",
+    "LICENSE": "4b74165dd5e1d7017a60999169029cb2cf54edc657ab4c447b362a7bb7cff47a",
+    "LICENSE.termcolor": "13e22bde5eb1dd9f3a1064a5ecd3eb0aff4cdd573a1969e40b47d5e6a5ead263"
+  },
+  "local_changes": [
+    "minimal scoped CMakeLists.txt instead of upstream project/package/install configuration",
+    "local .gitattributes preserves snapshot bytes across Git checkouts"
+  ],
+  "source_changes": []
+}

@@ -4,8 +4,37 @@
 #include "socket_pair.hpp"
 #include <future>
 #include <limits>
+#include <thread>
 
 using namespace dbserver::proto;
+
+TEST_CASE("MySQL socket timeout is an error distinct from peer EOF", "[mysql_wire]") {
+	mysql_test::SocketPair pair;
+	pair.server.SetTimeouts(20, 1000);
+	char byte;
+	REQUIRE_THROWS_AS(pair.server.Read(&byte, 1), std::system_error);
+}
+
+TEST_CASE("MySQL socket shutdown releases an idle reader before owner close", "[mysql_wire]") {
+	mysql_test::SocketPair pair;
+	pair.server.SetTimeouts(0, 1000);
+	auto reading = std::async(std::launch::async, [&] {
+		try {
+			char byte;
+			return pair.server.Read(&byte, 1) == 0;
+		} catch (const std::system_error &) {
+			return true;
+		}
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	pair.server.Shutdown();
+	auto state = reading.wait_for(std::chrono::milliseconds(500));
+	if (state != std::future_status::ready) {
+		pair.client.Close(); // Always unblock the fixture before a failing assertion unwinds its future.
+	}
+	REQUIRE(reading.get());
+	REQUIRE(state == std::future_status::ready);
+}
 
 TEST_CASE("MySQL cumulative frame limit is safe above UINT32_MAX", "[mysql_wire]") {
 	uint64_t accumulated = std::numeric_limits<uint32_t>::max();

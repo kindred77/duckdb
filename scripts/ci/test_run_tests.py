@@ -3945,5 +3945,22 @@ For more information, see https://duckdb.org/docs/current/dev/internal_errors
         self.assertIn("❌ ran tests: ", proc.stdout)
 
 
+@unittest.skipUnless(sys.platform == "win32", "native Windows process memory API")
+class WindowsResidentMemoryTest(unittest.TestCase):
+    def test_live_process_rss_tracks_resident_pages(self):
+        before = run_tests.get_process_rss_bytes(os.getpid())
+        self.assertIsInstance(before, int)
+        self.assertGreater(before, 0)
+        allocation = bytearray(16 * 1024 * 1024)
+        for offset in range(0, len(allocation), 4096):
+            allocation[offset] = 1
+        after = run_tests.get_process_rss_bytes(os.getpid())
+        self.assertIsInstance(after, int)
+        self.assertGreater(after, before + len(allocation) // 2)
+
+    def test_invalid_process_has_no_rss_sample(self):
+        self.assertIsNone(run_tests.get_process_rss_bytes(0))
+
+
 if __name__ == "__main__":
     unittest.main()

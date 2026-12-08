@@ -1,6 +1,7 @@
 #include "common/proto/MySqlFrames.h"
 #include "common/proto/MySqlPacket.h"
 #include <algorithm>
+#include <system_error>
 
 namespace dbserver::proto {
 namespace {
@@ -10,7 +11,8 @@ void ReadExact(net::Socket &socket, void *buffer, size_t size) {
 	while (read < size) {
 		auto count = socket.Read(bytes + read, size - read);
 		if (!count) {
-			throw std::runtime_error("peer closed during MySQL packet");
+			throw std::system_error(std::make_error_code(std::errc::connection_reset),
+			                        "peer closed during MySQL packet");
 		}
 		read += count;
 	}
@@ -23,6 +25,12 @@ bool FramePayloadFits(uint64_t accumulated, uint32_t frame_length, uint64_t limi
 
 std::vector<uint8_t> FrameReader::Read(uint8_t &sequence) {
 	std::vector<uint8_t> payload;
+	Read(sequence, payload);
+	return payload;
+}
+
+void FrameReader::Read(uint8_t &sequence, std::vector<uint8_t> &payload) {
+	payload.clear();
 	while (true) {
 		uint8_t header[4];
 		ReadExact(socket, header, sizeof(header));
@@ -42,7 +50,7 @@ std::vector<uint8_t> FrameReader::Read(uint8_t &sequence) {
 			ReadExact(socket, payload.data() + old_size, parsed.length);
 		}
 		if (parsed.length < kMaxPayloadPerFrame) {
-			return payload;
+			return;
 		}
 	}
 }

@@ -137,12 +137,13 @@ bool ReadNulString(const std::vector<uint8_t> &data, size_t *offset, std::string
 }
 
 void AppendLenencInt(uint64_t value, std::vector<uint8_t> *out) {
-	if (value < 251) {
+	auto size = LenencIntSize(value);
+	if (size == 1) {
 		out->push_back(static_cast<uint8_t>(value));
-	} else if (value <= 0xFFFF) {
+	} else if (size == 3) {
 		out->push_back(0xFC);
 		AppendUint16LE(static_cast<uint16_t>(value), out);
-	} else if (value <= 0xFFFFFF) {
+	} else if (size == 4) {
 		out->push_back(0xFD);
 		out->push_back(static_cast<uint8_t>(value & 0xFF));
 		out->push_back(static_cast<uint8_t>((value >> 8) & 0xFF));

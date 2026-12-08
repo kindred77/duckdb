@@ -1,6 +1,6 @@
 # MySQL程序与终端迁移实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or the user-selected superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or the user-selected superpowers:subagent-driven-development. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 得到能通过原MySQL线协议访问当前原生DuckDB的dbserver/dbclient，流式、会话和终端行为正确。
 
@@ -50,9 +50,9 @@
 
 **Interfaces:** `MySqlServer(DuckDB &, ServerOptions)::Start()/Stop()/BoundPort()`；测试绑定loopback端口0；SessionRegistry持`connection_id`和`query_generation`，控制操作验证用户/当前generation；engine由P2提供，不带旧Engine/远程exchange/Raft。
 
-- [ ] 写`[mysql_server]`真实loopback测试：握手/认证/错误凭据、QUERY/PING/INIT_DB、USE/DATABASE、autocommit/BEGIN/COMMIT/ROLLBACK、双会话隔离、多结果/后部错误、KILL后同连接复用、陈旧generation拒绝、server timeout、断连rollback、慢读者期间另会话可查询；每个测试设有界等待并在失败时join/cleanup。
-- [ ] 运行RED；重构main/dispatcher/registry接P1/P2，能力位只发布已实现合同；USE/SET兼容结构化处理不吞任意SQL；可取消任务不在信号handler做I/O；读取状态位来自真实Connection。
-- [ ] 构建dbserver及bundle，执行`[mysql_server]`与P1/P2控制；检查取消后无悬挂会话/thread，慢客户端内存有界。显式提交P3。
+- [x] 写`[mysql_server]`真实loopback测试：握手/认证/错误凭据、QUERY/PING/INIT_DB、USE/DATABASE、autocommit/BEGIN/COMMIT/ROLLBACK、双会话隔离、多结果/后部错误、KILL后同连接复用、陈旧generation拒绝、server timeout、断连rollback、慢读者期间另会话可查询；每个测试设有界等待并在失败时join/cleanup。
+- [x] 运行RED；重构main/dispatcher/registry接P1/P2，能力位只发布已实现合同；USE/SET兼容结构化处理不吞任意SQL；可取消任务不在信号handler做I/O；读取状态位来自真实Connection。
+- [x] 构建dbserver及bundle，执行`[mysql_server]`与P1/P2控制；检查取消后无悬挂会话/thread，慢客户端内存有界。显式提交P3。
 
 ### P4：vendor和dbclient终端闭环
 
@@ -60,9 +60,9 @@
 
 **Interfaces:** 保留`dbclient::session::ResultConsumer`有界批次/Discard/Abort合同及`MySqlConnection`窄接口；repl/打印不依赖duckdb_static。QueryMonitor通过P3控制连接取得真实进度/取消，未知总量indeterminate。
 
-- [ ] 冻结vendor来源commit、源码文件哈希和完整许可（replxx不能照旧README误写MIT）；精简CMake目标级配置，不全局改BUILD_SHARED_LIBS/CRT/安装导出；旧Git/示例/build不迁。
-- [ ] 写`[mysql_client]`与`[mysql_terminal]`：多结果/Discard排空/Abort、CSV/TSV精确NULL/引号/换行、table有界采样、NO_COLOR及非TTY无ANSI、stdout仅结果、SQL累积/粘贴/UTF-8/密码无历史；先RED再迁移修复。真实TTY验收与无终端测试分开。
-- [ ] 迁入现有客户端源，移除旧测试driver/参数和路径；针对P3服务端跑真实查询、超时/Ctrl-C等价控制链及同连接重用。不复制ConPTY/Python工具；必要当前平台人工终端检查记录未测边界。
-- [ ] 使用现有bundle执行P1—P4定向，复用当前许可打包测试；核实dbclient不链接服务端引擎，编译dbserver/dbclient和新bundle，README命令实际可用，显式提交P4。
+- [x] 冻结vendor来源commit、源码文件哈希和完整许可（replxx不能照旧README误写MIT）；精简CMake目标级配置，不全局改BUILD_SHARED_LIBS/CRT/安装导出；旧Git/示例/build不迁。
+- [x] 写`[mysql_client]`与`[mysql_terminal]`：多结果/Discard排空/Abort、CSV/TSV精确NULL/引号/换行、table有界采样、NO_COLOR及非TTY无ANSI、stdout仅结果、SQL累积/粘贴/UTF-8/密码无历史；先RED再迁移修复。真实TTY验收与无终端测试分开。
+- [x] 迁入现有客户端源，移除旧测试driver/参数和路径；针对P3服务端跑真实查询、超时/Ctrl-C等价控制链及同连接重用。不复制ConPTY/Python工具；必要当前平台人工终端检查记录未测边界。
+- [x] 使用现有bundle执行P1—P4定向，复用当前许可打包测试；核实dbclient不链接服务端引擎，编译dbserver/dbclient和新bundle，README命令实际可用，显式提交P4。
 
 本子计划退出：原生DuckDB backend已可独立提供MySQL程序服务，以上核心协议/会话/流式门有证据；这不代替存储子计划或Linux真实平台验收。

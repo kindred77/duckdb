@@ -1,6 +1,6 @@
 # yihudb迁移总体实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans for Native execution, or superpowers:subagent-driven-development only if the user selects it. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans for Native execution, or superpowers:subagent-driven-development only if the user selects it. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 迁移并重构规范、MySQL程序与依赖、Base文件/Delta RocksDB后端，实现当前DuckDB原生SQL、DataChunk和同catalog事务闭环。
 
@@ -41,8 +41,8 @@
 
 - [x] 用户确认Native直接实施，并明确不用另开分支，在当前分支及时提交push；不再询问执行方式。
 - [x] 按用户要求使用当前普通checkout/分支cbo_20261204，不建worktree；严格限定目录/提交，发现他人变更核对，频繁fetch合入远端。
-- [ ] 核对实际HEAD、源a81b9c398、三个vendor snapshot、VS/Ninja/Python/CRT和D盘空间；记录源码候选清单及许可，禁止静默更新第三方来源。
-- [ ] 源码目录尚无build，不把旧记录称为当前baseline；建独立Release配置，先记录shell/test runner定向基线。遇已有CBO失败分清归属，不自动修其语义或要求全量回归。
+- [x] 核对实际HEAD、源a81b9c398、三个vendor snapshot、VS/Ninja/Python/CRT和D盘空间；记录源码候选清单及许可，禁止静默更新第三方来源。
+- [x] 源码目录尚无build，不把旧记录称为当前baseline；建独立Release配置，先记录shell/test runner定向基线。遇已有CBO失败分清归属，不自动修其语义或要求全量回归。
 
 ### 本分支当前测试入口事实
 
@@ -52,9 +52,9 @@ extension/extension_build_tools.cmake的duckdb_add_test_bundle接受SOURCES/LINK
 
 ### 进度、提交与完成
 
-- [ ] 每个任务完成自己的RED/实现/GREEN或范围匹配的文档检查，显式stage提交；不`git add .`，不纳入他人优化器变更。
-- [ ] 更新唯一主跟踪和验收证据；文档阶段不虚构性能/平台通过。程序与存储分别形成独立可运行成果，但总体目标保持。
-- [ ] 最终按设计§10逐项核验，补同族与原生/CBO控制、资源和恢复证据，独立整分支review；已证方向未落地不得偷偷关闭。
+- [x] 每个任务完成自己的RED/实现/GREEN或范围匹配的文档检查，显式stage提交；不`git add .`，不纳入他人优化器变更。
+- [x] 更新唯一主跟踪和验收证据；文档阶段不虚构性能/平台通过。程序与存储分别形成独立可运行成果，但总体目标保持。
+- [x] 最终按设计§10逐项核验，补同族与原生/CBO控制、资源和恢复证据，独立整分支review；已证方向未落地不得偷偷关闭。
 - [x] 用户已授权当前分支及时提交并push以尽早解决冲突；远端先fetch审查、同步后推送，不重置他人历史。
 
 当前活跃目标已由用户明确为“完成第1,2项，并完成验证”，对应最初请求的MySQL程序/终端依赖和开发规范迁移；存储子计划保留已确认设计，暂不作为本轮实现范围。完成当前目标不能把存储计划勾成完成。
