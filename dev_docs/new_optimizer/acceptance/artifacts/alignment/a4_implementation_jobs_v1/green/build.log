@@ -1,0 +1,58 @@
+[0/1] Re-running CMake...
+-- git hash 34109a026a, version v2.1.0-dev97444, extension folder 34109a026a
+-- Build workers: compile= link_release=2 link_non_release=2
+-- Extensions will be deployed to: /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/repository
+-- Load extension 'core_functions' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 34109a026a
+-- Load extension 'parquet' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 34109a026a
+-- Load extension 'json' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 34109a026a
+-- Load extension 'icu' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 34109a026a
+-- Load extension 'test' from '/home/kindred/mywork/projects/cpp/duckdb/extensions' @ 34109a026a
+-- Linked into DuckDB: extensions [core_functions, parquet, json, icu], capabilities [httplib, loadable_extensions, local_extension_repository]
+-- Extensions built but not linked: [test]
+-- DuckDB CLI Release architecture flags: -march=x86-64-v3 -mtune=generic
+-- Configuring done (3.2s)
+-- Generating done (0.2s)
+-- Build files have been written to: /home/kindred/mywork/projects/cpp/duckdb/build/reldebug
+[1/44] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+[2/44] Building CXX object src/optimizer/relation_statistics/CMakeFiles/duckdb_optimizer_relation_statistics.dir/ub_duckdb_optimizer_relation_statistics.cpp.o
+[3/44] Building CXX object src/function/table/version/CMakeFiles/duckdb_func_table_version.dir/ub_duckdb_func_table_version.cpp.o
+[4/44] Building CXX object src/common/CMakeFiles/duckdb_common.dir/ub_duckdb_common.cpp.o
+[5/44] Building CXX object src/main/CMakeFiles/duckdb_main.dir/ub_duckdb_main.cpp.o
+[6/44] Building CXX object extension/core_functions/CMakeFiles/core_functions_extension.dir/core_functions_extension.cpp.o
+[7/44] Building C object extension/core_functions/CMakeFiles/core_functions_extension.dir/__/__/codegen/link/core_functions_describe.c.o
+[8/44] Building CXX object extension/parquet/CMakeFiles/parquet_extension.dir/parquet_extension.cpp.o
+[9/44] Building C object extension/parquet/CMakeFiles/parquet_extension.dir/__/__/codegen/link/parquet_describe.c.o
+[10/44] Building CXX object extension/json/CMakeFiles/json_extension.dir/json_extension.cpp.o
+[11/44] Building C object extension/json/CMakeFiles/json_extension.dir/__/__/codegen/link/json_describe.c.o
+[12/44] Building CXX object extension/icu/CMakeFiles/icu_extension.dir/icu_extension.cpp.o
+[13/44] Building C object extension/icu/CMakeFiles/icu_extension.dir/__/__/codegen/link/icu_describe.c.o
+[14/44] Linking CXX static library src/libduckdb_static.a
+[15/44] Linking CXX static library extension/core_functions/libcore_functions_extension.a
+[16/44] Linking CXX static library extension/parquet/libparquet_extension.a
+[17/44] Linking CXX static library extension/json/libjson_extension.a
+[18/44] Linking CXX static library extension/icu/libicu_extension.a
+[19/44] Linking CXX shared library src/libduckdb.so
+[20/44] Building C object extension/test/CMakeFiles/test_extension.dir/__/__/codegen/link/test_describe.c.o
+[21/44] Linking CXX executable test/block_allocator_fault_injection
+[22/44] Linking CXX static library extension/test/libtest_extension.a
+[23/44] Building CXX object test/api/capi/v2/CMakeFiles/test_capi_v2_static_extension.dir/static_extension/cpp_api_static_demo.cpp.o
+[24/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o
+[25/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_scheduler.dir/ub_test_cbo_scheduler.cpp.o
+[26/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_rules.dir/ub_test_cbo_rules.cpp.o
+[27/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_candidate_plan.dir/ub_test_cbo_candidate_plan.cpp.o
+[28/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o
+[29/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_native_rules.dir/ub_test_cbo_native_rules.cpp.o
+[30/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_join_rules.dir/ub_test_cbo_join_rules.cpp.o
+[31/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_extraction.dir/ub_test_cbo_extraction.cpp.o
+[32/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_sql_driver.dir/ub_test_cbo_sql_driver.cpp.o
+[33/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o
+[34/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_cost_search.dir/ub_test_cbo_cost_search.cpp.o
+[35/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o
+[36/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_physical_candidates.dir/ub_test_cbo_physical_candidates.cpp.o
+[37/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_plan_selection.dir/ub_test_cbo_plan_selection.cpp.o
+[38/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[39/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_top_key_filter.dir/ub_test_cbo_top_key_filter.cpp.o
+[40/44] Building CXX object test/optimizer/CMakeFiles/test_cbo_client.dir/ub_test_cbo_client.cpp.o
+[41/44] Linking CXX shared library extension/test/test.duckdb_extension
+[42/44] Linking CXX executable duckdb
+[43/44] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension

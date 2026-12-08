@@ -1,3 +1,8 @@
+#include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
@@ -51,6 +56,7 @@ public:
 	idx_t enumerations = 0;
 	bool multiple_seed_alternatives = false;
 	std::function<void()> on_enumerate;
+	std::function<void()> on_templates;
 
 	idx_t GetVersion() const override {
 		return version;
@@ -89,16 +95,56 @@ public:
 		}
 		return result;
 	}
-	SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required, const SearchEnvironment &,
-	                                   SearchBudget &budget) override {
+	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression,
+	                                                       SearchBudget &budget) override {
+		if (on_templates) {
+			on_templates();
+		}
+		ImplementationTemplateBatch result;
+		for (auto &candidate : candidates) {
+			if (candidate.expression != expression || candidate.enforcer) {
+				continue;
+			}
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				result.complete = false;
+				break;
+			}
+			PhysicalExpressionDescriptor physical;
+			physical.origin = expression;
+			physical.implementation = candidate.physical_operator;
+			physical.implementation_version = version;
+			result.expressions.push_back({std::move(physical), candidate.children});
+		}
+		return result;
+	}
+	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+	                                      const SearchEnvironment &, SearchBudget &budget) override {
 		enumerations++;
 		if (on_enumerate) {
 			on_enumerate();
 		}
 		SearchCandidateBatch result;
+		auto &descriptor = memo.GetPhysicalExpression(physical);
+		for (auto candidate : candidates) {
+			if (candidate.enforcer || candidate.expression != descriptor.origin ||
+			    candidate.physical_operator != descriptor.implementation) {
+				continue;
+			}
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				result.complete = false;
+				break;
+			}
+			candidate.physical_expression = physical;
+			result.candidates.push_back(std::move(candidate));
+		}
+		return result;
+	}
+	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required, const SearchEnvironment &,
+	                                  SearchBudget &budget) override {
+		SearchCandidateBatch result;
 		for (auto &candidate : candidates) {
-			if (memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != group ||
-			    (candidate.enforcer && required.order.keys.empty())) {
+			if (!candidate.enforcer || required.order.keys.empty() ||
+			    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != group) {
 				continue;
 			}
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -2140,5 +2186,155 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 		retained_twenty = retained_twenty || expected == 20;
 	}
 	REQUIRE(retained_twenty);
+	con.Rollback();
+}
+
+TEST_CASE("CBO implementation closure precedes parent request preparation", "[cbo][cbo_implementation_jobs]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto child_expression = memo.GetRepresentativeExpressionId(child);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto parent = FrameworkLeaf(expression, 4, 1);
+	parent.children = {child};
+	parent.cost.operation = CostOperation::PROJECTION;
+	parent.cost.inputs = {CostRelation()};
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		return FrameworkRequest();
+	};
+	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6), parent};
+	provider.seeds = {1, 4};
+	bool preparation_saw_child_closure = true;
+	provider.on_enumerate = [&]() {
+		bool saw_second_implementation = false;
+		for (auto id : memo.GetGroupExpressions(child)) {
+			if (!memo.IsLogicalExpression(id)) {
+				saw_second_implementation |= memo.GetPhysicalExpression(id).implementation == PhysicalOperatorId(2);
+			}
+		}
+		preparation_saw_child_closure &= saw_second_implementation;
+	};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	REQUIRE(result.best->IsExecutable());
+	REQUIRE(preparation_saw_child_closure);
+	con.Rollback();
+}
+
+namespace {
+class ImplementationEpochProvider : public NativePhysicalCandidateProvider {
+public:
+	ImplementationEpochProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
+	                            bool exhaust)
+	    : NativePhysicalCandidateProvider(context, memo, statistics), memo(memo), initial_version(memo.GetVersion()),
+	      exhaust(exhaust) {
+	}
+	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression,
+	                                                       SearchBudget &budget) override {
+		if (exhaust && memo.GetVersion() != initial_version) {
+			while (budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			}
+		}
+		return NativePhysicalCandidateProvider::GetImplementationTemplates(expression, budget);
+	}
+
+private:
+	const Memo &memo;
+	idx_t initial_version;
+	bool exhaust;
+};
+} // namespace
+
+TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo][cbo_implementation_jobs]") {
+	const auto exhaust = GENERATE(false, true);
+	CAPTURE(exhaust);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	NativeRuleRegistry registry;
+	NativeRuleDefinition rule;
+	rule.name = "root_binding_alternative";
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	rule.legal = [root](const MemoBinding &binding, NativeRuleContext &context) {
+		return binding.group == root && context.memo.GetLogicalGroupExpressions(root).size() == 1;
+	};
+	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(99), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		plan->ResolveOperatorTypes();
+		emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot,
+		                   context.memo.GetChildGroups(binding.expression));
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	ImplementationEpochProvider provider(*con.context, memo, statistics, exhaust);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto initial = engine.CreateIncumbent(root, required);
+	REQUIRE(initial);
+	auto original_version = initial->key.statistics;
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == (exhaust ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::COMPLETED));
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	REQUIRE(result.best);
+	REQUIRE(result.best->IsExecutable());
+	REQUIRE(result.best->key.statistics == statistics.GetVersion());
+	REQUIRE_FALSE(result.best->key.statistics == original_version);
+	REQUIRE(initial->key.statistics == original_version);
+	REQUIRE(result.best->statistics->version == result.best->key.statistics);
+	REQUIRE(result.best->baseline_statistics->version == result.best->key.statistics);
+	if (!exhaust) {
+		REQUIRE(rules.GetMemoSearch().GetState(root) >= MemoState::IMPLEMENTED);
+		auto used = budget.GetConsumedWork();
+		auto repeated = engine.Optimize(root, required);
+		REQUIRE(repeated.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(budget.GetConsumedWork() == used);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO implementation rejects physical factory changes during its closure", "[cbo][cbo_implementation_jobs]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	provider.seeds = {1};
+	provider.on_templates = [&]() {
+		provider.version++;
+	};
+	SearchEngine engine(memo, statistics, budget, provider);
+	REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest()));
+	REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest()));
 	con.Rollback();
 }

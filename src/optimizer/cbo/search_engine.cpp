@@ -1,4 +1,6 @@
 #include "duckdb/optimizer/cbo/search_engine.hpp"
+#include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/unordered_set.hpp"
 
@@ -282,9 +284,12 @@ struct SearchEngine::State {
 	};
 
 	State(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
-	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum)
+	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum, optional_ptr<NativeRuleSearch> rules)
 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
-	      maximum(maximum), requests(memo) {
+	      maximum(maximum), requests(memo),
+	      owned_jobs(rules ? nullptr : make_uniq<MemoSearch>(memo, budget, nullptr, &implementations)),
+	      jobs(rules ? rules->GetMemoSearch() : *owned_jobs) {
+		jobs.SetImplementations(implementations);
 		if (!maximum || maximum > 100000) {
 			throw InvalidInputException("CBO context limit must be between 1 and 100000");
 		}
@@ -306,6 +311,18 @@ struct SearchEngine::State {
 	idx_t frontier_comparisons = 0;
 	vector<unique_ptr<Context>> contexts;
 	MemoRequestRegistry requests;
+	unique_ptr<MemoSearch> owned_jobs;
+	MemoSearch &jobs;
+	struct RootRequest {
+		GroupId group;
+		RequiredProperties required;
+		SearchEnvironment environment;
+		SearchStageId stage;
+		OptimizationInputs inputs;
+	};
+	optional<RootRequest> root_request;
+	OptimizationContextId root_context;
+	bool optimization_started = false;
 	unique_ptr<SearchScheduler> scheduler;
 
 	void CheckStable() {
@@ -330,6 +347,60 @@ struct SearchEngine::State {
 			implementation_version = provider_version;
 		}
 	}
+
+	void RefreshRoot() {
+		auto version = statistics.GetVersion();
+		auto provider_version = implementations.GetVersion();
+		if (!statistics_version || !(version == *statistics_version) || provider_version != implementation_version) {
+			if (optimization_started || (statistics_version && version.memo == statistics_version->memo)) {
+				throw InternalException("Inputs changed during CBO search");
+			}
+			requests.Clear();
+			contexts.clear();
+			statistics_version = version;
+			implementation_version = provider_version;
+		}
+		auto &request = *root_request;
+		root_context = *GetContext(
+		    MakeKey(request.group, request.required, request.environment, request.stage, request.inputs), true);
+		Seed(root_context, true);
+		if (contexts[root_context.index]->state != OptimizationContextState::OPTIMIZED) {
+			contexts[root_context.index]->state = OptimizationContextState::OPTIMIZING;
+		}
+	}
+
+	class MainJob final : public SearchJob {
+	public:
+		explicit MainJob(State &search) : search(search) {
+		}
+		SearchJobResult Execute() override {
+			if (!implementation_scheduled) {
+				auto task = search.jobs.ScheduleImplementation(*search.scheduler, search.root_request->group);
+				if (!search.scheduler->AddDependency(GetTaskId(), task)) {
+					return SearchJobResult::YIELD;
+				}
+				implementation_scheduled = true;
+				return SearchJobResult::YIELD;
+			}
+			if (!optimization_scheduled) {
+				search.RefreshRoot();
+				search.optimization_started = true;
+				auto task = search.EnsureContextTask(search.root_context);
+				if (!search.scheduler->AddDependency(GetTaskId(), task)) {
+					return SearchJobResult::YIELD;
+				}
+				optimization_scheduled = true;
+				return SearchJobResult::YIELD;
+			}
+			search.CheckStable();
+			return SearchJobResult::COMPLETED;
+		}
+
+	private:
+		State &search;
+		bool implementation_scheduled = false;
+		bool optimization_scheduled = false;
+	};
 
 	void ValidateStatisticsSnapshot(const shared_ptr<const NativeStatisticsSnapshot> &snapshot) {
 		budget.RecordMandatoryWork();
@@ -936,8 +1007,41 @@ struct SearchEngine::State {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return false;
 			}
-			auto batch =
-			    implementations.GetCandidates(context.key.group, context.key.required, context.key.environment, budget);
+			SearchCandidateBatch batch;
+			for (auto physical : memo.GetGroupExpressions(context.key.group)) {
+				if (memo.IsLogicalExpression(physical)) {
+					continue;
+				}
+				auto &descriptor = memo.GetPhysicalExpression(physical);
+				if (descriptor.enforcer || descriptor.implementation_version != context.key.implementations) {
+					continue;
+				}
+				auto prepared =
+				    implementations.PrepareCandidate(physical, context.key.required, context.key.environment, budget);
+				for (auto &candidate : prepared.candidates) {
+					if (candidate.physical_expression != physical || candidate.expression != descriptor.origin ||
+					    candidate.physical_operator != descriptor.implementation ||
+					    candidate.children != memo.GetChildGroups(physical)) {
+						throw InternalException("Prepared CBO candidate differs from its implementation template");
+					}
+					batch.candidates.push_back(std::move(candidate));
+				}
+				if (!prepared.complete) {
+					batch.complete = false;
+					break;
+				}
+			}
+			if (batch.complete) {
+				auto enforcers = implementations.GetEnforcers(context.key.group, context.key.required,
+				                                              context.key.environment, budget);
+				for (auto &candidate : enforcers.candidates) {
+					if (!candidate.enforcer) {
+						throw InternalException("CBO enforcer factory returned a regular implementation");
+					}
+					batch.candidates.push_back(std::move(candidate));
+				}
+				batch.complete = enforcers.complete;
+			}
 			CheckStable();
 			if (batch.candidates.size() > 100000) {
 				throw InvalidInputException("CBO implementation candidate limit exceeded");
@@ -960,7 +1064,7 @@ struct SearchEngine::State {
 						throw InternalException("Duplicate CBO implementation candidate");
 					}
 				}
-				if (!RegisterPhysicalExpression(context, candidate, false)) {
+				if (candidate.enforcer && !RegisterPhysicalExpression(context, candidate, false)) {
 					return false;
 				}
 				auto evaluation = make_uniq<Evaluation>();
@@ -1011,8 +1115,9 @@ struct SearchEngine::State {
 };
 
 SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
-                           PhysicalCandidateProvider &implementations, bool enable_pruning, idx_t maximum_contexts)
-    : state(make_uniq<State>(memo, statistics, budget, implementations, enable_pruning, maximum_contexts)) {
+                           PhysicalCandidateProvider &implementations, bool enable_pruning, idx_t maximum_contexts,
+                           optional_ptr<NativeRuleSearch> rules)
+    : state(make_uniq<State>(memo, statistics, budget, implementations, enable_pruning, maximum_contexts, rules)) {
 }
 
 SearchEngine::~SearchEngine() = default;
@@ -1034,23 +1139,33 @@ shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, Requi
 SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment,
                                     SearchStageId stage, OptimizationInputs inputs) {
 	try {
-		auto id = state->Begin(group, std::move(required), environment, stage, std::move(inputs));
-		auto &context = *state->contexts[id.index];
-		if (context.state != OptimizationContextState::OPTIMIZED) {
+		state->jobs.Prepare(stage.index);
+		auto id = state->Begin(group, required, environment, stage, inputs);
+		state->root_request = State::RootRequest {group, std::move(required), environment, stage, std::move(inputs)};
+		state->root_context = id;
+		state->optimization_started = false;
+		if (state->contexts[id.index]->state != OptimizationContextState::OPTIMIZED ||
+		    state->jobs.GetState(group) != MemoState::IMPLEMENTED) {
+			state->contexts[id.index]->state = OptimizationContextState::OPTIMIZING;
 			state->scheduler = make_uniq<SearchScheduler>(state->budget);
 			state->run++;
-			state->EnsureContextTask(id);
+			state->scheduler->ScheduleJob({SearchTaskType::MAIN, 0, 0, state->run}, make_uniq<State::MainJob>(*state));
 			auto result = state->scheduler->ExecuteTasks();
 			if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+				if (!state->optimization_started) {
+					state->RefreshRoot();
+				}
+				auto best = state->contexts[state->root_context.index]->best;
 				state->running = false;
-				return {context.best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN,
-				        context.best};
+				return {best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN, std::move(best)};
 			}
 		}
 		state->CheckStable();
+		auto best = state->contexts[state->root_context.index]->best;
 		state->running = false;
-		return {context.best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, context.best};
+		return {best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, std::move(best)};
 	} catch (...) {
+		state->jobs.Clear();
 		state->failed = true;
 		state->running = false;
 		throw;

@@ -1,0 +1,45 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_implementation_jobs]'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO implementation rejects physical factory changes during its closure
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2337
+    [90m2334[0m          provider.version++;
+    [90m2335[0m      };
+    [90m2336[0m      SearchEngine engine(memo, statistics, budget, provider);
+  [31m>[0m [90m2337[0m      REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest()));
+    [90m2338[0m      REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest()));
+    [90m2339[0m      con.Rollback();
+    [90m2340[0m  }
+engine.Optimize(root, FrameworkRequest())
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO main job rebinds native root statistics after exploration
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2317
+    [90m2314[0m          auto used = budget.GetConsumedWork();
+    [90m2315[0m          auto repeated = engine.Optimize(root, required);
+    [90m2316[0m          REQUIRE(repeated.outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m2317[0m          REQUIRE(budget.GetConsumedWork() == used);
+    [90m2318[0m      }
+    [90m2319[0m      con.Rollback();
+    [90m2320[0m  }
+363 (0x16b) == 265 (0x109)
+exhaust := false
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/3] (0%): CBO implementation closure precedes parent request preparation
+[1/3] (33%): CBO implementation closure precedes parent request preparation took 0.026s
+[2/3] (66%): CBO main job rebinds native root statistics after exploration took 0.058s
+[3/3] (100%): CBO implementation rejects physical factory changes during its closure took 0.112s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO implementation closure precedes parent request preparation","cpp:duckdb_tests:CBO implementation rejects physical factory changes during its closure","cpp:duckdb_tests:CBO main job rebinds native root statistics after exploration"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 1 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO implementation rejects physical factory changes during its closure","cpp:duckdb_tests:CBO main job rebinds native root statistics after exploration"'

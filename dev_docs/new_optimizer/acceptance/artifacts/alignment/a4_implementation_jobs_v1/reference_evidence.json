@@ -1,0 +1,18 @@
+[
+  {
+    "path": "libgpopt/src/search/CJobGroupExploration.cpp",
+    "sha256": "d832145c41b4a5f65a630d01c3a9e7c1240cd0d02a49d98b99c5ddeea0704a91"
+  },
+  {
+    "path": "libgpopt/src/search/CJobGroupImplementation.cpp",
+    "sha256": "c70c5c0c29a0383d37c8ca37f9a64534b6f752e0feb88f28ebbceb1206ea1d11"
+  },
+  {
+    "path": "libgpopt/src/search/CJobGroupExpressionExploration.cpp",
+    "sha256": "8c484114716db4abfdb208ec82c521fc4273703ab4238e22f916cae6156f7c3a"
+  },
+  {
+    "path": "libgpopt/src/search/CJobGroupExpressionImplementation.cpp",
+    "sha256": "5d058a66ad8f1b91d9cb2c0a975447dbb0c0dbc90332113377b6dd63730856fd"
+  }
+]

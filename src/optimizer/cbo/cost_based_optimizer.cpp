@@ -297,12 +297,6 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	environment.resources.memory_limit_bytes =
 	    MinValue(environment.resources.memory_limit_bytes, double(native_memory_limit));
 	environment.resources.max_threads = MinValue(environment.resources.max_threads, native_threads);
-	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning);
-	auto incumbent = engine.CreateIncumbent(root, required, environment);
-	info.had_incumbent = incumbent != nullptr;
-	info.incumbent_cost = incumbent ? incumbent->cost.total : 0;
-	info.initial_contexts = engine.GetContextCount();
-	CheckCurrent();
 	NativeRuleRegistry registry;
 	RegisterNativeRowNumberRules(registry);
 	RegisterNativeAggregateRules(registry);
@@ -314,9 +308,13 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	RegisterNativeCompressionRules(registry);
 	RegisterNativePartitionedExecutionRules(registry);
 	NativeRuleSearch rules(native, memo, budget, registry, policy);
-	if (policy.enabled) {
-		rules.Explore(root);
-	}
+	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning, 100000, &rules);
+	auto incumbent = engine.CreateIncumbent(root, required, environment);
+	info.had_incumbent = incumbent != nullptr;
+	info.incumbent_cost = incumbent ? incumbent->cost.total : 0;
+	info.initial_contexts = engine.GetContextCount();
+	CheckCurrent();
+	auto result = engine.Optimize(root, required, environment);
 	CheckCurrent();
 	const auto &records = rules.GetCandidateRecords();
 	unordered_map<idx_t, LogicalOperatorType> alternatives;
@@ -331,8 +329,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 		info.join_candidates += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
 		alternatives.emplace(record.insertion.expression.index, type);
 	}
-	auto result = engine.Optimize(root, required, environment);
-	CheckCurrent();
+
 	info.search_finished = true;
 	info.outcome = result.outcome;
 	info.groups = memo.GetGroupCount();

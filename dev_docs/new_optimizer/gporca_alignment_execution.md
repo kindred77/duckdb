@@ -211,3 +211,17 @@ A3 的首批原生统计/请求/成本合同已有上述贯通证据；完整 A2
 根组代理桩的专项为 2 通过、1 失败，失败明确来自无关组触发规则；实际收束后 3/3。进一步增加已完成根组的预算断言，观察到同一闭包第二次调用仍消耗 1 单位（84 对 83）；完成状态按逻辑版本和启用规则集失效，因此可在取消/选项检查后直接复用有效完成状态。缺少 root 时的协调入口与原生缺省开关保持，未引入第二套遍历算法。
 
 最终 [6 步构建](acceptance/artifacts/alignment/a4_rooted_exploration_v1/green_completed_budget/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_rooted_exploration_v1/green_completed_budget/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a4_rooted_exploration_v1/green_completed_budget/cbo/tests_result.json) 485/485，0 失败、0 跳过，111 秒。60 个源码/测试及 7 个运行文件前后身份相同，格式与原 dirty 保留检查通过；见[结果](acceptance/artifacts/alignment/a4_rooted_exploration_v1/result.json)。Engine 的根请求创建、implementation/optimization Job、优化层级、阶段/失效与抽取、实际轨迹和全分支 review 仍开放，不据本切片关闭 A4。
+
+### A4.2c：实现闭包、共享调度与根请求重绑
+
+`MemoSearch` 统一创建探索、实现及物理实现变换 Job。原探索算法从 `NativeRuleSearch` 内部迁入同一工厂；后者保留原生规则应用、来源与候选服务，以及独立测试便利入口。实际 `CostBasedOptimizer` 不再顺序调用独立 Explore，而是将规则服务交给 Engine；MainJob、Group/Expression exploration、implementation 运行于同一 scheduler。Memo 的 `MemoSearchRegistry` 按会话拥有 Unexplored → Exploring → Explored → Implementing → Implemented，物理插入不改变逻辑统计版本。Group implementation 等探索，Expression implementation 等子组再生成自身模板，并处理模板实际固定的子组闭包。
+
+`PhysicalCandidateProvider::GetImplementationTemplates(expression)` 只提供物理描述及固定子组，不依赖 required properties 或估计成本；物理来源保留已有逻辑 origin 和原生物理算子身份。`PrepareCandidate(physical, request)` 只准备指定 Memo 物理表达式的配方，保留原属性、统计和资源服务；enforcer 分开提供。生产按组 `GetCandidates` 已移除，直接服务检查迁入测试头文件，不作为另一套生产搜索算法。零预算的 bounded incumbent 服务保留，定价、完整统计对与执行准入仍走同一 CostContext 合同。
+
+MainJob 在实现闭包完成后，以当前逻辑 Memo 版本重绑根请求；闭包中预算耗尽时也重建当前版本 mandatory seed，不能返回旧 epoch 记录。只允许逻辑 Memo 引起的规划输入版本变化；同一 Memo 下更改物理工厂语义会失败，模板生成前后同时校验 Memo/工厂版本。运行中的 scheduler 不被重置，已有 incumbent 保持不可变。跨次调用时，合法逻辑变换导致的 provider 版本提升不能把刚完成的闭包误清除；规则、阶段或同一 Memo 的语义变化仍失效。
+
+[原代码 RED](acceptance/artifacts/alignment/a4_implementation_jobs_v1/red/tests_result.json) 0/1，证明父请求准备前缺少子组第二个模板。首版构建及专项通过后，完整 CBO 485/486，仅零预算已提交根请求仍标为 Unoptimized；修正提交/重绑时的 Optimizing 状态，没有放宽测试。增加原生规则实际插入后的 current/baseline、预算回退和旧 incumbent 不变检查；重复调用曾消耗 363 对 265 单位工作。另一个实际模板回调改变工厂版本却未报错，两项 [RED](acceptance/artifacts/alignment/a4_implementation_jobs_v1/red_factory_scope/tests_result.json) 为 1 通过、2 失败。修复区分 Memo 版本更新与外部语义变动，保留[原未跟踪源码快照](acceptance/artifacts/alignment/a4_implementation_jobs_v1/red_factory_scope/untracked_sources.json)，其字节指纹与修复前清单一致。
+
+最终 [8 步构建](acceptance/artifacts/alignment/a4_implementation_jobs_v1/green_factory_scope/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_implementation_jobs_v1/green_factory_scope/focused/tests_result.json) 3/3、[完整 CBO](acceptance/artifacts/alignment/a4_implementation_jobs_v1/green_factory_scope/cbo/tests_result.json) 488/488，0 失败、0 跳过，116 秒。64 个源码/测试/构建输入及 7 个运行文件前后身份相同，实际 C++17/无 sanitizer、格式、原 dirty 保留及 4 个参考 Job 文件指纹检查通过；见[结果](acceptance/artifacts/alignment/a4_implementation_jobs_v1/result.json)。
+
+当前 Main → implementation → exploration → 旧优化回调是过渡顺序。A4.3 必须进一步实现 Main → GroupOptimization → GroupImplementation → GroupExploration，以及真实 ExpressionOptimization、优化级别/阶段、等待轨迹；删除旧私有 Context/Evaluation、StepContext/StepEvaluation、ScheduleTask/CallbackJob。不能以本切片关闭完整 Engine 流程、A4 或产品/性能门；固定计划执行与最终全分支 review 仍按原清单推进。

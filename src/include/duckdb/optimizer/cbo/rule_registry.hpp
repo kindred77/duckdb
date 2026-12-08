@@ -8,6 +8,7 @@
 namespace duckdb {
 
 class Optimizer;
+class MemoSearch;
 struct NativeRulePolicy;
 
 enum class NativeRuleDependency : uint8_t {
@@ -97,6 +98,7 @@ class NativeRuleSearch {
 public:
 	NativeRuleSearch(Optimizer &optimizer, Memo &memo, SearchBudget &budget, NativeRuleRegistry &registry,
 	                 optional<NativeRulePolicy> policy = nullopt);
+	~NativeRuleSearch();
 	NativeRuleSearch(const NativeRuleSearch &) = delete;
 	NativeRuleSearch &operator=(const NativeRuleSearch &) = delete;
 	NativeRuleSearch(NativeRuleSearch &&) = delete;
@@ -105,19 +107,16 @@ public:
 	const vector<NativeCandidateRecord> &GetCandidateRecords() const;
 	const vector<NativeRuleTrigger> &GetRuleTriggers() const;
 
+	vector<bool> GetEnabledExplorationRules() const;
+	bool ApplyRule(GroupExpressionId expression, RuleId rule);
+	MemoSearch &GetMemoSearch();
+
 private:
-	class ExplorationJob;
-	class GroupExplorationJob;
-	class ExpressionExplorationJob;
-	class TransformationJob;
-	SearchTaskId ScheduleGroup(GroupId group);
-	SearchTaskId ScheduleExpression(GroupExpressionId expression);
-	idx_t CurrentRevision();
 	struct BindingKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key);
-	bool ApplyRule(GroupExpressionId expression, RuleId rule);
+
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
 
 private:
@@ -128,12 +127,10 @@ private:
 	optional<NativeRulePolicy> policy;
 	SearchScheduler scheduler;
 	NativeCandidateSink sink;
-	MemoExplorationRegistry exploration;
+	unique_ptr<MemoSearch> jobs;
 	vector<NativeRuleTrigger> triggers;
 	unordered_set<vector<idx_t>, BindingKeyHash> generated_bindings;
-	vector<bool> enabled_rules;
-	unordered_map<idx_t, idx_t> revisions;
-	idx_t next_revision = 0;
+	bool applying = false;
 	bool running = false;
 	bool failed = false;
 };

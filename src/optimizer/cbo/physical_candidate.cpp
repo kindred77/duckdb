@@ -2838,32 +2838,79 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	return result;
 }
 
-SearchCandidateBatch NativePhysicalCandidateProvider::GetCandidates(GroupId group, const RequiredProperties &required,
-                                                                    const SearchEnvironment &environment,
-                                                                    SearchBudget &budget) {
+ImplementationTemplateBatch NativePhysicalCandidateProvider::GetImplementationTemplates(GroupExpressionId expression,
+                                                                                        SearchBudget &budget) {
+	ImplementationTemplateBatch result;
+	NativeCandidateWork work {budget, false};
+	try {
+		const auto version = state->GetVersion();
+		const auto type = state->memo.GetOperatorSnapshot(expression).GetOperator().type;
+		for (auto implementation : NativeImplementations(type)) {
+			const auto variants = implementation == NativePhysicalImplementation::SAMPLE ||
+			                              implementation == NativePhysicalImplementation::SAMPLE_SCAN
+			                          ? idx_t(2)
+			                          : idx_t(1);
+			for (idx_t variant = 0; variant < variants; variant++) {
+				work.Step();
+				PhysicalExpressionDescriptor physical;
+				physical.origin = expression;
+				physical.implementation = PhysicalOperatorId(static_cast<idx_t>(implementation) * 2 + variant);
+				physical.implementation_version = version;
+				result.expressions.push_back({std::move(physical), state->memo.GetChildGroups(expression)});
+			}
+		}
+	} catch (const NativeCandidateBudgetExhausted &) {
+		result.complete = false;
+	}
+	return result;
+}
+
+SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpressionId physical_expression,
+                                                                       const RequiredProperties &required,
+                                                                       const SearchEnvironment &environment,
+                                                                       SearchBudget &budget) {
+	NativeCandidateWork work {budget, false};
+	SearchCandidateBatch result;
+	try {
+		const auto &physical = state->memo.GetPhysicalExpression(physical_expression);
+		if (physical.enforcer || physical.implementation_version != state->GetVersion()) {
+			throw InternalException("Invalid native implementation template");
+		}
+		auto expression = physical.origin;
+		auto implementation = static_cast<NativePhysicalImplementation>(physical.implementation.index / 2);
+		auto alternatives = NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type);
+		if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
+			throw InternalException("Foreign native implementation template");
+		}
+		auto group = state->memo.ResolveGroup(state->memo.GetExpressionGroup(expression));
+		if (!state->SupportsRequest(group, required, environment, work)) {
+			return result;
+		}
+		auto candidate = state->Build(expression, implementation, required, environment, work,
+		                              physical.implementation.index % 2 != 0);
+		if (candidate) {
+			if (candidate->physical_operator != physical.implementation ||
+			    candidate->children != state->memo.GetChildGroups(physical_expression)) {
+				throw InternalException("Native recipe differs from its implementation template");
+			}
+			candidate->physical_expression = physical_expression;
+			result.candidates.push_back(std::move(*candidate));
+		}
+	} catch (const NativeCandidateBudgetExhausted &) {
+		result.complete = false;
+	}
+	return result;
+}
+
+SearchCandidateBatch NativePhysicalCandidateProvider::GetEnforcers(GroupId group, const RequiredProperties &required,
+                                                                   const SearchEnvironment &environment,
+                                                                   SearchBudget &budget) {
 	NativeCandidateWork work {budget, false};
 	SearchCandidateBatch result;
 	try {
 		group = state->memo.ResolveGroup(group);
 		if (!state->SupportsRequest(group, required, environment, work)) {
 			return result;
-		}
-		for (auto expression : state->memo.GetLogicalGroupExpressions(group)) {
-			work.Step();
-			for (auto implementation :
-			     NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type)) {
-				auto candidate = state->Build(expression, implementation, required, environment, work);
-				if (candidate) {
-					result.candidates.push_back(std::move(*candidate));
-				}
-				if (implementation == NativePhysicalImplementation::SAMPLE ||
-				    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
-					auto streaming = state->Build(expression, implementation, required, environment, work, true);
-					if (streaming) {
-						result.candidates.push_back(std::move(*streaming));
-					}
-				}
-			}
 		}
 		auto sort = state->Sort(group, required, environment, work);
 		if (sort) {

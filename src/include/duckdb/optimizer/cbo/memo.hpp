@@ -51,7 +51,7 @@ struct MemoInsertion {
 	GroupExpressionId expression;
 };
 
-enum class ExplorationState : uint8_t { UNEXPLORED, EXPLORING, EXPLORED };
+enum class MemoState : uint8_t { UNEXPLORED, EXPLORING, EXPLORED, IMPLEMENTING, IMPLEMENTED };
 
 //! Native row-group weights estimate retention; they are not exact filtered row counts.
 struct NativePartitionEstimate {
@@ -129,10 +129,10 @@ public:
 
 private:
 	friend class MemoRequestRegistry;
-	friend class MemoExplorationRegistry;
-	struct Exploration {
+	friend class MemoSearchRegistry;
+	struct SearchState {
 		idx_t memo_version = DConstants::INVALID_INDEX;
-		ExplorationState state = ExplorationState::UNEXPLORED;
+		MemoState state = MemoState::UNEXPLORED;
 	};
 	struct RequestTable {
 		idx_t memo_version = 0;
@@ -143,7 +143,7 @@ private:
 		GroupExpressionId representative;
 		vector<GroupExpressionId> expressions;
 		unordered_map<idx_t, RequestTable> requests;
-		unordered_map<idx_t, Exploration> exploration;
+		unordered_map<idx_t, SearchState> search_states;
 		vector<idx_t> parent_slots;
 		vector<ColumnBinding> original_bindings;
 		vector<LogicalType> types;
@@ -154,7 +154,7 @@ private:
 	};
 	struct GroupExpression {
 		GroupId group;
-		unordered_map<idx_t, Exploration> exploration;
+		unordered_map<idx_t, SearchState> search_states;
 		optional<ExpressionOrigin> origin;
 		unique_ptr<NativeOperatorSnapshot> snapshot;
 		unique_ptr<const PhysicalExpressionDescriptor> physical;
@@ -204,25 +204,25 @@ private:
 	idx_t version = 0;
 	idx_t physical_expression_count = 0;
 	idx_t next_request_session = 0;
-	idx_t next_exploration_session = 0;
+	idx_t next_search_session = 0;
 	unordered_map<hash_t, vector<GroupExpressionId>> physical_index;
 };
 
-class MemoExplorationRegistry {
+class MemoSearchRegistry {
 public:
-	explicit MemoExplorationRegistry(Memo &memo);
-	~MemoExplorationRegistry();
-	MemoExplorationRegistry(const MemoExplorationRegistry &) = delete;
-	MemoExplorationRegistry &operator=(const MemoExplorationRegistry &) = delete;
-	ExplorationState GetState(GroupId group) const;
-	ExplorationState GetState(GroupExpressionId expression) const;
-	void SetState(GroupId group, ExplorationState state);
-	void SetState(GroupExpressionId expression, ExplorationState state);
+	explicit MemoSearchRegistry(Memo &memo);
+	~MemoSearchRegistry();
+	MemoSearchRegistry(const MemoSearchRegistry &) = delete;
+	MemoSearchRegistry &operator=(const MemoSearchRegistry &) = delete;
+	MemoState GetState(GroupId group) const;
+	MemoState GetState(GroupExpressionId expression) const;
+	void SetState(GroupId group, MemoState state);
+	void SetState(GroupExpressionId expression, MemoState state);
 	void Clear() noexcept;
 
 private:
-	ExplorationState ReadState(const unordered_map<idx_t, Memo::Exploration> &states) const;
-	void WriteState(unordered_map<idx_t, Memo::Exploration> &states, ExplorationState state);
+	MemoState ReadState(const unordered_map<idx_t, Memo::SearchState> &states) const;
+	void WriteState(unordered_map<idx_t, Memo::SearchState> &states, MemoState state);
 	Memo &memo;
 	idx_t session;
 	unordered_set<idx_t> registered_groups;

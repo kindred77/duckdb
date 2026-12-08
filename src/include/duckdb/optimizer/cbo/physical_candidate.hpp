@@ -49,8 +49,11 @@ public:
 	                                           const SearchEnvironment &environment, SearchBudget &budget) override;
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                          const SearchEnvironment &environment, SearchBudget &budget) override;
-	SearchCandidateBatch GetCandidates(GroupId group, const RequiredProperties &required,
-	                                   const SearchEnvironment &environment, SearchBudget &budget) override;
+	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression, SearchBudget &budget) override;
+	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+	                                      const SearchEnvironment &environment, SearchBudget &budget) override;
+	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
+	                                  const SearchEnvironment &environment, SearchBudget &budget) override;
 
 private:
 	struct State;
