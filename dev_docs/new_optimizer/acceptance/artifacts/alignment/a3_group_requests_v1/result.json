@@ -1,0 +1,32 @@
+{
+  "scope": "A3.2 Group-owned session-scoped request registration, not complete A3/A4",
+  "base_commit": "854455beecb",
+  "red": {
+    "kind": "new API stubs",
+    "passed": 0,
+    "failed": 5,
+    "reproduction_patch": "red/source.patch",
+    "patch_base": "red/base_commit.txt"
+  },
+  "green": {
+    "build_steps": 24,
+    "focused_passed": 5,
+    "cbo_passed": 457,
+    "failed": 0,
+    "skipped": 0,
+    "cbo_seconds": 103
+  },
+  "source_test_identities_unchanged": 56,
+  "explicit_runtime_identities_unchanged": 7,
+  "original_dirty_work_preserved": true,
+  "removed_control_storage": "SearchEngine::State global request index; actual request lookup now uses Group tables",
+  "full_product_gate": false,
+  "performance_gate": false,
+  "remaining": [
+    "Required relational properties",
+    "Selected/baseline statistics contexts and native adapters",
+    "Correlation/CTE input identity",
+    "A2 Group/Expression states driven by real Jobs",
+    "A4 Engine/group/expression jobs and removal of replaced callback/enumeration paths"
+  ]
+}

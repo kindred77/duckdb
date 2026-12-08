@@ -9,10 +9,6 @@ struct ImplementationId : public TypedIndex<ImplementationId> {
 	using TypedIndex::TypedIndex;
 };
 
-struct OptimizationContextId : public TypedIndex<OptimizationContextId> {
-	using TypedIndex::TypedIndex;
-};
-
 struct SearchStageId : public TypedIndex<SearchStageId> {
 	using TypedIndex::TypedIndex;
 };

@@ -108,4 +108,20 @@ A2 必须区分“逻辑来源＋物理实现/策略＋子组＋必要属性参�
 
 [四项目标 RED](acceptance/artifacts/alignment/a3_cost_context_v1/red_fixture_fix/tests_result.json) 在新接口桩上运行后 0/4：跨阶段错误复用、不同优化请求被拒为重复、缺少 COSTED 生命周期。首轮另有两项夹具误用了 SCAN 的 arity，已修正并重跑，原始日志保留。[原生请求编号 RED](acceptance/artifacts/alignment/a3_cost_context_v1/red_native_request/tests_result.json) 为实际 provider 行为，0/1；首次框架 GREEN 为 4/4。最终 [构建](acceptance/artifacts/alignment/a3_cost_context_v1/green_final/build_result.json) 8 步成功；[专项](acceptance/artifacts/alignment/a3_cost_context_v1/green_final/focused/tests_result.json) 5/5、[完整 CBO](acceptance/artifacts/alignment/a3_cost_context_v1/green_final/cbo/tests_result.json) 452/452，0 失败、0 跳过，112 秒。实际 CBO 编译命令为 C++17、未启用 sanitizer；格式检查通过，56 个源码/测试及 7 个显式运行文件指纹在测试前后不变，原有未提交内容保持。原生抽取回归同时拒绝 UNCOSTED 和 pruned 记录。见 [结果摘要](acceptance/artifacts/alignment/a3_cost_context_v1/result.json)；此运行不是性能基准或完整产品门。
 
-本切片尚未关闭 A3：Group 的请求注册归属、独立 relational requirements、selected/baseline 统计上下文、CTE/相关输入及其身份/失效仍需接入。物理模板生产、enforcer 和状态机仍需 A4 Job 驱动；旧 Evaluation、provider 枚举及 callback 调度的退出责任保持在 A4，不以类型迁移代替主流程验收。
+本切片尚未关闭 A3：Group 的请求注册由下节 A3.2 接入；独立 relational requirements、selected/baseline 统计上下文、CTE/相关输入及其身份/失效仍需接入。物理模板生产、enforcer 和状态机仍需 A4 Job 驱动；旧 Evaluation、provider 枚举及 callback 调度的退出责任保持在 A4，不以类型迁移代替主流程验收。
+
+
+## A3.2：Group 持有查询内请求注册
+
+对照 `CGroup::PocLookup` / `PocInsert` 及 `COptimizationContext` 请求身份。四个相关源文件/头文件与 A0 冻结指纹一致，见 [参考核对](acceptance/artifacts/alignment/a3_group_requests_v1/reference.json)。
+
+- `Memo::Group` 持有按搜索会话隔离的请求哈希表；哈希冲突桶保存 context ID，SearchEngine 仍以完整请求键核对相等性。Context 对象由查询内搜索拥有，符合 A0 的 session 所有权合同；Group 负责登记和查找。
+- `MemoRequestRegistry` 是不可复制/移动的 RAII 会话句柄，借用稳定 Memo。每个实际 SearchEngine 使用不同的 Memo 内会话号，即使两个 provider 的版本号和本地 context ID 相同，也不共享请求。
+- 原 State 全局请求索引已删除。实际 `GetContext` 直接查 Group 注册表，命中相同请求则复用；登记失败回退尚未登记的 Context。表创建失败同时撤销跟踪条目，不产生无法清理的半个会话注册。
+- 请求表使用逻辑 Memo epoch。物理插入不改变 epoch；逻辑插入或成功 merge 后旧请求不可查，重新登记使用 canonical group。失败 merge 不改变 epoch，原请求保留。合并不搬运旧请求表，避免把旧列坐标/统计身份带入新组。
+- registry 跟踪实际登记过的原始组 ID，Clear/析构只移除本会话条目，包含合并前的组；回滚删掉的组 ID 不会被解引用。同步输入版本时先释放旧任务，再清理注册，最后释放旧 Context，之后才可复用本地 ID。
+- `GetOptimizationContextCount` 检查当前 canonical group 的有效注册数，供合同测试/诊断使用；不构造计划或改变搜索。碰撞桶支持幂等登记，拒绝无效 context ID。
+
+[五项新接口桩 RED](acceptance/artifacts/alignment/a3_group_requests_v1/red/tests_result.json) 为 0/5，均在合法搜索或插入后因缺少注册/查找结果失败。精确 [RED 补丁](acceptance/artifacts/alignment/a3_group_requests_v1/red/source.patch) 和基线 commit 一并保存，仅作历史失败复现证据，不是生产兼容路径。[24 步构建](acceptance/artifacts/alignment/a3_group_requests_v1/green/build_result.json)成功；[专项](acceptance/artifacts/alignment/a3_group_requests_v1/green/focused/tests_result.json) 5/5、[完整 CBO](acceptance/artifacts/alignment/a3_group_requests_v1/green/cbo/tests_result.json) 457/457，0 失败、0 跳过，103 秒。C++17、未启用 sanitizer，格式检查通过；56 个源码/测试及 7 个显式运行文件指纹前后不变，原有未提交内容保持。见 [本批结果](acceptance/artifacts/alignment/a3_group_requests_v1/result.json)，不作为性能基准或完整产品门。
+
+本节不关闭 A3：独立 relational requirements、selected/baseline 统计上下文、CTE/相关输入身份与原生统计适配仍待接入。Group/GroupExpression 状态由 Job 驱动、完整 Engine 阶段和旧 callback/全局枚举路径的移除仍归 A4。

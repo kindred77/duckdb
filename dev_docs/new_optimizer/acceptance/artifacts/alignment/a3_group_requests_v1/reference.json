@@ -1,0 +1,117 @@
+{
+  "matches_frozen_v1": true,
+  "files": [
+    {
+      "path": "libgpopt/include/gpopt/search/CGroup.h",
+      "bytes": 17733,
+      "sha256": "9949757c55bfcc21c675df4c29b45190a8a8da1d3e49104c51bf92733ee9eee5",
+      "declared_enums": {
+        "EState": [
+          "estUnexplored",
+          "estExploring",
+          "estExplored",
+          "estImplementing",
+          "estImplemented",
+          "estOptimizing",
+          "estOptimized",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/search/CGroup.cpp",
+      "bytes": 65224,
+      "sha256": "4995b5954bb24ed5f9ed9097bac50f536cde6bb5fd389520a4a54b05c6f7a1e6",
+      "defined_methods": [
+        "AddDuplicateGrp",
+        "AppendStats",
+        "BuildTreeMap",
+        "CGroup",
+        "CleanupContexts",
+        "CostLowerBound",
+        "CreateDummyCostContext",
+        "CreateScalarExpression",
+        "DbgPrintWithProperties",
+        "EspDerive",
+        "FBetterPromise",
+        "FDuplicateGroups",
+        "FInitStats",
+        "FMatchGroups",
+        "FMatchNonScalarGroups",
+        "FResetStats",
+        "FStatsDerivable",
+        "HashValue",
+        "InitProperties",
+        "InitStats",
+        "Insert",
+        "MergeGroup",
+        "MoveDuplicateGExpr",
+        "OsPrint",
+        "OsPrintGrpOptCtxts",
+        "OsPrintGrpProps",
+        "OsPrintGrpScalarProps",
+        "PdrgpccLookupAllForRequest",
+        "PexprFiniteStatsBinding",
+        "PgexprAnyCTEConsumer",
+        "PgexprBest",
+        "PgexprBestPromise",
+        "PgexprFirst",
+        "PgexprNext",
+        "PocInsert",
+        "PocLookup",
+        "PocLookupBest",
+        "PocLookupBestForRequest",
+        "Ppoc",
+        "Pstats",
+        "PstatsCompute",
+        "PstatsInitEmpty",
+        "PstatsRecursiveDerive",
+        "RecursiveBuildTreeMap",
+        "ResetGroupJobQueues",
+        "ResetGroupState",
+        "ResetLinkMap",
+        "ResetStats",
+        "ResolveDuplicateMaster",
+        "SetId",
+        "SetJoinKeys",
+        "SetState",
+        "UpdateBestCost"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/COptimizationContext.h",
+      "bytes": 9976,
+      "sha256": "a7006de7045144b57ae09c50053c342177732d75c85e7f87fc16e1cc9466e911",
+      "declared_enums": {
+        "EState": [
+          "estUnoptimized",
+          "estOptimizing",
+          "estOptimized",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/base/COptimizationContext.cpp",
+      "bytes": 15514,
+      "sha256": "8009e672e47457396d1c8c903b917c8becc8434f1fab8498b0eb73b77c0ca40c",
+      "defined_methods": [
+        "FEqualContextIds",
+        "FEqualForStats",
+        "FHasOuterRefs",
+        "FOptimize",
+        "FOptimizeAgg",
+        "FOptimizeMotion",
+        "FOptimizeNLJoin",
+        "FOptimizeSort",
+        "Matches",
+        "MatchesInput",
+        "OsPrint",
+        "OsPrintWithPrefix",
+        "PgexprBest",
+        "PrppCTEProducer",
+        "SetBest"
+      ]
+    }
+  ]
+}
