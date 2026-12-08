@@ -20,6 +20,7 @@ public:
 	FrameReader(net::Socket &socket, uint64_t max_bytes) : socket(socket), max_bytes(max_bytes) {
 	}
 	std::vector<uint8_t> Read(uint8_t &sequence);
+	void Read(uint8_t &sequence, std::vector<uint8_t> &payload);
 
 private:
 	net::Socket &socket;

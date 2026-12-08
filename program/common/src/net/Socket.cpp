@@ -531,5 +531,23 @@ NativeSocket Socket::Release() {
 	return native;
 }
 
+std::string Socket::PeerHost() const {
+	sockaddr_storage address {};
+#ifdef _WIN32
+	int length = sizeof(address);
+#else
+	socklen_t length = sizeof(address);
+#endif
+	if (::getpeername(native_, reinterpret_cast<sockaddr *>(&address), &length)) {
+		throw MakeSocketError("get peer address failed");
+	}
+	char host[NI_MAXHOST];
+	if (::getnameinfo(reinterpret_cast<const sockaddr *>(&address), length, host, sizeof(host), nullptr, 0,
+	                  NI_NUMERICHOST)) {
+		throw std::runtime_error("cannot format numeric peer address");
+	}
+	return host;
+}
+
 } // namespace net
 } // namespace dbserver

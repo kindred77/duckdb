@@ -1,2 +1,5 @@
 add_subdirectory(common)
 add_subdirectory(dbserver)
+add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/replxx ${CMAKE_CURRENT_BINARY_DIR}/replxx)
+add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/indicators ${CMAKE_CURRENT_BINARY_DIR}/indicators)
+add_subdirectory(dbclient)

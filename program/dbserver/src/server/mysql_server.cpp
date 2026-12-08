@@ -107,11 +107,19 @@ public:
 			++live.rows;
 		}
 	}
+	void Complete(bool more) {
+		if (!more) {
+			std::lock_guard<std::mutex> lock(live.control);
+			live.active = false;
+		}
+	}
 	void OnResultSetEnd(bool more) override {
+		Complete(more);
 		proto::BuildEofPayload(0, Status(more), deprecate_eof, &payload);
 		Send(payload);
 	}
 	void OnCommandOk(uint64_t affected, bool more) override {
+		Complete(more);
 		proto::BuildOkPayload(affected, 0, Status(more), 0, "", &payload);
 		Send(payload);
 	}

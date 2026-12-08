@@ -68,6 +68,7 @@ public:
 	void SetNoDelay(bool enabled);
 	// Nonblocking liveness probe. Call only when no other thread reads this socket.
 	bool PeerClosed() const;
+	std::string PeerHost() const;
 
 	// 释放所有权，返回原生句柄（调用方负责关闭）。
 	NativeSocket Release();

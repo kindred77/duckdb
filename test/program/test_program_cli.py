@@ -18,6 +18,7 @@ import unittest
 SERVER = None
 WORK = None
 MYSQL = None
+CLIENT = None
 CREATE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -52,6 +53,44 @@ class ProgramCliTest(unittest.TestCase):
                 result = self.run_server(*arguments)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertNotIn(b"secret", result.stderr)
+
+    def client(self, port, directory, *arguments, input=None):
+        if CLIENT is None:
+            self.skipTest("--client required")
+        result = subprocess.run(
+            [str(CLIENT), "--port", str(port), "--password", "private-cli-password", *arguments],
+            input=input, capture_output=True, timeout=10, cwd=directory, creationflags=CREATE_FLAGS,
+            env=dict(os.environ, NO_COLOR="1"),
+        )
+        self.assertNotIn(b"\x1b", result.stdout + result.stderr)
+        self.assertNotIn(b"private-cli-password", result.stdout + result.stderr)
+        return result
+
+    def test_client_utf8_command_and_file(self):
+        with self.server() as (port, directory):
+            sql = "SELECT '\u4e2d\u6587\U0001f642' AS value, NULL AS n, '' AS empty; SELECT 2 AS two;"
+            expected = "value\tn\tempty\n\u4e2d\u6587\U0001f642\t\\N\t\n two\n2\n".replace("\n two", "\ntwo").encode()
+            for arguments in [("-c", sql), ("-f", str(directory / "\u6570\u636e.sql"))]:
+                (directory / "\u6570\u636e.sql").write_text(sql, encoding="utf-8")
+                result = self.client(port, directory, *arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.replace(b"\r\n", b"\n"), expected)
+
+    def test_client_stdin_native_lexing_and_cbo(self):
+        with self.server() as (port, directory):
+            sql = "SELECT '\\'; SELECT $tag$a;b$tag$; SELECT 1 /* outer /* inner */ ; outer */;\nSET debug_enable_cbo=true; SELECT sum(i) FROM range(10) t(i);\n"
+            result = self.client(port, directory, "--headers", "off", "--color", "always", input=sql.encode())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.replace(b"\r\n", b"\n"), b"\\\\\na;b\n1\n45\n")
+
+    def test_client_deadline_and_strict_arguments(self):
+        with self.server() as (port, directory):
+            result = self.client(port, directory, "--query-timeout-ms", "30", "-c",
+                                 "SELECT sum(a.i*b.i) FROM range(1000000000) a(i), range(1000) b(i)")
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn(b"query timeout", result.stderr)
+            result = self.client(port, directory, "--port", str(port) + "junk", "-c", "SELECT 1")
+            self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_unknown_persistent_file_is_preserved(self):
         path = self.directory() / "unknown.duckdb"
@@ -131,9 +170,11 @@ if __name__ == "__main__":
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--mysql", type=Path)
+    parser.add_argument("--client", type=Path)
     options, remaining = parser.parse_known_args()
     SERVER = options.server.resolve(strict=True)
     MYSQL = options.mysql.resolve(strict=True) if options.mysql else None
+    CLIENT = options.client.resolve(strict=True) if options.client else None
     WORK = options.work_dir.resolve()
     WORK.mkdir(parents=True, exist_ok=False)  # Each run owns a new root; no previous evidence is overwritten.
     unittest.main(argv=[__file__, *remaining])

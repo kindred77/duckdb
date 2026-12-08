@@ -1,0 +1,2 @@
+# Preserve the exact upstream snapshot bytes recorded in SOURCE_MANIFEST.json.
+* -text

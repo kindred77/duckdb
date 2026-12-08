@@ -1,0 +1,37 @@
+{
+  "source_repository": "git@github.com:kindred77/replxx",
+  "source_commit": "975d3bdd9b3e5f8b96797944701f46d400b063f8",
+  "selected_source_sha256": {
+    "include/replxx.h": "fdcbf344a32248ba6bf68003bfdb427238c7e4e7a3c5ef21f539403da0fdcf63",
+    "include/replxx.hxx": "bdf678d4f662145c059bd8cad725b560e533e3b6f0d0970763398fd94fd6d15c",
+    "src/conversion.cxx": "943ffd71cd7f65282b97fcc564f14cf0d57ef02e33819481d8dbacec4b6d821f",
+    "src/conversion.hxx": "0d51ea8112397118de22bb239b92c9fa2d4d099411b11ede68218b9724f20c93",
+    "src/ConvertUTF.cpp": "2d4253085b9eb749a0be79a8765828a347df2572a0fe030677880f8a91cf62af",
+    "src/ConvertUTF.h": "db919e178330726a4fd1f7896b520a324024e82c92ef6a5db390a97240288e3c",
+    "src/escape.cxx": "115af7dee25f337dfdce532a44d3bf3d44922ae330c6cb48b0089eac47897c18",
+    "src/escape.hxx": "d978bd5c2cdc21963c8fa0a65421b9ccc84503ff4dac1efbd2e9650904a88a36",
+    "src/history.cxx": "dad3401ab7b2e2a8ff4f86e2540eddc9a131cc07d889e001168bbb5fd25567ea",
+    "src/history.hxx": "d7b7ee6880baf74acba825adb15d27e2e7ca9a6b8c9177cc0380eee3ef450cef",
+    "src/killring.hxx": "0eabec7b4aba988bd88b43caab0c6c800cbeeb230b5413a9edfc3351ca67750b",
+    "src/prompt.cxx": "8f415667c6164a2f4411fa2d779c208439c773df5fc5df03063ecf03990e19d6",
+    "src/prompt.hxx": "adc5bc1393ab0ebe9557928443d34eb11a29a101aba97595bd38675abbaef9f1",
+    "src/replxx.cxx": "d8aeffcec2447156127623d8016d6f95d93ff893205523858642b7353d9f3379",
+    "src/replxx_impl.cxx": "e2045a24acaabd417e876761b38f9b5442f5205027bea55cd4e18cc6c191cedc",
+    "src/replxx_impl.hxx": "5835adfdb97ccf7b97fb038393a6866895f602b78fdb4489a983c9fdf6fd2ce2",
+    "src/terminal.cxx": "7e449b810451262d7e8d3ed45179a7f8dc012857d40ba955543d7e244766fb0a",
+    "src/terminal.hxx": "213a213ae9d4a85574ef79a49bea33b37d488fb2f06006d8aa7fc16e5041a716",
+    "src/unicodestring.hxx": "d781e965697c79668677c7f3aee9fd4d8b28bf6dcd0561b9a53170b620ca76d2",
+    "src/utf8string.hxx": "6048a2a1257822f2d0145f0d43538ec8d52f7841b308b74c6871e588b7a3affd",
+    "src/util.cxx": "798dbadf1e86e6dec9b8f4fca96da4b020af52832d8a65e77aab89059ff648f5",
+    "src/util.hxx": "e618829aadb4104f5a9dbb03e35d296b88f5f870301b31b83c925ad036ebb00e",
+    "src/wcwidth.cpp": "9196ca92b6e16f7dea4b736e34aa9da14a832699ee4d178a970b72a7af799948",
+    "src/windows.cxx": "a56bf20278f5865b7b8053ee94f06a5bfcec0ffa674c61272d927b71ade5eaf5",
+    "src/windows.hxx": "c5cfb2631a144716ee819fde1897344b39b5a243ab9e64f918bab56434dc04f7",
+    "LICENSE.md": "553b3115760d7537c76166ad8d9b6900b2f46ba04618ee2dcafff679c5faa1d9"
+  },
+  "local_changes": [
+    "minimal scoped CMakeLists.txt instead of upstream project/package/install configuration",
+    "local .gitattributes preserves snapshot bytes across Git checkouts"
+  ],
+  "source_changes": []
+}
