@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/base_codec.hpp"
+#include "duckdb/rocksdb/storage_encoding.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -18,17 +19,11 @@ idx_t ValidityBytes(idx_t count) {
 }
 
 uint64_t LoadLE(const_data_ptr_t data, idx_t width) {
-	uint64_t value = 0;
-	for (idx_t i = 0; i < width; ++i) {
-		value |= uint64_t(data[i]) << (i * 8);
-	}
-	return value;
+	return detail::LoadStorageUInt<detail::StorageByteOrder::LITTLE>(data, width);
 }
 
 void StoreLE(data_ptr_t data, uint64_t value, idx_t width) {
-	for (idx_t i = 0; i < width; ++i) {
-		data[i] = uint8_t(value >> (i * 8));
-	}
+	detail::StoreStorageUInt<detail::StorageByteOrder::LITTLE>(data, value, width);
 }
 
 bool Valid(const_data_ptr_t data, idx_t row) {
@@ -258,8 +253,8 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 	const auto &codec = Codec(page.physical_type);
 	CheckLimit(page.decoded_length, limit);
 	CheckLimit(page.bytes.size(), limit);
-	if (page.encoding != codec.encoding || page.compression > 1 || page.null_count > page.row_count ||
-	    page.decoded_length < ValidityBytes(page.row_count)) {
+	if (page.encoding != codec.encoding || page.compression > 1 ||
+	    (page.null_count && *page.null_count > page.row_count) || page.decoded_length < ValidityBytes(page.row_count)) {
 		throw InvalidInputException("Invalid storage column page metadata");
 	}
 	AllocatedData decoded;
@@ -283,7 +278,8 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 		nulls += !Valid(data, i);
 	}
 	const auto tail_bits = page.row_count % 8;
-	if (nulls != page.null_count || (tail_bits != 0 && (data[ValidityBytes(page.row_count) - 1] >> tail_bits) != 0)) {
+	if ((page.null_count && nulls != *page.null_count) ||
+	    (tail_bits != 0 && (data[ValidityBytes(page.row_count) - 1] >> tail_bits) != 0)) {
 		throw InvalidInputException("Invalid column page validity or NULL count");
 	}
 	DataChunk staging;

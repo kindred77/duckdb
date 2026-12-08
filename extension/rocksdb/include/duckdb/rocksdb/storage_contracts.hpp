@@ -124,6 +124,7 @@ KeyRange NamespaceRange(const KeyNamespace &value);
 bool KeyBelongsToNamespace(std::string_view key, const KeyNamespace &value);
 std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view encoded_primary_key);
 std::string EncodeDeltaKey(const DeltaKey &value);
+void ValidateDeltaKey(const DeltaKey &value);
 DeltaKey DecodeDeltaKey(std::string_view encoded);
 KeyRange DeltaRange(const KeyNamespace &value, LayoutEpoch layout, RowsetId rowset, uint32_t column,
                     uint64_t row_range);

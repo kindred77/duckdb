@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/storage_contracts.hpp"
+#include "duckdb/rocksdb/storage_encoding.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -24,40 +25,13 @@ void Version(uint64_t value) {
 // Only this fixed v1 codec owns byte order and key prefixes. It is not a
 // second general serializer; ordered RocksDB keys cannot use native TLV fields.
 void Put(std::string &output, uint64_t value, size_t width) {
-	for (size_t i = width; i > 0; --i)
-		output.push_back(char(value >> ((i - 1) * 8)));
+	detail::AppendStorageUInt<detail::StorageByteOrder::BIG>(output, value, width);
 }
 void Header(std::string &output, std::string_view magic) {
 	output.append(magic);
 	Put(output, STORAGE_FORMAT_VERSION, 2);
 }
-class Reader {
-public:
-	explicit Reader(std::string_view input) : remaining(input) {
-	}
-	std::string_view Take(size_t size) {
-		Require(size <= remaining.size(), "truncated storage record");
-		auto result = remaining.substr(0, size);
-		remaining.remove_prefix(size);
-		return result;
-	}
-	uint64_t Get(size_t width) {
-		uint64_t result = 0;
-		for (unsigned char byte : Take(width))
-			result = (result << 8) | byte;
-		return result;
-	}
-	void ReadHeader(std::string_view magic) {
-		Require(Take(magic.size()) == magic, "unknown storage record magic");
-		Require(Get(2) == STORAGE_FORMAT_VERSION, "unknown storage record version");
-	}
-	void End() {
-		Require(remaining.empty(), "trailing storage record bytes");
-	}
-
-private:
-	std::string_view remaining;
-};
+using Reader = detail::StorageRecordReader<detail::StorageByteOrder::BIG>;
 
 std::string StringKey(std::string_view input, bool materialize) {
 	Require(input.size() >= 3 && input[0] == 2, "not a VARCHAR primary key");
@@ -292,6 +266,10 @@ std::string EncodeDeltaKey(const DeltaKey &value) {
 	Put(result, value.statement_ordinal, 4);
 	Put(result, value.piece_ordinal, 4);
 	return result;
+}
+void ValidateDeltaKey(const DeltaKey &value) {
+	DeltaCoordinates(value.name_space, value.layout_epoch, value.rowset_id, value.column_id, value.row_range);
+	DeltaOrder(value);
 }
 DeltaKey DecodeDeltaKey(std::string_view encoded) {
 	Reader input(encoded);

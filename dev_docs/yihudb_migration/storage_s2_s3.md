@@ -18,9 +18,36 @@ S4的SQL注册/catalog/DML不在本次实现范围；S3提供其可直接消费�
 
 ## 当前状态
 
-- S2进行中：先实现共享列页codec的行为反例与原生向量/内存验证，随后文件读写及持久化。
-- S3待S2边界稳定后实施；保持完整目标，不提前标完成。
+- S2当前Windows实现和定向验收完成：共享列页codec、Base v1文件读写、投影/绝对rowset范围、持久化/私有owner和资源边界均已实现。详见[S2验收](acceptance/storage_s2.json)。S2/S3组合独立整体审查在S3结束时进行，不把本阶段定向测试冒充最终整体审查。
+- S3继续实施；本次用户目标仍为完成S2、S3，未因S2检查点缩小范围或结束。
+
+## S2 / S3 接口衔接决定
+
+- Base根目录不重复存储manifest的行数。Reader必须接收预期rowset/layout/行数范围并核对选中列的完整覆盖，不能仅从任意一个损坏列反推“合法行数”。空文件也接收明确的预期0行。S2的range读不提供元数据答案替代实际向量扫描。
+- Base列ID0保留给内部行生命周期，和Delta的系统列0职责一致。其原生类型为VARCHAR，非NULL，值为16字节BE creation_transaction/creation_ordinal。复用现有列codec，不新增业务类型或另一套逐行数据存储；PK仍只存业务PK列。初期该内部列有offset开销，未来可通过同一encoding注册机制优化，不能改变稳定身份合同。S3产生/验证它，S2通用文件层按给定列规范承载。任意维护重排必须保持生命周期流同步，不能从物理ordinal重建身份。
+- 一个Append的非空chunk形成一个rowgroup，各列按配置page_rows拆页，rowset内first_row连续；零行Append不生成空group。page_rows/max_page_bytes/max_metadata_bytes是明确运行时预算/布局参数，不冒充性能已校准的最优常数。
+- 当前文件只在exclusive create成功后取得私有清理权；未知/已有canonical对象不覆盖、不删除。Finish只返回prepared owner；S3提交成功或UNKNOWN可能已引用时保留文件，未发布且确定不被引用时才清理。
+- Windows文件持久化需实际FileSync，不能只Close或把目录Fsync no-op算成功。微软文档说明FlushFileBuffers也刷新文件系统元数据，参考[File Caching](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching)及[FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)。本机只读探测证实GENERIC_READ/WRITE+BACKUP_SEMANTICS可以打开既有目录并Flush成功（原始windows_directory_flush.json）。因此扩展现有FileSystem的DirectorySync通用能力；默认后端明确拒绝，LocalFileSystem使用本机目录句柄刷新，POSIX使用fsync目录。Base先同步文件再同步base目录；新建base目录时还同步catalog root。catalog root本身须由调用方先可靠创建，S3负责其创建/父目录持久化。缺能力或fsync禁用时不能返回“可提交”。这些API与探测证据不冒充真实断电测试。
+
+目录同步会改动BaseFileSystem/FileSystem/LocalFileSystem公共头，需重编实际依赖闭包；只增加显式调用能力，不改变既有FileSync和MoveFile行为。验证使用新增目录/故障用例、S2及相邻原生文件控制，不因头重编自动启动full。Rocks源码不依赖这些头；扩展版本宏已从该固定依赖的目录定义中移除，后续版本切换不应再触发全库重编。
+
+## S3 复用审计与实施顺序
+
+1. 先实现Delta的YDV1列批记录、位置/身份/范围校验及按列批扫描。S1已有BE Reader、S2已有LE Cursor/列缓冲读写，先抽取共用的有界固定字节序底座，避免第三套解析器；key合同保持纯stdlib、不引入Native序列化依赖。已审计MemoryStream：可复用其原生流式/分配设施，但不能用原生TLV/host-endian字段替代既定有序key和固定文件格式。
+2. Delta头不重复存储NULL计数；共享列codec允许“未提供预期NULL计数”并自行严格校验validity及NULL槽，Base仍提供并核对精确计数。不能为Delta另写一套NULL/字符串解码。
+3. 同catalog事务域只由StorageDomain持DB/CF与提交门，事务/快照共享生命周期；不暴露裸DB作为调用方写入入口。事务ID与对象ID在首次实际需要时持久预留，先写highwater再发号，回滚/重开不复用；只读事务不因发号或收据产生无谓持久写。
+4. 事务私有不可变列批按语句保留；语句扫描固定前语句overlay，约束检查同时检查当前pending批，避免重复PK漏检。晚失败失效写入/禁止prepare，rollback释放所有owner。Prepare在提交门外完成Base/编码与资源准备，门内核对table/schema/layout版本并一次写入Delta/PK/删除/本地catalog/manifest/收据。
+5. Native Transaction/TransactionManager已审计：使用当前Context/MetaTransaction入口，写提交复用同一内部事务状态；只读完成不伪造正的持久提交版本。后端注册与SQL catalog消费仍属S4，不在此提前注册半成品SQL后端。
+6. UNKNOWN保留稳定事务ID，收据查证或将域置为需恢复状态；不得当确定失败清理可能已引用文件。S3覆盖注入的提交前/后窗口和重开，S6继续真实子进程崩溃、长期GC/维护压力验收。
+
+S3列批检查点：YDV1生产/消费、位置/生命周期/操作与列域校验、范围乘加和记录预算已实现，共用原有列页编码。初始新增5项行为RED（8个原合同通过、5个新增失败）；实现后NULL计数缺口仍能复现（31通过/1失败），修复后32项存储定向通过。S1 BE合同、Base LE文件和列codec统一使用同一有界固定字节序底座，已有golden字节/损坏用例继续通过；尚未实现的事务域、快照、原子提交和Native transaction facade不能由此计为完成。
+
+故障注入审计：vendored RocksDB的SyncPoint类及宏在NDEBUG下被禁用，不能拿Release中未执行的hook当证据。S3优先复用RocksDB现有FileSystemWrapper/FSWritableFileWrapper和composite Env能力，通过后端本地配置在测试中包装真实WAL文件Append/Sync；测试可让底层Sync成功后返回IO错误，以验证“持久但Write报告不确定”的恢复窗口。不添加返回假成功的存储分支，也不建设另一套故障/文件系统框架。
 
 ## 验收记录
 
 原始构建/测试日志保留在本机`.superpowers/sdd/storage_s2_s3/runs/`，小型验收清单在阶段完成时归档到acceptance。当前Windows i9-9900K/D盘SSD，约618GiB可用；独立migration Release build，重型-j8/link2。初始fetch未发现远端新提交，无其他cl/ninja/link进程。
+
+S2证据：codec的RED为0通过/5失败；Base+durability RED为0通过/6失败；非零rowset范围RED为4通过/1失败，均已转绿。最终87项原生组合回归、7项CLI及实际扩展加载通过；之后仅测试诊断/UTF-8根路径增强，27项存储定向再次通过。无full/sanitizer。构建中明确使用shell目标更新duckdb.exe，不能把duckdb DLL目标当作CLI已更新；最初版本不一致导致的0项scan拒绝不计作行为RED。
+
+资源：复用既有runner采样RSS，存储批次98—101 MiB（含宿主与fixture），非独立后端或最大规模结论。复用既有temp-dir-root/temp-dir-destroy保留C++测试生成的资源CSV；宿主BufferManager基线0、阶段观测峰值4,587,784字节、保留输出393,480字节、释放后0。峰值是阶段观测点，不冒称捕获每次短暂分配的精确highwater。当前writer/reader各显式预留最多max_metadata_bytes（默认4 MiB）覆盖有界元数据，编码/解码及输出使用BufferAllocator实际计费，两者不重复计同一载荷；reservation不等于RSS。元数据估算保守，后续通过实测优化，不能把保守预留误称零成本。Linux/真实断电未验收，S6组合崩溃恢复仍活跃。

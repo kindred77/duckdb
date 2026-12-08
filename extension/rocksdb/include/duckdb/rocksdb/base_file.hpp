@@ -1,0 +1,94 @@
+#pragma once
+
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/rocksdb/storage_contracts.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+
+namespace duckdb {
+namespace rocks_storage {
+
+struct BaseColumnSpec {
+	uint32_t column_id;
+	LogicalType type;
+};
+
+struct BaseFileLayout {
+	CatalogId catalog_id;
+	TableId table_id;
+	ObjectId object_id;
+	SchemaVersion schema_version;
+	RowsetId rowset_id;
+	LayoutEpoch layout_epoch;
+	idx_t first_row = 0;
+};
+
+struct BaseFileOptions {
+	idx_t page_rows = STANDARD_VECTOR_SIZE;
+	idx_t max_page_bytes = 8 * 1024 * 1024;
+	idx_t max_metadata_bytes = 4 * 1024 * 1024;
+	idx_t max_read_rows = STANDARD_VECTOR_SIZE;
+	bool compress_pages = true;
+};
+
+struct BaseReadScope {
+	RowsetId rowset_id;
+	LayoutEpoch layout_epoch;
+	idx_t row_count;
+	idx_t first_row = 0;
+};
+
+struct BaseReadMetrics {
+	uint64_t metadata_bytes = 0;
+	uint64_t payload_bytes = 0;
+	uint64_t directories_read = 0;
+	uint64_t pages_decoded = 0;
+	uint64_t rows_returned = 0;
+};
+
+// The filesystem and database must outlive prepared files and readers.
+class PreparedBaseFile {
+public:
+	PreparedBaseFile(PreparedBaseFile &&) noexcept;
+	PreparedBaseFile &operator=(PreparedBaseFile &&) noexcept;
+	~PreparedBaseFile();
+	const BaseFileRef &Reference() const;
+	// Called only when a durable commit owns, or may own, this file.
+	void Retain() noexcept;
+
+private:
+	friend class BaseSegmentWriter;
+	struct State;
+	explicit PreparedBaseFile(unique_ptr<State> state);
+	unique_ptr<State> state;
+};
+
+class BaseSegmentWriter {
+public:
+	BaseSegmentWriter(FileSystem &fs, BufferManager &manager, string catalog_root, BaseFileLayout layout,
+	                  vector<BaseColumnSpec> columns, BaseFileOptions options = {});
+	~BaseSegmentWriter();
+	void Append(const DataChunk &input);
+	PreparedBaseFile Finish();
+
+private:
+	struct State;
+	unique_ptr<State> state;
+};
+
+class BaseSegmentReader {
+public:
+	BaseSegmentReader(FileSystem &fs, BufferManager &manager, string catalog_root, BaseFileRef reference,
+	                  BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options = {});
+	~BaseSegmentReader();
+	void ReadRange(idx_t first_row, idx_t count, DataChunk &output);
+	idx_t RowCount() const;
+	const BaseReadMetrics &Metrics() const;
+
+private:
+	struct State;
+	unique_ptr<State> state;
+};
+
+} // namespace rocks_storage
+} // namespace duckdb

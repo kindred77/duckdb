@@ -689,6 +689,10 @@ void BaseFileSystem::FileSync(FileHandle &handle) {
 	throw NotImplementedException("%s: FileSync is not implemented!", GetName());
 }
 
+void BaseFileSystem::DirectorySync(Context &, const string &) {
+	throw NotImplementedException("%s: DirectorySync is not implemented!", GetName());
+}
+
 void BaseFileSystem::AbortFileWrite(FileHandle &handle) {
 	handle.Close();
 }

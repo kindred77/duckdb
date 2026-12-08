@@ -1,0 +1,193 @@
+{
+  "scope": "S2 native Windows implementation and targeted acceptance complete; S3 remains active; combined independent S2/S3 review pending",
+  "source_base_commit": "75b144e1bfc6dd84a6fa5d612e7150dc4fd33608",
+  "plan": "../storage_plan.md",
+  "progress": "../storage_s2_s3.md",
+  "evidence_root": ".superpowers/sdd/storage_s2_s3/runs (private raw runs and generated fixtures retained)",
+  "source_sha256": {
+    "extension/rocksdb/CMakeLists.txt": "737db78c6d9f603bcc6214685808747e5cf02e4d87e6ef885afbac862f4e8097",
+    "extension/rocksdb/README.md": "6779c71706abc605685b0667404db5cba3644211403f2f2de5d681f833566475",
+    "src/common/base_file_system.cpp": "9bf4945b7f7a555cccb18361c9b9d3b29e11d4016931327179c2990f1b9556dd",
+    "src/common/file_system.cpp": "6911210e232897c99fead5687be6b3538b87f4de823c3ea0a63e16bdd7462ac1",
+    "src/common/local_file_system.cpp": "a8788e1aba04a2e5a8923675d0c565b947eab09d0415d065ab49468ab7149267",
+    "src/include/duckdb/common/base_file_system.hpp": "8dabf3ff8a057cc04955a00fb113563cee7c58e1cee2d550a064298d6f52bdf9",
+    "src/include/duckdb/common/file_system.hpp": "cc2579e8693c38e4f3edf2611af65f5ee47f29d84c7be7ba2a83f081dca0baa0",
+    "src/include/duckdb/common/local_file_system.hpp": "0908c35cdbdc377a0c7fd6c95e7f04c13e326247cc3c55a1a8f56233bcb5707e",
+    "test/rocksdb/CMakeLists.txt": "2f95be5751371db66081bb076329b6a169f722dbe5f22b9c2eaabf8f062e18f2",
+    "third_party/rocksdb/CMakeLists.txt": "66db23b6740d2d6564dedf927a64f61cdcb1287cccb4c4c5d23860f475f863f4",
+    "third_party/rocksdb/SOURCE_MANIFEST.json": "9e12bef8496466de5a99fd460ae1745e0254f8485a21f82dd551fa8f16f2f593",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "32ea5aa970474ded0f49fcb750969743b991e410f5afe10513a3b8c6b5304a3c",
+    "extension/rocksdb/io/base_file.cpp": "696bdf3cb536e1138878f7aa9c49dd6209c20f23a935c664fc1b26cc2cdc88a3",
+    "test/rocksdb/test_base_file.cpp": "a08d123cd59d0cc134413311ebfb3450baf56178d9e98c4dafcd94730b1e1745",
+    "test/rocksdb/test_directory_sync.cpp": "5aa77ce9f829b861a3176e7838f2c3227c62587868f6700e7da755052540e25e"
+  },
+  "requirements": {
+    "native_vector_and_corruption_cases": "5 codec, 8 Base and 2 durability tests; all four business types, PK value types, NULL/empty/long/binary strings, flat/constant/dictionary/slice/empty batches, multiple groups/pages, input reuse, late error leaves old output, authenticated malformed lengths/flags/counts/ranges",
+    "shared_vector_codec_and_projection": "Native Values/Writer and shared Base/Delta column codec; no old variant rows or unconditional flatten; checksums and projection-specific directories/payloads, binary search for intersecting pages; exact v1 format with absolute rowset coordinates",
+    "durability_and_private_ownership": "Exclusive create, file sync then actual directory sync, root sync if base directory created; unsupported/disabled durability and failures rejected; unknown objects preserved; prepared owner cleans only unreferenced private file",
+    "adjacent_and_resource_checks": "87 native combined cases + 7 CLI + actual LOAD; 27 storage cases rerun after test diagnostics/UTF8 enhancement; native BufferAllocator payload/output charges, bounded separate metadata reservation and baseline release; source frozen during combined run"
+  },
+  "red_green": {
+    "s2-codec-red-v3.log": "0pass/5fail -> s2-codec-format-green.log 17pass/0skip",
+    "s2-durability-red.log": "0pass/6fail -> s2-file-green.log 23pass/0skip",
+    "s2-offset-red.log": "4pass/1fail -> s2-offset-green.log 24pass/0skip",
+    "s2-resources.log": "27pass/0skip with generated resource CSV retained via existing runner temp-dir flags"
+  },
+  "commands": {
+    "s2-combined-native": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "30",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "[mysql_wire]",
+      "[mysql_session]",
+      "[mysql_server]",
+      "[mysql_client]",
+      "[mysql_terminal]",
+      "test/sql/transactions/transaction_errors.test",
+      "test/sql/transactions/test_validity_append_rollback.test",
+      "test/parquet/legacy_lz4.test",
+      "test/parquet/test_parquet_reader_compression.test",
+      "test/parquet/lz4_shared_dependency.test",
+      "[rocks_base]",
+      "[rocks_chunk]",
+      "[rocks_durability]",
+      "test/sql/storage/wal/wal_fsync_failure.test",
+      "test/sql/settings/allowed_directories_atomic_update.test",
+      "test/sql/logging/file_system_logging_attach.test",
+      "--track-rss-memory",
+      "0"
+    ],
+    "s2-combined-cli": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "test/program/test_program_cli.py",
+      "--server",
+      "build/yihudb-migration-release/program/dbserver/dbserver.exe",
+      "--client",
+      "build/yihudb-migration-release/program/dbclient/dbclient.exe",
+      "--work-dir",
+      "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\s2-combined-cli",
+      "--mysql",
+      "E:/software/mysql-5.6.43-winx64/bin/mysql.exe"
+    ],
+    "s2-load": [
+      "build/yihudb-migration-release/duckdb.exe",
+      "-unsigned",
+      "-csv",
+      "-c",
+      "LOAD 'build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension'; SELECT extension_name, loaded FROM duckdb_extensions() WHERE extension_name='rocksdb';"
+    ],
+    "s2-resources": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "30",
+      "[rocks_base]",
+      "[rocks_durability]",
+      "[rocks_chunk]",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "--test-flags=--temp-dir-root D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/s2-resource-data --temp-dir-destroy never"
+    ],
+    "s2-postmerge-native": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "30",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "[mysql_wire]",
+      "[mysql_session]",
+      "[mysql_server]",
+      "[mysql_client]",
+      "[mysql_terminal]",
+      "test/sql/transactions/transaction_errors.test",
+      "test/sql/transactions/test_validity_append_rollback.test",
+      "test/parquet/legacy_lz4.test",
+      "test/parquet/test_parquet_reader_compression.test",
+      "test/parquet/lz4_shared_dependency.test",
+      "[rocks_base]",
+      "[rocks_chunk]",
+      "[rocks_durability]",
+      "test/sql/storage/wal/wal_fsync_failure.test",
+      "test/sql/settings/allowed_directories_atomic_update.test",
+      "test/sql/logging/file_system_logging_attach.test",
+      "--track-rss-memory",
+      "0"
+    ],
+    "s2-postmerge-cli": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "test/program/test_program_cli.py",
+      "--server",
+      "build/yihudb-migration-release/program/dbserver/dbserver.exe",
+      "--client",
+      "build/yihudb-migration-release/program/dbclient/dbclient.exe",
+      "--work-dir",
+      "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\s2-postmerge-cli",
+      "--mysql",
+      "E:/software/mysql-5.6.43-winx64/bin/mysql.exe"
+    ],
+    "s2-postmerge-load": [
+      "build/yihudb-migration-release/duckdb.exe",
+      "-unsigned",
+      "-csv",
+      "-c",
+      "LOAD 'build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension'; SELECT extension_name, loaded FROM duckdb_extensions() WHERE extension_name='rocksdb';"
+    ]
+  },
+  "pool_resources": {
+    "path": ".superpowers\\sdd\\storage_s2_s3\\runs\\s2-resource-data\\4140b875-8fae-4d08-af07-f04b27bfaf22\\Base_files_accept_dictionary_constant_sliced_and_empty_chunks_while_retained_strings_remain_charged\\base-resource.csv",
+    "samples": [
+      {
+        "baseline_bytes": "0",
+        "observed_pool_peak_bytes": "4587784",
+        "retained_output_bytes": "393480",
+        "after_release_bytes": "0"
+      }
+    ],
+    "measurement": "Host BufferManager samples at stage boundaries; not a claim of exact transient highwater or standalone RSS"
+  },
+  "rss": {
+    "storage_batch_sampled_peak_mib": [
+      98,
+      101
+    ],
+    "boundary": "Existing runner sampled working set including host/fixture; not standalone backend RSS or a performance comparison",
+    "postmerge_storage_batch_sampled_peak_mib": [
+      100,
+      104
+    ]
+  },
+  "build": {
+    "profile": "MSVC native Release, static CRT; new runtime C++20, core C++17; no sanitizer/full",
+    "header_dependencies_present": true,
+    "pinned_rocks_has_extension_version_define": false,
+    "vendor_files_verified": 951
+  },
+  "not_claimed": [
+    "S3 transaction/snapshot/UNKNOWN runtime complete",
+    "SQL ATTACH/catalog/DML integration",
+    "Linux or actual power-loss verification",
+    "S6 combined process-crash recovery/GC/resource stress",
+    "storage performance/RSS improvement",
+    "exact transient per-allocation peak from stage samples"
+  ],
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "84c1491251a538083defa4e89b66ee2247709d33c774bd20c1580114798a59fc",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "5822c1b3438f0031c6592d4b1ea7beb3a5437292aed425ca329390c848ae9140",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "c4f65779a3ead8e570bc914e06d6be73cbc7014c950e863d09c7441dfe609623",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "639c88a15e620844bfac87a319528f89343870713b58b13c9c945879fd15c98c",
+    "build/yihudb-migration-release/program/dbserver/dbserver.exe": "48fb9d26c88633a92e1ea5ef29ee5ac6fb2c600aa5e87339339d75ea73204db1",
+    "build/yihudb-migration-release/program/dbclient/dbclient.exe": "e32b84ff8a4118448dd55aa7ef70a0aec9051ea1a680a00e06c3361d80896c64"
+  },
+  "postmerge_validated_commit": "2d6faa55eef4d6740642f7e0a0123cd512b3fa12",
+  "postmerge_validation": "87 native / 7 CLI / actual LOAD passed after merging CBO origin854455beecb; 9-step build did not recompile pinned Rocks source"
+}

@@ -48,10 +48,12 @@
 
 **Interfaces:** `BaseSegmentWriter(FileSystem &, allocator, schema, PrivateFileOwner)::Append(const DataChunk &)`同步消费；`Finish()->PreparedBaseFile`返回未发布BaseFileRef及owner；`BaseSegmentReader(FileSystem &, BaseFileRef, projection)::ReadRange(first_row, count, DataChunk &out)`输出独立拥有或明确pin的列批。schema/列ID使用S1合同，不新建业务LogicalType。
 
-- [ ] 写`[rocks_base]`和`[rocks_chunk]`测试：四类型/两PK、NULL/空串/长串、flat/constant/dictionary/slice、零批、多个rowgroup/跨页投影，输入复用后输出完整独立；文件末端截断/错误校验/长度溢出/未知版本/晚列损坏不发布半批。
-- [ ] 先RED，复用S1选定codec与DuckDB当前Vector::Values/Writer，分离文件range读和解码，按需只读投影列元数据。传入DataChunk不逐cell转换旧variant Row，不为普通读无条件Flatten。
-- [ ] 完成当前平台FileSystem写入/文件sync及目录持久化合同，必要扩展其最小通用能力；private owner析构只清理自己未发布文件，不能删未知目录。尚未持久化的Finish产物不得标为可提交。用测试FS记录/拒绝缺失durability步骤。
-- [ ] 运行两个tag及相邻Vector/文件控制；计数证明未读未投影列、成功后才发布metrics，记录BufferManager/租约峰值与释放基线。显式提交S2。
+- [x] 写`[rocks_base]`和`[rocks_chunk]`测试：四类型/两PK、NULL/空串/长串、flat/constant/dictionary/slice、零批、多个rowgroup/跨页投影，输入复用后输出完整独立；文件末端截断/错误校验/长度溢出/未知版本/晚列损坏不发布半批。
+- [x] 先RED，复用S1选定codec与DuckDB当前Vector::Values/Writer，分离文件range读和解码，按需只读投影列元数据。传入DataChunk不逐cell转换旧variant Row，不为普通读无条件Flatten。
+- [x] 完成当前平台FileSystem写入/文件sync及目录持久化合同，必要扩展其最小通用能力；private owner析构只清理自己未发布文件，不能删未知目录。尚未持久化的Finish产物不得标为可提交。用测试FS记录/拒绝缺失durability步骤。
+- [x] 运行两个tag及相邻Vector/文件控制；计数证明未读未投影列、成功后才发布metrics，记录BufferManager/租约峰值与释放基线。显式提交S2。
+
+**当前Windows验收：** Base/DataChunk/持久化/投影和资源边界已实现，87项原生组合、7项CLI及实际LOAD通过，测试诊断增强后27项存储定向再次通过。见[S2验收](acceptance/storage_s2.json)。S2/S3组合整体独立review在S3结束时执行；Linux/真实断电未验收。
 
 ### S3：Delta域、快照与本地原子事务
 

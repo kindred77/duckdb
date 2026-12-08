@@ -1,0 +1,92 @@
+#include "catch.hpp"
+#include "bound_file_system.hpp"
+#include "duckdb.hpp"
+#include "duckdb/common/local_file_system.hpp"
+#include "duckdb/rocksdb/base_file.hpp"
+#include "test_helpers.hpp"
+
+using namespace duckdb;
+using namespace duckdb::rocks_storage;
+
+namespace {
+class ObservedFileSystem : public LocalFileSystem {
+public:
+	bool reject_file = false;
+	bool reject_directory = false;
+	vector<string> events;
+
+	void FileSync(FileHandle &handle) override {
+		events.push_back("file");
+		if (reject_file) {
+			throw IOException("Injected file sync failure");
+		}
+		LocalFileSystem::FileSync(handle);
+	}
+	void DirectorySync(Context &context, const string &path) override {
+		events.push_back("directory:" + path);
+		if (reject_directory) {
+			throw IOException("Injected directory sync failure");
+		}
+		LocalFileSystem::DirectorySync(context, path);
+	}
+};
+
+class UnsupportedFileSystem : public BaseFileSystem {
+public:
+	string GetName() const override {
+		return "unsupported-directory-sync";
+	}
+};
+} // namespace
+
+TEST_CASE("Directory durability supports native directories and rejects files missing paths and disabled sync",
+          "[rocks_durability]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("directory-sync");
+	fs.CreateDirectory(root);
+	REQUIRE_NOTHROW(fs.DirectorySync(root));
+	REQUIRE_THROWS(fs.DirectorySync(fs.JoinPath(root, "missing")));
+	const auto file = fs.JoinPath(root, "regular");
+	fs.OpenFile(file, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
+	                      FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
+	REQUIRE_THROWS(fs.DirectorySync(file));
+	UnsupportedFileSystem unsupported;
+	BoundFileSystem bound(unsupported, db.instance->GetContext());
+	REQUIRE_THROWS(bound.DirectorySync(root));
+	Connection con(db);
+	REQUIRE_FALSE(con.Query("SET GLOBAL fsync_mode='NONE'")->HasError());
+	REQUIRE_THROWS(fs.DirectorySync(root));
+}
+
+TEST_CASE("Base preparation synchronizes file then directories and rejects durability failures", "[rocks_durability]") {
+	DuckDB db(nullptr);
+	ObservedFileSystem observed;
+	BoundFileSystem fs(observed, db.instance->GetContext());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	for (idx_t variant = 0; variant < 3; ++variant) {
+		CAPTURE(variant);
+		const auto root = TestCreatePath("base-sync-" + std::to_string(variant));
+		fs.CreateDirectory(root);
+		observed.events.clear();
+		observed.reject_file = variant == 1;
+		observed.reject_directory = variant == 2;
+		string path;
+		{
+			BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, {{1, LogicalType::BIGINT}});
+			path = fs.JoinPath(root, "base/0000000000000003.yhb");
+			if (variant == 0) {
+				auto prepared = writer.Finish();
+				REQUIRE(prepared.Reference().file_size == 112);
+				REQUIRE(observed.events.size() == 3);
+				REQUIRE(observed.events[0] == "file");
+				REQUIRE(observed.events[1] == "directory:" + fs.JoinPath(root, "base"));
+				REQUIRE(observed.events[2] == "directory:" + root);
+			} else {
+				REQUIRE_THROWS(writer.Finish());
+				REQUIRE_THROWS(writer.Finish());
+			}
+		}
+		REQUIRE_FALSE(fs.FileExists(path));
+	}
+}

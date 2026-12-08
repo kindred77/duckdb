@@ -127,6 +127,7 @@ public:
 
 	DUCKDB_API bool DirectoryExists(const string &directory);
 	DUCKDB_API void CreateDirectory(const string &directory);
+	DUCKDB_API void DirectorySync(const string &directory);
 	DUCKDB_API bool CreateDirectoryExtended(const string &directory, const CreateDirectoryOptions &options);
 	DUCKDB_API void CreateDirectoriesRecursive(const string &path);
 	DUCKDB_API void RemoveDirectory(const string &directory);

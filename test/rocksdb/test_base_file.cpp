@@ -1,0 +1,409 @@
+#include "catch.hpp"
+#include "duckdb.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/rocksdb/base_file.hpp"
+#include "mbedtls_wrapper.hpp"
+#include "test_helpers.hpp"
+
+using namespace duckdb;
+using namespace duckdb::rocks_storage;
+
+namespace {
+vector<BaseColumnSpec> Columns() {
+	return {{1, LogicalType::BIGINT}, {2, LogicalType::DOUBLE}, {3, LogicalType::BOOLEAN}, {4, LogicalType::VARCHAR}};
+}
+
+void FillChunk(DataChunk &input, Allocator &allocator) {
+	input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN, LogicalType::VARCHAR});
+	{
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], 3);
+		writer.WriteValue(-1);
+		writer.WriteNull();
+		writer.WriteValue(42);
+	}
+	{
+		auto writer = FlatVector::Writer<double>(input.data[1], 3);
+		writer.WriteValue(1.25);
+		writer.WriteValue(-2.5);
+		writer.WriteNull();
+	}
+	{
+		auto writer = FlatVector::Writer<bool>(input.data[2], 3);
+		writer.WriteValue(true);
+		writer.WriteValue(false);
+		writer.WriteNull();
+	}
+	{
+		auto writer = FlatVector::Writer<string_t>(input.data[3], 3);
+		writer.WriteValue(string_t("a\0z", 3));
+		writer.WriteNull();
+		writer.WriteValue(string_t("", 0));
+	}
+}
+
+uint64_t ReadLE(FileSystem &fs, FileHandle &file, idx_t offset, idx_t width) {
+	uint8_t data[8];
+	fs.Read(file, data, width, offset);
+	uint64_t result = 0;
+	for (idx_t i = 0; i < width; ++i) {
+		result |= uint64_t(data[i]) << (i * 8);
+	}
+	return result;
+}
+
+void FlipByte(FileSystem &fs, const string &path, idx_t offset) {
+	auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+	uint8_t value;
+	fs.Read(*file, &value, 1, offset);
+	value ^= 0x80;
+	fs.Write(*file, &value, 1, offset);
+	file->Sync();
+}
+
+void WriteLE(FileSystem &fs, FileHandle &file, idx_t offset, uint64_t value, idx_t width) {
+	uint8_t data[8];
+	for (idx_t i = 0; i < width; ++i) {
+		data[i] = uint8_t(value >> (i * 8));
+	}
+	fs.Write(file, data, width, offset);
+}
+
+std::array<uint8_t, 32> RangeHash(FileSystem &fs, FileHandle &file, idx_t offset, idx_t length) {
+	string bytes(length, '\0');
+	fs.Read(file, bytes.data(), length, offset);
+	std::array<uint8_t, 32> result;
+	duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(bytes.data(), bytes.size(),
+	                                                  reinterpret_cast<char *>(result.data()));
+	return result;
+}
+} // namespace
+
+TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with independent outputs", "[rocks_base]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	const auto root = TestCreatePath("base-ranges");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.page_rows = 2;
+	DataChunk input;
+	FillChunk(input, allocator);
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns(), options);
+	writer.Append(input);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	const auto ref = prepared.Reference();
+	REQUIRE(ref.catalog_id == 1);
+	REQUIRE(ref.table_id == 2);
+	REQUIRE(ref.relative_locator == "base/0000000000000003.yhb");
+	input.Destroy();
+	DataChunk output;
+	{
+		BaseSegmentReader reader(fs, manager, root, ref, {7, 1, 6},
+		                         {{4, LogicalType::VARCHAR}, {1, LogicalType::BIGINT}}, options);
+		REQUIRE(reader.RowCount() == 6);
+		REQUIRE(reader.Metrics().directories_read == 4);
+		reader.ReadRange(1, 4, output);
+		REQUIRE(reader.Metrics().rows_returned == 4);
+		REQUIRE(reader.Metrics().pages_decoded == 6);
+	}
+	REQUIRE(output.size() == 4);
+	REQUIRE(output.ColumnCount() == 2);
+	REQUIRE(output.GetValue(0, 0).IsNull());
+	REQUIRE(output.GetValue(0, 1).GetValue<string>().empty());
+	REQUIRE(output.GetValue(0, 2).GetValue<string>() == string("a\0z", 3));
+	REQUIRE(output.GetValue(0, 3).IsNull());
+	REQUIRE(output.GetValue(1, 0).IsNull());
+	REQUIRE(output.GetValue(1, 1).GetValue<int64_t>() == 42);
+	REQUIRE(output.GetValue(1, 2).GetValue<int64_t>() == -1);
+	BaseSegmentReader all(fs, manager, root, ref, {7, 1, 6}, Columns(), options);
+	all.ReadRange(0, 3, output);
+	REQUIRE(output.GetValue(1, 0).GetValue<double>() == 1.25);
+	REQUIRE_FALSE(output.GetValue(2, 1).GetValue<bool>());
+	REQUIRE(output.GetValue(2, 2).IsNull());
+	REQUIRE_THROWS(all.ReadRange(5, 2, output));
+	all.ReadRange(6, 0, output);
+	REQUIRE(output.size() == 0);
+}
+
+TEST_CASE("Base projection skips other column payloads and failed late columns preserve the previous batch",
+          "[rocks_base]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	const auto root = TestCreatePath("base-projection-corruption");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.compress_pages = false;
+	DataChunk input;
+	FillChunk(input, allocator);
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns(), options);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	const auto path = fs.JoinPath(root, prepared.Reference().relative_locator);
+	idx_t column_directory;
+	idx_t page_offset;
+	{
+		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+		const auto footer = ReadLE(fs, *file, prepared.Reference().file_size - 32, 8);
+		column_directory = ReadLE(fs, *file, footer + 16 + 3 * 88 + 32, 8);
+		page_offset = ReadLE(fs, *file, column_directory + 32, 8);
+	}
+	FlipByte(fs, path, page_offset);
+	DataChunk output;
+	BaseSegmentReader projected(fs, manager, root, prepared.Reference(), {7, 1, 3}, {{1, LogicalType::BIGINT}},
+	                            options);
+	projected.ReadRange(0, 3, output);
+	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
+	BaseSegmentReader all(fs, manager, root, prepared.Reference(), {7, 1, 3}, Columns(), options);
+	const auto metrics = all.Metrics();
+	REQUIRE_THROWS(all.ReadRange(0, 3, output));
+	REQUIRE(output.ColumnCount() == 1);
+	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
+	REQUIRE(all.Metrics().payload_bytes == metrics.payload_bytes);
+	REQUIRE(all.Metrics().rows_returned == 0);
+	FlipByte(fs, path, column_directory);
+	BaseSegmentReader still_projected(fs, manager, root, prepared.Reference(), {7, 1, 3}, {{1, LogicalType::BIGINT}},
+	                                  options);
+	still_projected.ReadRange(0, 3, output);
+	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == -1);
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 3}, Columns(), options));
+}
+
+TEST_CASE("Base files reject truncation unknown versions and identity mismatch without publishing", "[rocks_base]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-invalid");
+	fs.CreateDirectory(root);
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns());
+	auto prepared = writer.Finish();
+	BaseSegmentReader empty(fs, manager, root, prepared.Reference(), {7, 1, 0}, Columns());
+	DataChunk output;
+	empty.ReadRange(0, 0, output);
+	REQUIRE(output.size() == 0);
+	auto ref = prepared.Reference();
+	ref.schema_version = 2;
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {7, 1, 0}, Columns()));
+	const auto path = fs.JoinPath(root, prepared.Reference().relative_locator);
+	FlipByte(fs, path, 8);
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 0}, Columns()));
+	FlipByte(fs, path, 8);
+	{
+		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE);
+		file->Truncate(prepared.Reference().file_size - 1);
+	}
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 0}, Columns()));
+}
+
+TEST_CASE("Base private owners clean only their files and metadata reservations release after outputs",
+          "[rocks_base]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-ownership");
+	fs.CreateDirectory(root);
+	const auto baseline = manager.GetUsedMemory();
+	string path;
+	{
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns());
+		auto prepared = writer.Finish();
+		path = fs.JoinPath(root, prepared.Reference().relative_locator);
+		REQUIRE(fs.FileExists(path));
+	}
+	REQUIRE_FALSE(fs.FileExists(path));
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	{
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns());
+		auto prepared = writer.Finish();
+		prepared.Retain();
+	}
+	REQUIRE(fs.FileExists(path));
+	REQUIRE_THROWS(BaseSegmentWriter(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns()));
+	REQUIRE(fs.FileExists(path));
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Base replacement files retain rowset coordinates for a nonzero column range", "[rocks_base]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-offset-range");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	FillChunk(input, BufferAllocator::Get(*db.instance));
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 2, 100}, Columns());
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 2, 3, 100}, {{1, LogicalType::BIGINT}});
+	DataChunk output;
+	reader.ReadRange(100, 3, output);
+	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == -1);
+	REQUIRE(output.GetValue(0, 1).IsNull());
+	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
+	reader.ReadRange(103, 0, output);
+	REQUIRE(output.size() == 0);
+	REQUIRE_THROWS(reader.ReadRange(99, 1, output));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 2, 3, 99}, Columns()));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 3, 100}, Columns()));
+}
+
+TEST_CASE("Base files accept dictionary constant sliced and empty chunks while retained strings remain charged",
+          "[rocks_base][rocks_chunk]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	const auto root = TestCreatePath("base-native-\xE4\xB8\xAD\xE6\x96\x87");
+	fs.CreateDirectory(root);
+	const auto baseline = manager.GetUsedMemory();
+	DataChunk output;
+	const string long_text(128000, 's');
+	idx_t observed_peak = baseline;
+	{
+		BaseFileOptions options;
+		options.page_rows = 2;
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns(), options);
+		DataChunk source;
+		FillChunk(source, allocator);
+		DataChunk dictionary;
+		dictionary.InitializeEmpty(source.GetTypes());
+		SelectionVector selection(3);
+		selection.set_index(0, 2);
+		selection.set_index(1, 0);
+		selection.set_index(2, 1);
+		dictionary.Slice(source, selection, 3);
+		const auto vector_type = dictionary.data[0].GetVectorType();
+		writer.Append(dictionary);
+		observed_peak = MaxValue(observed_peak, manager.GetUsedMemory());
+		REQUIRE(dictionary.data[0].GetVectorType() == vector_type);
+		DataChunk empty;
+		empty.Initialize(allocator, source.GetTypes());
+		writer.Append(empty);
+		DataChunk sliced;
+		sliced.InitializeEmpty(source.GetTypes());
+		sliced.Slice(source, 1, 3);
+		writer.Append(sliced);
+		DataChunk constants;
+		constants.InitializeEmpty(source.GetTypes());
+		constants.data[0].Reference(Value::BIGINT(7), count_t(3));
+		constants.data[1].Reference(Value::DOUBLE(0.5), count_t(3));
+		constants.data[2].Reference(Value::BOOLEAN(true), count_t(3));
+		constants.data[3].Reference(Value(long_text), count_t(3));
+		writer.Append(constants);
+		observed_peak = MaxValue(observed_peak, manager.GetUsedMemory());
+		dictionary.Destroy();
+		sliced.Destroy();
+		source.Destroy();
+		constants.Destroy();
+		auto prepared = writer.Finish();
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 1, 8}, Columns(), options);
+		reader.ReadRange(0, 8, output);
+		observed_peak = MaxValue(observed_peak, manager.GetUsedMemory());
+		REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == 42);
+		REQUIRE(output.GetValue(0, 1).GetValue<int64_t>() == -1);
+		REQUIRE(output.GetValue(0, 2).IsNull());
+		REQUIRE(output.GetValue(0, 3).IsNull());
+		REQUIRE(output.GetValue(0, 4).GetValue<int64_t>() == 42);
+		REQUIRE(reader.Metrics().payload_bytes < 4096);
+	}
+	for (idx_t row = 5; row < 8; ++row) {
+		REQUIRE(output.GetValue(0, row).GetValue<int64_t>() == 7);
+		REQUIRE(output.GetValue(3, row).GetValue<string>() == long_text);
+	}
+	const auto retained = manager.GetUsedMemory();
+	REQUIRE(retained >= baseline + 3 * long_text.size());
+	output.Destroy();
+	const auto released = manager.GetUsedMemory();
+	REQUIRE(released == baseline);
+	string report = "baseline_bytes,observed_pool_peak_bytes,retained_output_bytes,after_release_bytes\n" +
+	                std::to_string(baseline) + "," + std::to_string(observed_peak) + "," + std::to_string(retained) +
+	                "," + std::to_string(released) + "\n";
+	auto file = fs.OpenFile(TestCreatePath("base-resource.csv"), FileFlags::FILE_FLAGS_WRITE |
+	                                                                 FileFlags::FILE_FLAGS_FILE_CREATE |
+	                                                                 FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
+	fs.Write(*file, report.data(), report.size(), 0);
+}
+
+TEST_CASE("Base authenticated metadata rejects overflowing lengths counts flags and ranges before allocation",
+          "[rocks_base]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-metadata-bounds");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	FillChunk(input, BufferAllocator::Get(*db.instance));
+	for (idx_t variant = 0; variant < 8; ++variant) {
+		CAPTURE(variant);
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, variant + 1, 1, 7, 1}, Columns());
+		writer.Append(input);
+		auto prepared = writer.Finish();
+		auto reference = prepared.Reference();
+		{
+			auto file = fs.OpenFile(fs.JoinPath(root, reference.relative_locator),
+			                        FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+			const auto root_offset = ReadLE(fs, *file, reference.file_size - 32, 8);
+			const auto root_length = ReadLE(fs, *file, reference.file_size - 24, 8);
+			const auto directory = ReadLE(fs, *file, root_offset + 16 + 32, 8);
+			const auto directory_length = ReadLE(fs, *file, root_offset + 16 + 40, 8);
+			if (variant == 0) {
+				WriteLE(fs, *file, reference.file_size - 24, UINT64_MAX, 8);
+			} else if (variant == 1) {
+				WriteLE(fs, *file, root_offset + 12, UINT32_MAX, 4);
+			} else if (variant == 2) {
+				WriteLE(fs, *file, root_offset + 16 + 32, UINT64_MAX, 8);
+			} else if (variant == 3) {
+				WriteLE(fs, *file, root_offset + 16 + 40, UINT64_MAX, 8);
+			} else {
+				if (variant == 4) {
+					WriteLE(fs, *file, directory + 16 + 32, UINT64_MAX, 8);
+				} else if (variant == 5) {
+					WriteLE(fs, *file, directory + 16 + 16, UINT64_MAX, 8);
+				} else if (variant == 6) {
+					WriteLE(fs, *file, directory + 16 + 44, 2, 1);
+				} else {
+					WriteLE(fs, *file, directory + 16 + 45, UINT32_MAX, 4);
+				}
+				auto hash = RangeHash(fs, *file, directory, directory_length);
+				fs.Write(*file, hash.data(), hash.size(), root_offset + 16 + 56);
+			}
+			reference.footer_sha256 = RangeHash(fs, *file, root_offset, root_length);
+			file->Sync();
+		}
+		const auto baseline = manager.GetUsedMemory();
+		REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, reference, {7, 1, 3}, Columns()));
+		REQUIRE(manager.GetUsedMemory() == baseline);
+	}
+}
+
+TEST_CASE("Base writer budget failures invalidate the private file and never leave a prepared partial result",
+          "[rocks_base]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-budget-failure");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	FillChunk(input, BufferAllocator::Get(*db.instance));
+	const auto baseline = manager.GetUsedMemory();
+	for (idx_t variant = 0; variant < 2; ++variant) {
+		CAPTURE(variant);
+		BaseFileOptions options;
+		if (variant == 0) {
+			options.max_metadata_bytes = 2048;
+		} else {
+			options.max_page_bytes = 8;
+		}
+		{
+			BaseSegmentWriter writer(fs, manager, root, {1, 2, variant + 1, 1, 7, 1}, Columns(), options);
+			REQUIRE_THROWS(writer.Append(input));
+			REQUIRE_THROWS(writer.Finish());
+			REQUIRE_THROWS(writer.Append(input));
+		}
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, BaseObjectLocator(variant + 1))));
+		REQUIRE(manager.GetUsedMemory() == baseline);
+	}
+}

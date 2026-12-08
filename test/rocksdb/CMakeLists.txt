@@ -1,5 +1,6 @@
 duckdb_add_test_bundle(yihudb_rocks_tests
-  SOURCES test_storage_contracts.cpp test_native_dependency.cpp test_datachunk_boundary.cpp
+  SOURCES test_storage_contracts.cpp test_native_dependency.cpp test_datachunk_boundary.cpp test_base_file.cpp
+          test_directory_sync.cpp test_delta_records.cpp
   LINK_LIBRARIES rocks_storage_runtime duckdb_rocksdb)
 if(WIN32)
   link_extension_libraries(yihudb_rocks_tests_loadable_extension "")

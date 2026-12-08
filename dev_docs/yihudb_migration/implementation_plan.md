@@ -57,6 +57,6 @@ extension/extension_build_tools.cmake的duckdb_add_test_bundle接受SOURCES/LINK
 - [x] 最终按设计§10逐项核验，补同族与原生/CBO控制、资源和恢复证据，独立整分支review；已证方向未落地不得偷偷关闭。
 - [x] 用户已授权当前分支及时提交并push以尽早解决冲突；远端先fetch审查、同步后推送，不重置他人历史。
 
-原“完成第1,2项，并完成验证”对应MySQL程序/终端依赖和开发规范迁移，已完成当前Windows检查点。后续用户授权S1的三项交付：Base选型、Delta/身份合同和最小RocksDB依赖/原生验证，现已完成，见[S1验收](acceptance/storage_s1.json)。存储S2—S7仍未实施，不能把S1合同/构建证据冒充完整SQL存储后端或性能验收。
+原“完成第1,2项，并完成验证”对应MySQL程序/终端依赖和开发规范迁移，已完成当前Windows检查点。S1三项交付及S2当前Windows实现/定向验收也已完成，见[S1验收](acceptance/storage_s1.json)和[S2验收](acceptance/storage_s2.json)。当前用户目标为继续完成S2、S3，S3仍在推进，组合独立review待结束后执行；S4—S7未实施，不能把这些阶段证据冒充完整SQL存储后端或性能验收。
 
 自检：设计§1/2/3/9由规范计划及P1负责；§4由P1—P4负责；§5/6由S1—S5负责；§7由S2/S4/S5负责；§8/10由S6/S7与P4负责。未决Base容器/API等是S1的具体交付，不允许用TBD占位后直接实现其消费者。

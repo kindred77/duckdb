@@ -1,5 +1,9 @@
 # Pinned production sources only: no upstream project(), global flags, install,
 # tools, test harness, external package discovery or nested Git checkout.
+# Extension binary versions do not affect this pinned dependency's source.
+get_directory_property(ROCKSDB_INHERITED_DEFINITIONS COMPILE_DEFINITIONS)
+list(FILTER ROCKSDB_INHERITED_DEFINITIONS EXCLUDE REGEX "^EXT_VERSION_")
+set_directory_properties(PROPERTIES COMPILE_DEFINITIONS "${ROCKSDB_INHERITED_DEFINITIONS}")
 include(Sources.cmake)
 set(GIT_SHA dd25101f21944f7edf5a8b83d3879995f53f793e)
 set(GIT_TAG yihudb-vendored)

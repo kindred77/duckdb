@@ -879,6 +879,23 @@ void LocalFileSystem::FileSync(FileHandle &handle) {
 	throw IOException("Could not fsync file \"%s\": %s", handle.GetPath(), strerror(errno));
 }
 
+void LocalFileSystem::DirectorySync(Context &context, const string &directory) {
+	if (Settings::Get<FsyncModeSetting>(context.GetDatabase()) == FileSyncMode::NONE) {
+		throw IOException("Directory durability requires fsync_mode to be enabled");
+	}
+	auto handle = OpenFile(context, directory, FileFlags::FILE_FLAGS_READ);
+	if (GetFileType(*handle) != FileType::FILE_TYPE_DIR) {
+		throw IOException("Cannot sync directory metadata for non-directory '%s'", directory);
+	}
+	int result;
+	do {
+		result = ::fsync(handle->Cast<UnixFileHandle>().fd);
+	} while (result != 0 && errno == EINTR);
+	if (result != 0) {
+		throw IOException("Could not fsync directory '%s': %s", directory, strerror(errno));
+	}
+}
+
 void LocalFileSystem::MoveFile(Context &context, const string &source, const string &target) {
 	auto normalized_source = FileSystem::ExpandPath(context, source);
 	auto normalized_target = FileSystem::ExpandPath(context, target);
@@ -1703,6 +1720,28 @@ void LocalFileSystem::FileSync(FileHandle &handle) {
 	HANDLE hFile = windows_handle.fd;
 	if (FlushFileBuffers(hFile) == 0) {
 		throw IOException("Could not flush file handle to disk!");
+	}
+}
+
+void LocalFileSystem::DirectorySync(Context &context, const string &directory) {
+	if (Settings::Get<FsyncModeSetting>(context.GetDatabase()) == FileSyncMode::NONE) {
+		throw IOException("Directory durability requires fsync_mode to be enabled");
+	}
+	auto path = FileSystem::ExpandPath(context, directory);
+	auto unicode_path = NormalizePathAndConvertToUnicode(*this, path, context);
+	auto raw_handle = CreateFileW(unicode_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+	                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+	                              FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	if (raw_handle == INVALID_HANDLE_VALUE) {
+		throw IOException("Cannot open directory '%s' for sync: %s", directory, GetLastErrorAsString());
+	}
+	WindowsFileHandle handle(*this, path, raw_handle, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE,
+	                         &context.GetDatabase());
+	if (GetFileType(handle) != FileType::FILE_TYPE_DIR) {
+		throw IOException("Cannot sync directory metadata for non-directory '%s'", directory);
+	}
+	if (!FlushFileBuffers(raw_handle)) {
+		throw IOException("Could not flush directory '%s': %s", directory, GetLastErrorAsString());
 	}
 }
 
