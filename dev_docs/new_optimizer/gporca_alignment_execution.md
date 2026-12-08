@@ -21,3 +21,33 @@
 验证记录位于 [本切片证据](acceptance/artifacts/alignment/a1_job_lifecycle_v1/result.json)。原 scheduler 上两项资源释放测试实际失败，0 通过/2 失败，见 `red/tests.log`；RED 的测试编译和链接通过。新增 typed job 测试另验证直接对象入口及晚到依赖。随后 24 步 C++17 无 sanitizer 构建通过，生命周期/调度 13 项通过，完整 `[cbo]` 433 项通过、0 失败、0 跳过，59 秒。构建至回归结束的 56 个 CBO 源码/测试文件和 7 个明确引擎/运行输入身份相同；原先未提交的非接口文档路径内容未变，接口文档仅保留 A0 已提交的说明增量。文档/JSON/格式检查通过，未启动完整默认或所有产品门。
 
 迁移边界：`ScheduleTask` 暂作 callback 适配入口，SearchEngine 的 context/evaluation 仍使用旧结构。A2 的物理 Memo、A3 的 OptimizationContext/CostContext 及 A4 的 Engine/各类 Job 状态机均仍开放。新 Job 基础接口和资源释放测试不能作为这些工作包的完成证据。
+
+清理责任归 A4：SearchEngine 最后一个生产调用点迁到相应 typed Job 并通过回归后，删除生产 `ScheduleTask` 和 `CallbackJob`；测试如仍需闭包，使用测试内的 Job 适配器。旧 context/evaluation 和全局 Explore 编排被新流程替代后同步移除，不留注释旧实现或永久双路径，不统一拖到 A7。
+
+## A1.2：Memo 与原生快照的稳定拥有关系（切片已验证）
+
+`NativeStatisticsProvider`、`NativePhysicalCandidateProvider` 和 SearchEngine 保存 Memo 的借用引用；Memo 拥有的 snapshot 则向匹配、统计和物理配方服务发布只读引用。拥有者不能在发布引用后移动，也不能复制出混淆查询内身份的另一个拥有者。
+
+- `memo.hpp` 明确删除 Memo 的复制/移动构造及赋值；`native_operator_view.hpp` 明确删除 snapshot 的复制/移动操作。`unique_ptr` 自身仍可以转移所有权，实际 snapshot 对象地址保持不变。
+- `cbo_memo.cpp` 增加编译期合同，约束 Memo 身份与两类拥有者的地址稳定性。按真实 CMake 编译命令运行该测试单元的 `-fsyntax-only` 检查，原接口上三项合同均实际失败；记录于 [RED](acceptance/artifacts/alignment/a1_stable_owners_v1/red_syntax.json)。未用缺失 include、未定义名称或链接失败代替合同失败。
+- 现有原生 snapshot、ColumnBinding、Memo 只读访问和查询作用域 RAII 继续复用。后续 Engine/Context 仍需遵守这些拥有关系，不能将本项理解为已经建立完整 CEngine 或完成物理 Memo。
+
+随后 23 步 C++17 构建通过，包含三项编译期合同的真实测试单元编译；完整 `[cbo]` 433 项通过、0 失败、0 跳过，57 秒。56 个源码/测试文件和 7 个明确运行输入的身份前后一致，原有未提交工作未被纳入。实际 CBO unity 对象的 928 项编译依赖未出现 GPORCA/GPOS/naucrates 路径；此子集不代替完整产品/平台闭包。见 [结果](acceptance/artifacts/alignment/a1_stable_owners_v1/result.json)。
+
+## A1 基础合同验收
+
+| 合同 | 当前依据 | 范围 |
+| --- | --- | --- |
+| 原生只读算子/表达式和匹配边界 | NativeOperatorSnapshot、Memo 只读访问和 NativeRuleAdapter；枚举前后检查 Memo 版本；现有 mutation/cancel/error 回归随本轮 433 项通过 | 复用 DuckDB 表达式及现有能力；Binding 可恢复状态归 A2/A4 |
+| 查询作用域所有权和稳定引用 | CBO 入口先创建 Memo，再创建统计/provider/engine；A1.2 删除复制/移动；Memo 独占 snapshot，Job 由 scheduler 独占 | 不通过复制拥有者生成另一个查询内身份空间 |
+| 完成/异常后的 Job 资源回收 | A1.1 两项有效 RED→GREEN，加 typed job 等待、恢复及去重回归 | Stage、Group 和 Expression 各类状态机仍归 A4 |
+| 最终执行不借用规划期拥有者 | `cbo_plan_selection.cpp` 的 Window、Aggregate 用例在 provider/Memo 作用域结束后执行固定计划并重放；本轮完整选择通过 | 原生构造与退出作用域证据，不代表全部算子族已迁移 |
+| 原生基础设施和 C++17 | 使用现有 RAII/容器/ClientContext 中断/预算；真实构建通过，当前 CBO 编译依赖子集不含 ORCA 栈 | 无整库引入；完整产品/许可/平台门仍归 A7 |
+
+A1 的基础边界和服务合同已具备，后续进入 A2 的统一物理 Memo；A2–A4 实现和相应验收仍开放。不得以本节替代整体框架等价或完整产品验收。
+
+## A2 前置核对：物理表达式与构造配方身份
+
+`NativePhysicalCandidateProvider::State::Register` 的当前 recipe key 包含逻辑表达式、Memo 版本、实现、顺序和估计基数；Window/Sample 的 finalize 还可能按选定子方案产生新 recipe ID。因此现有 `ImplementationId` 是固定构造配方身份，不能直接当作 GPORCA 物理 group expression 的语义身份，也不能将其 `estimated_cardinality` 放入物理 Memo 的等价键。
+
+A2 必须区分“逻辑来源＋物理实现/策略＋子组＋必要属性参数”的物理表达式与 A3 按请求及选定子 cost contexts 冻结的构造配方。原生 provider 可继续提供实现服务，物理表达式及其生命周期归 Memo。物理插入和 enforcer 的 late insertion 不能把未改变的逻辑统计输入误判为查询变更；逻辑版本、实现闭包和待优化表达式游标须协同调整。这些是读取当前代码得到的接口约束，不是已经实现的新 API。

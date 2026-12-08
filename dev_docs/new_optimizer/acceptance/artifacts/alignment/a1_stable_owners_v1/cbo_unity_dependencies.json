@@ -1,0 +1,7 @@
+{
+  "target_object": "src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o",
+  "dependency_count": 928,
+  "sorted_dependency_paths_sha256": "793b7818ec75d1b345fa368ebd56b5298960232b187eb8753f07d605c53f898c",
+  "orca_gpos_naucrates_paths": [],
+  "scope": "one actual CBO unity object; not complete product or platform closure"
+}

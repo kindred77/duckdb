@@ -1,0 +1,16 @@
+{
+  "scope": "A1.2 stable Memo and native snapshot ownership",
+  "product_source_base_commit": "234aba34733",
+  "red_compile_contract_failures": 3,
+  "green_compile_contracts": 3,
+  "green_build_steps": 23,
+  "green_cbo_passed": 433,
+  "failed": 0,
+  "skipped": 0,
+  "cbo_seconds": 57,
+  "source_test_identities_unchanged": 56,
+  "explicit_runtime_identities_unchanged": 7,
+  "preexisting_work_preserved": true,
+  "compiled_cbo_dependency_count": 928,
+  "full_product_gate": false
+}

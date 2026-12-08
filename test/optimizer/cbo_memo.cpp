@@ -50,7 +50,19 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/profiler/profiler_print_format.hpp"
 
+#include <type_traits>
+
 using namespace duckdb;
+
+static_assert(!std::is_copy_constructible<Memo>::value && !std::is_copy_assignable<Memo>::value,
+              "Copying a Memo must not duplicate session-local group and expression identities");
+static_assert(!std::is_move_constructible<Memo>::value && !std::is_move_assignable<Memo>::value,
+              "Moving a Memo must not invalidate statistics, provider and engine references");
+static_assert(!std::is_copy_constructible<NativeOperatorSnapshot>::value &&
+                  !std::is_copy_assignable<NativeOperatorSnapshot>::value &&
+                  !std::is_move_constructible<NativeOperatorSnapshot>::value &&
+                  !std::is_move_assignable<NativeOperatorSnapshot>::value,
+              "Published native snapshots must retain stable addresses and exclusive ownership");
 
 TEST_CASE("CBO Memo executable exports own independent bindings and preserve layout caches", "[cbo][cbo_memo_export]") {
 	DuckDB db(nullptr);

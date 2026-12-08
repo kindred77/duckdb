@@ -13,6 +13,11 @@ struct CapturedNativeOperator {
 
 class NativeOperatorSnapshot {
 public:
+	NativeOperatorSnapshot() = default;
+	NativeOperatorSnapshot(const NativeOperatorSnapshot &) = delete;
+	NativeOperatorSnapshot &operator=(const NativeOperatorSnapshot &) = delete;
+	NativeOperatorSnapshot(NativeOperatorSnapshot &&) = delete;
+	NativeOperatorSnapshot &operator=(NativeOperatorSnapshot &&) = delete;
 	static CapturedNativeOperator CaptureOperator(unique_ptr<LogicalOperator> node);
 	static void ValidateSupportedOperator(const LogicalOperator &node);
 	unique_ptr<LogicalOperator> CopyOperatorWithoutChildren() const;

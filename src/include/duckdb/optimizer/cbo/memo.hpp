@@ -41,6 +41,10 @@ class SearchBudget;
 class Memo {
 public:
 	explicit Memo(idx_t maximum_depth = 1000, idx_t maximum_nodes = 100000);
+	Memo(const Memo &) = delete;
+	Memo &operator=(const Memo &) = delete;
+	Memo(Memo &&) = delete;
+	Memo &operator=(Memo &&) = delete;
 	GroupId InsertLogicalPlan(unique_ptr<LogicalOperator> plan);
 	MemoInsertion InsertGroupExpression(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
 	MemoInsertion InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,

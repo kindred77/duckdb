@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-08。
-- 状态：A0 的参考、映射和处置合同已记录于 [A0 交付](gporca_alignment_a0.md)；A1 首个 Job 所有权切片已验证，后续按 [实施记录](gporca_alignment_execution.md)推进。完整 A1–A4 仍开放。
+- 状态：A0 交付与 A1 基础边界/所有权合同已验收，见 [A0 对应表](gporca_alignment_a0.md)与 [实施记录](gporca_alignment_execution.md)。A2–A4 继续推进；尚未完成完整框架迁移。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -30,7 +30,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 ## 3. 按优先级排列的工作包
 
-A0 交付见下；A1–A7 仍为待办，文档更新不计为实现完成。同一优先级内按编号推进；具体方法签名和测试切片在对应工作包开始前细化。
+A0 交付见下，A1 基础合同验收见实施记录；A2–A7 仍为待办，文档更新不计为实现完成。同一优先级内按编号推进；具体方法签名和测试切片在对应工作包开始前细化。
 
 | 优先级 | 编号 | 事项与交付物 | 前置 | 验收重点 |
 | --- | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ A0 交付见下；A1–A7 仍为待办，文档更新不计为实现完成。同
 
 ### A1–A3：建立一致的核心数据合同
 
-- [ ] 对 `memo.*`、`native_operator_view.*`、`native_rule_adapter.*` 确定原生快照、匹配视图、输出槽和列绑定合同；不为每次 binding 构造整棵可变执行计划。
+- [x] 确定原生快照、匹配视图、输出槽和列绑定边界；补齐 Memo/snapshot 稳定拥有关系和 Job 生命周期合同，复用现有只读访问，见 A1 实施记录。可恢复 Binding 及统一物理 Memo 仍在 A2/A4 推进。
 - [ ] 将 `physical_candidate.*` 的物理实现描述迁入 Memo 的统一生命周期，保留原生构造配方与能力检查；定义 group merge 后规则、统计、属性和优化上下文的失效方式。
 - [ ] 围绕 `search_engine.*`、`properties.*`、`statistics_provider.*` 建立请求、context 和选定子方案关系；覆盖 required relational properties、相关输入、CTE、阶段及版本身份。
 - [ ] 区分选定计划的估计统计、未裁剪/基线统计和语义上界；预计行数下降不能自动授予聚合硬内存额度。缺少可信下界时不执行相应剪枝。
