@@ -94,6 +94,53 @@
       "[rocks_contracts]",
       "[rocks_dependency]",
       "--test-flags=--temp-dir-root D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/s2-resource-data --temp-dir-destroy never"
+    ],
+    "s2-postmerge-native": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "--batch-timeout",
+      "30",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "[mysql_wire]",
+      "[mysql_session]",
+      "[mysql_server]",
+      "[mysql_client]",
+      "[mysql_terminal]",
+      "test/sql/transactions/transaction_errors.test",
+      "test/sql/transactions/test_validity_append_rollback.test",
+      "test/parquet/legacy_lz4.test",
+      "test/parquet/test_parquet_reader_compression.test",
+      "test/parquet/lz4_shared_dependency.test",
+      "[rocks_base]",
+      "[rocks_chunk]",
+      "[rocks_durability]",
+      "test/sql/storage/wal/wal_fsync_failure.test",
+      "test/sql/settings/allowed_directories_atomic_update.test",
+      "test/sql/logging/file_system_logging_attach.test",
+      "--track-rss-memory",
+      "0"
+    ],
+    "s2-postmerge-cli": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "test/program/test_program_cli.py",
+      "--server",
+      "build/yihudb-migration-release/program/dbserver/dbserver.exe",
+      "--client",
+      "build/yihudb-migration-release/program/dbclient/dbclient.exe",
+      "--work-dir",
+      "D:\\mywork\\projects\\cpp\\duckdb\\.superpowers\\sdd\\storage_s2_s3\\runs\\s2-postmerge-cli",
+      "--mysql",
+      "E:/software/mysql-5.6.43-winx64/bin/mysql.exe"
+    ],
+    "s2-postmerge-load": [
+      "build/yihudb-migration-release/duckdb.exe",
+      "-unsigned",
+      "-csv",
+      "-c",
+      "LOAD 'build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension'; SELECT extension_name, loaded FROM duckdb_extensions() WHERE extension_name='rocksdb';"
     ]
   },
   "pool_resources": {
@@ -113,7 +160,11 @@
       98,
       101
     ],
-    "boundary": "Existing runner sampled working set including host/fixture; not standalone backend RSS or a performance comparison"
+    "boundary": "Existing runner sampled working set including host/fixture; not standalone backend RSS or a performance comparison",
+    "postmerge_storage_batch_sampled_peak_mib": [
+      100,
+      104
+    ]
   },
   "build": {
     "profile": "MSVC native Release, static CRT; new runtime C++20, core C++17; no sanitizer/full",
@@ -130,12 +181,13 @@
     "exact transient per-allocation peak from stage samples"
   ],
   "binary_sha256": {
-    "build/yihudb-migration-release/duckdb.exe": "f5fc6ef08e9b55b13d4c3605fac72336692dd6dc8264fafb9454c21c67e42cae",
-    "build/yihudb-migration-release/src/duckdb.dll": "fe7638f4695605bdc8849af458f50d09a10e4f981903bfea4abc34fef9dca724",
-    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "a0b62e034b13a1436237237e70c69de6d0819a257266e4a5134e08ba17be6908",
-    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "e62e712f6d8b757a4fd13d53d8ec678df301ff554751d4261464089cc24561fc",
-    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "bb4147463121664fba5b791d5a25378f5dbd1b44942ef28af097db3a49e80553",
-    "build/yihudb-migration-release/program/dbserver/dbserver.exe": "b181bf15992caa74f0d24c4acfb94b1efb48ee31fb47b99531aac73ea3a37a44",
+    "build/yihudb-migration-release/duckdb.exe": "84c1491251a538083defa4e89b66ee2247709d33c774bd20c1580114798a59fc",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "5822c1b3438f0031c6592d4b1ea7beb3a5437292aed425ca329390c848ae9140",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "c4f65779a3ead8e570bc914e06d6be73cbc7014c950e863d09c7441dfe609623",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "639c88a15e620844bfac87a319528f89343870713b58b13c9c945879fd15c98c",
+    "build/yihudb-migration-release/program/dbserver/dbserver.exe": "48fb9d26c88633a92e1ea5ef29ee5ac6fb2c600aa5e87339339d75ea73204db1",
     "build/yihudb-migration-release/program/dbclient/dbclient.exe": "e32b84ff8a4118448dd55aa7ef70a0aec9051ea1a680a00e06c3361d80896c64"
-  }
+  },
+  "postmerge_validated_commit": "2d6faa55eef4d6740642f7e0a0123cd512b3fa12",
+  "postmerge_validation": "87 native / 7 CLI / actual LOAD passed after merging CBO origin854455beecb; 9-step build did not recompile pinned Rocks source"
 }
