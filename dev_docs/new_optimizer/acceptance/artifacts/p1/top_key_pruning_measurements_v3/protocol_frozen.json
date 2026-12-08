@@ -1,0 +1,167 @@
+{
+  "status": "frozen_before_formal_measurement",
+  "objective": "Measure native work reduction and fixed-plan latency before changing TopKey ranking estimates or coefficients.",
+  "baseline_commit": "58d20e87edf5544b929cabd10ecc3d3f11eeebc1",
+  "construction": [
+    "Raw bound grouped TopN input; certified complete-root factory generates paired alternative",
+    "Extract full unpruned or paired logical query root into a separate Memo; normal fixed physical selection and mechanical common-native builder",
+    "Destroy all source Memo/search/Binder owners before timing; keep exact physical roots alive and assert result-collector identity",
+    "Independent native unpruned oracle checks every output value/type; no forced old EXPLAIN shape"
+  ],
+  "fixture": {
+    "rows": 300000,
+    "groups": 60000,
+    "key_type": "BIGINT",
+    "payload": "i::BIGINT",
+    "aggregate": "count(*),sum(v)",
+    "order": "k ASC NULLS LAST",
+    "limit": 4,
+    "threads": [
+      1,
+      2
+    ],
+    "distributions": [
+      "ascending clustered (five rows per group)",
+      "descending clustered (five rows per group)",
+      "permuted ((i*37)%60000)"
+    ],
+    "additional_controls": [
+      "permuted K=1000",
+      "8 groups/K=4 (not selective)"
+    ]
+  },
+  "measurements": [
+    "Profiled probes: TopKey output rows, scan rows/row groups, aggregate output groups and native operator elapsed time",
+    "Separate unprofiled warmups and interleaved ABBA repetitions; use identical payload and fixture per pair",
+    "Record selected full cost graph and physical plan per variant",
+    "No assumed actual worker overlap; 1/2 means verified configured scheduler threads"
+  ],
+  "constraints": [
+    "One heavy job, existing serial guarded build and thermal monitor",
+    "No coefficient or row-statistics changes before native work and distinguishable repeated timing evidence",
+    "K is never a semantic output-row/group/NDV bound",
+    "No invented I/O/spill credits; actual dynamic scan effects reported independently",
+    "This fixed execution comparison does not close end-to-end/public performance, platform, memory/RSS or full P0-P4 gates"
+  ],
+  "frozen_at_utc": "2026-12-08T03:32:45.515675+00:00",
+  "variants": {
+    "0": "Certified unpruned full root, fixed native physical selection",
+    "1": "Certified paired/pruned full root, fixed native physical selection",
+    "2": "Actual CostBasedOptimizer.Optimize entry with explicit 1M optional work, chosen native physical root; group_by_top_key enabled during its planning"
+  },
+  "measurement_design": {
+    "cohorts": 2,
+    "warmup_per_variant_per_cohort": 2,
+    "ABBA_blocks_per_pair_per_cohort": 7,
+    "pairs": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ],
+      [
+        1,
+        2
+      ]
+    ],
+    "profiled_preflight_per_variant": 2,
+    "idle_seconds_after_profiling_before_warmup": 60,
+    "timed_executions_per_case": 168,
+    "all_fixed_executions_per_case": 186,
+    "decision_gate": "max(0.1*first_median_ms,2.0ms,3*noise); noise=max(MAD and between-cohort median gaps for both compared variants). Same formula as native_small_ranking_v1; no lowered threshold/selective retries."
+  },
+  "verification": "Each record follows full type/row/value verification and exact-root collector; independent arithmetic checks key, count and sum oracle; one deliberate wrong-root negative must fail for its intended reason.",
+  "pilot_scope": "Earlier 40-execution two-variant pilot and six-execution public-auto preflight are development diagnostics only; excluded from formal comparisons. No fixture/gate was selected from accepted timings.",
+  "cases": [
+    {
+      "label": "ascending_t1_k4_g60000",
+      "distribution": "ascending",
+      "threads": 1,
+      "limit": 4,
+      "groups": 60000
+    },
+    {
+      "label": "descending_t1_k4_g60000",
+      "distribution": "descending",
+      "threads": 1,
+      "limit": 4,
+      "groups": 60000
+    },
+    {
+      "label": "permuted_t1_k4_g60000",
+      "distribution": "permuted",
+      "threads": 1,
+      "limit": 4,
+      "groups": 60000
+    },
+    {
+      "label": "permuted_t1_k1000_g60000",
+      "distribution": "permuted",
+      "threads": 1,
+      "limit": 1000,
+      "groups": 60000
+    },
+    {
+      "label": "permuted_t1_k4_g8",
+      "distribution": "permuted",
+      "threads": 1,
+      "limit": 4,
+      "groups": 8
+    },
+    {
+      "label": "ascending_t2_k4_g60000",
+      "distribution": "ascending",
+      "threads": 2,
+      "limit": 4,
+      "groups": 60000
+    },
+    {
+      "label": "descending_t2_k4_g60000",
+      "distribution": "descending",
+      "threads": 2,
+      "limit": 4,
+      "groups": 60000
+    },
+    {
+      "label": "permuted_t2_k4_g60000",
+      "distribution": "permuted",
+      "threads": 2,
+      "limit": 4,
+      "groups": 60000
+    },
+    {
+      "label": "permuted_t2_k1000_g60000",
+      "distribution": "permuted",
+      "threads": 2,
+      "limit": 1000,
+      "groups": 60000
+    },
+    {
+      "label": "permuted_t2_k4_g8",
+      "distribution": "permuted",
+      "threads": 2,
+      "limit": 4,
+      "groups": 8
+    }
+  ],
+  "probe_source_sha256": "3f89ff4a55c479571e97a7b70264c983ab1e7f6eebc1bd1d2e32b91a4dc1b2be",
+  "supersedes_diagnostic_v1": "Full v1 completed all 10 cases, but its Python identity provider was absent from declared fingerprints. Retain v1 as diagnostic, not source/tool-complete acceptance. v2 reruns every case with unchanged code, fixtures, pairs and decision gate; explicit module binding and collector self-binding repair that gap.",
+  "identity_provider_sha256": {
+    "dev_docs/new_optimizer/acceptance/source_identity.py": "d7730ab70364d384a4e39b35a25d3d39e2b2883dbd959927a1a0a031cfe1b070",
+    "dev_docs/new_optimizer/acceptance/runtime_identity.py": "70c8e187a15f9c0cf29f9b5b38d3fec59319225226f6e86a7bae077080e33816"
+  },
+  "execution_admission": "See active dev_docs/new_optimizer/top_key_filter_execution_plan.md: finite 10-case calibration, not full-domain regression; current source/tool-identity closure requires one complete frozen epoch, prior v1 unbound and v2 operator-stopped before merging Root AGENTS; all cases/gates unchanged, no selective retries. No CBO/default/slow/config/vector or sanitizer suite is launched.",
+  "supersedes_interrupted_v2": "v2 stopped only owned driver/probe groups before required shared-branch synchronization changed bound Root AGENTS.md. Partial v2 has no final identity closure and is not accepted; original output/operator_interruption.json retained. New epoch begins after successful push of the identity fix and remote integration.",
+  "hardware_observation": {
+    "cpu_model": "Intel(R) Core(TM) i9-10850K CPU @ 3.60GHz",
+    "affinity_requested": [
+      0,
+      1
+    ],
+    "actual_sanitizer_compile_commands": 0,
+    "sanitizer_runtime_in_probe_loader": false
+  }
+}

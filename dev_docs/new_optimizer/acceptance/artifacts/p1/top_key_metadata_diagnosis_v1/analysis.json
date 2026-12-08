@@ -1,0 +1,80 @@
+{
+  "ascending": {
+    "segments": 28,
+    "groups": [
+      {
+        "row_group_id": 0,
+        "fixture_offset": 0,
+        "rows": 122880,
+        "min": 0,
+        "max": 24575
+      },
+      {
+        "row_group_id": 1,
+        "fixture_offset": 122880,
+        "rows": 122880,
+        "min": 24576,
+        "max": 49151
+      },
+      {
+        "row_group_id": 2,
+        "fixture_offset": 245760,
+        "rows": 54240,
+        "min": 49152,
+        "max": 59999
+      }
+    ]
+  },
+  "descending": {
+    "segments": 28,
+    "groups": [
+      {
+        "row_group_id": 0,
+        "fixture_offset": 0,
+        "rows": 122880,
+        "min": 35424,
+        "max": 59999
+      },
+      {
+        "row_group_id": 1,
+        "fixture_offset": 122880,
+        "rows": 122880,
+        "min": 10848,
+        "max": 35423
+      },
+      {
+        "row_group_id": 2,
+        "fixture_offset": 245760,
+        "rows": 54240,
+        "min": 0,
+        "max": 10847
+      }
+    ]
+  },
+  "permuted": {
+    "segments": 28,
+    "groups": [
+      {
+        "row_group_id": 0,
+        "fixture_offset": 0,
+        "rows": 122880,
+        "min": 0,
+        "max": 59999
+      },
+      {
+        "row_group_id": 1,
+        "fixture_offset": 122880,
+        "rows": 122880,
+        "min": 0,
+        "max": 59999
+      },
+      {
+        "row_group_id": 2,
+        "fixture_offset": 245760,
+        "rows": 54240,
+        "min": 1,
+        "max": 59999
+      }
+    ]
+  }
+}

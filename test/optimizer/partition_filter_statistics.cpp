@@ -4,6 +4,7 @@
 
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/optimizer/partition_statistics_snapshot.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -28,6 +29,7 @@ struct FilterTestPartition : PartitionRowGroup {
 	vector<idx_t> requested;
 	bool exact = true;
 	bool available = true;
+	bool pending_writes = false;
 
 	unique_ptr<BaseStatistics> GetColumnStatistics(const StorageIndex &column) override {
 		requested.push_back(column.GetPrimaryIndex());
@@ -37,7 +39,7 @@ struct FilterTestPartition : PartitionRowGroup {
 		return exact;
 	}
 	bool HasPendingWrites() override {
-		return false;
+		return pending_writes;
 	}
 };
 
@@ -47,6 +49,168 @@ unique_ptr<Expression> InputComparison(ExpressionType type, idx_t left, idx_t ri
 }
 
 } // namespace
+
+TEST_CASE("Partition column snapshots own ranges and preserve physical positions",
+          "[optimizer][partition_statistics_snapshot]") {
+	optional<vector<PartitionColumnStatistics>> result;
+	{
+		auto source = make_shared_ptr<FilterTestPartition>();
+		source->statistics.push_back(BaseStatistics::FromConstant(Value::INTEGER(7)));
+		source->exact = false;
+		vector<PartitionStatistics> partitions(2);
+		partitions[0].row_start = 900;
+		partitions[0].count = 12;
+		partitions[0].count_type = CountType::COUNT_APPROXIMATE;
+		partitions[0].partition_row_group = source;
+		partitions[1].row_start.SetInvalid();
+		partitions[1].count = 4;
+		partitions[1].count_type = CountType::COUNT_EXACT;
+		idx_t steps = 0;
+		result =
+		    CapturePartitionColumnStatistics(array_ptr<const PartitionStatistics>(partitions.data(), partitions.size()),
+		                                     StorageIndex(0), LogicalType::INTEGER, 2, [&]() { steps++; });
+		REQUIRE(result);
+		REQUIRE(steps >= partitions.size());
+		REQUIRE(source->requested == vector<idx_t> {0});
+		NumericStats::SetMin(source->statistics[0], Value::INTEGER(-100));
+	}
+	REQUIRE(result->size() == 2);
+	const auto &first = (*result)[0];
+	REQUIRE(first.row_start.GetIndex() == 900);
+	REQUIRE(first.count == 12);
+	REQUIRE(first.count_type == CountType::COUNT_APPROXIMATE);
+	REQUIRE_FALSE(first.min_max_exact);
+	REQUIRE_FALSE(first.has_pending_writes);
+	REQUIRE(first.statistics);
+	REQUIRE(NumericStats::Min(*first.statistics) == Value::INTEGER(7));
+	REQUIRE(NumericStats::Max(*first.statistics) == Value::INTEGER(7));
+	const auto &unknown = (*result)[1];
+	REQUIRE_FALSE(unknown.row_start.IsValid());
+	REQUIRE(unknown.count == 4);
+	REQUIRE(unknown.count_type == CountType::COUNT_EXACT);
+	REQUIRE_FALSE(unknown.statistics);
+	REQUIRE_FALSE(unknown.min_max_exact);
+	REQUIRE(unknown.has_pending_writes);
+}
+
+TEST_CASE("Partition column snapshots reject excess work before accessing providers",
+          "[optimizer][partition_statistics_snapshot]") {
+	auto source = make_shared_ptr<FilterTestPartition>();
+	source->statistics.push_back(BaseStatistics::FromConstant(Value::INTEGER(7)));
+	vector<PartitionStatistics> partitions(2);
+	for (auto &partition : partitions) {
+		partition.count = 1;
+		partition.count_type = CountType::COUNT_EXACT;
+		partition.partition_row_group = source;
+	}
+	for (idx_t limit : {idx_t(0), idx_t(1)}) {
+		auto result =
+		    CapturePartitionColumnStatistics(array_ptr<const PartitionStatistics>(partitions.data(), partitions.size()),
+		                                     StorageIndex(0), LogicalType::INTEGER, limit);
+		REQUIRE_FALSE(result);
+		REQUIRE(source->requested.empty());
+	}
+	auto empty = CapturePartitionColumnStatistics(array_ptr<const PartitionStatistics>(partitions.data(), 0),
+	                                              StorageIndex(0), LogicalType::INTEGER, 0);
+	REQUIRE(empty);
+	REQUIRE(empty->empty());
+}
+
+TEST_CASE("Partition column snapshots preserve unknown metadata and cancellation",
+          "[optimizer][partition_statistics_snapshot]") {
+	auto source = make_shared_ptr<FilterTestPartition>();
+	source->statistics.push_back(BaseStatistics::FromConstant(Value("wrong type")));
+	vector<PartitionStatistics> partitions(2);
+	for (auto &partition : partitions) {
+		partition.count = 1;
+		partition.count_type = CountType::COUNT_EXACT;
+		partition.partition_row_group = source;
+	}
+	auto inputs = array_ptr<const PartitionStatistics>(partitions.data(), partitions.size());
+	auto wrong = CapturePartitionColumnStatistics(inputs, StorageIndex(0), LogicalType::INTEGER, 2);
+	REQUIRE(wrong);
+	REQUIRE_FALSE((*wrong)[0].statistics);
+	REQUIRE_FALSE((*wrong)[0].min_max_exact);
+	source->available = false;
+	auto missing = CapturePartitionColumnStatistics(inputs, StorageIndex(0), LogicalType::INTEGER, 2);
+	REQUIRE(missing);
+	REQUIRE_FALSE((*missing)[1].statistics);
+	idx_t steps = 0;
+	source->requested.clear();
+	REQUIRE_THROWS_MATCHES(
+	    CapturePartitionColumnStatistics(inputs, StorageIndex(0), LogicalType::INTEGER, 2,
+	                                     [&]() {
+		                                     if (++steps == 2) {
+			                                     throw InterruptException();
+		                                     }
+	                                     }),
+	    std::exception,
+	    ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains(InterruptException::INTERRUPT_MESSAGE)));
+	REQUIRE(source->requested.size() <= 1);
+}
+
+TEST_CASE("Partition column snapshots retain write and exactness qualifiers independently",
+          "[optimizer][partition_statistics_snapshot]") {
+	auto source = make_shared_ptr<FilterTestPartition>();
+	source->statistics.push_back(BaseStatistics::FromConstant(Value::INTEGER(7)));
+	source->pending_writes = true;
+	PartitionStatistics partition;
+	partition.row_start = 0;
+	partition.count = 1;
+	partition.count_type = CountType::COUNT_EXACT;
+	partition.partition_row_group = source;
+	auto result = CapturePartitionColumnStatistics(array_ptr<const PartitionStatistics>(partition), StorageIndex(0),
+	                                               LogicalType::INTEGER, 1);
+	REQUIRE(result);
+	REQUIRE((*result)[0].statistics);
+	REQUIRE((*result)[0].min_max_exact);
+	REQUIRE((*result)[0].has_pending_writes);
+}
+
+TEST_CASE("Partition column snapshots retain native row positions after providers are destroyed",
+          "[optimizer][partition_statistics_snapshot]") {
+	optional<vector<PartitionColumnStatistics>> captured;
+	{
+		DuckDB db;
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE snapshot_source AS SELECT (i//5)::BIGINT k FROM range(300000) r(i)"));
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT k FROM snapshot_source");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &root = planner.plan;
+		while (root->type != LogicalOperatorType::LOGICAL_GET) {
+			REQUIRE(root->children.size() == 1);
+			auto child = std::move(root->children[0]);
+			root = std::move(child);
+		}
+		auto &get = root->Cast<LogicalGet>();
+		REQUIRE(get.function.get_partition_stats);
+		GetPartitionStatsInput input(get.function, get.bind_data.get());
+		auto partitions = get.function.get_partition_stats(*con.context, input);
+		REQUIRE(partitions.size() == 3);
+		StorageIndex storage;
+		REQUIRE(get.TryGetStorageIndex(ColumnIndex(0), storage));
+		captured =
+		    CapturePartitionColumnStatistics(array_ptr<const PartitionStatistics>(partitions.data(), partitions.size()),
+		                                     storage, LogicalType::BIGINT, 3);
+		REQUIRE(captured);
+		con.Rollback();
+	}
+	REQUIRE(captured->size() == 3);
+	REQUIRE((*captured)[0].row_start.GetIndex() == 0);
+	REQUIRE((*captured)[1].row_start.GetIndex() == 122880);
+	REQUIRE((*captured)[2].row_start.GetIndex() == 245760);
+	REQUIRE((*captured)[0].count + (*captured)[1].count + (*captured)[2].count == 300000);
+	REQUIRE((*captured)[0].statistics);
+	REQUIRE((*captured)[2].statistics);
+	REQUIRE(NumericStats::Min(*(*captured)[0].statistics) == Value::BIGINT(0));
+	REQUIRE(NumericStats::Max(*(*captured)[0].statistics) == Value::BIGINT(24575));
+	REQUIRE(NumericStats::Min(*(*captured)[2].statistics) == Value::BIGINT(49152));
+	REQUIRE(NumericStats::Max(*(*captured)[2].statistics) == Value::BIGINT(59999));
+}
 
 TEST_CASE("Partition filter statistics bind used projected inputs", "[optimizer][partition_filter_statistics]") {
 	DuckDB db;

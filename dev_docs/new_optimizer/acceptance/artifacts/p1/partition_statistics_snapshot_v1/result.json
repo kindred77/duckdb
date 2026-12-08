@@ -1,0 +1,138 @@
+{
+  "status": "owned_partition_column_metadata_component_verified",
+  "product_cost_or_ranking_changed": false,
+  "full_p1_gate_closed": false,
+  "scope": "Pure conversion of an already enumerated partition list into owned column metadata, preserving physical positions and provider qualifiers. Not source enumeration, execution arrival, or semantic pruning authority.",
+  "counts": {
+    "snapshot": 5,
+    "partition_filter": 6,
+    "cbo_statistics": 13,
+    "total_passed": 24,
+    "expected_red_failures": 5
+  },
+  "identity": {
+    "sources_unchanged": true,
+    "runtimes_unchanged": true,
+    "driver_unchanged": true,
+    "affinity_unchanged": true,
+    "all_planned_checks_completed": true
+  },
+  "actual_loaded_build_runtimes_per_command": {
+    "list": [
+      "build/reldebug/extension/test/test.duckdb_extension",
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ],
+    "snapshot": [
+      "build/reldebug/extension/test/test.duckdb_extension",
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ],
+    "partition_filter": [
+      "build/reldebug/extension/test/test.duckdb_extension",
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ],
+    "cbo_statistics": [
+      "build/reldebug/extension/test/test.duckdb_extension",
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ]
+  },
+  "runtime_sha256": {
+    "build/reldebug/duckdb": "486689d4789e721d42820565023b32c79a8f311458d12ea033fe1e899de25c39",
+    "build/reldebug/test/unittest": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6",
+    "build/reldebug/src/libduckdb.so": "7c3df09f883753705f4fbae2e60e49f73bff66a88f51fb206aa7280236665ed1",
+    "build/reldebug/extension/test/test.duckdb_extension": "0c8ec387859ab1c6e273aeaa159272fe126df39d311a49219b6e014cc1efc946",
+    "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "aa1221793b9fa7e850a5cfe12c13da5544779f6d710a0871cce6846a5b00408f"
+  },
+  "product_materials": {
+    "src/include/duckdb/optimizer/partition_statistics_snapshot.hpp": "97dcdfd46f3e4b449a77d9969281d7c784f5488eb5a1536a898b367b75a471c9",
+    "src/optimizer/partition_statistics_snapshot.cpp": "12f2bea281ced2179c6208ecbd529cecdf54030ff81f38688120558fb898c8b0",
+    "src/optimizer/CMakeLists.txt": "2c33d80b5d70ccc01b28d837ceb233eb6bd01ac2b382042e668963977c2bce74",
+    "test/optimizer/partition_filter_statistics.cpp": "0e768cbeb9f661a3d8a5bf9688767eeb14599c00af60e8943d13deec7acebcd4"
+  },
+  "source_delta_from_red": [
+    "src/optimizer/partition_statistics_snapshot.cpp",
+    "test/optimizer/partition_filter_statistics.cpp"
+  ],
+  "source_manifest_digest": "bacb5873b6b7ec376fd6c840e31e5be3f9318b2e3afc9c966a1ecaa5f0614947",
+  "identity_provider_sha256": {
+    "dev_docs/new_optimizer/acceptance/source_identity.py": "d7730ab70364d384a4e39b35a25d3d39e2b2883dbd959927a1a0a031cfe1b070",
+    "dev_docs/new_optimizer/acceptance/runtime_identity.py": "70c8e187a15f9c0cf29f9b5b38d3fec59319225226f6e86a7bae077080e33816"
+  },
+  "intermediate_failures": [
+    "Two fixture compile failures: DuckDB exceptions require ExceptionMatches(std::exception, type/message), not REQUIRE_THROWS_AS; neither is behavioral RED.",
+    "First GREEN: 4 passed/1 fixture failure; PartitionStatistics defaults row_start to known zero. Final fixture explicitly calls SetInvalid(), preserving its intended unknown-position input; implementation was unchanged."
+  ],
+  "review": {
+    "agent": "review_partition_snapshot",
+    "blocking_findings": 0,
+    "deferred_minor_coverage": [
+      "Instrument qualifier accesses as well as GetColumnStatistics in the cap test.",
+      "Require exactly one completed provider request before injected cancellation.",
+      "Extend ownership to string/nested metadata and order coverage to two nonmonotonic known positions."
+    ],
+    "post_review_change": "Only explicit unknown-position fixture initialization; product implementation unchanged."
+  },
+  "limits": [
+    "The cap bounds record conversion after enumeration, not the legacy provider's enumeration, callback duration, nested-statistics payload size, or total RSS.",
+    "Exact/count/pending-write fields are provider reports, not an atomic transaction visibility certificate; unknown metadata remains unknown.",
+    "No cost consumer, bounded source API, arrival model, ranking calibration, or semantic maximum cardinality/NDV/spill changes are included.",
+    "Validation binds the existing dirty workspace and configured native runner; not a clean release checkout or all possible runtime carriers.",
+    "No full CBO/default/slow/config/vector, sanitizer or new ABBA run; P0-P4 and complete family/platform/resource/release gates remain open."
+  ],
+  "raw_materials_retained_outside_git": {
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/list.log": "d248984e536192494bda4067d3c2d0d9a1ccdb491090dd54f6aa35480b9656c4",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/loader_trace.3422363": "4b82e41de7ae245c6294ba35b13438d8287d743e5b2955185ea8f0849eec1612",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/loader_trace.3422364": "29770c5f01d544e4783007f1b83aac90915f260cb90f9fa43c9e0e53709a5782",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/loader_trace.3422582": "b1f068d2ad7dca5e1a829beb16b069b2b301fcb14ea133a3ca4f26e70bfa1f6c",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/loader_trace.3422583": "5ab6441833d416c6a94aea3a29599137cf29695a41f7dcfba16d4e01c18acf31",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/loader_trace.3422784": "4da20c54948415b6fa7c0e0682ad72385b838d722259e0ae2c5b8647d2f2d40b",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/loader_trace.3423286": "8047f45b88a0d38e4c2514ae23d54561a7903283f48142c5a9cdeac7e79667fc",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/snapshot.log": "314d8560a25088618c93f4535dff317bbe890317f836e471d101efbc7da79018",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green/summary.json": "5d3305f9a8419be7a9693678d55400cc35b08f1bb2f5f17d0dd3bccf4cd2a185",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/cbo_statistics.log": "b45551cdbf22e7161e2c5c6a1d7c350fe9b53291382d489770f4d95b201ec896",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/list.log": "d248984e536192494bda4067d3c2d0d9a1ccdb491090dd54f6aa35480b9656c4",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3424726": "d46a4eb6965f6e506c7b24469b5d4bad117f2bd70d9cc2a2257a6e0a416d2060",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3424727": "22433500cd9fccc72657267e899fcb8e4e4deab0e9c69c5f18d8da37de815ad7",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3424931": "7728b925739758dc93d7d1e78e6ef1375c7b2d04ab0ce639609b8f06d4059ec0",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3424933": "b75d652752015c9424b8079e92e27b8140a41631014020ce73e3df119047a759",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3425137": "1687899eadca65cf20fface0041036104fc755a16e598713f317e5aeb495e210",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3425634": "b249f934b769d88bee1fdc06258027b41e290e5231d29a0bd06aee76e8905165",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3425735": "5b65b93a5cc44d2b6fb8cd24bf5d55e49084f23de726a0bc09cc097cd0dd555e",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3425740": "b117503a165b63843d2601f9f1f36bd84a5b0a195d3bd3271ddda5bd5ac56f40",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3425941": "431e6b011c1b923e235d34c35856bbd3708421b5b32409fda5812c465e9ff289",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3426737": "3a11231ab84fad01741ad4fe233421d37e0c6d509e8dcc3866bb6b4216b9f3df",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3426840": "1de3cfea031f90e61a45458d05fabbaa3c2294faabb9e96d01cb605fc75cc20b",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3426842": "868f1490e31248f7ea7a588f27bf6903b358d02f7e2c412a67fecdd0553ecc0b",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3427046": "ccb238584dc3a5597adacd2d4c896e82ee3c4fc0fb27eb7d93a70ddda51d3c2a",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3429239": "51691f4fb3f49b60c9ab28fd0ba4623c6c44da2bbc7154ed3c954cd09dbc45c6",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3429343": "8d98b98b0f661ad87551466e34345e1c2288ea951c207a66ac8fce4440acfb0a",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/loader_trace.3430038": "9411fec2aca1a95d213ad0aee4c4edf49c8b2a7c2d61a434ad968b461ba02d9b",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/partition_filter.log": "e5c5c864c1b9b4b954e9829f9396a62690fdb81a808a485327162d8b076d379e",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/snapshot.log": "3698549a4115c06d47c974b062d47a3c99fa71cebfc8307703cf7b2b7612ca92",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green2/summary.json": "724ecd0c5bfc991b13ab246a52dde7b04558d4c11abf87d0754249b340ef20b6",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green_build/green_build.log": "31185ec271c0750c26dacf58edf79a187d8f7071854fa27ae7ff9441cc33c76e",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green_build/green_build_result.json": "9bc82acb5eed0280d69be8375c9972918297e252576ef62a48e0b5cca180dbf9",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green_build/green_build_temperatures.jsonl": "dcc1ab237bf052057823929d8a66641311d066534d668c719e60cccd7ba88014",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green_build2/green_build.log": "f4e0781f47db3bc42cdf0574b15e0b114cd636f50eb28da3344124cbc58484c2",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green_build2/green_build_result.json": "b9027ba0d3e90597496a3ad3e65c660ce112bb4750869b8debbb3e345501478b",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_green_build2/green_build_temperatures.jsonl": "f2babf07b19261465f549d6f631d89a263d1f827ba25ef4464993300eb14a53b",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red/list.log": "d248984e536192494bda4067d3c2d0d9a1ccdb491090dd54f6aa35480b9656c4",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red/snapshot.log": "dd71917d8604d0b3b6928c55ea6d55189df0ff658e2692abd5629010f63f9d7e",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red/stub.cpp": "467745511c59a9b13760ee5b437c18c38525ead6935f78efb73bd5ff3ceaa467",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red/summary.json": "f3904da950fe2f4d45715fa439997b719e50c6cc9f0c9c076bac7ffccbe79e33",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build/green_build.log": "e0de7e28eb95d64648117fe495833105a56e45b7258f7d9a075feeb9f8c8299e",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build/green_build_result.json": "f2a2dd83eaa91cf77867dce19237212981f74edd9dbb96b68e58fcc061446535",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build/green_build_temperatures.jsonl": "b7e5bcdda13779e2799c43ce1e11f5a2984088bfb19dfdc808a6b75eab56c1a0",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build2/green_build.log": "0520c2b7fe14ba2ffe90058b41c6a3585028e780c1e0cc1b6484a70858e2d971",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build2/green_build_result.json": "08d90615a1040e2ccceb2223683fa1e4f007406bb7b649b959f67a30d8c66fd8",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build2/green_build_temperatures.jsonl": "accd44ab2e4ade1ac500c3276e3d25b3af2941fca8fbae299209cc799c361297",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build3/green_build.log": "67a46b2f15918bc6b9eacfcd698187e70af6625a4a75e98c085ca2f48305b3d7",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build3/green_build_result.json": "bdb43d7ab2e035ba5f01c73cf7c51d68b45e34e86cd165215958f5b98621cbb2",
+    "build/cbo-progress/top_key_capture_v1/partition_snapshot_red_build3/green_build_temperatures.jsonl": "be724d0e51d131c2f9ad59cb55f3b05a0b1c39209b80da931daaab5ea37a5fc3"
+  },
+  "published_materials": {
+    "red_driver.py": "196b8c269b7e5f37e88d49c470f26e04f2f90c96df1f8deb64a151bdc5fb7315",
+    "green_driver.py": "fa6af6b69c5372357f0c881c20a82de65c439859fae7c0cb00007e8009a8c53f",
+    "red_stub.cpp": "467745511c59a9b13760ee5b437c18c38525ead6935f78efb73bd5ff3ceaa467",
+    "seal.py": "e33f2a28a923e4835ff37cbeff3838d1681b8a2c0b7d341e7cffb1d149e7ef92"
+  }
+}
