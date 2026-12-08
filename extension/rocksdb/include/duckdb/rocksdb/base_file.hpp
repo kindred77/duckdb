@@ -28,6 +28,7 @@ struct BaseFileOptions {
 	idx_t max_page_bytes = 8 * 1024 * 1024;
 	idx_t max_metadata_bytes = 4 * 1024 * 1024;
 	idx_t max_read_rows = STANDARD_VECTOR_SIZE;
+	idx_t max_file_bytes = idx_t(INT64_MAX);
 	bool compress_pages = true;
 };
 

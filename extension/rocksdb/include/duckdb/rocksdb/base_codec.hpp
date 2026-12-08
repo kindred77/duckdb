@@ -5,6 +5,7 @@
 
 #include <string_view>
 #include <optional>
+#include <span>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -36,6 +37,11 @@ struct EncodedColumnPage {
 // One registry is shared by Base and Delta. Unknown types and encodings are rejected.
 uint8_t StoragePhysicalType(const LogicalType &type);
 LogicalType StorageLogicalType(uint8_t physical_type);
+struct ColumnScatterPosition {
+	idx_t source;
+	idx_t target;
+};
+void ScatterStorageColumn(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target);
 EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator,
                                    idx_t max_page_bytes, bool compress = true);
 // The destination is replaced only after complete validation and decoding.

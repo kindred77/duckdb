@@ -121,6 +121,7 @@ RowLocation DecodeRowLocation(std::string_view encoded);
 std::string EncodeNamespace(const KeyNamespace &value);
 KeyNamespace DecodeNamespace(std::string_view encoded);
 KeyRange NamespaceRange(const KeyNamespace &value);
+KeyRange CatalogDomainRange(KeyDomain domain, CatalogId catalog);
 bool KeyBelongsToNamespace(std::string_view key, const KeyNamespace &value);
 std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view encoded_primary_key);
 std::string EncodeDeltaKey(const DeltaKey &value);

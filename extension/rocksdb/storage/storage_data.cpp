@@ -1,0 +1,494 @@
+#include "storage_domain_internal.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+
+namespace duckdb {
+namespace rocks_storage {
+namespace domain_detail {
+namespace {
+
+const StorageColumn &Column(const StorageTableInfo &table, uint32_t id) {
+	for (const auto &column : table.definition.columns) {
+		if (column.column_id == id) {
+			return column;
+		}
+	}
+	throw InvalidInputException("Unknown storage column ID");
+}
+
+template <class T>
+vector<string> PrimaryKeys(const Vector &input, idx_t limit) {
+	vector<string> result;
+	idx_t bytes = 0;
+	auto values = input.Values<T>();
+	for (auto entry : values) {
+		Require(entry.IsValid(), "Storage primary key cannot be NULL");
+		string encoded;
+		if constexpr (std::is_same<T, string_t>::value) {
+			const auto value = entry.GetValue();
+			Require(value.GetSize() <= limit / 2, "Primary key exceeds its byte budget");
+			encoded = EncodePrimaryKey(std::string_view(value.GetData(), value.GetSize()));
+		} else {
+			encoded = EncodePrimaryKey(entry.GetValue());
+		}
+		bytes = Add(bytes, Add(encoded.size(), sizeof(string), limit), limit);
+		result.push_back(std::move(encoded));
+	}
+	return result;
+}
+vector<string> PrimaryKeys(const Vector &input, idx_t limit) {
+	if (input.GetType() == LogicalType::BIGINT) {
+		return PrimaryKeys<int64_t>(input, limit);
+	}
+	Require(input.GetType() == LogicalType::VARCHAR, "Unsupported storage primary key type");
+	return PrimaryKeys<string_t>(input, limit);
+}
+
+RowTarget DecodePrimaryTarget(std::string_view bytes) {
+	Reader reader(bytes);
+	reader.ReadHeader("YHP1");
+	const auto length = reader.Get(4);
+	auto identity = DecodeRowIdentity(reader.Take(length));
+	auto location = DecodeRowLocation(reader.Take(38));
+	reader.End();
+	return {std::move(identity), location};
+}
+
+using Order = std::tuple<uint64_t, uint32_t, uint32_t, uint32_t>;
+struct Life {
+	bool active = false;
+	RowIncarnation incarnation {};
+	Order order {};
+};
+
+template <class CALLBACK>
+void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+                TabletId tablet, const StorageRowsetInfo &rowset, uint32_t column, uint64_t range, KeyDomain domain,
+                StorageReadMetrics &metrics, CALLBACK &&callback) {
+	const KeyNamespace ns {domain, snapshot.domain->catalog, table.table_id, tablet};
+	const auto bounds = DeltaRange(ns, rowset.layout_epoch, rowset.rowset_id, column, range);
+	rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+	auto reads = snapshot.Reads();
+	reads.iterate_lower_bound = &lower;
+	reads.iterate_upper_bound = &upper;
+	std::unique_ptr<rocksdb::Iterator> iterator(snapshot.domain->db->NewIterator(reads));
+	++metrics.delta_ranges;
+	auto consume = [&](const DeltaKey &key, std::string_view bytes, bool private_record) {
+		const auto record = DecodeDeltaRecord(key, bytes, {rowset.delta_rows_per_range, rowset.row_count},
+		                                      snapshot.domain->options.max_record_bytes);
+		++metrics.delta_records;
+		callback(key, record, private_record);
+	};
+	for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+		const auto key = DecodeDeltaKey(iterator->key().ToStringView());
+		Require(key.commit_version <= snapshot.descriptor.commit_version, "Delta exceeds snapshot commit version");
+		consume(key, iterator->value().ToStringView(), false);
+	}
+	Check(iterator->status());
+	if (overlay) {
+		for (auto found = overlay->deltas.lower_bound(bounds.lower);
+		     found != overlay->deltas.end() && found->first < bounds.upper; ++found) {
+			consume(found->second->key, found->second->record.View(), true);
+		}
+	}
+}
+
+Order RecordOrder(const DeltaKey &key, const DeltaPosition &position, bool private_record) {
+	return {private_record ? UINT64_MAX - 1 : key.commit_version, key.statement_ordinal, key.piece_ordinal,
+	        position.operation_ordinal};
+}
+
+} // namespace
+
+string EncodePrimaryTarget(const RowTarget &target) {
+	const auto identity = EncodeRowIdentity(target.identity);
+	string result("YHP1\0\1", 6);
+	UInt(result, identity.size(), 4);
+	result.append(identity);
+	result.append(EncodeRowLocation(target.location));
+	return result;
+}
+
+std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
+                                       const MetadataChanges *pending, TableId table, TabletId tablet,
+                                       std::string_view encoded_key) {
+	const auto key =
+	    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, snapshot.domain->catalog, table, tablet}, encoded_key);
+	for (auto changes : {pending, finished}) {
+		if (changes) {
+			const auto found = changes->primary.find(key);
+			if (found != changes->primary.end()) {
+				return found->second;
+			}
+		}
+	}
+	auto bytes = snapshot.domain->Get(snapshot.Reads(), key);
+	if (!bytes) {
+		return std::nullopt;
+	}
+	auto result = DecodePrimaryTarget(*bytes);
+	Require(result.identity.catalog_id == snapshot.domain->catalog && result.identity.table_id == table &&
+	            result.identity.encoded_primary_key == encoded_key && result.location.tablet_id == tablet,
+	        "Primary index namespace or identity mismatch");
+	return result;
+}
+
+void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, MutationKind kind,
+               const DataChunk &input, std::span<const uint32_t> columns, std::span<const RowTarget> targets,
+               InsertStorage storage) {
+	transaction.CheckStatement();
+	auto &domain = *transaction.snapshot->domain;
+	Require(storage == InsertStorage::DELTA || (storage == InsertStorage::BASE && kind == MutationKind::INSERT),
+	        "Only INSERT can directly prepare Base storage");
+	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
+	        "Invalid storage mutation kind");
+	const auto table = transaction.Table(table_id, true);
+	auto rowset = transaction.Rowset(table_id, tablet, 1, true);
+	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
+	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
+	Require(kind != MutationKind::DELETE || (columns.empty() && input.ColumnCount() == 0),
+	        "DELETE carries user values");
+	Require(kind == MutationKind::INSERT ? targets.empty() : targets.size() == count, "Invalid mutation targets");
+	Require(kind != MutationKind::INSERT || columns.size() == table.definition.columns.size(),
+	        "INSERT requires all columns");
+	std::set<uint32_t> unique_columns;
+	idx_t primary_index = columns.size();
+	for (idx_t index = 0; index < columns.size(); ++index) {
+		const auto &column = Column(table, columns[index]);
+		Require(unique_columns.insert(column.column_id).second && input.data[index].GetType() == column.type,
+		        "Duplicate column or storage input type mismatch");
+		if (!column.nullable) {
+			auto validity = input.data[index].Validity();
+			for (idx_t row = 0; row < validity.size(); ++row) {
+				Require(validity.IsValid(row), "NULL violates a storage column constraint");
+			}
+		}
+		if (column.column_id == table.definition.primary_key_column) {
+			primary_index = index;
+		}
+	}
+	if (count == 0) {
+		return;
+	}
+	Require(count <= UINT32_MAX - 1 - transaction.next_operation, "Storage statement operation space exhausted");
+	transaction.Charge(Add(512, count * 256, domain.options.max_transaction_bytes));
+	vector<string> keys;
+	if (primary_index < columns.size()) {
+		keys = PrimaryKeys(input.data[primary_index], domain.options.max_record_bytes);
+	}
+	struct Group {
+		vector<DeltaPosition> positions;
+		vector<sel_t> selection;
+	};
+	std::map<uint64_t, Group> groups;
+	for (idx_t index = 0; index < count; ++index) {
+		RowTarget target;
+		if (kind == MutationKind::INSERT) {
+			Require(primary_index < columns.size(), "INSERT omitted its primary key");
+			for (auto key_tablet : table.definition.tablets) {
+				Require(!LookupPrimary(*transaction.snapshot, &transaction.finished, &transaction.pending, table_id,
+				                       key_tablet, keys[index]),
+				        "Duplicate storage primary key");
+			}
+			target = {{domain.catalog, table_id, keys[index], {transaction.id, transaction.creation_ordinal}},
+			          {tablet, 1, rowset.layout_epoch, rowset.row_count}};
+			transaction.creation_ordinal = NextVersion(transaction.creation_ordinal);
+			rowset.row_count = NextVersion(rowset.row_count);
+		} else {
+			target = targets[index];
+			const auto current = LookupPrimary(*transaction.snapshot, &transaction.finished, &transaction.pending,
+			                                   table_id, tablet, target.identity.encoded_primary_key);
+			Require(current && current->identity == target.identity && current->location == target.location &&
+			            target.location.rowset_id == 1 && target.location.layout_epoch == rowset.layout_epoch,
+			        "Storage target identity or layout is stale");
+			Require(transaction.pending.statement_targets.insert(EncodeRowIdentity(target.identity)).second,
+			        "A storage statement targeted the same row more than once");
+			if (primary_index < columns.size()) {
+				Require(keys[index] == target.identity.encoded_primary_key,
+				        "Primary key changes require delete and insert");
+			}
+		}
+		const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
+		                                       target.identity.encoded_primary_key);
+		transaction.Charge(Add(key.size(), EncodePrimaryTarget(target).size(), domain.options.max_transaction_bytes));
+		transaction.pending.primary.insert_or_assign(
+		    key, kind == MutationKind::DELETE ? std::nullopt : std::optional<RowTarget>(target));
+		auto &group = groups[target.location.ordinal / rowset.delta_rows_per_range];
+		group.positions.push_back({uint32_t(target.location.ordinal % rowset.delta_rows_per_range),
+		                           target.identity.incarnation, transaction.next_operation + uint32_t(index)});
+		group.selection.push_back(sel_t(index));
+	}
+	const auto piece = transaction.next_piece;
+	transaction.next_piece = NextOrdinal(transaction.next_piece);
+	transaction.next_operation += uint32_t(count);
+	if (storage == InsertStorage::BASE) {
+		vector<BaseColumnSpec> specs {{0, LogicalType::VARCHAR}};
+		vector<LogicalType> types {LogicalType::VARCHAR};
+		for (const auto &column : table.definition.columns) {
+			specs.push_back({column.column_id, column.type});
+			types.push_back(column.type);
+		}
+		DataChunk base;
+		base.Initialize(domain.manager.GetBufferAllocator(), types, count);
+		{
+			auto writer = FlatVector::Writer<string_t>(base.data[0], count);
+			for (idx_t index = 0; index < count; ++index) {
+				string identity;
+				UInt(identity, transaction.id);
+				UInt(identity, transaction.creation_ordinal - count + index);
+				writer.WriteValue(string_t(identity));
+			}
+		}
+		for (idx_t index = 0; index < table.definition.columns.size(); ++index) {
+			const auto found = std::find(columns.begin(), columns.end(), table.definition.columns[index].column_id);
+			Require(found != columns.end(), "Base INSERT omitted a required column");
+			base.data[index + 1].Reference(input.data[found - columns.begin()]);
+		}
+		auto options = domain.options.base;
+		Require(transaction.private_base_bytes < domain.options.max_private_base_bytes,
+		        "Private Base file budget exhausted");
+		options.max_file_bytes =
+		    MinValue(options.max_file_bytes, domain.options.max_private_base_bytes - transaction.private_base_bytes);
+		const auto first = rowset.row_count - count;
+		BaseSegmentWriter writer(
+		    domain.fs, domain.manager, domain.root,
+		    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, 1, rowset.layout_epoch, first},
+		    std::move(specs), options);
+		writer.Append(base);
+		auto prepared = writer.Finish();
+		transaction.private_base_bytes =
+		    Add(transaction.private_base_bytes, prepared.Reference().file_size, domain.options.max_private_base_bytes);
+		BaseEntry entry {
+		    prepared.Reference(), {1, rowset.layout_epoch, count, first}, 0, transaction.statement_ordinal, piece};
+		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+		transaction.Charge(Add(EncodeBaseFileRef(entry.reference).size(), 512, domain.options.max_transaction_bytes));
+		transaction.pending.bases[{table_id, tablet, 1}].push_back(std::move(entry));
+	}
+	for (auto &entry : groups) {
+		if (storage == InsertStorage::BASE) {
+			break;
+		}
+		auto &group = entry.second;
+		vector<idx_t> order;
+		for (idx_t index = 0; index < group.positions.size(); ++index) {
+			order.push_back(index);
+		}
+		std::sort(order.begin(), order.end(), [&](idx_t left, idx_t right) {
+			return group.positions[left].offset < group.positions[right].offset;
+		});
+		vector<DeltaPosition> positions;
+		SelectionVector selection(group.positions.size());
+		for (idx_t index = 0; index < order.size(); ++index) {
+			positions.push_back(group.positions[order[index]]);
+			selection.set_index(index, group.selection[order[index]]);
+		}
+		auto emit = [&](uint32_t column, std::optional<ColumnPageView> page) {
+			DeltaKey key {
+			    {kind == MutationKind::DELETE ? KeyDomain::DELETE : KeyDomain::DELTA, domain.catalog, table_id, tablet},
+			    rowset.layout_epoch,
+			    rowset.rowset_id,
+			    column,
+			    entry.first,
+			    1,
+			    transaction.statement_ordinal,
+			    piece};
+			auto record = EncodeDeltaRecord(key, kind, positions, page, {rowset.delta_rows_per_range, rowset.row_count},
+			                                domain.manager.GetBufferAllocator(), domain.options.max_record_bytes);
+			transaction.Charge(256);
+			transaction.ChargeData(record.byte_count);
+			auto value = make_uniq<MetadataChanges::Delta>();
+			value->key = key;
+			value->record = std::move(record);
+			Require(transaction.pending.deltas.emplace(EncodeDeltaKey(key), std::move(value)).second,
+			        "Duplicate statement Delta piece");
+		};
+		if (kind != MutationKind::UPDATE) {
+			emit(0, std::nullopt);
+		}
+		for (idx_t column = 0; column < columns.size(); ++column) {
+			auto selected = Vector::Ref(input.data[column]);
+			selected.Slice(selection, positions.size());
+			auto page = EncodeColumnPage(selected, 0, positions.size(), domain.manager.GetBufferAllocator(),
+			                             domain.options.max_record_bytes);
+			emit(columns[column], page.View());
+		}
+	}
+	transaction.pending.rowsets.insert_or_assign({table_id, tablet, rowset.rowset_id}, rowset);
+	transaction.pending.tables.insert_or_assign(table_id, table);
+}
+
+void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+              TabletId tablet, const StorageRowsetInfo &rowset, idx_t first, idx_t count,
+              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output,
+              Reservation &metadata) {
+	const auto &options = snapshot.domain->options;
+	Require(first <= rowset.row_count && count <= rowset.row_count - first && count <= options.base.max_read_rows,
+	        "Storage read range exceeds its rowset or batch budget");
+	vector<uint32_t> ids(columns.begin(), columns.end());
+	std::set<uint32_t> unique(ids.begin(), ids.end());
+	Require(unique.size() == ids.size() && !ids.empty(), "Storage projection must contain distinct columns");
+	if (include_targets && unique.insert(table.definition.primary_key_column).second) {
+		ids.push_back(table.definition.primary_key_column);
+	}
+	vector<LogicalType> types;
+	for (auto column : ids) {
+		types.push_back(Column(table, column).type);
+	}
+	const auto bytes_per_row = Add(include_targets ? 256 : 128, ids.size() * 96, metadata.bytes);
+	Require(count <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
+	metadata.Take(count * bytes_per_row);
+	DataChunk staging;
+	staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(count, 1));
+	for (auto &column : staging.data) {
+		FlatVector::SetSize(column, count);
+		FlatVector::ValidityMutable(column).SetAllInvalid(count);
+	}
+	vector<Life> lives(count);
+	vector<vector<Order>> value_orders(ids.size(), vector<Order>(count));
+	vector<vector<RowIncarnation>> value_lives(ids.size(), vector<RowIncarnation>(count));
+	StorageReadMetrics metrics;
+	auto read_bases = [&](const vector<BaseEntry> &entries) {
+		for (const auto &entry : entries) {
+			const auto begin = MaxValue(first, entry.scope.first_row);
+			const auto end = MinValue(first + count, entry.scope.first_row + entry.scope.row_count);
+			if (begin >= end) {
+				continue;
+			}
+			vector<BaseColumnSpec> projection {{0, LogicalType::VARCHAR}};
+			for (idx_t column = 0; column < ids.size(); ++column) {
+				projection.push_back({ids[column], types[column]});
+			}
+			BaseSegmentReader reader(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
+			                         entry.reference, entry.scope, std::move(projection), options.base);
+			DataChunk chunk;
+			reader.ReadRange(begin, end - begin, chunk);
+			++metrics.base_ranges;
+			auto identities = chunk.data[0].Values<string_t>();
+			vector<ColumnScatterPosition> positions;
+			const Order order {entry.commit_version ? entry.commit_version : UINT64_MAX - 1, entry.statement_ordinal,
+			                   entry.piece_ordinal, 0};
+			for (idx_t index = 0; index < chunk.size(); ++index) {
+				const auto identity = identities[index];
+				Require(identity.IsValid(), "Base lifecycle cannot be NULL");
+				const auto bytes = identity.GetValue();
+				Reader input(std::string_view(bytes.GetData(), bytes.GetSize()));
+				RowIncarnation incarnation {input.Get(8), input.Get(8)};
+				input.End();
+				Require(incarnation.creation_transaction > 0 && incarnation.creation_transaction != UINT64_MAX &&
+				            incarnation.creation_ordinal != UINT64_MAX,
+				        "Invalid Base lifecycle");
+				const auto slot = begin + index - first;
+				if (order > lives[slot].order) {
+					lives[slot] = {true, incarnation, order};
+					positions.push_back({index, slot});
+					for (idx_t column = 0; column < ids.size(); ++column) {
+						value_orders[column][slot] = order;
+						value_lives[column][slot] = incarnation;
+					}
+				}
+			}
+			for (idx_t column = 0; column < ids.size(); ++column) {
+				ScatterStorageColumn(chunk.data[column + 1], positions, staging.data[column]);
+			}
+		}
+	};
+	const RowsetCoordinate coordinate {table.table_id, tablet, rowset.rowset_id};
+	auto bases = snapshot.bases.find(coordinate);
+	if (bases != snapshot.bases.end()) {
+		read_bases(bases->second);
+	}
+	if (overlay) {
+		bases = overlay->bases.find(coordinate);
+		if (bases != overlay->bases.end()) {
+			read_bases(bases->second);
+		}
+	}
+	for (idx_t range = first / rowset.delta_rows_per_range;
+	     count && range <= (first + count - 1) / rowset.delta_rows_per_range; ++range) {
+		for (auto domain : {KeyDomain::DELTA, KeyDomain::DELETE}) {
+			VisitRange(snapshot, overlay, table, tablet, rowset, 0, range, domain, metrics,
+			           [&](const DeltaKey &key, const DeltaRecordView &record, bool private_record) {
+				           for (idx_t index = 0; index < record.Count(); ++index) {
+					           const auto position = record.Position(index);
+					           const auto ordinal = range * rowset.delta_rows_per_range + position.offset;
+					           if (ordinal < first || ordinal - first >= count) {
+						           continue;
+					           }
+					           auto &life = lives[ordinal - first];
+					           const auto order = RecordOrder(key, position, private_record);
+					           if (order > life.order) {
+						           life = {record.Kind() == MutationKind::INSERT, position.incarnation, order};
+					           }
+				           }
+			           });
+		}
+		for (idx_t column = 0; column < ids.size(); ++column) {
+			auto &orders = value_orders[column];
+			VisitRange(snapshot, overlay, table, tablet, rowset, ids[column], range, KeyDomain::DELTA, metrics,
+			           [&](const DeltaKey &key, const DeltaRecordView &record, bool private_record) {
+				           vector<ColumnScatterPosition> positions;
+				           for (idx_t index = 0; index < record.Count(); ++index) {
+					           const auto position = record.Position(index);
+					           const auto ordinal = range * rowset.delta_rows_per_range + position.offset;
+					           if (ordinal < first || ordinal - first >= count) {
+						           continue;
+					           }
+					           const auto slot = ordinal - first;
+					           const auto order = RecordOrder(key, position, private_record);
+					           if (lives[slot].active && lives[slot].incarnation == position.incarnation &&
+					               order >= orders[slot]) {
+						           positions.push_back({index, slot});
+						           orders[slot] = order;
+						           value_lives[column][slot] = position.incarnation;
+					           }
+				           }
+				           if (!positions.empty()) {
+					           Require(record.Values().has_value(), "User Delta column has no values");
+					           Vector decoded(types[column]);
+					           DecodeColumnPage(*record.Values(), snapshot.domain->manager.GetBufferAllocator(),
+					                            decoded, options.max_record_bytes);
+					           Require(decoded.GetType() == types[column], "Delta column type does not match schema");
+					           ScatterStorageColumn(decoded, positions, staging.data[column]);
+				           }
+			           });
+		}
+	}
+	SelectionVector active(count);
+	idx_t selected = 0;
+	for (idx_t index = 0; index < count; ++index) {
+		if (lives[index].active) {
+			for (idx_t column = 0; column < ids.size(); ++column) {
+				Require(value_lives[column][index] == lives[index].incarnation,
+				        "A visible storage row has no value for a projected column");
+			}
+			active.set_index(selected++, index);
+		}
+	}
+	if (include_targets) {
+		const auto pk_index = std::find(ids.begin(), ids.end(), table.definition.primary_key_column) - ids.begin();
+		auto primary = Vector::Ref(staging.data[pk_index]);
+		primary.Slice(active, selected);
+		auto keys = PrimaryKeys(primary, metadata.bytes - metadata.used);
+		for (const auto &key : keys) {
+			metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
+		}
+		for (idx_t index = 0; index < selected; ++index) {
+			const auto slot = active.get_index(index);
+			output.targets.push_back(
+			    {{snapshot.domain->catalog, table.table_id, std::move(keys[index]), lives[slot].incarnation},
+			     {tablet, rowset.rowset_id, rowset.layout_epoch, first + slot}});
+		}
+	}
+	types.resize(columns.size());
+	output.data.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(selected, 1));
+	for (idx_t column = 0; column < columns.size(); ++column) {
+		VectorOperations::Copy(staging.data[column], output.data.data[column], active, selected, 0, 0);
+		FlatVector::SetSize(output.data.data[column], selected);
+	}
+	output.metrics = metrics;
+}
+
+} // namespace domain_detail
+} // namespace rocks_storage
+} // namespace duckdb

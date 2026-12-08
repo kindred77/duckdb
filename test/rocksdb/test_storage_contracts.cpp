@@ -148,6 +148,33 @@ TEST_CASE("Rocks serialized descriptors have a fixed portable byte contract", "[
 	REQUIRE(DecodeSnapshot(golden) == SnapshotDescriptor {1, 2, 3, 4});
 }
 
+TEST_CASE("Rocks catalog domain ranges cover exactly one validated domain and catalog", "[rocks_contracts]") {
+	for (const auto &ns :
+	     {KeyNamespace {KeyDomain::CATALOG, 1, 0, 0}, KeyNamespace {KeyDomain::TABLE_METADATA, 1, 2, 0},
+	      KeyNamespace {KeyDomain::TABLET_METADATA, 1, 2, 3}, KeyNamespace {KeyDomain::PRIMARY_KEY, 1, 2, 3},
+	      KeyNamespace {KeyDomain::DELTA, 1, 2, 3}, KeyNamespace {KeyDomain::DELETE, 1, 2, 3},
+	      KeyNamespace {KeyDomain::COMMIT_RECEIPT, 1, 0, 0}, KeyNamespace {KeyDomain::MANIFEST, 1, 2, 3},
+	      KeyNamespace {KeyDomain::ROWSET_INDEX, 1, 2, 3}}) {
+		const auto range = CatalogDomainRange(ns.domain, ns.catalog_id);
+		const auto key = EncodeNamespace(ns) + "record";
+		REQUIRE(range.lower.size() == 15);
+		REQUIRE(range.lower <= key);
+		REQUIRE(key < range.upper);
+		auto foreign = ns;
+		foreign.catalog_id = 2;
+		REQUIRE(EncodeNamespace(foreign) >= range.upper);
+		for (const auto other : {KeyDomain::CATALOG, KeyDomain::TABLE_METADATA, KeyDomain::DELTA}) {
+			if (other != ns.domain) {
+				const auto unrelated = CatalogDomainRange(other, ns.catalog_id).lower;
+				REQUIRE((unrelated < range.lower || unrelated >= range.upper));
+			}
+		}
+	}
+	REQUIRE_THROWS_AS(CatalogDomainRange(KeyDomain(0), 1), std::invalid_argument);
+	REQUIRE_THROWS_AS(CatalogDomainRange(KeyDomain::DELTA, 0), std::invalid_argument);
+	REQUIRE_THROWS_AS(CatalogDomainRange(KeyDomain::DELTA, UINT64_MAX), std::invalid_argument);
+}
+
 TEST_CASE("Rocks every descriptor family rejects truncation trailing data and unknown formats", "[rocks_contracts]") {
 	auto reject = [](const std::string &bytes, auto decode) {
 		for (size_t length = 0; length < bytes.size(); ++length)

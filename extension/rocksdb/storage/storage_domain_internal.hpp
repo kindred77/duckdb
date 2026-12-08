@@ -1,0 +1,604 @@
+#pragma once
+
+#include "duckdb/rocksdb/storage_domain.hpp"
+#include "duckdb/rocksdb/native_delta_options.hpp"
+#include "duckdb/rocksdb/storage_encoding.hpp"
+#include "duckdb/common/shared_ptr.hpp"
+#include "rocksdb/cache.h"
+#include "rocksdb/db.h"
+#include "rocksdb/table.h"
+#include "rocksdb/write_batch.h"
+#include "rocksdb/write_buffer_manager.h"
+
+#include <algorithm>
+#include <map>
+#include <mutex>
+#include <set>
+#include <tuple>
+
+namespace duckdb {
+namespace rocks_storage {
+namespace domain_detail {
+
+inline void Require(bool condition, const char *message) {
+	if (!condition) {
+		throw InvalidInputException(message);
+	}
+}
+inline void Check(const rocksdb::Status &status) {
+	if (!status.ok()) {
+		throw IOException("Rocks storage: %s", status.ToString());
+	}
+}
+inline idx_t Add(idx_t left, idx_t right, idx_t limit) {
+	Require(left <= limit && right <= limit - left, "Storage resource budget exceeded");
+	return left + right;
+}
+inline void UInt(string &output, uint64_t value, idx_t width = 8) {
+	detail::AppendStorageUInt<detail::StorageByteOrder::BIG>(output, value, width);
+}
+using Reader = detail::StorageRecordReader<detail::StorageByteOrder::BIG>;
+
+struct Reservation {
+	Reservation(BufferManager &manager, idx_t bytes) : manager(manager), bytes(bytes) {
+		manager.ReserveMemory(bytes);
+	}
+	~Reservation() {
+		manager.FreeReservedMemory(bytes);
+	}
+	Reservation(const Reservation &) = delete;
+	Reservation &operator=(const Reservation &) = delete;
+	void Take(idx_t amount) {
+		used = Add(used, amount, bytes);
+	}
+	BufferManager &manager;
+	idx_t bytes;
+	idx_t used = 0;
+};
+
+inline string Key(KeyDomain domain, CatalogId catalog, TableId table = 0, TabletId tablet = 0) {
+	return EncodeNamespace({domain, catalog, table, tablet});
+}
+inline string RowsetKey(CatalogId catalog, TableId table, TabletId tablet, RowsetId rowset) {
+	auto result = Key(KeyDomain::ROWSET_INDEX, catalog, table, tablet);
+	UInt(result, rowset);
+	return result;
+}
+inline string TaggedKey(KeyDomain domain, CatalogId catalog, char tag, uint64_t id = 0) {
+	auto result = Key(domain, catalog);
+	result.push_back(tag);
+	UInt(result, id);
+	return result;
+}
+inline string Number(uint64_t value) {
+	string result;
+	UInt(result, value);
+	return result;
+}
+inline uint64_t ReadNumber(std::string_view value) {
+	Reader reader(value);
+	const auto result = reader.Get(8);
+	reader.End();
+	Require(result != UINT64_MAX, "Reserved storage counter");
+	return result;
+}
+
+inline void ValidateDefinition(const StorageTableDefinition &definition) {
+	Require(!definition.columns.empty() && !definition.tablets.empty(), "Storage table requires columns and tablets");
+	std::set<uint32_t> columns;
+	bool primary = false;
+	for (const auto &column : definition.columns) {
+		StoragePhysicalType(column.type);
+		Require(column.column_id > 0 && column.column_id != UINT32_MAX && columns.insert(column.column_id).second,
+		        "Invalid or duplicate storage column ID");
+		if (column.column_id == definition.primary_key_column) {
+			Require(!column.nullable && (column.type == LogicalType::BIGINT || column.type == LogicalType::VARCHAR),
+			        "Storage primary key must be non-NULL BIGINT or VARCHAR");
+			primary = true;
+		}
+	}
+	Require(primary, "Storage table requires an explicit primary key");
+	std::set<TabletId> tablets;
+	for (auto tablet : definition.tablets) {
+		Require(tablet > 0 && tablet != UINT64_MAX && tablets.insert(tablet).second, "Invalid or duplicate tablet ID");
+	}
+}
+inline string EncodeTable(const StorageTableInfo &table) {
+	ValidateDefinition(table.definition);
+	string output("YHT1\0\1", 6);
+	UInt(output, table.table_id);
+	UInt(output, table.schema_version);
+	UInt(output, table.write_version);
+	UInt(output, table.definition.primary_key_column, 4);
+	UInt(output, table.definition.columns.size(), 4);
+	UInt(output, table.definition.tablets.size(), 4);
+	for (const auto &column : table.definition.columns) {
+		UInt(output, column.column_id, 4);
+		UInt(output, StoragePhysicalType(column.type), 1);
+		UInt(output, column.nullable, 1);
+	}
+	for (auto tablet : table.definition.tablets) {
+		UInt(output, tablet);
+	}
+	return output;
+}
+inline StorageTableInfo DecodeTable(std::string_view bytes) {
+	Reader reader(bytes);
+	reader.ReadHeader("YHT1");
+	StorageTableInfo result;
+	result.table_id = reader.Get(8);
+	result.schema_version = reader.Get(8);
+	result.write_version = reader.Get(8);
+	result.definition.primary_key_column = uint32_t(reader.Get(4));
+	const auto columns = reader.Get(4);
+	const auto tablets = reader.Get(4);
+	Require(columns <= bytes.size() / 6 && tablets <= bytes.size() / 8, "Invalid storage schema counts");
+	for (idx_t index = 0; index < columns; ++index) {
+		const auto id = uint32_t(reader.Get(4));
+		const auto type = StorageLogicalType(uint8_t(reader.Get(1)));
+		const auto nullable = reader.Get(1);
+		Require(nullable <= 1, "Invalid nullable flag");
+		result.definition.columns.push_back({id, type, nullable != 0});
+	}
+	result.definition.tablets.clear();
+	for (idx_t index = 0; index < tablets; ++index) {
+		result.definition.tablets.push_back(reader.Get(8));
+	}
+	reader.End();
+	Require(result.table_id > 0 && result.table_id != UINT64_MAX && result.schema_version > 0 &&
+	            result.schema_version != UINT64_MAX && result.write_version != UINT64_MAX,
+	        "Invalid storage table version");
+	ValidateDefinition(result.definition);
+	return result;
+}
+inline string EncodeRowset(const StorageRowsetInfo &rowset) {
+	Require(rowset.rowset_id > 0 && rowset.rowset_id != UINT64_MAX && rowset.layout_epoch > 0 &&
+	            rowset.layout_epoch != UINT64_MAX && rowset.row_count != UINT64_MAX && rowset.delta_rows_per_range > 0,
+	        "Invalid storage rowset coordinates");
+	string output("YHR1\0\1", 6);
+	UInt(output, rowset.rowset_id);
+	UInt(output, rowset.layout_epoch);
+	UInt(output, rowset.row_count);
+	UInt(output, rowset.delta_rows_per_range, 4);
+	return output;
+}
+inline StorageRowsetInfo DecodeRowset(std::string_view bytes) {
+	Reader reader(bytes);
+	reader.ReadHeader("YHR1");
+	StorageRowsetInfo result {reader.Get(8), reader.Get(8), reader.Get(8), uint32_t(reader.Get(4))};
+	reader.End();
+	EncodeRowset(result);
+	return result;
+}
+
+struct FilePin {};
+struct BaseEntry {
+	BaseFileRef reference;
+	BaseReadScope scope;
+	CommitVersion commit_version = 0;
+	uint32_t statement_ordinal = 0;
+	uint32_t piece_ordinal = 0;
+	shared_ptr<PreparedBaseFile> prepared;
+	shared_ptr<FilePin> pin;
+};
+inline string EncodeManifest(const vector<BaseEntry> &entries) {
+	string output("YHM1\0\1", 6);
+	UInt(output, entries.size(), 4);
+	for (const auto &entry : entries) {
+		const auto ref = EncodeBaseFileRef(entry.reference);
+		UInt(output, ref.size(), 4);
+		output.append(ref);
+		for (auto coordinate : {entry.scope.rowset_id, entry.scope.layout_epoch, uint64_t(entry.scope.row_count),
+		                        uint64_t(entry.scope.first_row), entry.commit_version}) {
+			UInt(output, coordinate);
+		}
+		UInt(output, entry.statement_ordinal, 4);
+		UInt(output, entry.piece_ordinal, 4);
+	}
+	return output;
+}
+inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
+	Reader reader(bytes);
+	reader.ReadHeader("YHM1");
+	const auto count = reader.Get(4);
+	Require(count <= bytes.size() / 64, "Invalid Base manifest count");
+	vector<BaseEntry> result;
+	for (idx_t index = 0; index < count; ++index) {
+		BaseEntry entry;
+		const auto length = reader.Get(4);
+		entry.reference = DecodeBaseFileRef(reader.Take(length));
+		entry.scope = {reader.Get(8), reader.Get(8), reader.Get(8), reader.Get(8)};
+		entry.commit_version = reader.Get(8);
+		entry.statement_ordinal = uint32_t(reader.Get(4));
+		entry.piece_ordinal = uint32_t(reader.Get(4));
+		Require(entry.commit_version > 0 && entry.commit_version != UINT64_MAX &&
+		            entry.statement_ordinal != UINT32_MAX && entry.piece_ordinal != UINT32_MAX,
+		        "Invalid Base manifest order");
+		result.push_back(std::move(entry));
+	}
+	reader.End();
+	return result;
+}
+inline string ManifestKey(CatalogId catalog, TableId table, TabletId tablet, RowsetId rowset) {
+	auto key = Key(KeyDomain::MANIFEST, catalog, table, tablet);
+	UInt(key, rowset);
+	return key;
+}
+
+struct DomainCore {
+	DomainCore(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
+	           const NativeDeltaOptions &native_options)
+	    : fs(fs), manager(manager), root(std::move(root)), catalog(catalog), options(options) {
+		EncodeSnapshot({catalog, 1, 0, 0});
+		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
+		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
+		            options.max_record_bytes >= 40 && options.max_record_bytes <= idx_t(INT32_MAX) &&
+		            options.native_cache_bytes > 0 && options.native_write_buffer_bytes > 0 &&
+		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0,
+		        "Invalid storage domain resource options");
+		const auto native_bytes = Add(Add(options.native_cache_bytes, options.native_write_buffer_bytes, UINT64_MAX),
+		                              options.native_headroom_bytes, UINT64_MAX);
+		native_reservation = make_uniq<Reservation>(manager, native_bytes);
+		const auto marker = fs.JoinPath(this->root, "catalog.identity");
+		auto identity = EncodeSnapshot({catalog, 1, 0, 0});
+		const bool existed = fs.DirectoryExists(this->root);
+		bool fresh = false;
+		if (existed && fs.FileExists(marker)) {
+			auto file = fs.OpenFile(marker, FileFlags::FILE_FLAGS_READ);
+			Require(file->GetFileSize() == int64_t(identity.size()), "Unknown storage catalog identity format");
+			string bytes(identity.size(), '\0');
+			file->Read(bytes.data(), bytes.size(), 0);
+			Require(bytes == identity, "Unknown or mismatched storage catalog identity");
+			Require(fs.DirectoryExists(fs.JoinPath(this->root, "delta")), "Storage catalog Delta directory is missing");
+		} else {
+			if (existed) {
+				bool empty = true;
+				Require(fs.ListFiles(this->root, [&](const string &, bool) { empty = false; }) && empty,
+				        "Refusing to initialize an unknown nonempty storage directory");
+			} else {
+				fs.CreateDirectory(this->root);
+			}
+			auto file = fs.OpenFile(marker, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
+			                                    FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
+			fs.Write(*file, identity.data(), identity.size(), 0);
+			file->Sync();
+			file->Close();
+			fs.DirectorySync(this->root);
+			if (!existed) {
+				fs.DirectorySync(fs.JoinPath(this->root, ".."));
+			}
+			fresh = true;
+		}
+		env = native_options.env;
+		cache = rocksdb::NewLRUCache(options.native_cache_bytes, -1, true);
+		write_buffers = std::make_shared<rocksdb::WriteBufferManager>(options.native_write_buffer_bytes,
+		                                                              std::shared_ptr<rocksdb::Cache> {}, true);
+		rocksdb::Options native;
+		native.create_if_missing = fresh;
+		native.compression = rocksdb::kLZ4Compression;
+		native.write_buffer_size = options.native_write_buffer_bytes;
+		native.max_write_buffer_number = 2;
+		native.write_buffer_manager = write_buffers;
+		rocksdb::BlockBasedTableOptions blocks;
+		blocks.block_cache = cache;
+		native.table_factory.reset(rocksdb::NewBlockBasedTableFactory(blocks));
+		if (env) {
+			native.env = env.get();
+		}
+		Check(rocksdb::DB::Open(native, fs.JoinPath(this->root, "delta"), &db));
+		if (fresh) {
+			rocksdb::WriteBatch batch;
+			batch.Put(Key(KeyDomain::CATALOG, catalog), identity);
+			Check(Write(batch));
+			fs.DirectorySync(this->root);
+		}
+		const auto descriptor = DecodeSnapshot(GetRequired({}, Key(KeyDomain::CATALOG, catalog)));
+		Require(descriptor.catalog_id == catalog, "Storage catalog identity mismatch");
+		transaction_high = Counter('T');
+		object_high = Counter('O');
+		opened_transaction_high = transaction_high;
+	}
+	std::optional<string> Get(const rocksdb::ReadOptions &reads, const string &key) const {
+		string value;
+		const auto status = db->Get(reads, key, &value);
+		if (status.IsNotFound()) {
+			return std::nullopt;
+		}
+		Check(status);
+		Require(value.size() <= options.max_metadata_bytes, "Storage metadata record exceeds budget");
+		return value;
+	}
+	string GetRequired(const rocksdb::ReadOptions &reads, const string &key) const {
+		auto result = Get(reads, key);
+		Require(result.has_value(), "Required storage metadata is missing");
+		return std::move(*result);
+	}
+	uint64_t Counter(char kind) const {
+		auto value = Get({}, TaggedKey(KeyDomain::CATALOG, catalog, kind));
+		return value ? ReadNumber(*value) : 0;
+	}
+	rocksdb::Status Write(rocksdb::WriteBatch &batch) {
+		++write_attempts;
+		rocksdb::WriteOptions writes;
+		writes.sync = true;
+		return db->Write(writes, &batch);
+	}
+	uint64_t Allocate(bool transaction) {
+		std::lock_guard<std::mutex> guard(gate);
+		Require(!recovery, "Storage domain requires recovery");
+		auto &next = transaction ? next_transaction : next_object;
+		auto &high = transaction ? transaction_high : object_high;
+		if (next == 0 || next > high) {
+			Require(high <= UINT64_MAX - 1 - options.id_reservation_size, "Storage ID space exhausted");
+			const auto reserved = high + options.id_reservation_size;
+			rocksdb::WriteBatch batch;
+			batch.Put(TaggedKey(KeyDomain::CATALOG, catalog, transaction ? 'T' : 'O'), Number(reserved));
+			const auto status = Write(batch);
+			if (!status.ok()) {
+				recovery = true;
+				Check(status);
+			}
+			next = high + 1;
+			high = reserved;
+		}
+		return next++;
+	}
+	FileSystem &fs;
+	BufferManager &manager;
+	string root;
+	CatalogId catalog;
+	StorageOptions options;
+	unique_ptr<Reservation> native_reservation;
+	std::shared_ptr<rocksdb::Env> env;
+	std::shared_ptr<rocksdb::Cache> cache;
+	std::shared_ptr<rocksdb::WriteBufferManager> write_buffers;
+	std::unique_ptr<rocksdb::DB> db;
+	mutable std::mutex gate;
+	bool recovery = false;
+	uint64_t write_attempts = 0;
+	uint64_t transaction_high = 0;
+	uint64_t object_high = 0;
+	uint64_t next_transaction = 0;
+	uint64_t next_object = 0;
+	uint64_t opened_transaction_high = 0;
+	std::map<ObjectId, weak_ptr<FilePin>> pins;
+};
+
+using RowsetCoordinate = std::tuple<TableId, TabletId, RowsetId>;
+
+struct SnapshotCore {
+	explicit SnapshotCore(shared_ptr<DomainCore> domain)
+	    : domain(std::move(domain)), metadata(this->domain->manager, this->domain->options.max_metadata_bytes) {
+		std::lock_guard<std::mutex> guard(this->domain->gate);
+		Require(!this->domain->recovery, "Storage domain requires recovery");
+		for (auto entry = this->domain->pins.begin(); entry != this->domain->pins.end();) {
+			if (entry->second.expired()) {
+				entry = this->domain->pins.erase(entry);
+			} else {
+				++entry;
+			}
+		}
+		snapshot = this->domain->db->GetSnapshot();
+		Require(snapshot != nullptr, "Native Rocks snapshot is unavailable");
+		try {
+			descriptor =
+			    DecodeSnapshot(this->domain->GetRequired(Reads(), Key(KeyDomain::CATALOG, this->domain->catalog)));
+			const auto bounds = CatalogDomainRange(KeyDomain::TABLE_METADATA, this->domain->catalog);
+			rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+			auto reads = Reads();
+			reads.iterate_lower_bound = &lower;
+			reads.iterate_upper_bound = &upper;
+			std::unique_ptr<rocksdb::Iterator> iterator(this->domain->db->NewIterator(reads));
+			for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+				metadata.Take(Add(iterator->value().size(), 512, metadata.bytes));
+				const auto ns = DecodeNamespace(iterator->key().ToStringView());
+				auto table = DecodeTable(iterator->value().ToStringView());
+				Require(ns.table_id == table.table_id && table.write_version <= descriptor.commit_version &&
+				            table.schema_version <= descriptor.schema_version,
+				        "Storage table is inconsistent with the snapshot");
+				for (auto tablet : table.definition.tablets) {
+					metadata.Take(256);
+					const auto rowset = DecodeRowset(this->domain->GetRequired(
+					    Reads(), RowsetKey(this->domain->catalog, table.table_id, tablet, 1)));
+					Require(rowset.rowset_id == 1, "Storage rowset key mismatch");
+					rowsets.emplace(RowsetCoordinate {table.table_id, tablet, 1}, rowset);
+					const auto manifest =
+					    this->domain->Get(Reads(), ManifestKey(this->domain->catalog, table.table_id, tablet, 1));
+					if (manifest) {
+						metadata.Take(Add(manifest->size(), manifest->size() * 8, metadata.bytes));
+						auto entries = DecodeManifest(*manifest);
+						for (auto &entry : entries) {
+							Require(entry.reference.catalog_id == this->domain->catalog &&
+							            entry.reference.table_id == table.table_id &&
+							            entry.reference.schema_version <= table.schema_version &&
+							            entry.scope.rowset_id == rowset.rowset_id &&
+							            entry.scope.layout_epoch == rowset.layout_epoch &&
+							            entry.scope.first_row <= rowset.row_count &&
+							            entry.scope.row_count <= rowset.row_count - entry.scope.first_row &&
+							            entry.commit_version <= descriptor.commit_version,
+							        "Base manifest does not match rowset snapshot");
+							auto file = this->domain->fs.OpenFile(
+							    this->domain->fs.JoinPath(this->domain->root, entry.reference.relative_locator),
+							    FileFlags::FILE_FLAGS_READ);
+							Require(file->GetFileSize() == entry.reference.file_size,
+							        "Committed Base file is missing or truncated");
+							auto &pin = this->domain->pins[entry.reference.object_id];
+							entry.pin = pin.lock();
+							if (!entry.pin) {
+								entry.pin = make_shared_ptr<FilePin>();
+								pin = entry.pin;
+							}
+						}
+						bases.emplace(RowsetCoordinate {table.table_id, tablet, 1}, std::move(entries));
+					}
+				}
+				tables.emplace(table.table_id, std::move(table));
+			}
+			Check(iterator->status());
+		} catch (...) {
+			this->domain->db->ReleaseSnapshot(snapshot);
+			snapshot = nullptr;
+			throw;
+		}
+	}
+	~SnapshotCore() {
+		if (snapshot) {
+			domain->db->ReleaseSnapshot(snapshot);
+		}
+	}
+	rocksdb::ReadOptions Reads() const {
+		rocksdb::ReadOptions result;
+		result.snapshot = snapshot;
+		return result;
+	}
+	StorageTableInfo Table(TableId id) const {
+		auto found = tables.find(id);
+		Require(found != tables.end(), "Storage table does not exist in this snapshot");
+		return found->second;
+	}
+	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset) const {
+		auto found = rowsets.find({table, tablet, rowset});
+		Require(found != rowsets.end(), "Storage rowset does not exist in this snapshot");
+		return found->second;
+	}
+	shared_ptr<DomainCore> domain;
+	Reservation metadata;
+	const rocksdb::Snapshot *snapshot = nullptr;
+	SnapshotDescriptor descriptor;
+	std::map<TableId, StorageTableInfo> tables;
+	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
+	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
+};
+
+struct MetadataChanges {
+	bool schema_changed = false;
+	std::map<TableId, std::optional<StorageTableInfo>> tables;
+	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
+	std::map<ObjectId, std::optional<string>> catalog;
+	struct Delta {
+		DeltaKey key;
+		EncodedDeltaRecord record;
+	};
+	std::map<string, unique_ptr<Delta>> deltas;
+	std::map<string, std::optional<RowTarget>> primary;
+	std::set<string> statement_targets;
+	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
+	bool Empty() const {
+		return tables.empty() && rowsets.empty() && catalog.empty() && deltas.empty() && primary.empty() &&
+		       bases.empty();
+	}
+	void Merge(MetadataChanges &other) {
+		schema_changed = schema_changed || other.schema_changed;
+		for (auto &entry : other.tables) {
+			tables.insert_or_assign(entry.first, std::move(entry.second));
+		}
+		for (auto &entry : other.rowsets) {
+			rowsets.insert_or_assign(entry.first, entry.second);
+		}
+		for (auto &entry : other.catalog) {
+			catalog.insert_or_assign(entry.first, std::move(entry.second));
+		}
+		for (auto &entry : other.deltas) {
+			Require(deltas.emplace(entry.first, std::move(entry.second)).second, "Duplicate private Delta piece");
+		}
+		for (auto &entry : other.primary) {
+			primary.insert_or_assign(entry.first, std::move(entry.second));
+		}
+		for (auto &entry : other.bases) {
+			auto &target = bases[entry.first];
+			for (auto &base : entry.second) {
+				target.push_back(std::move(base));
+			}
+		}
+		other = {};
+	}
+};
+
+struct TransactionCore {
+	explicit TransactionCore(shared_ptr<DomainCore> domain)
+	    : snapshot(make_shared_ptr<SnapshotCore>(std::move(domain))) {
+	}
+	void CheckActive() const {
+		Require(!invalid && !closed && !prepared, "Storage transaction is invalid, closed or prepared");
+	}
+	void CheckStatement() const {
+		CheckActive();
+		Require(statement, "Storage write requires an active statement");
+	}
+	uint64_t Id() {
+		CheckActive();
+		if (!id) {
+			id = snapshot->domain->Allocate(true);
+		}
+		return id;
+	}
+	void Charge(idx_t bytes) {
+		Id();
+		if (!reservation) {
+			reservation =
+			    make_uniq<Reservation>(snapshot->domain->manager, snapshot->domain->options.max_transaction_bytes);
+		}
+		reservation->Take(bytes);
+		logical_bytes = Add(logical_bytes, bytes, snapshot->domain->options.max_transaction_bytes);
+	}
+	void ChargeData(idx_t bytes) {
+		logical_bytes = Add(logical_bytes, bytes, snapshot->domain->options.max_transaction_bytes);
+	}
+	StorageTableInfo Table(TableId id, bool include_pending = false) const {
+		if (include_pending) {
+			auto found = pending.tables.find(id);
+			if (found != pending.tables.end()) {
+				Require(found->second.has_value(), "Storage table was dropped");
+				return *found->second;
+			}
+		}
+		auto found = finished.tables.find(id);
+		if (found != finished.tables.end()) {
+			Require(found->second.has_value(), "Storage table was dropped");
+			return *found->second;
+		}
+		return snapshot->Table(id);
+	}
+	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset, bool include_pending = false) const {
+		Table(table, include_pending);
+		const RowsetCoordinate coordinate {table, tablet, rowset};
+		if (include_pending) {
+			auto found = pending.rowsets.find(coordinate);
+			if (found != pending.rowsets.end()) {
+				return found->second;
+			}
+		}
+		auto found = finished.rowsets.find(coordinate);
+		return found != finished.rowsets.end() ? found->second : snapshot->Rowset(table, tablet, rowset);
+	}
+	shared_ptr<SnapshotCore> snapshot;
+	unique_ptr<Reservation> reservation;
+	MetadataChanges pending;
+	MetadataChanges finished;
+	uint64_t id = 0;
+	uint64_t creation_ordinal = 0;
+	uint32_t next_statement = 0;
+	uint32_t statement_ordinal = 0;
+	uint32_t next_piece = 0;
+	uint32_t next_operation = 0;
+	idx_t logical_bytes = 0;
+	idx_t private_base_bytes = 0;
+	bool statement = false;
+	bool invalid = false;
+	bool closed = false;
+	bool prepared = false;
+};
+
+string EncodePrimaryTarget(const RowTarget &target);
+std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
+                                       const MetadataChanges *pending, TableId table, TabletId tablet,
+                                       std::string_view encoded_key);
+void StageData(TransactionCore &transaction, TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
+               std::span<const uint32_t> columns, std::span<const RowTarget> targets, InsertStorage storage);
+void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+              TabletId tablet, const StorageRowsetInfo &rowset, idx_t first, idx_t count,
+              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata);
+
+} // namespace domain_detail
+} // namespace rocks_storage
+} // namespace duckdb

@@ -1,0 +1,358 @@
+#include "storage_test_helpers.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+
+using namespace duckdb;
+using namespace duckdb::rocks_storage;
+using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Storage statements hide pending chunks then share nullable column overlays across reads and lookup",
+          "[rocks_transaction]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("domain-overlay"), 1);
+	const auto table = Seed(domain);
+	auto old = domain.CaptureSnapshot();
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk first;
+	Rows(first, allocator, {{1, 10}, {2, std::nullopt}});
+	transaction->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+	REQUIRE(transaction->Rowset(table, 1).row_count == 0);
+	REQUIRE_FALSE(transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).has_value());
+	DataChunk second;
+	Rows(second, allocator, {{3, 30}});
+	transaction->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+	transaction->FinishStatement();
+	REQUIRE(transaction->Rowset(table, 1).row_count == 3);
+	auto rows = transaction->Read(table, 1, 1, 0, 3, BOTH, true);
+	REQUIRE(rows.data.size() == 3);
+	REQUIRE(rows.data.GetValue(1, 1).IsNull());
+	REQUIRE(rows.targets[0].identity.incarnation.creation_transaction == transaction->TransactionId());
+	REQUIRE(rows.metrics.primary_index_gets == 0);
+	transaction->BeginStatement();
+	DataChunk update;
+	update.Initialize(allocator, {LogicalType::BIGINT});
+	{
+		auto writer = FlatVector::Writer<int64_t>(update.data[0], 1);
+		writer.WriteValue(55);
+	}
+	transaction->Stage(table, 1, MutationKind::UPDATE, update, VALUE_ONLY,
+	                   std::span<const RowTarget>(&rows.targets[1], 1));
+	REQUIRE(transaction->Read(table, 1, 1, 0, 3, BOTH).data.GetValue(1, 1).IsNull());
+	transaction->FinishStatement();
+	REQUIRE(transaction->Read(table, 1, 1, 0, 3, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 55);
+	transaction->BeginStatement();
+	DataChunk no_values;
+	transaction->Stage(table, 1, MutationKind::DELETE, no_values, {}, std::span<const RowTarget>(&rows.targets[0], 1));
+	transaction->AbortStatement();
+	REQUIRE(transaction->Read(table, 1, 1, 0, 3, BOTH).data.size() == 3);
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	REQUIRE(old->Rowset(table, 1).row_count == 0);
+	auto current = domain.CaptureSnapshot();
+	auto result = current->Read(table, 1, 1, 0, 3, BOTH);
+	REQUIRE(result.data.GetValue(1, 1).GetValue<int64_t>() == 55);
+	REQUIRE(result.metrics.primary_index_gets == 0);
+	REQUIRE(result.metrics.delta_records > 0);
+}
+
+TEST_CASE("Storage late duplicate chunks invalidate a transaction without publishing any rows", "[rocks_transaction]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("domain-duplicate"), 1);
+	const auto table = Seed(domain);
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk first;
+		Rows(first, BufferAllocator::Get(*db.instance), {{1, 10}});
+		transaction->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, first, BOTH));
+		REQUIRE_THROWS(transaction->FinishStatement());
+		REQUIRE_THROWS(transaction->PrepareCommit());
+		transaction->Rollback();
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->Rowset(table, 1).row_count == 0);
+	REQUIRE_FALSE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).has_value());
+}
+
+TEST_CASE("Storage direct Base inserts publish file pins and same-commit later Delta updates", "[rocks_snapshot]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("domain-base"), 1);
+	const auto table = Seed(domain);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk input;
+	Rows(input, allocator, {{1, 10}, {2, std::nullopt}, {3, 30}});
+	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+	transaction->FinishStatement();
+	auto rows = transaction->Read(table, 1, 1, 0, 3, BOTH, true);
+	REQUIRE(rows.data.GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(rows.metrics.base_ranges > 0);
+	REQUIRE(rows.metrics.delta_records == 0);
+	transaction->BeginStatement();
+	DataChunk update;
+	update.Initialize(allocator, {LogicalType::BIGINT});
+	{
+		auto writer = FlatVector::Writer<int64_t>(update.data[0], 1);
+		writer.WriteValue(99);
+	}
+	transaction->Stage(table, 1, MutationKind::UPDATE, update, VALUE_ONLY,
+	                   std::span<const RowTarget>(&rows.targets[0], 1));
+	transaction->FinishStatement();
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	ObjectId object;
+	{
+		auto snapshot = domain.CaptureSnapshot();
+		auto files = snapshot->BaseFiles(table, 1);
+		REQUIRE(files.size() == 1);
+		object = files[0].object_id;
+		REQUIRE(domain.IsFilePinned(object));
+		auto result = snapshot->Read(table, 1, 1, 0, 3, BOTH);
+		REQUIRE(result.data.GetValue(1, 0).GetValue<int64_t>() == 99);
+		REQUIRE(result.data.GetValue(1, 1).IsNull());
+		REQUIRE(result.metrics.delta_records == 1);
+	}
+	REQUIRE_FALSE(domain.IsFilePinned(object));
+}
+
+TEST_CASE("Storage both carriers own four native types and binary string keys across input reuse and row ranges",
+          "[rocks_transaction][rocks_snapshot]") {
+	for (auto carrier : {InsertStorage::DELTA, InsertStorage::BASE}) {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		StorageOptions options;
+		options.delta_rows_per_range = 2;
+		StorageDomain domain(
+		    fs, manager, TestCreatePath(carrier == InsertStorage::DELTA ? "types-delta" : "types-base"), 1, options);
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		const auto table = transaction->CreateTable({{{1, LogicalType::VARCHAR, false},
+		                                              {2, LogicalType::DOUBLE, true},
+		                                              {3, LogicalType::BOOLEAN, true},
+		                                              {4, LogicalType::BIGINT, true}},
+		                                             1,
+		                                             {1}});
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(),
+		                 {LogicalType::VARCHAR, LogicalType::DOUBLE, LogicalType::BOOLEAN, LogicalType::BIGINT});
+		const string binary("alpha\0tail", 10);
+		{
+			auto writer = FlatVector::Writer<string_t>(input.data[0], 3);
+			writer.WriteValue(string_t(binary));
+			writer.WriteValue(string_t("beta"));
+			writer.WriteValue(string_t("gamma"));
+		}
+		{
+			auto writer = FlatVector::Writer<double>(input.data[1], 3);
+			writer.WriteValue(1.5);
+			writer.WriteNull();
+			writer.WriteValue(-2.25);
+		}
+		{
+			auto writer = FlatVector::Writer<bool>(input.data[2], 3);
+			writer.WriteValue(true);
+			writer.WriteValue(false);
+			writer.WriteNull();
+		}
+		{
+			auto writer = FlatVector::Writer<int64_t>(input.data[3], 3);
+			writer.WriteNull();
+			writer.WriteValue(INT64_MIN);
+			writer.WriteValue(INT64_MAX);
+		}
+		const std::array<uint32_t, 4> columns {1, 2, 3, 4};
+		transaction->Stage(table, 1, MutationKind::INSERT, input, columns, {}, carrier);
+		input.Reset();
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		auto snapshot = domain.CaptureSnapshot();
+		const auto found = snapshot->Lookup(table, 1, EncodePrimaryKey(std::string_view(binary)));
+		REQUIRE(found.has_value());
+		REQUIRE(found->identity.encoded_primary_key == EncodePrimaryKey(std::string_view(binary)));
+		auto result = snapshot->Read(table, 1, 1, 1, 2, columns, true);
+		REQUIRE(result.data.size() == 2);
+		REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == "beta");
+		REQUIRE(result.data.GetValue(1, 0).IsNull());
+		REQUIRE(result.data.GetValue(1, 1).GetValue<double>() == -2.25);
+		REQUIRE_FALSE(result.data.GetValue(2, 0).GetValue<bool>());
+		REQUIRE(result.data.GetValue(2, 1).IsNull());
+		REQUIRE(result.data.GetValue(3, 0).GetValue<int64_t>() == INT64_MIN);
+		REQUIRE(result.data.GetValue(3, 1).GetValue<int64_t>() == INT64_MAX);
+		REQUIRE(result.targets[0].location.ordinal == 1);
+		REQUIRE(result.metrics.primary_index_gets == 0);
+	}
+}
+
+TEST_CASE(
+    "Storage cross table and tablet writes publish atomically and conservative write conflicts reject stale offsets",
+    "[rocks_transaction][rocks_snapshot]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("data-atomic"), 1);
+	const auto first = Seed(domain, true);
+	const auto second = Seed(domain);
+	auto before = domain.CaptureSnapshot();
+	auto writer = domain.Begin();
+	writer->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+	writer->Stage(first, 1, MutationKind::INSERT, input, BOTH);
+	DataChunk other_tablet;
+	Rows(other_tablet, manager.GetBufferAllocator(), {{9, 90}});
+	writer->Stage(first, 2, MutationKind::INSERT, other_tablet, BOTH);
+	writer->Stage(second, 1, MutationKind::INSERT, input, BOTH);
+	writer->FinishStatement();
+	auto prepared = writer->PrepareCommit();
+	REQUIRE(domain.CaptureSnapshot()->Rowset(second, 1).row_count == 0);
+	REQUIRE(writer->Commit(*prepared).state == CommitState::COMMITTED);
+	auto after = domain.CaptureSnapshot();
+	REQUIRE(after->Rowset(first, 1).row_count == 1);
+	REQUIRE(after->Rowset(first, 2).row_count == 1);
+	REQUIRE(after->Rowset(second, 1).row_count == 1);
+	REQUIRE(before->Rowset(first, 2).row_count == 0);
+	auto a = domain.Begin();
+	auto b = domain.Begin();
+	a->BeginStatement();
+	b->BeginStatement();
+	DataChunk a_rows;
+	DataChunk b_rows;
+	Rows(a_rows, manager.GetBufferAllocator(), {{2, 20}});
+	Rows(b_rows, manager.GetBufferAllocator(), {{3, 30}});
+	a->Stage(first, 1, MutationKind::INSERT, a_rows, BOTH);
+	b->Stage(first, 2, MutationKind::INSERT, b_rows, BOTH);
+	a->FinishStatement();
+	b->FinishStatement();
+	REQUIRE(Commit(*a).state == CommitState::COMMITTED);
+	REQUIRE(Commit(*b).state == CommitState::REJECTED);
+	REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(first, 2, EncodePrimaryKey(int64_t(3))).has_value());
+}
+
+TEST_CASE("Storage primary delete and reinsert creates a new incarnation without resurrecting old patches",
+          "[rocks_transaction][rocks_snapshot]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("data-incarnation"), 1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk original;
+	Rows(original, manager.GetBufferAllocator(), {{1, 10}});
+	insert->Stage(table, 1, MutationKind::INSERT, original, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	REQUIRE(target.has_value());
+	auto replace = domain.Begin();
+	replace->BeginStatement();
+	DataChunk empty;
+	replace->Stage(table, 1, MutationKind::DELETE, empty, {}, std::span<const RowTarget>(&*target, 1));
+	replace->FinishStatement();
+	replace->BeginStatement();
+	DataChunk replacement;
+	Rows(replacement, manager.GetBufferAllocator(), {{1, std::nullopt}});
+	replace->Stage(table, 1, MutationKind::INSERT, replacement, BOTH);
+	replace->FinishStatement();
+	REQUIRE(Commit(*replace).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	auto result = current->Read(table, 1, 1, 0, 2, BOTH, true);
+	REQUIRE(result.data.size() == 1);
+	REQUIRE(result.data.GetValue(1, 0).IsNull());
+	REQUIRE(result.targets[0].identity.incarnation != target->identity.incarnation);
+	REQUIRE(result.targets[0].location.ordinal == 1);
+	REQUIRE(old->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+}
+
+TEST_CASE("Storage private Base quota rejects the complete transaction and removes only its unpublished file",
+          "[rocks_transaction][rocks_snapshot]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("data-base-budget");
+	StorageOptions options;
+	options.max_private_base_bytes = 200;
+	StorageDomain domain(fs, manager, root, 1, options);
+	const auto table = Seed(domain);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+	REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE));
+	REQUIRE_THROWS(transaction->FinishStatement());
+	REQUIRE_THROWS(transaction->PrepareCommit());
+	transaction->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->Rowset(table, 1).row_count == 0);
+	bool empty = true;
+	REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"), [&](const string &, bool) { empty = false; }));
+	REQUIRE(empty);
+}
+
+TEST_CASE("Storage primary key uniqueness applies across every tablet in one logical table",
+          "[rocks_transaction][rocks_snapshot]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("data-table-pk"), 1);
+	const auto table = Seed(domain, true);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	REQUIRE_THROWS(transaction->Stage(table, 2, MutationKind::INSERT, input, BOTH));
+	REQUIRE_THROWS(transaction->FinishStatement());
+	REQUIRE_THROWS(transaction->PrepareCommit());
+	transaction->Rollback();
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->Rowset(table, 1).row_count == 0);
+	REQUIRE(snapshot->Rowset(table, 2).row_count == 0);
+}
+
+TEST_CASE("Storage target key copies share the read metadata budget while value only scans remain available",
+          "[rocks_transaction]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_metadata_bytes = 1024;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("data-target-budget"), 1,
+	                     options);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	const auto table =
+	    transaction->CreateTable({{{1, LogicalType::VARCHAR, false}, {2, LogicalType::BIGINT, true}}, 1, {1}});
+	transaction->FinishStatement();
+	transaction->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::BIGINT});
+	const string first(300, 'a');
+	const string second(300, 'b');
+	{
+		auto writer = FlatVector::Writer<string_t>(input.data[0], 2);
+		writer.WriteValue(string_t(first));
+		writer.WriteValue(string_t(second));
+	}
+	{
+		auto writer = FlatVector::Writer<int64_t>(input.data[1], 2);
+		writer.WriteValue(1);
+		writer.WriteValue(2);
+	}
+	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	transaction->FinishStatement();
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->Read(table, 1, 1, 0, 2, BOTH, false).data.size() == 2);
+	REQUIRE_THROWS(snapshot->Read(table, 1, 1, 0, 2, BOTH, true));
+	REQUIRE(snapshot->Read(table, 1, 1, 0, 2, BOTH, false).data.size() == 2);
+}
