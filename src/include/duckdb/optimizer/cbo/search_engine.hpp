@@ -96,7 +96,7 @@ struct CostContext {
 	bool OwnsStatistics() const;
 	void RefineStatistics(const PlanStatistics &statistics, SearchBudget &budget);
 	bool IsExecutable() const {
-		return state == CostContextState::COSTED && !pruned && cost.feasible;
+		return state == CostContextState::COSTED && !pruned && cost.feasible && statistics && baseline_statistics;
 	}
 
 private:

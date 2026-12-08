@@ -1,0 +1,31 @@
+{
+  "scope": "Native relational statistics request decomposition and complete-pair execution/extraction admission, not full A4 or product gates",
+  "base_commit": "03652d974ce38247dcd7293c8310866c241a8368",
+  "red": {
+    "failed": 2,
+    "passed": 0,
+    "failures": 4
+  },
+  "initial_green": {
+    "build_steps": 17,
+    "focused_passed": 2
+  },
+  "boundary_fixture": {
+    "passed": 4,
+    "failed": 1,
+    "cause": "Flat unknown predicates use one native conservative selectivity; changed only test shape to nested filters, not estimator"
+  },
+  "final_green": {
+    "test_only_build_steps": 2,
+    "focused_passed": 5,
+    "cbo_passed": 479,
+    "skipped": 0,
+    "cbo_seconds": 106,
+    "source_hashes_unchanged": 60,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "proof_case": "Native raw estimated point below1 remains nonempty semantically and cannot pass strict1-byte aggregate memory admission",
+  "original_dirty_work_preserved": true,
+  "a4_complete": false
+}

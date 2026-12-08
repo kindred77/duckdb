@@ -1,0 +1,61 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_child_statistics]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO incomplete cost statistics cannot pass execution or extraction admission
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:1158
+    [90m1155[0m          REQUIRE_FALSE(broken.IsExecutable());
+    [90m1156[0m      }
+    [90m1157[0m      if (!broken.statistics || !broken.baseline_statistics) {
+  [31m>[0m [90m1158[0m          REQUIRE_THROWS(NativePlanSelection::Extract(memo, root, broken, provider, budget, *planner.binder));
+    [90m1159[0m      }
+    [90m1160[0m      con.Rollback();
+    [90m1161[0m  }
+NativePlanSelection::Extract(memo, root, broken, provider, budget, *planner.binder)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:1158
+    [90m1155[0m          REQUIRE_FALSE(broken.IsExecutable());
+    [90m1156[0m      }
+    [90m1157[0m      if (!broken.statistics || !broken.baseline_statistics) {
+  [31m>[0m [90m1158[0m          REQUIRE_THROWS(NativePlanSelection::Extract(memo, root, broken, provider, budget, *planner.binder));
+    [90m1159[0m      }
+    [90m1160[0m      con.Rollback();
+    [90m1161[0m  }
+NativePlanSelection::Extract(memo, root, broken, provider, budget, *planner.binder)
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:1155
+    [90m1152[0m  }
+    [90m1153[0m  SECTION("execution admission") {
+    [90m1154[0m      broken.statistics = nullptr;
+  [31m>[0m [90m1155[0m      REQUIRE_FALSE(broken.IsExecutable());
+    [90m1156[0m  }
+    [90m1157[0m  if (!broken.statistics || !broken.baseline_statistics) {
+    [90m1158[0m      REQUIRE_THROWS(NativePlanSelection::Extract(memo, root, broken, provider, budget, *planner.binder));
+!true
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native child statistics requests include predicate inputs and inherited frames
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:1104
+    [90m1101[0m  auto projection = provider.GetSeedCandidate(root, required, {}, budget);
+    [90m1102[0m  REQUIRE(projection);
+    [90m1103[0m  auto project_child = projection->child_request(0, key, {});
+  [31m>[0m [90m1104[0m  REQUIRE(project_child.inputs);
+    [90m1105[0m  REQUIRE(project_child.inputs->outer_statistics == key.inputs.outer_statistics);
+    [90m1106[0m  REQUIRE(project_child.inputs->cte_statistics == key.inputs.cte_statistics);
+    [90m1107[0m  REQUIRE(project_child.inputs->relational.statistics_columns.size() == 1);
+{?}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/2] (0%): CBO native child statistics requests include predicate inputs and inherited frames
+[1/2] (50%): CBO native child statistics requests include predicate inputs and inherited frames took 0.033s
+[2/2] (100%): CBO incomplete cost statistics cannot pass execution or extraction admission took 0.089s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO incomplete cost statistics cannot pass execution or extraction admission","cpp:duckdb_tests:CBO native child statistics requests include predicate inputs and inherited frames"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO incomplete cost statistics cannot pass execution or extraction admission","cpp:duckdb_tests:CBO native child statistics requests include predicate inputs and inherited frames"'

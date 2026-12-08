@@ -175,3 +175,13 @@ A3.3 合并公共文件系统接口后的集成验证：`b93af526aee` 上完成 
 最终 [24 步构建](acceptance/artifacts/alignment/a3_cost_statistics_v1/green_physical/build_result.json)成功，[专项](acceptance/artifacts/alignment/a3_cost_statistics_v1/green_physical/focused/tests_result.json) 6/6、[完整 CBO](acceptance/artifacts/alignment/a3_cost_statistics_v1/green_physical/cbo/tests_result.json) 474/474，0 失败、0 跳过，104 秒。格式检查通过，实际 CBO 编译为 C++17、未启用 sanitizer；60 个源码/测试及 7 个显式运行文件指纹前后相同，原有未提交工作保持。见[本批结果](acceptance/artifacts/alignment/a3_cost_statistics_v1/result.json)。
 
 A3 后续仍需显式分解原生子统计需求并核对资源/执行准入合同；A4 的实际 Job 状态机、阶段/闭包失效、旧控制路径移除及整体验收仍开放。此门不作为性能或完整产品门。
+
+### A3.4d：子统计需求与执行准入
+
+对照冻结的 `CReqdPropRelational::Compute → CLogical::PcrsStat`，原生候选在构造阶段准备只读统计依赖：算子实际捕获的 scalar 输入列、父请求输出列的 child 映射、SetOp 位置对应列以及 enforcer 的同组排序键。投影输出需求与 Filter 谓词专用列分别进入子请求，不盲目复制父 slot 或请求无关全部列。外部/CTE 帧及原生 source request 的设置保持；需求按 slot 去重。子需求使用物理表达式记录的 raw child 坐标，由 `MakeKey` 唯一一次映射到 canonical 组；合并组 raw0→canonical1 的真实搜索用例验证了请求与输出元数据。构造阶段沿用预算和取消检查，回调仅组合预备好的只读需求。
+
+`CostContext::IsExecutable` 现在要求 current/baseline 均存在，既有原生抽取门同步拒绝缺失任意一份的记录。[原代码 RED](acceptance/artifacts/alignment/a3_child_statistics_v1/red/tests_result.json) 0/2，4 个失败暴露缺失显式子输入及不完整统计通过执行/抽取。修复后专项 2/2；增加组置换、enforcer 与资源用例后为 4/5，资源夹具的同层未知谓词被原生保守合并，估计为 200，未达到测试前提。仅改用嵌套 Filter 构造低估计，没有修改估算公式。最终原生点估计小于 1，但 `IsEmpty` 仍为 false，严格 1 字节聚合内存准入继续拒绝，估计保留比例没有变成空输入或硬内存证明。
+
+首次实现 [17 步构建](acceptance/artifacts/alignment/a3_child_statistics_v1/green/build_result.json)成功，最后一次[仅测试单元的 2 步构建](acceptance/artifacts/alignment/a3_child_statistics_v1/green_proof_fixture/build_result.json)成功；[专项](acceptance/artifacts/alignment/a3_child_statistics_v1/green_proof_fixture/focused/tests_result.json) 5/5、[完整 CBO](acceptance/artifacts/alignment/a3_child_statistics_v1/green_proof_fixture/cbo/tests_result.json) 479/479，0 失败、0 跳过，106 秒。格式检查通过；60 个源码/测试与 7 个显式运行文件前后身份相同，CBO 实际 C++17 编译、未启用 sanitizer，原有未提交工作保持。见[结果](acceptance/artifacts/alignment/a3_child_statistics_v1/result.json)。
+
+A3 的首批原生统计/请求/成本合同已有上述贯通证据；完整 A2/A4 仍需实际 Group/Expression Job 状态、阶段/闭包与失效管理、移除旧控制循环和整体验收。未运行完整产品或性能门，原有 bounded partition metadata 七项 RED 未计为本门关闭。
