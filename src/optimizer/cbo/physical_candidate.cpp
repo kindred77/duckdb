@@ -517,6 +517,102 @@ struct NativePhysicalCandidateProvider::State {
 		return result;
 	}
 
+	void PrepareStatisticsRequests(SearchCandidate &candidate, NativeCandidateWork &work) {
+		if (candidate.children.empty()) {
+			return;
+		}
+		using Dependency = pair<idx_t, PropertyColumn>;
+		const auto version = memo.GetVersion();
+		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression));
+		auto types = Columns(canonical, work);
+		vector<vector<PropertyColumn>> local(candidate.children.size());
+		vector<vector<Dependency>> outputs(types.size());
+		if (!candidate.enforcer) {
+			const auto &snapshot = memo.GetOperatorSnapshot(candidate.expression);
+			const auto &op = snapshot.GetOperator();
+			column_binding_map_t<vector<Dependency>> columns;
+			for (idx_t child = 0; child < candidate.children.size(); child++) {
+				const auto &bindings = snapshot.GetChildOutputBindings()[child];
+				const auto &child_types = snapshot.GetChildOutputTypes()[child];
+				for (idx_t slot = 0; slot < bindings.size(); slot++) {
+					work.Step();
+					columns[bindings[slot]].push_back({child, {slot, child_types[slot]}});
+				}
+			}
+			vector<reference<const Expression>> pending;
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    op, [&](const unique_ptr<Expression> *root) { pending.push_back(**root); });
+			while (!pending.empty()) {
+				work.Step();
+				const auto &expression = pending.back().get();
+				pending.pop_back();
+				if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					const auto &ref = expression.Cast<BoundColumnRefExpression>();
+					auto found = columns.find(ref.Binding());
+					if (!ref.Depth() && found != columns.end()) {
+						for (auto &dependency : found->second) {
+							local[dependency.first].push_back(dependency.second);
+						}
+					}
+				}
+				ExpressionIterator::EnumerateChildren(expression,
+				                                      [&](const Expression &child) { pending.push_back(child); });
+			}
+			auto slots = Slots(memo.GetExpressionGroup(candidate.expression), canonical, work);
+			for (idx_t i = 0; i < snapshot.GetOutputBindings().size(); i++) {
+				work.Step();
+				auto found = columns.find(snapshot.GetOutputBindings()[i]);
+				if (found != columns.end()) {
+					outputs[slots[i]] = found->second;
+				}
+				if (op.type == LogicalOperatorType::LOGICAL_UNION || op.type == LogicalOperatorType::LOGICAL_EXCEPT ||
+				    op.type == LogicalOperatorType::LOGICAL_INTERSECT) {
+					for (idx_t child = 0; child < candidate.children.size(); child++) {
+						work.Step();
+						outputs[slots[i]].push_back({child, {i, snapshot.GetChildOutputTypes()[child][i]}});
+					}
+				}
+			}
+		}
+		auto request = std::move(candidate.child_request);
+		candidate.child_request = [this, version, request, types, local, outputs, enforcer = candidate.enforcer](
+		                              idx_t child, const OptimizationContextKey &parent,
+		                              const vector<shared_ptr<const CostContext>> &previous) {
+			if (version != memo.GetVersion() || child >= local.size()) {
+				throw InternalException("Stale or invalid native statistics child request");
+			}
+			auto result = request(child, parent, previous);
+			auto inputs = result.inputs ? *result.inputs : parent.inputs;
+			auto columns = result.inputs ? result.inputs->relational.statistics_columns : vector<PropertyColumn>();
+			columns.insert(columns.end(), local[child].begin(), local[child].end());
+			for (auto &needed : parent.inputs.relational.statistics_columns) {
+				if (needed.slot >= types.size() || !needed.type.EqualsIncludingCollation(types[needed.slot].type)) {
+					throw InvalidInputException("Native statistics request changes an output slot or type");
+				}
+				if (enforcer) {
+					columns.push_back(needed);
+				} else {
+					for (auto &dependency : outputs[needed.slot]) {
+						if (dependency.first == child) {
+							columns.push_back(dependency.second);
+						}
+					}
+				}
+			}
+			if (enforcer) {
+				for (auto &key : parent.required.order.keys) {
+					columns.push_back(types[key.slot]);
+				}
+			}
+			std::sort(columns.begin(), columns.end(),
+			          [](const PropertyColumn &a, const PropertyColumn &b) { return a.slot < b.slot; });
+			columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+			inputs.relational.statistics_columns = std::move(columns);
+			result.inputs = std::move(inputs);
+			return result;
+		};
+	}
+
 	void StoreRecipe(unique_ptr<NativePhysicalCandidateRecipe> recipe, bool ordered_streaming = false) {
 		if (recipes.size() >= 100000) {
 			throw InvalidInputException("Native physical recipe limit exceeded");
@@ -1280,6 +1376,7 @@ struct NativePhysicalCandidateProvider::State {
 				return nullopt;
 			}
 		};
+		PrepareStatisticsRequests(candidate, work);
 		candidate.executable = true;
 		return candidate;
 	}
@@ -1542,6 +1639,7 @@ struct NativePhysicalCandidateProvider::State {
 				return nullopt;
 			}
 		};
+		PrepareStatisticsRequests(candidate, work);
 		candidate.executable = true;
 		return candidate;
 	}
@@ -2262,6 +2360,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);
 		}
+		PrepareStatisticsRequests(result, work);
 		result.executable = true;
 		return result;
 	}
@@ -2615,6 +2714,7 @@ struct NativePhysicalCandidateProvider::State {
 		result.implementation = Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
 		                                 view.GetEstimatedRows(), work, std::move(enforced_keys));
 		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, work);
+		PrepareStatisticsRequests(result, work);
 		result.executable = true;
 		return result;
 	}

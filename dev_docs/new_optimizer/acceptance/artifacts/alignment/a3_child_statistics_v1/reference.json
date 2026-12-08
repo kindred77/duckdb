@@ -1,0 +1,9 @@
+{
+  "matches_frozen_v1": true,
+  "files": [
+    {
+      "path": "libgpopt/src/base/CReqdPropRelational.cpp",
+      "sha256": "7303d2c87a9176d83ab0853a279cbee6300b3cf14b4b89c382962b83475c5715"
+    }
+  ]
+}
