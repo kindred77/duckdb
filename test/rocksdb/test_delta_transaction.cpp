@@ -1,9 +1,238 @@
 #include "storage_test_helpers.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 
+#include <chrono>
+
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Storage hot Delta reads bound overwrite decoding including private overlays and NULL",
+          "[rocks_transaction][rocks_hot_delta]") {
+	idx_t run = 0;
+	for (bool defer_overwrites : {false, true, true, false, false, true, true, false, false, true, true, false}) {
+		DuckDB db(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &allocator = manager.GetBufferAllocator();
+		StorageOptions options;
+		options.delta_defer_overwrites = defer_overwrites;
+		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+		                     TestCreatePath("hot-delta-" + std::to_string(run)), 1, options);
+		TableId table;
+		{
+			auto transaction = domain.Begin();
+			transaction->BeginStatement();
+			table =
+			    transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+			transaction->FinishStatement();
+			transaction->BeginStatement();
+			DataChunk input;
+			input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR});
+			FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(1);
+			FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(string(65536, 'a')));
+			transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		const auto target = old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		REQUIRE(target.has_value());
+		auto update = [&](StorageTransaction &transaction, std::optional<string> value) {
+			transaction.BeginStatement();
+			DataChunk input;
+			input.Initialize(allocator, {LogicalType::VARCHAR});
+			{
+				auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
+				if (value) {
+					writer.WriteValue(string_t(*value));
+				} else {
+					writer.WriteNull();
+				}
+			}
+			transaction.Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY,
+			                  std::span<const RowTarget>(&*target, 1));
+			transaction.FinishStatement();
+		};
+		for (idx_t version = 0; version < 8; ++version) {
+			auto transaction = domain.Begin();
+			update(*transaction, string(65536, char('b' + version)));
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		auto transaction = domain.Begin();
+		auto check = [&](StorageReadBatch result, std::optional<string> value, idx_t pages = 1) {
+			REQUIRE(result.data.size() == 1);
+			if (value) {
+				REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == *value);
+			} else {
+				REQUIRE(result.data.GetValue(0, 0).IsNull());
+			}
+			REQUIRE(result.metrics.delta_decoded_pages == pages);
+			REQUIRE(result.metrics.delta_scattered_values == pages);
+			REQUIRE(result.metrics.delta_decoded_bytes < 131072 * pages);
+			if (defer_overwrites && pages > 1) {
+				REQUIRE(result.metrics.delta_deferred_peak_bytes > 0);
+				REQUIRE(result.metrics.delta_deferred_peak_bytes <= 65545);
+			}
+		};
+		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'i'), defer_overwrites ? 2 : 9);
+		string report =
+		    "run,defer_overwrites,shape,iterations,nanoseconds,decoded_pages,decoded_bytes,scattered_values\n";
+		auto measure = [&](const char *shape, auto &&read) {
+			for (idx_t warmup = 0; warmup < 8; ++warmup) {
+				REQUIRE(read().data.size() == 1);
+			}
+			StorageReadMetrics work;
+			idx_t rows = 0;
+			const auto begin = std::chrono::steady_clock::now();
+			for (idx_t iteration = 0; iteration < 256; ++iteration) {
+				auto result = read();
+				rows += result.data.size();
+				work.delta_decoded_pages += result.metrics.delta_decoded_pages;
+				work.delta_decoded_bytes += result.metrics.delta_decoded_bytes;
+				work.delta_scattered_values += result.metrics.delta_scattered_values;
+			}
+			const auto nanoseconds =
+			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count();
+			REQUIRE(rows == 256);
+			report += std::to_string(run) + "," + std::to_string(defer_overwrites) + "," + shape + ",256," +
+			          std::to_string(nanoseconds) + "," + std::to_string(work.delta_decoded_pages) + "," +
+			          std::to_string(work.delta_decoded_bytes) + "," + std::to_string(work.delta_scattered_values) +
+			          "\n";
+		};
+		measure("hot", [&]() { return transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY); });
+		measure("single_version_control", [&]() { return old->Read(table, 1, 1, 0, 1, VALUE_ONLY); });
+		update(*transaction, string(65536, 'z'));
+		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'z'), defer_overwrites ? 2 : 10);
+		update(*transaction, std::nullopt);
+		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), std::nullopt, defer_overwrites ? 2 : 11);
+		check(old->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'a'));
+		transaction->Rollback();
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto file = fs.OpenFile(TestCreatePath("hot-delta-metrics-" + std::to_string(run) + ".csv"),
+		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
+		                            FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
+		fs.Write(*file, report.data(), report.size(), 0);
+		++run;
+	}
+}
+
+TEST_CASE("Storage deferred overwrite owners retain partially superseded pages and release fully superseded pages",
+          "[rocks_transaction][rocks_deferred_partial]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("deferred-partial"), 1);
+	TableId table;
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		table = transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR});
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], 3);
+			auto values = FlatVector::Writer<string_t>(input.data[1], 3);
+			for (int64_t id = 1; id <= 3; ++id) {
+				keys.WriteValue(id);
+				values.WriteValue(string_t("initial"));
+			}
+		}
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	auto original = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 3, BOTH, true);
+	auto transaction = domain.Begin();
+	auto update = [&](std::initializer_list<idx_t> targets, std::initializer_list<std::optional<string>> values) {
+		REQUIRE(targets.size() == values.size());
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::VARCHAR});
+		{
+			auto writer = FlatVector::Writer<string_t>(input.data[0], values.size());
+			for (const auto &value : values) {
+				if (value) {
+					writer.WriteValue(string_t(*value));
+				} else {
+					writer.WriteNull();
+				}
+			}
+		}
+		vector<RowTarget> locations;
+		for (auto index : targets) {
+			locations.push_back(original.targets[index]);
+		}
+		transaction->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, locations);
+		transaction->FinishStatement();
+	};
+	update({0, 1}, {"a-one", "a-two"});
+	update({1, 2}, {"b-two", "b-three"});
+	update({0}, {"c-one"});
+	update({2}, {std::nullopt});
+	auto result = transaction->Read(table, 1, 1, 0, 3, VALUE_ONLY);
+	REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == "c-one");
+	REQUIRE(result.data.GetValue(0, 1).GetValue<string>() == "b-two");
+	REQUIRE(result.data.GetValue(0, 2).IsNull());
+	REQUIRE(result.metrics.delta_scattered_values == 6);
+	REQUIRE(result.metrics.delta_decoded_pages == 4);
+	REQUIRE(result.metrics.delta_deferred_peak_bytes > 0);
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	auto persisted = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 3, VALUE_ONLY);
+	REQUIRE(persisted.data.GetValue(0, 0) == result.data.GetValue(0, 0));
+	REQUIRE(persisted.data.GetValue(0, 1) == result.data.GetValue(0, 1));
+	REQUIRE(persisted.data.GetValue(0, 2).IsNull());
+	REQUIRE(persisted.metrics.delta_scattered_values == 6);
+}
+
+TEST_CASE("Storage deferred hot history retains one candidate and releases all read allocations",
+          "[rocks_transaction][rocks_deferred_resources]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("deferred-history"), 1);
+	TableId table;
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		table = transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::BIGINT, LogicalType::VARCHAR});
+		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(1);
+		FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t(string(65536, 'z')));
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		transaction->FinishStatement();
+		const auto target = transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		REQUIRE(target.has_value());
+		for (idx_t version = 0; version < 128; ++version) {
+			transaction->BeginStatement();
+			DataChunk update;
+			update.Initialize(allocator, {LogicalType::VARCHAR});
+			FlatVector::Writer<string_t>(update.data[0], 1)
+			    .WriteValue(string_t(string(65536, char('a' + version % 20))));
+			transaction->Stage(table, 1, MutationKind::UPDATE, update, VALUE_ONLY,
+			                   std::span<const RowTarget>(&*target, 1));
+			transaction->FinishStatement();
+		}
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	auto snapshot = domain.CaptureSnapshot();
+	snapshot->Rowset(table, 1);
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto result = snapshot->Read(table, 1, 1, 0, 1, VALUE_ONLY);
+		REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == string(65536, 'h'));
+		REQUIRE(result.metrics.delta_records == 130);
+		REQUIRE(result.metrics.delta_decoded_pages == 2);
+		REQUIRE(result.metrics.delta_scattered_values == 2);
+		REQUIRE(result.metrics.delta_deferred_peak_bytes > 0);
+		REQUIRE(result.metrics.delta_deferred_peak_bytes <= 65545);
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
 
 TEST_CASE("Storage statements hide pending chunks then share nullable column overlays across reads and lookup",
           "[rocks_transaction]") {

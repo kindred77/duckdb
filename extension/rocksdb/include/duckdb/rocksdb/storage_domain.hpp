@@ -21,6 +21,8 @@ struct StorageOptions {
 	idx_t native_headroom_bytes = 4 * 1024 * 1024;
 	uint32_t delta_rows_per_range = STANDARD_VECTOR_SIZE;
 	uint32_t id_reservation_size = 1024;
+	// Disable to restore eager decoding for controlled comparisons or rollback.
+	bool delta_defer_overwrites = true;
 	BaseFileOptions base;
 };
 
@@ -58,6 +60,10 @@ struct RowTarget {
 struct StorageReadMetrics {
 	uint64_t delta_ranges = 0;
 	uint64_t delta_records = 0;
+	uint64_t delta_decoded_pages = 0;
+	uint64_t delta_decoded_bytes = 0;
+	uint64_t delta_scattered_values = 0;
+	uint64_t delta_deferred_peak_bytes = 0;
 	uint64_t primary_index_gets = 0;
 	uint64_t base_ranges = 0;
 };

@@ -1,0 +1,491 @@
+{
+  "date": "2026-12-09",
+  "status": "S3_forward_decode_checkpoint_pending_whole_review",
+  "validated_parent": "8b62ff99ed2ef7543811e7bbd753c5fb2dcf5a68",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 13.416999500012025
+  },
+  "targeted_tests": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "[rocks_hot_delta]",
+      "[rocks_deferred_partial]",
+      "[rocks_deferred_resources]",
+      "--batch-timeout",
+      "60",
+      "--test-flags",
+      "--temp-dir-root D:/mywork/projects/cpp/duckdb/.superpowers/sdd/storage_s2_s3/runs/s3-forward-final-data --temp-dir-destroy never"
+    ],
+    "exit_code": 0,
+    "passed": 3,
+    "skipped": 0
+  },
+  "same_product_code_combination_before_last_resource_test_added": {
+    "command": [
+      "E:/software/msys64/ucrt64/bin/python.exe",
+      "build/yihudb-migration-release/test/unittest.py",
+      "--workers",
+      "1",
+      "[rocks_contracts]",
+      "[rocks_dependency]",
+      "[rocks_base]",
+      "[rocks_chunk]",
+      "[rocks_durability]",
+      "[rocks_transaction]",
+      "[rocks_snapshot]",
+      "[rocks_native_transaction]",
+      "[rocks_wal_fault]",
+      "[mysql_wire]",
+      "[mysql_session]",
+      "[mysql_server]",
+      "[mysql_client]",
+      "[mysql_terminal]",
+      "test/sql/transactions/transaction_errors.test",
+      "test/sql/transactions/test_validity_append_rollback.test",
+      "test/parquet/legacy_lz4.test",
+      "test/parquet/test_parquet_reader_compression.test",
+      "test/parquet/lz4_shared_dependency.test",
+      "test/sql/storage/wal/wal_fsync_failure.test",
+      "test/sql/settings/allowed_directories_atomic_update.test",
+      "test/sql/logging/file_system_logging_attach.test"
+    ],
+    "exit_code": 0,
+    "passed": 128,
+    "skipped": 0
+  },
+  "red_green": [
+    "s3-forward-defer-red 9 decoded pages rather than2 -> GREEN29",
+    "s3-forward-partial-red 9 scatters rather than6 -> default-enabled GREEN128",
+    "s3-forward-final includes 128-update resource/lifetime acceptance and ABBA cases"
+  ],
+  "default": "delta_defer_overwrites=true; false restores eager forward decoding",
+  "failed_reverse_direction_implementation": "Removed, earlier regression evidence retained in storage_s3_hot_delta_checkpoint.json",
+  "benchmark": {
+    "order": "ABBA x3; A=defer_overwrites=false, B=true; 8 warmup and256 measured reads per shape",
+    "rows": [
+      {
+        "run": "0",
+        "defer_overwrites": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "39061400",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "0",
+        "defer_overwrites": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7840100",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "1",
+        "defer_overwrites": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "13244800",
+        "decoded_pages": "512",
+        "decoded_bytes": "33559040",
+        "scattered_values": "512"
+      },
+      {
+        "run": "1",
+        "defer_overwrites": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7483500",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "2",
+        "defer_overwrites": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "13501100",
+        "decoded_pages": "512",
+        "decoded_bytes": "33559040",
+        "scattered_values": "512"
+      },
+      {
+        "run": "2",
+        "defer_overwrites": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7632900",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "3",
+        "defer_overwrites": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "38159900",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "3",
+        "defer_overwrites": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7360200",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "4",
+        "defer_overwrites": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "39094200",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "4",
+        "defer_overwrites": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7663200",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "5",
+        "defer_overwrites": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "13091400",
+        "decoded_pages": "512",
+        "decoded_bytes": "33559040",
+        "scattered_values": "512"
+      },
+      {
+        "run": "5",
+        "defer_overwrites": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7638600",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "6",
+        "defer_overwrites": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "13247600",
+        "decoded_pages": "512",
+        "decoded_bytes": "33559040",
+        "scattered_values": "512"
+      },
+      {
+        "run": "6",
+        "defer_overwrites": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7604900",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "7",
+        "defer_overwrites": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "37972600",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "7",
+        "defer_overwrites": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7367500",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "8",
+        "defer_overwrites": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "38439400",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "8",
+        "defer_overwrites": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7505200",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "9",
+        "defer_overwrites": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "13636900",
+        "decoded_pages": "512",
+        "decoded_bytes": "33559040",
+        "scattered_values": "512"
+      },
+      {
+        "run": "9",
+        "defer_overwrites": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7853600",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "10",
+        "defer_overwrites": "1",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "13351600",
+        "decoded_pages": "512",
+        "decoded_bytes": "33559040",
+        "scattered_values": "512"
+      },
+      {
+        "run": "10",
+        "defer_overwrites": "1",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7581700",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      },
+      {
+        "run": "11",
+        "defer_overwrites": "0",
+        "shape": "hot",
+        "iterations": "256",
+        "nanoseconds": "38656400",
+        "decoded_pages": "2304",
+        "decoded_bytes": "151015680",
+        "scattered_values": "2304"
+      },
+      {
+        "run": "11",
+        "defer_overwrites": "0",
+        "shape": "single_version_control",
+        "iterations": "256",
+        "nanoseconds": "7489700",
+        "decoded_pages": "256",
+        "decoded_bytes": "16779520",
+        "scattered_values": "256"
+      }
+    ],
+    "summary": {
+      "hot_0": {
+        "ns_per_read_samples": [
+          152583.59375,
+          149062.109375,
+          152711.71875,
+          148330.46875,
+          150153.90625,
+          151001.5625
+        ],
+        "median_ns_per_read": 150577.734375,
+        "decoded_pages_per_read": [
+          9.0,
+          9.0,
+          9.0,
+          9.0,
+          9.0,
+          9.0
+        ],
+        "decoded_bytes_per_read": [
+          589905.0,
+          589905.0,
+          589905.0,
+          589905.0,
+          589905.0,
+          589905.0
+        ],
+        "scattered_values_per_read": [
+          9.0,
+          9.0,
+          9.0,
+          9.0,
+          9.0,
+          9.0
+        ]
+      },
+      "hot_1": {
+        "ns_per_read_samples": [
+          51737.5,
+          52738.671875,
+          51138.28125,
+          51748.4375,
+          53269.140625,
+          52154.6875
+        ],
+        "median_ns_per_read": 51951.5625,
+        "decoded_pages_per_read": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ],
+        "decoded_bytes_per_read": [
+          131090.0,
+          131090.0,
+          131090.0,
+          131090.0,
+          131090.0,
+          131090.0
+        ],
+        "scattered_values_per_read": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ]
+      },
+      "hot_old_over_new": 2.898425516556889,
+      "single_version_control_0": {
+        "ns_per_read_samples": [
+          30625.390625,
+          28750.78125,
+          29934.375,
+          28779.296875,
+          29317.1875,
+          29256.640625
+        ],
+        "median_ns_per_read": 29286.9140625,
+        "decoded_pages_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "decoded_bytes_per_read": [
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0
+        ],
+        "scattered_values_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "single_version_control_1": {
+        "ns_per_read_samples": [
+          29232.421875,
+          29816.015625,
+          29838.28125,
+          29706.640625,
+          30678.125,
+          29616.015625
+        ],
+        "median_ns_per_read": 29761.328125,
+        "decoded_pages_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "decoded_bytes_per_read": [
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0,
+          65545.0
+        ],
+        "scattered_values_per_read": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "single_version_control_old_over_new": 0.9840593786504613
+    },
+    "limits": "internal storage supply microbenchmark; not SQL, not exact peak RSS, no S7 claim"
+  },
+  "previous_abba": "s3-forward-defer-green: hot153.342us->52.283us, control30.320us->29.828us",
+  "performance_interpretation": "Hot internal supply improves2.90x with decoded work reduced9to2. Single-version control varies -1.6% then+1.6%, within observed sample variation; no reproducible regression established. Not a SQL speedup claim.",
+  "resource_proof": {
+    "history_updates": 128,
+    "visited_records": 130,
+    "decoded_pages": 2,
+    "scattered_values": 2,
+    "candidate_encoded_peak_upper_bytes": 65545,
+    "ownership": "Read-owned candidate objects/slots/groups covered by384bytes per row in existing bounded metadata reservation; encoded payload uses BufferAllocator, no duplicate reserve.",
+    "release": "BufferManager used memory after result destruction equals pre-read baseline.",
+    "not_exact_process_RSS": true
+  },
+  "distributed_boundary": "Per-tablet range-local decoder and serializable existing IDs/versions; candidate owners stay local to scan task, no pointer in distributed plan.",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "f67e7a0e7a901dc4ab9990388b1b5f6f1e07d96d589455e774cebec5f678ab5e",
+    "extension/rocksdb/storage/storage_data.cpp": "ef5f78d980f45db4303066bacab289fd1379042cd5e94c50f1ca672c52df48b0",
+    "test/rocksdb/test_delta_transaction.cpp": "a358063f8bd45faf1f3f1d490eb158252857e08cc8cf073cf1428eeca37e7866"
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "90b79ea05af6d6e4d27179083c55d7a9837385fe904b2aa3f2b1b27f76d1dc84",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "3c02b269a6c884b3e036798771d68bd56fa673c2c18f73048485f764c1f2aa30"
+  },
+  "remaining": [
+    "S2/S3 whole fresh review",
+    "S4 SQL catalog/scan",
+    "S5 DML",
+    "S6 compaction/GC/resource/crash recovery"
+  ],
+  "not_claimed": [
+    "S3 complete before review",
+    "S6 complete",
+    "exact peak RSS",
+    "full or sanitizer run"
+  ]
+}
