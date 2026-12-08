@@ -63,6 +63,133 @@ void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, strin
 }
 } // namespace
 
+TEST_CASE("Rocks SQL batches wide row targets within the shared read budget", "[rocks_catalog][rocks_scan_budget]") {
+	bool hidden_primary = false;
+	SECTION("projected primary key") {
+	}
+	SECTION("hidden primary key") {
+		hidden_primary = true;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto root = TestCreatePath(hidden_primary ? "scan-budget-hidden-pk" : "scan-budget-visible-pk");
+	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
+	string ddl = "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY";
+	for (idx_t column = 1; column < 17; ++column) {
+		ddl += ", c" + std::to_string(column) + " BIGINT";
+	}
+	Execute(connection, ddl + ")");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &native = catalog.TransactionFor(*connection.context);
+	native.SetReadWrite();
+	auto &storage = native.Storage();
+	const auto schema = storage.CatalogName(0, "main");
+	REQUIRE(schema);
+	const auto table = storage.CatalogName(*schema, "t");
+	REQUIRE(table);
+	vector<LogicalType> types(17, LogicalType::BIGINT);
+	vector<uint32_t> columns;
+	for (uint32_t id = 1; id <= 17; ++id) {
+		columns.push_back(id);
+	}
+	storage.BeginStatement();
+	for (idx_t first = 0; first < 2048; first += 256) {
+		DataChunk chunk;
+		chunk.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), types, 256);
+		for (idx_t column = 0; column < types.size(); ++column) {
+			auto writer = FlatVector::Writer<int64_t>(chunk.data[column], 256);
+			for (idx_t row = 0; row < 256; ++row) {
+				writer.WriteValue(int64_t(first + row));
+			}
+		}
+		storage.Stage(*table, 1, MutationKind::INSERT, chunk, columns, {}, InsertStorage::BASE);
+	}
+	storage.FinishStatement();
+	connection.Commit();
+	string projection = hidden_primary ? "rowid" : "rowid, id";
+	for (idx_t column = 1; column < (hidden_primary ? 17 : 16); ++column) {
+		projection += ", c" + std::to_string(column);
+	}
+	auto result = RunQuery(connection, "SELECT " + projection + " FROM rocks.main.t");
+	REQUIRE(result->RowCount() == 2048);
+	for (idx_t row = 0; row < result->RowCount(); ++row) {
+		const auto target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, row)));
+		const auto key = DecodeBigIntPrimaryKey(target.identity.encoded_primary_key);
+		for (idx_t column = 1; column < result->ColumnCount(); ++column) {
+			REQUIRE(result->Collection().GetValue(column, row).GetValue<int64_t>() == key);
+		}
+	}
+}
+
+TEST_CASE("Rocks SQL splits batches for variable primary target bytes", "[rocks_catalog][rocks_scan_variable_budget]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("scan-budget-variable-pk")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id VARCHAR PRIMARY KEY, value BIGINT)");
+	// Each key fits comfortably; their aggregate exceeds the read metadata budget.
+	for (idx_t first = 0; first < 1024; first += 64) {
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &native = catalog.TransactionFor(*connection.context);
+		native.SetReadWrite();
+		auto &storage = native.Storage();
+		const auto schema = storage.CatalogName(0, "main");
+		REQUIRE(schema);
+		const auto table = storage.CatalogName(*schema, "t");
+		REQUIRE(table);
+		storage.BeginStatement();
+		DataChunk chunk;
+		chunk.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+		                 {LogicalType::VARCHAR, LogicalType::BIGINT}, 64);
+		{
+			auto writer = FlatVector::Writer<string_t>(chunk.data[0], 64);
+			for (idx_t row = 0; row < 64; ++row) {
+				writer.WriteValue(string(4096, 'x') + std::to_string(first + row));
+			}
+		}
+		{
+			auto writer = FlatVector::Writer<int64_t>(chunk.data[1], 64);
+			for (idx_t row = 0; row < 64; ++row) {
+				writer.WriteValue(int64_t(first + row));
+			}
+		}
+		storage.Stage(*table, 1, MutationKind::INSERT, chunk, BOTH, {}, InsertStorage::BASE);
+		storage.FinishStatement();
+		connection.Commit();
+	}
+	auto result = RunQuery(connection, "SELECT rowid, value FROM rocks.main.t");
+	REQUIRE(result->RowCount() == 1024);
+	vector<bool> seen(1024, false);
+	for (idx_t row = 0; row < result->RowCount(); ++row) {
+		const auto target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, row)));
+		const auto value = result->Collection().GetValue(1, row).GetValue<int64_t>();
+		REQUIRE(value >= 0);
+		REQUIRE(value < 1024);
+		REQUIRE_FALSE(seen[idx_t(value)]);
+		seen[idx_t(value)] = true;
+		REQUIRE(target.identity.encoded_primary_key == EncodePrimaryKey(string(4096, 'x') + std::to_string(value)));
+	}
+	Execute(connection, "SET debug_enable_cbo=true");
+	result = RunQuery(connection, "SELECT rowid, value FROM rocks.main.t WHERE value >= 1000 ORDER BY value");
+	REQUIRE(result->RowCount() == 24);
+	for (idx_t row = 0; row < result->RowCount(); ++row) {
+		const auto target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, row)));
+		REQUIRE(result->Collection().GetValue(1, row).GetValue<int64_t>() == int64_t(1000 + row));
+		REQUIRE(target.identity.encoded_primary_key ==
+		        EncodePrimaryKey(string(4096, 'x') + std::to_string(1000 + row)));
+	}
+}
+
 TEST_CASE("Rocks SQL rejects catalog definitions inconsistent with physical storage",
           "[rocks_catalog][rocks_schema_match]") {
 	string mismatch;

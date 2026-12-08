@@ -3,6 +3,7 @@
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/delta_store.hpp"
 #include "duckdb/common/identifier.hpp"
+#include "duckdb/common/exception.hpp"
 
 #include <optional>
 #include <span>
@@ -45,6 +46,19 @@ struct StorageTableInfo {
 	SchemaVersion schema_version;
 	CommitVersion write_version;
 	StorageTableDefinition definition;
+};
+
+// Capacity includes the hidden primary key and the minimum encoded target payload.
+idx_t StorageReadRowCapacity(const StorageOptions &options, const StorageTableDefinition &table,
+                             std::span<const uint32_t> columns, bool include_targets);
+
+// Only aggregate target capacity failures are retryable. Corruption and host OOM are not.
+class StorageReadCapacityException : public InvalidInputException {
+public:
+	explicit StorageReadCapacityException(idx_t rows)
+	    : InvalidInputException("Storage target batch exceeds metadata budget"), rows(rows) {
+	}
+	idx_t rows;
 };
 
 struct StorageRowsetInfo {

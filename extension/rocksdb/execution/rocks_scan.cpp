@@ -77,13 +77,9 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		// Multi-column filters are optional pruning hints; their residual expression remains in the plan.
 	}
 	const auto &options = catalog.Domain()->Options();
-	const idx_t overhead = options.delta_defer_overwrites ? 512 : 128;
-	if (state->columns.size() > (options.max_metadata_bytes - overhead) / 96) {
-		throw OutOfMemoryException("Rocks scan projection exceeds metadata budget");
-	}
-	state->batch_rows = MinValue<idx_t>(STANDARD_VECTOR_SIZE, options.base.max_read_rows);
 	state->batch_rows =
-	    MinValue(state->batch_rows, options.max_metadata_bytes / (overhead + state->columns.size() * 96));
+	    MinValue<idx_t>(STANDARD_VECTOR_SIZE, StorageReadRowCapacity(options, storage.Table(bind.entry->oid).definition,
+	                                                                 state->columns, state->include_targets));
 	if (!state->batch_rows) {
 		throw OutOfMemoryException("Rocks scan has no row capacity");
 	}
@@ -102,9 +98,21 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			state.first = 0;
 			continue;
 		}
-		const auto count = MinValue(MinValue(state.batch_rows, output.GetCapacity()), rowset.row_count - state.first);
-		auto batch =
-		    state.storage.Read(bind.entry->oid, tablet, 1, state.first, count, state.columns, state.include_targets);
+		auto count = MinValue(MinValue(state.batch_rows, output.GetCapacity()), rowset.row_count - state.first);
+		auto batch = [&]() {
+			while (true) {
+				context.InterruptCheck();
+				try {
+					return state.storage.Read(bind.entry->oid, tablet, 1, state.first, count, state.columns,
+					                          state.include_targets);
+				} catch (const StorageReadCapacityException &capacity) {
+					if (!capacity.rows || capacity.rows >= count) {
+						throw;
+					}
+					count = capacity.rows;
+				}
+			}
+		}();
 		state.first += count;
 		if (!batch.data.size()) {
 			continue;
