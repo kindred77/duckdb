@@ -28,10 +28,10 @@
 
 **Interfaces:** 保留纯协议`dbserver::proto::ColumnDefinition/PacketHeader`、`ParsePacketHeader(const uint8_t *, PacketHeader *)`及认证hash/token接口；`net::Socket`为move-only RAII。新增`FrameReader(Socket &, uint64_t max_bytes)::Read(uint8_t expected_sequence)`与`FrameWriter(Socket &)::Write(span<const uint8_t>, uint8_t &sequence)`；输入为逻辑payload，跨帧流式发送、序号滚动，声明错误/断连合同。
 
-- [ ] 在`test_mysql_wire.cpp`写`[mysql_wire]`断言：lenenc边界250/251/65535/65536、NULL区别、乱序帧、恰好0xFFFFFF后零结束帧、超过max时在分配前拒绝、累计接近UINT32_MAX不回绕；认证空/正确/错误token及challenge长度。
-- [ ] 原生bundle注册`duckdb_add_test_bundle(yihudb_program_tests SOURCES ... LINK_LIBRARIES ...)`，先确认缺失功能的RED，不把构建缺目标当行为RED；基础编解码可先移入最小可编译壳再建立行为反控。
-- [ ] 只提取net/proto所需源码，移除旧task代号/FTXUI注释和旧引擎类型；hash优先审计mbedtls，不满足则明确依赖，不静默降弱随机/校验；FrameReader用减法上限检查，FrameWriter不组装额外整包frames。
-- [ ] 构建bundle，按总体计划runner先list再运行`[mysql_wire]`，全部边界通过；核对依赖图无Velox/GPOS/旧numeric。显式提交P1。
+- [x] 在`test_mysql_wire.cpp`写`[mysql_wire]`断言：lenenc边界250/251/65535/65536、NULL区别、乱序帧、恰好0xFFFFFF后零结束帧、超过max时在分配前拒绝、累计接近UINT32_MAX不回绕；认证空/正确/错误token及challenge长度。
+- [x] 原生bundle注册`duckdb_add_test_bundle(yihudb_program_tests SOURCES ... LINK_LIBRARIES ...)`，先确认缺失功能的RED，不把构建缺目标当行为RED；基础编解码可先移入最小可编译壳再建立行为反控。
+- [x] 只提取net/proto所需源码，移除旧task代号/FTXUI注释和旧引擎类型；hash优先审计mbedtls，不满足则明确依赖，不静默降弱随机/校验；FrameReader用减法上限检查，FrameWriter不组装额外整包frames。
+- [x] 构建bundle，按总体计划runner先list再运行`[mysql_wire]`，全部边界通过；核对依赖图无Velox/GPOS/旧numeric。显式提交P1。
 
 ### P2：原生DuckDB会话与类型/流式结果
 
@@ -39,10 +39,10 @@
 
 **Interfaces:** `DuckDbSession(duckdb::DuckDB &)`独占Connection；`Execute(const string &sql, ResultConsumer &consumer)`同步逐statement消费；consumer接names/types、`const DataChunk &`、命令完成/错误，回调不可保留裸chunk。`ToMySqlColumn(const LogicalType &, const Identifier &name)`返回纯ColumnDefinition；本文件唯一负责映射。
 
-- [ ] 写`[mysql_session]`测试：两会话search path/事务独立；SELECT多chunk结果；后部CAST失败无成功结束；整数/unsigned/HUGEINT/DECIMAL/NULL/空串/BLOB/时间/嵌套输出声明及值；DDL/DML必须完成后返回affected rows。
-- [ ] 运行确认RED；按当前`Connection::Submit`构造`QueryResultStream<ChunkFormat>`，提交前错误与drain后错误分开，多statement使用原生ExtractStatements逐个执行；不要旧SendQuery假设或QueryResult::Fetch物化。
-- [ ] 按类型ID/参数集中映射并用原生转换精确输出，不用类型名字符串识别；不支持精确MySQL表示时显式按字符串声明。
-- [ ] 运行`[mysql_session]`及原生结果/事务相邻控制；观察首次结果之前未收集全部行，保留所有权计数。显式提交P2。
+- [x] 写`[mysql_session]`测试：两会话search path/事务独立；SELECT多chunk结果；后部CAST失败无成功结束；整数/unsigned/HUGEINT/DECIMAL/NULL/空串/BLOB/时间/嵌套输出声明及值；DDL/DML必须完成后返回affected rows。
+- [x] 运行确认RED；按当前`Connection::Submit`构造`QueryResultStream<ChunkFormat>`，提交前错误与drain后错误分开，多statement使用原生ExtractStatements逐个执行；不要旧SendQuery假设或QueryResult::Fetch物化。
+- [x] 按类型ID/参数集中映射并用原生转换精确输出，不用类型名字符串识别；不支持精确MySQL表示时显式按字符串声明。
+- [x] 运行`[mysql_session]`及原生结果/事务相邻控制；观察首次结果之前未收集全部行，保留所有权计数。显式提交P2。
 
 ### P3：服务端握手、真实会话、取消和loopback
 

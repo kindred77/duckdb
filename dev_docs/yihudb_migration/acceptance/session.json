@@ -1,0 +1,69 @@
+{
+  "checkpoint": "P2 native DuckDB session; network server/client not yet delivered",
+  "base_commit": "76b8971ebbdd3f0fa9f29ad264768eef95d77b55",
+  "source_sha256": {
+    "program/CMakeLists.txt": "4b3c40ca41e00e8684af9aa742e3446f50d95efca5ff796aa4e4630e2d46a35a",
+    "program/common/include/common/proto/MySqlType.h": "7727618f13adb32629e8aabc7a48fc17f3c6200058fae8ad5e99e16ec2d5181d",
+    "test/program/CMakeLists.txt": "0a19a6aee93deec26d10d54b2ff70f1937d21e7c11d4ac1e5f5da9879c3a75f7",
+    "test/program/test_duckdb_session.cpp": "ab33ff6a3a86ae5db5c9c08748fbe5da3e13cf69cb3fca5638296dbf128add01",
+    "program/dbserver/CMakeLists.txt": "6b3b7448962bc0311edfc85534535f09c5412beb746ac4a1786a80a9f0539324",
+    "program/dbserver/include/dbserver/engine/duckdb_session.hpp": "73dedb53523d0fe6ad770bfce3bf57b2ef2d0760a724a718d5308cc9cce11136",
+    "program/dbserver/include/dbserver/engine/mysql_type_mapping.hpp": "54fb21f26ba7271c1d86c938e56e8672a865f36e0d4275f5e096e27de7a97a4a",
+    "program/dbserver/src/engine/duckdb_session.cpp": "9a55518d64b0bd8f1ff5f9d2a7ee0af47d10d600fa8fc4bc1e1f92d919530876",
+    "program/dbserver/src/engine/mysql_type_mapping.cpp": "14ecd39327f96b2dc05ed517162739a7c3d6f7074232ffed1e5ae6d8a91fcb09"
+  },
+  "build_command": [
+    "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+    "--build",
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+    "--target",
+    "yihudb_program_tests_loadable_extension",
+    "-j8"
+  ],
+  "build_result": {
+    "exit_code": 0,
+    "elapsed_seconds": 10.672002299921587
+  },
+  "test_command": "python build/yihudb-migration-release/test/unittest.py --workers 1 [mysql_session] [mysql_wire] test/sql/transactions/transaction_errors.test test/sql/transactions/test_validity_append_rollback.test",
+  "test_result": {
+    "exit_code": 0,
+    "passed": 22,
+    "skipped": 0,
+    "session_cases": 9,
+    "wire_controls": 11,
+    "native_sql_controls": 2
+  },
+  "red_evidence": "All first five behavioral tests failed with minimal unimplemented runtime session shell; after native implementation passed. No missing target or compiler failure counted as RED.",
+  "execution": "Connection::ExtractStatements -> Submit -> QueryResultStream<ChunkFormat>; checks errors before construction and after drain; writes complete before success; chunk only borrowed during callback; consumer exception closes stream",
+  "streaming_proof": "100M-row native query interrupted at first consumer callback; partial rows >0 and <100M, error classified INTERRUPT, no completion, next query same session succeeds. No complete result retention.",
+  "additional_evidence": [
+    "abandoned INSERT RETURNING rolls back before success",
+    "transaction read own writes and concurrent connection isolation",
+    "schema settings isolated between connections",
+    "DML affected rows and multi-result more-results markers",
+    "late CAST error has no successful result completion"
+  ],
+  "controlled_late_error": "threads1/max_streaming_buffer_size1b/enable_caching_operators=false only in late-error test, same method as existing native sql_export_plan_chunks test. Default native buffers may finish small failing query before delivering rows; no product defaults changed.",
+  "numeric_fixture_correction": "Native shell independently confirms -128::TINYINT casts128 before unary minus; boundary literals use quoted signed values. No SQL rewrite.",
+  "wire_contract": {
+    "integers": "native widths and unsigned flags; HUGEINT/UHUGEINT decimal with scale0",
+    "decimal": "native precision/scale and exact text",
+    "boolean": "TINYINT, 1/0",
+    "blob": "BLOB252, charset63, binary flag, raw bytes",
+    "null": "independent from empty string",
+    "temporal_compound": "VarString native text preserves infinity, wider years, nanoseconds, timezone offsets and nested types"
+  },
+  "warnings": "Existing native headers use deprecated atomic shared_ptr free functions under C++20; existing test bundle D9025 -D/-U warning. No core changes in this checkpoint.",
+  "binaries": {
+    "build/yihudb-migration-release/duckdb.exe": "f83c1c57013692a3bbd457fc86e3a4516dbaad345a511940486cdcb55ca5e699",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "4bad81d09b244918afabc83e55549694ee92b9af12cbac0469c9ec4533129d84"
+  },
+  "not_claimed": [
+    "network lifecycle/cancellation generations",
+    "terminal UX",
+    "Linux",
+    "performance comparison",
+    "full regression",
+    "storage migration"
+  ]
+}

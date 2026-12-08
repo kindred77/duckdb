@@ -1469,6 +1469,11 @@ if(NOT EXTENSION_CONFIG_BUILD)
                     DEPENDS ${PROJECT_BINARY_DIR}/duckdb_platform_out)
 endif()
 
+option(BUILD_YIHUDB_PROGRAMS "Build the yihudb MySQL server and client" OFF)
+if(BUILD_YIHUDB_PROGRAMS)
+  add_subdirectory(program)
+endif()
+
 if(NOT CLANG_TIDY)
   if(${BUILD_UNITTESTS})
     add_subdirectory(test)

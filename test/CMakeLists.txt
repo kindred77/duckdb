@@ -17,6 +17,10 @@ add_definitions(-DDUCKDB_PATCH_VERSION=${DUCKDB_PATCH_VERSION})
 
 set(UNITTEST_OBJECT_FILES)
 
+if(BUILD_YIHUDB_PROGRAMS)
+  add_subdirectory(program)
+endif()
+
 if(TARGET parquet_extension)
   # A static link of parquet through its generated static extension loader: the
   # describe member it names has to register the extension. Once registered

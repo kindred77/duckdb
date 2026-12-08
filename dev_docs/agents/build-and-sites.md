@@ -16,11 +16,12 @@ Windows核对Get-CimInstance Win32_Processor、Get-Partition -DriveLetter实际�
 - Windows Release避免无必要的大PDB/link map；当前仓库没有旧YIHUDB_RELEASE_DEBUG_INFO开关，应查实际CMAKE_BUILD_TYPE/编译链接flags。确需符号化一次决定范围并记录，不反复切换重编。
 - 核心默认C++17；span/stop_token相关新目标使用目标级C++20，沿真实头依赖传播。MSVC默认静态CRT；跨模块STL/异常/所有权对象统一，不链接旧/MD库后假称兼容。
 - 先加载实际VS vcvarsall x64再configure/build；Ninja版本按配置固定。新增源登记实际CMake清单，扩展/测试用本仓库机制，不搬旧分级函数/静态glibc配置。
+- MSVC/Ninja核对`ninja -t deps <对象>`确有头文件依赖。若编译器的UTF-8中文showIncludes提示被CMake按系统代码页误解码，使用本地build目录的`CMAKE_USER_MAKE_RULES_OVERRIDE`文件设置实际`CMAKE_CL_SHOWINCLUDES_PREFIX`，重新生成并重编受影响对象；不可只改rules.ninja或把零依赖no-work视为可靠增量。语言环境变量是否有效须实测。
 - build/数据/大日志放有空间的工作盘；长任务保留句柄、估算窗口、分段低频轮询，接近完成/状态变化/资源异常再加密；超时不重启，状态文件不替代实际进程核对。
 
 ## 当前测试机制
 
-先用`cmake --build <build> --target help`核对目标。当前分支shell+test extension+duckdb_add_test_bundle生成测试bundle，test/CMakeLists生成test/unittest.py/.bat包装器，使用scripts/ci/run_tests.py；不假定旧unittest.exe仍在。
+先用`cmake --build <build> --target help`核对目标。当前分支shell+test extension+duckdb_add_test_bundle生成测试bundle，test/CMakeLists生成test/unittest.py/.bat包装器，使用scripts/ci/run_tests.py；不假定旧unittest.exe仍在。runner使用JSON扩展保存测试状态，精简扩展构建仍须提供它；list成功不等于执行成功。
 
 ```text
 cmake --build <build> --target <实际shell/扩展/bundle目标> -j8

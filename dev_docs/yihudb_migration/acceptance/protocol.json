@@ -1,0 +1,198 @@
+{
+  "checkpoint": "P1 minimal MySQL protocol and transport; server/client execution not yet implemented",
+  "platform": "Windows x64 MSVC 19.44.35228, Release, static CRT, core C++17, protocol/test bundle C++20",
+  "base_commit": "c1283fbfe351f24d889d7dc2c1866d62a41b9afb",
+  "source_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "origins": [
+    {
+      "source": "common/include/common/net/Socket.h",
+      "sha256": "0a954a724b34c8448aae1efa83f367fb5c11bcce7bd64905e797af95cc6006e9",
+      "destination": "program/common/include/common/net/Socket.h",
+      "adapted": true
+    },
+    {
+      "source": "common/include/common/proto/MySqlAuth.h",
+      "sha256": "5a6759af323f2d00ea61d62d77070d01fa9f101131aa0e87409db04471160f18",
+      "destination": "program/common/include/common/proto/MySqlAuth.h",
+      "adapted": true
+    },
+    {
+      "source": "common/include/common/proto/MySqlCommand.h",
+      "sha256": "705e34365d3b2c6c4cd1b3db45c435dc674d8b8d53ccbdd3990370985366cd10",
+      "destination": "program/common/include/common/proto/MySqlCommand.h",
+      "adapted": true
+    },
+    {
+      "source": "common/include/common/proto/MySqlError.h",
+      "sha256": "61a18a75cc05ac6823437e4cd45a2bdd4c06c1a663ebc1f97e5b0ad7cde3f361",
+      "destination": "program/common/include/common/proto/MySqlError.h",
+      "adapted": true
+    },
+    {
+      "source": "common/include/common/proto/MySqlHandshake.h",
+      "sha256": "93b74becf35f6e19cb8ff9664ad0526d1b1a061fda7b815fc5d9a475913fb674",
+      "destination": "program/common/include/common/proto/MySqlHandshake.h",
+      "adapted": true
+    },
+    {
+      "source": "common/include/common/proto/MySqlPacket.h",
+      "sha256": "463c0d4ffc61057eb1efd81f4382e4650461f18add4d6d3dd7eed9919651c5df",
+      "destination": "program/common/include/common/proto/MySqlPacket.h",
+      "adapted": true
+    },
+    {
+      "source": "common/include/common/proto/MySqlResultSet.h",
+      "sha256": "340a2f215c5262f5cfda99b6e84e6ff1aef612042f9d3712f895470486ba8f93",
+      "destination": "program/common/include/common/proto/MySqlResultSet.h",
+      "adapted": true
+    },
+    {
+      "source": "common/include/common/proto/MySqlType.h",
+      "sha256": "1a0689001bfc34d45e5f1834d1f88699c4d00ac6de674c30221f86225d9ff741",
+      "destination": "program/common/include/common/proto/MySqlType.h",
+      "adapted": true
+    },
+    {
+      "source": "common/src/net/Socket.cpp",
+      "sha256": "681b5e49068dc5b4e1269a3fbf1945a7f7f8d298282458393596601d822c5ae9",
+      "destination": "program/common/src/net/Socket.cpp",
+      "adapted": true
+    },
+    {
+      "source": "common/src/proto/MySqlAuth.cpp",
+      "sha256": "7c0a541faddcb9e77e47ad92ca93166968196b41831216d419318f1b5be2ec41",
+      "destination": "program/common/src/proto/MySqlAuth.cpp",
+      "adapted": true
+    },
+    {
+      "source": "common/src/proto/MySqlCommand.cpp",
+      "sha256": "1bd29ab4f4ab4079e33fdaa810e6a4b2fb55e272a1f46c9b737724885ba0eb69",
+      "destination": "program/common/src/proto/MySqlCommand.cpp",
+      "adapted": true
+    },
+    {
+      "source": "common/src/proto/MySqlError.cpp",
+      "sha256": "5c0d6be4630a8bd970804f4f46c24ce6856976448321f7390ea42d649f9e0e60",
+      "destination": "program/common/src/proto/MySqlError.cpp",
+      "adapted": true
+    },
+    {
+      "source": "common/src/proto/MySqlHandshake.cpp",
+      "sha256": "060b754934da2c122b5368a1b9c507a4648f91c994cc952faa612c682e1ad163",
+      "destination": "program/common/src/proto/MySqlHandshake.cpp",
+      "adapted": true
+    },
+    {
+      "source": "common/src/proto/MySqlPacket.cpp",
+      "sha256": "a074a37d0041e1fed24c683ebc329f8a595724a8145e7d510f7f59895f2301a5",
+      "destination": "program/common/src/proto/MySqlPacket.cpp",
+      "adapted": true
+    },
+    {
+      "source": "common/src/proto/MySqlResultSet.cpp",
+      "sha256": "b6708bd4bebbc2b42f0ccd64d2913c56f60fd145b8004e32db0725c01c11110a",
+      "destination": "program/common/src/proto/MySqlResultSet.cpp",
+      "adapted": true
+    }
+  ],
+  "excluded": [
+    "MySqlType.cpp (old logical type mapping)",
+    "MutualTls.cpp",
+    "old common types/numeric/catalog/GPOS/Velox",
+    "old test datasets and tools"
+  ],
+  "dependencies": [
+    "platform sockets",
+    "existing third_party/mbedtls (SHA-1 only referenced by archive linker)"
+  ],
+  "source_sha256": {
+    "CMakeLists.txt": "f51a518d243261eda91741fec0ec941eede491878957cb54080472cf87c4dece",
+    "test/CMakeLists.txt": "43d3d3679fcf0a0fe7990cf3daecbdf979660fb67ba785a31b4c63023eb08df1",
+    "program/CMakeLists.txt": "1e8b06d621b93eb79b5b94bdd28b6bfdd63851e5a2ee6286ab90a3e98167e98e",
+    "program/common/CMakeLists.txt": "a92b1e4a2f1195882fa438d7558a70851c7718f0c853ffd6408465a841d9bc5a",
+    "program/common/include/common/net/Socket.h": "62ca32e5a89651507593e3e03ab02d4cde9f0382c8e1ebc0e2b1b6caf995cd2a",
+    "program/common/include/common/proto/MySqlAuth.h": "42bd4465c29285ea5bd6910dec45ed1c2defd569075447ac9db9409e312b2a6a",
+    "program/common/include/common/proto/MySqlCommand.h": "f3c0d1341f2b4b2281005b7ed7f24880f84dab5a2bf51253091b7301a4340597",
+    "program/common/include/common/proto/MySqlError.h": "b8f55df7422a7ecdae8fc9a427f21fc1c22380b15e34974e5c372cdc6d0a55ad",
+    "program/common/include/common/proto/MySqlFrames.h": "4124dc0e28c32d5a1b12dd6b23dc26a670bf09d8a414245589278524367570ce",
+    "program/common/include/common/proto/MySqlHandshake.h": "347a5da6d6444718f42c2d8a9c0682bd5bb00e09b749e113d05b1baa1d29fef4",
+    "program/common/include/common/proto/MySqlPacket.h": "2068c547ab90450258c988af14e82902550437a2f75462e292775b6fc08a0b92",
+    "program/common/include/common/proto/MySqlResultSet.h": "b32fa675cfc722e0e107ce4982e2be4d8b70f4cbf4153d2349fe918d8b7f37e5",
+    "program/common/include/common/proto/MySqlType.h": "a820a3048829409f263e0cae64d0a2c24c620530bee1d444e008640edf07defb",
+    "program/common/src/net/Socket.cpp": "909fa2065d3516d9fa30cf1f5881c988ec1344ed470f2e980eba95a0a2fe20a3",
+    "program/common/src/proto/MySqlAuth.cpp": "cb1d7c5eeb5892c2c7f1c63a6fe70cb8e3263a0d3446b0dc42fb4f85e1eb52ec",
+    "program/common/src/proto/MySqlCommand.cpp": "b0237d804fd75c0d751fcc978cff5094d64f7482810b2748e9bf53c40fa0d529",
+    "program/common/src/proto/MySqlError.cpp": "371b41048768f1dd1cdfb1c90a220d696033ea2bec185eeba61852159f229d37",
+    "program/common/src/proto/MySqlFrames.cpp": "fcc2969f6ecc0ceef2e48a036c7e938c377df7660ffdc01f539683db7ce3da95",
+    "program/common/src/proto/MySqlHandshake.cpp": "a2e36146e05bc6365b84da49cf4371bade341b79078798d1f4e0d51525a463b4",
+    "program/common/src/proto/MySqlPacket.cpp": "e4d57fcf43a27696cc12b9bad8abc2ea9b471eda41c23ba0250bede0862cfb0a",
+    "program/common/src/proto/MySqlResultSet.cpp": "84e43f479c3718d0d921884bb4b0bf47ba7ae9053e3b1b597df03908e3f5741f",
+    "test/program/CMakeLists.txt": "b28a461bc0b82b0803379f11dca6d4743f131c6a975bb223e73c942d42cfb2f2",
+    "test/program/socket_pair.hpp": "38444bd9c06f18bd06e5799b5dd3f3a9f8d304b9361b5470d77e44cdeb655730",
+    "test/program/test_mysql_frames.cpp": "4f6c8761911631634183190ea119342ac46e30aa7ddea1823308b6c3bc0c0858",
+    "test/program/test_mysql_wire.cpp": "8b688a9a86e49e04bdab690e02edf89dd10cc231d581e9000bd3ce0904de2d6d"
+  },
+  "build_command": [
+    "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+    "--build",
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+    "--target",
+    "shell",
+    "test_loadable_extension",
+    "yihudb_program_tests_loadable_extension",
+    "-j8"
+  ],
+  "build_result": {
+    "exit_code": 0,
+    "elapsed_seconds": 8.881878100102767
+  },
+  "test_command": "python build/yihudb-migration-release/test/unittest.py --workers 1 [mysql_wire] test/sql/order/test_limit.test",
+  "test_result": {
+    "exit_code": 0,
+    "passed": 12,
+    "skipped": 0,
+    "mysql_wire_cases": 11,
+    "native_sql_controls": 1
+  },
+  "behavioral_red": [
+    {
+      "behavior": "UINT64_MAX lenenc string must reject without allocation",
+      "observed": "string too long exception"
+    },
+    {
+      "behavior": "empty password still rejects 19-byte challenge",
+      "observed": "incorrect true"
+    },
+    {
+      "behavior": "out-of-sequence frame must reject",
+      "observed": "accepted"
+    },
+    {
+      "behavior": "text row cannot carry undeclared trailing cells",
+      "observed": "accepted"
+    }
+  ],
+  "bounds_evidence": "64-bit cumulative upper-bound predicate exercised around UINT32_MAX/UINT64_MAX without multi-GiB allocation; loopback actual 0xFFFFFF-byte packet + zero terminator and sequence255->0->1",
+  "ninja_deps": {
+    "auth_object_headers": 102,
+    "mbedtls_aes_headers": 39,
+    "status": "VALID"
+  },
+  "site_fix": "CMAKE_USER_MAKE_RULES_OVERRIDE in local build fixes incorrectly decoded showIncludes prefix; affected baseline objects rebuilt; VSLANG1033 alone did not fix it",
+  "runner_requirement": "existing JSON extension required for state persistence; core_functions and json linked, parquet/icu excluded",
+  "build_warnings": [
+    "existing test bundle -D/-U DUCKDB_BUILD_LIBRARY causes MSVC D9025",
+    "existing legacy iterator declarations emit C++20 deprecation warnings"
+  ],
+  "binaries": {
+    "build/yihudb-migration-release/duckdb.exe": "86fb4cd5a0a10452ccba5fbe87bda577b89c75d285625798312c210e036dd877",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "4804b5c520eea3b9e4956caf608fe8e385b1b0f83db5a2d971aca76af1822a82"
+  },
+  "not_claimed": [
+    "dbserver/dbclient end to end",
+    "Linux/native PTY",
+    "performance results",
+    "full regression",
+    "storage migration"
+  ]
+}
