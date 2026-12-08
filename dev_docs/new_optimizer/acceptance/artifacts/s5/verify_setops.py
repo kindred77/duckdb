@@ -10,6 +10,10 @@ import sys
 import time
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from source_identity import source_fingerprints, source_paths as collect_source_paths
+from runtime_identity import runtime_fingerprints
+
 ROOT = Path(__file__).resolve().parents[5]
 OUTPUT = Path(__file__).resolve().parent
 PREFIX = sys.argv[1] if len(sys.argv) > 1 else "setops"
@@ -25,26 +29,33 @@ def git(*args):
 
 
 def source_paths():
-    changed = git("diff", "--name-only")
-    added = git("ls-files", "--others", "--exclude-standard", "src", "test/optimizer", "extension")
-    return sorted({path for path in changed + added if path.startswith(("src/", "test/optimizer/", "extension/"))})
+    return collect_source_paths(ROOT)
 
 
 def main():
     if SUMMARY.exists():
         raise SystemExit(f"Preserving existing evidence: {SUMMARY}; choose a new prefix")
+    if hasattr(os, "sched_getaffinity"):
+        os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
     paths = source_paths()
     binary = ROOT / "build/reldebug/test/unittest"
     format_files = OUTPUT / f"{PREFIX}_format_files.txt"
-    format_files.write_text("\n".join(path for path in paths if path.endswith((".cpp", ".hpp", ".test"))) + "\n")
+    format_files.write_text(
+        "\n".join(
+            path
+            for path in paths
+            if (ROOT / path).is_file()
+            and path.startswith(("src/", "test/optimizer/", "extension/"))
+            and path.endswith((".cpp", ".hpp", ".test"))
+        )
+        + "\n"
+    )
     record = {
         "status": "running",
         "base": git("rev-parse", "HEAD")[0],
-        "sources": {path: digest(ROOT / path) for path in paths},
+        "sources": source_fingerprints(ROOT),
         "binary_sha256": digest(binary),
-        "runtimes": {
-            path: digest(ROOT / path) for path in ["build/reldebug/src/libduckdb.so", "build/reldebug/duckdb"]
-        },
+        "runtimes": runtime_fingerprints(ROOT),
         "verifier_sha256": digest(Path(__file__).resolve()),
         "checks": {},
     }
@@ -78,6 +89,7 @@ def main():
         "test/sql/join/full_outer/test_full_outer_join.test",
         "test/sql/join/full_outer/test_full_outer_join_inequality.test",
     ]
+    runner = [str(binary), "--workers", "1", "--max-retries", "0", "--max-threads", "2"]
     commands = [
         (
             "format",
@@ -86,33 +98,17 @@ def main():
                 "scripts/format.py",
                 "--noconfirm",
                 "--skip-typos",
+                "-j1",
                 "--files-from",
                 str(format_files),
             ],
         ),
         ("diff", ["git", "diff", "--check", "--", ".", ":!dev_docs/new_optimizer/acceptance/artifacts"]),
-        ("cbo", [str(binary), "[cbo]"]),
-        ("warnings", [str(binary), "test/optimizer/cbo/*", "--test-config", "test/configs/warnings_as_errors.json"]),
-        ("disabled", [str(binary), "test/optimizer/cbo/*", "--test-config", "test/configs/disable_optimizer.json"]),
-        ("native_enabled", [str(binary), ",".join(native_files), "--test-config", str(OUTPUT / "cbo_enabled.json")]),
-        (
-            "default",
-            [
-                "python3",
-                "scripts/ci/run_tests.py",
-                "--workers",
-                "8",
-                "--batch-size",
-                "10",
-                "--batch-timeout",
-                "600",
-                "--timeout-policy",
-                "fail",
-                "--max-retries",
-                "0",
-                str(binary),
-            ],
-        ),
+        ("cbo", [*runner, "[cbo]"]),
+        ("warnings", [*runner, "test/optimizer/cbo/*", "--test-config", "test/configs/warnings_as_errors.json"]),
+        ("disabled", [*runner, "test/optimizer/cbo/*", "--test-config", "test/configs/disable_optimizer.json"]),
+        ("native_enabled", [*runner, ",".join(native_files), "--test-config", str(OUTPUT / "cbo_enabled.json")]),
+        ("default", runner),
     ]
     for name, command in commands:
         SUMMARY.write_text(json.dumps(record, indent=2) + "\n")
@@ -132,11 +128,9 @@ def main():
             "summaries": summaries,
         }
         print(name, result.returncode, summaries, flush=True)
-    record["sources_unchanged"] = paths == source_paths() and all(
-        digest(ROOT / path) == expected for path, expected in record["sources"].items()
-    )
+    record["sources_unchanged"] = source_fingerprints(ROOT) == record["sources"]
     record["binary_unchanged"] = digest(binary) == record["binary_sha256"]
-    record["runtimes_unchanged"] = all(digest(ROOT / path) == expected for path, expected in record["runtimes"].items())
+    record["runtimes_unchanged"] = runtime_fingerprints(ROOT) == record["runtimes"]
     passed = all(check["exit_code"] == 0 for check in record["checks"].values())
     passed = passed and record["sources_unchanged"] and record["binary_unchanged"] and record["runtimes_unchanged"]
     record["status"] = "passed" if passed else "failed"

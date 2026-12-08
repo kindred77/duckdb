@@ -1,0 +1,37 @@
+..FFFF.....
+======================================================================
+FAIL: test_identity_tool_edits_and_staged_deletion_change_fingerprints (test_source_identity.SourceIdentityTests.test_identity_tool_edits_and_staged_deletion_change_fingerprints)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/baseline/test_source_identity.py", line 133, in test_identity_tool_edits_and_staged_deletion_change_fingerprints
+    self.assertIn(tool, before)
+AssertionError: 'dev_docs/new_optimizer/acceptance/source_identity.py' not found in {'CMakeLists.txt': 'eff8ec0950f56be71d1da427a582887f93bf6538dc74a806915a60c5a9776f33', 'scripts/build.py': '7a3a8ded2a05507ad52720ba75578d2e1a430e38d44bd02e2dc4993fa7677323', 'src/optimizer/example.cpp': '25718360e05d3c2d0963d1381e9dd4dae5fca789244ee4b9f861adcc0cc96218', 'test/optimizer/example.test': '381bf67dc05d9e1556aceb26efe83492be86c93f34dae066588de0aeb1005a5b'}
+
+======================================================================
+FAIL: test_identity_tools_are_bound_before_and_after_being_committed (test_source_identity.SourceIdentityTests.test_identity_tools_are_bound_before_and_after_being_committed) (state='untracked')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/baseline/test_source_identity.py", line 119, in test_identity_tools_are_bound_before_and_after_being_committed
+    self.assertIn(tool, verifier.source_paths())
+AssertionError: 'dev_docs/new_optimizer/acceptance/source_identity.py' not found in ['CMakeLists.txt', 'scripts/build.py', 'src/optimizer/example.cpp', 'test/optimizer/example.test']
+
+======================================================================
+FAIL: test_identity_tools_are_bound_before_and_after_being_committed (test_source_identity.SourceIdentityTests.test_identity_tools_are_bound_before_and_after_being_committed) (state='staged')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/baseline/test_source_identity.py", line 119, in test_identity_tools_are_bound_before_and_after_being_committed
+    self.assertIn(tool, verifier.source_paths())
+AssertionError: 'dev_docs/new_optimizer/acceptance/source_identity.py' not found in ['CMakeLists.txt', 'scripts/build.py', 'src/optimizer/example.cpp', 'test/optimizer/example.test']
+
+======================================================================
+FAIL: test_identity_tools_are_bound_before_and_after_being_committed (test_source_identity.SourceIdentityTests.test_identity_tools_are_bound_before_and_after_being_committed) (state='committed')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/baseline/test_source_identity.py", line 119, in test_identity_tools_are_bound_before_and_after_being_committed
+    self.assertIn(tool, verifier.source_paths())
+AssertionError: 'dev_docs/new_optimizer/acceptance/source_identity.py' not found in ['CMakeLists.txt', 'scripts/build.py', 'src/optimizer/example.cpp', 'test/optimizer/example.test']
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.159s
+
+FAILED (failures=4)

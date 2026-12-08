@@ -102,6 +102,43 @@ class SourceIdentityTests(unittest.TestCase):
         self.write("dev_docs/new_optimizer/acceptance/artifacts/sample.log", "new evidence\n")
         self.assertEqual(oracle.sources(), after)
 
+    def test_identity_tools_are_bound_before_and_after_being_committed(self):
+        tools = (
+            "dev_docs/new_optimizer/acceptance/source_identity.py",
+            "dev_docs/new_optimizer/acceptance/runtime_identity.py",
+        )
+        for tool in tools:
+            self.write(tool, "identity provider version one\n")
+        for state in ("untracked", "staged", "committed"):
+            with self.subTest(state=state):
+                if state == "staged":
+                    self.git("add", *tools)
+                elif state == "committed":
+                    self.git("commit", "-qm", "identity tools")
+                for tool in tools:
+                    self.assertIn(tool, verifier.source_paths())
+                    self.assertIn(tool, oracle.sources())
+
+    def test_identity_tool_edits_and_staged_deletion_change_fingerprints(self):
+        tools = (
+            "dev_docs/new_optimizer/acceptance/source_identity.py",
+            "dev_docs/new_optimizer/acceptance/runtime_identity.py",
+        )
+        for tool in tools:
+            self.write(tool, "identity provider version one\n")
+        self.git("add", *tools)
+        self.git("commit", "-qm", "identity tools")
+        before = oracle.sources()
+        for tool in tools:
+            self.assertIn(tool, before)
+            self.write(tool, "identity provider version two\n")
+            after = oracle.sources()
+            self.assertNotEqual(after[tool], before[tool])
+            before = after
+        self.git("rm", "-f", "-q", tools[0])
+        self.assertIn(tools[0], verifier.source_paths())
+        self.assertIsNone(oracle.sources()[tools[0]])
+
 
 if __name__ == "__main__":
     unittest.main()

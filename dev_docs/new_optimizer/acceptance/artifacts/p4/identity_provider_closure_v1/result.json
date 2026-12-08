@@ -1,0 +1,42 @@
+{
+  "status": "identity_providers_included_in_source_manifests_verified",
+  "scope": "Include executable identity providers under dev_docs while keeping ordinary documentation and evidence outside source manifests. Publish the minimal legacy wrapper delegation and bounded validation commands required by the committed integration tests; preserve larger unrelated working-tree wrapper edits.",
+  "baseline_commit": "6f8c8607f22a858a445af5dd5b0eb51082a53458",
+  "effective_red": {
+    "command": "python3 -m unittest discover -s dev_docs/new_optimizer/baseline -p 'test_source_identity.py'",
+    "tests": 9,
+    "failed_cases": 2,
+    "failure_records_including_subtests": 4,
+    "reason": "Provider paths absent from clean/dirty source input lists and fingerprints; untracked, staged and committed states all reproduce omission."
+  },
+  "verification": {
+    "exact_index_snapshot_source_tests": 9,
+    "exact_index_snapshot_runtime_tests": 8,
+    "verifier_command_and_lifecycle_smoke": "Seven subprocess actions mocked; verified workers=1/max-threads=2, formatter -j1 and unchanged source/runtime payloads. This is not a native SQL run.",
+    "black_and_python_compile": "Six exact-index files checked; passed"
+  },
+  "fixed_invariants": [
+    "Both identity provider paths are bound before tracking, after staging/commit, after edits and as deleted tombstones",
+    "Ordinary evidence changes remain excluded",
+    "Legacy verifier and compression oracle delegate collection to shared source_fingerprints/source_paths",
+    "Verifier compiled test/runtime inventory delegates to runtime_fingerprints",
+    "Minimal verifier formatting/default/native command limits respect single-worker validation"
+  ],
+  "review_finding": "Formal TopKey measurement v1 did not independently bind source_identity.py and the provider excluded itself. That run remains diagnostic; full unchanged-case measurement must be rerun with explicit tool binding.",
+  "staged_source_sha256": {
+    "dev_docs/new_optimizer/acceptance/source_identity.py": "d7730ab70364d384a4e39b35a25d3d39e2b2883dbd959927a1a0a031cfe1b070",
+    "dev_docs/new_optimizer/baseline/test_source_identity.py": "1c1a1e134b1c58055402fcf579cca38afee61d4e6a27c27c63d6bb57847357e0",
+    "dev_docs/new_optimizer/acceptance/artifacts/s5/verify_setops.py": "459a8eed3f36bcfe21b92733ad670531ca5f78e9bafe79d3e5384031ba8e6123",
+    "dev_docs/new_optimizer/acceptance/artifacts/s6/run_compression_oracle.py": "b279d62c439f35e1361a2b3a450cca478cedad75f7c34ce436e41c18255fe230"
+  },
+  "remaining": [
+    "Fresh TopKey measurements with all declared project identity tools bound",
+    "Full native verifier execution, release/dependency, platform and P0-P4 gates remain open"
+  ],
+  "materials": {
+    "staged_validation.log": "df41c68b8dc4bc1cef9d357fb066c4a5fcf5277a14f42f56c2ba3967a235d7c3",
+    "red.log": "55bc4b10ddf506c289a25aec2e0e35034704c5148a9a1963f5b09e2049127898",
+    "validate_staged_snapshot.py": "4f11a2bf801d519aa2c063f21cb53d544bfc468d7d4d6e895f597ca0d2a630b1"
+  },
+  "review": "Independent read-only review of the exact staged diff found no blocker; v2 full measurement and final identities still required."
+}

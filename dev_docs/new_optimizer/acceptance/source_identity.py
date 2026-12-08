@@ -5,6 +5,11 @@ import os
 from pathlib import Path
 import subprocess
 
+IDENTITY_PROVIDER_PATHS = {
+    "dev_docs/new_optimizer/acceptance/source_identity.py",
+    "dev_docs/new_optimizer/acceptance/runtime_identity.py",
+}
+
 
 def digest(path):
     checksum = hashlib.sha256()
@@ -25,14 +30,12 @@ def source_paths(root):
             "--exclude-standard",
             "--",
             ".",
-            ":(exclude)dev_docs",
         ],
         cwd=root,
     )
     paths += subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "-z", "HEAD"], cwd=root)
-    return sorted(
-        set(path.decode("utf-8") for path in paths.split(b"\0") if path and not path.startswith(b"dev_docs/"))
-    )
+    names = {path.decode("utf-8") for path in paths.split(b"\0") if path}
+    return sorted(path for path in names if not path.startswith("dev_docs/") or path in IDENTITY_PROVIDER_PATHS)
 
 
 def source_fingerprints(root):
