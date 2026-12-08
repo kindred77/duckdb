@@ -1,0 +1,21 @@
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 0.515s
+
+OK
+........
+----------------------------------------------------------------------
+Ran 8 tests in 0.028s
+
+OK
+format 0 ['ran tests: 1 passed, 0 skipped in 0s']
+diff 0 ['ran tests: 1 passed, 0 skipped in 0s']
+cbo 0 ['ran tests: 1 passed, 0 skipped in 0s']
+warnings 0 ['ran tests: 1 passed, 0 skipped in 0s']
+disabled 0 ['ran tests: 1 passed, 0 skipped in 0s']
+native_enabled 0 ['ran tests: 1 passed, 0 skipped in 0s']
+default 0 ['ran tests: 1 passed, 0 skipped in 0s']
+Staged verifier command/lifecycle smoke passed; native subprocesses intentionally mocked.
+All done! ✨ 🍰 ✨
+6 files would be left unchanged.
+Exact index snapshot: source9/runtime8 + verifier lifecycle/CLI smoke + formatting passed.

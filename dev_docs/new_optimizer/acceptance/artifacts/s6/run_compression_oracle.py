@@ -11,6 +11,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from source_identity import source_fingerprints
+
 ROOT = Path(__file__).resolve().parents[5]
 HERE = Path(__file__).resolve().parent
 BINARY = Path("/tmp/duckdb_measure_compression")
@@ -26,11 +29,7 @@ def digest(path):
 
 
 def sources():
-    paths = subprocess.check_output(["git", "diff", "--name-only"], cwd=ROOT, text=True).splitlines()
-    paths += subprocess.check_output(
-        ["git", "ls-files", "--others", "--exclude-standard", "src", "test/optimizer", "extension"], cwd=ROOT, text=True
-    ).splitlines()
-    return {p: digest(ROOT / p) for p in sorted(set(paths)) if p.startswith(("src/", "test/optimizer/", "extension/"))}
+    return source_fingerprints(ROOT)
 
 
 def busy():
