@@ -20,7 +20,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 | 部分 | 当前实现 | 处置 |
 | --- | --- | --- |
 | Memo | 逻辑/物理表达式进入统一存储；Group 持有成员列表，Binding 使用持久游标；逻辑表达式保存首次变换来源，搜索/抽取引用物理 ID | 继续对齐状态、实现变换 Job 及优化/成本上下文归属 |
-| 搜索 | `search_engine.*` 使用自定义 context/frontier/候选回调 | 围绕原 OptimizationContext/CostContext 关系重整，不保留两套长期生产搜索核心 |
+| 搜索 | 请求按阶段隔离；OptimizationContext 持有生命周期、胜者及 CostContext 定价记录；frontier/候选回调仍在 | 补齐 Group 注册、统计上下文及 Job 主流程，不保留两套长期生产搜索核心 |
 | 调度 | `search_scheduler.*` 为通用回调及依赖队列 | 对齐各类 Job 的状态转换、子任务等待/恢复和阶段管理；首期单线程 |
 | 属性与统计 | 分布于 provider、candidate finalize 和搜索逻辑 | 统一选定子计划、请求、派生属性、统计及成本之间的关系 |
 | 原生接入 | 原生规则、绑定保护、能力检查、固定物理构造已有实现 | 复用语义与构造能力，调整到 exploration/implementation/extraction 边界 |

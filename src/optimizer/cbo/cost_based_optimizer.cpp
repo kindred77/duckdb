@@ -348,7 +348,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 		throw InvalidInputException("CBO found no feasible physical plan");
 	}
 	info.selected_cost = result.best->cost.total;
-	vector<reference<const BestPlan>> selected {*result.best};
+	vector<reference<const CostContext>> selected {*result.best};
 	idx_t nodes = 0;
 	while (!selected.empty()) {
 		budget.RecordMandatoryWork();

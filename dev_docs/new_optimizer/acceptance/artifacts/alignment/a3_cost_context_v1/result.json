@@ -1,0 +1,32 @@
+{
+  "scope": "A3.1 request lifecycle/stage identity/optimization request numbers and actual cost contexts, not complete A3 or A4",
+  "base_commit": "3faea58dd91",
+  "red": {
+    "framework_api_stubs": "red_fixture_fix/tests.log",
+    "framework_failed": 4,
+    "native_source_request": "red_native_request/tests.log",
+    "native_failed": 1,
+    "fixture_correction": "red/tests.log originally had two SCAN/projection arity errors; corrected before relying on four goal failures"
+  },
+  "green": {
+    "build_steps": 8,
+    "initial_implementation_build_steps": 16,
+    "focused_passed": 5,
+    "cbo_passed": 452,
+    "failed": 0,
+    "skipped": 0,
+    "cbo_seconds": 112
+  },
+  "source_test_identities_unchanged": 56,
+  "explicit_runtime_identities_unchanged": 7,
+  "removed_interface": "BestPlan (all production and test callers migrated, no alias)",
+  "full_product_gate": false,
+  "performance_gate": false,
+  "remaining": [
+    "Group request registration ownership",
+    "Required relational properties and selected/baseline statistics contexts",
+    "Correlation and CTE input identity/adapters",
+    "A2 group/expression states driven by Jobs",
+    "A4 single Engine/group/expression job path and removal of old enumeration/callback core"
+  ]
+}

@@ -1,0 +1,67 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_context_lifecycle]'], workers=1, retry=0, max_retries=0, batch_size=4, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO a mandatory cost context does not complete an unsearched request
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1713
+    [90m1710[0m  SearchEngine engine(memo, statistics, budget, provider);
+    [90m1711[0m  auto incumbent = engine.CreateIncumbent(root, FrameworkRequest());
+    [90m1712[0m  REQUIRE(incumbent);
+  [31m>[0m [90m1713[0m  REQUIRE(incumbent->state == CostContextState::COSTED);
+    [90m1714[0m  REQUIRE(engine.GetOptimizationContext(incumbent->context).state == OptimizationContextState::UNOPTIMIZED);
+    [90m1715[0m  auto result = engine.Optimize(root, FrameworkRequest());
+    [90m1716[0m  REQUIRE(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+0 == 2
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO optimization contexts own priced and pruned cost records
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1680
+    [90m1677[0m  SearchEngine engine(memo, statistics, budget, provider);
+    [90m1678[0m  auto result = engine.Optimize(root, FrameworkRequest(), environment);
+    [90m1679[0m  REQUIRE(result.best);
+  [31m>[0m [90m1680[0m  REQUIRE(result.best->state == CostContextState::COSTED);
+    [90m1681[0m  auto &context = engine.GetOptimizationContext(result.best->context);
+    [90m1682[0m  REQUIRE(context.state == OptimizationContextState::OPTIMIZED);
+    [90m1683[0m  REQUIRE(context.best == result.best);
+0 == 2
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO physical optimization requests retain separate selected child costs
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1609
+    [90m1606[0m      con.Rollback();
+    [90m1607[0m  }
+    [90m1608[0m  
+  [31m>[0m [90m1609[0m  TEST_CASE("CBO physical optimization requests retain separate selected child costs", "[cbo][cbo_context_lifecycle]") {
+    [90m1610[0m      DuckDB db(nullptr);
+    [90m1611[0m      Connection con(db);
+    [90m1612[0m      con.BeginTransaction();
+{"exception_type":"Invalid Input","exception_message":"CBO cost implementation arity mismatch"}
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO search stages isolate root and child optimization contexts
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:1567
+    [90m1564[0m  }
+    [90m1565[0m  
+    [90m1566[0m  
+  [31m>[0m [90m1567[0m  TEST_CASE("CBO search stages isolate root and child optimization contexts", "[cbo][cbo_context_lifecycle]") {
+    [90m1568[0m      DuckDB db(nullptr);
+    [90m1569[0m      Connection con(db);
+    [90m1570[0m      con.BeginTransaction();
+{"exception_type":"Invalid Input","exception_message":"CBO cost implementation arity mismatch"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/4] (0%): CBO search stages isolate root and child optimization contexts
+[1/4] (25%): CBO search stages isolate root and child optimization contexts took 0.031s
+[2/4] (50%): CBO physical optimization requests retain separate selected child costs took 0.023s
+[3/4] (75%): CBO optimization contexts own priced and pruned cost records took 0.023s
+[4/4] (100%): CBO a mandatory cost context does not complete an unsearched request took 0.023s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO a mandatory cost context does not complete an unsearched request","cpp:duckdb_tests:CBO optimization contexts own priced and pruned cost records","cpp:duckdb_tests:CBO physical optimization requests retain separate selected child costs","cpp:duckdb_tests:CBO search stages isolate root and child optimization contexts"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 4 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO a mandatory cost context does not complete an unsearched request","cpp:duckdb_tests:CBO optimization contexts own priced and pruned cost records","cpp:duckdb_tests:CBO physical optimization requests retain separate selected child costs","cpp:duckdb_tests:CBO search stages isolate root and child optimization contexts"'

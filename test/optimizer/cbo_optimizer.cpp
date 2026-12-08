@@ -113,8 +113,8 @@ private:
 		auto implementation = candidate.implementation;
 		candidate.finalize = [this, finalize, cost, derive,
 		                      implementation](const RequiredProperties &required, const SearchEnvironment &environment,
-		                                      const vector<shared_ptr<const BestPlan>> &selected, SearchBudget &budget,
-		                                      bool initial) -> optional<FinalizedCandidate> {
+		                                      const vector<shared_ptr<const CostContext>> &selected,
+		                                      SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
 			optional<FinalizedCandidate> result;
 			if (finalize) {
 				result = finalize(required, environment, selected, budget, initial);
@@ -2695,7 +2695,7 @@ TEST_CASE("CBO native filters extract comma joins without losing source occurren
 			SearchEngine engine(memo, statistics, budget, provider);
 			auto best = engine.Optimize(root, required);
 			REQUIRE(best.best);
-			vector<shared_ptr<const BestPlan>> pending {best.best};
+			vector<shared_ptr<const CostContext>> pending {best.best};
 			while (!pending.empty()) {
 				auto current = pending.back();
 				pending.pop_back();
@@ -2843,7 +2843,7 @@ TEST_CASE("CBO row-preserving candidates retain selected child cardinality", "[c
 			}
 			if (!enforce_order) {
 				auto version = memo.GetVersion();
-				auto unknown = make_shared_ptr<BestPlan>(*result.best->children[0]);
+				auto unknown = make_shared_ptr<CostContext>(*result.best->children[0]);
 				unknown->cost.statistics_unknown = true;
 				SearchBudget control_budget(*con.context, 1000000);
 				SearchEnvironment environment;
@@ -2954,8 +2954,8 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
 		                             {maximum, maximum, maximum, std::numeric_limits<idx_t>::max(), false, true}};
 		for (const auto &entry : cases) {
 			CAPTURE(entry.left, entry.right);
-			auto left = make_shared_ptr<BestPlan>(*result.best->children[0]);
-			auto right = make_shared_ptr<BestPlan>(*result.best->children[1]);
+			auto left = make_shared_ptr<CostContext>(*result.best->children[0]);
+			auto right = make_shared_ptr<CostContext>(*result.best->children[1]);
 			left->cost.global_rows = left->cost.local_rows = entry.left;
 			right->cost.global_rows = right->cost.local_rows = entry.right;
 			left->cost.statistics_unknown = entry.left_unknown;
@@ -2972,7 +2972,7 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
 			REQUIRE(controls.GetRecipe(finalized->implementation).estimated_cardinality == entry.hint);
 		}
 		for (auto invalid : {-1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
-			auto left = make_shared_ptr<BestPlan>(*result.best->children[0]);
+			auto left = make_shared_ptr<CostContext>(*result.best->children[0]);
 			auto right = result.best->children[1];
 			left->cost.global_rows = invalid;
 			REQUIRE_THROWS_MATCHES(
@@ -2992,7 +2992,7 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
 		    std::exception,
 		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete selected-row candidate")));
 		REQUIRE_THROWS_MATCHES(
-		    candidate->finalize(required, environment, {shared_ptr<const BestPlan>(), result.best->children[1]},
+		    candidate->finalize(required, environment, {shared_ptr<const CostContext>(), result.best->children[1]},
 		                        control_budget, false),
 		    std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("missing a child")));
 		REQUIRE(memo.GetVersion() == version);

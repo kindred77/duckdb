@@ -14,7 +14,7 @@ struct NativeSelectedPlan {
 //! Materializes one fixed selection for logical inspection or native physical construction.
 class NativePlanSelection {
 public:
-	static NativeSelectedPlan Extract(const Memo &memo, GroupId root, const BestPlan &selected,
+	static NativeSelectedPlan Extract(const Memo &memo, GroupId root, const CostContext &selected,
 	                                  const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
 	                                  Binder &binder);
 };

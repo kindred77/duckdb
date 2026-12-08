@@ -38,12 +38,12 @@ public:
 	vector<PropertyColumn> GetOutputColumns(GroupId group, SearchBudget &budget);
 	//! Structural unique keys in the requested group's stable output slots; never estimated NDV.
 	vector<vector<idx_t>> GetUniqueSets(GroupId group, SearchBudget &budget);
-	optional<vector<column_t>> GetSingleValuePartitionColumns(const BestPlan &input, const vector<idx_t> &columns,
+	optional<vector<column_t>> GetSingleValuePartitionColumns(const CostContext &input, const vector<idx_t> &columns,
 	                                                          SearchBudget &budget);
 
 	const NativePhysicalCandidateRecipe &GetRecipe(ImplementationId implementation) const;
 	//! Native source facts of the selected recipe graph, without constructing operators or execution state.
-	NativePhysicalSourceCapabilities GetSourceCapabilities(const BestPlan &input, SearchBudget &budget,
+	NativePhysicalSourceCapabilities GetSourceCapabilities(const CostContext &input, SearchBudget &budget,
 	                                                       bool initial = true) const;
 	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
 	                                           const SearchEnvironment &environment, SearchBudget &budget) override;

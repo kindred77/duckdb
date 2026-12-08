@@ -1349,7 +1349,7 @@ TEST_CASE("TopKey memory admission includes separate selected input source pipel
 		environment.topology.workers_per_host = 1;
 		auto result = engine.Optimize(root, required, environment);
 		REQUIRE(result.best);
-		vector<shared_ptr<const BestPlan>> pending {result.best};
+		vector<shared_ptr<const CostContext>> pending {result.best};
 		optional<double> peak;
 		while (!pending.empty()) {
 			auto plan = pending.back();
@@ -1504,8 +1504,8 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 			environment.topology.workers_per_host = threads;
 			auto result = engine.Optimize(root, required, environment);
 			REQUIRE(result.best);
-			vector<shared_ptr<const BestPlan>> pending {result.best};
-			shared_ptr<const BestPlan> key;
+			vector<shared_ptr<const CostContext>> pending {result.best};
+			shared_ptr<const CostContext> key;
 			while (!pending.empty()) {
 				auto node = pending.back();
 				pending.pop_back();

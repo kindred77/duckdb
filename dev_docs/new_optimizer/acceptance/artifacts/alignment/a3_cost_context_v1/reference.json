@@ -1,0 +1,78 @@
+{
+  "matches_frozen_v1": true,
+  "files": [
+    {
+      "path": "libgpopt/include/gpopt/base/COptimizationContext.h",
+      "bytes": 9976,
+      "sha256": "a7006de7045144b57ae09c50053c342177732d75c85e7f87fc16e1cc9466e911",
+      "declared_enums": {
+        "EState": [
+          "estUnoptimized",
+          "estOptimizing",
+          "estOptimized",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/base/COptimizationContext.cpp",
+      "bytes": 15514,
+      "sha256": "8009e672e47457396d1c8c903b917c8becc8434f1fab8498b0eb73b77c0ca40c",
+      "defined_methods": [
+        "FEqualContextIds",
+        "FEqualForStats",
+        "FHasOuterRefs",
+        "FOptimize",
+        "FOptimizeAgg",
+        "FOptimizeMotion",
+        "FOptimizeNLJoin",
+        "FOptimizeSort",
+        "Matches",
+        "MatchesInput",
+        "OsPrint",
+        "OsPrintWithPrefix",
+        "PgexprBest",
+        "PrppCTEProducer",
+        "SetBest"
+      ]
+    },
+    {
+      "path": "libgpopt/include/gpopt/base/CCostContext.h",
+      "bytes": 8796,
+      "sha256": "2ee540938171f9862936386b6edd184bb067588df1afe63ab586d3553dcc4cef",
+      "declared_enums": {
+        "EState": [
+          "estUncosted",
+          "estCosting",
+          "estCosted",
+          "estSentinel"
+        ]
+      }
+    },
+    {
+      "path": "libgpopt/src/base/CCostContext.cpp",
+      "bytes": 30640,
+      "sha256": "42d25f887ef2934192713cccf7a044aea74fb6a4e1686bada119c007042c3c49",
+      "defined_methods": [
+        "BreakCostTiesForJoinPlans",
+        "CCostContext",
+        "CostCompute",
+        "DRowsPerHost",
+        "DerivePlanProps",
+        "DeriveStats",
+        "FBetterThan",
+        "FEqualChildSelections",
+        "FMatchesChildSelections",
+        "FNeedsNewStats",
+        "FOwnsStats",
+        "FValidStatsContext",
+        "IsThreeStageScalarDQACostCtxt",
+        "IsTwoStageScalarDQACostCtxt",
+        "IsValid",
+        "OsPrint",
+        "PstatsBaseline",
+        "SetChildContexts"
+      ]
+    }
+  ]
+}
