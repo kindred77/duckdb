@@ -28,10 +28,10 @@
 
 **Interfaces:** 保留纯协议`dbserver::proto::ColumnDefinition/PacketHeader`、`ParsePacketHeader(const uint8_t *, PacketHeader *)`及认证hash/token接口；`net::Socket`为move-only RAII。新增`FrameReader(Socket &, uint64_t max_bytes)::Read(uint8_t expected_sequence)`与`FrameWriter(Socket &)::Write(span<const uint8_t>, uint8_t &sequence)`；输入为逻辑payload，跨帧流式发送、序号滚动，声明错误/断连合同。
 
-- [ ] 在`test_mysql_wire.cpp`写`[mysql_wire]`断言：lenenc边界250/251/65535/65536、NULL区别、乱序帧、恰好0xFFFFFF后零结束帧、超过max时在分配前拒绝、累计接近UINT32_MAX不回绕；认证空/正确/错误token及challenge长度。
-- [ ] 原生bundle注册`duckdb_add_test_bundle(yihudb_program_tests SOURCES ... LINK_LIBRARIES ...)`，先确认缺失功能的RED，不把构建缺目标当行为RED；基础编解码可先移入最小可编译壳再建立行为反控。
-- [ ] 只提取net/proto所需源码，移除旧task代号/FTXUI注释和旧引擎类型；hash优先审计mbedtls，不满足则明确依赖，不静默降弱随机/校验；FrameReader用减法上限检查，FrameWriter不组装额外整包frames。
-- [ ] 构建bundle，按总体计划runner先list再运行`[mysql_wire]`，全部边界通过；核对依赖图无Velox/GPOS/旧numeric。显式提交P1。
+- [x] 在`test_mysql_wire.cpp`写`[mysql_wire]`断言：lenenc边界250/251/65535/65536、NULL区别、乱序帧、恰好0xFFFFFF后零结束帧、超过max时在分配前拒绝、累计接近UINT32_MAX不回绕；认证空/正确/错误token及challenge长度。
+- [x] 原生bundle注册`duckdb_add_test_bundle(yihudb_program_tests SOURCES ... LINK_LIBRARIES ...)`，先确认缺失功能的RED，不把构建缺目标当行为RED；基础编解码可先移入最小可编译壳再建立行为反控。
+- [x] 只提取net/proto所需源码，移除旧task代号/FTXUI注释和旧引擎类型；hash优先审计mbedtls，不满足则明确依赖，不静默降弱随机/校验；FrameReader用减法上限检查，FrameWriter不组装额外整包frames。
+- [x] 构建bundle，按总体计划runner先list再运行`[mysql_wire]`，全部边界通过；核对依赖图无Velox/GPOS/旧numeric。显式提交P1。
 
 ### P2：原生DuckDB会话与类型/流式结果
 
