@@ -1,5 +1,7 @@
 # S2 / S3 实施跟踪
 
+2026-12-09审查修复：独立整体审查已结束，见[报告](acceptance/storage_s2_s3_review.md)。三项发现中，Base父目录同步交错窗口和Base宿主预算准入已修复；主键编码/复制前准入仍活跃，S3不关闭。父目录用例先0通过/1失败（只有2个同步事件），修复后14项相关回归通过。宿主剩128字节时writer/reader原先均未拒绝2KiB预留；复用事务已有严格Reservation并提取无Rocks依赖的公共内部owner后，46项Base/目录/事务/快照控制通过、0跳过。覆盖首writer销毁或未完成、第二writer先Finish、仅父目录同步失败及自身文件清理。未执行full/sanitizer；错误注入不冒称真实崩溃或断电。原始日志前缀`s3-review-parent-`与`s3-review-admission-`保留在既有runs目录。
+
 2026-12-08；活跃。用户最新目标扩展为按优先级持续完成至S6；当前先完成S3，再按[存储计划](storage_plan.md)进入S4、S5、S6。当前分支原地、小批提交并push。起点57bfa753499；S1三项已完成，不重跑无关full、不启用sanitizer。
 
 ## 目标和退出判据

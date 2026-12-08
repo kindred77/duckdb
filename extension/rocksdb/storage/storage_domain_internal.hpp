@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../io/native_environment.hpp"
+#include "storage_reservation.hpp"
 
 #include "duckdb/rocksdb/storage_domain.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
@@ -42,44 +43,7 @@ inline void UInt(string &output, uint64_t value, idx_t width = 8) {
 }
 using Reader = detail::StorageRecordReader<detail::StorageByteOrder::BIG>;
 
-struct Reservation {
-	Reservation(BufferManager &manager, idx_t bytes) : manager(manager), bytes(bytes) {
-		Acquire(manager, bytes);
-	}
-	~Reservation() {
-		manager.FreeReservedMemory(bytes);
-	}
-	Reservation(const Reservation &) = delete;
-	Reservation &operator=(const Reservation &) = delete;
-	void Take(idx_t amount) {
-		used = Add(used, amount, bytes);
-	}
-	void Resize(idx_t amount) {
-		Require(amount >= used, "Cannot release live storage reservation bytes");
-		if (amount > bytes) {
-			Acquire(manager, amount - bytes);
-		} else if (amount < bytes) {
-			manager.FreeReservedMemory(bytes - amount);
-		}
-		bytes = amount;
-	}
-	BufferManager &manager;
-	idx_t bytes;
-	idx_t used = 0;
-
-private:
-	static void Acquire(BufferManager &manager, idx_t amount) {
-		if (amount == 0 || manager.GetBufferPool().TryReserveMemory(MemoryTag::EXTENSION, amount, 0)) {
-			return;
-		}
-		manager.ReserveMemory(amount);
-		// Mandatory reservation may evict, but cached small charges must also fit.
-		if (manager.GetUsedMemory() > manager.GetMaxMemory()) {
-			manager.FreeReservedMemory(amount);
-			throw OutOfMemoryException("Storage reservation exceeds the host memory limit");
-		}
-	}
-};
+using Reservation = StorageReservation;
 
 inline string Key(KeyDomain domain, CatalogId catalog, TableId table = 0, TabletId tablet = 0) {
 	return EncodeNamespace({domain, catalog, table, tablet});

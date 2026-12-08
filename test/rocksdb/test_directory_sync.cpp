@@ -16,6 +16,7 @@ class ObservedFileSystem : public LocalFileSystem {
 public:
 	bool reject_file = false;
 	bool reject_directory = false;
+	string rejected_directory;
 	vector<string> events;
 
 	void FileSync(FileHandle &handle) override {
@@ -27,7 +28,7 @@ public:
 	}
 	void DirectorySync(Context &context, const string &path) override {
 		events.push_back("directory:" + path);
-		if (reject_directory) {
+		if (reject_directory || path == rejected_directory) {
 			throw IOException("Injected directory sync failure");
 		}
 		LocalFileSystem::DirectorySync(context, path);
@@ -106,6 +107,44 @@ TEST_CASE("Base preparation synchronizes file then directories and rejects durab
 			}
 		}
 		REQUIRE_FALSE(fs.FileExists(path));
+	}
+}
+
+TEST_CASE("Base finish durably publishes a directory created by an unfinished writer", "[rocks_base_parent_sync]") {
+	DuckDB db(nullptr);
+	ObservedFileSystem observed;
+	BoundFileSystem fs(observed, db.instance->GetContext());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	for (idx_t variant = 0; variant < 3; ++variant) {
+		CAPTURE(variant);
+		const auto root = TestCreatePath("base-parent-sync-" + std::to_string(variant));
+		fs.CreateDirectory(root);
+		auto first = make_uniq<BaseSegmentWriter>(fs, manager, root, BaseFileLayout {1, 2, 3, 1, 7, 1},
+		                                          vector<BaseColumnSpec> {{1, LogicalType::BIGINT}});
+		if (variant != 1) {
+			first.reset();
+		}
+		observed.events.clear();
+		observed.rejected_directory = variant == 2 ? root : string();
+		const auto path = fs.JoinPath(root, BaseObjectLocator(4));
+		{
+			BaseSegmentWriter second(fs, manager, root, {1, 2, 4, 1, 7, 1}, {{1, LogicalType::BIGINT}});
+			if (variant == 2) {
+				REQUIRE_THROWS(second.Finish());
+				REQUIRE_THROWS(second.Finish());
+			} else {
+				auto prepared = second.Finish();
+				REQUIRE(prepared.Reference().object_id == 4);
+			}
+			REQUIRE(observed.events.size() == 3);
+			REQUIRE(observed.events[0] == "file");
+			REQUIRE(observed.events[1] == "directory:" + fs.JoinPath(root, "base"));
+			REQUIRE(observed.events[2] == "directory:" + root);
+		}
+		REQUIRE_FALSE(fs.FileExists(path));
+		if (first) {
+			REQUIRE(fs.FileExists(fs.JoinPath(root, BaseObjectLocator(3))));
+		}
 	}
 }
 
