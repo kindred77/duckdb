@@ -1,0 +1,13 @@
+{
+  "head": "b93af526aeecc8d41c1352b514b2c271f31b56f9",
+  "scope": "Post-merge common filesystem integration, Rocks storage disabled; not full product acceptance",
+  "source_hashes_unchanged": 62,
+  "runtime_hashes_unchanged": 7,
+  "build_steps": 376,
+  "focused_passed": 6,
+  "cbo_passed": 463,
+  "cbo_skipped": 0,
+  "cbo_seconds": 100,
+  "a3_complete": false,
+  "a4_complete": false
+}

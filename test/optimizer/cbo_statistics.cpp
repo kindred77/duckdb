@@ -15,6 +15,7 @@
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
 
 #include <cmath>
 
@@ -551,4 +552,114 @@ TEST_CASE("CBO window statistics retain input bounds across group aliases", "[cb
 		REQUIRE(result.columns[2].statistics->GetType() == LogicalType::BIGINT);
 	}
 	con.Rollback();
+}
+
+TEST_CASE("CBO complete statistics snapshots isolate every native metadata role", "[cbo][cbo_complete_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsView view;
+	view.source = StatisticsSource::NATIVE_ESTIMATE;
+	view.rows = 12;
+	view.relation.cardinality = 12;
+	view.relation.max_cardinality = 100;
+	view.relation.row_retention = 0.25;
+	view.relation.stats_initialized = true;
+	view.relation.table_name = "snapshot_source";
+	view.relation.unique_keys = {{0}};
+	view.relation.columns.emplace_back(ColumnBinding(TableIndex(1), ProjectionIndex(0)),
+	                                   DistinctCount(40, DistinctCountSource::EXACT),
+	                                   DistinctCount(10, DistinctCountSource::HLL), "k");
+	auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(42)));
+	auto list = make_shared_ptr<BaseStatistics>(
+	    BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(42)})));
+	view.columns.push_back({LogicalType::INTEGER, optional_idx(10), metadata});
+	auto &column = view.relation.columns[0];
+	column.base_stats = metadata;
+	column.value_bounds = metadata;
+	column.list_stats = list;
+	column.semi_anti_join_domain_evidence.MarkUnique();
+	column.semi_anti_join_domain_evidence.TightenDomainBound(20);
+	NativeStatisticsSnapshot frozen({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+	SECTION("source aliases cannot alter the frozen view") {
+		NumericStats::SetMin(*metadata, Value::INTEGER(7));
+		NumericStats::SetMin(ListStats::GetChildStats(*list), Value::INTEGER(7));
+	}
+	SECTION("exported metadata cannot alter later exports") {
+		auto exported = frozen.CopyStatistics(budget);
+		NumericStats::SetMin(*exported.relation.columns[0].base_stats, Value::INTEGER(7));
+		NumericStats::SetMin(ListStats::GetChildStats(*exported.relation.columns[0].list_stats), Value::INTEGER(7));
+	}
+	auto copy = frozen.CopyStatistics(budget);
+	REQUIRE(NumericStats::Min(*copy.relation.columns[0].base_stats) == Value::INTEGER(42));
+	REQUIRE(NumericStats::Min(*copy.relation.columns[0].value_bounds) == Value::INTEGER(42));
+	REQUIRE(NumericStats::Min(ListStats::GetChildStats(*copy.relation.columns[0].list_stats)) == Value::INTEGER(42));
+	REQUIRE(NumericStats::Min(*copy.columns[0].statistics) == Value::INTEGER(42));
+	REQUIRE(copy.relation.cardinality.HasSameRepresentation(view.relation.cardinality));
+	REQUIRE(copy.relation.row_retention.HasSameRepresentation(view.relation.row_retention));
+	REQUIRE(copy.relation.max_cardinality.GetIndex() == 100);
+	REQUIRE(copy.relation.unique_keys == view.relation.unique_keys);
+	REQUIRE(copy.relation.stats_initialized);
+	REQUIRE(copy.relation.table_name == "snapshot_source");
+	REQUIRE(copy.relation.columns[0].total_domain.distinct_count.GetIndex() == 40);
+	REQUIRE(copy.relation.columns[0].current_domain.source == DistinctCountSource::HLL);
+	REQUIRE(copy.relation.columns[0].GetSupportedSemiAntiDomainSize()->GetIndex() == 10);
+}
+
+TEST_CASE("CBO snapshot identity includes complete relational statistics", "[cbo][cbo_complete_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsView view;
+	view.relation.columns.emplace_back(ColumnBinding(TableIndex(1), ProjectionIndex(0)),
+	                                   DistinctCount(10, DistinctCountSource::HLL), "k");
+	view.columns.push_back({LogicalType::INTEGER, optional_idx(10), nullptr});
+	NativeStatisticsSnapshot before({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+	SECTION("total domain") {
+		view.relation.columns[0].total_domain.distinct_count = 20;
+	}
+	SECTION("current domain") {
+		view.relation.columns[0].current_domain.distinct_count = 5;
+	}
+	SECTION("domain source") {
+		view.relation.columns[0].current_domain.source = DistinctCountSource::EXACT;
+	}
+	SECTION("unique evidence") {
+		view.relation.columns[0].semi_anti_join_domain_evidence.MarkUnique();
+	}
+	SECTION("domain bound") {
+		view.relation.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(2);
+	}
+	SECTION("retention") {
+		view.relation.row_retention = 0.5;
+	}
+	SECTION("keys") {
+		view.relation.unique_keys = {{0}};
+	}
+	SECTION("initialized") {
+		view.relation.stats_initialized = true;
+	}
+	SECTION("table label") {
+		view.relation.table_name = "source";
+	}
+	SECTION("column label") {
+		view.relation.columns[0].name = "other";
+	}
+	SECTION("base metadata") {
+		view.relation.columns[0].base_stats =
+		    make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(7)));
+	}
+	SECTION("value bounds") {
+		view.relation.columns[0].value_bounds =
+		    make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(7)));
+	}
+	SECTION("list metadata") {
+		view.relation.columns[0].list_stats = make_shared_ptr<BaseStatistics>(
+		    BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(7)})));
+	}
+	NativeStatisticsSnapshot after({1, 2, 3, 4, 5}, GroupId(0), view, budget);
+	REQUIRE_FALSE(before == after);
+	NativeStatisticsSnapshot equal({1, 2, 3, 4, 5}, GroupId(0), after.CopyStatistics(budget), budget);
+	REQUIRE(equal == after);
+	REQUIRE(equal.HashValue() == after.HashValue());
 }

@@ -57,6 +57,7 @@ public:
 	void Invalidate();
 	optional<CardinalityValue> GetSupportedDomainSize(CardinalityValue current_domain) const;
 	optional_idx GetDomainBound() const;
+	bool operator==(const SemiAntiJoinDomainEvidence &other) const;
 
 private:
 	optional_idx domain_bound;
