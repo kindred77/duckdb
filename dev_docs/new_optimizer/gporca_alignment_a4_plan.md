@@ -83,6 +83,8 @@ A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历�
 
 ## A4.5：完成审计与 review
 
+一次独立 review 已完成并发现 7 项 Important，见 [修复清单](gporca_alignment_a4_review.md)。上文勾选保留 review 前技术证据，相关所有权、enforcer、epoch、定价和编译门必须在修复后重验，不将 501/501 当作本阶段完成证明。
+
 - [x] 逐项核对主计划、A0 FSM、接口/所有权、阶段与实际执行交付物，见 [A4 审计](gporca_alignment_a4_audit.md)。
 - [x] 实际 C++17 构建及完整 CBO 501/501，证据绑定 66 个源码/构建输入与 7 个运行文件；完整产品/性能门仍按 A5–A7 范围登记。
 - [ ] 一次 fresh whole-branch review，处理重要发现并补失败回归、提交和 push。

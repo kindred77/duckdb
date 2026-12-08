@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-09。
-- 状态：A0–A3 数据合同及 A4 技术门已接入并逐项验证；实际探索/实现/优化 Job、Engine 阶段序列、当前统计与固定抽取、首条组合路径执行及生命周期/取消边界已通过完整 CBO 501/501。见 [A4 审计](gporca_alignment_a4_audit.md)与[实施记录](gporca_alignment_execution.md)。最终独立全分支 review 仍开放，A4 尚未关闭。
+- 状态：A0–A4 已有 501/501 技术回归和逐项证据；最终独立 review 发现 7 项 Important，分别涉及统计前沿、enforcer 顺序、任务 epoch、会话借用和成本/编译边界，当前进入针对性修复。见 [review 清单](gporca_alignment_a4_review.md)。五项任务与 A4 尚未完成，原有通过数不能替代这些失败回归。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 

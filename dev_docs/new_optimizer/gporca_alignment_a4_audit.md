@@ -1,6 +1,6 @@
 # A0–A4 逐项技术验收与 review 门
 
-状态：技术门已核对，独立全分支 review 待完成；**A4 尚未关闭**。本表对应当前授权的五项工作：完整 selected/baseline 原生统计与定价；实际 Group/Expression FSM 和 Job；首条原生路径；等待、级别、阶段、预算、取消及旧代码清理；最终审计、review 与提交。A5–A7 的算子迁移、完整产品/性能及目标平台门不据此完成。
+状态：初次技术门已核对，独立全分支 review 已发现 7 项 Important；下表“通过”记录 review 前的证据，相关门必须在 [review 修复清单](gporca_alignment_a4_review.md)完成后重验。**A4 尚未关闭**。本表对应当前授权的五项工作：完整 selected/baseline 原生统计与定价；实际 Group/Expression FSM 和 Job；首条原生路径；等待、级别、阶段、预算、取消及旧代码清理；最终审计、review 与提交。A5–A7 的算子迁移、完整产品/性能及目标平台门不据此完成。
 
 审计基线为 A0 开始前 `4a5ede4633d3ffc41012b1c4238ec52d9ae04ad6`。参考采用 [A0 冻结清单](acceptance/artifacts/alignment/a0_reference_v1.json)；实施切片和失败过程见 [实施记录](gporca_alignment_execution.md)。本表以实际生产调用和行为证据为依据，不把新增类型、枚举或单一成功查询当作整体完成证明。
 
@@ -45,4 +45,4 @@
 
 ## 独立 review
 
-待一次 fresh whole-branch review。范围从上述 A0 起点覆盖 A1–A4 数据合同、实际 Job/FSM、原生接入与测试；重要发现须复现为失败测试、修复并再跑完整 CBO 后提交/push。review 及修复结论补齐前，不将本表或 A4 标为完成。
+一次 fresh whole-branch review 已完成，覆盖上述完整范围，发现 7 项 Important、无 Critical。发现及未纳入判断的边界见 [review 记录](gporca_alignment_a4_review.md)。重要发现须复现为失败测试、修复并再跑完整 CBO 后提交/push；修复结论补齐前，不将本表或 A4 标为完成。
