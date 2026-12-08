@@ -108,6 +108,7 @@ private:
 	struct Group {
 		GroupId parent;
 		GroupExpressionId representative;
+		vector<GroupExpressionId> expressions;
 		vector<idx_t> parent_slots;
 		vector<ColumnBinding> original_bindings;
 		vector<LogicalType> types;

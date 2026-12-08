@@ -24,7 +24,7 @@ public:
 	static MemoPattern CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children = {});
 
 private:
-	friend class NativeMemoMatcher;
+	friend class NativeBindingCursor;
 	bool group_leaf = true;
 	bool join_region = false;
 	bool projection_order = false;
@@ -43,6 +43,25 @@ struct MemoBinding {
 };
 
 enum class MemoMatchResult : uint8_t { COMPLETED, STOPPED, BUDGET_EXHAUSTED };
+
+enum class MemoBindingResult : uint8_t { MATCHED, EXHAUSTED, BUDGET_EXHAUSTED };
+
+class NativeBindingCursor {
+public:
+	NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
+	                    idx_t maximum_depth = 1000);
+	~NativeBindingCursor();
+	NativeBindingCursor(const NativeBindingCursor &) = delete;
+	NativeBindingCursor &operator=(const NativeBindingCursor &) = delete;
+	NativeBindingCursor(NativeBindingCursor &&) = delete;
+	NativeBindingCursor &operator=(NativeBindingCursor &&) = delete;
+	//! Publish one binding; keep the caller's previous value on exhaustion or failure.
+	MemoBindingResult Next(MemoBinding &binding);
+
+private:
+	struct State;
+	unique_ptr<State> state;
+};
 
 class NativeRuleAdapter {
 public:

@@ -1,4 +1,6 @@
 #include "duckdb/optimizer/cbo/memo.hpp"
+
+#include <iterator>
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -518,6 +520,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	auto group = make_uniq<Group>();
 	group->parent = GroupId(groups.size());
 	group->representative = GroupExpressionId(expressions.size());
+	group->expressions.push_back(group->representative);
 	group->original_bindings = expression->snapshot->GetOutputBindings();
 	group->types = expression->snapshot->GetOperator().types;
 	if (group->types.size() != group->original_bindings.size()) {
@@ -1037,8 +1040,9 @@ bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, id
 		return false;
 	}
 	visited[from.index] = true;
-	for (auto &expression : expressions) {
-		if (!expression->snapshot || ResolveGroup(expression->group) != from) {
+	for (auto id : groups[from.index]->expressions) {
+		auto &expression = expressions[id.index];
+		if (!expression->snapshot) {
 			continue;
 		}
 		for (auto child : expression->children) {
@@ -1248,6 +1252,13 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	for (auto slot : b.cached_slots) {
 		parent_slots.push_back(inverse[mapping[slot]]);
 	}
+	vector<GroupExpressionId> combined;
+	combined.reserve(a.expressions.size() + b.expressions.size());
+	std::merge(a.expressions.begin(), a.expressions.end(), b.expressions.begin(), b.expressions.end(),
+	           std::back_inserter(combined),
+	           [](GroupExpressionId a, GroupExpressionId b) { return a.index < b.index; });
+	a.expressions = std::move(combined);
+	b.expressions.clear();
 	b.parent = left;
 	b.parent_slots = std::move(parent_slots);
 	binding_epoch++;
@@ -1345,9 +1356,11 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	ResolveGroup(right);
 	vector<GroupId> parents;
 	vector<vector<idx_t>> slots;
+	vector<vector<GroupExpressionId>> members;
 	for (auto &group : groups) {
 		parents.push_back(group->parent);
 		slots.push_back(group->parent_slots);
+		members.push_back(group->expressions);
 	}
 	auto old_index = index;
 	auto old_epoch = binding_epoch;
@@ -1361,6 +1374,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		for (idx_t i = 0; i < groups.size(); i++) {
 			groups[i]->parent = parents[i];
 			groups[i]->parent_slots = std::move(slots[i]);
+			groups[i]->expressions = std::move(members[i]);
 		}
 		binding_epoch++;
 		index = std::move(old_index);
@@ -1442,9 +1456,16 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	expression->physical = make_uniq<PhysicalExpressionDescriptor>(std::move(physical));
 	expression->children = std::move(children);
 	auto id = GroupExpressionId(expressions.size());
-	expressions.reserve(expressions.size() + 1);
+	if (expressions.size() == expressions.capacity()) {
+		expressions.reserve(MaxValue<idx_t>(1, expressions.size() * 2));
+	}
+	auto &members = groups[group.index]->expressions;
+	if (members.size() == members.capacity()) {
+		members.reserve(MaxValue<idx_t>(1, members.size() * 2));
+	}
 	physical_index[hash].push_back(id);
 	expressions.push_back(std::move(expression));
+	members.push_back(id);
 	physical_expression_count++;
 	return MemoInsertion {group, id};
 }
@@ -1452,10 +1473,10 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 vector<GroupExpressionId> Memo::GetGroupExpressions(GroupId group) const {
 	group = ResolveGroup(group);
 	vector<GroupExpressionId> result;
-	for (idx_t i = 0; i < expressions.size(); i++) {
-		if (ResolveGroup(expressions[i]->group) == group &&
-		    (!expressions[i]->physical || expressions[i]->physical->memo_version == version)) {
-			result.push_back(GroupExpressionId(i));
+	for (auto id : groups[group.index]->expressions) {
+		const auto &expression = GetExpression(id);
+		if (!expression.physical || expression.physical->memo_version == version) {
+			result.push_back(id);
 		}
 	}
 	return result;
