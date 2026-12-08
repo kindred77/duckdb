@@ -20,6 +20,18 @@
 
 ## 当前状态
 
+最新检查点：原生SQL catalog/DDL/扫描与CBO接线当前Windows组合144项通过、0跳过，见[验收清单](acceptance/storage_s4_native_catalog_checkpoint.json)。ATTACH、建表、事务rollback、重复名/类型/PK/CTAS限制、非空Base+Delta聚合/过滤、旧事务/新事务及PREPARE、DETACH后重开均已覆盖；SQL fixture写入通过同Native事务的DataChunk入口，不是已接通SQL INSERT。复制声明正/负控制与原生表CBO对照均通过，普通表达式和过滤/聚合由DuckDB执行，零列计数仍扫描实际生命周期。S4尚未关闭：过滤目前走原生残余表达式、尚未下推；DROP/DETACH/失败/取消的生命周期矩阵及容量边界需补；只读ATTACH底层打开合同尚待处理；普通SQL DML、维护/GC/资源稳态/真实进程崩溃分别属于S5/S6。
+
+当前资源口径：Native entry缓存按事务持有有界不可变对象，计划可保留entry/schema/AttachedDatabase及同一预算租约，缓存释放不提前返还计划占用；不是全局永久缓存。预算默认每组最多4MiB、解码成本保守估算，序列化scratch及数据向量走BufferAllocator，不能冒称精确RSS。大量prepared statement或一次触及大量catalog对象的容量/预留效率仍纳入活跃资源审计，不把有限规模绿色结果当无限容量保证。上下文外catalog扫描、额外DDL类型和数据库大小报告当前明确拒绝，不伪造成功/数值；GetStatistics缺失走未知统计，不依赖外部文件。
+
+原生SQL接入实施中：ATTACH→main schema→显式PK建表→DETACH/别名重开已由`s4-sql-attach-red-v3`转为`s4-native-attach-green` 1项通过。非空SQL测试通过Base/Delta计数、聚合、过滤及PREPARE跨事务读取新值/旧事务保持旧值；DDL事务rollback、重复名称、无PK/不支持类型/CTAS拒绝及原生CTAS对照已通过。SQL测试仍待完整组合/生命周期/过滤下推及只读模式验收，S4不关闭。首次新增测试使用旧QueryResult API及Catch三元语法导致编译失败，改为当前Complete/Collection接口后取得有效执行；DDL一处regex未覆盖整条消息已修正，仅重跑该SQL文件通过，不把测试格式错误算产品缺陷。
+
+CBO接线已取得行为RED：`s4-cbo-scan-red`在ShouldOptimize断言失败。审计CanOptimize、TableScanFunction/TableFunctionMultiFileWrapper、FunctionData::Copy、BaseTableFunction复制/相等机制，确认只有既有seq/multifile来源获准，Rocks已有不可变绑定/完整owner复制却无能力声明。为此在既有BaseTableFunction增加默认false的`supports_bind_data_copy`，相等比较消费该属性，Rocks单处注册true，CBO现有准入门机械消费；保留原seq/multifile合同，无查询名/后端名分支、不改候选/成本/规则或另建规划路径。验收要求ShouldOptimize=true且SQL实际执行，另覆盖显式未声明的拒绝和原生扫描对照，不以开CBO设置但实际回旧入口算通过。该公共头影响实际ABI，构建全部相关shell/动态扩展/两个迁移bundle及本地repository，使用-j8/link2；这不是启动全库full的理由。当前尚待编译/转绿。
+
+上述CBO检查点已转绿：公共头实际依赖闭包已重编；第一次声明后仍失败，定位到BoundTableFunction构造器手工逐项复制行为字段，漏传新能力。现改为直接复制既有BaseTableFunction行为基类，保留独立的声明/调用参数处理，删除约50行易漂移赋值。`s4-cbo-copy-green` 3项通过；补显式禁用声明的负控制、原生表准入/实际执行、GetTable元数据回调及非空DETACH/重开后，`s4-native-catalog-controls` 3项通过。Schema/Table共享有界entry租约；类型/父schema不匹配明确拒绝，加载失败返还未发布的额度；建表输入转换也先预留有界元数据scratch，序列化视图在复制前由事务准入。尚未宣称完整S4完成。
+
+组合回归启动依据：本次BaseTableFunction布局和公共绑定构造器影响所有表函数，影响面超过存储领域10%；3项新SQL/CBO测试无法覆盖原有协议、parquet多文件、原生range命名参数和事务错误边界。复用S3原128项组合范围，加入本次名称索引/严格准入/零投影/SQL测试及原生range、系统catalog代表。旧S3证据对应旧结构和构造器，不能证明本次ABI与回调复制；此批源码已定向稳定，以一次组合验证去重，不执行全库SQL full、性能ABBA或sanitizer。仅失败项或产品实变才补对应回归，不机械反复全领域长跑。
+
 步骤2实施细化：扩展StorageSnapshot/StorageTransaction的`CatalogName(parent, Identifier)`与`CatalogObjects(parent)`，事务增加`AllocateObjectId()`和`SetCatalogName(parent, Identifier, optional<ObjectId>)`。parent=0表示catalog根的schema名称空间，其余parent为schema对象ID；新对象复用已有持久O号段发号，表继续使用CreateTable返回ID。CATALOG域增加`N + parent(u64) + ASCII折叠名称`键，值为现有Number编码的对象ID；原始名称由同批对象记录（后续原生CreateInfo）保存。索引和对象记录经同一MetadataChanges/PreparedWriteBatch/WAL发布，schema_changed复用已有DDL冲突门。未完成语句不对公开读取可见；内部设置检查pending/finished/同snapshot并拒绝重复名指向不同对象和缺失目标记录。枚举使用父范围内native iterator与有序finished overlay流式合并，不加载全库或完整payload。名称预算在编码/复制前检查，ID枚举容量有界；公开枚举继承现有Tables的值返回边界，S6继续验证实际RSS，不能宣称无限catalog容量。
 
 测试先RED：同语句隐藏/完成后可见、重复名/父隔离、ASCII与UTF-8语义、名字/记录同批重开、旧快照DROP、并发DDL冲突、rollback、发号重开不重复及预算拒绝；复用test_domain_metadata.cpp和既有runner。文件范围为storage_domain.hpp/cpp、storage_domain_internal.hpp、prepared_batch.hpp及新storage/catalog_names.hpp；后者只处理名称键/lookup/枚举，避免继续堆大domain头，不新增DB/CF或格式兼容层。
@@ -29,3 +41,7 @@
 步骤2已完成内部接口检查点：3项新用例先RED（接口未实现），接通后39项名称/元数据/事务/快照/native facade/WAL/零投影相邻控制通过。后续测试补强未改产品代码：新增100个名称/2KiB枚举预算反例，范围枚举明确拒绝，单点和根范围枚举仍可用且计费回到基线；真实WAL append前失败/耐久Sync后报错的重开证明名称和对象记录同批不存在或同批存在。最终6项名称与WAL测试通过。见[检查点](acceptance/storage_s4_catalog_names.json)。
 
 下一步为步骤3原生catalog/Schema/Table owner与StorageExtension注册，补SQL attach/ddl/scan RED。尚未宣称SQL catalog或ATTACH可用。复用既有Catch bundle和runner，不迁旧数据、工具，不执行full/sanitizer。H=1使用本地版本/范围；未来H>1可序列化相同ID、snapshot及范围，当前不把owner指针用作节点间合同，不宣称分布式运行验收。
+
+步骤3初始真实SQL RED：新增`test/sql/rocksdb/attach.test`，加载rocksdb后ATTACH失败于`Unrecognized storage type "rocksdb"`（`s4-sql-attach-red-v3`，0通过/1失败/0跳过），现已转绿。先前一次sqllogictest指令缺空行、一次require因本地repository未部署而跳过，均不算行为RED。复用原生`duckdb_local_extension_repo`目标部署本地构建产物后取得上述失败；SQL阶段后续构建应包含rocksdb_loadable_extension并更新repository，不能用旧动态库或require跳过冒充通过。
+
+原生生命周期进一步审计：AttachedDatabase已有enable_shared_from_this，MetaTransaction/Transaction::Get可提供同catalog的RocksTransaction；CatalogEntryRetriever与CatalogEntryLookup仅返回optional_ptr/回调，没有对象共享owner可直接复用。CatalogSet的Duck事务硬转换仍不适用。实施选择为事务范围内有界不可变entry缓存、scan/plan bind持有entry及其schema/AttachedDatabase owner，提交释放缓存但保留plan引用所需租约；不使用永久全局entry cache。GetCatalogVersion须使用同一事务descriptor，扫描在执行时取当前事务视图，不能把prepare时的数据快照永久固化。初始化main通过现有存储事务与原生CreateSchemaInfo持久化，不在server注册内存表。重开别名变化仅改运行时catalog qualification，不改逻辑对象ID。序列化优先原生BinarySerializer及有界非拥有MemoryStream/BufferAllocator；接收序列化视图时须在复制到私有字符串前检查剩余事务容量，避免重新引入I3同类先分配后准入问题。上述对象/SQL实现与验收仍待完成。

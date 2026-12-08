@@ -1,0 +1,75 @@
+# name: test/sql/rocksdb/ddl.test
+# description: Rocks catalog DDL uses native binding and the shared transaction
+# group: [rocks_catalog]
+
+require rocksdb
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_ddl' AS rocks (TYPE rocksdb)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA rocks.extra
+
+statement ok
+CREATE TABLE rocks.extra.t(id BIGINT PRIMARY KEY, value VARCHAR)
+
+query I
+SELECT count(*) FROM rocks.extra.t
+----
+0
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name='rocks' AND schema_name='extra'
+----
+0
+
+statement ok
+CREATE SCHEMA rocks.extra
+
+statement ok
+CREATE TABLE rocks.extra.t(id BIGINT PRIMARY KEY, value VARCHAR)
+
+statement error
+CREATE TABLE rocks.extra.T(id BIGINT PRIMARY KEY)
+----
+already exists
+
+statement error
+CREATE TABLE rocks.extra.no_pk(id BIGINT)
+----
+primary key
+
+statement error
+CREATE TABLE rocks.extra.bad_type(id INTEGER PRIMARY KEY)
+----
+Unsupported storage logical type
+
+statement error
+CREATE TABLE rocks.extra.ctas AS SELECT 1::BIGINT AS id
+----
+<REGEX>:(?i).*(CTAS|primary key).*
+
+statement ok
+CREATE TABLE native_control AS SELECT 1 AS id
+
+query I
+SELECT sum(id) FROM native_control
+----
+1
+
+statement ok
+DROP TABLE rocks.extra.t
+
+statement ok
+DROP SCHEMA rocks.extra
+
+statement ok
+DETACH rocks

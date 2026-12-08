@@ -155,6 +155,7 @@ public:
 	TableId CreateTable(const StorageTableDefinition &definition);
 	void DropTable(TableId table);
 	void SetCatalogRecord(ObjectId object, std::optional<string> record);
+	void SetCatalogRecordBytes(ObjectId object, std::string_view record);
 	ObjectId AllocateObjectId();
 	void SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object);
 	void ReconfigureEmptyRowset(TableId table, TabletId tablet, RowsetId rowset, uint32_t rows_per_range);
@@ -165,6 +166,8 @@ public:
 	void AbortStatement();
 	bool HasWrites() const;
 	StorageWriteMetrics WriteMetrics() const;
+	const SnapshotDescriptor &Descriptor() const;
+	bool HasCatalogChanges() const;
 	std::optional<ObjectId> CatalogName(ObjectId parent, const Identifier &name) const;
 	vector<ObjectId> CatalogObjects(ObjectId parent) const;
 	StorageTableInfo Table(TableId table) const;
@@ -197,6 +200,7 @@ public:
 	bool NeedsRecovery() const;
 	bool IsFilePinned(ObjectId object) const;
 	StorageDomainMetrics Metrics() const;
+	const StorageOptions &Options() const;
 	void Flush();
 
 private:

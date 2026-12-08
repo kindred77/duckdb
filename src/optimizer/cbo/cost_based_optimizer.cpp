@@ -110,7 +110,8 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
-			if (get.bind_data && !TableScanFunction::SupportsBindDataCopy(get.function) &&
+			if (get.bind_data && !get.function.supports_bind_data_copy &&
+			    !TableScanFunction::SupportsBindDataCopy(get.function) &&
 			    !TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *get.bind_data)) {
 				return false;
 			}
