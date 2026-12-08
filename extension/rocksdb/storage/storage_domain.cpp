@@ -3,6 +3,7 @@
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "storage_domain_internal.hpp"
 #include "prepared_batch.hpp"
+#include "catalog_names.hpp"
 
 namespace duckdb {
 namespace rocks_storage {
@@ -112,6 +113,57 @@ StorageSnapshot::StorageSnapshot(StorageDomain &domain) : state(make_shared_ptr<
 	state->core = make_shared_ptr<SnapshotCore>(domain.state->core);
 }
 StorageSnapshot::~StorageSnapshot() = default;
+std::optional<ObjectId> StorageSnapshot::CatalogName(ObjectId parent, const Identifier &name) const {
+	return LookupCatalogNameKey(
+	    *state->core, nullptr, nullptr,
+	    CatalogNameKey(state->core->domain->catalog, parent, name, state->core->domain->options.max_metadata_bytes));
+}
+vector<ObjectId> StorageSnapshot::CatalogObjects(ObjectId parent) const {
+	return ListCatalogObjects(*state->core, nullptr, parent);
+}
+std::optional<ObjectId> StorageTransaction::CatalogName(ObjectId parent, const Identifier &name) const {
+	auto &core = *state->core;
+	return LookupCatalogNameKey(*core.snapshot, &core.finished, nullptr,
+	                            CatalogNameKey(core.snapshot->domain->catalog, parent, name,
+	                                           core.snapshot->domain->options.max_metadata_bytes));
+}
+vector<ObjectId> StorageTransaction::CatalogObjects(ObjectId parent) const {
+	return ListCatalogObjects(*state->core->snapshot, &state->core->finished, parent);
+}
+ObjectId StorageTransaction::AllocateObjectId() {
+	auto &core = *state->core;
+	core.CheckStatement();
+	try {
+		core.Charge(64);
+		return core.snapshot->domain->Allocate(false);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+void StorageTransaction::SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object) {
+	auto &core = *state->core;
+	core.CheckStatement();
+	try {
+		auto &domain = *core.snapshot->domain;
+		const auto bytes = CatalogNameKeyBytes(parent, name, domain.options.max_metadata_bytes);
+		Require(bytes <= domain.options.max_transaction_bytes / 4, "Catalog name exceeds transaction budget");
+		core.Charge(Add(256, bytes * 4, domain.options.max_transaction_bytes));
+		const auto key = CatalogNameKey(domain.catalog, parent, name, domain.options.max_metadata_bytes);
+		if (object) {
+			Require(*object > 0 && *object != UINT64_MAX && CatalogRecordExists(core, *object),
+			        "Catalog name target record is missing or invalid");
+			Require(parent == 0 || CatalogRecordExists(core, parent), "Catalog parent record is missing");
+			const auto existing = LookupCatalogNameKey(*core.snapshot, &core.finished, &core.pending, key);
+			Require(!existing || existing == object, "Duplicate catalog name");
+		}
+		core.pending.catalog_names.insert_or_assign(key, object);
+		core.pending.schema_changed = true;
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
 const SnapshotDescriptor &StorageSnapshot::Descriptor() const {
 	return state->core->descriptor;
 }

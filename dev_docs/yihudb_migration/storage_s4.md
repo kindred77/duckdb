@@ -20,6 +20,12 @@
 
 ## 当前状态
 
+步骤2实施细化：扩展StorageSnapshot/StorageTransaction的`CatalogName(parent, Identifier)`与`CatalogObjects(parent)`，事务增加`AllocateObjectId()`和`SetCatalogName(parent, Identifier, optional<ObjectId>)`。parent=0表示catalog根的schema名称空间，其余parent为schema对象ID；新对象复用已有持久O号段发号，表继续使用CreateTable返回ID。CATALOG域增加`N + parent(u64) + ASCII折叠名称`键，值为现有Number编码的对象ID；原始名称由同批对象记录（后续原生CreateInfo）保存。索引和对象记录经同一MetadataChanges/PreparedWriteBatch/WAL发布，schema_changed复用已有DDL冲突门。未完成语句不对公开读取可见；内部设置检查pending/finished/同snapshot并拒绝重复名指向不同对象和缺失目标记录。枚举使用父范围内native iterator与有序finished overlay流式合并，不加载全库或完整payload。名称预算在编码/复制前检查，ID枚举容量有界；公开枚举继承现有Tables的值返回边界，S6继续验证实际RSS，不能宣称无限catalog容量。
+
+测试先RED：同语句隐藏/完成后可见、重复名/父隔离、ASCII与UTF-8语义、名字/记录同批重开、旧快照DROP、并发DDL冲突、rollback、发号重开不重复及预算拒绝；复用test_domain_metadata.cpp和既有runner。文件范围为storage_domain.hpp/cpp、storage_domain_internal.hpp、prepared_batch.hpp及新storage/catalog_names.hpp；后者只处理名称键/lookup/枚举，避免继续堆大domain头，不新增DB/CF或格式兼容层。
+
 步骤1已完成当前Windows定向验证：`s4-zero-projection-red` 0通过/1失败（原通路明确拒绝空投影）；现在去除空投影限制，在同一路径完成生命周期扫描后使用原生SetChildCardinality设置输出。`s4-zero-projection-green` 46项通过、0跳过，包含Base/Delta私有INSERT、pending/finished DELETE、旧snapshot、删除范围/幸存范围、空表及零列目标提取/输出Move。用指标确认零列不解码用户Delta页、不点查PK；rowset物理行数仍3而输出2，不能冒充元数据答案。初次测试构建的Catch三元表达式编译错误已修正，不记作行为RED。日志复用既有runs目录，见[检查点](acceptance/storage_s4_zero_projection.json)。
 
-下一步为步骤2持久名称索引/对象发号，随后接原生catalog对象与SQL。尚未宣称SQL catalog或ATTACH可用。复用既有Catch bundle和runner，不迁旧数据、工具，不执行full/sanitizer。H=1使用本地版本/范围；未来H>1可序列化相同ID、snapshot及范围，当前不把owner指针用作节点间合同，不宣称分布式运行验收。
+步骤2已完成内部接口检查点：3项新用例先RED（接口未实现），接通后39项名称/元数据/事务/快照/native facade/WAL/零投影相邻控制通过。后续测试补强未改产品代码：新增100个名称/2KiB枚举预算反例，范围枚举明确拒绝，单点和根范围枚举仍可用且计费回到基线；真实WAL append前失败/耐久Sync后报错的重开证明名称和对象记录同批不存在或同批存在。最终6项名称与WAL测试通过。见[检查点](acceptance/storage_s4_catalog_names.json)。
+
+下一步为步骤3原生catalog/Schema/Table owner与StorageExtension注册，补SQL attach/ddl/scan RED。尚未宣称SQL catalog或ATTACH可用。复用既有Catch bundle和runner，不迁旧数据、工具，不执行full/sanitizer。H=1使用本地版本/范围；未来H>1可序列化相同ID、snapshot及范围，当前不把owner指针用作节点间合同，不宣称分布式运行验收。

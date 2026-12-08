@@ -164,6 +164,14 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			batch.DeleteRecord(key);
 		}
 	}
+	for (const auto &entry : core.finished.catalog_names) {
+		if (entry.second) {
+			batch.PutRecord(entry.first, Number(*entry.second));
+		} else {
+			batch.DeleteRecord(entry.first);
+		}
+	}
+
 	for (const auto &entry : core.finished.deltas) {
 		batch.PutRecord(entry.first, entry.second->record.View());
 		batch.AddStamp(true, 59, PublicationField::COMMIT);

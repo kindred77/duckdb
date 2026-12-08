@@ -4,6 +4,162 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Storage catalog enumeration remains bounded while point lookup avoids unrelated names",
+          "[rocks_catalog_names]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_metadata_bytes = 2048;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("catalog-name-scale"), 1,
+	                     options);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	const auto schema = transaction->AllocateObjectId();
+	transaction->SetCatalogRecord(schema, string("schema"));
+	transaction->SetCatalogName(0, "main", schema);
+	ObjectId last = 0;
+	for (idx_t index = 0; index < 100; ++index) {
+		last = transaction->AllocateObjectId();
+		transaction->SetCatalogRecord(last, string("entry"));
+		transaction->SetCatalogName(schema, Identifier("table_" + std::to_string(index)), last);
+	}
+	transaction->FinishStatement();
+	REQUIRE_THROWS(transaction->CatalogObjects(schema));
+	REQUIRE(transaction->CatalogName(schema, "TABLE_99") == last);
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->CatalogName(schema, "TABLE_99") == last);
+	REQUIRE(snapshot->CatalogObjects(0) == vector<ObjectId> {schema});
+	const auto baseline = manager.GetUsedMemory();
+	REQUIRE_THROWS(snapshot->CatalogObjects(schema));
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE(snapshot->CatalogName(schema, "TABLE_99") == last);
+}
+
+TEST_CASE("Storage catalog names share record publication snapshots and native identifier semantics",
+          "[rocks_catalog_names]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("catalog-names");
+	ObjectId schema, first, second;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		auto old = domain.CaptureSnapshot();
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		schema = transaction->AllocateObjectId();
+		first = transaction->AllocateObjectId();
+		second = transaction->CreateTable(Definition());
+		REQUIRE(schema != first);
+		REQUIRE(first != second);
+		transaction->SetCatalogRecord(schema, string("schema original Main"));
+		transaction->SetCatalogRecord(first, string("object original Mixed"));
+		transaction->SetCatalogRecord(second, string("table record"));
+		transaction->SetCatalogName(0, "Main", schema);
+		transaction->SetCatalogName(schema, "Mixed", first);
+		transaction->SetCatalogName(schema, Identifier(string("\xc3\x84")), second);
+		transaction->SetCatalogName(schema, Identifier(string("\xc3\xa4")), first);
+		REQUIRE_FALSE(transaction->CatalogName(0, "MAIN").has_value());
+		REQUIRE(transaction->CatalogObjects(schema).empty());
+		transaction->FinishStatement();
+		REQUIRE(transaction->CatalogName(0, "mAiN") == schema);
+		REQUIRE(transaction->CatalogName(schema, "mIXED") == first);
+		REQUIRE(transaction->CatalogName(schema, Identifier(string("\xc3\x84"))) == second);
+		REQUIRE(transaction->CatalogName(schema, Identifier(string("\xc3\xa4"))) == first);
+		REQUIRE_FALSE(transaction->CatalogName(second, "Mixed").has_value());
+		REQUIRE(transaction->CatalogObjects(schema).size() == 3);
+		REQUIRE(old->CatalogObjects(0).empty());
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		REQUIRE(old->CatalogObjects(0).empty());
+		auto before_drop = domain.CaptureSnapshot();
+		REQUIRE(before_drop->CatalogName(schema, "MIXED") == first);
+		auto dropping = domain.Begin();
+		dropping->BeginStatement();
+		dropping->SetCatalogName(schema, "Mixed", std::nullopt);
+		dropping->SetCatalogName(schema, "Renamed", first);
+		dropping->SetCatalogRecord(first, string("renamed payload"));
+		dropping->FinishStatement();
+		REQUIRE_FALSE(dropping->CatalogName(schema, "Mixed").has_value());
+		REQUIRE(dropping->CatalogName(schema, "RENAMED") == first);
+		REQUIRE(dropping->CatalogObjects(schema).size() == 3);
+		REQUIRE(Commit(*dropping).state == CommitState::COMMITTED);
+		REQUIRE(before_drop->CatalogName(schema, "mixed") == first);
+		REQUIRE(before_drop->CatalogRecord(first) == string("object original Mixed"));
+	}
+	StorageDomain reopened(fs, manager, root, 1);
+	auto snapshot = reopened.CaptureSnapshot();
+	REQUIRE(snapshot->CatalogName(0, "MAIN") == schema);
+	REQUIRE_FALSE(snapshot->CatalogName(schema, "Mixed").has_value());
+	REQUIRE(snapshot->CatalogName(schema, "renamed") == first);
+	REQUIRE(snapshot->CatalogRecord(first) == string("renamed payload"));
+	REQUIRE(snapshot->Table(second).table_id == second);
+	auto transaction = reopened.Begin();
+	transaction->BeginStatement();
+	REQUIRE(transaction->AllocateObjectId() > second);
+	transaction->Rollback();
+}
+
+TEST_CASE("Storage catalog name conflicts and rollback use the existing schema fence", "[rocks_catalog_names]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("catalog-name-conflict"), 1);
+	auto a = domain.Begin();
+	auto b = domain.Begin();
+	for (auto transaction : {a.get(), b.get()}) {
+		transaction->BeginStatement();
+		const auto object = transaction->AllocateObjectId();
+		transaction->SetCatalogRecord(object, string("same batch"));
+		transaction->SetCatalogName(0, "Concurrent", object);
+		transaction->FinishStatement();
+	}
+	auto prepared_b = b->PrepareCommit();
+	REQUIRE(Commit(*a).state == CommitState::COMMITTED);
+	REQUIRE(b->Commit(*prepared_b).state == CommitState::REJECTED);
+	const auto committed = domain.CaptureSnapshot()->CatalogName(0, "concurrent");
+	REQUIRE(committed.has_value());
+	auto duplicate = domain.Begin();
+	duplicate->BeginStatement();
+	const auto other = duplicate->AllocateObjectId();
+	duplicate->SetCatalogRecord(other, string("not committed"));
+	REQUIRE_THROWS(duplicate->SetCatalogName(0, "CONCURRENT", other));
+	REQUIRE_THROWS(duplicate->FinishStatement());
+	duplicate->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->CatalogName(0, "concurrent") == committed);
+	REQUIRE_FALSE(domain.CaptureSnapshot()->CatalogRecord(other).has_value());
+	auto rollback = domain.Begin();
+	rollback->BeginStatement();
+	rollback->SetCatalogName(0, "Concurrent", std::nullopt);
+	rollback->FinishStatement();
+	REQUIRE(rollback->CatalogObjects(0).empty());
+	rollback->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->CatalogName(0, "concurrent") == committed);
+}
+
+TEST_CASE("Storage catalog name limits reject invalid identities and unreadable keys", "[rocks_catalog_names]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_metadata_bytes = 2048;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("catalog-name-limits"), 1,
+	                     options);
+	for (const auto &name : {string(), string(2100, 'a'), string("bad\0name", 8)}) {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		const auto object = transaction->AllocateObjectId();
+		transaction->SetCatalogRecord(object, string("unpublished"));
+		REQUIRE_THROWS(transaction->SetCatalogName(0, Identifier(name), object));
+		REQUIRE_THROWS(transaction->FinishStatement());
+		transaction->Rollback();
+		REQUIRE_FALSE(domain.CaptureSnapshot()->CatalogRecord(object).has_value());
+	}
+	auto invalid = domain.Begin();
+	invalid->BeginStatement();
+	REQUIRE_THROWS(invalid->SetCatalogName(0, "missing", ObjectId(1)));
+	invalid->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->CatalogObjects(0).empty());
+}
+
 TEST_CASE("Storage rejects a Base manifest that would exceed the decoded snapshot metadata budget",
           "[rocks_transaction][rocks_metadata_scale]") {
 	DuckDB db(nullptr);

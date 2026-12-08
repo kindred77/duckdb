@@ -66,6 +66,8 @@ PK key为PrimaryKey namespace后接规范EncodedPrimaryKey；其value保存完�
 
 ## 快照、提交与未来扩展
 
+S4本地catalog名称索引：使用CATALOG namespace完整31字节前缀，随后tag `N`、u64 BE parent对象ID（共40字节固定前缀）及非空、无NUL的折叠名称。parent=0为schema根名称空间，其余为schema对象ID；UINT64_MAX保留。名称逐字节调用原生StringUtil::CharacterToLower，语义与Identifier一致，只折叠ASCII，不改UTF-8字节；原始名称保存在同批对象记录的原生CreateInfo中。value为现有Number编码的正、非保留ObjectId（8字节），对象payload仍在`C + ObjectId`记录；不将名称hash当身份。`N`与`C`、表结构、Delta/manifest和收据经同一WriteBatch发布，沿用schema版本冲突检查和同native snapshot。枚举仅扫描parent范围，与已完成语句overlay有序合并，ID容量受预算限制；不全库加载对象payload。未完成语句公开读取不可见，内部绑定可检查pending集合；SQL DDL负责对象类型、父子结构及DROP依赖策略，低层索引不新增SQL语义。新schema对象复用持久O号段，和CreateTable/Base对象共用发号；rollback允许消耗ID，重开不复用已预留号段。
+
 `SnapshotDescriptor{CatalogId, SchemaVersion, ManifestVersion, CommitVersion}`为可序列化值合同，manifest/commit可为0代表初始空状态；没有进程地址或本地绝对路径。运行时StorageSnapshot另外持RocksDB native snapshot和文件租约，同一次native snapshot读取descriptor/manifest/Delta。描述值不能替代运行时pin，也不能任意重新打开后宣称历史仍在。
 
 同提交内先按statement ordinal、再按piece/操作顺序裁决；先选snapshot可见commit，再选该提交内最终操作，不把物理iterator顺序误当SQL语义。每语句固定前语句overlay，当前sink写入不能反馈本语句扫描。

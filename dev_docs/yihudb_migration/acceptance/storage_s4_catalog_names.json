@@ -1,0 +1,87 @@
+{
+  "date": "2026-12-09",
+  "status": "S4_internal_catalog_names_checkpoint_SQL_not_registered",
+  "validated_parent": "87498f3075bd2be8ad9cc6a4cd56fa7b55b6c4be",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 14.39950959989801
+  },
+  "tests": {
+    "s4-catalog-names-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_catalog_names]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "s4-catalog-names-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_catalog_names]",
+        "[rocks_metadata]",
+        "[rocks_metadata_scale]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_native_transaction]",
+        "[rocks_wal_fault]",
+        "[rocks_zero_projection]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "s4-catalog-names-final": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_catalog_names]",
+        "[rocks_wal_fault]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    }
+  },
+  "counts": {
+    "red_failed": 3,
+    "green_related_passed": 39,
+    "final_name_and_wal_passed": 6,
+    "skipped": 0
+  },
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "d0f3d72bc5fa2fad7b3b08cdd0a6521e64ecf36a8dc2434e2d4b1d0955cc50ef",
+    "extension/rocksdb/storage/catalog_names.hpp": "2ab02a629c11df80af8aa21db4c352776314f8d747ea162bdafef26f215273dd",
+    "extension/rocksdb/storage/storage_domain.cpp": "9d72852a99ec1641e1e934551cc20d4363b30cabdb230d5ed66ad697c276f3ec",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "09f65f95b23d1542ef9163c926db59df7f706d82d89d8d5081c5305c276a4c3b",
+    "extension/rocksdb/storage/prepared_batch.hpp": "fc179ddcbf7f1b8cbca308af03a4bc6e1607307b4890b8d77bbf22d22574bcd6",
+    "test/rocksdb/test_domain_metadata.cpp": "e4e72d3dfb67d958db4fccef8f30318c50abf15fa41d05e13ef2977416211799",
+    "test/rocksdb/test_wal_faults.cpp": "59083c48fdc54b887018377727315e3b1e915c2828608632ff03e842544d1e6d"
+  },
+  "binary_sha256": "c1ea0b5d998f1b44b97553848621b120e1be19d8f5126df38865d1865c63e3cb",
+  "scope": [
+    "Same native snapshot and WriteBatch for names records table metadata and receipts",
+    "Native ASCII identifier semantics and distinct UTF8 names",
+    "Pending hidden, finished statement visible, old snapshots and rollback",
+    "Concurrent DDL schema conflict and duplicate names",
+    "Stable shared O object ID reservation after reopen",
+    "100 names bounded enumeration with point lookup available",
+    "Real before-append and after-durable-sync IOStatus/reopen evidence; not process crash or hardware power loss"
+  ],
+  "remaining": [
+    "Native Catalog/Schema/Table lifetime and SQL registration",
+    "SQL ATTACH/DDL/scan acceptance",
+    "S5 DML",
+    "S6 compaction/GC/resource/backpressure/process crash",
+    "S7 parallel and performance"
+  ]
+}
