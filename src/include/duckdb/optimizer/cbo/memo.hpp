@@ -5,6 +5,7 @@
 #include <functional>
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/optimizer/cbo/properties.hpp"
 
 namespace duckdb {
 
@@ -14,6 +15,20 @@ struct GroupId : public TypedIndex<GroupId> {
 
 struct GroupExpressionId : public TypedIndex<GroupExpressionId> {
 	using TypedIndex::TypedIndex;
+};
+
+struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
+	using TypedIndex::TypedIndex;
+};
+
+//! An implementation template, independent of estimated costs and frozen construction recipes.
+struct PhysicalExpressionDescriptor {
+	GroupExpressionId origin;
+	PhysicalOperatorId implementation;
+	idx_t implementation_version = 0;
+	bool enforcer = false;
+	OrderSpec order;
+	idx_t memo_version = 0;
 };
 
 struct MemoInsertion {
@@ -45,6 +60,8 @@ public:
 	Memo &operator=(const Memo &) = delete;
 	Memo(Memo &&) = delete;
 	Memo &operator=(Memo &&) = delete;
+	optional<MemoInsertion> InsertPhysicalExpression(PhysicalExpressionDescriptor physical, vector<GroupId> children,
+	                                                 const std::function<bool()> &permit_insert = {});
 	GroupId InsertLogicalPlan(unique_ptr<LogicalOperator> plan);
 	MemoInsertion InsertGroupExpression(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children);
 	MemoInsertion InsertEquivalentExpression(GroupId target, unique_ptr<NativeOperatorSnapshot> snapshot,
@@ -70,6 +87,9 @@ public:
 	unique_ptr<LogicalOperator> ExtractLogicalPlan(GroupExpressionId expression, Binder &binder,
 	                                               SearchBudget &budget) const;
 	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
+	vector<GroupExpressionId> GetLogicalGroupExpressions(GroupId group) const;
+	bool IsLogicalExpression(GroupExpressionId expression) const;
+	const PhysicalExpressionDescriptor &GetPhysicalExpression(GroupExpressionId expression) const;
 	GroupExpressionId GetRepresentativeExpressionId(GroupId group) const;
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
@@ -99,13 +119,15 @@ private:
 	struct GroupExpression {
 		GroupId group;
 		unique_ptr<NativeOperatorSnapshot> snapshot;
+		unique_ptr<const PhysicalExpressionDescriptor> physical;
 		vector<GroupId> children;
-		idx_t occurrence;
+		idx_t occurrence = 0;
 		GroupExpressionId partitioned_cover_source;
 		GroupExpressionId top_key_cover_source;
 		idx_t top_key_cover_occurrence = 0;
 		optional<NativePartitionEstimate> partition_estimate;
 	};
+	const GroupExpression &GetExpression(GroupExpressionId expression) const;
 	GroupId InsertLogicalPlanInternal(unique_ptr<LogicalOperator> plan, idx_t depth);
 	MemoInsertion InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
 	                                            GroupExpressionId scan_source = GroupExpressionId(),
@@ -140,6 +162,8 @@ private:
 	idx_t maximum_nodes;
 	idx_t binding_epoch = 0;
 	idx_t version = 0;
+	idx_t physical_expression_count = 0;
+	unordered_map<hash_t, vector<GroupExpressionId>> physical_index;
 };
 
 } // namespace duckdb

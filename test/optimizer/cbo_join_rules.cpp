@@ -88,13 +88,13 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 	Optimizer optimizer(*planner.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(plan));
-	auto original = memo.GetGroupExpressions(root)[0];
+	auto original = memo.GetLogicalGroupExpressions(root)[0];
 	NativeRuleRegistry registry;
 	RegisterNativeJoinRules(registry);
 	SearchBudget budget(*con.context, 300000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	auto alternatives = memo.GetGroupExpressions(root);
+	auto alternatives = memo.GetLogicalGroupExpressions(root);
 	REQUIRE(alternatives.size() >= 4);
 	REQUIRE(alternatives[0] == original);
 	if (compound) {
@@ -106,6 +106,9 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 	}
 	idx_t scans = 0;
 	for (idx_t e = 0; e < memo.GetExpressionCount(); e++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(e))) {
+			continue;
+		}
 		scans += memo.GetOperatorSnapshot(GroupExpressionId(e)).GetOperator().type == LogicalOperatorType::LOGICAL_GET;
 	}
 	REQUIRE(scans == 3);
@@ -169,7 +172,7 @@ TEST_CASE("CBO join generation preserves outer joins and respects disabled optio
 	SearchBudget budget(*con.context, disabled ? 0 : 1000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(search.GetCandidateRecords().empty());
 	con.Rollback();
 }
@@ -191,7 +194,7 @@ TEST_CASE("CBO join enumeration keeps budget exhaustion distinct from query canc
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::BUDGET_EXHAUSTED);
 	REQUIRE(memo.GetVersion() == version);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	con.Interrupt();
 	REQUIRE_THROWS_WITH(search.Explore(), Catch::Contains("Interrupted!"));
 	con.Rollback();

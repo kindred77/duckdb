@@ -51,3 +51,22 @@ A1 的基础边界和服务合同已具备，后续进入 A2 的统一物理 Mem
 `NativePhysicalCandidateProvider::State::Register` 的当前 recipe key 包含逻辑表达式、Memo 版本、实现、顺序和估计基数；Window/Sample 的 finalize 还可能按选定子方案产生新 recipe ID。因此现有 `ImplementationId` 是固定构造配方身份，不能直接当作 GPORCA 物理 group expression 的语义身份，也不能将其 `estimated_cardinality` 放入物理 Memo 的等价键。
 
 A2 必须区分“逻辑来源＋物理实现/策略＋子组＋必要属性参数”的物理表达式与 A3 按请求及选定子 cost contexts 冻结的构造配方。原生 provider 可继续提供实现服务，物理表达式及其生命周期归 Memo。物理插入和 enforcer 的 late insertion 不能把未改变的逻辑统计输入误判为查询变更；逻辑版本、实现闭包和待优化表达式游标须协同调整。这些是读取当前代码得到的接口约束，不是已经实现的新 API。
+
+## A2.1：统一物理表达式存储与搜索接入（切片已验证）
+
+首个运行回归在原实现上实际失败：native search 返回了胜者，但 root group 的表达式数仍为 1，没有物理表达式。见 [RED](acceptance/artifacts/alignment/a2_physical_memo_v1/red/tests_result.json)。测试使用已有 API 观察实际搜索结果，不以缺失类型或编译错误代替这一缺口。
+
+本切片合同：
+
+- `PhysicalOperatorId` 标识 provider 登记的实现/策略模板，与冻结配方 `ImplementationId` 区分。原生 provider 为实现及普通/ordered-streaming 策略分配模板身份；所有 recipe 存储统一经 `StoreRecipe` 保存对应模板 ID，移除重复的容量检查。
+- Memo 的同一个 GroupExpression 存储保存逻辑 snapshot 或独占的不可变 `PhysicalExpressionDescriptor`。物理键包含逻辑来源、模板/登记版本、子组、enforcer 与必要顺序参数；逻辑 epoch 作为有效性边界。估计行数、成本和最终 recipe ID 不进入物理表达式键。
+- `InsertPhysicalExpression(...) -> optional<MemoInsertion>` 在共享 permit 下完成校验、去重与插入；预算拒绝/中断不留下半个表达式。物理插入不改变逻辑统计版本；逻辑插入/合并后旧物理模板失效，ID 不复用。逻辑和物理表达式的节点上限分别保持有界。
+- `GetGroupExpressions` 返回组内有效的两类表达式，`GetLogicalGroupExpressions` 明确服务于逻辑匹配和 provider 的逻辑输入枚举。原有只读快照访问拒绝物理表达式，目录/逻辑图遍历显式跳过物理节点，避免 enforcer 的自边进入逻辑环检查。
+- SearchEngine 使用可修改 Memo 的借用，在 mandatory incumbent 和可选候选进入评估前登记物理表达式。子请求从已登记表达式读取子组；BestPlan 记录实际物理表达式 ID。最终抽取核对该模板的来源、实现、版本、顺序、enforcer 和子组与选中配方一致。
+- 直接 Memo 回归覆盖逻辑/物理分离访问、去重、逻辑变化失效、预算/中断原子性和容量；框架回归覆盖不同请求产生不同 finalized recipe/cost 时仍共享同一个物理模板；已有逻辑测试显式保留其逻辑遍历范围。
+
+首轮 23 步构建通过，5 项定向和完整 CBO 438 项通过。随后补充回归证明：只检查逻辑版本会漏掉匹配回调内的物理插入，实际 RED 为 0 通过/1 失败，见 `matcher_red/`。修正为同时捕获逻辑版本及表达式数，既保持统计 epoch 稳定，又拒绝逻辑或物理图改写；仍然允许不改变表达式集合的内部只读缓存填充。
+
+最终 7 步构建通过，43 项物理 Memo/匹配/调度定向通过，完整 `[cbo]` 439 项通过、0 失败、0 跳过，86 秒。56 个源码/测试文件及 7 个明确运行输入在最终构建/测试批次内身份相同，原先未提交的工作未混入本切片。见 [结果](acceptance/artifacts/alignment/a2_physical_memo_v1/result.json)。没有运行完整默认或所有产品门，不把本批外推为完整 A2–A4 验收。
+
+本切片还没有关闭 A2：Group 的表达式列表/状态、来源 xform 和可恢复 Binding，以及 A3 的优化/成本上下文归属，仍需后续迁移。provider 当前仍负责按请求生成定价描述；A4 接入完整 implementation/group jobs 后移除旧枚举编排，不以物理记录已经入 Memo 宣称原流程已经对齐。

@@ -50,6 +50,7 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/profiler/profiler_print_format.hpp"
 
+#include <algorithm>
 #include <type_traits>
 
 using namespace duckdb;
@@ -63,6 +64,80 @@ static_assert(!std::is_copy_constructible<NativeOperatorSnapshot>::value &&
                   !std::is_move_constructible<NativeOperatorSnapshot>::value &&
                   !std::is_move_assignable<NativeOperatorSnapshot>::value,
               "Published native snapshots must retain stable addresses and exclusive ownership");
+
+TEST_CASE("CBO Memo interns physical templates separately from logical snapshots", "[cbo][cbo_physical_memo]") {
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto version = memo.GetVersion();
+	PhysicalExpressionDescriptor definition;
+	definition.origin = source;
+	definition.implementation = PhysicalOperatorId(17);
+	definition.implementation_version = 8;
+	auto first = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(first);
+	REQUIRE(first->group == root);
+	REQUIRE(first->expression != source);
+	REQUIRE_FALSE(memo.IsLogicalExpression(first->expression));
+	REQUIRE(memo.GetGroupExpressions(root).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(root) == vector<GroupExpressionId> {source});
+	REQUIRE(memo.GetChildGroups(first->expression).empty());
+	REQUIRE(memo.GetPhysicalExpression(first->expression).implementation == PhysicalOperatorId(17));
+	REQUIRE(memo.GetPhysicalExpression(first->expression).memo_version == version);
+	REQUIRE_THROWS_WITH(memo.GetOperatorSnapshot(first->expression), Catch::Contains("no logical operator snapshot"));
+	auto duplicate = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(duplicate);
+	REQUIRE(duplicate->expression == first->expression);
+	REQUIRE(memo.GetExpressionCount() == 2);
+	definition.implementation = PhysicalOperatorId(18);
+	auto alternate = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(alternate);
+	REQUIRE(alternate->expression != first->expression);
+	REQUIRE(memo.GetVersion() == version);
+}
+
+TEST_CASE("CBO Memo invalidates physical templates after logical changes", "[cbo][cbo_physical_memo]") {
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	PhysicalExpressionDescriptor definition;
+	definition.origin = memo.GetRepresentativeExpressionId(root);
+	definition.implementation = PhysicalOperatorId(1);
+	auto first = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(first);
+	auto version = memo.GetVersion();
+	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(99)));
+	REQUIRE(memo.GetVersion() != version);
+	REQUIRE_THROWS_WITH(memo.GetPhysicalExpression(first->expression), Catch::Contains("Stale physical Memo"));
+	auto replacement = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(replacement);
+	REQUIRE(replacement->expression != first->expression);
+	auto expressions = memo.GetGroupExpressions(root);
+	REQUIRE(std::find(expressions.begin(), expressions.end(), first->expression) == expressions.end());
+	REQUIRE(std::find(expressions.begin(), expressions.end(), replacement->expression) != expressions.end());
+}
+
+TEST_CASE("CBO Memo physical insertion is bounded and atomic under a shared permit", "[cbo][cbo_physical_memo]") {
+	Memo memo(1000, 1);
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	PhysicalExpressionDescriptor definition;
+	definition.origin = memo.GetRepresentativeExpressionId(root);
+	definition.implementation = PhysicalOperatorId(1);
+	definition.enforcer = true;
+	for (idx_t allowance = 0; allowance < 3; allowance++) {
+		idx_t used = 0;
+		REQUIRE_FALSE(memo.InsertPhysicalExpression(definition, {root}, [&]() { return used++ < allowance; }));
+		REQUIRE(memo.GetExpressionCount() == 1);
+	}
+	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(definition, {root}, []() -> bool { throw InterruptException(); }),
+	                    Catch::Contains("Interrupted!"));
+	REQUIRE(memo.GetExpressionCount() == 1);
+	auto first = memo.InsertPhysicalExpression(definition, {root});
+	REQUIRE(first);
+	REQUIRE(memo.GetChildGroups(first->expression) == vector<GroupId> {root});
+	definition.implementation = PhysicalOperatorId(2);
+	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(definition, {}), Catch::Contains("physical expression limit"));
+	REQUIRE(memo.GetExpressionCount() == 2);
+}
 
 TEST_CASE("CBO Memo executable exports own independent bindings and preserve layout caches", "[cbo][cbo_memo_export]") {
 	DuckDB db(nullptr);
@@ -175,6 +250,9 @@ TEST_CASE("CBO repeatable sampled range covers preserve the sampled row set", "[
 	SearchBudget export_budget(*con.context, 0);
 	GroupExpressionId source;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto id = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_ORDER_BY) {
 			source = id;
@@ -224,6 +302,9 @@ TEST_CASE("CBO range partition cover preserves ordered bags and null placement",
 			memo.InsertLogicalPlan(std::move(planner.plan));
 			GroupExpressionId source;
 			for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+				if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+					continue;
+				}
 				if (memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator().type ==
 				    LogicalOperatorType::LOGICAL_ORDER_BY) {
 					source = GroupExpressionId(i);
@@ -652,7 +733,7 @@ TEST_CASE("CBO Memo returns stable expression IDs from insertion", "[cbo]") {
 	auto repeated = memo.InsertGroupExpression(std::move(other.snapshot), {child});
 	REQUIRE(first.group == repeated.group);
 	REQUIRE(first.expression == repeated.expression);
-	REQUIRE(memo.GetGroupExpressions(first.group) == vector<GroupExpressionId> {first.expression});
+	REQUIRE(memo.GetLogicalGroupExpressions(first.group) == vector<GroupExpressionId> {first.expression});
 	REQUIRE(memo.GetOperatorSnapshot(first.expression).GetOutputBindings()[0] ==
 	        ColumnBinding(TableIndex(1), ProjectionIndex(0)));
 	REQUIRE(memo.GetChildGroups(first.expression) == vector<GroupId> {child});
@@ -719,7 +800,7 @@ TEST_CASE("CBO Memo keeps IDs valid through allocations and rejected merges", "[
 	for (idx_t i = 1; i <= 128; i++) {
 		auto group = memo.InsertLogicalPlan(MemoConstant(i, 42));
 		groups.push_back(group);
-		ids.push_back(memo.GetGroupExpressions(group)[0]);
+		ids.push_back(memo.GetLogicalGroupExpressions(group)[0]);
 	}
 	auto version = memo.GetVersion();
 	REQUIRE_THROWS(memo.MergeGroups(groups[0], groups[1], {1}));
@@ -728,7 +809,7 @@ TEST_CASE("CBO Memo keeps IDs valid through allocations and rejected merges", "[
 	for (idx_t i = 1; i < groups.size(); i++) {
 		memo.MergeGroups(groups[0], groups[i]);
 	}
-	auto expressions = memo.GetGroupExpressions(groups[0]);
+	auto expressions = memo.GetLogicalGroupExpressions(groups[0]);
 	for (idx_t i = 0; i < groups.size(); i++) {
 		REQUIRE(memo.ResolveGroup(groups[i]) == memo.ResolveGroup(groups[0]));
 		REQUIRE(std::find(expressions.begin(), expressions.end(), ids[i]) != expressions.end());
@@ -1027,7 +1108,7 @@ TEST_CASE("CBO registered scan variants preserve lineage without merging indepen
 	NativeCandidatePlan variant;
 	variant.AddScanExpression(NativeOperatorSnapshot::CaptureOperator(std::move(copy)).snapshot, source);
 	REQUIRE(memo.InsertEquivalentPlan(group, std::move(variant)));
-	REQUIRE(memo.GetGroupExpressions(group).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(group).size() == 2);
 	auto independent = memo.InsertLogicalPlan(MemoScan(1));
 	REQUIRE_THROWS_WITH(memo.MergeGroups(group, independent), Catch::Contains("evaluation occurrences"));
 	REQUIRE(memo.ResolveGroup(group) != memo.ResolveGroup(independent));
@@ -1049,7 +1130,7 @@ TEST_CASE("CBO registered scan variants preserve lineage without merging indepen
 	NativeCandidatePlan pruned;
 	pruned.AddEmptyScanExpression(NativeOperatorSnapshot::CaptureOperator(std::move(empty)).snapshot, source);
 	REQUIRE(memo.InsertEquivalentPlan(group, std::move(pruned)));
-	REQUIRE(memo.GetGroupExpressions(group).size() == 3);
+	REQUIRE(memo.GetLogicalGroupExpressions(group).size() == 3);
 	REQUIRE(memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>().parameters.empty());
 }
 

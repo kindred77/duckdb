@@ -66,6 +66,33 @@
 
 using namespace duckdb;
 
+TEST_CASE("CBO native search places physical expressions in the owning Memo group", "[cbo][cbo_physical_memo]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto logical_count = memo.GetGroupExpressions(root).size();
+	auto version = memo.GetVersion();
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto statistics_version = statistics.GetVersion();
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, RequiredProperties());
+	REQUIRE(result.best);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(memo.GetGroupExpressions(root).size() > logical_count);
+	REQUIRE(result.best->physical_expression.IsValid());
+	auto &physical = memo.GetPhysicalExpression(result.best->physical_expression);
+	REQUIRE(physical.origin == result.best->expression);
+	REQUIRE(physical.implementation == provider.GetRecipe(result.best->implementation).physical_operator);
+	REQUIRE(memo.GetChildGroups(result.best->physical_expression).empty());
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(statistics.GetVersion() == statistics_version);
+	con.Rollback();
+}
+
 namespace {
 GroupId BindCandidateQuery(Connection &con, Memo &memo, const string &sql) {
 	Parser parser(*con.context);
@@ -77,6 +104,9 @@ GroupId BindCandidateQuery(Connection &con, Memo &memo, const string &sql) {
 
 GroupId FindCandidateJoin(const Memo &memo) {
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto expression = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			return memo.GetExpressionGroup(expression);
@@ -686,6 +716,9 @@ TEST_CASE("CBO native aggregate profiles size declared state without constructin
 		                           : "SELECT sum(v),count(*) FROM cp_aggregate");
 		GroupId group;
 		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+				continue;
+			}
 			auto expression = GroupExpressionId(i);
 			if (memo.GetOperatorSnapshot(expression).GetOperator().type ==
 			    LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -743,6 +776,9 @@ TEST_CASE("CBO hash aggregate costs use native tuple and source memory facts", "
 	BindCandidateQuery(con, memo, "SELECT i,recurring,count(*) FROM cp_aggregate_memory GROUP BY i,recurring");
 	GroupId group;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto expression = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(expression).GetOperator().type ==
 		    LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -837,6 +873,9 @@ TEST_CASE("CBO perfect hash recipe freezes native range statistics without chang
 	BindCandidateQuery(con, memo, "SELECT sum(v),k FROM (SELECT v,k FROM cp_perfect) p GROUP BY k");
 	GroupExpressionId aggregate_id;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto id = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			aggregate_id = id;
@@ -1420,6 +1459,9 @@ TEST_CASE("CBO ordered aggregates freeze their actual wrapper state", "[cbo][cbo
 	BindCandidateQuery(con, memo, "SELECT k,first(v ORDER BY v) FROM cp_ordered_memory GROUP BY k");
 	GroupExpressionId aggregate_expression;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto expression = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(expression).GetOperator().type ==
 		    LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {

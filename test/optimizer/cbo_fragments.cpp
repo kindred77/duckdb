@@ -94,7 +94,7 @@ TEST_CASE("CBO owned fragments copy only explicit bindings and reuse leaf groups
 	REQUIRE(plan->GetExpressionCount() == 1);
 	NativeCandidateSink sink(memo, budget);
 	REQUIRE(sink.InsertPlanCandidate(RuleId(0), bindings[0].expression, root, std::move(*plan)));
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(memo.GetGroupCount() == 2);
 	REQUIRE(memo.GetOperatorSnapshot(bindings[0].expression)
 	            .GetOperator()
@@ -313,6 +313,9 @@ TEST_CASE("CBO repeated multirow groups preserve independent cross product colum
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	bool merged = false;
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto id = GroupExpressionId(i);
 		if (memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 			continue;

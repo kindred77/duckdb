@@ -61,17 +61,20 @@ TEST_CASE("CBO registered aggregate alternatives converge and execute with origi
 	Optimizer optimizer(*input.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(input.plan));
-	auto original = memo.GetGroupExpressions(root)[0];
+	auto original = memo.GetLogicalGroupExpressions(root)[0];
 	NativeRuleRegistry registry;
 	RegisterNativeAggregateRules(registry);
 	SearchBudget budget(*con.context, 20000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 2);
-	REQUIRE(memo.GetGroupExpressions(root)[0] == original);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(root)[0] == original);
 	REQUIRE(search.GetCandidateRecords().size() == 1);
 	idx_t scans = 0;
 	for (idx_t e = 0; e < memo.GetExpressionCount(); e++) {
+		if (!memo.IsLogicalExpression(GroupExpressionId(e))) {
+			continue;
+		}
 		scans += memo.GetOperatorSnapshot(GroupExpressionId(e)).GetOperator().type == LogicalOperatorType::LOGICAL_GET;
 	}
 	REQUIRE(scans == 2);
@@ -116,7 +119,7 @@ TEST_CASE("CBO registered aggregates preserve semantic barriers", "[cbo][cbo_nat
 		SearchBudget budget(*con.context, 20000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-		REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 		REQUIRE(search.GetCandidateRecords().empty());
 	}
 	con.Rollback();
@@ -138,7 +141,7 @@ TEST_CASE("CBO registered aggregate generation obeys native disabled options at 
 	SearchBudget budget(*con.context, 0);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(search.GetCandidateRecords().empty());
 	REQUIRE(budget.GetConsumedWork() == 0);
 	con.Rollback();
@@ -162,7 +165,7 @@ TEST_CASE("CBO aggregate rules preserve correlated expression scope", "[cbo][cbo
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
 	REQUIRE(search.GetCandidateRecords().empty());
-	REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	auto copy = memo.CopyRepresentativePlan(root);
 	REQUIRE(copy->expressions[0]
 	            ->Cast<BoundAggregateExpression>()
@@ -415,7 +418,7 @@ TEST_CASE("CBO row-number rules converge and respect disabled policy and zero wo
 	auto result = search.Explore();
 	REQUIRE(result == (mode == 2 ? SchedulerResult::BUDGET_EXHAUSTED : SchedulerResult::COMPLETED));
 	REQUIRE(search.GetCandidateRecords().size() == (mode == 0 ? 1 : 0));
-	REQUIRE(memo.GetGroupExpressions(root).size() == (mode == 0 ? 2 : 1));
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == (mode == 0 ? 2 : 1));
 	if (mode == 0) {
 		auto version = memo.GetVersion();
 		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);

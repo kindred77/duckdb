@@ -448,8 +448,8 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 			throw InvalidInputException("Native scan candidate has an invalid source expression");
 		}
 		const auto &source = *expressions[scan_source.index];
-		if (source.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET || !source.children.empty() ||
-		    !source.occurrence) {
+		if (!source.snapshot || source.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
+		    !source.children.empty() || !source.occurrence) {
 			throw InvalidInputException("Native scan candidate source is not a leaf scan");
 		}
 		const auto &original = source.snapshot->GetOperator().Cast<LogicalGet>();
@@ -1038,7 +1038,7 @@ bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, id
 	}
 	visited[from.index] = true;
 	for (auto &expression : expressions) {
-		if (ResolveGroup(expression->group) != from) {
+		if (!expression->snapshot || ResolveGroup(expression->group) != from) {
 			continue;
 		}
 		for (auto child : expression->children) {
@@ -1300,6 +1300,9 @@ void Memo::RebuildExpressionIndex() {
 		unordered_map<hash_t, vector<GroupExpressionId>> rebuilt;
 		bool merged = false;
 		for (idx_t i = 0; i < expressions.size() && !merged; i++) {
+			if (!expressions[i]->snapshot) {
+				continue;
+			}
 			auto hash = HashGroupExpression(*expressions[i]);
 			auto &bucket = rebuilt[hash];
 			for (auto other : bucket) {
@@ -1366,32 +1369,142 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 	version++;
 }
 
+optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescriptor physical, vector<GroupId> children,
+                                                       const std::function<bool()> &permit_insert) {
+	GetOperatorSnapshot(physical.origin);
+	if (!physical.implementation.IsValid()) {
+		throw InternalException("Memo physical expression has no implementation template");
+	}
+	if (children.size() > maximum_nodes) {
+		throw InvalidInputException("Memo physical child limit exceeded");
+	}
+	auto permit = [&]() {
+		return !permit_insert || permit_insert();
+	};
+	if (!permit()) {
+		return nullopt;
+	}
+	auto group = ResolveGroup(GetExpressionGroup(physical.origin));
+	physical.memo_version = version;
+	RequiredProperties properties;
+	properties.order = physical.order;
+	properties.Validate(LocalTopology());
+	auto hash = CombineHash(Hash(physical.origin.index), Hash(physical.implementation.index));
+	hash = CombineHash(hash, Hash(physical.implementation_version));
+	hash = CombineHash(hash, Hash(version));
+	hash = CombineHash(hash, Hash(physical.enforcer));
+	for (auto child : children) {
+		if (!permit()) {
+			return nullopt;
+		}
+		ResolveGroup(child);
+		hash = CombineHash(hash, Hash(child.index));
+	}
+	for (auto &key : physical.order.keys) {
+		if (!permit()) {
+			return nullopt;
+		}
+		if (key.slot >= groups[group.index]->types.size()) {
+			throw InvalidInputException("Memo physical order refers to an invalid output slot");
+		}
+		hash = CombineHash(hash, Hash(key.slot));
+		hash = CombineHash(hash, Hash(static_cast<uint8_t>(key.direction)));
+		hash = CombineHash(hash, Hash(static_cast<uint8_t>(key.null_order)));
+		hash = CombineHash(hash, Hash(key.collation.c_str(), key.collation.size()));
+	}
+	if (!physical.order.keys.empty()) {
+		hash = CombineHash(hash, Hash(static_cast<uint8_t>(physical.order.scope)));
+	}
+	auto found = physical_index.find(hash);
+	if (found != physical_index.end()) {
+		for (auto id : found->second) {
+			if (!permit()) {
+				return nullopt;
+			}
+			auto &expression = GetExpression(id);
+			auto &other = *expression.physical;
+			if (other.origin == physical.origin && other.implementation == physical.implementation &&
+			    other.implementation_version == physical.implementation_version && other.memo_version == version &&
+			    other.enforcer == physical.enforcer && other.order == physical.order &&
+			    expression.children == children) {
+				return MemoInsertion {group, id};
+			}
+		}
+	}
+	if (physical_expression_count >= maximum_nodes) {
+		throw InvalidInputException("Memo physical expression limit exceeded");
+	}
+	if (!permit()) {
+		return nullopt;
+	}
+	auto expression = make_uniq<GroupExpression>();
+	expression->group = group;
+	expression->physical = make_uniq<PhysicalExpressionDescriptor>(std::move(physical));
+	expression->children = std::move(children);
+	auto id = GroupExpressionId(expressions.size());
+	expressions.reserve(expressions.size() + 1);
+	physical_index[hash].push_back(id);
+	expressions.push_back(std::move(expression));
+	physical_expression_count++;
+	return MemoInsertion {group, id};
+}
+
 vector<GroupExpressionId> Memo::GetGroupExpressions(GroupId group) const {
 	group = ResolveGroup(group);
 	vector<GroupExpressionId> result;
 	for (idx_t i = 0; i < expressions.size(); i++) {
-		if (ResolveGroup(expressions[i]->group) == group) {
+		if (ResolveGroup(expressions[i]->group) == group &&
+		    (!expressions[i]->physical || expressions[i]->physical->memo_version == version)) {
 			result.push_back(GroupExpressionId(i));
 		}
 	}
 	return result;
 }
 
-const NativeOperatorSnapshot &Memo::GetOperatorSnapshot(GroupExpressionId expression) const {
+vector<GroupExpressionId> Memo::GetLogicalGroupExpressions(GroupId group) const {
+	auto result = GetGroupExpressions(group);
+	result.erase(
+	    std::remove_if(result.begin(), result.end(), [&](GroupExpressionId id) { return !IsLogicalExpression(id); }),
+	    result.end());
+	return result;
+}
+
+const Memo::GroupExpression &Memo::GetExpression(GroupExpressionId expression) const {
 	if (!expression.IsValid() || expression.index >= expressions.size()) {
 		throw InternalException("Expression ID does not belong to this Memo");
 	}
-	return *expressions[expression.index]->snapshot;
+	return *expressions[expression.index];
+}
+
+bool Memo::IsLogicalExpression(GroupExpressionId expression) const {
+	return bool(GetExpression(expression).snapshot);
+}
+
+const PhysicalExpressionDescriptor &Memo::GetPhysicalExpression(GroupExpressionId expression) const {
+	auto &entry = GetExpression(expression);
+	if (!entry.physical) {
+		throw InternalException("Logical Memo expression has no physical descriptor");
+	}
+	if (entry.physical->memo_version != version) {
+		throw InternalException("Stale physical Memo expression");
+	}
+	return *entry.physical;
+}
+
+const NativeOperatorSnapshot &Memo::GetOperatorSnapshot(GroupExpressionId expression) const {
+	auto &entry = GetExpression(expression);
+	if (!entry.snapshot) {
+		throw InternalException("Physical Memo expression has no logical operator snapshot");
+	}
+	return *entry.snapshot;
 }
 
 const vector<GroupId> &Memo::GetChildGroups(GroupExpressionId expression) const {
-	GetOperatorSnapshot(expression);
-	return expressions[expression.index]->children;
+	return GetExpression(expression).children;
 }
 
 GroupId Memo::GetExpressionGroup(GroupExpressionId expression) const {
-	GetOperatorSnapshot(expression);
-	return expressions[expression.index]->group;
+	return GetExpression(expression).group;
 }
 
 idx_t Memo::GetGroupCount() const {

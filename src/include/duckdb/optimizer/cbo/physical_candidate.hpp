@@ -25,6 +25,7 @@ struct NativePhysicalCandidateRecipe {
 	shared_ptr<const NativeWindowRecipe> window_program;
 	shared_ptr<const NativeAggregateRecipe> aggregate_program;
 	shared_ptr<const NativeSampleRecipe> sample_program;
+	PhysicalOperatorId physical_operator;
 };
 
 //! Query-local fixed native implementations. Registration never constructs a physical operator.

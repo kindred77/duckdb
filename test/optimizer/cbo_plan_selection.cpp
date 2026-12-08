@@ -847,6 +847,9 @@ TEST_CASE("CBO fixed aggregate metadata survives provider lifetime under zero bu
 			if (aliases) {
 				GroupExpressionId original;
 				for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+						continue;
+					}
 					auto expression = GroupExpressionId(i);
 					auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 					if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.expressions.size() == 2 &&

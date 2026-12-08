@@ -1,0 +1,37 @@
+{
+  "scope": "A2.1 unified logical/physical expression store consumed by native search and extraction; not complete A2/A3/A4",
+  "base_commit": "9c9a76e264e",
+  "initial_red": {
+    "passed": 0,
+    "failed": 1,
+    "reason": "native search did not insert physical expressions in Memo"
+  },
+  "intermediate_green": {
+    "focused": 5,
+    "cbo": 438
+  },
+  "matcher_red": {
+    "passed": 0,
+    "failed": 1,
+    "reason": "logical-only version guard missed physical insertion during binding callback"
+  },
+  "final_green": {
+    "build_steps": 7,
+    "focused_passed": 43,
+    "cbo_passed": 439,
+    "failed": 0,
+    "skipped": 0,
+    "cbo_seconds": 86
+  },
+  "source_test_identities_unchanged": 56,
+  "explicit_runtime_identities_unchanged": 7,
+  "preexisting_work_preserved": true,
+  "remaining": [
+    "Group-owned expression lists and lifecycle states",
+    "Rule provenance and resumable Binding",
+    "OptimizationContext/CostContext and statistics context ownership",
+    "Engine/group/expression Job control flow and first complete native path",
+    "Remove replaced callback and enumeration scaffolding when migration gates close"
+  ],
+  "full_product_gate": false
+}

@@ -28,7 +28,7 @@ TEST_CASE("CBO representative IDs follow merged group identity", "[cbo][cbo_extr
 	Memo memo;
 	auto a = memo.InsertLogicalPlan(ExtractionConstant(1));
 	auto b = memo.InsertLogicalPlan(ExtractionConstant(2));
-	auto expr = memo.GetGroupExpressions(b)[0];
+	auto expr = memo.GetLogicalGroupExpressions(b)[0];
 	memo.MergeGroups(b, a);
 	REQUIRE(memo.GetRepresentativeExpressionId(a) == expr);
 	REQUIRE(memo.GetRepresentativeExpressionId(b) == expr);
@@ -60,8 +60,8 @@ TEST_CASE("CBO final extraction rejects a selection from a foreign equivalence g
 	auto binder = Binder::CreateBinder(*con.context);
 	Memo memo;
 	auto group = memo.InsertLogicalPlan(ExtractionConstant(1));
-	auto dummy = memo.GetChildGroups(memo.GetGroupExpressions(group)[0])[0];
-	auto foreign = memo.GetGroupExpressions(dummy)[0];
+	auto dummy = memo.GetChildGroups(memo.GetLogicalGroupExpressions(group)[0])[0];
+	auto foreign = memo.GetLogicalGroupExpressions(dummy)[0];
 	SearchBudget budget(*con.context, 0);
 	REQUIRE_THROWS_WITH(NativeRuleFragment::ExtractLogicalPlan(
 	                        memo, group, [foreign](GroupId) { return foreign; }, budget, *binder),

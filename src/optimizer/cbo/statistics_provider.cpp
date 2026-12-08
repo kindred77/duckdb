@@ -75,6 +75,9 @@ NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, con
 void NativeStatisticsProvider::CaptureCatalogs() {
 	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
 		budget.RecordMandatoryWork();
+		if (!memo.IsLogicalExpression(GroupExpressionId(i))) {
+			continue;
+		}
 		auto &node = memo.GetOperatorSnapshot(GroupExpressionId(i)).GetOperator();
 		if (node.type != LogicalOperatorType::LOGICAL_GET) {
 			continue;
