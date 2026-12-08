@@ -4,6 +4,7 @@
 #include "duckdb/execution/window_plan.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -929,4 +930,43 @@ TEST_CASE("CBO fixed aggregate metadata survives provider lifetime under zero bu
 		}
 		config.get_result_collector = nullptr;
 	}
+}
+
+TEST_CASE("CBO extraction rejects mixed stage and statistics selection graphs", "[cbo][cbo_selection_integrity]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	shared_ptr<Binder> binder;
+	auto root = BindSelectedQuery(con, memo, "SELECT 42 x", binder);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto best = engine.CreateIncumbent(root, required);
+	REQUIRE(best);
+	auto malformed = *best;
+	SECTION("child from another stage") {
+		REQUIRE(best->children.size() == 1);
+		auto child = make_shared_ptr<CostContext>(*best->children[0]);
+		child->key.stage = SearchStageId(1);
+		malformed.children[0] = child;
+	}
+	SECTION("foreign current statistics") {
+		auto version = best->key.statistics;
+		version.session++;
+		malformed.statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+		    version, best->key.group, best->statistics->CopyStatistics(budget), budget);
+	}
+	SECTION("foreign baseline statistics") {
+		auto version = best->key.statistics;
+		version.session++;
+		malformed.baseline_statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+		    version, best->key.group, best->baseline_statistics->CopyStatistics(budget), budget);
+	}
+	REQUIRE_THROWS_MATCHES(NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder),
+	                       std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection")));
+	con.Rollback();
 }

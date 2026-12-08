@@ -257,3 +257,13 @@ Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶�
 接口桩沿用旧单阶段控制时，[行为 RED](acceptance/artifacts/alignment/a4_stage_sequence_v1/red_exception_matcher/focused/tests.log) 为 0/3，分别缺阶段结果、无效列表拒绝及预算停止。首次夹具使用仓库禁止的 DuckDB `REQUIRE_THROWS_AS`，改为现有 `ExceptionMatches`；该编译失败不算行为 RED。初版 Engine 驱动构建成功、专项 3/3、完整 CBO 495/495。随后回调将调用者第二阶段从 7 改为 99，[新增 RED](acceptance/artifacts/alignment/a4_stage_sequence_v1/red_frozen_sequence/focused/tests.log) 为 3 通过、1 失败；Engine 改持私有阶段快照后，实际调度仍为接受时的阶段 7。
 
 最终 [6 步构建](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/focused/tests.log) 4/4、[完整 CBO](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/cbo/tests.log) 496/496，0 失败、0 跳过，125 秒。66 个源码/构建输入与 7 个运行文件前后身份一致，格式、C++17/无 sanitizer、冻结参考 Engine 及原有修改保留检查通过，见[结果](acceptance/artifacts/alignment/a4_stage_sequence_v1/result.json)。A4.2 生命周期剩余轨迹、A4.4 原生组合执行与抽取边界、A4.5 完成审计和最终独立 review 均保持开放。
+
+### A4.3b/A4.4：原生阶段边界、取消与抽取完整性
+
+原生 root-ID 复用夹具已改为一次 `OptimizeStages`，从 Engine 的实际阶段结果检查固定子图和事件；真实 commute 分别发生在第一或第二阶段。第二阶段改变逻辑 Memo epoch 时，第一阶段结果保持不可变供追溯，最终 winner 必须来自当前版本，旧 Context ID 不再被当作当前请求身份。另测回调在第二阶段吞掉 `OptimizeStages` 或 `CreateIncumbent` 重入异常：第一阶段记录仍在，外层必须失败，不能启动伪造阶段 99。
+
+中途取消夹具使用实际两个 ExpressionOptimizationJob：第一个已准备统计/属性并在 EnforcedPropertiesChecked 让出，第二个触发原生中断。事件证明准备阶段确已到达，没有 SelfOptimized，OptimizationContext 中无已发布成本或 best，搜索失败后不可复用。以上是新增行为刻画，初次即通过，不宣称观察过失败。
+
+抽取的新增三项异常图回归确实失败：同一 provider/版本下，混入另一阶段的 child 或外来 current/baseline 统计快照仍被接受。[RED](acceptance/artifacts/alignment/a4_stage_boundaries_v1/red/focused/tests.log) 为 10 通过、1 失败，该失败测试内三个 section 均命中。抽取现在先固定有效根阶段，逐节点验证阶段一致，以及完整统计对的版本、组和原始列坐标，随后才校验配方并沿固定 children 构造；没有重新选择 child best 或引入估算逻辑。
+
+最终 [6 步构建](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/focused/tests.log) 11/11、[完整 CBO](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/cbo/tests.log) 499/499，0 失败、0 跳过，121 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_stage_boundaries_v1/result.json)。阶段调度边界由这些证据关闭；同一 Scan/Filter/Project/Join/Sort 组合的零/正常预算执行、A4.2 剩余生命周期审计及最终独立 review 尚未关闭。

@@ -54,11 +54,11 @@
 - [x] 将原生 provider 的按组候选枚举拆成 implementation template 与按优化请求准备配方的服务，去掉 provider 的搜索控制职责。
 - [x] Group optimization 驱动实现依赖和显式优化级别；expression optimization 持有固定前缀、后缀请求、等待、属性/enforcer、定价及下一组合状态。
 - [x] 请求完成状态继续由 OptimizationContext 管理；相同请求共用等待/完成，不修改已冻结子成本对象。
-- [ ] Main job/阶段调度由 SearchEngine 承担，覆盖单阶段及多阶段。A4.3b 已接入 Engine 自主管理序列、阶段结果和预算停止，单阶段生产入口复用同一驱动；仍需完成原生多阶段 epoch、重入及取消边界验证。禁止使用旧版本统计继续定价。
+- [x] Main job/阶段调度由 SearchEngine 承担，覆盖单阶段及多阶段。A4.3b 接入 Engine 序列、阶段结果和预算停止；后续边界测试证明真实原生变换可发生在第二阶段，旧 epoch winner 失效，重入及准备成本后的取消正确传播。单阶段生产入口复用同一驱动。
 - [x] 避免在运行中的 scheduler 上用旧 Synchronize 路径销毁自身任务；重新登记、旧请求失效和 incumbent 生命周期须有失败测试。
 - [x] 迁移最后调用点后删除 `ScheduleTask`、`CallbackJob`、旧私有 Evaluation/Context 控制字段和生产全局 Explore 调用；测试闭包适配留在测试内。
 
-### A4.3b 阶段序列验收门（核心已接入，边界待验收）
+### A4.3b 阶段序列验收门（核心及阶段边界已验收）
 
 A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历阶段、调度 Main、抽取并记录阶段结果，随后由 `FinalizeSearchStage` 清理阶段状态。原调用者循环只证明阶段隔离；现已由 `OptimizeStages` 持有阶段列表快照、逐阶段结果和最终选择，原生 root-ID 复用测试仍需迁入序列入口。
 
@@ -68,7 +68,7 @@ A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历�
 - 重入检查先于 `MemoSearch::Prepare` 和阶段结果清理，覆盖阶段间隙及 `CreateIncumbent`；回调吞掉重入异常也不能让外层搜索继续成功。
 - 轨迹证明实际阶段 Main 调度、阶段结果发布和预算停止；取消必须传播，不能留下可当作完成结果使用的半成品。扩展已有原生 root-ID 复用测试使用 Engine 序列，不能新增另一个调用者循环冒充接入。
 
-核心专项由 0/3 转为 3/3；阶段列表被回调修改的新增测试再现 3 通过、1 失败，改为 Engine 私有快照后 4/4。完整 CBO 496/496，详见 [A4.3b 实施证据](gporca_alignment_execution.md)。这些结果不关闭本节尚未验证的原生版本变化和中途取消门。
+核心专项由 0/3 转为 3/3；阶段列表被回调修改的新增测试再现 3 通过、1 失败，改为 Engine 私有快照后 4/4。随后将原生 root-ID 复用夹具迁入 Engine 序列，覆盖第一或第二阶段真实插入；重入及中途取消的实际 Job 轨迹验证通过。边界专项 11/11、完整 CBO 499/499，详见 [A4.3b 实施证据](gporca_alignment_execution.md)。A4.2 生命周期剩余轨迹、A4.4 组合执行及 A4.5 审计/review 仍保持开放。
 
 ## A4.4：抽取、执行与边界门
 
@@ -79,7 +79,7 @@ A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历�
 
 当前覆盖核对：`cbo_plan_selection.cpp` 的计划存活期测试实际执行所选物理计划三次，覆盖正常预算下的 Join/Sort 和带 Filter 的聚合查询；其中零预算分支只有 Scan/Project 与排序 enforcer。仍须补同一 Scan/Filter/Project/Join/Sort 组合在零及正常预算下的执行、固定所选图和实际 Job 轨迹证据。零预算允许只构造 incumbent，不应伪造未执行的 Job 事件。
 
-`cbo_search_engine.cpp` 与 `cbo_optimizer.cpp` 的现有取消断言主要在进入搜索前设置中断，不能据此关闭 typed Job 已等待或已准备统计后的取消门。抽取已校验所选节点、配方和 provider 版本；仍需核对跨阶段子图及统计对的拒绝证据，不能仅凭成本对象可执行标志关闭本项。
+新增取消测试在第二个表达式中中断，第一个表达式已到 EnforcedPropertiesChecked 并让出；轨迹不含 SelfOptimized，未发布任何成本，失败后不可复用。抽取新增三项失败回归，拒绝跨阶段子图及外来 current/baseline 快照；校验所选节点的阶段、完整统计对版本/组/坐标，再使用固定配方。其余组合执行与生命周期审计继续按本节清单验收。
 
 ## A4.5：完成审计与 review
 
