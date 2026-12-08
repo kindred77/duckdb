@@ -58,12 +58,26 @@
 - [x] 避免在运行中的 scheduler 上用旧 Synchronize 路径销毁自身任务；重新登记、旧请求失效和 incumbent 生命周期须有失败测试。
 - [x] 迁移最后调用点后删除 `ScheduleTask`、`CallbackJob`、旧私有 Evaluation/Context 控制字段和生产全局 Explore 调用；测试闭包适配留在测试内。
 
+### A4.3b 阶段序列验收门（待实施）
+
+A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历阶段、调度 Main、抽取并记录阶段结果，随后由 `FinalizeSearchStage` 清理阶段状态。当前测试在调用者中循环 `Optimize`，只证明阶段隔离，不能证明 Engine 持有这一流程。
+
+- Engine 持有阶段序列和各阶段实际结果；现有单阶段生产入口经过同一驱动。空序列、无效或重复阶段身份在修改搜索状态前拒绝。
+- 所有阶段共享同一预算，耗尽后不再启动下一阶段；保留先前 winner 的前提是统计和实现版本仍有效，不能给旧图改阶段标签或混用不同阶段的父子成本对象。
+- 后续阶段的逻辑变换若改变全局 Memo epoch，旧阶段 winner 不再参与当前版本选择；当前阶段重新绑定的统计和 incumbent 是有效性依据。
+- 重入检查先于 `MemoSearch::Prepare` 和阶段结果清理，覆盖阶段间隙及 `CreateIncumbent`；回调吞掉重入异常也不能让外层搜索继续成功。
+- 轨迹证明实际阶段 Main 调度、阶段结果发布和预算停止；取消必须传播，不能留下可当作完成结果使用的半成品。扩展已有原生 root-ID 复用测试使用 Engine 序列，不能新增另一个调用者循环冒充接入。
+
 ## A4.4：抽取、执行与边界门
 
 - [ ] root winner 沿已选 child CostContext 抽取；配方算法、方向、enforcer、统计版本与定价一致。
 - [ ] Scan/Filter/Project/Join + Sort 真实执行，覆盖零/正常预算和原生计划存活期；内部错误不伪装成预算或旧优化器 fallback。
 - [ ] 新表达式触发探索/实现/优化，重复请求合并等待，环、级别、阶段、预算耗尽和取消均可追踪。
 - [ ] 旧路径已删除的证据与行为回归一起提交；不把清理统一留到 A7。
+
+当前覆盖核对：`cbo_plan_selection.cpp` 的计划存活期测试实际执行所选物理计划三次，覆盖正常预算下的 Join/Sort 和带 Filter 的聚合查询；其中零预算分支只有 Scan/Project 与排序 enforcer。仍须补同一 Scan/Filter/Project/Join/Sort 组合在零及正常预算下的执行、固定所选图和实际 Job 轨迹证据。零预算允许只构造 incumbent，不应伪造未执行的 Job 事件。
+
+`cbo_search_engine.cpp` 与 `cbo_optimizer.cpp` 的现有取消断言主要在进入搜索前设置中断，不能据此关闭 typed Job 已等待或已准备统计后的取消门。抽取已校验所选节点、配方和 provider 版本；仍需核对跨阶段子图及统计对的拒绝证据，不能仅凭成本对象可执行标志关闭本项。
 
 ## A4.5：完成审计与 review
 
