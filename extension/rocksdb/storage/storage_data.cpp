@@ -10,6 +10,18 @@ namespace rocks_storage {
 namespace domain_detail {
 namespace {
 
+idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
+                              std::span<const uint32_t> columns, bool include_targets) {
+	idx_t column_count = columns.size();
+	if (include_targets && std::find(columns.begin(), columns.end(), table.primary_key_column) == columns.end()) {
+		++column_count;
+	}
+	const idx_t overhead = (include_targets ? 256 : 128) + (options.delta_defer_overwrites ? 384 : 0);
+	Require(column_count <= (options.max_metadata_bytes - MinValue(overhead, options.max_metadata_bytes)) / 96,
+	        "Storage read projection exceeds metadata budget");
+	return Add(overhead, column_count * 96, options.max_metadata_bytes);
+}
+
 const StorageColumn &Column(const StorageTableInfo &table, uint32_t id) {
 	for (const auto &column : table.definition.columns) {
 		if (column.column_id == id) {
@@ -39,6 +51,29 @@ idx_t PrimaryKeyBytes(const Vector &input, idx_t limit, idx_t key_limit) {
 		bytes = Add(bytes, size, limit);
 	}
 	return bytes;
+}
+
+template <class T>
+void CheckTargetCapacity(const Vector &primary, const SelectionVector &active, idx_t count, idx_t bytes_per_row,
+                         idx_t limit) {
+	auto values = primary.Values<T>();
+	idx_t used = 0;
+	idx_t selected = 0;
+	for (idx_t slot = 0; slot < count; ++slot) {
+		idx_t payload = 0;
+		if (selected < primary.size() && active.get_index(selected) == slot) {
+			const auto entry = values[selected++];
+			Require(entry.IsValid(), "Storage primary key cannot be NULL");
+			const auto size = PrimaryKeySize(entry.GetValue());
+			Require(size <= limit && sizeof(string) <= limit - size, "Primary target exceeds the metadata read budget");
+			payload = sizeof(string) + size;
+		}
+		if (bytes_per_row > limit - used || payload > limit - used - bytes_per_row) {
+			Require(slot != 0, "Primary target exceeds the metadata read budget");
+			throw StorageReadCapacityException(slot);
+		}
+		used += bytes_per_row + payload;
+	}
 }
 idx_t PrimaryKeyBytes(const Vector &input, idx_t limit, idx_t key_limit) {
 	if (input.GetType() == LogicalType::BIGINT) {
@@ -436,12 +471,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	for (auto column : ids) {
 		types.push_back(Column(table, column).type);
 	}
-	auto bytes_per_row = Add(include_targets ? 256 : 128, ids.size() * 96, metadata.bytes);
-	if (options.delta_defer_overwrites) {
-		// One column/range is deferred at a time. Cover slot owners, candidate
-		// objects and final grouping nodes; encoded bytes use BufferAllocator.
-		bytes_per_row = Add(bytes_per_row, 384, metadata.bytes);
-	}
+	auto bytes_per_row = ReadMetadataBytesPerRow(options, table.definition, columns, include_targets);
 	Require(count <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
 	metadata.Take(count * bytes_per_row);
 	DataChunk staging;
@@ -589,6 +619,13 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		const auto pk_index = std::find(ids.begin(), ids.end(), table.definition.primary_key_column) - ids.begin();
 		auto primary = Vector::Ref(staging.data[pk_index]);
 		primary.Slice(active, selected);
+		// Determine a safe physical prefix before allocating any encoded keys.
+		// The caller may retry that prefix against the same immutable snapshot.
+		if (primary.GetType() == LogicalType::BIGINT) {
+			CheckTargetCapacity<int64_t>(primary, active, count, bytes_per_row, metadata.bytes);
+		} else {
+			CheckTargetCapacity<string_t>(primary, active, count, bytes_per_row, metadata.bytes);
+		}
 		auto keys = PrimaryKeys(primary, metadata.bytes - metadata.used);
 		for (const auto &key : keys) {
 			metadata.Take(Add(key.size(), sizeof(string), metadata.bytes));
@@ -611,5 +648,22 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 }
 
 } // namespace domain_detail
+
+idx_t StorageReadRowCapacity(const StorageOptions &options, const StorageTableDefinition &table,
+                             std::span<const uint32_t> columns, bool include_targets) {
+	auto bytes_per_row = domain_detail::ReadMetadataBytesPerRow(options, table, columns, include_targets);
+	if (include_targets) {
+		const auto primary = std::find_if(table.columns.begin(), table.columns.end(), [&](const StorageColumn &column) {
+			return column.column_id == table.primary_key_column;
+		});
+		domain_detail::Require(primary != table.columns.end(), "Storage primary key column is missing");
+		const auto minimum_key_bytes = primary->type == LogicalType::BIGINT ? EncodedPrimaryKeySize(int64_t(0))
+		                                                                    : EncodedPrimaryKeySize(std::string_view());
+		bytes_per_row =
+		    domain_detail::Add(bytes_per_row, sizeof(string) + minimum_key_bytes, options.max_metadata_bytes);
+	}
+	return MinValue<idx_t>(options.base.max_read_rows, options.max_metadata_bytes / bytes_per_row);
+}
+
 } // namespace rocks_storage
 } // namespace duckdb
