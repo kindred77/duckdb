@@ -1,0 +1,88 @@
+{
+  "slice": "A5.2 expression Promise before binding enumeration",
+  "base_commit": "3d2714ff476eb9b1601cf319741e928fa5316742",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rule_promise]"
+    ],
+    "before_cpu_c": 61.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 61.0,
+    "tests_log_sha256": "0f3e3eb6b74af5b329b742af5c68360ec7b88cf32e3f065170f4c20f18f48b50",
+    "build": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 35.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 53.0
+    }
+  },
+  "red_scope": "2 C++ tests failed: optional callback not invoked; rejected zero-budget expression enters matching and exhausts total; late Memo Promise never evaluated. Four disabled/applicable combinations. No fixture exceptions. Only API declaration scaffolding existed before RED.",
+  "green": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rule_promise],[cbo_rules],[cbo_native_rules],[cbo_join_rules],[cbo_setop_aggregate],[cbo_lifecycle_audit],[cbo_scheduler]"
+    ],
+    "before_cpu_c": 61.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 46.0,
+    "tests_log_sha256": "92b7101a17ba98d325097e163845695c88e57b86f5c6472890c99666417a877a",
+    "build": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 40.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 51.0
+    }
+  },
+  "green_passed": 53,
+  "green_skipped": 0,
+  "changes": [
+    "Apply root pattern and optional expression Promise after enabled check, before binding cursor; preserve interruption and shared budget.",
+    "Move native aggregate root guards, SetOp ALL and Join INNER check to Promise; retain child-dependent legality.",
+    "Test rejected/accepted/disabled applicability, actual Memo revisitation after new alternative, and native ordered-input aggregate zero-budget rejection."
+  ],
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 3,
+    "original_paths_preserved": 43,
+    "identity_stable_during_tests": true,
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "remaining": "A5.2 binding/work limits, completed candidate publication on normal truncation, stop diagnostics, actual exploration/implementation policy consumers; A5.3-A5.5, Task8, all A6 remain open. No full CBO/default/config/performance claim."
+}

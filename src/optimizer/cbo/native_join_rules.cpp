@@ -327,11 +327,11 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	rule.option = OptimizerType::JOIN_ORDER;
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.pattern = MemoPattern::CreateJoinRegionPattern();
+	rule.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
+		return context.memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>().join_type ==
+		       JoinType::INNER;
+	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		auto &op = context.memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalComparisonJoin>();
-		if (op.join_type != JoinType::INNER) {
-			return false;
-		}
 		idx_t leaves = 0;
 		vector<reference<const MemoBinding>> pending {binding};
 		while (!pending.empty()) {

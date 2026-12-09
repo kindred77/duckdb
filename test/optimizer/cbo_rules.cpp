@@ -424,6 +424,81 @@ TEST_CASE("CBO registered exploration converges without replacing the original",
 	REQUIRE(search.GetRuleTriggers().size() == triggered);
 }
 
+TEST_CASE("CBO rule promise rejects before binding and preserves the query budget",
+          "[cbo][cbo_rules][cbo_rule_promise]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto disabled = GENERATE(false, true);
+	const auto applicable = GENERATE(false, true);
+	CAPTURE(disabled, applicable);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto expression = memo.GetLogicalGroupExpressions(root)[0];
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("promised_alternative");
+	idx_t promises = 0;
+	idx_t legal = 0;
+	rule.promise = [&](GroupExpressionId source, NativeRuleContext &context) {
+		promises++;
+		CHECK(source == expression);
+		CHECK(&context.memo == &memo);
+		return applicable;
+	};
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		legal++;
+		return true;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	NativeRulePolicy policy;
+	policy.enabled = !disabled;
+	SearchBudget budget(*con.context, !disabled && applicable ? 100 : 0);
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	CHECK(search.ApplyRule(expression, id));
+	CHECK(promises == (disabled ? 0 : 1));
+	if (disabled || !applicable) {
+		CHECK(legal == 0);
+		CHECK(budget.GetConsumedWork() == 0);
+		CHECK_FALSE(budget.IsExhausted());
+		CHECK(search.GetRuleTriggers().empty());
+		CHECK(search.GetCandidateRecords().empty());
+	} else {
+		CHECK(legal == 1);
+		CHECK(budget.GetConsumedWork(SearchWork::MATCH) > 0);
+		CHECK(search.GetCandidateRecords().size() == 1);
+	}
+}
+
+TEST_CASE("CBO rule promise is reconsidered after late Memo alternatives", "[cbo][cbo_rules][cbo_rule_promise]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	NativeRuleRegistry registry;
+	auto late = RegistryConstantRule("late_promised_alternative", 3);
+	idx_t rejected = 0;
+	idx_t accepted = 0;
+	late.promise = [&](GroupExpressionId, NativeRuleContext &context) {
+		if (context.memo.GetLogicalGroupExpressions(root).size() == 1) {
+			rejected++;
+			return false;
+		}
+		accepted++;
+		return true;
+	};
+	registry.RegisterRule(std::move(late));
+	registry.RegisterRule(RegistryConstantRule("first_alternative", 2));
+	SearchBudget budget(*con.context, 1000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	CHECK(rejected > 0);
+	CHECK(accepted > 0);
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 3);
+}
+
 TEST_CASE("CBO rule scheduling revisits work after late alternatives", "[cbo][cbo_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);

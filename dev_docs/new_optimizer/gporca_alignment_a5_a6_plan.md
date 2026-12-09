@@ -93,6 +93,8 @@ UNNEST 扫描来源切片已验证：[结果](acceptance/artifacts/alignment/a5_
 - [ ] 接入 cheap Promise、局部限额/停止状态与逐候选原子发布；异常/取消与全局耗尽保持独立，不重置共享总预算，不维护第二套变换控制。
 - [ ] 核对探索/实现策略消费者并移除无消费者分类；同族/预算/来源及异常回归后提交/push。
 
+Promise 首切片已验证：[结果](acceptance/artifacts/alignment/a5_2_promise_v1/result.json)。绑定枚举前执行根模式与可选表达式 Promise，迁入聚合根条件、SetOp ALL 和 Join INNER 的原有判断；保留绑定相关合法性检查。两项框架回归 RED→GREEN，另验证原生有序输入聚合零预算拒绝；新增及相邻共 53 项通过、0 跳过。Memo 新备选触发重新判断，禁用规则不调用 Promise。局部限额、正常截断保留候选、停止诊断和策略消费者仍待完成，Task 4 保持进行中。
+
 ## Task 5 — A5.3：子优化顺序
 
 **Files:** search_engine、physical_candidate、原生配方和框架/执行测试。

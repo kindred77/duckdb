@@ -59,6 +59,7 @@ struct NativeRuleDefinition {
 	NativeRuleDependency dependency = NativeRuleDependency::MEMO_VERSION;
 	optional<OptimizerType> option;
 	MemoPattern pattern;
+	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
 	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
 };

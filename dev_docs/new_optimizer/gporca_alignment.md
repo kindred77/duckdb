@@ -107,6 +107,8 @@ Task 1–3 已按[逐项审计](gporca_alignment_a5_1c_audit.md)关闭：当前 
 - [ ] 用递增 Join 规模及多备选验证单个变换不会先吃完全部查询预算；与小空间穷举对照候选覆盖。每个 NativeCandidatePlan 的原子性和异常传播保持，不发布半个候选。
 - [ ] 策略入口覆盖探索及实现变换；原生 provider 可继续提供物理工厂，不保留无实际消费者的规则分类或第二套控制循环。
 
+Promise 首切片已接入并验证，见 [A5.2 证据](acceptance/artifacts/alignment/a5_2_promise_v1/result.json)：拒绝发生在绑定枚举前，Memo 更新可重新判断，新增及相邻 53 项通过。局部限额、正常停止保留结果与探索/实现策略消费者仍未完成，本项不关闭。
+
 #### A5.3：子优化顺序与前序选择
 
 当前 [ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp#L934)与 seed 路径按物理孩子序号依次选择，通用原生 `child_request` 尚未消费前序固定选择。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置；此项不把当前普通 Join 路径判为错误。

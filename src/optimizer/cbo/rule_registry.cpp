@@ -139,6 +139,11 @@ bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
 	if (policy) {
 		context.policy = *policy;
 	}
+	budget.CheckInterrupt();
+	if (!RuleMatchesRoot(expression, rule_id) || (rule.promise && !rule.promise(expression, context))) {
+		budget.CheckInterrupt();
+		return true;
+	}
 	vector<NativeCandidateEmitter::Candidate> staged;
 	vector<vector<idx_t>> completed_bindings;
 	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||

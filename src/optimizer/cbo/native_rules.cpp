@@ -59,11 +59,14 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
 	auto join = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {scan, scan});
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY, {join});
-	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		auto &op = context.memo.GetOperatorSnapshot(binding.expression).GetOperator();
+	rule.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
+		auto &op = context.memo.GetOperatorSnapshot(expression).GetOperator();
 		auto &aggregate = op.Cast<LogicalAggregate>();
 		return !aggregate.preserve_input_order && !aggregate.groups.empty() && !aggregate.expressions.empty() &&
 		       !op.HasVolatileExpressions();
+	};
+	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto fragment =
@@ -93,11 +96,11 @@ void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
 		bag.option = OptimizerType::SET_OPERATION_AGGREGATE;
 		bag.pattern = MemoPattern::CreateOperatorPattern(
 		    type, {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
-		bag.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-			return context.memo.GetOperatorSnapshot(binding.expression)
-			    .GetOperator()
-			    .Cast<LogicalSetOperation>()
-			    .setop_all;
+		bag.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
+			return context.memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalSetOperation>().setop_all;
+		};
+		bag.legal = [](const MemoBinding &, NativeRuleContext &) {
+			return true;
 		};
 		bag.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 			auto fragment =

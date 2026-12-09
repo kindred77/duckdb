@@ -102,6 +102,29 @@ TEST_CASE("CBO registered aggregate alternatives converge and execute with origi
 	con.Rollback();
 }
 
+TEST_CASE("CBO aggregate promise rejects ordered input before enumerating bindings",
+          "[cbo][cbo_native_rules][cbo_rule_promise]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	NativeAggregateTables(con);
+	con.BeginTransaction();
+	auto input = BindNativeAggregate(con, "sum(f.v)");
+	input.plan->Cast<LogicalAggregate>().preserve_input_order = true;
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 0);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(0)));
+	REQUIRE(budget.GetConsumedWork() == 0);
+	REQUIRE_FALSE(budget.IsExhausted());
+	REQUIRE(search.GetRuleTriggers().empty());
+	REQUIRE(search.GetCandidateRecords().empty());
+	con.Rollback();
+}
+
 TEST_CASE("CBO registered aggregates preserve semantic barriers", "[cbo][cbo_native_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
