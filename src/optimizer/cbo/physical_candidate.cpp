@@ -758,10 +758,6 @@ struct NativePhysicalCandidateProvider::State {
 		for (auto &expr : aggregate.expressions) {
 			work.Step();
 			auto &bound = expr->Cast<BoundAggregateExpression>();
-			if (bound.GetOrderBys()) {
-				FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
-				work.budget.CheckInterrupt();
-			}
 			bindings.push_back(&bound);
 		}
 		cost.group_state_bytes = 0;
@@ -938,13 +934,6 @@ struct NativePhysicalCandidateProvider::State {
 					    make_uniq<BaseStatistics>(child_view.columns[slot].statistics->Copy());
 					break;
 				}
-			}
-		}
-		for (auto &item : aggregate.expressions) {
-			work.Step();
-			auto &bound = item->Cast<BoundAggregateExpression>();
-			if (bound.GetOrderBys()) {
-				FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
 			}
 		}
 		vector<idx_t> bits;
@@ -1151,6 +1140,14 @@ struct NativePhysicalCandidateProvider::State {
 		cost.can_spill_while_scanning = false;
 		auto prepared = PrepareFunctionMetadata(expression, work, selected_input);
 		auto &aggregate = prepared->Cast<LogicalAggregate>();
+		for (auto &item : aggregate.expressions) {
+			work.Step();
+			auto &bound = item->Cast<BoundAggregateExpression>();
+			if (bound.GetOrderBys()) {
+				FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
+				work.budget.CheckInterrupt();
+			}
+		}
 		idx_t prepared_expressions = 0;
 		bool can_push = true;
 		if (!InspectExpressions(aggregate, work, prepared_expressions, can_push) ||

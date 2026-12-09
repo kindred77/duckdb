@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-09。
-- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，整项均未验收，A5.1 的一元、聚合及集合操作定价切片已验证；前两项优先，剩余工作仍按 A5 → A6 → A7 推进。
+- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1 已验收，稳定完整 CBO 为 527/527、0 跳过；继续优先 A5.2，其余工作按 A5 → A6 → A7 推进。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -69,50 +69,34 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进，A5.1 的一元定价和聚合/集合操作 Task 2 已验收，当前推进 Task 3 其余算子及提前拒绝审计；其余条目未实现/验收。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进，A5.1 的 Task 1–3 已逐项验收，最新完整 `[cbo]` 为 527/527、0 跳过，见[A5.1c 审计](gporca_alignment_a5_1c_audit.md)。下一步推进 A5.2（Task 4）；A5.3–A5.5、全产品族迁移和 A6 仍未完成。
 
 2026-12-09 后续复核以 `72a991d1305` 的 CBO 实现为基线，73 个冻结 GPORCA 参考文件指纹全部一致；当前分支随后快进至 `589d130ac49`，新增存储提交未改变本轮涉及的 CBO 文件。本轮为静态代码审查，未新增运行时 RED/GREEN，不能把 A4 的 510/510 外推为下列能力已完成。以下条目统一在本节跟踪，不重复开启已关闭的 R1–R7。
 
 | 顺序/优先级 | 编号 | 待办 | 前置与作用范围 |
 | --- | --- | --- | --- |
-| 1，高，先做 | A5.1 | 全部已支持算子的固定子统计、计划统计与定价接入 | A4；定价与聚合/集合操作受控空间切片已验证，继续未知统计/资源边界及全族提前拒绝审计 |
+| 已完成 | A5.1 | 当前已接纳实现的固定子统计、计划统计与定价合同 | Task 1–3 及逐项审计已关闭，当前完整 CBO 527/527；不代替 S5 全产品域或 A6 |
 | 2，高，先做 | A5.2 | 规则 Promise、单变换限额和正常截断后的有效结果发布 | A4；优先覆盖组合增长的 Join 变换，保留后续实现/定价预算 |
 | 3，高，扩展前置 | A5.3 | 显式子优化顺序及前序固定选择消费 | A4；相关执行、依赖型 Join、CTE 接入前具备；与 A5.1 的统计合同协同 |
 | 4，高，扩展前置 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
 | 5，中，策略扩展 | A5.5 | 搜索阶段的规则集合、局部额度和结束条件 | A5.2；规则规模扩大时支持先廉价方案、再昂贵搜索，共享总预算 |
 
-#### A5.1：全部已支持算子的固定子统计与实际定价
+#### A5.1：固定子统计与实际定价（已验收）
 
-已完成切片：[A5.1a](acceptance/artifacts/alignment/a5_1_unary_cost_v1/result.json)。LIMIT/TopN/UNNEST 复用现有计划定价服务，六种预算/算子组合观察到 2 与 2.5 的 RED→GREEN，定向及相邻 31 项通过。未改变原生 UNNEST 点估计，列表统计来源/倍数仍归全族审计；本结果不关闭整个 A5.1 或 A6。
+Task 1–3 已按[逐项审计](gporca_alignment_a5_1c_audit.md)关闭：当前 26 个原生工厂、ORDER enforcer 和 3 个固定语句包装的统计/定价合同已核对。最终稳定 `[cbo]` 为 **527/527、0 跳过**，包含匹配的 C++ 和 CBO SQL 用例；不替代 S5 完整产品域迁移或 A6 默认/配置、完整 SQL、资源和性能验收。
 
-聚合定价切片已验证：[结果](acceptance/artifacts/alignment/a5_1_aggregate_cost_v1/result.json)。聚合复用计划定价服务，按选定 current/baseline 派生输出，按选定输入重新准备原生函数、分组数、perfect hash 范围与 hash 内存描述；相同行数下不同列统计的聚合配方不再错误复用。十二种形态/预算组合完成固定原生图的两次完整结果校验，当次元数据、资源及相邻检查共 48 项通过。后续集合操作切片见下段；统计变化下的候选覆盖/提前拒绝及 Task 2 其余验收仍未关闭，不据此宣称整个 Aggregate 族或 A5/A6 已完成。
+- [x] 固定子选择后派生完整 current/baseline，再准备原生函数、排序/物化/状态描述并定价；成本和配方消费该选择，不读代表组的冻结行数。
+- [x] 行数、分组、宽度及内存估计进入父算子；原生点估计、成本下限、计划整数 hint 和语义上界保持分离，低估计不新授予硬内存准入。
+- [x] 检查子选择前的拒绝与定价后的下界剪枝；修复统计相关聚合资格和排序 wrapper 顺序，保留原生结构/能力及完整统计对相同条件下的有效剪枝。受控空间与完整门证明对应范围。
+- [x] 固定图执行、完整统计对原子发布、异常/取消及恢复检查通过；删除旧 `FinalizeSelectedRows`、过早资格准备及 Hash/Perfect 的重复排序绑定。
 
-集合操作定价切片已验证：[结果](acceptance/artifacts/alignment/a5_1_setop_cost_v1/result.json)。六种原生 SetOp 均消费完整选定统计，重建 bag Window 物化行数/原生布局及分组、比较工作；UNION ALL 不再另走仅读取 child.cost 的旧通路。十二组合固定执行两次，含重复值、NULL、字符串及列表；本源码纪元定向及相邻 49 项通过、0 跳过。UNION 直接回归已迁到完整统计对，保留原始小数/超大估计之和、原生成本下限/饱和与无效行数拒绝。夹具修正与真实 RED 的区别见结果记录；候选空间、提前拒绝和其余资源边界继续验收。
+| 已完成任务 | 交付与证据 |
+| --- | --- |
+| Task 1：一元算子 | LIMIT/TopN/UNNEST 固定输入精度，见[记录](acceptance/artifacts/alignment/a5_1_unary_cost_v1/result.json) |
+| Task 2：聚合与 SetOp | 四种聚合、六种集合操作的完整统计、原生准备、受控组合、未知统计及实际 spill/取消；见[审计](gporca_alignment_a5_1b_audit.md) |
+| Task 3：全当前实现审计 | Window、TopKey、Sample、UNNEST 来源、聚合资格/排序准备、其余通用实现和语句包装；见[审计](gporca_alignment_a5_1c_audit.md)及[最终证据](acceptance/artifacts/alignment/a5_1_task3_closure_v1/result.json) |
 
-聚合统计相关资格切片见 [结果](acceptance/artifacts/alignment/a5_1_aggregate_eligibility_v1/result.json)。代表组的函数/范围准备失败不再提前删除候选；原生实现描述可等待选定子统计，最终程序、资格和内存描述必须在 CostContext 发布前完成校验。受控 hash/perfect × 三种子统计空间，在零/可选预算及开关剪枝四组合下与原生定价穷举一致，宽范围仍拒绝 perfect、两个窄范围可接纳；固定图执行两次。该纪元定向及相邻 44 项通过、0 跳过。此夹具的 1KB 是优化器估计限额，不能作为实际数据库内存或性能验收；SetOp 受控替代空间和其余资源/取消/spill 边界仍待关闭。
-
-[原生候选准备与定价](../../src/optimizer/cbo/physical_candidate.cpp)现由通用 `FinalizePlanCost` 及 Window/Sample 专用 finalizer 消费固定选定统计；TopKey 已迁入通用服务，旧 `FinalizeSelectedRows` 已删除。全部成本/配方消费者、特殊入口和提前拒绝仍须按[全族审计表](gporca_alignment_a5_1c_audit.md)逐项核对，不能仅凭已有完整 CostContext 或 finalizer 判为验收完成。参考 `CExpressionHandle::DerivePlanStats` 与 `CCostContext::DeriveStats` 的固定子选择、成对派生及定价顺序。
-
-- [ ] 清点当前可接纳算子的冻结成本路径，逐族接入“固定子选择 → 完整 current/baseline 计划统计 → 原生成本输入/配方准备 → 定价”；保留各算子原生语义与资源模型。
-- [ ] 验证子计划统计变化能传入父算子的行数、分组数、宽度和实际原生内存描述；成本/配方与选定图一致，低估计仍不能授予硬内存准入。
-- [ ] 检查子选择前的下界拒绝：缺少可信下界时不得使用提前捕获的组估计淘汰候选。用不同子统计但相同属性的小空间，与无淘汰穷举比较排名及可行性。
-- [ ] 新路径验证后删除被替代的冻结成本分支和重复准备接口，复用 A4 已建立的统计/抽取检查。
-
-受控选定统计空间已验收：[结果](acceptance/artifacts/alignment/a5_1_selected_space_v1/result.json)。SetOp 六种变体在零/可选预算及开关剪枝的 24 组合中，与两侧完整子统计的 3×3 穷举一致；核对了行数、分组、bag Window 物化及完整结果，每组固定执行两次，共 216 次定价对照。共享的 hash/perfect 聚合四组合也通过。该验收只关闭 Task 2 的受控空间条目，未知统计和资源/spill/取消边界继续推进。
-
-聚合未知统计、元数据失败及实际 spill 已补证：[结果](acceptance/artifacts/alignment/a5_1_resource_contracts_v1/result.json)。未知统计保留 nullable count 参数，严格内存模式不授予计划；第二个选定元数据表达式中的原生异常/取消不发布父成本、seed 或 winner，新查询可恢复。固定 500 万组 hash 图在 64MB 下两次执行均观测到实际 spill、完整结果正确，且不依赖 Memo/Binder 存活。此为聚合切片验收，Task 2 的 SetOp 未知统计和稳定核心集成检查、后续 A6 完整资源/取消矩阵仍未完成。
-
-Task 2 已按[逐项核对](gporca_alignment_a5_1b_audit.md)关闭：SetOp 未知统计 24 组合补证后，稳定完整 `[cbo]` 为 **520/520、0 跳过**，见[最终记录](acceptance/artifacts/alignment/a5_1_task2_closure_v1/result.json)。当前继续 Task 3 的其余已接纳实现和特殊入口；该结果不关闭 A5.1 或 A6。
-
-Task 3 的 Window 选定统计切片已验证，见[全族审计表](gporca_alignment_a5_1c_audit.md)和[结果](acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。完整快照进入分阶段成本、原生元数据和配方准备，八组合固定执行两次；新增及相邻 54 项通过、0 跳过。其余 Task 3 清点和 A5.1 仍未关闭。
-
-TopKey 切片已接入同一完整统计定价服务并移除旧行数专用 finalizer，见[结果](acceptance/artifacts/alignment/a5_1_topkey_cost_v1/result.json)。四组合固定执行两次，新增及相邻 67 项通过、0 跳过；保留真实多来源 key 状态容量与配对合同。Task 3 继续处理列表统计来源及其余全族审计。
-
-Sample 输出配方现使用完整快照的原生计划基数，原生采样程序保持独立输入基数/采样率合同，见[结果](acceptance/artifacts/alignment/a5_1_sample_hint_v1/result.json)。十二组合固定图各执行两次，新增及相邻 17 项通过、0 跳过；Task 3 其余审计仍未完成。
-
-UNNEST 扫描 LIST 统计来源已补齐，见[结果](acceptance/artifacts/alignment/a5_1_unnest_source_v1/result.json)。十六组合验证原生总长度、保守减少行数、行复制和未知统计行为，固定图各执行两次；新增及相邻 51 项通过、0 跳过。其余 Task 3 审计继续推进。
-
-分区聚合的额外提前资格门已移除，见[结果](acceptance/artifacts/alignment/a5_1_partitioned_metadata_v1/result.json)。原生 COUNT→COUNT(*) 改写后的 clustered 能力现在进入实际搜索，未知统计仍拒绝无内核候选；八组合固定执行，新增及相邻 47 项通过、0 跳过。Task 3 的其余收尾未关闭。
+最终完整门首轮发现有序 list 的分区配方构造失败；公共准备顺序修复后重新冻结验证为 527/527。失败日志、原生回调及有序 wrapper RED→GREEN、每批验证范围和旧路径退出均保留在上述证据中。下一项为 A5.2。
 
 #### A5.2：规则 Promise、局部限额与有效进展
 

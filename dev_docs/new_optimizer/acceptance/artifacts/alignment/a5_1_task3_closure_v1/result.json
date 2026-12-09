@@ -1,0 +1,131 @@
+{
+  "slice": "A5.1c Task3 closure and sorted aggregate preparation",
+  "base_commit": "084cacee30be958fdd4a891553b5e9df0f30efc3",
+  "acceptance": {
+    "generic_generated_cases": 20,
+    "ordered_generated_cases": 12,
+    "fixed_execution_repeats": 2,
+    "fixed_executions_new_cases": 64,
+    "coverage": "10generic shapes across9implementations: scan/dummy/empty/filter/vector+computedprojection/order/cross/hash/nestedloop; selected full snapshots, fractional input2.5, producer-native output rows/width/nativehint and missing-parentpair rejection. Ordered groupednegative, groupedkeyorder simplificationpositive, andungrouped wrappers acrossbothsourceprojection modes andbudgets.",
+    "generic_expectation_correction": "Initial2Filterexpectations assumed2.5output; existingnative model raw0.5 hascostfloor1. Correct onlytestexpectation, preserve raw0.5 vs cost1 and input2.5. No productionbugRED claimed for this."
+  },
+  "integration_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "passed": 525,
+    "failed": 1,
+    "skipped": 0,
+    "failure": "test/optimizer/cbo/partitioned_aggregate.test:49, orderedlist partitioned recipe fails native construction.",
+    "log_sha256": "d87adb0fb1b5b3c59498b1d99f356e16be562af8ecd2b7cca66968e2f877fd28"
+  },
+  "sorted_preparation_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_sorted_preparation]"
+    ],
+    "generated_cases": 12,
+    "failed_checks": 20,
+    "scope": "Frozen ordered recipes still had ORDER BY and stale cluster callbacks in partitioned/ungrouped paths; no fixtureexceptions.",
+    "log_sha256": "fe9edf13d0ee15f7a360aef9937618b199c9e2d686021bcd9c005fd1a44cdd2d"
+  },
+  "fix": "Prepare native sorted aggregate wrappers in shared PrepareAggregateCost immediately after function metadata, before inspection/eligibility/state sizes/costing. Remove late duplicated hash/perfect bindings. Preserve group-key-order simplification and native final eligibility; no early-gate restoration or mockcost.",
+  "targeted_after_fix": {
+    "new_cpp": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a5_sorted_preparation],[cbo_a5_generic_contract]"
+      ],
+      "passed": 2,
+      "skipped": 0
+    },
+    "original_sql": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "test/optimizer/cbo/partitioned_aggregate.test"
+      ],
+      "passed": 1,
+      "skipped": 0
+    },
+    "adjacent": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a5_partitioned_metadata],[cbo_aggregate_memory],[cbo_a5_aggregate_cost],[cbo_a5_aggregate_metadata],[cbo_perfect_aggregate],[cbo_partitioned_aggregate],[cbo_aggregate_metadata_local],[cbo_a5_aggregate_eligibility],[cbo_a5_aggregate_unknown],[cbo_a5_aggregate_failure],[cbo_client],[cbo_cost_statistics],[cbo_review_r1]"
+      ],
+      "passed": 35,
+      "skipped": 0
+    },
+    "total_passed": 38
+  },
+  "stable_integration": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "passed": 527,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 118,
+    "scope": "Matching CBO C++ cases and CBO SQL files selected by [cbo]; not every SQL/default/config/product/performance gate.",
+    "pre_run_reason": "Task3 changes cross native factory/client/rule consumers and sharedLIST source metadata; prior520predateschanges. Firststablefull failed and sharedfour-aggregate preparation requiredfix, so rerun frozen finalsource once after targeted38pass.",
+    "thermal_abort": false
+  },
+  "task3_requirements": {
+    "all_current_implementations": "22generic factories map to FinalizePlanCost; Window1,Sample2,TopKey1 consume full selected pairs;3fixedstatementwrappers use selected inner graph. Audit maps individual consumers and evidence.",
+    "native_memory_programs": "Task1/2 and allTask3sliceartifacts; rawrows/costfloor/nativehint separate; native tuple/sort/aggregate/sample/topkey layouts retained; sortedwrapper nowbeforecapability/statepreparation. Estimates never newsemantic hardbounds.",
+    "safe_rejection": "Allnativefactory/enforcerfinalizers bypass prechild-cost rejection; selected fullpair+sameproperties gates pruning; native structural/sourcesemantic guards retained. Aggregatemetadata eligibility fixed by actualCOUNT nativecallback and actualorderedwrapper regressions.",
+    "atomicity_execution": "Existing complete-pair/refinement/current-after-baseline callback failure and cancellation tests, native selectedmetadata failure/recovery; new64actualfixedexecutions plusfull527includespreviousspill/source/state/entry cases."
+  },
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "original_paths_preserved": 43,
+    "source_stable_build_through_tests": true,
+    "runtime_stable_during_tests": true,
+    "reference_files_match_a0": 2,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "thermal_abort": false,
+    "build_max_cpu_c": 63.0,
+    "no_sanitizers": true
+  },
+  "raw_logs": "Ignored per-plan a51c_generic_contract directory; allinitialexpectation/integrationRED and nativeorderedRED retained.",
+  "remaining": "Tasks4-8 otherA5contracts/fullS5domain migration andTasks9-10 fullA6semantic/resource/default/config/performance/calibration/finalreview remain required. A7separate. NofullA5/A6completion claim."
+}

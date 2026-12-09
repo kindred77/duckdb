@@ -1528,6 +1528,116 @@ TEST_CASE("Partitioned aggregate eligibility follows prepared native function me
 	config.get_result_collector = nullptr;
 }
 
+TEST_CASE("Native aggregate recipes prepare ordered wrappers before eligibility and costing",
+          "[cbo][cbo_a5_sorted_preparation]") {
+	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2));
+	const auto pushdown = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(shape, pushdown, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=false"));
+	WindowPartitionSourceFunction::Register(con, pushdown);
+	const string source = pushdown ? "window_part_pp()" : "window_part_np()";
+	const string sql = shape == 2 ? "SELECT list(z ORDER BY z DESC) FROM " + source
+	                              : "SELECT y,list(z ORDER BY " + string(shape == 1 ? "y" : "z") + " DESC) FROM " +
+	                                    source + " GROUP BY y";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto aggregate = std::move(planner.plan->children[0]);
+	planner.plan = std::move(aggregate);
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	shared_ptr<const CostContext> partitioned;
+	shared_ptr<const CostContext> fallback;
+	for (const auto &record : engine.GetOptimizationContext(OptimizationContextId(0)).cost_contexts) {
+		if (!record->IsExecutable()) {
+			continue;
+		}
+		const auto &recipe = provider.GetRecipe(record->implementation);
+		REQUIRE(recipe.aggregate_program);
+		auto program = recipe.aggregate_program->Copy();
+		REQUIRE(program.size() == 1);
+		const auto &expression = program[0]->Cast<BoundAggregateExpression>();
+		CHECK_FALSE(expression.GetOrderBys());
+		CHECK(expression.Function().HasStateClusterUpdateCallback() == (shape == 1));
+		if (recipe.implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
+			partitioned = record;
+		} else if (recipe.implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
+		           recipe.implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE) {
+			fallback = record;
+		}
+	}
+	CHECK(bool(partitioned) == (shape == 1 && limit));
+	auto chosen = partitioned && shape == 1 ? partitioned : fallback;
+	REQUIRE(chosen);
+	CHECK(result.best->cost.total <= chosen->cost.total);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto artifact = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto tuples = [shape](QueryResult &result) {
+		vector<string> rows;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			string tuple;
+			for (idx_t col = 0; col < result.ColumnCount(); col++) {
+				auto value = result.Collection().GetValue(col, row);
+				string field;
+				if (shape == 1 && col == 1) {
+					vector<string> elements;
+					for (auto &element : ListValue::GetChildren(value)) {
+						elements.push_back(element.ToString());
+					}
+					std::sort(elements.begin(), elements.end());
+					for (auto &element : elements) {
+						field += std::to_string(element.size()) + ":" + element;
+					}
+				} else {
+					field = value.ToString();
+				}
+				tuple += std::to_string(field.size()) + ":" + field;
+			}
+			rows.push_back(std::move(tuple));
+		}
+		std::sort(rows.begin(), rows.end());
+		return rows;
+	};
+	const auto expected_rows = tuples(*expected);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(tuples(*actual) == expected_rows);
+	}
+	config.get_result_collector = nullptr;
+}
+
 TEST_CASE("Native logical partition metadata matches physical source column normalization",
           "[cbo][cbo_window_partition_source]") {
 	const auto pushdown = GENERATE(false, true);
@@ -5164,6 +5274,175 @@ TEST_CASE("Native enforcer jobs activate existing seed templates only after sele
 		REQUIRE(budget.GetConsumedWork() == 0);
 	}
 	con.Rollback();
+}
+
+TEST_CASE("Native generic finalizers retain selected statistics across supported families",
+          "[cbo][cbo_a5_generic_contract]") {
+	const auto shape =
+	    GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5), idx_t(6), idx_t(7), idx_t(8), idx_t(9));
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(shape, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=false; "
+	                          "CREATE TABLE generic_left AS SELECT i::INTEGER i FROM range(1,6) t(i); "
+	                          "CREATE TABLE generic_right AS SELECT * FROM generic_left; "
+	                          "CREATE TABLE generic_two AS SELECT i::INTEGER i FROM range(1,3) t(i)"));
+	const string sampled = "(SELECT i FROM generic_left USING SAMPLE 50 PERCENT (bernoulli,42))";
+	const vector<string> queries {"SELECT i FROM generic_left",
+	                              "SELECT 42",
+	                              "SELECT i FROM generic_left WHERE FALSE",
+	                              "SELECT i FROM " + sampled + " q WHERE i>=1",
+	                              "SELECT i FROM " + sampled + " q",
+	                              "SELECT i+1 FROM " + sampled + " q",
+	                              "SELECT i FROM " + sampled + " q ORDER BY i",
+	                              "SELECT l.i,r.i FROM " + sampled + " l CROSS JOIN generic_two r",
+	                              "SELECT l.i,r.i FROM " + sampled + " l JOIN generic_right r ON l.i=r.i",
+	                              "SELECT l.i,r.i FROM " + sampled + " l JOIN generic_right r ON l.i>r.i"};
+	const NativePhysicalImplementation kinds[] = {
+	    NativePhysicalImplementation::TABLE_SCAN,   NativePhysicalImplementation::DUMMY_SCAN,
+	    NativePhysicalImplementation::EMPTY_RESULT, NativePhysicalImplementation::FILTER,
+	    NativePhysicalImplementation::PROJECTION,   NativePhysicalImplementation::PROJECTION,
+	    NativePhysicalImplementation::ORDER,        NativePhysicalImplementation::CROSS_PRODUCT,
+	    NativePhysicalImplementation::HASH_JOIN,    NativePhysicalImplementation::NESTED_LOOP_JOIN};
+	const auto &sql = queries[shape];
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	if (shape == 2) {
+		Optimizer optimizer(*planner.binder, *con.context);
+		planner.plan = optimizer.Optimize(std::move(planner.plan));
+	}
+	if (shape >= 8) {
+		planner.plan->ResolveOperatorTypes();
+		REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		const auto bindings = planner.plan->children[0]->GetColumnBindings();
+		REQUIRE(planner.plan->expressions.size() == bindings.size());
+		for (idx_t col = 0; col < bindings.size(); col++) {
+			REQUIRE(planner.plan->expressions[col]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+			REQUIRE(planner.plan->expressions[col]->Cast<BoundColumnRefExpression>().Binding() == bindings[col]);
+		}
+		auto join = std::move(planner.plan->children[0]);
+		planner.plan = std::move(join);
+		REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	// Reference records retain every fully priced implementation, independently of frontier pruning.
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	shared_ptr<const CostContext> chosen = result.best;
+	if (shape >= 8) {
+		chosen.reset();
+		for (const auto &record : engine.GetOptimizationContext(OptimizationContextId(0)).cost_contexts) {
+			if (record->IsExecutable() && provider.GetRecipe(record->implementation).implementation == kinds[shape]) {
+				chosen = record;
+			}
+		}
+		REQUIRE(chosen);
+		CHECK(result.best->cost.total <= chosen->cost.total);
+	}
+	vector<shared_ptr<const CostContext>> pending {chosen};
+	idx_t checked = 0;
+	while (!pending.empty()) {
+		auto plan = pending.back();
+		pending.pop_back();
+		const auto &recipe = provider.GetRecipe(plan->implementation);
+		const bool projection = recipe.implementation == NativePhysicalImplementation::PROJECTION;
+		const bool expected_projection =
+		    !projection ||
+		    plan->input.operation == (shape == 5 ? CostOperation::PROJECTION : CostOperation::VECTOR_PROJECTION);
+		if (recipe.implementation == kinds[shape] && expected_projection) {
+			checked++;
+			REQUIRE(plan->statistics);
+			REQUIRE(plan->baseline_statistics);
+			const auto rows = plan->statistics->GetCardinalityForCost().GetDouble();
+			CHECK(plan->input.output.global_rows == rows);
+			CHECK(plan->input.output.local_rows == rows);
+			CHECK(plan->input.output.width_bytes == plan->statistics->width_bytes);
+			CHECK(recipe.estimated_cardinality == plan->statistics->GetCardinalityForPlan());
+			if (shape < 8) {
+				const double expected_rows =
+				    shape == 0 ? 5 : (shape == 1 || shape == 3 ? 1 : (shape == 2 ? 0 : (shape == 7 ? 5 : 2.5)));
+				CHECK(rows == expected_rows);
+				if (shape == 3) {
+					CHECK(plan->statistics->CopyStatistics(budget).relation.cardinality.GetDouble() == 0.5);
+				}
+			}
+			if (shape >= 3) {
+				REQUIRE_FALSE(plan->input.inputs.empty());
+				CHECK(plan->input.inputs[0].global_rows == 2.5);
+				CHECK(plan->input.inputs[0].local_rows == 2.5);
+			}
+			if (shape >= 7) {
+				REQUIRE(plan->input.inputs.size() == 2);
+				CHECK(plan->input.inputs[1].global_rows == (shape == 7 ? 2 : 5));
+			}
+			auto candidate =
+			    provider.GetSeedCandidate(plan->key.group, plan->key.required, plan->key.environment, budget);
+			REQUIRE(candidate);
+			REQUIRE(candidate->finalize);
+			for (const auto baseline : {false, true}) {
+				auto owner = *plan;
+				if (baseline) {
+					owner.baseline_statistics.reset();
+				} else {
+					owner.statistics.reset();
+				}
+				REQUIRE_THROWS_WITH(candidate->finalize(owner, budget, true), Catch::Contains("statistics"));
+			}
+		}
+		for (auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(checked > 0);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto artifact = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto tuples = [](QueryResult &result) {
+		vector<string> rows;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			string tuple;
+			for (idx_t col = 0; col < result.ColumnCount(); col++) {
+				auto field = result.Collection().GetValue(col, row).ToString();
+				tuple += std::to_string(field.size()) + ":" + field;
+			}
+			rows.push_back(std::move(tuple));
+		}
+		std::sort(rows.begin(), rows.end());
+		return rows;
+	};
+	const auto expected_rows = tuples(*expected);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(tuples(*actual) == expected_rows);
+	}
+	config.get_result_collector = nullptr;
 }
 
 TEST_CASE("Native unary costs retain fractional selected plan statistics", "[cbo][cbo_a5_plan_cost]") {
