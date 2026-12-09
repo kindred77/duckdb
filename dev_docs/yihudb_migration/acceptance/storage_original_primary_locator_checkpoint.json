@@ -101,6 +101,27 @@
         "all tests passed in 10s",
         "ran tests: 54 passed, 0 skipped in 10s"
       ]
+    },
+    "c7-primary-locator-remote-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_locator]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "e27e3108542be38f8c4311dd6f2a833205458e99456468d18bca76dad55ef459",
+      "result_lines": [
+        "all tests passed in 26s",
+        "ran tests: 6 passed, 0 skipped in 26s"
+      ]
     }
   },
   "build": {
@@ -117,5 +138,26 @@
   "limitations": [
     "Windows Release only",
     "No sanitizer, Linux, distributed, performance or full domain rerun"
-  ]
+  ],
+  "remote_integration": {
+    "reviewed_remote": "62164bd7a68",
+    "product_commit": "678a95a8016",
+    "merge_commit": "feab6a2e44abc310d7c62077651192cbdb7a125b",
+    "changes": "Frozen CBO binding policies; remove unconsumed rule categories. No storage/policy overlap.",
+    "identity": {
+      "head": "feab6a2e44abc310d7c62077651192cbdb7a125b",
+      "binary_sha256": {
+        "duckdb.exe": "639dc4bd9619c7841fa7119ee28c9d111fc3b3dad54560d526b2f5d851432cd7",
+        "src/duckdb.dll": "8d6840dc8d1897b359494bd053ececfec2ed2040b9a756363314996c7e058551",
+        "extension/rocksdb/rocksdb.duckdb_extension": "98dade51e89b47babb1b20d5d49cfa472aef3dc6da63d8b710cc512160837cf3",
+        "extension/test/test.duckdb_extension": "261093d9acb3d854b83a6ec7035a8cd8c222482650e78f776bd473fddda918a2",
+        "test/extension/yihudb_rocks_tests.duckdb_extension": "0736229edd08e9095b35731894f0f35bea4a125d6774d431ee95e3707185b366"
+      }
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 69.47930440003984
+    },
+    "verification": "6 passed, 0 skipped, 26s; counts overlap prior 54 and are not summed"
+  }
 }
