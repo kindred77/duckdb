@@ -1,7 +1,7 @@
 # GPORCA 框架对齐实施记录
 
 - 总清单：[A0–A7](gporca_alignment.md)；目标合同：[A0 对应表](gporca_alignment_a0.md)。
-- 当前目标：推进 A0–A4；每个独立切片验证后提交并 push，保持旧产品门与未提交工作边界。
+- 当前状态：A0–A4 与授权的五项交付物已完成，最终 CBO 510/510；见 [最终审计](gporca_alignment_a4_audit.md)。下文按发生顺序保留切片证据，历史“未完成/开放”描述只对应当时状态。A5–A7 及原有独立产品门仍保持各自边界。
 
 ## A0：参考和框架合同
 
@@ -299,3 +299,20 @@ Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶�
 根类型/子数判定现提取为同一 `MemoPattern::CanMatchRoot` 原生谓词，匹配游标与 Expression Job 共用；只有根模式可能匹配的规则才分配 TransformationJob。逐规则预算/中断检查仍在，完整子树和 Cartesian binding 仍由原游标决定，没有增加任务上限或重置预算。临时诊断已从生产和测试代码移除，原补丁保留为证据；根规则第二项 RED 的源身份另存为[明确标注的事后重建记录](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/red_rule_roots/source_reconstructed.json)，核对早先冻结 epoch-guard 指纹及已捕获补丁的前后 git blob 身份，不冒充事前清单。
 
 最终 [20 步构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/build_result.json)成功，[R3 专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/focused/tests.log) 2/2、[UNION ALL 专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/union/tests.log) 1/1、[完整 CBO](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/cbo/tests.log) 503/503，0 失败、0 跳过，113 秒。66 个源码/构建输入和 7 个运行文件前后身份相同，格式及原有 41 路径保留检查通过，见[修复结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/result.json)。R1、R2、R4、R5、R6 仍开放，不关闭五项目标或 A4。
+
+
+### 最终 review 修复 R4、R1、R5、R6
+
+以下切片分别验证后提交并 push，完整证据见各结果文件。R4 的 Engine 按值拥有 MemoSearch，提前校验 Memo/预算会话，移除永久 provider setter：[结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r4/result.json)，完整 CBO 505/505，提交 `4d4efdaa317`。R1 的 dominance 和 lower-bound pruning 同时比较完整 current/baseline 快照；八组合与无淘汰成本穷举对照：[结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r1/result.json)，506/506，提交 `425a1304dd7`。
+
+R5 的原生 SAMPLE→LIMIT→SAMPLE 在五行、50% 两档预算下保留 2.5 输入和 1.25 输出；输入/输出/内存/CPU 同源精度：[结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r5/result.json)，507/507，提交 `5856bbf0263`。R6 保留原生大乘积的缩放统计，仅在成本 double 边界有限饱和，下游 LIMIT 1 恢复 1：[结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r6/result.json)，508/508，提交 `06d9e14e50e`。首次 range 夹具因已有 table-in/out 快照能力限制提前失败，另存独立证据；有效 RED 使用真实单行表扫描与测试源基数回调，乘积仍由原生算法派生，没有执行大乘积。
+
+### 最终 review 修复 R2 与 A4 关闭
+
+四组合 [RED](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/red_root_trace/focused/tests.log) 命中 12 个检查：LOW 级别在固定子计划前调用 enforcer 工厂，HIGH 级别在降级后才调度，自然满足顺序时仍生成 Sort。两个选定子统计组合使用相同物理属性，确保实际枚举。
+
+ExpressionOptimizationJob 现在先准备固定子 CostContext、完整 current/baseline 统计和派生属性。仅在属性不满足时，以该 CostContext 请求 enforcer，注册去重后的 Memo 物理表达式，并在 OptimizationContext 中记录本请求的激活身份。GroupOptimizationJob 持有追加成员/激活游标及已收取/已调度集合，恢复后继续收取新成员，当前优先级无新任务后才降级。原生 PrepareCandidate 通过同一服务准备已激活的 Sort；旧按组提前 GetEnforcers 接口和调用删除。
+
+mandatory seed 的 Sort 元数据不自动激活可选工作；Submit 仍只接纳满足属性的完整计划。新增原生 provider 集成实际检查 COSTING、完整统计对、固定可执行子图，以及已有 seed Sort 模板的激活、PrepareCandidate 和 ENFORCE Job 完成；0 预算只返回有效有序 incumbent，可选工作为 0。
+
+[18 步生产/测试构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green/build_result.json)与[原生夹具两步增量构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green_native/build_result.json)均成功，最终 [R2 专项 2/2](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green_native/focused/tests.log)、[完整 CBO 510/510](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green_native/cbo/tests.log)，0 失败、0 跳过，107 秒。66 个源码输入与 7 个运行文件前后一致，原有 41 路径保留，73 个冻结参考指纹全部一致。没有新增第二次 reviewer。见 [R2 结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/result.json)、[五项最终审计](acceptance/artifacts/alignment/a4_completion_v1/result.json)和[全部实施决定](gporca_alignment_decisions.md)。当前授权的五项任务与 A4 关闭；A5–A7、默认切换及独立产品任务不据此完成。

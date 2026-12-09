@@ -44,8 +44,8 @@
 - `MemoSearch` 统一创建探索、实现及 implementation transformation Job；`NativeRuleSearch` 保留原生规则服务和独立测试便利入口，已提交的探索算法从其内部迁到同一工厂，不保留旧循环。
 - `MemoSearchRegistry` 按 Memo 会话管理 Group/Expression 的 Unexplored → Exploring → Explored → Implementing → Implemented；物理插入不改变逻辑 epoch。
 - `PhysicalCandidateProvider::GetImplementationTemplates(expression)` 返回独立于请求/成本的描述和固定子组，`PrepareCandidate(physical, request)` 只准备一个 Memo 物理表达式；enforcer 单独提供。生产 `GetCandidates(group)` 已移除，直接服务测试的组收集放在测试头文件。
-- A4.2c 时 MainJob 直接等待实现；A4.3a 已由实际 GroupOptimization 持有实现依赖并恢复 Main → GroupOptimization → GroupImplementation → GroupExploration 顺序。完整阶段序列管理仍待后续交付。
-- 新测试验证实际子模板闭包及原生逻辑变换后的完整统计对/预算边界；完整 CBO 488/488，详见 A4.2c 实施记录。其余生命周期/轨迹/优化流程要求保持开放。
+- A4.2c 时 MainJob 直接等待实现；A4.3a 已由实际 GroupOptimization 持有实现依赖并恢复 Main → GroupOptimization → GroupImplementation → GroupExploration 顺序。完整阶段序列管理已在 A4.3b 接入。
+- 新测试验证实际子模板闭包及原生逻辑变换后的完整统计对/预算边界；完整 CBO 488/488，详见 A4.2c 实施记录。其余生命周期/轨迹/优化流程要求已由后续切片和最终 review 修复验收。
 
 ## A4.3：优化 Job 与 Engine 阶段
 
@@ -60,7 +60,7 @@
 
 ### A4.3b 阶段序列验收门（核心及阶段边界已验收）
 
-A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历阶段、调度 Main、抽取并记录阶段结果，随后由 `FinalizeSearchStage` 清理阶段状态。原调用者循环只证明阶段隔离；现已由 `OptimizeStages` 持有阶段列表快照、逐阶段结果和最终选择，原生 root-ID 复用测试仍需迁入序列入口。
+A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历阶段、调度 Main、抽取并记录阶段结果，随后由 `FinalizeSearchStage` 清理阶段状态。原调用者循环只证明阶段隔离；现已由 `OptimizeStages` 持有阶段列表快照、逐阶段结果和最终选择，原生 root-ID 复用测试已迁入序列入口。
 
 - Engine 持有阶段序列和各阶段实际结果；现有单阶段生产入口经过同一驱动。空序列、无效或重复阶段身份在修改搜索状态前拒绝。
 - 所有阶段共享同一预算，耗尽后不再启动下一阶段；保留先前 winner 的前提是统计和实现版本仍有效，不能给旧图改阶段标签或混用不同阶段的父子成本对象。
@@ -68,7 +68,7 @@ A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历�
 - 重入检查先于 `MemoSearch::Prepare` 和阶段结果清理，覆盖阶段间隙及 `CreateIncumbent`；回调吞掉重入异常也不能让外层搜索继续成功。
 - 轨迹证明实际阶段 Main 调度、阶段结果发布和预算停止；取消必须传播，不能留下可当作完成结果使用的半成品。扩展已有原生 root-ID 复用测试使用 Engine 序列，不能新增另一个调用者循环冒充接入。
 
-核心专项由 0/3 转为 3/3；阶段列表被回调修改的新增测试再现 3 通过、1 失败，改为 Engine 私有快照后 4/4。随后将原生 root-ID 复用夹具迁入 Engine 序列，覆盖第一或第二阶段真实插入；重入及中途取消的实际 Job 轨迹验证通过。边界专项 11/11、完整 CBO 499/499，详见 [A4.3b 实施证据](gporca_alignment_execution.md)。A4.2 生命周期剩余轨迹、A4.4 组合执行及 A4.5 审计/review 仍保持开放。
+核心专项由 0/3 转为 3/3；阶段列表被回调修改的新增测试再现 3 通过、1 失败，改为 Engine 私有快照后 4/4。随后将原生 root-ID 复用夹具迁入 Engine 序列，覆盖第一或第二阶段真实插入；重入及中途取消的实际 Job 轨迹验证通过。边界专项 11/11、完整 CBO 499/499，详见 [A4.3b 实施证据](gporca_alignment_execution.md)。后续生命周期轨迹、组合执行及审计/review 均已补齐，最终状态见 A4.5。
 
 ## A4.4：抽取、执行与边界门
 
@@ -83,12 +83,12 @@ A0 冻结的 `CEngine.cpp` 已重新校验一致。其 `Optimize` 自身遍历�
 
 ## A4.5：完成审计与 review
 
-一次独立 review 已完成并发现 7 项 Important，见 [修复清单](gporca_alignment_a4_review.md)。上文勾选保留 review 前技术证据，相关所有权、enforcer、epoch、定价和编译门必须在修复后重验，不将 501/501 当作本阶段完成证明。
+一次独立 review 已完成并发现 7 项 Important，见 [修复清单](gporca_alignment_a4_review.md)。上文勾选保留 review 前技术证据，相关所有权、enforcer、epoch、定价和编译门已在修复后重验；最终完整 CBO 510/510，见 A4 审计。
 
 - [x] 逐项核对主计划、A0 FSM、接口/所有权、阶段与实际执行交付物，见 [A4 审计](gporca_alignment_a4_audit.md)。
-- [x] 实际 C++17 构建及完整 CBO 501/501，证据绑定 66 个源码/构建输入与 7 个运行文件；完整产品/性能门仍按 A5–A7 范围登记。
-- [ ] 一次 fresh whole-branch review，处理重要发现并补失败回归、提交和 push。
-- [ ] 只有全部上述要求被当前证据证明后关闭 A4。原有 bounded partition metadata RED、其他产品工作和 A5 能力边界须明确保留，不伪报验收。
+- [x] 实际 C++17 构建及最终完整 CBO 510/510，证据绑定 66 个源码/构建输入与 7 个运行文件；完整产品/性能门仍按 A5–A7 范围登记。
+- [x] 一次 fresh whole-branch review，处理重要发现并补失败回归、提交和 push。
+- [x] 全部上述要求已由当前证据证明，关闭 A4。原有 bounded partition metadata RED、其他产品工作和 A5 能力边界须明确保留，不伪报验收。
 
 ## Review Focus
 

@@ -54,8 +54,7 @@ public:
 	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression, SearchBudget &budget) override;
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
 	                                      const SearchEnvironment &environment, SearchBudget &budget) override;
-	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
-	                                  const SearchEnvironment &environment, SearchBudget &budget) override;
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override;
 
 private:
 	struct State;

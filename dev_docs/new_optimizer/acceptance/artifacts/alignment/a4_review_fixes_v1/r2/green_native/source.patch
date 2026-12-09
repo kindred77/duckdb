@@ -1,0 +1,640 @@
+diff --git a/src/include/duckdb/optimizer/cbo/physical_candidate.hpp b/src/include/duckdb/optimizer/cbo/physical_candidate.hpp
+index 5103552fc01..06d8f002872 100644
+--- a/src/include/duckdb/optimizer/cbo/physical_candidate.hpp
++++ b/src/include/duckdb/optimizer/cbo/physical_candidate.hpp
+@@ -54,8 +54,7 @@ public:
+ 	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression, SearchBudget &budget) override;
+ 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+ 	                                      const SearchEnvironment &environment, SearchBudget &budget) override;
+-	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
+-	                                  const SearchEnvironment &environment, SearchBudget &budget) override;
++	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override;
+ 
+ private:
+ 	struct State;
+diff --git a/src/include/duckdb/optimizer/cbo/search_engine.hpp b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+index 26d60ab0a5d..70065cdbd6a 100644
+--- a/src/include/duckdb/optimizer/cbo/search_engine.hpp
++++ b/src/include/duckdb/optimizer/cbo/search_engine.hpp
+@@ -122,6 +122,7 @@ struct OptimizationContext {
+ 	vector<shared_ptr<const CostContext>> cost_contexts;
+ 	shared_ptr<const CostContext> seed_plan;
+ 	vector<shared_ptr<const CostContext>> frontier;
++	vector<GroupExpressionId> enforcers;
+ 	bool seeded = false;
+ 	bool seed_active = false;
+ };
+@@ -202,8 +203,7 @@ public:
+ 	                                                               SearchBudget &budget) = 0;
+ 	virtual SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+ 	                                              const SearchEnvironment &environment, SearchBudget &budget) = 0;
+-	virtual SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
+-	                                          const SearchEnvironment &environment, SearchBudget &budget) {
++	virtual SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) {
+ 		return {};
+ 	}
+ };
+diff --git a/src/optimizer/cbo/physical_candidate.cpp b/src/optimizer/cbo/physical_candidate.cpp
+index 2150f40e12b..8e929442388 100644
+--- a/src/optimizer/cbo/physical_candidate.cpp
++++ b/src/optimizer/cbo/physical_candidate.cpp
+@@ -2880,23 +2880,31 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
+ 	SearchCandidateBatch result;
+ 	try {
+ 		const auto &physical = state->memo.GetPhysicalExpression(physical_expression);
+-		if (physical.enforcer || physical.implementation_version != state->GetVersion()) {
++		if (physical.implementation_version != state->GetVersion()) {
+ 			throw InternalException("Invalid native implementation template");
+ 		}
+ 		auto expression = physical.origin;
+ 		auto implementation = static_cast<NativePhysicalImplementation>(physical.implementation.index / 2);
+-		auto alternatives = NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type);
+-		if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
+-			throw InternalException("Foreign native implementation template");
+-		}
+ 		auto group = state->memo.ResolveGroup(state->memo.GetExpressionGroup(expression));
+ 		if (!state->SupportsRequest(group, required, environment, work)) {
+ 			return result;
+ 		}
+-		auto candidate = state->Build(expression, implementation, required, environment, work,
+-		                              physical.implementation.index % 2 != 0);
++		optional<SearchCandidate> candidate;
++		if (physical.enforcer) {
++			if (implementation != NativePhysicalImplementation::ORDER || !(physical.order == required.order)) {
++				throw InternalException("Foreign native enforcer template");
++			}
++			candidate = state->Sort(group, required, environment, work);
++		} else {
++			auto alternatives = NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type);
++			if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
++				throw InternalException("Foreign native implementation template");
++			}
++			candidate = state->Build(expression, implementation, required, environment, work,
++			                         physical.implementation.index % 2 != 0);
++		}
+ 		if (candidate) {
+-			if (candidate->physical_operator != physical.implementation ||
++			if (candidate->enforcer != physical.enforcer || candidate->physical_operator != physical.implementation ||
+ 			    candidate->children != state->memo.GetChildGroups(physical_expression)) {
+ 				throw InternalException("Native recipe differs from its implementation template");
+ 			}
+@@ -2909,9 +2917,13 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
+ 	return result;
+ }
+ 
+-SearchCandidateBatch NativePhysicalCandidateProvider::GetEnforcers(GroupId group, const RequiredProperties &required,
+-                                                                   const SearchEnvironment &environment,
+-                                                                   SearchBudget &budget) {
++SearchCandidateBatch NativePhysicalCandidateProvider::GetEnforcers(const CostContext &selected, SearchBudget &budget) {
++	auto group = selected.key.group;
++	auto &required = selected.key.required;
++	auto &environment = selected.key.environment;
++	if (selected.properties.Satisfies(required, environment.topology)) {
++		return {};
++	}
+ 	NativeCandidateWork work {budget, false};
+ 	SearchCandidateBatch result;
+ 	try {
+diff --git a/src/optimizer/cbo/search_engine.cpp b/src/optimizer/cbo/search_engine.cpp
+index 16d2032ea84..068bb57bb7f 100644
+--- a/src/optimizer/cbo/search_engine.cpp
++++ b/src/optimizer/cbo/search_engine.cpp
+@@ -756,9 +756,6 @@ struct SearchEngine::State {
+ 				throw InternalException("CBO implementation derived an invalid output schema");
+ 			}
+ 		}
+-		if (!properties.Satisfies(context.key.required, context.key.environment.topology)) {
+-			return nullptr;
+-		}
+ 		plan->input = CostForContext(std::move(finalized.cost), context.key);
+ 		return plan;
+ 	}
+@@ -834,7 +831,7 @@ struct SearchEngine::State {
+ 	void Submit(OptimizationContext &context, OptimizationContextId id, const SearchCandidate &candidate,
+ 	            const vector<shared_ptr<const CostContext>> &children, bool initial = false) {
+ 		auto plan = PrepareCost(context, id, candidate, children, initial);
+-		if (plan) {
++		if (plan && plan->properties.Satisfies(context.key.required, context.key.environment.topology)) {
+ 			PriceCost(context, std::move(plan), initial);
+ 		}
+ 	}
+@@ -982,6 +979,28 @@ struct SearchEngine::State {
+ 				if (!pending) {
+ 					return NextCombination();
+ 				}
++				if (!pending->properties.Satisfies(owner.key.required, owner.key.environment.topology)) {
++					auto enforcers = search.implementations.GetEnforcers(*pending, search.budget);
++					search.CheckStable();
++					if (!enforcers.complete && !search.budget.IsExhausted()) {
++						throw InternalException("Incomplete CBO enforcer enumeration without exhausted budget");
++					}
++					for (auto &enforcer : enforcers.candidates) {
++						if (!enforcer.enforcer) {
++							throw InternalException("CBO enforcer factory returned a regular implementation");
++						}
++						if (!search.RegisterPhysicalExpression(owner, enforcer, false)) {
++							return SearchJobResult::YIELD;
++						}
++						auto id = enforcer.physical_expression;
++						if (std::find(owner.enforcers.begin(), owner.enforcers.end(), id) == owner.enforcers.end()) {
++							owner.enforcers.push_back(id);
++						}
++					}
++					search.CheckStable();
++					pending.reset();
++					return NextCombination();
++				}
+ 				SetPhase(ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED);
+ 				return SearchJobResult::YIELD;
+ 			}
+@@ -1061,111 +1080,85 @@ struct SearchEngine::State {
+ 					return Complete();
+ 				}
+ 				owner.state = OptimizationContextState::OPTIMIZING;
+-				for (auto id : search.memo.GetGroupExpressions(owner.key.group)) {
+-					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+-						return SearchJobResult::YIELD;
+-					}
+-					if (search.memo.IsLogicalExpression(id)) {
+-						continue;
+-					}
+-					auto &physical = search.memo.GetPhysicalExpression(id);
+-					if (physical.enforcer || physical.implementation_version != owner.key.implementations) {
+-						continue;
+-					}
+-					expressions.push_back(id);
+-					if (physical.optimization_level > level) {
+-						level = physical.optimization_level;
+-					}
++				if (!CollectExpressions()) {
++					return SearchJobResult::YIELD;
+ 				}
+ 				SetPhase(GroupOptimizationState::OPTIMIZING_CHILDREN);
+ 			}
+ 			search.CheckStable();
+ 			if (phase == GroupOptimizationState::OPTIMIZING_CHILDREN) {
+-				if (!scheduled) {
+-					auto &owner = *search.contexts[context.index];
+-					SearchCandidateBatch batch;
+-					for (auto physical : expressions) {
+-						if (search.memo.GetPhysicalExpression(physical).optimization_level != level) {
+-							continue;
+-						}
+-						auto prepared = search.implementations.PrepareCandidate(physical, owner.key.required,
+-						                                                        owner.key.environment, search.budget);
+-						search.CheckStable();
+-						for (auto &candidate : prepared.candidates) {
+-							auto &descriptor = search.memo.GetPhysicalExpression(physical);
+-							if (candidate.physical_expression != physical ||
+-							    candidate.expression != descriptor.origin ||
+-							    candidate.physical_operator != descriptor.implementation ||
+-							    candidate.children != search.memo.GetChildGroups(physical)) {
+-								throw InternalException(
+-								    "Prepared CBO candidate differs from its implementation template");
+-							}
+-							batch.candidates.push_back(std::move(candidate));
+-						}
+-						if (!prepared.complete) {
+-							batch.complete = false;
+-							break;
+-						}
+-					}
+-					if (batch.complete && level == OptimizationLevel::LOW) {
+-						auto enforcers = search.implementations.GetEnforcers(owner.key.group, owner.key.required,
+-						                                                     owner.key.environment, search.budget);
+-						for (auto &candidate : enforcers.candidates) {
+-							if (!candidate.enforcer) {
+-								throw InternalException("CBO enforcer factory returned a regular implementation");
+-							}
+-							batch.candidates.push_back(std::move(candidate));
+-						}
+-						batch.complete = enforcers.complete;
++				if (!CollectExpressions()) {
++					return SearchJobResult::YIELD;
++				}
++				auto &owner = *search.contexts[context.index];
++				SearchCandidateBatch batch;
++				for (auto physical : expressions) {
++					if (scheduled_expressions.count(physical.index) ||
++					    search.memo.GetPhysicalExpression(physical).optimization_level != level) {
++						continue;
+ 					}
++					scheduled_expressions.insert(physical.index);
++					auto prepared = search.implementations.PrepareCandidate(physical, owner.key.required,
++					                                                        owner.key.environment, search.budget);
+ 					search.CheckStable();
+-					if (!batch.complete && !search.budget.IsExhausted()) {
+-						throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
++					for (auto &candidate : prepared.candidates) {
++						auto &descriptor = search.memo.GetPhysicalExpression(physical);
++						if (candidate.physical_expression != physical || candidate.expression != descriptor.origin ||
++						    candidate.physical_operator != descriptor.implementation ||
++						    candidate.enforcer != descriptor.enforcer ||
++						    candidate.children != search.memo.GetChildGroups(physical)) {
++							throw InternalException("Prepared CBO candidate differs from its implementation template");
++						}
++						batch.candidates.push_back(std::move(candidate));
+ 					}
+-					if (batch.candidates.size() > 100000) {
+-						throw InvalidInputException("CBO implementation candidate limit exceeded");
++					if (!prepared.complete) {
++						batch.complete = false;
++						break;
+ 					}
+-					std::sort(batch.candidates.begin(), batch.candidates.end(),
+-					          [](const SearchCandidate &left, const SearchCandidate &right) {
+-						          if (left.implementation != right.implementation) {
+-							          return left.implementation.index < right.implementation.index;
+-						          }
+-						          return left.expression != right.expression
+-						                     ? left.expression.index < right.expression.index
+-						                     : left.optimization_request < right.optimization_request;
+-					          });
+-					for (idx_t i = 0; i < batch.candidates.size(); i++) {
+-						auto &candidate = batch.candidates[i];
+-						search.budget.RecordMandatoryWork();
+-						if (i) {
+-							auto &last = batch.candidates[i - 1];
+-							if (last.implementation == candidate.implementation &&
+-							    last.expression == candidate.expression &&
+-							    last.optimization_request == candidate.optimization_request) {
+-								throw InternalException("Duplicate CBO implementation candidate");
+-							}
+-						}
+-						if (candidate.enforcer && !search.RegisterPhysicalExpression(owner, candidate, false)) {
+-							return SearchJobResult::YIELD;
+-						}
+-						auto task = search.scheduler->ScheduleJob(
+-						    {candidate.enforcer ? SearchTaskType::ENFORCE : SearchTaskType::OPTIMIZE_EXPRESSION,
+-						     context.index, next_expression++, search.run},
+-						    make_uniq<ExpressionOptimizationJob>(search, context, std::move(candidate)));
+-						if (!search.scheduler->AddDependency(GetTaskId(), task)) {
+-							return SearchJobResult::YIELD;
++				}
++				search.CheckStable();
++				if (!batch.complete && !search.budget.IsExhausted()) {
++					throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
++				}
++				if (batch.candidates.size() > 100000) {
++					throw InvalidInputException("CBO implementation candidate limit exceeded");
++				}
++				std::sort(batch.candidates.begin(), batch.candidates.end(),
++				          [](const SearchCandidate &left, const SearchCandidate &right) {
++					          if (left.implementation != right.implementation) {
++						          return left.implementation.index < right.implementation.index;
++					          }
++					          return left.expression != right.expression
++					                     ? left.expression.index < right.expression.index
++					                     : left.optimization_request < right.optimization_request;
++				          });
++				for (idx_t i = 0; i < batch.candidates.size(); i++) {
++					auto &candidate = batch.candidates[i];
++					search.budget.RecordMandatoryWork();
++					if (i) {
++						auto &last = batch.candidates[i - 1];
++						if (last.implementation == candidate.implementation &&
++						    last.expression == candidate.expression &&
++						    last.optimization_request == candidate.optimization_request) {
++							throw InternalException("Duplicate CBO implementation candidate");
+ 						}
+ 					}
+-					scheduled = true;
+-					return SearchJobResult::YIELD;
++					auto task = search.scheduler->ScheduleJob(
++					    {candidate.enforcer ? SearchTaskType::ENFORCE : SearchTaskType::OPTIMIZE_EXPRESSION,
++					     context.index, next_expression++, search.run},
++					    make_uniq<ExpressionOptimizationJob>(search, context, std::move(candidate)));
++					if (!search.scheduler->AddDependency(GetTaskId(), task)) {
++						return SearchJobResult::YIELD;
++					}
++				}
++				if (batch.candidates.empty() && batch.complete) {
++					SetPhase(GroupOptimizationState::DAMPING_LEVEL);
+ 				}
+-				SetPhase(GroupOptimizationState::DAMPING_LEVEL);
+ 				return SearchJobResult::YIELD;
+ 			}
+ 			if (phase == GroupOptimizationState::DAMPING_LEVEL) {
+ 				if (level == OptimizationLevel::HIGH) {
+ 					level = OptimizationLevel::LOW;
+-					scheduled = false;
+ 					SetPhase(GroupOptimizationState::OPTIMIZING_CHILDREN);
+ 					return SearchJobResult::YIELD;
+ 				}
+@@ -1175,6 +1168,41 @@ struct SearchEngine::State {
+ 		}
+ 
+ 	private:
++		bool CollectExpressions() {
++			auto &owner = *search.contexts[context.index];
++			auto add = [&](GroupExpressionId id) {
++				if (!known_expressions.insert(id.index).second) {
++					return;
++				}
++				expressions.push_back(id);
++				auto priority = search.memo.GetPhysicalExpression(id).optimization_level;
++				if (phase == GroupOptimizationState::INITIALIZED && priority > level) {
++					level = priority;
++				}
++			};
++			auto members = search.memo.GetGroupExpressions(owner.key.group);
++			for (; next_member < members.size(); next_member++) {
++				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
++					return false;
++				}
++				auto id = members[next_member];
++				if (search.memo.IsLogicalExpression(id)) {
++					continue;
++				}
++				auto &physical = search.memo.GetPhysicalExpression(id);
++				if (!physical.enforcer && physical.implementation_version == owner.key.implementations) {
++					add(id);
++				}
++			}
++			for (; next_enforcer < owner.enforcers.size(); next_enforcer++) {
++				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
++					return false;
++				}
++				add(owner.enforcers[next_enforcer]);
++			}
++			return true;
++		}
++
+ 		void Trace() {
+ 			search.scheduler->RecordState(GetTaskId(), static_cast<idx_t>(phase));
+ 		}
+@@ -1195,7 +1223,10 @@ struct SearchEngine::State {
+ 		GroupOptimizationState phase = GroupOptimizationState::INITIALIZED;
+ 		OptimizationLevel level = OptimizationLevel::LOW;
+ 		vector<GroupExpressionId> expressions;
+-		bool scheduled = false;
++		idx_t next_member = 0;
++		idx_t next_enforcer = 0;
++		unordered_set<idx_t> known_expressions;
++		unordered_set<idx_t> scheduled_expressions;
+ 		idx_t next_expression = 0;
+ 	};
+ 
+diff --git a/test/optimizer/cbo_optimizer.cpp b/test/optimizer/cbo_optimizer.cpp
+index 97814e686a8..c21a872befc 100644
+--- a/test/optimizer/cbo_optimizer.cpp
++++ b/test/optimizer/cbo_optimizer.cpp
+@@ -105,9 +105,8 @@ public:
+ 		return batch;
+ 	}
+ 
+-	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
+-	                                  const SearchEnvironment &environment, SearchBudget &budget) override {
+-		auto batch = NativePhysicalCandidateProvider::GetEnforcers(group, required, environment, budget);
++	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
++		auto batch = NativePhysicalCandidateProvider::GetEnforcers(selected, budget);
+ 		for (auto &candidate : batch.candidates) {
+ 			Wrap(candidate);
+ 		}
+diff --git a/test/optimizer/cbo_physical_candidates.cpp b/test/optimizer/cbo_physical_candidates.cpp
+index d330a5e5170..7ee9fb209a3 100644
+--- a/test/optimizer/cbo_physical_candidates.cpp
++++ b/test/optimizer/cbo_physical_candidates.cpp
+@@ -3734,9 +3734,8 @@ public:
+ 		Restrict(result.candidates);
+ 		return result;
+ 	}
+-	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
+-	                                  const SearchEnvironment &environment, SearchBudget &budget) override {
+-		auto result = NativePhysicalCandidateProvider::GetEnforcers(group, required, environment, budget);
++	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
++		auto result = NativePhysicalCandidateProvider::GetEnforcers(selected, budget);
+ 		Restrict(result.candidates);
+ 		return result;
+ 	}
+@@ -4682,3 +4681,75 @@ TEST_CASE("Native scaled cross product statistics stay intact at finite cost bou
+ 	}
+ 	con.Rollback();
+ }
++
++namespace {
++class SelectedEnforcerProvider : public NativePhysicalCandidateProvider {
++public:
++	SelectedEnforcerProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
++	    : NativePhysicalCandidateProvider(context, memo, statistics), memo(memo) {
++	}
++	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
++		requests++;
++		CHECK(selected.state == CostContextState::COSTING);
++		REQUIRE(selected.statistics);
++		REQUIRE(selected.baseline_statistics);
++		CHECK_FALSE(selected.properties.Satisfies(selected.key.required, selected.key.environment.topology));
++		for (const auto &child : selected.children) {
++			CHECK(child->IsExecutable());
++		}
++		for (auto id : memo.GetGroupExpressions(selected.key.group)) {
++			seed_metadata |= !memo.IsLogicalExpression(id) && memo.GetPhysicalExpression(id).enforcer;
++		}
++		return NativePhysicalCandidateProvider::GetEnforcers(selected, budget);
++	}
++	SearchCandidateBatch PrepareCandidate(GroupExpressionId expression, const RequiredProperties &required,
++	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
++		prepared += memo.GetPhysicalExpression(expression).enforcer;
++		return NativePhysicalCandidateProvider::PrepareCandidate(expression, required, environment, budget);
++	}
++	const Memo &memo;
++	idx_t requests = 0;
++	idx_t prepared = 0;
++	bool seed_metadata = false;
++};
++} // namespace
++
++TEST_CASE("Native enforcer jobs activate existing seed templates only after selected property checks",
++          "[cbo][cbo_review_r2]") {
++	const auto limit = GENERATE(idx_t(0), idx_t(100000));
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE native_enforcer_source(i INTEGER); "
++	                          "INSERT INTO native_enforcer_source VALUES (3),(1),(2)"));
++	con.BeginTransaction();
++	Memo memo;
++	auto root = BindCandidateQuery(con, memo, "SELECT i FROM native_enforcer_source");
++	SearchBudget budget(*con.context, limit);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	SelectedEnforcerProvider provider(*con.context, memo, statistics);
++	RequiredProperties required;
++	required.columns = provider.GetOutputColumns(root, budget);
++	required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
++	required.order.scope = PropertyScope::GLOBAL;
++	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
++	auto result = engine.Optimize(root, required);
++	REQUIRE(result.best);
++	REQUIRE(result.best->properties.Satisfies(required, LocalTopology()));
++	REQUIRE(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
++	idx_t enforcers = 0;
++	for (const auto &event : engine.GetJobEvents()) {
++		enforcers += event.key.type == SearchTaskType::ENFORCE && event.type == SearchEventType::COMPLETED;
++	}
++	if (limit) {
++		REQUIRE(provider.requests > 0);
++		REQUIRE(provider.prepared > 0);
++		REQUIRE(provider.seed_metadata);
++		REQUIRE(enforcers > 0);
++	} else {
++		REQUIRE(provider.requests == 0);
++		REQUIRE(provider.prepared == 0);
++		REQUIRE(enforcers == 0);
++		REQUIRE(budget.GetConsumedWork() == 0);
++	}
++	con.Rollback();
++}
+diff --git a/test/optimizer/cbo_search_engine.cpp b/test/optimizer/cbo_search_engine.cpp
+index f4cb82cbf27..1f8be85c296 100644
+--- a/test/optimizer/cbo_search_engine.cpp
++++ b/test/optimizer/cbo_search_engine.cpp
+@@ -138,7 +138,7 @@ public:
+ 		SearchCandidateBatch result;
+ 		auto &descriptor = memo.GetPhysicalExpression(physical);
+ 		for (auto candidate : candidates) {
+-			if (candidate.enforcer || candidate.expression != descriptor.origin ||
++			if (candidate.enforcer != descriptor.enforcer || candidate.expression != descriptor.origin ||
+ 			    candidate.physical_operator != descriptor.implementation) {
+ 				continue;
+ 			}
+@@ -151,8 +151,9 @@ public:
+ 		}
+ 		return result;
+ 	}
+-	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required, const SearchEnvironment &,
+-	                                  SearchBudget &budget) override {
++	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
++		auto group = selected.key.group;
++		auto &required = selected.key.required;
+ 		SearchCandidateBatch result;
+ 		for (auto &candidate : candidates) {
+ 			if (!candidate.enforcer || required.order.keys.empty() ||
+@@ -3053,3 +3054,111 @@ TEST_CASE("CBO frontier preserves complete selected and baseline statistics for
+ 	}
+ 	con.Rollback();
+ }
++
++namespace {
++class EnforcerTimingProvider : public FrameworkProvider {
++public:
++	EnforcerTimingProvider(const Memo &memo, GroupId group, idx_t &fixed)
++	    : FrameworkProvider(memo), group(group), fixed(fixed) {
++	}
++	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
++		if (selected.key.group == group && !selected.key.required.order.keys.empty()) {
++			CHECK(selected.state == CostContextState::COSTING);
++			REQUIRE(selected.statistics);
++			REQUIRE(selected.baseline_statistics);
++			REQUIRE(selected.children.size() == 1);
++			CHECK(selected.children[0]->IsExecutable());
++			requests++;
++			early |= fixed == 0;
++		}
++		return FrameworkProvider::GetEnforcers(selected, budget);
++	}
++	GroupId group;
++	idx_t &fixed;
++	idx_t requests = 0;
++	bool early = false;
++};
++} // namespace
++
++TEST_CASE("CBO fixed child combinations trigger enforcers before group priority damping", "[cbo][cbo_review_r2]") {
++	const auto natural = GENERATE(false, true);
++	const auto level = GENERATE(OptimizationLevel::LOW, OptimizationLevel::HIGH);
++	CAPTURE(natural, level);
++	DuckDB db(nullptr);
++	Connection con(db);
++	con.BeginTransaction();
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
++	auto expression = memo.GetRepresentativeExpressionId(root);
++	auto child = memo.GetChildGroups(expression)[0];
++	auto child_expression = memo.GetRepresentativeExpressionId(child);
++	SearchBudget budget(*con.context, 100000);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	idx_t fixed = 0;
++	EnforcerTimingProvider provider(memo, root, fixed);
++	for (idx_t id = 1; id <= 2; id++) {
++		auto snapshot = FrameworkStatistics(statistics, child, id * 10, budget);
++		auto leaf = FrameworkLeaf(child_expression, id, double(id));
++		auto input = leaf.cost;
++		leaf.finalize = [=](const CostContext &, SearchBudget &, bool) {
++			FinalizedCandidate result;
++			result.implementation = ImplementationId(id);
++			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
++			result.cost = input;
++			result.statistics = PlanStatistics {snapshot, snapshot};
++			return optional<FinalizedCandidate>(std::move(result));
++		};
++		provider.candidates.push_back(std::move(leaf));
++	}
++	auto parent = FrameworkParent(expression, 4, {child});
++	auto input = parent.cost;
++	parent.finalize = [&, input](const CostContext &plan, SearchBudget &, bool initial) {
++		REQUIRE(plan.children.size() == 1);
++		REQUIRE(plan.children[0]->IsExecutable());
++		if (!initial && !plan.key.required.order.keys.empty()) {
++			fixed++;
++		}
++		FinalizedCandidate result;
++		result.implementation = ImplementationId(4);
++		static_cast<PlanProperties &>(result.properties) = FrameworkRequest(natural);
++		result.cost = input;
++		return optional<FinalizedCandidate>(std::move(result));
++	};
++	provider.candidates.push_back(std::move(parent));
++	provider.candidates.push_back(FrameworkSort(expression, root));
++	provider.seeds = {1, 4};
++	provider.levels[3] = level;
++	provider.levels[4] = level;
++	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
++	auto result = engine.Optimize(root, FrameworkRequest(true));
++	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++	REQUIRE(result.best);
++	CHECK_FALSE(provider.early);
++	CHECK(fixed == 2);
++	CHECK(provider.requests == (natural ? 0 : 2));
++	CHECK(result.best->enforcer == !natural);
++	idx_t enforcers = 0;
++	for (auto id : memo.GetGroupExpressions(root)) {
++		if (!memo.IsLogicalExpression(id) && memo.GetPhysicalExpression(id).enforcer) {
++			enforcers++;
++			CHECK(memo.GetPhysicalExpression(id).optimization_level == level);
++		}
++	}
++	CHECK(enforcers == (natural ? 0 : 1));
++	idx_t created = 0;
++	bool damped = false;
++	for (const auto &event : engine.GetJobEvents()) {
++		if (event.key.type == SearchTaskType::OPTIMIZE && event.key.object == DConstants::INVALID_INDEX &&
++		    event.type == SearchEventType::STATE &&
++		    event.state == static_cast<idx_t>(GroupOptimizationState::DAMPING_LEVEL)) {
++			damped = true;
++		}
++		if (event.key.type == SearchTaskType::ENFORCE && event.key.object == result.best->context.index &&
++		    event.type == SearchEventType::CREATED) {
++			created++;
++			CHECK_FALSE(damped);
++		}
++	}
++	CHECK(created == (natural ? 0 : 1));
++	con.Rollback();
++}
+diff --git a/test/optimizer/cbo_test_helpers.hpp b/test/optimizer/cbo_test_helpers.hpp
+index 4ef9d6b1c16..96963722f74 100644
+--- a/test/optimizer/cbo_test_helpers.hpp
++++ b/test/optimizer/cbo_test_helpers.hpp
+@@ -47,7 +47,12 @@ inline SearchCandidateBatch CollectCandidatesForTest(PhysicalCandidateProvider &
+ 			return result;
+ 		}
+ 	}
+-	auto enforcers = provider.GetEnforcers(group, required, environment, budget);
++	// Inspect enforcer metadata without executing a search in these provider unit tests.
++	CostContext inspection;
++	inspection.key.group = group;
++	inspection.key.required = required;
++	inspection.key.environment = environment;
++	auto enforcers = provider.GetEnforcers(inspection, budget);
+ 	for (auto &candidate : enforcers.candidates) {
+ 		result.candidates.push_back(std::move(candidate));
+ 	}
