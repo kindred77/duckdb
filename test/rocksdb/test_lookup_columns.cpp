@@ -241,7 +241,8 @@ TEST_CASE("Column lookup owns projected private values after rollback and source
 	REQUIRE(manager.GetUsedMemory() < charged);
 }
 
-TEST_CASE("Column lookup selects more than a vector from one original 65536 row page", "[rocks_lookup_columns_large]") {
+TEST_CASE("Column lookup selects more than a vector from one original 65536 row page",
+          "[rocks_lookup_columns_large][rocks_scan_cursor_large]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	StorageOptions options;
@@ -294,6 +295,27 @@ TEST_CASE("Column lookup selects more than a vector from one original 65536 row 
 			REQUIRE(value.GetValue<int64_t>() == -id);
 		}
 	}
+	ScanReadPlan plan;
+	plan.project_all_when_empty = false;
+	ReadRequestOptions limits;
+	limits.max_workspace_bytes = 8 << 20;
+	auto cursor = snapshot->OpenColumnScan(table, 1, plan, limits);
+	idx_t seen = 0;
+	while (auto candidate = cursor->NextCandidates()) {
+		REQUIRE(candidate->early.data.ColumnCount() == 0);
+		REQUIRE(candidate->row_ordinals.front() == seen);
+		seen += candidate->row_ordinals.size();
+		cursor->ReadSelected(candidate->token, {});
+	}
+	REQUIRE(seen == 65536);
+	ScanReadPlan projected;
+	projected.output_columns = {1};
+	auto ordinary = snapshot->OpenColumnScan(table, 1, projected);
+	auto first = ordinary->Next();
+	REQUIRE(first);
+	REQUIRE(first->data.size() == 4096);
+	REQUIRE(first->data.GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(first->data.GetValue(0, 4095).GetValue<int64_t>() == 4096);
 }
 
 TEST_CASE("Cancelled column lookup performs no table metadata reads", "[rocks_lookup_cancel]") {

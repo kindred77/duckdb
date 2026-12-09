@@ -8,6 +8,18 @@
 namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
+idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
+                              std::span<const uint32_t> columns, bool include_targets) {
+	idx_t column_count = columns.size();
+	if (include_targets && std::find(columns.begin(), columns.end(), table.primary_key_column) == columns.end()) {
+		++column_count;
+	}
+	const idx_t overhead = include_targets ? 256 : 128;
+	Require(column_count <= (options.max_metadata_bytes - MinValue(overhead, options.max_metadata_bytes)) / 96,
+	        "Storage read projection exceeds metadata budget");
+	return Add(overhead, column_count * 96, options.max_metadata_bytes);
+}
+
 namespace {
 
 uint64_t OriginalPageBytes(const DataChunk &input, const TabletStoragePolicy &policy, vector<uint32_t> &sizes) {
@@ -20,18 +32,6 @@ uint64_t OriginalPageBytes(const DataChunk &input, const TabletStoragePolicy &po
 		sizes.push_back(uint32_t(page_bytes));
 	}
 	return bytes;
-}
-
-idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
-                              std::span<const uint32_t> columns, bool include_targets) {
-	idx_t column_count = columns.size();
-	if (include_targets && std::find(columns.begin(), columns.end(), table.primary_key_column) == columns.end()) {
-		++column_count;
-	}
-	const idx_t overhead = include_targets ? 256 : 128;
-	Require(column_count <= (options.max_metadata_bytes - MinValue(overhead, options.max_metadata_bytes)) / 96,
-	        "Storage read projection exceeds metadata budget");
-	return Add(overhead, column_count * 96, options.max_metadata_bytes);
 }
 
 const StorageColumn &Column(const StorageTableInfo &table, uint32_t id) {
@@ -825,15 +825,15 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical, std::optional<std::span<const uint32_t>> selection,
-              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible) {
+              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible,
+              optional_ptr<vector<uint32_t>> ordinals, bool page_admitted) {
 	const auto &options = snapshot.domain->options;
 	const auto policy = ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
 	Require(first <= row_group.row_count && count <= row_group.row_count - first &&
-	            (selection || count <= options.base.max_read_rows),
+	            (selection || page_admitted || count <= options.base.max_read_rows),
 	        "Storage read range exceeds its row_group or batch budget");
-	Require(!selection_visible || (selection && !physical && !include_targets),
-	        "Only resolved lookup probes may share visibility");
+	Require(!selection_visible || (selection && !physical), "Only resolved probes may share visibility");
 	const auto slots = selection ? selection->size() : count;
 	Require(slots <= UINT32_MAX, "Selected read exceeds original row domain");
 	auto ordinal_at = [&](idx_t slot) {
@@ -900,7 +900,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				projection.push_back({table.definition.primary_key_column, table.definition.columns.front().type});
 			}
 			auto base_options = snapshot.domain->BaseOptions(policy.page_max_bytes);
-			if (selection) {
+			if (selection || page_admitted) {
 				base_options.max_read_rows = MaxValue<idx_t>(base_options.max_read_rows, slots);
 			}
 			BaseSegmentReader reader(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
@@ -1073,7 +1073,54 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		FlatVector::SetSize(destination, selected);
 	}
 	output.data.SetChildCardinality(selected);
+	if (ordinals) {
+		ordinals->reserve(selected);
+		for (idx_t row = 0; row < selected; ++row) {
+			ordinals->push_back(uint32_t(ordinal_at(active.get_index(row))));
+		}
+	}
 	output.metrics = metrics;
+}
+
+idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
+                             std::span<const uint32_t> columns, bool include_targets, idx_t selected,
+                             idx_t multiplicity, idx_t limit) {
+	const auto page = std::find_if(group.pages.begin(), group.pages.end(), [&](const StoragePageEntry &entry) {
+		return entry.column_id == 0 && first >= entry.first_row_ordinal &&
+		       first - entry.first_row_ordinal < entry.row_count;
+	});
+	Require(page != group.pages.end(), "Read has no original primary page");
+	vector<uint32_t> ids(columns.begin(), columns.end());
+	if (include_targets && std::find(ids.begin(), ids.end(), table.definition.primary_key_column) == ids.end()) {
+		ids.push_back(table.definition.primary_key_column);
+	}
+	idx_t work = 0;
+	auto bound = [&](idx_t count, idx_t width) {
+		Require(width > 0 && count <= (limit - work) / width, "Read page exceeds workspace");
+		work += count * width;
+	};
+	const auto column_count = ids.size();
+	bound(1, 65536);
+	if (column_count) {
+		bound(page->row_count + selected, column_count * 256);
+	} else {
+		bound(selected + 1, 256);
+	}
+	const auto chunks = (uint64_t(page->first_row_ordinal) + page->row_count - 1) / group.delta_rows_per_range -
+	                    page->first_row_ordinal / group.delta_rows_per_range + 1;
+	if (column_count) {
+		bound(column_count, chunks * 512);
+	}
+	for (auto id : ids) {
+		const auto physical = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+		                                   [&](const StorageColumn &spec) { return spec.column_id == id; });
+		Require(physical != table.definition.columns.end(), "Unknown page column");
+		const auto source = migration::codec::FindGroupPage(
+		    group, uint32_t(physical - table.definition.columns.begin()), page->page_ordinal);
+		Require(source, "Selected column has no original page");
+		bound(source->page_bytes, 16 + multiplicity * 4);
+	}
+	return work;
 }
 
 void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
@@ -1158,7 +1205,6 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	}
 	vector<unique_ptr<DataChunk>> batches;
 	vector<vector<ColumnScatterPosition>> output_positions;
-	const auto policy = ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
 	for (const auto &entry : pages) {
 		stop();
 		const auto &group = groups.at(entry.first.first);
@@ -1184,19 +1230,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 			Require(width > 0 && count <= (limit - resident - work) / width, "Lookup page exceeds workspace");
 			work += count * width;
 		};
-		bound(1, 65536);
-		bound(page->row_count + selected.size(), columns.size() * 256);
-		const auto chunks = (uint64_t(page->first_row_ordinal) + page->row_count - 1) / policy.delta_page_rows -
-		                    page->first_row_ordinal / policy.delta_page_rows + 1;
-		bound(columns.size(), chunks * 512);
-		for (auto column : columns) {
-			const auto physical = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
-			                                   [&](const StorageColumn &spec) { return spec.column_id == column; });
-			const auto source = migration::codec::FindGroupPage(
-			    group, uint32_t(physical - table.definition.columns.begin()), page->page_ordinal);
-			Require(source, "Lookup selected column has no original page");
-			bound(source->page_bytes, 16 + multiplicity * 4);
-		}
+		work = ReadPageWorkspaceBound(table, group, page->first_row_ordinal, columns, false, selected.size(),
+		                              multiplicity, limit - resident);
 		StorageReadBatch batch;
 		{
 			Reservation page_charge(snapshot.domain->manager, work);

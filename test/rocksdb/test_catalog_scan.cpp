@@ -594,7 +594,7 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 		output.Initialize(allocator, {LogicalType::BIGINT, LogicalType::BIGINT});
 		TableFunctionInput input(bind.get(), nullptr, state.get());
 		function.function(*writer.context, input, output);
-		REQUIRE(output.size() == 5);
+		REQUIRE(output.size() == 3);
 		writer.Interrupt();
 		REQUIRE_THROWS_MATCHES(function.function(*writer.context, input, output), std::exception,
 		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));

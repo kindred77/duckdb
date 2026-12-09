@@ -5,6 +5,12 @@
 #include "prepared_batch.hpp"
 #include "catalog_names.hpp"
 #include "reclamation.hpp"
+#include "host_native_resources.hpp"
+#include "workspace_limit.h"
+#include "duckdb/rocksdb/base_codec.hpp"
+#include "duckdb/common/types/vector_buffer.hpp"
+#include <random>
+#include <exception>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -35,6 +41,8 @@ struct PreparedCommit::State {
 };
 struct StorageReadBatch::State {
 	unique_ptr<Reservation> metadata;
+	std::shared_ptr<const void> owner;
+	std::shared_ptr<State> parent;
 };
 
 struct ColumnLookupResult::State {
@@ -74,6 +82,19 @@ StorageReadBatch &StorageReadBatch::operator=(StorageReadBatch &&other) noexcept
 		state = std::move(other.state);
 	}
 	return *this;
+}
+
+namespace {
+struct ReadOwnerHolder final : AuxiliaryDataHolder {
+	explicit ReadOwnerHolder(std::shared_ptr<const void> owner) : owner(std::move(owner)) {
+	}
+	std::shared_ptr<const void> owner;
+};
+} // namespace
+void StorageReadBatch::Pin(Vector &vector) const {
+	if (state) {
+		vector.AddAuxiliaryData(make_uniq<ReadOwnerHolder>(state));
+	}
 }
 
 StorageDomain::StorageDomain(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog,
@@ -369,7 +390,7 @@ vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId table, TabletId tablet, R
 StorageReadBatch StorageSnapshot::Read(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
                                        std::span<const uint32_t> columns, bool targets) const {
 	StorageReadBatch result;
-	result.state = make_uniq<StorageReadBatch::State>();
+	result.state = std::make_shared<StorageReadBatch::State>();
 	result.state->metadata =
 	    make_uniq<Reservation>(state->core->domain->manager, state->core->domain->options.max_metadata_bytes);
 	ReadData(*state->core, state->overlay.get(), Table(table), tablet, RowGroup(table, tablet, row_group), first, count,
@@ -395,6 +416,426 @@ ColumnLookupResult StorageSnapshot::LookupColumns(TableId table, TabletId tablet
 	LookupColumnsData(*state->core, state->overlay.get(), Table(table), tablet, keys, projection, options, result,
 	                  *result.state->metadata);
 	return result;
+}
+
+namespace {
+using CursorCharge = std::shared_ptr<migration::storage_common::WorkspaceMemoryReservation>;
+CursorCharge ReserveCursor(const std::shared_ptr<migration::WorkspaceLimit> &workspace, idx_t bytes) {
+	using namespace migration::storage_common;
+	WorkspaceMemoryReservationBuilder bound(workspace, false);
+	auto status = bound.addBytes(bytes);
+	if (!status.isOk()) {
+		throw InvalidInputException("%s", status.message());
+	}
+	OperationContext context;
+	context.workspaceWait = WorkspaceWaitPolicy::kNoWait;
+	auto result = bound.reserve(context);
+	if (!result.isOk()) {
+		if (workspace->cancelled()) {
+			throw InterruptException("Storage scan cancelled");
+		}
+		throw OutOfMemoryException("Storage scan workspace is occupied: %s", result.status().message());
+	}
+	return std::make_shared<WorkspaceMemoryReservation>(std::move(result).value());
+}
+} // namespace
+
+struct ColumnScanCursor::State {
+	enum class Mode { UNSET, ORDINARY, STAGED };
+	struct Candidate {
+		StorageReadBatch batch;
+		vector<uint32_t> ordinals;
+		ScanPageToken token;
+		idx_t first, count;
+	};
+	State(const StorageSnapshot &snapshot, TableId table, TabletId tablet, const ReadRequestOptions &options)
+	    : snapshot(snapshot), table(table), tablet(tablet), options(options) {
+		auto &manager = snapshot.state->core->domain->manager;
+		workspace = std::make_shared<migration::WorkspaceLimit>(std::make_shared<HostNativeAdmission>(manager),
+		                                                        options.max_workspace_bytes, options.stop_token);
+	}
+	void Check() const {
+		if (failure) {
+			std::rethrow_exception(failure);
+		}
+		if (options.stop_token.stop_requested()) {
+			throw InterruptException("Storage scan cancelled");
+		}
+	}
+	void Fail() {
+		failure = std::current_exception();
+		pending.reset();
+		group.reset();
+	}
+	std::optional<RowGroupId> NextGroup() {
+		auto &core = *snapshot.state->core;
+		const auto bounds = NamespaceRange({KeyDomain::ROW_GROUP_INDEX, core.domain->catalog, table, tablet});
+		const auto seek = RowGroupKey(core.domain->catalog, table, tablet, after_group);
+		rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+		auto reads = core.Reads();
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		std::unique_ptr<rocksdb::Iterator> iterator(core.domain->NewIterator(reads));
+		std::optional<RowGroupId> found;
+		const auto &overlay = snapshot.state->overlay;
+		auto retired = [&](RowGroupId id) {
+			if (!overlay) {
+				return false;
+			}
+			const auto compact = overlay->compactions.find({table, tablet, id});
+			return compact != overlay->compactions.end() && compact->second.retired;
+		};
+		for (iterator->Seek(seek); iterator->Valid(); iterator->Next()) {
+			Check();
+			auto key = iterator->key().ToStringView();
+			Require(key.size() == bounds.lower.size() + 8, "Invalid scan rowgroup key");
+			const auto id = ReadNumber(key.substr(bounds.lower.size()));
+			if (id > after_group && !retired(id)) {
+				found = id;
+				break;
+			}
+		}
+		CheckRead(iterator->status());
+		iterator.reset();
+		if (overlay) {
+			auto entry = overlay->row_groups.upper_bound({table, tablet, after_group});
+			for (; entry != overlay->row_groups.end() && std::get<0>(entry->first) == table &&
+			       std::get<1>(entry->first) == tablet;
+			     ++entry) {
+				const auto id = std::get<2>(entry->first);
+				if (!retired(id) && (!found || id < *found)) {
+					found = id;
+					break;
+				}
+			}
+		}
+		return found;
+	}
+	bool Advance() {
+		if (done) {
+			return false;
+		}
+		while (!group || first == group->row_count) {
+			Check();
+			group.reset();
+			auto id = NextGroup();
+			if (!id) {
+				done = true;
+				return false;
+			}
+			group = snapshot.RowGroup(table, tablet, *id);
+			after_group = *id;
+			first = 0;
+		}
+		return true;
+	}
+	StorageReadBatch Read(const StorageRowGroupInfo &source, idx_t begin, idx_t count, const vector<uint32_t> &columns,
+	                      bool targets, std::optional<std::span<const uint32_t>> selection = std::nullopt,
+	                      optional_ptr<vector<uint32_t>> ordinals = nullptr) {
+		Check();
+		auto &core = *snapshot.state->core;
+		const auto schema = snapshot.Table(table);
+		const auto maximum = workspace->maximumWorkspaceMemoryBytes();
+		const auto occupied = workspace->workspaceMemoryBytes();
+		if (occupied > maximum) {
+			throw OutOfMemoryException("Storage scan workspace exceeds current capacity");
+		}
+		const auto available = maximum - occupied;
+		auto work = ReadPageWorkspaceBound(schema, source, begin, columns, targets,
+		                                   selection ? selection->size() : count, 1, available);
+		auto charge = ReserveCursor(workspace, work);
+		StorageReadBatch result;
+		result.state = std::make_shared<StorageReadBatch::State>();
+		result.state->metadata = make_uniq<Reservation>(
+		    core.domain->manager, MinValue<idx_t>(core.domain->options.max_metadata_bytes, work / 2));
+		auto &metadata = *result.state->metadata;
+		if (ordinals) {
+			metadata.Take(count * sizeof(uint32_t) * 2);
+		}
+		auto delta = [&](idx_t bytes, idx_t rows) {
+			Check();
+			const auto growth = Add(rows * 512, bytes * 20, options.max_workspace_bytes);
+			const auto status = charge->tryGrow(growth, {});
+			if (!status.isOk()) {
+				throw OutOfMemoryException("Storage scan Delta exceeds workspace: %s", status.message());
+			}
+		};
+		ReadData(core, snapshot.state->overlay.get(), schema, tablet, source, begin, count, columns, targets, result,
+		         metadata, false, selection, delta, selection.has_value(), ordinals, true);
+		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
+		                 options.max_workspace_bytes);
+		for (auto &column : result.data.data) {
+			const auto payload = ColumnPageDecodedSize(column, 0, result.data.size(), options.max_workspace_bytes);
+			Require(payload <= options.max_workspace_bytes / 4, "Scan output exceeds workspace");
+			keep = Add(keep, payload * 4, options.max_workspace_bytes);
+		}
+		for (const auto &target : result.targets) {
+			keep = Add(keep, ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size() * 4,
+			           options.max_workspace_bytes);
+		}
+		Require(keep <= charge->bytes(), "Scan retained output exceeds admitted page");
+		if (keep < charge->bytes()) {
+			Require(charge->shrink(charge->bytes() - keep).isOk(), "Invalid retained scan charge");
+		}
+		result.state->owner = charge;
+		for (auto &column : result.data.data) {
+			result.Pin(column);
+		}
+		Check();
+		return result;
+	}
+	std::optional<StorageReadBatch> Step(const vector<uint32_t> &columns, bool targets,
+	                                     optional_ptr<vector<uint32_t>> ordinals) {
+		while (Advance()) {
+			const auto page = std::find_if(group->pages.begin(), group->pages.end(), [&](const StoragePageEntry &page) {
+				return page.column_id == 0 && first >= page.first_row_ordinal &&
+				       first - page.first_row_ordinal < page.row_count;
+			});
+			Require(page != group->pages.end(), "Scan range has no original primary page");
+			const auto &domain_options = snapshot.state->core->domain->options;
+			const auto schema = snapshot.Table(table);
+			const auto width = ReadMetadataBytesPerRow(domain_options, schema.definition, columns, targets) +
+			                   (ordinals ? sizeof(uint32_t) * 2 : 0);
+			const auto capacity = domain_options.max_metadata_bytes / width;
+			Require(capacity > 0, "Scan has no native metadata row capacity");
+			auto count = MinValue<idx_t>(batch_rows,
+			                             MinValue<idx_t>(capacity, page->first_row_ordinal + page->row_count - first));
+			StorageReadBatch batch;
+			while (true) {
+				try {
+					batch = Read(*group, first, count, columns, targets, std::nullopt, ordinals);
+					break;
+				} catch (const StorageReadCapacityException &capacity) {
+					if (!capacity.rows || capacity.rows >= count) {
+						throw;
+					}
+					count = capacity.rows;
+				}
+			}
+			last_first = first;
+			last_count = count;
+			last_page = page->page_ordinal;
+			first += count;
+			if (batch.data.size()) {
+				return batch;
+			}
+			if (ordinals) {
+				ordinals->clear();
+			}
+		}
+		return std::nullopt;
+	}
+	StorageSnapshot snapshot;
+	TableId table;
+	TabletId tablet;
+	ReadRequestOptions options;
+	std::shared_ptr<migration::WorkspaceLimit> workspace;
+	CursorCharge control;
+	vector<uint32_t> output_columns, early_columns, projection;
+	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
+	uint32_t last_page = 0;
+	RowGroupId after_group = 0;
+	std::optional<StorageRowGroupInfo> group;
+	std::shared_ptr<Candidate> pending;
+	ScanPageToken token;
+	Mode mode = Mode::UNSET;
+	std::exception_ptr failure;
+	bool include_targets = false, done = false;
+};
+
+ColumnScanCursor::ColumnScanCursor(unique_ptr<State> state) : state(std::move(state)) {
+}
+ColumnScanCursor::~ColumnScanCursor() = default;
+const vector<uint32_t> &ColumnScanCursor::projection() const {
+	return state->projection;
+}
+std::optional<StorageReadBatch> ColumnScanCursor::Next() {
+	auto &s = *state;
+	try {
+		s.Check();
+		Require(s.mode != State::Mode::STAGED, "Cannot mix ordinary and staged scan APIs");
+		s.mode = State::Mode::ORDINARY;
+		return s.Step(s.output_columns, s.include_targets, nullptr);
+	} catch (...) {
+		s.Fail();
+		throw;
+	}
+}
+std::optional<ScanCandidateBatch> ColumnScanCursor::NextCandidates() {
+	auto &s = *state;
+	try {
+		s.Check();
+		Require(s.mode != State::Mode::ORDINARY && !s.pending, "Candidate requires its previous token consumed");
+		if (s.mode == State::Mode::UNSET) {
+			std::random_device entropy;
+			for (auto &byte : s.token.authority) {
+				byte = std::byte(entropy() & 0xff);
+			}
+			s.mode = State::Mode::STAGED;
+		}
+		auto pending = std::make_shared<State::Candidate>();
+		auto batch = s.Step(s.early_columns, false, &pending->ordinals);
+		if (!batch) {
+			return std::nullopt;
+		}
+		Require(s.token.sequence != UINT64_MAX && s.group->row_group_id <= UINT32_MAX,
+		        "Invalid scan candidate identity");
+		++s.token.sequence;
+		s.token.group_id = uint32_t(s.group->row_group_id);
+		s.token.page_ordinal = s.last_page;
+		pending->token = s.token;
+		pending->first = s.last_first;
+		pending->count = s.last_count;
+		pending->batch = std::move(*batch);
+		ScanCandidateBatch result;
+		result.owner = pending;
+		result.token = pending->token;
+		result.early.state = pending->batch.state;
+		result.early.data.InitializeEmpty(pending->batch.data.GetTypes());
+		result.early.data.Reference(pending->batch.data);
+		result.early.metrics = pending->batch.metrics;
+		result.row_ordinals = pending->ordinals;
+		s.pending = std::move(pending);
+		return result;
+	} catch (...) {
+		s.Fail();
+		throw;
+	}
+}
+StorageReadBatch ColumnScanCursor::ReadSelected(const ScanPageToken &token, std::span<const uint32_t> selection) {
+	auto &s = *state;
+	try {
+		s.Check();
+		Require(s.pending && s.pending->token == token, "Scan token is not pending on this cursor");
+		for (idx_t i = 0; i < selection.size(); ++i) {
+			Require((!i || selection[i - 1] < selection[i]) &&
+			            std::binary_search(s.pending->ordinals.begin(), s.pending->ordinals.end(), selection[i]),
+			        "Selection is not an ordered candidate subset");
+		}
+		if (selection.empty()) {
+			s.pending.reset();
+			return StorageReadBatch {};
+		}
+		struct SelectedOwner {
+			CursorCharge charge;
+			std::shared_ptr<State::Candidate> early;
+			StorageReadBatch late;
+		};
+		auto owner = std::make_shared<SelectedOwner>();
+		owner->early = s.pending;
+		idx_t output_bound = Add(65536,
+		                         (s.pending->batch.data.size() + selection.size() + 1) *
+		                             MaxValue<idx_t>(s.output_columns.size(), 1) * 256,
+		                         s.options.max_workspace_bytes);
+		for (auto &column : s.pending->batch.data.data) {
+			const auto payload =
+			    ColumnPageDecodedSize(column, 0, s.pending->batch.data.size(), s.options.max_workspace_bytes);
+			Require(payload <= s.options.max_workspace_bytes / 4, "Selected early output exceeds workspace");
+			output_bound = Add(output_bound, payload * 4, s.options.max_workspace_bytes);
+		}
+		owner->charge = ReserveCursor(s.workspace, output_bound);
+		vector<uint32_t> late_columns;
+		for (auto id : s.output_columns) {
+			if (std::find(s.early_columns.begin(), s.early_columns.end(), id) == s.early_columns.end()) {
+				late_columns.push_back(id);
+			}
+		}
+		if (!late_columns.empty() || s.include_targets) {
+			owner->late =
+			    s.Read(*s.group, s.pending->first, s.pending->count, late_columns, s.include_targets, selection);
+		}
+		SelectionVector packed(selection.size());
+		for (idx_t row = 0; row < selection.size(); ++row) {
+			packed.set_index(
+			    row, idx_t(std::lower_bound(s.pending->ordinals.begin(), s.pending->ordinals.end(), selection[row]) -
+			               s.pending->ordinals.begin()));
+		}
+		vector<LogicalType> types;
+		const auto schema = s.snapshot.Table(s.table);
+		for (auto id : s.output_columns) {
+			const auto column = std::find_if(schema.definition.columns.begin(), schema.definition.columns.end(),
+			                                 [&](const StorageColumn &column) { return column.column_id == id; });
+			types.push_back(column->type);
+		}
+		StorageReadBatch result;
+		result.state = std::make_shared<StorageReadBatch::State>();
+		result.state->owner = owner->charge;
+		result.state->parent = owner->late.state;
+		result.data.InitializeEmpty(types);
+		for (idx_t column = 0; column < s.output_columns.size(); ++column) {
+			auto early = std::find(s.early_columns.begin(), s.early_columns.end(), s.output_columns[column]);
+			if (early != s.early_columns.end()) {
+				auto slice = Vector::Ref(s.pending->batch.data.data[early - s.early_columns.begin()]);
+				slice.Slice(packed, selection.size());
+				result.data.data[column].Reference(slice);
+			} else {
+				const auto late = std::find(late_columns.begin(), late_columns.end(), s.output_columns[column]) -
+				                  late_columns.begin();
+				result.data.data[column].Reference(owner->late.data.data[late]);
+			}
+		}
+		result.data.SetChildCardinality(selection.size());
+		result.targets = std::move(owner->late.targets);
+		result.metrics = owner->late.metrics;
+		for (auto &column : result.data.data) {
+			result.Pin(column);
+		}
+		s.Check();
+		s.pending.reset();
+		return result;
+	} catch (...) {
+		s.Fail();
+		throw;
+	}
+}
+unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan,
+                                                             const ReadRequestOptions &options,
+                                                             bool include_targets) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Storage scan cancelled");
+	}
+	Require(plan.batch_rows > 0 && options.max_workspace_bytes > 0 &&
+	            options.max_workspace_bytes <= uint64_t(INT64_MAX),
+	        "Invalid scan request limits");
+	auto cursor = unique_ptr<ColumnScanCursor>(
+	    new ColumnScanCursor(make_uniq<ColumnScanCursor::State>(*this, table, tablet, options)));
+	auto &s = *cursor->state;
+	s.control = ReserveCursor(s.workspace, 65536);
+	const auto schema = Table(table);
+	Require(std::find(schema.definition.tablets.begin(), schema.definition.tablets.end(), tablet) !=
+	            schema.definition.tablets.end(),
+	        "Unknown scan tablet");
+	const auto extra = Add(schema.definition.columns.size(),
+	                       Add(plan.output_columns.size(), plan.early_columns.size(), options.max_workspace_bytes),
+	                       options.max_workspace_bytes);
+	Require(extra <= options.max_workspace_bytes / 256 && s.control->tryGrow(extra * 256, {}).isOk(),
+	        "Scan schema exceeds workspace");
+	s.output_columns = plan.output_columns;
+	if (s.output_columns.empty() && plan.project_all_when_empty) {
+		for (const auto &column : schema.definition.columns) {
+			s.output_columns.push_back(column.column_id);
+		}
+	}
+	s.early_columns = plan.early_columns;
+	auto validate = [&](const vector<uint32_t> &columns) {
+		std::set<uint32_t> seen;
+		for (auto id : columns) {
+			Require(seen.insert(id).second &&
+			            std::any_of(schema.definition.columns.begin(), schema.definition.columns.end(),
+			                        [&](const StorageColumn &column) { return column.column_id == id; }),
+			        "Invalid scan projection");
+		}
+	};
+	validate(s.output_columns);
+	validate(s.early_columns);
+	for (auto id : s.output_columns) {
+		if (id != schema.definition.primary_key_column) {
+			s.projection.push_back(id);
+		}
+	}
+	s.batch_rows = plan.batch_rows;
+	s.include_targets = include_targets;
+	return cursor;
 }
 
 StorageTransaction::StorageTransaction(StorageDomain &domain) : state(make_shared_ptr<State>()) {
@@ -597,7 +1038,7 @@ StorageReadBatch StorageTransaction::Read(TableId table, TabletId tablet, RowGro
 	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
 	auto &snapshot = *state->core->snapshot;
 	StorageReadBatch result;
-	result.state = make_uniq<StorageReadBatch::State>();
+	result.state = std::make_shared<StorageReadBatch::State>();
 	result.state->metadata =
 	    make_uniq<Reservation>(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
 	ReadData(snapshot, &state->core->finished, Table(table), tablet, RowGroup(table, tablet, row_group), first, count,

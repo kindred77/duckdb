@@ -1,0 +1,278 @@
+{
+  "date": "2026-12-10",
+  "scope": "Restore original ColumnScanCursor control protocol and switch actual SQL Full scans to it; full original page caches, predicates/synopsis and scan tasks remain pending.",
+  "base_head": "92629750547ca8f634d4eb6fe05396413dc75bf4",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "original_sources": {
+    "storage/src/column_page_tablet.cpp": {
+      "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/src/workspace_limit.h": {
+      "git_blob_sha256": "6bb5d2b6dc851d5b11aa219801d4e088ba8f6e4931301c660d54e27f6e3cc02a",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage_common/include/yihudb/storage_common/scan_read_plan.h": {
+      "git_blob_sha256": "491177e60809c68ec995dfbad96825383fe899276ecf2aea40f3344f79ed2e49",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "translator_duckdb/src/RocksTableFunction.cpp": {
+      "git_blob_sha256": "baad0b58862c4d514d12d2de24fe4680009932ca2af4dc35c3ed77ad816c93de",
+      "working_tree_matches_head_after_line_end_normalization": true
+    }
+  },
+  "contract": [
+    "One ordinary or staged API mode per cursor; a single outstanding token; consume even an empty selection before advancing.",
+    "Random 16-byte cursor authority plus sequence/group/page; foreign/replayed tokens and non-increasing/out-of-candidate selections reject and terminate that cursor.",
+    "Early selected columns reuse native vectors; missing late columns use the same ReadData/Base selection/Delta path and captured bitmap decision.",
+    "Native/private group namespaces merge under the captured snapshot, excluding retired groups; retained candidate ordinals and outputs survive cursor/source rollback/release.",
+    "Original 4096 batch maximum and 128 MiB request default; admitted native ranges permit 4096 while SQL requests fit native output capacity.",
+    "Shared original page estimates and metadata row width avoid independent decoder/admission formulas.",
+    "Native Vector auxiliary owners retain charge/metadata without a DataChunk cycle; request sublimit is the original WorkspaceLimit over the existing host adapter."
+  ],
+  "removed": [
+    "SQL execution-layer group-ID list, range traversal and capacity retry loop.",
+    "Temporary requires-based executable RED fallback.",
+    "Duplicate lookup page-estimate body, replaced by the shared original calculation."
+  ],
+  "native_adaptations": [
+    "StorageSnapshot owns the original tablet/view role through the approved catalog/table/tablet namespace.",
+    "DataChunk/StorageReadBatch and native logical column IDs replace neutral column batches; candidate ordinal spans retain an owning object.",
+    "C++ random_device supplies the same 16-byte local correlation authority; no new persistent or remote read identity.",
+    "StorageReadBatch.Pin uses existing Vector.AddAuxiliaryData and shared metadata-only state; staged output state retains late metadata but no vector pointing to itself."
+  ],
+  "red_evidence": {
+    "c4-cursor-red": "0 passed, 1 failed: real missing OpenColumnScan API.",
+    "c4-cursor-owner-red": "0 passed, 1 failed with Pin disabled: destroying a retained native vector released only 8 bytes rather than its still-required >=65536-byte lease."
+  },
+  "controls": [
+    "Ordinary/staged exclusion; token foreign/replay/pending misuse; duplicate/descending/deleted/out-of-range subsets; terminal failure; cancellation; empty/invalid projections.",
+    "Two groups, original page boundaries, deleted slots, NULL Delta, early reuse without late base/Delta ranges, staged row targets.",
+    "Corrupted late Delta is skipped for an empty token selection (native returned-value Get bytes remain zero), then rejects a nonempty selection and terminates the cursor.",
+    "Native early and selected vector references retain leases independently of cursor destruction, and release >=64 KiB when the last alias is destroyed.",
+    "A 1 MiB request rejects growing retained outputs without waiting for itself, while streaming all 32 groups succeeds; native/private merge covers 33 rows after rollback.",
+    "A frozen private compaction hides retired source groups and reads replacement groups after rollback; a private publication survives later writes/view release/rollback.",
+    "Original single 65536-row page: 4098 lookup probes, zero-column staged traversal with an 8 MiB request, and exact first 4096-row ordinary batch endpoints."
+  ],
+  "fixture_adjustment": "The prior manual SQL scan asserted 5 rows from two logical pages in one callback. Original page traversal returns the first 3-row page; changed that assertion while retaining actual full SQL count/value/snapshot/interrupt checks. The intermediate run had 10 passed, 1 failed; it is not a production RED.",
+  "persistent_formats": "Unchanged: catalog14, Delta6, Base2, manifest4, primitive5, original compact PK locator.",
+  "final_source_sha256": {
+    "extension/rocksdb/execution/rocks_scan.cpp": "b34a0a364962e2996f0ebb540e53526e2b1a0603d4a3c7dbcbbb14c58f7af22c",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "50588523b061d966589af81bec9a8dc287bb4e0110cda32a90c73c620256c9ce",
+    "extension/rocksdb/storage/storage_data.cpp": "bd4d09221db1216ac81099a8839d7f17590b9f7d9db8f7ec1dc20a9ee13a158f",
+    "extension/rocksdb/storage/storage_domain.cpp": "ce5f679161bc47aa1b1fc055e2d6fd2999a1a1c2036fba28658ccce3af4c424d",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "4a94742d3e9ad8193608d651d88cc53fa09f88358aac165225a40699ba74641b",
+    "test/rocksdb/CMakeLists.txt": "75fb5a200ef846f00429b624b5cdc7a9fdf45c59cfc64426201c40149d618a53",
+    "test/rocksdb/test_catalog_scan.cpp": "de97ccda67bcef6345cd161b822c4128a8db8e2dd9ab5deef8b84395c49ea859",
+    "test/rocksdb/test_lookup_columns.cpp": "29af28d0d977709e6d4f62b522d27d930e8f94c3c92295f1331bdc0add80b83a",
+    "extension/rocksdb/storage/workspace_limit.h": "a84515a166d482fe6cc2e0d64d6acce7a3efea97d53c64d4c02a1f81406fd066",
+    "test/rocksdb/test_scan_cursor.cpp": "d6e486ab62594f3112af32bcc7a6a0b3ae16d09e03034ec5aa215f844ebc5819"
+  },
+  "final_binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "b246a42425a6decd60471842e56590165b0304e522608a261270e28cd0d24021",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "4a434863ace97c4ef77dd7a80992977206de6b03bef75705ca3cab8eaafef550",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "8b69f0b6c4e3fdad8446b9a22d8e1e0dce8ce3cd09180e1d9e28fdc15167022c"
+  },
+  "builds": {
+    "c4-cursor-admitted-range-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 19.49012380000204
+    },
+    "c4-cursor-admitted-range-build2": {
+      "exit_code": 0,
+      "elapsed_seconds": 16.880171899916604
+    },
+    "c4-cursor-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 60.737302700057626
+    },
+    "c4-cursor-green-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 10.886273500043899
+    },
+    "c4-cursor-green-build2": {
+      "exit_code": 2,
+      "elapsed_seconds": 14.4938357998617
+    },
+    "c4-cursor-green-build3": {
+      "exit_code": 4294967295,
+      "elapsed_seconds": 21.210308199981228
+    },
+    "c4-cursor-green-build4": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.724319100147113
+    },
+    "c4-cursor-overlay-controls-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 16.194717599777505
+    },
+    "c4-cursor-owner-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.150787000078708
+    },
+    "c4-cursor-owner-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 48.306584500009194
+    },
+    "c4-cursor-page-controls-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.696464500157163
+    },
+    "c4-cursor-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 96.76371679990552
+    }
+  },
+  "runs": {
+    "c4-cursor-admitted-range": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_cursor],[rocks_scan_cursor_owner],[rocks_scan_cursor_retention],[rocks_scan_cursor_late],[rocks_scan_cursor_private],[rocks_scan_cursor_large],[rocks_lookup_columns],[rocks_lookup_bitmap_once],[rocks_scan_projection],[rocks_scan_projection_sql],[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 15 passed, 0 skipped in 3s"
+      ]
+    },
+    "c4-cursor-final-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_cursor],[rocks_scan_cursor_owner],[rocks_scan_cursor_retention],[rocks_scan_cursor_late],[rocks_scan_cursor_private],[rocks_scan_cursor_large],[rocks_lookup_columns],[rocks_lookup_bitmap_once],[rocks_scan_projection],[rocks_scan_projection_sql],[rocks_scan_budget],[rocks_scan_variable_budget],[rocks_sql_scan],[rocks_original_primary_schema],[rocks_original_primary_locator],[rocks_base],[rocks_base_directory_proof],[rocks_base_directory_missing],[rocks_delta_partial],[rocks_delta_read_resources],[rocks_delete_bitmap_consumer],[rocks_transaction],[rocks_snapshot],[rocks_prepare],[rocks_original_maintenance],[rocks_original_maintenance_large],[rocks_maintenance_abort],[rocks_reclamation],[rocks_drop_reclamation]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 87 passed, 0 skipped in 27s"
+      ]
+    },
+    "c4-cursor-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_cursor],[rocks_lookup_columns],[rocks_lookup_bitmap_once]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 6 passed, 0 skipped in 1s"
+      ]
+    },
+    "c4-cursor-overlay-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_cursor],[rocks_scan_cursor_retention],[rocks_scan_cursor_owner],[rocks_scan_cursor_large]"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 4 passed, 0 skipped in 1s"
+      ]
+    },
+    "c4-cursor-owner-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_cursor],[rocks_scan_cursor_owner],[rocks_scan_cursor_retention],[rocks_scan_cursor_late],[rocks_scan_projection],[rocks_scan_projection_sql],[rocks_scan_budget],[rocks_scan_variable_budget],[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 1,
+      "result_lines": [
+        "\\u274c ran tests: 10 passed, 1 failed, 0 skipped in 13s"
+      ]
+    },
+    "c4-cursor-owner-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_cursor_owner]"
+      ],
+      "exit_code": 1,
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c4-cursor-page-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_sql_scan],[rocks_scan_cursor_owner]"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 2 passed, 0 skipped in 1s"
+      ]
+    },
+    "c4-cursor-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_cursor]"
+      ],
+      "exit_code": 1,
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    }
+  },
+  "limitations": [
+    "Windows native Release only; no full-domain rerun or performance/sanitizer/Linux/distributed claim.",
+    "Original full early-page caching, retained late overlays/Delta reuse, ScanReadPlan predicates/allow_pruning/collect_metrics, synopsis and mode costing remain mandatory C4 work.",
+    "SnapshotCore cumulative metadata caches, PrepareFullPageTask/range tasks, multi-group maintenance and complete scheduling/cancellation remain C5/C6 work.",
+    "C3/C7/C8 and the overall migration-correction goal remain active."
+  ],
+  "build_failures": [
+    "Initial random API qualification was wrong; a declared mbedTLS random method also had no implementation, causing an actual link failure. Replaced with standard random_device before behavioral GREEN.",
+    "A new test reused the local name empty; renamed it.",
+    "Moving metadata row width to shared internal use initially declared a second overload beside the anonymous helper; moved the unchanged existing body out of the anonymous namespace instead. These compile/link failures are not RED evidence."
+  ],
+  "original_workspace_body_matches_after_namespace_include_adaptation": true
+}
