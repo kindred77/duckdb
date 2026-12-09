@@ -184,7 +184,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 	for (const auto &entry : core.finished.tablet_policies) {
 		if (!core.IsDropped(entry.first.first)) {
 			batch.PutRecord(Key(KeyDomain::TABLET_METADATA, domain.catalog, entry.first.first, entry.first.second),
-			                EncodeBitmapMergePolicy(entry.second));
+			                EncodeTabletPolicy(entry.second));
 		}
 	}
 	for (const auto &entry : core.finished.catalog) {
@@ -230,12 +230,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			Require(decoded.ok(), "Invalid persisted bitmap merge debt");
 			debt = decoded.value();
 		}
-		const auto private_policy = core.finished.tablet_policies.find({table, tablet});
-		const auto policy =
-		    private_policy != core.finished.tablet_policies.end()
-		        ? private_policy->second
-		        : DecodeBitmapMergePolicy(domain.GetRequired(
-		              core.snapshot->Reads(), Key(KeyDomain::TABLET_METADATA, domain.catalog, table, tablet)));
+		const auto policy = core.Policy(table, tablet);
 		auto next = debt;
 		auto operand_usage =
 		    InspectPositionSet(std::string_view(encoded.data() + 16, encoded.size() - 16), uint32_t(group.row_count));
@@ -245,8 +240,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		                        AddPositionSetChainInput(next.chain_usage, next.chain_bytes, next.chain_inputs,
 		                                                 operand_usage.value(), encoded.size()) &&
 		                        CanPersistPositionSetChain(next.chain_usage, next.chain_bytes, next.chain_inputs);
-		if (!chain_fits || debt.operands >= policy.max_operands || encoded.size() > policy.max_bytes ||
-		    debt.bytes > policy.max_bytes - encoded.size()) {
+		if (!chain_fits || debt.operands >= policy.bitmap_merge_max_operands ||
+		    encoded.size() > policy.bitmap_merge_max_bytes ||
+		    debt.bytes > policy.bitmap_merge_max_bytes - encoded.size()) {
 			auto baseline = codec::EncodeDeleteBitmap(current);
 			auto usage = InspectPositionSet(std::string_view(baseline.data() + 16, baseline.size() - 16),
 			                                uint32_t(group.row_count));

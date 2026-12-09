@@ -1,0 +1,215 @@
+{
+  "date": "2026-12-09",
+  "status": "C2 append policy slice verified on Windows; C2 page directory/maintenance accounting and C3-C8 remain active",
+  "base_commit": "c18b6498b799a121beb95c036855d544bc2a1878",
+  "source_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "original_reference": "storage/src/column_page_tablet.cpp StageAppend / OpenExisting; storage/src/column_page_codec.cpp InspectPage / ColumnPageEncodedSize",
+  "platform": "Windows native MSVC Release; sanitizer/Linux/distributed excluded",
+  "binary_sha256_for_final_70": {
+    "duckdb.exe": "b87d501485da1ed2bd6a20ec4323d3c7fed65c21cd4ffa4158324d6e0fca8217",
+    "src/duckdb.dll": "27acb27dc13ebef0c16be39d1a2990a2e93a6e3035d83558d74fced909a38af2",
+    "extension/rocksdb/rocksdb.duckdb_extension": "ae40c247abd678e19fc76db8c9d771d02056260b01fcc8ac4aed0f4582a3590f",
+    "extension/test/test.duckdb_extension": "9a53a1930c1f8cf78db9dded352c6c613077bcf207c80a7c64f77e6a66e1822e",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "4558037e0efbdda19d16f215f232f11b8d4e48dd5f712a0a4a6bb9e041502c3a"
+  },
+  "runs": {
+    "c2-tablet-policy-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_tablet_policy]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "8660b40dab5ac3d16869c9fe751dc58854953b3d5698c17d970b3ffa136923f0"
+    },
+    "c2-whole-batch-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_tablet_policy]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "e5e0ac6a455c4b8f6d815cd5a4364516aff062f91ddabccf95fa701e8089f4c3"
+    },
+    "c2-whole-batch-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_tablet_policy]",
+        "[rocks_rowgroups]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "8483808013a89db0abeaf807a28cfd37efc11c45bd585be6be15c3efe261969f"
+    },
+    "c2-append-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_tablet_policy]",
+        "[rocks_rowgroups]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_catalog_format]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_namespace]",
+        "[rocks_wal_fault]",
+        "[rocks_base]",
+        "[rocks_base_admission]",
+        "[rocks_column_base]",
+        "[rocks_compaction]",
+        "[rocks_zero_projection]",
+        "[rocks_durability]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "b15a298102c1ab263dba372cd1f4c10d18613e4088dc06f4b1d927d0c2c78c52"
+    },
+    "c2-tablet-policy-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 22.080301499925554
+    },
+    "c2-policy-wiring-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 58.33806280000135
+    },
+    "c2-whole-batch-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 40.07497949991375
+    },
+    "c2-append-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.645875199930742
+    },
+    "c2-update-range-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "cpp:yihudb_rocks_tests:Update page admission follows target ranges rather than the entire input vector"
+      ],
+      "exit_code": 1,
+      "log_sha256": "45d32498c0226e1fffaa3a6b6c4682b59a9a43dce5815a01a3092159d8d9a107"
+    },
+    "c2-append-submit-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_tablet_policy]",
+        "[rocks_rowgroups]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "2130327850e0e7898cb782148605374dd7789a2ba0678d5e3f68cc89da703edc"
+    },
+    "c2-append-remote-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 71.3993724999018
+    },
+    "c2-update-range-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.234260099940002
+    },
+    "c2-append-submit-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.39139369991608
+    }
+  },
+  "results": {
+    "initial_policy_red": "0 passed, 3 failed; defaults, persisted reopen policy and logical uncompressed header-inclusive page admission",
+    "whole_batch_red": "3 passed, 1 failed; both row and byte threshold sections incorrectly retained part/all of the next batch in the old group",
+    "intermediate_green": "7 passed, 0 skipped; before added reopen byte/boundary controls",
+    "final": "70 passed, 0 skipped, 13 seconds; includes real dml/upsert/rowgroups SQL and declared adjacent consumers",
+    "submit": "12 passed, 0 skipped, 27 seconds; original policy, groups, real dml and nonempty default/CBO filtering/scan; UPDATE spanning ten ranges accepted",
+    "update_range_red": "0 passed, 1 failed; candidate whole-input page preflight incorrectly rejected ten independently bounded UPDATE ranges"
+  },
+  "changes": [
+    "Original 65536 rows / 64 MiB group caps, 4096 Delta rows and 4 MiB page default",
+    "Persist six original tablet policy fields, reopen from persisted values; remove YBP1 bitmap-only policy codec",
+    "Preflight original user-column uncompressed size including 64-byte page header using existing codec measure registry",
+    "Persist append group bytes, seal on either cap, move the complete next batch to a new group; accept an oversized batch in an empty group then seal",
+    "Catalog v6 and group metadata v3 reject older unsupported formats without modifying original files",
+    "Replace unauthorized batch-splitting test expectations while retaining snapshot/privacy/ordinal checks"
+  ],
+  "remaining": [
+    "Original page directory, page-set count and maintenance re-encoding byte recomputation remain C2/C6 work",
+    "Extra incarnation/lifecycle carrier and max_record_bytes remain C7 audit; restored logical user-page admission does not certify original physical page format",
+    "GC tablet ownership pending isolated proof remains unverified",
+    "C5 full runtime governance and C3-C8 not complete",
+    "Delta complete-page admission includes original 32-byte envelope plus portable positions plus column page; pending physical carrier/identity correction, not certified by INSERT logical user-page check"
+  ],
+  "source_sha256_for_final_70": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_codec.hpp": "59ae6f30b05dd84af39fa91124b4b14d25554dd6416a020f16cce14b650424f8",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "3400da1caf59be3efee9f7806727bcdc6bceb9c9cd61fc9463b4b6dea533e9ac",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "dfbef83221d7f5d200c051eb66665d4c431376e89c5e527b40f860aa09626127",
+    "extension/rocksdb/storage/base_codec.cpp": "c146b3cfaaa77159bed71ec8376379012456d884253299fc037b940903766ee8",
+    "extension/rocksdb/storage/bitmap_namespace.hpp": "d232a1682b60990f41046730250a8bbe76f284d5455de44e8837dbfc94b20696",
+    "extension/rocksdb/storage/prepared_batch.hpp": "2126981df9d128c6dbf0e329bba31acdb6af6076291a65f70ed56736674d6b7c",
+    "extension/rocksdb/storage/storage_data.cpp": "8391d06857459dd797b53ca8a698ce9ad3a9d024a7be2112952b8ca92865ade3",
+    "extension/rocksdb/storage/storage_domain.cpp": "64938250285a5d83600ea2d78ffe5182f2e6eb378b86befca43ed170c2f6188f",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "d848e6bbe7d9d8e73302ed0e304d7ba7d5d542bc09ad7b8caab030d2738fac3f",
+    "test/rocksdb/test_delta_transaction.cpp": "ce32f8c46cfe1cf1bcee1a09adaed3f5ee26c662a9ca8b739416a0fa9e0df155",
+    "test/rocksdb/test_domain_metadata.cpp": "4b08a62458311acc3053719fce7cd75d9a9891e705fd6309d26e4b24c639f199",
+    "extension/rocksdb/storage/tablet_policy.hpp": "8a43260ecb4a2d058e96c14919d9cf1970fa8ec86ef4d0c567c38c03c05f336d"
+  },
+  "source_sha256_for_submit_12": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_codec.hpp": "59ae6f30b05dd84af39fa91124b4b14d25554dd6416a020f16cce14b650424f8",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "3400da1caf59be3efee9f7806727bcdc6bceb9c9cd61fc9463b4b6dea533e9ac",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "dfbef83221d7f5d200c051eb66665d4c431376e89c5e527b40f860aa09626127",
+    "extension/rocksdb/storage/base_codec.cpp": "c146b3cfaaa77159bed71ec8376379012456d884253299fc037b940903766ee8",
+    "extension/rocksdb/storage/bitmap_namespace.hpp": "d232a1682b60990f41046730250a8bbe76f284d5455de44e8837dbfc94b20696",
+    "extension/rocksdb/storage/prepared_batch.hpp": "2126981df9d128c6dbf0e329bba31acdb6af6076291a65f70ed56736674d6b7c",
+    "extension/rocksdb/storage/storage_data.cpp": "5872c54d1c338f19147e1fd8779bbb3c0365be7bdb334f94cf5679a70b43964f",
+    "extension/rocksdb/storage/storage_domain.cpp": "64938250285a5d83600ea2d78ffe5182f2e6eb378b86befca43ed170c2f6188f",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "d848e6bbe7d9d8e73302ed0e304d7ba7d5d542bc09ad7b8caab030d2738fac3f",
+    "test/rocksdb/test_delta_transaction.cpp": "abfd45b252473a2f6a5e8ba3cace5da4fb2431797bcd03f1e7e621bb28df23ff",
+    "test/rocksdb/test_domain_metadata.cpp": "4b08a62458311acc3053719fce7cd75d9a9891e705fd6309d26e4b24c639f199",
+    "extension/rocksdb/storage/tablet_policy.hpp": "8a43260ecb4a2d058e96c14919d9cf1970fa8ec86ef4d0c567c38c03c05f336d"
+  },
+  "binary_sha256_for_submit_12": {
+    "duckdb.exe": "4e23538134563c14814ebbb017afea2d984ff4a1467cc6cf479a0237e615b22b",
+    "src/duckdb.dll": "d53cfa644620167730f5a3eb377ace99c8fed868db461230f94fbd0253d45b87",
+    "extension/rocksdb/rocksdb.duckdb_extension": "d6535eb85e142f10f68e40e8e817075f64f998b8df00385c713bad7d296504b9",
+    "extension/test/test.duckdb_extension": "cd58cef60ed1584a039695b0719e9a4689dc43df3ed2f9580c9ea24f0526ecfb",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "bc88d2fb2f6b7122f82fcdc04edd70e04a76703e384b2239d5e410829894d52b"
+  },
+  "remote_review": {
+    "merged": "e98ec45f6a50e7c2fa8384856007b58e088fa81e",
+    "changes": "CBO expression promise before binding enumeration; freeze sorted aggregate metadata before costing; optimizer tests/docs only",
+    "overlap": "No storage or product policies changed",
+    "post_merge": "12 passed, 0 skipped, 27 seconds after UPDATE preflight correction; no repeat of 70"
+  }
+}

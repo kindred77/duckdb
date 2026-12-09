@@ -42,6 +42,7 @@ struct ColumnScatterPosition {
 	idx_t target;
 };
 void ScatterStorageColumn(const Vector &source, std::span<const ColumnScatterPosition> positions, Vector &target);
+idx_t ColumnPageDecodedSize(const Vector &input, idx_t offset, idx_t count, idx_t max_page_bytes);
 EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator,
                                    idx_t max_page_bytes, bool compress = true);
 // The destination is replaced only after complete validation and decoding.

@@ -10,6 +10,246 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Original tablet page defaults remain independent of the DuckDB vector size",
+          "[rocks_original_tablet_policy]") {
+	StorageOptions options;
+	SECTION("Delta range") {
+		REQUIRE(options.delta_rows_per_range == 4096);
+	}
+	SECTION("column page limit") {
+		REQUIRE(options.base.max_page_bytes == 4ULL * 1024 * 1024);
+	}
+	REQUIRE(options.rowgroup_max_rows == 65536);
+	REQUIRE(options.rowgroup_max_bytes == 64ULL * 1024 * 1024);
+}
+
+TEST_CASE("Original append moves a whole batch when either group limit would be exceeded",
+          "[rocks_original_tablet_policy]") {
+	StorageOptions options;
+	InsertStorage storage = InsertStorage::DELTA;
+	SECTION("row threshold") {
+		options.rowgroup_max_rows = 3;
+	}
+	SECTION("byte threshold") {
+		// Two BIGINT columns: each two-row page is 64 + 1 + 16 bytes.
+		options.rowgroup_max_bytes = 200;
+	}
+	SECTION("Base row threshold") {
+		storage = InsertStorage::BASE;
+		options.rowgroup_max_rows = 3;
+	}
+	SECTION("Base byte threshold") {
+		storage = InsertStorage::BASE;
+		options.rowgroup_max_bytes = 200;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("original-whole-append");
+	auto domain = make_uniq<StorageDomain>(fs, manager, root, 1, options);
+	const auto table = Seed(*domain);
+	auto append = [&](int64_t first) {
+		auto transaction = domain->Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{first, 10}, {first + 1, 20}});
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	};
+	append(1);
+	domain.reset();
+	domain = make_uniq<StorageDomain>(fs, manager, root, 1);
+	append(3);
+	auto snapshot = domain->CaptureSnapshot();
+	const auto first = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	const auto second = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+	REQUIRE(first);
+	REQUIRE(second);
+	REQUIRE(first->location.row_group_id != 1);
+	REQUIRE(first->location.row_group_id == second->location.row_group_id);
+	REQUIRE(first->location.ordinal == 0);
+	REQUIRE(second->location.ordinal == 1);
+	REQUIRE(snapshot->RowGroup(table, 1).row_count == 2);
+	REQUIRE(snapshot->RowGroup(table, 1).sealed);
+	REQUIRE(snapshot->RowGroup(table, 1).bytes == 162);
+	REQUIRE(snapshot->RowGroup(table, 1, first->location.row_group_id).bytes == 162);
+}
+
+TEST_CASE("Persisted original page limit accepts its exact boundary and rejects one more byte after reopen",
+          "[rocks_original_tablet_policy]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-page-boundary");
+	StorageOptions options;
+	options.base.max_page_bytes = 128;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		auto create = domain.Begin();
+		create->BeginStatement();
+		table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	for (auto length : {55, 56}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 1);
+		{
+			auto key = FlatVector::Writer<int64_t>(input.data[0], 1);
+			key.WriteValue(length);
+		}
+		{
+			auto text = FlatVector::Writer<string_t>(input.data[1], 1);
+			text.WriteValue(string_t(string(length, 'x')));
+		}
+		if (length == 55) {
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		} else {
+			REQUIRE_THROWS(insert->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+			insert->Rollback();
+		}
+	}
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 1);
+}
+
+TEST_CASE("Reopened tablets retain their original creation page and rowgroup policy",
+          "[rocks_original_tablet_policy]") {
+	InsertStorage storage = InsertStorage::DELTA;
+	SECTION("Delta") {
+	}
+	SECTION("Base") {
+		storage = InsertStorage::BASE;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath(storage == InsertStorage::BASE ? "tablet-policy-base" : "tablet-policy-delta");
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	options.delta_rows_per_range = 7;
+	options.base.max_page_bytes = 128;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{3, 30}});
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto snapshot = domain.CaptureSnapshot();
+	const auto row = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	REQUIRE(row);
+	REQUIRE(row->location.row_group_id != 1);
+	REQUIRE(snapshot->RowGroup(table, 1, row->location.row_group_id).delta_rows_per_range == 7);
+}
+
+TEST_CASE("Append checks original uncompressed page bytes including its header before compression",
+          "[rocks_original_tablet_policy]") {
+	InsertStorage storage = InsertStorage::DELTA;
+	SECTION("Delta") {
+	}
+	SECTION("Base") {
+		storage = InsertStorage::BASE;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.max_page_bytes = 128;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(storage == InsertStorage::BASE ? "page-limit-base" : "page-limit-delta"), 1,
+	                     options);
+	auto create = domain.Begin();
+	create->BeginStatement();
+	const auto table =
+	    create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 1);
+	{
+		auto key = FlatVector::Writer<int64_t>(input.data[0], 1);
+		key.WriteValue(1);
+	}
+	{
+		auto text = FlatVector::Writer<string_t>(input.data[1], 1);
+		text.WriteValue(string_t(string(80, 'x')));
+	}
+	// Original size: 64-byte header + 1 validity byte + 8 offset bytes + 80 data bytes.
+	REQUIRE_THROWS(insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage));
+	insert->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
+}
+
+TEST_CASE("Update page admission follows target ranges rather than the entire input vector",
+          "[rocks_original_tablet_policy]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.max_page_bytes = 128;
+	options.delta_rows_per_range = 1;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("update-page-ranges"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		for (int64_t key = 0; key < 10; ++key) {
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{key, key}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		}
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto before = domain.CaptureSnapshot();
+	vector<RowTarget> targets;
+	for (int64_t key = 0; key < 10; ++key) {
+		targets.push_back(*before->Lookup(table, 1, EncodePrimaryKey(key)));
+	}
+	auto update = domain.Begin();
+	update->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 10);
+	{
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], 10);
+		for (idx_t row = 0; row < 10; ++row) {
+			writer.WriteValue(42);
+		}
+	}
+	const vector<uint32_t> columns {2};
+	update->Stage(table, 1, MutationKind::UPDATE, input, columns, targets);
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto after = domain.CaptureSnapshot();
+	REQUIRE(after->RowGroup(table, 1).bytes == before->RowGroup(table, 1).bytes);
+	auto batch = after->Read(table, 1, 1, 0, 10, columns);
+	REQUIRE(batch.data.size() == 10);
+	for (auto value : batch.data.data[0].Values<int64_t>()) {
+		REQUIRE(value.GetValue() == 42);
+	}
+}
+
 TEST_CASE("Bitmap consumers reject corrupt persisted values before exposing rows and remain scoped",
           "[rocks_delete_bitmap_consumer]") {
 	using namespace domain_detail;
@@ -225,7 +465,7 @@ TEST_CASE("Full rowgroups seal and new inserts use independent ordinal spaces", 
 	    0);
 }
 
-TEST_CASE("One input batch spans multiple rowgroups and remains private until commit", "[rocks_rowgroups]") {
+TEST_CASE("An oversized input batch remains whole in an empty rowgroup and private until commit", "[rocks_rowgroups]") {
 	InsertStorage storage = InsertStorage::DELTA;
 	SECTION("Delta") {
 	}
@@ -248,13 +488,15 @@ TEST_CASE("One input batch spans multiple rowgroups and remains private until co
 	transaction->FinishStatement();
 	{
 		StorageSnapshot view(*transaction);
-		REQUIRE(view.RowGroups(table, 1).size() == 3);
+		REQUIRE(view.RowGroups(table, 1).size() == 1);
+		REQUIRE(view.RowGroup(table, 1).row_count == 5);
+		REQUIRE(view.RowGroup(table, 1).sealed);
 		REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).size() == 1);
 	}
 	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 	auto snapshot = domain.CaptureSnapshot();
 	const auto ids = snapshot->RowGroups(table, 1);
-	REQUIRE(ids.size() == 3);
+	REQUIRE(ids.size() == 1);
 	idx_t count = 0;
 	int64_t sum = 0;
 	for (auto id : ids) {
@@ -265,7 +507,7 @@ TEST_CASE("One input batch spans multiple rowgroups and remains private until co
 		}
 		for (const auto &target : batch.targets) {
 			REQUIRE(target.location.row_group_id == id);
-			REQUIRE(target.location.ordinal < 2);
+			REQUIRE(target.location.ordinal < 5);
 			++count;
 		}
 	}

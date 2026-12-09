@@ -1,33 +1,12 @@
 #pragma once
 
 #include "bitmap_codec.h"
+#include "tablet_policy.hpp"
 #include "bitmap_merge.h"
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/common/exception.hpp"
 
 namespace duckdb::rocks_storage::domain_detail {
-
-struct BitmapMergePolicy {
-	uint32_t max_operands;
-	uint64_t max_bytes;
-};
-
-inline string EncodeBitmapMergePolicy(const BitmapMergePolicy &policy) {
-	string bytes("YBP1", 4);
-	bytes.resize(20, '\0');
-	migration::codec::PutLE32(bytes.data() + 4, migration::codec::kFormatVersion);
-	migration::codec::PutLE32(bytes.data() + 8, policy.max_operands);
-	migration::codec::PutLE64(bytes.data() + 12, policy.max_bytes);
-	return bytes;
-}
-
-inline BitmapMergePolicy DecodeBitmapMergePolicy(std::string_view bytes) {
-	if (bytes.size() != 20 || bytes.substr(0, 4) != "YBP1" ||
-	    migration::codec::GetLE32(bytes.data() + 4) != migration::codec::kFormatVersion) {
-		throw InvalidInputException("Invalid persisted bitmap merge policy");
-	}
-	return {migration::codec::GetLE32(bytes.data() + 8), migration::codec::GetLE64(bytes.data() + 12)};
-}
 
 inline uint32_t BitmapGroup(RowGroupId group) {
 	if (group == 0 || group >= UINT32_MAX) {

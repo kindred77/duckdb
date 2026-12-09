@@ -246,8 +246,7 @@ void ScatterStorageColumn(const Vector &source, std::span<const ColumnScatterPos
 	}
 	codec.scatter(source, positions, target);
 }
-EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator, idx_t limit,
-                                   bool compress) {
+idx_t ColumnPageDecodedSize(const Vector &input, idx_t offset, idx_t count, idx_t limit) {
 	if (offset > input.size() || count > input.size() - offset || count > UINT32_MAX) {
 		throw InvalidInputException("Invalid column page input range");
 	}
@@ -259,6 +258,12 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
 	}
 	auto size = validity_size + codec.measure(input, offset, count, limit - validity_size);
 	CheckLimit(size, limit);
+	return size;
+}
+EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t count, Allocator &allocator, idx_t limit,
+                                   bool compress) {
+	const auto size = ColumnPageDecodedSize(input, offset, count, limit);
+	const auto &codec = Codec(StoragePhysicalType(input.GetType()));
 	auto plain = allocator.Allocate(MaxValue<idx_t>(size, 1));
 	memset(plain.get(), 0, size);
 	auto nulls = codec.encode(input, offset, count, plain.get());
