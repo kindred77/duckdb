@@ -211,5 +211,13 @@
       "elapsed_seconds": 68.2500048999209
     },
     "verification": "6 passed, 0 skipped, 25s: physical schema, nonempty default/CBO filters and native/SQL scans including three-way Join; no repeat of 57"
+  },
+  "second_remote_integration": {
+    "reason": "Push rejected because remote advanced",
+    "reviewed_remote": "073e0f2b8ce: optimizer child-order dependency/cancellation tests and optimizer documentation only",
+    "merge_commit": "1b5575c813de05aa47b4c2bf123d4449942f5f56",
+    "production_source_unchanged_from_compiled_head": "d644818c4d07aafe1812e5973ef193005bfc7f6c",
+    "binaries_unchanged": true,
+    "verification": "git diff --quiet across src/extension/program/tools returned 0; all previously recorded binary hashes still match. No new production changes, rebuild or test rerun."
   }
 }
