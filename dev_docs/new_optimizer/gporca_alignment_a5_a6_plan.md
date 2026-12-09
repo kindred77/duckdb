@@ -1,0 +1,113 @@
+# A5/A6 Implementation Plan
+
+> **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
+
+**Goal:** 完成主清单 A5 的五项框架合同及全部算子族迁移，在新核心上完成 A6 的语义、资源、取消、默认路径/配置、候选覆盖和成本校准验收。
+
+**Architecture:** 延用实际 Engine/Group/Expression Job、固定 CostContext 与 DuckDB 原生服务。优先扩展现有 `FinalizePlanCost`、规则注册/匹配/预算、子请求和阶段驱动；相关/CTE/物化在同一 Memo 与依赖队列中接入。原生执行器负责最终计算，候选选择与资源合法性归 CBO。
+
+**Tech Stack:** C++17、DuckDB 原生统计/配方/物理构造、现有 Catch bundle、sqllogictest 与测量工具。
+
+**Spec:** [主清单 A5/A6](gporca_alignment.md)、[A0 合同](gporca_alignment_a0.md)、[S5 覆盖](acceptance/s5_coverage_integration.md)、[覆盖矩阵](acceptance/s5_coverage_matrix.md)、[S6 正确性](acceptance/s6_correctness.md)、[S6 性能](acceptance/s6_performance.md)、[测量协议](baseline/protocol.md)。上述产品门不因局部切片通过而缩减。
+
+## Global Constraints
+
+- 使用当前 `cbo_20261204` checkout；保留已有未提交工作，不 reset/stash/force push，不另建 worktree。
+- 沿用仓库风格、原生语义/统计/执行及硬资源证明。固定估计与语义上界分离，不引入完整 ORCA/GPOS、MD 或 DXL。
+- 单个重型过程，构建 `-j1`、两 CPU affinity；测试单 worker/max-threads 2，读取温度并使用既有热保护驱动；无 sanitizer。
+- 复用现有 guarded_build/guarded_tests 与测试/测量设施；原始构建、测试日志在本计划忽略目录保存，提交小型身份/结果证据。
+- 不机械重跑完整领域测试。每次先定向/相邻；广泛修改或定向不能排除的具体风险，在运行前记录全领域范围和去重理由。A6 的完整门在对应源码稳定后统一执行。
+- 完成切片及时英文 commit/push；只 stage 本切片路径。所有旧分支/接口退出随替代切片完成。
+- 默认切换不在本目标；A7 的独立许可/目标平台关闭不据此自动完成。A6 所引用的既定产品门仍须逐项核对，未决失败不能隐去。
+
+## Task 1 — A5.1a：LIMIT、TopN、UNNEST 固定计划统计定价
+
+**Files:** `src/optimizer/cbo/physical_candidate.cpp`、`test/optimizer/cbo_physical_candidates.cpp`，必要时复用同族统计原语；本计划及主实施记录。
+
+**Interfaces:** 消费 `CostContext.statistics/baseline_statistics/children` 与 `CostRelation::FromSingleHostStatistics`；扩展现有 `FinalizePlanCost(SearchCandidate &, NativePhysicalImplementation, double, NativeCandidateWork &)` 的实际调用，保持原生配方 `GetCardinalityForPlan` 与成本精度的区别。提供这三个算子的固定输入/输出成本及当前配方。
+
+- [ ] 写原生六组合测试：5 行、50% BERNOULLI，三种父算子，预算 0/100000；输入成本精确 2.5，LIMIT/TopN 输出 2.5、配方基数 2，UNNEST 两元素列表输出 5、配方基数 5。不得用生产算法计算上述期望值。
+- [ ] 构建并运行 `[cbo_a5_plan_cost]`，观察旧冻结输入 2 与期望 2.5 的行为失败；夹具或能力错误不算 RED。
+- [ ] 复用计划定价服务接入三种算子，保持列坐标、原生算法/物化描述及选定完整统计对，不增加并行定价核心。
+- [ ] 运行新回归与相邻 SAMPLE/TopN/UNNEST/计划抽取测试，核对源码/运行身份及原有工作保留，格式检查后提交并 push。
+
+## Task 2 — A5.1b：Aggregate 与去重/集合操作
+
+**Files:** `physical_candidate.cpp`、现有 aggregate/layout 和 relation_statistics 服务、同族测试。
+
+**Interfaces:** 消费 Task 1 同一完整快照与固定 child 选择；扩展现有原生 hash/perfect/partitioned 聚合及 SetOp 内存描述调用。提供按所选输入重算的 groups/宽度/布局/成本，硬资源仍使用独立语义证明。
+
+- [ ] 用受控不同子估计、相同物理属性/资源与小空间穷举，先复现父层冻结 groups/rows/Window 物化成本的问题。
+- [ ] 在固定子组合后准备原生函数/布局及完整输入输出；覆盖 grouped/ungrouped/perfect/partitioned、DISTINCT/ALL bag 路径及未知统计。
+- [ ] 覆盖边界/NULL/字符串和嵌套类型、硬资源拒绝、spill/取消及固定执行；删除被替代的冻结成本路径，定向及必要相邻回归后提交/push。
+
+## Task 3 — A5.1c：其余算子一致性与提前拒绝审计
+
+**Interfaces:** 消费前两项的计划统计定价，提供所有已接纳实现的“来源/固定输入/配方/定价/下界”覆盖表。
+
+- [ ] 检查 Window、Sample、TopKey、全部通用原生实现和特殊入口，不把已有 finalize 当作完整精度/版本一致的证明。
+- [ ] 对缺少固定子选择/可信下界的路径先写失败回归，移除不安全的提前拒绝；保留已证明的硬资源和相同完整统计下的有效剪枝。
+- [ ] 验证真实固定图执行、取消/异常不发布半对，完成全部已接纳实现的 A5.1 覆盖后提交/push。
+
+## Task 4 — A5.2：有界变换与有效进展
+
+**Files:** rule_registry、native_rule_adapter、memo_search、native_join_rules 与现有规则测试。
+
+**Interfaces:** 扩展现有规则定义/执行结果，表达 expression Promise、规则局部 binding/work 停止原因与已完成候选；仍消费原子 NativeCandidatePlan 和同一 SearchBudget。局部停止服务供 Task 7 的阶段策略复用。
+
+- [ ] 先写绑定前拒绝、正常局部截断保留已完成候选、后续规则及定价仍进展的回归；覆盖递增 Join 和多备选，与小空间穷举对照。
+- [ ] 接入 cheap Promise、局部限额/停止状态与逐候选原子发布；异常/取消与全局耗尽保持独立，不重置共享总预算，不维护第二套变换控制。
+- [ ] 核对探索/实现策略消费者并移除无消费者分类；同族/预算/来源及异常回归后提交/push。
+
+## Task 5 — A5.3：子优化顺序
+
+**Files:** search_engine、physical_candidate、原生配方和框架/执行测试。
+
+**Interfaces:** 扩展 SearchCandidate 的子优化顺序合同，seed 与 Expression Job 共用；child_request 消费已选前序属性及统计对；CostContext.children/抽取保持物理槽位。
+
+- [ ] 先写左右顺序、前序选择改变后缀要求、共享请求与取消的失败回归。
+- [ ] 接入显式排列、次序合法性及后缀失效，原生算子提供次序/请求服务；固定物理方向和原输出坐标不变。
+- [ ] 框架轨迹、实际固定执行、预算/取消/重复请求验证后提交/push。
+
+## Task 6 — A5.4：相关输入、CTE 与重扫/物化
+
+**Interfaces:** 消费 Task 2/3 的完整统计与 Task 5 的次序；同一请求键及 Memo 拥有 producer/consumer 身份，实际派生服务消费 current/baseline 输入。原生物化能力继续作为权威。
+
+- [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
+- [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
+- [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。
+- [ ] 每个能力 slice 验证后提交/push，覆盖 matrix 必须显示实际接纳/拒绝及剩余边界。
+
+## Task 7 — A5.5：实际阶段策略
+
+**Interfaces:** 消费 Task 4 的规则局部控制和现有 OptimizeStages；阶段冻结规则集合、额度与停止条件，探索/实现 Job 消费。有效 incumbent、版本和共享查询总预算保持。
+
+- [ ] 先写不同真实规则集合改变搜索内容、先廉价方案后昂贵搜索、局部/总额度及策略快照的失败回归。
+- [ ] 接入阶段策略与停止条件，保证实现能力不会因配置遗漏而静默消失；保留结果和合法 winner，清理失效请求/统计/配方。
+- [ ] 覆盖阶段切换、取消、重入及旧 winner 失效，验证后提交/push。
+
+## Task 8 — A5：全族/规则/入口迁移与退出
+
+- [ ] 依主覆盖矩阵迁完 Join、Aggregate、Order/TopN、SetOp、Window、Sample、TopKey，以及相关/CTE/递归/共享状态和原生扩展/特殊入口的既定能力；逐项消费所需合同，不按单个成功 SQL 关闭一族。
+- [ ] 核对全部规则与后处理成本依赖、发生身份/列映射/volatile 与副作用、绑定/求值/资源恢复；未完成门保持活跃。
+- [ ] 随每个替代 slice 移除旧适配、接口与构建引用；只有全部族、规则和入口的验收证据匹配当前源码后关闭 A5。
+
+## Task 9 — A6：完整语义/资源/取消与配置验收
+
+- [ ] 统一做框架流程与小候选空间穷举对照，证明候选覆盖、子顺序/统计传播、阶段策略、属性及剪枝安全。
+- [ ] 按 S5/S6 活跃矩阵冻结当前代码，安排对应完整 CBO、默认/配置与产品语义、资源、并行、取消、重绑定及错误恢复门。启动前记录范围、影响面和旧证据不足的理由。
+- [ ] 所有失败/条件跳过逐项处理或保留为未完成，不能用通过总数代替范围证明；与独立存储任务的交互按实际证据归属。
+
+## Task 10 — A6：原生成本校准与最终审计
+
+- [ ] 复用既有固定候选原生执行/完整元组校验、资源测量及平衡重放协议；先核对当前标准/硬件/源码身份与适用门，不照搬过时固定性能阈值。
+- [ ] 按族定位成本组成与留出误排名，修通用统计/模型机制；每次变更只重验受影响批次及必要对照，不以 mock 成本、强选算法或重规划替代固定根执行。
+- [ ] 核对 Spec 全部要求、matrix 每项状态/证据与旧代码退出；一次 fresh whole-branch review 后处理 Important，最终提交/push并核对远程。A5/A6 全部闭合才能完成用户目标。
+
+## Review Focus
+
+- 估计变小或小于 1、超 double 缩放统计、语义上界未知时，完整快照、定价与硬资源证明不能混用。
+- 子优化顺序和前序变化不能重排物理孩子，不能复用旧后缀/绑定/参数/CTE producer 的快照。
+- 局部变换/阶段停止必须保留完整合法进展，异常/取消不能发布半图或把未完成伪造成全搜索成功。
+- 原生函数/表函数的复制、特殊入口与 volatile/副作用保护不能因框架统一而减弱。
+- 共享图、资源租约、重复执行与中途取消不能提前释放 owner、重复计费或丢弃可用低内存方案。
