@@ -38,18 +38,22 @@ struct MemoSearch::State {
 
 	class TransformationJob final : public SearchJob {
 	public:
-		TransformationJob(State &search, GroupExpressionId expression, RuleId rule)
-		    : search(search), expression(expression), rule(rule), version(search.memo.GetVersion()) {
+		TransformationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression, RuleId rule)
+		    : search(search), scheduler(scheduler), expression(expression), rule(rule),
+		      version(search.memo.GetVersion()) {
 		}
 		SearchJobResult Execute() override {
 			if (version != search.memo.GetVersion()) {
 				return SearchJobResult::COMPLETED;
 			}
-			return search.rules->ApplyRule(expression, rule) ? SearchJobResult::COMPLETED : SearchJobResult::YIELD;
+			auto result = search.rules->ApplyRule(expression, rule);
+			scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
+			return result == NativeRuleResult::BUDGET_EXHAUSTED ? SearchJobResult::YIELD : SearchJobResult::COMPLETED;
 		}
 
 	private:
 		State &search;
+		SearchScheduler &scheduler;
 		GroupExpressionId expression;
 		RuleId rule;
 		const idx_t version;
@@ -95,9 +99,9 @@ struct MemoSearch::State {
 						if (!search.rules->RuleMatchesRoot(expression, RuleId(r))) {
 							continue;
 						}
-						auto task =
-						    scheduler.ScheduleJob({SearchTaskType::TRANSFORM, expression.index, r, search.Revision()},
-						                          make_uniq<TransformationJob>(search, expression, RuleId(r)));
+						auto task = scheduler.ScheduleJob(
+						    {SearchTaskType::TRANSFORM, expression.index, r, search.Revision()},
+						    make_uniq<TransformationJob>(search, scheduler, expression, RuleId(r)));
 						if (!scheduler.AddDependency(GetTaskId(), task)) {
 							return SearchJobResult::YIELD;
 						}

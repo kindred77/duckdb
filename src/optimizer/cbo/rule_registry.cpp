@@ -117,7 +117,7 @@ bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule
 	                                                       memo.GetChildGroups(expression).size());
 }
 
-bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
+NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
 	if (applying) {
 		throw InternalException("Cannot reenter native rule application");
 	}
@@ -133,7 +133,7 @@ bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
 	auto group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 	auto &rule = registry.rules[rule_id.index];
 	if (!IsRuleEnabled(rule)) {
-		return true;
+		return NativeRuleResult::COMPLETED;
 	}
 	NativeRuleContext context {optimizer, memo, budget};
 	if (policy) {
@@ -142,63 +142,82 @@ bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
 	budget.CheckInterrupt();
 	if (!RuleMatchesRoot(expression, rule_id) || (rule.promise && !rule.promise(expression, context))) {
 		budget.CheckInterrupt();
-		return true;
+		return NativeRuleResult::COMPLETED;
+	}
+	if (budget.IsExhausted()) {
+		return NativeRuleResult::BUDGET_EXHAUSTED;
+	}
+	if (rule.binding_limit && !*rule.binding_limit) {
+		return NativeRuleResult::BINDING_LIMIT;
 	}
 	vector<NativeCandidateEmitter::Candidate> staged;
 	vector<vector<idx_t>> completed_bindings;
 	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
 	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
 	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS;
+	auto apply_binding = [&](const MemoBinding &binding) {
+		vector<idx_t> binding_key {rule_id.index};
+		if (once) {
+			if (!BuildBindingKey(binding, binding_key)) {
+				return false;
+			}
+			if (generated_bindings.find(binding_key) != generated_bindings.end()) {
+				return true;
+			}
+		}
+		auto trigger_index = triggers.size();
+		triggers.push_back({rule_id, group, binding.expression, memo.GetVersion()});
+		auto &trigger = triggers[trigger_index];
+		trigger.legal = rule.legal(binding, context);
+		if (trigger.legal) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			NativeCandidateEmitter emit(budget, binding.expression);
+			rule.generate(binding, context, emit);
+			trigger.candidates = emit.candidates.size();
+			if (once && trigger.candidates && !budget.IsExhausted()) {
+				completed_bindings.push_back(std::move(binding_key));
+			}
+			for (auto &candidate : emit.candidates) {
+				staged.push_back(std::move(candidate));
+			}
+		}
+		trigger.completed = !budget.IsExhausted();
+		return trigger.completed;
+	};
+	idx_t bindings = 0;
+	bool limited = false;
 	auto result =
 	    NativeRuleAdapter::EnumerateBindings(memo, expression, rule.pattern, budget, [&](const MemoBinding &binding) {
-		    vector<idx_t> binding_key {rule_id.index};
-		    if (once) {
-			    if (!BuildBindingKey(binding, binding_key)) {
-				    return false;
-			    }
-			    if (generated_bindings.find(binding_key) != generated_bindings.end()) {
-				    return true;
-			    }
+		    bindings++;
+		    if (!apply_binding(binding)) {
+			    return false;
 		    }
-		    auto trigger_index = triggers.size();
-		    triggers.push_back({rule_id, group, binding.expression, memo.GetVersion()});
-		    auto &trigger = triggers[trigger_index];
-		    trigger.legal = rule.legal(binding, context);
-		    if (trigger.legal) {
-			    if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-				    return false;
-			    }
-			    NativeCandidateEmitter emit(budget, binding.expression);
-			    rule.generate(binding, context, emit);
-			    trigger.candidates = emit.candidates.size();
-			    if (once && trigger.candidates && !budget.IsExhausted()) {
-				    completed_bindings.push_back(std::move(binding_key));
-			    }
-			    for (auto &candidate : emit.candidates) {
-				    staged.push_back(std::move(candidate));
-			    }
-		    }
-		    trigger.completed = !budget.IsExhausted();
-		    return trigger.completed;
+		    limited = rule.binding_limit && bindings >= *rule.binding_limit;
+		    return !limited;
 	    });
-	if (result != MemoMatchResult::COMPLETED) {
-		return false;
+	if (result == MemoMatchResult::BUDGET_EXHAUSTED) {
+		return NativeRuleResult::BUDGET_EXHAUSTED;
+	}
+	if (result == MemoMatchResult::STOPPED && !limited) {
+		throw InternalException("Native rule stopped without a limit or exhausted budget");
 	}
 	for (auto &candidate : staged) {
 		if (candidate.plan) {
 			if (!sink.InsertPlanCandidate(rule_id, candidate.source, group, std::move(*candidate.plan),
 			                              std::move(candidate.output_mapping))) {
-				return false;
+				return NativeRuleResult::BUDGET_EXHAUSTED;
 			}
 		} else if (!sink.InsertCandidate(rule_id, candidate.source, group, std::move(candidate.snapshot),
 		                                 std::move(candidate.children), std::move(candidate.output_mapping))) {
-			return false;
+			return NativeRuleResult::BUDGET_EXHAUSTED;
 		}
 	}
 	for (auto &key : completed_bindings) {
 		generated_bindings.insert(std::move(key));
 	}
-	return true;
+	return limited ? NativeRuleResult::BINDING_LIMIT : NativeRuleResult::COMPLETED;
 }
 
 NativeRuleSearch::~NativeRuleSearch() = default;

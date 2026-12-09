@@ -53,12 +53,15 @@ private:
 	vector<Candidate> candidates;
 };
 
+enum class NativeRuleResult : uint8_t { COMPLETED, BINDING_LIMIT, BUDGET_EXHAUSTED };
+
 struct NativeRuleDefinition {
 	string name;
 	NativeRuleClass category = NativeRuleClass::EXPLORE;
 	NativeRuleDependency dependency = NativeRuleDependency::MEMO_VERSION;
 	optional<OptimizerType> option;
 	MemoPattern pattern;
+	optional<idx_t> binding_limit;
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
 	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
@@ -110,7 +113,7 @@ public:
 
 	vector<bool> GetEnabledExplorationRules() const;
 	bool RuleMatchesRoot(GroupExpressionId expression, RuleId rule) const;
-	bool ApplyRule(GroupExpressionId expression, RuleId rule);
+	NativeRuleResult ApplyRule(GroupExpressionId expression, RuleId rule);
 	void ValidateSession(const Memo &memo, const SearchBudget &budget) const;
 	MemoSearch &GetMemoSearch();
 

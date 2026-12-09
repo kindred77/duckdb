@@ -95,6 +95,8 @@ UNNEST 扫描来源切片已验证：[结果](acceptance/artifacts/alignment/a5_
 
 Promise 首切片已验证：[结果](acceptance/artifacts/alignment/a5_2_promise_v1/result.json)。绑定枚举前执行根模式与可选表达式 Promise，迁入聚合根条件、SetOp ALL 和 Join INNER 的原有判断；保留绑定相关合法性检查。两项框架回归 RED→GREEN，另验证原生有序输入聚合零预算拒绝；新增及相邻共 53 项通过、0 跳过。Memo 新备选触发重新判断，禁用规则不调用 Promise。局部限额、正常截断保留候选、停止诊断和策略消费者仍待完成，Task 4 保持进行中。
 
+局部绑定限额切片已验证：[结果](acceptance/artifacts/alignment/a5_2_binding_limit_v1/result.json)。四种上限与两个实际子备选对照，正常截断保留完整候选，后续规则继续消费同一查询预算；原生 Engine 联测完成实现、定价并保留可执行胜者。停止结果已进入实际变换 Job 轨迹，旧 bool 接口已替换。定向及相邻 60 项、实现 Job 3 项通过，0 跳过。尚未启用生产规则阈值；工作量限额、生成中途截断、多节点原子发布与递增 Join/策略消费者核对继续推进，Task 4 不关闭。
+
 ## Task 5 — A5.3：子优化顺序
 
 **Files:** search_engine、physical_candidate、原生配方和框架/执行测试。

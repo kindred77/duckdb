@@ -109,6 +109,8 @@ Task 1–3 已按[逐项审计](gporca_alignment_a5_1c_audit.md)关闭：当前 
 
 Promise 首切片已接入并验证，见 [A5.2 证据](acceptance/artifacts/alignment/a5_2_promise_v1/result.json)：拒绝发生在绑定枚举前，Memo 更新可重新判断，新增及相邻 53 项通过。局部限额、正常停止保留结果与探索/实现策略消费者仍未完成，本项不关闭。
 
+局部绑定限额及正常截断发布已接入，见 [绑定限额证据](acceptance/artifacts/alignment/a5_2_binding_limit_v1/result.json)。四种限额保留已完成候选并允许后续规则、原生实现和定价推进；63 项定向及相邻检查通过。生产规则阈值、工作量限额及递增 Join 验证仍待完成，A5.2 保持进行中。
+
 #### A5.3：子优化顺序与前序选择
 
 当前 [ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp#L934)与 seed 路径按物理孩子序号依次选择，通用原生 `child_request` 尚未消费前序固定选择。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置；此项不把当前普通 Join 路径判为错误。

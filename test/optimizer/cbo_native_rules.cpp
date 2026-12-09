@@ -117,7 +117,7 @@ TEST_CASE("CBO aggregate promise rejects ordered input before enumerating bindin
 	RegisterNativeAggregateRules(registry);
 	SearchBudget budget(*con.context, 0);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
-	REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(0)));
+	REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(0)) == NativeRuleResult::COMPLETED);
 	REQUIRE(budget.GetConsumedWork() == 0);
 	REQUIRE_FALSE(budget.IsExhausted());
 	REQUIRE(search.GetRuleTriggers().empty());

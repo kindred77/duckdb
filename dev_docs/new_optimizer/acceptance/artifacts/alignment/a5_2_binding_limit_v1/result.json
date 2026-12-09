@@ -1,0 +1,80 @@
+{
+  "slice": "A5.2 normal binding truncation preserves completed candidates",
+  "base_commit": "e98ec45f6a50e7c2fa8384856007b58e088fa81e",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rule_local_limit]"
+    ],
+    "before_cpu_c": 53.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 41.0,
+    "tests_log_sha256": "46b4f19149da2e1e8b09e5493c5c250ffa445f0d71e97b0f8082b6c838af8fe2"
+  },
+  "red_failed_checks": 12,
+  "red_generated_cases": 4,
+  "fixture_correction": "First run had4 Memo child output boundary exceptions: generic dummy-child snapshot used for projection-child parent. Corrected test captures actual child boundary for both bounded and later rules, with production behavior unchanged before authoritativeREDv2. First failed log retained in ignored a52_binding_red.",
+  "changes": [
+    "Optional per-rule binding limit, zero stops before cursor, count matched bindings including remembered ones. Normal STOPPED publishes staged complete candidates outside enumeration and then remembers completed bindings.",
+    "Replace bool ApplyRule with NativeRuleResult, separating normal completion/binding limit/global exhaustion. Real transformation Job records stopping state; only global exhaustion yields. No old bool compatibility wrapper."
+  ],
+  "targeted_and_adjacent": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rule_local_limit],[cbo_rule_promise],[cbo_rules],[cbo_native_rules],[cbo_join_rules],[cbo_setop_aggregate],[cbo_lifecycle_audit],[cbo_scheduler],[cbo_optimization_jobs],[cbo_transform_jobs]"
+    ],
+    "before_cpu_c": 61.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 48.0,
+    "tests_log_sha256": "751b41e8acc9744716727020ce1a344cc3969ed979220875dddf13fe84ac8a80"
+  },
+  "targeted_and_adjacent_passed": 60,
+  "implementation_jobs": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_implementation_jobs]"
+    ],
+    "before_cpu_c": 41.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 42.0,
+    "tests_log_sha256": "bd51723bdd3a04918225336bf593db7e6c24d0820bad89e207205ee9039c557b"
+  },
+  "implementation_jobs_passed": 3,
+  "skipped": 0,
+  "coverage": [
+    "Limits0/1/2/3 versus two real child-expression alternatives: distinct completed candidates retained, unlimited small-space case coversboth, later rule consumes same remaining query budget.",
+    "Actual native provider/statistics/SearchEngine continues from bounded transformation to completed implementation transforms and executable priced winner; diagnosticSTATE exposes binding stop. This integration is GREEN coverage; four-case direct behavior suppliedRED.",
+    "Global exhaustion and staged exception behavior, Promise, native rules/join/bag, lifecycle, scheduler, optimization and implementation Job regression."
+  ],
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 3,
+    "original_paths_preserved": 43,
+    "identity_stable_during_tests": true,
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "remaining": "No production binding threshold activated yet. Work limit including mid-generation stop, atomic multi-node plans under truncation, production growing Join coverage, rule policy consumers/unconsumed classification removal remain Task4. All A5.3-A5.5, Task8 and A6 remain. No full CBO/default/config/performance or new fixed execution claim."
+}
