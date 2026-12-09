@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/rocksdb/base_file.hpp"
+#include "duckdb/rocksdb/compaction.hpp"
 #include "duckdb/rocksdb/delta_store.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/exception.hpp"
@@ -181,8 +182,8 @@ public:
 	void SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object);
 	void Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {});
-	void StageCompaction(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
-	                     std::span<const uint32_t> columns);
+	CompactionStats StageCompaction(TableId table, TabletId tablet, RowGroupId row_group,
+	                                const CompactionOptions &options = {});
 	void FinishStatement();
 	void AbortStatement();
 	bool HasWrites() const;

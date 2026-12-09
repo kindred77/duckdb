@@ -2,12 +2,64 @@
 #include "duckdb.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/rocksdb/base_file.hpp"
+#include "duckdb/rocksdb/base_codec.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
+
+TEST_CASE("Base logical page lengths normalize physical pagination without decoding", "[rocks_base_directory_proof]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-logical-lengths");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.page_rows = 3;
+	SECTION("compressed") {
+	}
+	SECTION("uncompressed") {
+		options.compress_pages = false;
+	}
+	vector<BaseColumnSpec> columns {
+	    {1, LogicalType::BIGINT}, {2, LogicalType::DOUBLE}, {3, LogicalType::BOOLEAN}, {4, LogicalType::VARCHAR}};
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(),
+	                 {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN, LogicalType::VARCHAR});
+	{
+		auto keys = FlatVector::Writer<int64_t>(input.data[0], 17);
+		auto numbers = FlatVector::Writer<double>(input.data[1], 17);
+		auto flags = FlatVector::Writer<bool>(input.data[2], 17);
+		auto strings = FlatVector::Writer<string_t>(input.data[3], 17);
+		for (int64_t row = 0; row < 17; ++row) {
+			keys.WriteValue(row);
+			numbers.WriteValue(1.5);
+			flags.WriteValue(true);
+			if (row % 4 == 0) {
+				strings.WriteNull();
+			} else {
+				strings.WriteValue(string_t("ab"));
+			}
+		}
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 7}, columns, options);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 17, 7}, columns, options);
+	const std::array<idx_t, 4> expected {203, 203, 84, 163};
+	for (idx_t column = 0; column < 4; ++column) {
+		REQUIRE(reader.LogicalPageBytes(columns[column].column_id, 7, 17) == expected[column]);
+		REQUIRE(expected[column] == 64 + ColumnPageDecodedSize(input.data[column], 0, 17, options.max_page_bytes));
+	}
+	REQUIRE(reader.Metrics().payload_bytes == 0);
+	REQUIRE(reader.Metrics().pages_decoded == 0);
+	REQUIRE(reader.LogicalPageBytes(1, 7, 3) == 89);
+	REQUIRE_THROWS(reader.LogicalPageBytes(1, 8, 2));
+	REQUIRE_THROWS(reader.LogicalPageBytes(1, 7, 0));
+	REQUIRE_THROWS(reader.LogicalPageBytes(5, 7, 17));
+}
 
 TEST_CASE("Base metadata admission respects remaining host memory before opening files", "[rocks_base_admission]") {
 	DuckDB db(nullptr);

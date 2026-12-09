@@ -1,0 +1,225 @@
+{
+  "scope": "C2 original logical page directory length/coverage proof adapted to approved external Base container",
+  "base_commit": "a03de08394bc1e342ac04c20032d47152bffb46e",
+  "original": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "source_sha256": {
+      "storage/src/column_page_tablet.cpp": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8"
+    },
+    "basis": "ReadBasePage (line 409 onward) requires actual encoded.size == directory expected_encoded_bytes before decoding; missing original Base is corruption even when Delta covers values."
+  },
+  "adaptation": [
+    "BaseSegmentReader exposes metadata-only reconstruction of original 64-byte-header column page size across its physical page partition.",
+    "ReadData verifies original full-page row bounds, current Base version length, and Base column presence before decoding or Delta overlay.",
+    "The original logical validity bitmap is counted once; variable offsets count one endpoint, not one endpoint per physical part.",
+    "Zero projection validates PK metadata with zero hidden payload decode; nonprojected columns do not acquire new directory/payload reads.",
+    "Maintenance checks all original Base columns before group.bytes workspace estimate, including automatic clean groups.",
+    "Retained superseded columns are not compared against the new current logical page lengths.",
+    "No persistent format, extra catalog field, or parallel directory model was introduced."
+  ],
+  "golden_logical_bytes": {
+    "rows": 17,
+    "physical_page_rows": 3,
+    "first_row": 7,
+    "BIGINT": 203,
+    "DOUBLE": 203,
+    "BOOLEAN": 84,
+    "VARCHAR_12_nonnull_two_byte_values": 163,
+    "VARCHAR_after_one_two_byte_value_becomes_100_bytes": 261
+  },
+  "final_source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "78dab299b3cfebc743029f7123bd994f39d97d738c1e3727d7607c2b5396376a",
+    "extension/rocksdb/io/base_file.cpp": "510a8ad837aae2ec6de7cfbdcd47122da01e9a0e9b4fc73f2665cae5fe95bed0",
+    "extension/rocksdb/storage/storage_data.cpp": "a9b7b9ce2a28a2122300e74e252db473cc9c4db1b2026639dc5bae50fba096db",
+    "test/rocksdb/test_base_file.cpp": "daca95274e4248114a7e938490006f262405ba6dbe4df132a7e9332f0dc439b6",
+    "test/rocksdb/test_delta_transaction.cpp": "643c604e44975245172bcbf4c09d9e560d8b4380734f574d61107e5a8163dd6f"
+  },
+  "final_binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "daff0c3ad1b0ff1f170a0863ab486311aab6b0691a4591e61cb20d982387449b",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "6604efe00545ce2959d71aa83f78688961985419732740407607e3e4855aa7a6",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "6f48fc3918cc69ce3d1746244a175bc95a8e41610149f17707fd657820d2680d"
+  },
+  "builds": {
+    "c2-base-directory-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.976768400054425
+    },
+    "c2-base-directory-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 42.866002399940044
+    },
+    "c2-base-directory-normalization-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.268623100128025
+    },
+    "c2-base-presence-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.70578969991766
+    },
+    "c2-base-directory-final-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 10.976734000025317
+    },
+    "c2-base-directory-final-build2": {
+      "exit_code": 0,
+      "elapsed_seconds": 35.385206799954176
+    }
+  },
+  "runs": {
+    "c2-base-directory-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_base_directory_proof]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "a5b09cc9f7108b366f3890e3144170bcd8af5eaa1493680b2e02822a8ace6926",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "c2-base-directory-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_base_directory_proof]",
+        "[rocks_original_group_directory]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_column_base]",
+        "[rocks_zero_projection]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "b1d7334f4b9ffe063336dced7d86d03d0cb5cb9f0ad8383d45a5d91f49bdff3b",
+      "result_lines": [
+        "\\u274c ran tests: 12 passed, 1 failed, 0 skipped in 4s"
+      ]
+    },
+    "c2-base-directory-normalization": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_base_directory_proof]",
+        "[rocks_column_base]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "99859f27fbb6a86ddb18c65f7b94497dd65ec2c3a1d0970edce3671e374e2509",
+      "result_lines": [
+        "all tests passed in 4s",
+        "ran tests: 12 passed, 0 skipped in 4s"
+      ]
+    },
+    "c2-base-presence-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_base_directory_missing]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "14d12350781823238317d1ad00cbad3d899023ab03c3750005e34f6f488e1305",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "c2-base-directory-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_base_directory_proof]",
+        "[rocks_base_directory_missing]",
+        "[rocks_base]",
+        "[rocks_base_admission]",
+        "[rocks_original_group_directory]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_maintenance_abort]",
+        "[rocks_column_base]",
+        "[rocks_zero_projection]",
+        "[rocks_rowgroups]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_resources]",
+        "[rocks_wal_fault]",
+        "[rocks_reclamation]",
+        "[rocks_drop_reclamation]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "979933fdf3325520862a74565fc58f7eafe1943d55f46c37cd1ebd321f0e54ce",
+      "result_lines": [
+        "all tests passed in 14s",
+        "ran tests: 74 passed, 0 skipped in 14s"
+      ]
+    },
+    "c2-base-directory-schema-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_schema]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "161d3dabe6ada5c658d30feb28e35b4bcafcdafef78dda98831ae1cf274a6e05",
+      "result_lines": [
+        "all tests passed in 1s",
+        "ran tests: 3 passed, 0 skipped in 1s"
+      ]
+    }
+  },
+  "count_notes": "Initial length/coverage RED is one Catch test with five failing rejection sections and a retained selective-read positive section; separate Base absence RED is one test with three failing sections. Final 74 adjacent tests and 3 schema tests are separate overlapping-source batches, not a single 77-test run.",
+  "tool_failures": [
+    "BasedOnStyle=file inline override was invalid; corrected to InheritParentConfig with InsertBraces true, limited to changed ranges.",
+    "First final build exposed duplicate columns declaration after moving the existing list to shared maintenance preflight; fixed and rebuilt. Neither tooling nor compilation failures count as behavioral RED."
+  ],
+  "full_gate": "Not run; current changes limited to Base directory proof and selected consumers. Previous maintenance full gate not mechanically repeated.",
+  "remaining": [
+    "C3 batch PK lookup including original MultiGet and grouped column lookup",
+    "C4 original selection and synopsis",
+    "C5 previously recorded tasks; no boundary reanalysis",
+    "C6 multi-group cursors and scan tasks",
+    "C7 original tablet head/allocator/active/cursor/revision, binary type and temporary identity/receipt audit",
+    "C8 unknown/unpublished orphan confirmation and whole-stage consumer audit"
+  ],
+  "not_validated": [
+    "Linux",
+    "distributed",
+    "sanitizers",
+    "performance",
+    "real process crash/power loss"
+  ]
+}

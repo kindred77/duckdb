@@ -44,6 +44,9 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	SECTION("previous SQL ordered physical schema marker") {
 		previous = string("YHC1\0\14\0\0\0\0\0\0\0\1", 14);
 	}
+	SECTION("previous incomplete maintenance marker") {
+		previous = string("YHC1\0\15\0\0\0\0\0\0\0\1", 14);
+	}
 	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()) + "-" +
 	                                 std::to_string(uint8_t(previous[5])));
 	fs.CreateDirectory(root);

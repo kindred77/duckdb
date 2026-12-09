@@ -266,9 +266,10 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 			REQUIRE(Commit(*update).state == CommitState::COMMITTED);
 			auto maintenance = domain.Begin();
 			maintenance->BeginStatement();
-			maintenance->StageCompaction(table, 1, 1, 0, 2, BOTH);
+			maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
 			maintenance->FinishStatement();
-			file = maintenance->BaseFiles(table, 1).back();
+			const auto output = *maintenance->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			file = maintenance->BaseFiles(table, 1, output.location.row_group_id).back();
 			auto prepared = maintenance->PrepareCommit();
 			fault->mode = mode;
 			uncertain = maintenance->Commit(*prepared);
@@ -280,23 +281,24 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 		StorageDomain reopened(fs, manager, root, 1, {}, native);
 		const auto outcome = reopened.ResolveCommit(uncertain.transaction_id);
 		auto snapshot = reopened.CaptureSnapshot();
-		auto result = snapshot->Read(table, 1, 1, 0, 2, BOTH);
+		const auto current_group = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
+		auto result = snapshot->Read(table, 1, current_group, 0, 2, BOTH);
 		REQUIRE(result.data.size() == 2);
 		REQUIRE(result.data.data[1].Values<int64_t>()[0].GetValue() == 100);
 		REQUIRE_FALSE(result.data.data[1].Values<int64_t>()[1].IsValid());
 		if (mode == FaultMode::BEFORE_APPEND) {
 			REQUIRE(fault->blocked_appends.load() > 0);
 			REQUIRE(outcome.state == CommitState::REJECTED);
-			REQUIRE(snapshot->BaseFiles(table, 1).size() == 1);
-			REQUIRE(snapshot->BaseFiles(table, 1)[0] == old_file);
+			REQUIRE(snapshot->BaseFiles(table, 1, current_group).size() == 1);
+			REQUIRE(snapshot->BaseFiles(table, 1, current_group)[0] == old_file);
 			REQUIRE(result.metrics.delta_records > 0);
 			REQUIRE(reopened.Reclaim() == 0);
 			REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
 		} else {
 			REQUIRE(fault->durable_sync_errors.load() > 0);
 			REQUIRE(outcome.state == CommitState::COMMITTED);
-			REQUIRE(snapshot->BaseFiles(table, 1).size() == 1);
-			REQUIRE(snapshot->BaseFiles(table, 1)[0] == file);
+			REQUIRE(snapshot->BaseFiles(table, 1, current_group).size() == 1);
+			REQUIRE(snapshot->BaseFiles(table, 1, current_group)[0] == file);
 			REQUIRE(result.metrics.delta_records == 0);
 			REQUIRE(reopened.Reclaim() == 1);
 			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
@@ -332,11 +334,13 @@ TEST_CASE("Reclamation WAL cleanup failures replay without losing the live Base"
 			{
 				auto maintenance = domain.Begin();
 				maintenance->BeginStatement();
-				maintenance->StageCompaction(table, 1, 1, 0, 2, BOTH);
+				maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
 				maintenance->FinishStatement();
 				REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
 			}
-			live_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+			auto view = domain.CaptureSnapshot();
+			const auto group = view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
+			live_file = view->BaseFiles(table, 1, group)[0];
 			fault->mode = mode;
 			REQUIRE_THROWS(domain.Reclaim());
 			REQUIRE(domain.NeedsRecovery());
@@ -347,7 +351,9 @@ TEST_CASE("Reclamation WAL cleanup failures replay without losing the live Base"
 		StorageDomain reopened(fs, manager, root, 1, {}, native);
 		REQUIRE(reopened.Reclaim() == (mode == FaultMode::BEFORE_APPEND ? 1 : 0));
 		REQUIRE(reopened.Reclaim() == 0);
-		auto result = reopened.CaptureSnapshot()->Read(table, 1, 1, 0, 2, BOTH);
+		auto view = reopened.CaptureSnapshot();
+		const auto group = view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
+		auto result = view->Read(table, 1, group, 0, 2, BOTH);
 		REQUIRE(result.data.data[1].Values<int64_t>()[1].GetValue() == 20);
 	}
 }

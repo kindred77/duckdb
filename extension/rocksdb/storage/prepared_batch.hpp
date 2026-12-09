@@ -140,6 +140,11 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 	Reservation scratch(core.snapshot->domain->manager, 0);
 	const auto limit = core.snapshot->domain->options.max_metadata_bytes / sizeof(PreparedWriteBatch::Stamp);
 	auto count = Add(4, core.finished.tables.size() * 2, limit);
+	for (const auto &entry : core.finished.compactions) {
+		if (entry.second.retired) {
+			count = Add(count, core.snapshot->Bases(entry.first, scratch).size(), limit);
+		}
+	}
 	for (const auto &entry : core.finished.bases) {
 		if (core.IsDropped(std::get<0>(entry.first))) {
 			continue;
@@ -156,7 +161,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 	auto &domain = *core.snapshot->domain;
 	Reservation scratch(domain.manager, 0);
 	auto reserve_scratch = [&](idx_t bytes) {
-		Require(bytes <= domain.options.max_transaction_bytes, "Prepared serialization scratch exceeds budget");
+		Require(bytes <= core.Budget(), "Prepared serialization scratch exceeds budget");
 		scratch.Resize(MaxValue(scratch.bytes, bytes));
 	};
 	for (const auto &entry : core.finished.tables) {
@@ -268,19 +273,34 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		}
 	}
 	for (const auto &entry : core.finished.compactions) {
-		for (const auto &key : entry.second.absorbed) {
-			batch.DeleteRecord(key);
+		const auto table = std::get<0>(entry.first);
+		const auto tablet = std::get<1>(entry.first);
+		const auto group = std::get<2>(entry.first);
+		batch.DeleteRangeRecords(DeltaGroupRange(domain.catalog, table, tablet, group));
+		if (entry.second.retired) {
+			batch.DeleteRecord(RowGroupKey(domain.catalog, table, tablet, group));
+			batch.DeleteRecord(BitmapKey(domain.catalog, table, tablet, group));
+			batch.DeleteRecord(BitmapKey(domain.catalog, table, tablet, group, true));
+			batch.DeleteRecord(ManifestKey(domain.catalog, table, tablet, group));
+			batch.DeleteRecord(ManifestGenerationKey(domain.catalog, table, tablet, group));
+			for (const auto &base : core.snapshot->Bases(entry.first, scratch)) {
+				RetiredBase file {base.reference, tablet, base.scope, 0};
+				batch.PutRecord(RetiredBaseKey(domain.catalog, base.reference.object_id), EncodeRetiredBase(file));
+				batch.AddStamp(false, 6, PublicationField::COMMIT);
+			}
+		} else {
+			batch.PutRecord(RowGroupKey(domain.catalog, table, tablet, group), EncodeRowGroup(entry.second.group));
 		}
 	}
+
 	for (const auto &entry : core.finished.bases) {
 		if (core.IsDropped(std::get<0>(entry.first))) {
 			continue;
 		}
 		auto previous = core.snapshot->Bases(entry.first, scratch);
 		const auto old_count = previous.size();
-		reserve_scratch(Add(BaseScratchBytes(previous, domain.options.max_transaction_bytes),
-		                    BaseScratchBytes(entry.second, domain.options.max_transaction_bytes),
-		                    domain.options.max_transaction_bytes));
+		reserve_scratch(Add(BaseScratchBytes(previous, core.Budget()), BaseScratchBytes(entry.second, core.Budget()),
+		                    core.Budget()));
 		vector<BaseEntry> bases = std::move(previous);
 		for (auto base : entry.second) {
 			base.commit_version = 0;

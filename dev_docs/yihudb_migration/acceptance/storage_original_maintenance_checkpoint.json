@@ -1,0 +1,437 @@
+{
+  "scope": "C2/C6 original per-group column fold and row rewrite, atomic source retirement, C8 cross-tablet live-reference proof",
+  "base_commit": "3ddcc9e80b1926b72715841d8fbb62376fe5a4a0",
+  "original": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "source_sha256": {
+      "storage/src/column_page_tablet.cpp": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+      "storage/src/compaction_workspace.cpp": "201fdd796870fe1e00743c2d78357ac973adf3de735da8c44cf102e849517b1a"
+    }
+  },
+  "catalog_marker": 14,
+  "final_source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "87fd3aac4c09e904cbbc0f0dde7cf6bda7fe95c3453460d9f48613cf262b9574",
+    "extension/rocksdb/storage/prepared_batch.hpp": "e1a46a2e33f5642b3ae649e39664058ce4f079c348765a8dde2dee74641a3f4f",
+    "extension/rocksdb/storage/reclamation.hpp": "872d8a9199b1ad40be85e3cc36c1af1324846d2faca13746ea76c933cd65e27e",
+    "extension/rocksdb/storage/storage_data.cpp": "7c87ec0f3b6e70f54b69c2826d61e2f48e19bf269c48613a63e0fe08f2596384",
+    "extension/rocksdb/storage/storage_domain.cpp": "20dd5123c4d81e1060b874729dd16c73a8cca875413630e5fa2ea58d8beb0167",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "2d807d1ce59247cbc663194ec84754fa97bda320b6e98e4d4250ba609827ffe9",
+    "test/rocksdb/test_delta_transaction.cpp": "1cb38b3ed85f850ac260c2b8e9ce742a22a77b152d1f544cd64bad07c61db87d",
+    "test/rocksdb/test_domain_metadata.cpp": "8da36f137889045307b564a2010127ecff088581f7a69dccfa12014e9856fcd5",
+    "test/rocksdb/test_wal_faults.cpp": "28d8c226d921b9ceb6dedcf8f13426dc2857546a481ec7b9ad25a7e132da469d",
+    "extension/rocksdb/include/duckdb/rocksdb/compaction.hpp": "3ad1aaf704f6964c6e09e30c8c4ee338a0c9b01d8c40fd86c2158f0bf4905e49"
+  },
+  "final_binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "420fb3f3f201c98a57f74b0ac0ff45fc4db080c651667313881f7c2729752e47",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "0b5d105dc005db2f60a50c1c16f4221f6e8b427c9fec98207eeb4537b7a5c0cd",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "e31cb6e9b54ec3640c20c3ec088b364e697bd198703f6a9e37ff03ae671d2b3d"
+  },
+  "builds": {
+    "c2-original-maintenance-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.230617000022903
+    },
+    "c2-original-maintenance-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 41.06674229982309
+    },
+    "c2-original-maintenance-statement-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 24.0252499000635
+    },
+    "c2-original-maintenance-fixture-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.70741209993139
+    },
+    "c8-tablet-proof-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.286149099934846
+    },
+    "c2-maintenance-gc-proof-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 21.32138939993456
+    },
+    "c2-original-maintenance-default-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 6.0489733999129385
+    },
+    "c2-original-maintenance-default-build2": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.485506300115958
+    },
+    "c2-original-maintenance-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 24.16517150006257
+    },
+    "c2-original-maintenance-drop-fixture-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.603787599829957
+    },
+    "c2-maintenance-budget-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 21.917878999840468
+    }
+  },
+  "runs": {
+    "c2-original-maintenance-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "13d1774d7753778e68f25e0ce6b94a38a4e1663494e635bd17ca77b6319abd80",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 4 failed, 0 skipped in 1s"
+      ]
+    },
+    "c2-original-maintenance-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "118dd3853f57b096382d02990aff14f871f8b9829534add91a0054a53a05c546",
+      "result_lines": [
+        "\\u274c ran tests: 1 passed, 3 failed, 0 skipped in 1s"
+      ]
+    },
+    "c2-original-maintenance-core-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]",
+        "[rocks_compaction]",
+        "[rocks_reclamation]",
+        "[rocks_wal_fault]",
+        "[rocks_resources]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "8b6d59077ab97825a4bc1643ca5ccd1760831533ad7c6cc5cf29c3d2a8933a58",
+      "result_lines": [
+        "\\u274c ran tests: 8 passed, 7 failed, 0 skipped in 3s"
+      ]
+    },
+    "c2-original-maintenance-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]",
+        "[rocks_compaction]",
+        "[rocks_reclamation]",
+        "[rocks_wal_fault]",
+        "[rocks_resources]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "96a849efb6da93d2b05e9852deb2500de91267cdbb69a2d69eec495ffaff71bd",
+      "result_lines": [
+        "\\u274c ran tests: 11 passed, 4 failed, 0 skipped in 4s"
+      ]
+    },
+    "c8-tablet-proof-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation_tablet_proof]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "58c70a506d3515b7c4070a55904895be8f7a30b51827dec66389b3c8db87216b",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c2-maintenance-gc-proof": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]",
+        "[rocks_reclamation_tablet_proof]",
+        "[rocks_compaction]",
+        "[rocks_reclamation]",
+        "[rocks_wal_fault]",
+        "[rocks_resources]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "be85fdb891630eb57914807f2a552ad093e5fbbe0dbded005153f022fdcc0d3c",
+      "result_lines": [
+        "all tests passed in 4s",
+        "ran tests: 16 passed, 0 skipped in 4s"
+      ]
+    },
+    "c2-original-maintenance-default": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "1cab2b560a3a07c2fce9473d29572949ba0dc3b68a3ca2b8f66918df5ade3bb8",
+      "result_lines": [
+        "all tests passed in 2s",
+        "ran tests: 7 passed, 0 skipped in 2s"
+      ]
+    },
+    "c2-original-maintenance-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_reclamation_tablet_proof]",
+        "[rocks_compaction]",
+        "[rocks_reclamation]",
+        "[rocks_wal_fault]",
+        "[rocks_resources]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_drop_reclamation]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 1,
+      "log_sha256": "151a183fb5a67279fc7558eea85c4108bbef0f0753b25bf81e997cd2457794e9",
+      "result_lines": [
+        "\\u274c ran tests: 53 passed, 1 failed, 0 skipped in 10s"
+      ]
+    },
+    "c2-original-maintenance-drop-fixture": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_drop_reclamation]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "b7edf29977120dd51c7334b6f71ac189c338b8181751b080bc265071f3a552ff",
+      "result_lines": [
+        "all tests passed in 2s",
+        "ran tests: 6 passed, 0 skipped in 2s"
+      ]
+    },
+    "c2-original-maintenance-full": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "cpp:yihudb_rocks_tests:*",
+        "test/sql/rocksdb/attach.test",
+        "test/sql/rocksdb/ddl.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/readonly.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "cb64262ac0c5e372198c4143ee3534fe6ad599863cc427e1859583347a78391e",
+      "result_lines": [
+        "all tests passed in 61s",
+        "ran tests: 165 passed, 0 skipped in 61s"
+      ]
+    },
+    "c2-maintenance-abort-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_maintenance_abort]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "6238ce7ee04ea1631cb81caa52c1a58cb938ce8f3a538ce5456597ae90d3ed3e",
+      "result_lines": [
+        "all tests passed in 0s",
+        "ran tests: 1 passed, 0 skipped in 0s"
+      ]
+    },
+    "c2-maintenance-abort-red-confirmed": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_maintenance_abort]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "28c6d06483d1067a4452fab92ac4715aa54df313f82941fd385ee84755afa4e1",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c2-maintenance-frozen-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_maintenance_large]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "5036d102cc3203a4beea8c4617863be90e80e7c4f8d14a0ec8d713c76d23b20e",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "c2-maintenance-budget-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_maintenance_abort]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_reclamation_tablet_proof]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_resources]",
+        "[rocks_compaction]",
+        "[rocks_reclamation]",
+        "[rocks_drop_reclamation]",
+        "[rocks_wal_fault]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "1bc4e7440776b871e8e5261eed41f9b1e17b90cb5b5f91ec2d785bd0ce87b87a",
+      "result_lines": [
+        "all tests passed in 10s",
+        "ran tests: 55 passed, 0 skipped in 10s"
+      ]
+    }
+  },
+  "counts_are_separate": true,
+  "full_run_status": "165 passed, zero skipped on pre-abort/private-snapshot-fix source; final source has 55 targeted adjacent tests passed. No full rerun.",
+  "process_deviation": "Exact full gate scope write failed on default GBK decoding before shell continued launching the specified suite; not claimed as pre-recorded. Honest results retained; no repeat full gate to repair process records.",
+  "red_notes": [
+    "Initial compaction RED: four behavior failures; compilation failures are not RED.",
+    "Cross-tablet proof RED: forged tablet 2 certificate could delete tablet 1 live file.",
+    "Initial abort probe used catalog write with an independent user cap, passed and is not RED. Actual 32-row INSERT exposed leftover maintenance admission and failed.",
+    "Large frozen private snapshot test exposed accidental user 16MiB cap after real 65536-row rewrite."
+  ],
+  "deleted_paths": [
+    "arbitrary first/count/columns maintenance interface",
+    "absorbed per-key compaction list and consumers"
+  ],
+  "remaining": [
+    "C2 original logical page versus external Base metadata crosscheck",
+    "C3 public batched lookup; maintenance MultiGet alone does not complete C3",
+    "C4 selection/synopsis/statistics",
+    "C5 existing recorded runtime and governance tasks",
+    "C6 multi-group cursor and scan tasks",
+    "C7 original tablet head/allocator/active/cursor/revision, binary type and temporary identity/receipt audit",
+    "C8 unknown/unpublished orphan confirmation and full-stage consumer review"
+  ],
+  "not_validated": [
+    "sanitizer",
+    "Linux",
+    "distributed",
+    "real process crash/power loss",
+    "performance"
+  ],
+  "integration": {
+    "product_commit": "ce7c36f3eb5",
+    "remote": "4701403c983",
+    "remote_product": "9ab3462d89e",
+    "merge": "6819d3defabb0b4c24de541b1d2a93a904154356",
+    "review": "CBO scoped outer projection statistics header/source/tests/docs only; no storage or policy overlap",
+    "storage_diff_exit_code": 0,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 116.06852239998989
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "daff0c3ad1b0ff1f170a0863ab486311aab6b0691a4591e61cb20d982387449b",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "3f56b1354e9ca1b6c59750140aac849139d549e18ca878a952485b12b9a4d3ad",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "916f6cb235b41883f1f87079185ee8d24f545ddcca23989fe81246d77d9c40b2"
+    },
+    "controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_maintenance_abort]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "78094f1d413d96d322584181240413efb91170c9b32867487dd2b96a13fd9b62",
+      "result_lines": [
+        "all tests passed in 28s",
+        "ran tests: 12 passed, 0 skipped in 28s"
+      ]
+    }
+  }
+}
