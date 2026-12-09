@@ -106,7 +106,7 @@ TEST_CASE("Production commit refuses exhausted native write headroom before cons
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 }
 
-TEST_CASE("Production metadata and data iterators honor the shared native iterator gate", "[rocks_native_consumers]") {
+TEST_CASE("Production metadata iterator admission preserves fixed Delta point reads", "[rocks_native_consumers]") {
 	using namespace test_support;
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -127,6 +127,17 @@ TEST_CASE("Production metadata and data iterators honor the shared native iterat
 		insert->FinishStatement();
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	}
+	{
+		auto writer = domain.Begin();
+		const auto target = *writer->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		writer->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(99);
+		writer->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, {&target, 1});
+		writer->FinishStatement();
+		REQUIRE(Commit(*writer).state == CommitState::COMMITTED);
+	}
 	auto snapshot = domain.CaptureSnapshot();
 	REQUIRE(native->TryAcquireIterator());
 	struct HeldSlot {
@@ -143,10 +154,12 @@ TEST_CASE("Production metadata and data iterators honor the shared native iterat
 		REQUIRE_THROWS_MATCHES(snapshot->RowGroups(table, 1), std::exception,
 		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
 	}
-	SECTION("Delta range read") {
-		REQUIRE_THROWS_MATCHES(snapshot->Read(table, 1, 1, 0, 1, test_support::BOTH), std::exception,
-		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
+	SECTION("fixed Delta point read") {
+		const auto result = snapshot->Read(table, 1, 1, 0, 1, test_support::BOTH);
+		REQUIRE(result.data.GetValue(1, 0).GetValue<int64_t>() == 99);
+		REQUIRE(result.metrics.delta_records == 1);
 	}
+
 	REQUIRE(native->stats().active_iterators == 1);
 }
 

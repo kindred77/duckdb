@@ -196,7 +196,6 @@ struct BaseEntry {
 	shared_ptr<PreparedBaseFile> prepared;
 	shared_ptr<FilePin> pin;
 	vector<uint32_t> columns;
-	CommitVersion covered_input_version = 0;
 };
 inline idx_t BaseScratchBytes(const vector<BaseEntry> &entries, idx_t limit) {
 	idx_t bytes = 128;
@@ -207,7 +206,7 @@ inline idx_t BaseScratchBytes(const vector<BaseEntry> &entries, idx_t limit) {
 	return bytes;
 }
 inline string EncodeManifest(const vector<BaseEntry> &entries) {
-	string output("YHM1\0\3", 6);
+	string output("YHM1\0\4", 6);
 	UInt(output, entries.size(), 4);
 	for (const auto &entry : entries) {
 		const auto ref = EncodeBaseFileRef(entry.reference);
@@ -219,7 +218,6 @@ inline string EncodeManifest(const vector<BaseEntry> &entries) {
 		}
 		UInt(output, entry.statement_ordinal, 4);
 		UInt(output, entry.piece_ordinal, 4);
-		UInt(output, entry.covered_input_version);
 		Require(entry.columns.size() <= UINT32_MAX, "Too many Base manifest columns");
 		UInt(output, entry.columns.size(), 4);
 		uint32_t previous = 0;
@@ -233,7 +231,7 @@ inline string EncodeManifest(const vector<BaseEntry> &entries) {
 }
 inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHM1", 3);
+	reader.ReadHeader("YHM1", 4);
 	const auto count = reader.Get(4);
 	Require(count <= bytes.size() / 64, "Invalid Base manifest count");
 	vector<BaseEntry> result;
@@ -245,7 +243,6 @@ inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 		entry.commit_version = reader.Get(8);
 		entry.statement_ordinal = uint32_t(reader.Get(4));
 		entry.piece_ordinal = uint32_t(reader.Get(4));
-		entry.covered_input_version = reader.Get(8);
 		const auto column_count = reader.Get(4);
 		Require(column_count <= bytes.size() / 4, "Invalid Base manifest column count");
 		Reader columns(reader.Take(column_count * 4));
@@ -259,7 +256,6 @@ inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 		Require(entry.commit_version > 0 && entry.commit_version != UINT64_MAX &&
 		            entry.statement_ordinal != UINT32_MAX && entry.piece_ordinal != UINT32_MAX,
 		        "Invalid Base manifest order");
-		Require(entry.covered_input_version <= entry.commit_version, "Invalid Base input version");
 		result.push_back(std::move(entry));
 	}
 	reader.End();
@@ -301,7 +297,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\13", 6);
+		string identity("YHC1\0\14", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;

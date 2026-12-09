@@ -70,14 +70,13 @@ inline vector<RetiredBase> RetireCoveredBases(vector<BaseEntry> &bases, idx_t ol
 	intervals.reserve(bases.size());
 	for (idx_t index = 0; index < old_count; ++index) {
 		const auto &entry = bases[index];
-		const auto input = entry.covered_input_version ? entry.covered_input_version : entry.commit_version;
 		bool covered = true;
 		for (idx_t column_index = 0; column_index <= entry.columns.size(); ++column_index) {
 			const auto column = column_index ? entry.columns[column_index - 1] : 0;
 			intervals.clear();
 			for (const auto &replacement : bases) {
 				const auto publication = replacement.commit_version ? replacement.commit_version : UINT64_MAX;
-				if (publication <= entry.commit_version || replacement.covered_input_version < input ||
+				if (publication <= entry.commit_version ||
 				    (column && !std::binary_search(replacement.columns.begin(), replacement.columns.end(), column))) {
 					continue;
 				}

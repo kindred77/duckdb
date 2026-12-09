@@ -1,0 +1,242 @@
+{
+  "scope": "C2/C7 fixed accumulated Delta chunks; complete migration remains active",
+  "original": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "source_sha256": {
+      "storage/src/column_delta.cpp": "5fea3d400ecadd6662e2692f3cded871e3fb791dbe4b1e92f6bf5fffbb1819f9",
+      "storage/src/column_page_codec.h": "61aa2f55158014c376443e957354be502835021816f0e91cd686b481b0fab777",
+      "storage/src/column_page_tablet.cpp": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8"
+    },
+    "mapping": {
+      "ColumnDeltaAccess::Load/SetCell/AppendTo": "snapshot fixed Get, preserve old cells via existing native vector/Roaring scatter adaptation; overwrite one fixed key; full accumulated record cap",
+      "EncodeBasePageKey": "12-byte BE32 group/schema-column/chunk suffix, with approved namespace prefix; exact suffix golden",
+      "Tablet::Compact": "writer-serialized input/publication adapted through existing table write-version and manifest fences for approved two-phase DuckDB transaction"
+    }
+  },
+  "removed": [
+    "Delta commit/statement/piece key fields and publication stamps",
+    "Historical Delta scans/order comparison and history-only deferred-owner implementation, option and metric",
+    "covered_input_version and its manifest/read/retirement consumers",
+    "Obsolete covered-commit fixture and defer tags; retained data/NULL/owner-release controls"
+  ],
+  "formats": {
+    "primitive": 5,
+    "catalog_marker": 12,
+    "Delta_value": 6,
+    "manifest": 4,
+    "Base_file": 2
+  },
+  "runs": {
+    "c2-fixed-delta-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_chunk]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "738e4e423820861dbd13ca290dc6f4f3f5e87867c7bf450816b7c905c721dd21",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 3 failed, 0 skipped in 1s"
+      ]
+    },
+    "c2-fixed-delta-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_chunk]",
+        "[rocks_original_delta_page]",
+        "[rocks_original_delta_positions]",
+        "[rocks_contracts]",
+        "[rocks_hot_delta]",
+        "[rocks_deferred_partial]",
+        "[rocks_deferred_resources]",
+        "[rocks_compaction]",
+        "[rocks_column_base]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "2b1c7d5da633db5a1450b66b31eb0329d06dc6095384bd2d6824b2ca5c6f7656",
+      "result_lines": [
+        "\\u274c ran tests: 28 passed, 1 failed, 0 skipped in 4s"
+      ]
+    },
+    "c2-fixed-delta-boundary-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_chunk]",
+        "[rocks_original_delta_positions]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "c92a013c2367363f0d7aa5a21a04f922dda205653f9dac793de09dfe682963bb",
+      "result_lines": [
+        "all tests passed in 1s",
+        "ran tests: 5 passed, 0 skipped in 1s"
+      ]
+    },
+    "c2-fixed-delta-combination": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "cpp:yihudb_rocks_tests:*",
+        "test/sql/rocksdb/attach.test",
+        "test/sql/rocksdb/ddl.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/readonly.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 1,
+      "log_sha256": "2384739d5ccbc7066877c7a5a89b1b76051c0e0e920d1f15753e1881439d526b",
+      "result_lines": [
+        "\\u274c ran tests: 152 passed, 1 failed, 0 skipped in 60s"
+      ]
+    },
+    "c2-fixed-delta-fixture-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_native_consumers]",
+        "[rocks_column_base]",
+        "[rocks_hot_delta]",
+        "[rocks_delta_partial]",
+        "[rocks_delta_read_resources]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "975e113f3311f5d934ec15c39d2ac2348d7c8c3c929f05dee8b3182113ea5065",
+      "result_lines": [
+        "all tests passed in 1s",
+        "ran tests: 8 passed, 0 skipped in 1s"
+      ]
+    }
+  },
+  "identity_for_152_pass_1_fail": {
+    "head": "dc87cda890efa1e0a688bed5b6933487700cb442",
+    "sources": {
+      "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "30fe12d07a7e1ebc6e0633d83cf43febb32d64ded7934271a1a79aa6ad4e9203",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "c89797bb4a1b15b23e59009680f0c30aeb4c88ca2da3d2abf0a1511ffd7e2687",
+      "extension/rocksdb/storage/delta_store.cpp": "ca1824798fdd57f611a37853deb1e43f9dc045055dc4ce48e2842844cf41d516",
+      "extension/rocksdb/storage/manifest_retirement.hpp": "91846f6d1f98692e8cbb0aa2f2059127c33c3a4e0d33149a950c3ec93cecfd50",
+      "extension/rocksdb/storage/prepared_batch.hpp": "e91a0438c97d1c8d04e048c309f7e7b0067cd06d69af32293dcee0de0b68ddb8",
+      "extension/rocksdb/storage/storage_contracts.cpp": "8bbe8dee087f45fe5bb250433f4f4794745230c49e94f4191916467d2d25a12f",
+      "extension/rocksdb/storage/storage_data.cpp": "4107dd3e36ca436caf13c0064c9fd38eedbb00bace90dd501f2a018664aa9871",
+      "extension/rocksdb/storage/storage_domain.cpp": "ffb140aebef76ea53d530e85a88bb871aa3d2ab674158573d6831947579f8bc0",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "e9accf6eb6485a9c71ec3a388f3a0cce8c2a1feb4efb0823dec613fd0447b976",
+      "test/rocksdb/test_delta_records.cpp": "7d6e00d5ba23d845708c906693fdae51d49ee705c15b437a45a24c2b421219ff",
+      "test/rocksdb/test_delta_transaction.cpp": "7774024559bfe90d2edca73d2181185c925ecdd18222cbd818ecbe44b0e23ae5",
+      "test/rocksdb/test_domain_metadata.cpp": "bdee2be3257759704608ed7b031f83f5e273ba5dbf88749bc2f51af71bef251e",
+      "test/rocksdb/test_storage_contracts.cpp": "99c3e31f93fe941d60bf751a85a3f6295a15814e32ccf403608d1d1b476e68c3"
+    },
+    "binaries": {
+      "duckdb.exe": "4fbefdd00288bd8f30f5b8fdae88b953afa798eb3106ccb8998f7623a71f498b",
+      "src/duckdb.dll": "9c143442437c46f62b41f74d94be2d6bd1c4a39075757269587dcd809dc2231c",
+      "extension/rocksdb/rocksdb.duckdb_extension": "5346ae6a836f542b5db6f79a3a751ff192f399c5f420895804911430c9913c43",
+      "extension/test/test.duckdb_extension": "9f664ec638767ec1313b482985865aab3aabe21e92216249a57f4cba2fb656e7",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "6463c76984265cac7a03bb94b979fc6b46c15f464011982ff996a3b42b98b422",
+      "test/extension/yihudb_program_tests.duckdb_extension": "1dfcf7789f44b5d93991a468b56ce5f975bb7a381dd40079b7154e213847fcd1"
+    }
+  },
+  "fixture_followup_identity": {
+    "head": "dc87cda890efa1e0a688bed5b6933487700cb442",
+    "sources": {
+      "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "30fe12d07a7e1ebc6e0633d83cf43febb32d64ded7934271a1a79aa6ad4e9203",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "c89797bb4a1b15b23e59009680f0c30aeb4c88ca2da3d2abf0a1511ffd7e2687",
+      "extension/rocksdb/storage/delta_store.cpp": "ca1824798fdd57f611a37853deb1e43f9dc045055dc4ce48e2842844cf41d516",
+      "extension/rocksdb/storage/manifest_retirement.hpp": "91846f6d1f98692e8cbb0aa2f2059127c33c3a4e0d33149a950c3ec93cecfd50",
+      "extension/rocksdb/storage/prepared_batch.hpp": "e91a0438c97d1c8d04e048c309f7e7b0067cd06d69af32293dcee0de0b68ddb8",
+      "extension/rocksdb/storage/storage_contracts.cpp": "8bbe8dee087f45fe5bb250433f4f4794745230c49e94f4191916467d2d25a12f",
+      "extension/rocksdb/storage/storage_data.cpp": "4107dd3e36ca436caf13c0064c9fd38eedbb00bace90dd501f2a018664aa9871",
+      "extension/rocksdb/storage/storage_domain.cpp": "ffb140aebef76ea53d530e85a88bb871aa3d2ab674158573d6831947579f8bc0",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "e9accf6eb6485a9c71ec3a388f3a0cce8c2a1feb4efb0823dec613fd0447b976",
+      "test/rocksdb/test_delta_records.cpp": "7d6e00d5ba23d845708c906693fdae51d49ee705c15b437a45a24c2b421219ff",
+      "test/rocksdb/test_delta_transaction.cpp": "9b6a5a6cc58c07a366b6af07351d526612843a2b4dc458805923fa60b09335e4",
+      "test/rocksdb/test_domain_metadata.cpp": "bdee2be3257759704608ed7b031f83f5e273ba5dbf88749bc2f51af71bef251e",
+      "test/rocksdb/test_storage_contracts.cpp": "99c3e31f93fe941d60bf751a85a3f6295a15814e32ccf403608d1d1b476e68c3"
+    },
+    "binaries": {
+      "duckdb.exe": "4fbefdd00288bd8f30f5b8fdae88b953afa798eb3106ccb8998f7623a71f498b",
+      "src/duckdb.dll": "9c143442437c46f62b41f74d94be2d6bd1c4a39075757269587dcd809dc2231c",
+      "extension/rocksdb/rocksdb.duckdb_extension": "5346ae6a836f542b5db6f79a3a751ff192f399c5f420895804911430c9913c43",
+      "extension/test/test.duckdb_extension": "9f664ec638767ec1313b482985865aab3aabe21e92216249a57f4cba2fb656e7",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "e492343a78d74865cfa0f5a5402020d895a81d0f49a5638eda58b14350c38b26",
+      "test/extension/yihudb_program_tests.duckdb_extension": "1dfcf7789f44b5d93991a468b56ce5f975bb7a381dd40079b7154e213847fcd1"
+    },
+    "additional_test_source": {
+      "test/rocksdb/test_native_resources.cpp": "6f77d3e8850f5229cfcc021467dd83ae5a965f56ab61af98839acf34c7186926"
+    }
+  },
+  "production_unchanged_after_combination": true,
+  "builds": {
+    "c2-fixed-delta-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.150261000031605
+    },
+    "c2-fixed-delta-green-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 12.074332999996841
+    },
+    "c2-fixed-delta-green-compile": {
+      "exit_code": 0,
+      "elapsed_seconds": 37.044900600099936
+    },
+    "c2-fixed-delta-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 21.909436400048435
+    },
+    "c2-fixed-delta-owner-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.558709400007501
+    },
+    "c2-fixed-delta-fixture-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.57806110009551
+    }
+  },
+  "honest_result_scope": [
+    "Real 0/3 RED",
+    "Initial green compile failed because a deleted class left its Finish member; fixed before behavioral verification",
+    "Initial targeted 28 pass/1 fail: old raw-key fixture scanned logical column 2 instead of schema ordinal 1. Fixed fixture, targeted 5 pass.",
+    "One predeclared complete Rocks C++ bundle plus eight SQL files: 152 pass/1 fail/0 skip, 60s",
+    "Only failing case still required iterator permits for Delta reads. Actual fixed Get is the original design. Keep iterator rejection on metadata enumeration; add nonempty Delta point-read success while its permit is occupied.",
+    "Production unchanged thereafter; targeted 8 pass/0 skip, 1s. Counts overlap and are not combined into an invented all-green 160."
+  ],
+  "ownership": "Native PinnableSlice stays alive through decode; shared pinned cache bytes are not charged twice. Only fallback self-buffer capacity is separately reserved; private encoded owners retain their existing charge.",
+  "remaining": [
+    "C2 maintenance page-directory and byte recomputation",
+    "C7 physical PK-first schema, binary SQL type mapping and original head/revision granularity",
+    "C3/C4 batch and selective read mechanisms",
+    "C5/C6 maintenance resource/runtime and original fold/rewrite tasks",
+    "C8 consumer audit; previously isolated cross-tablet GC proof remains unverified/unfixed"
+  ],
+  "limits": [
+    "Windows native Release only",
+    "No performance claim, sanitizer, Linux or distributed validation",
+    "No full product migration acceptance"
+  ]
+}

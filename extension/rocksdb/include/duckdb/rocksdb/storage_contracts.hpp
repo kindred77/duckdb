@@ -17,7 +17,7 @@ using SchemaVersion = uint64_t;
 using ManifestVersion = uint64_t;
 using CommitVersion = uint64_t;
 
-constexpr uint16_t STORAGE_FORMAT_VERSION = 4;
+constexpr uint16_t STORAGE_FORMAT_VERSION = 5;
 constexpr uint16_t BASE_FORMAT_VERSION = 2;
 constexpr uint32_t STORAGE_NAMESPACE_BYTES = 31;
 
@@ -74,9 +74,6 @@ struct DeltaKey {
 	RowGroupId row_group_id;
 	uint32_t column_id;
 	uint64_t row_range;
-	CommitVersion commit_version;
-	uint32_t statement_ordinal;
-	uint32_t piece_ordinal;
 	bool operator==(const DeltaKey &) const = default;
 };
 

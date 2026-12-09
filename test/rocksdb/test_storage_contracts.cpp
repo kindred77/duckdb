@@ -82,7 +82,7 @@ TEST_CASE("Rocks row targets preserve identity and location in one bounded versi
           "[rocks_contracts][rocks_row_target]") {
 	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3))}, {3, 4, 6}};
 	const auto encoded = EncodeRowTarget(target);
-	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\4", 6));
+	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\5", 6));
 	REQUIRE(encoded.size() == ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
 	REQUIRE(DecodeRowTarget(encoded) == target);
 	auto relocated = target;
@@ -94,7 +94,7 @@ TEST_CASE("Rocks row targets preserve identity and location in one bounded versi
 	}
 	REQUIRE_THROWS_AS(DecodeRowTarget(encoded + "tail"), std::invalid_argument);
 	auto unknown = encoded;
-	unknown[5] = 5;
+	unknown[5] = 6;
 	REQUIRE_THROWS_AS(DecodeRowTarget(unknown), std::invalid_argument);
 	auto oversized = encoded;
 	for (size_t offset = 6; offset < 10; ++offset) {
@@ -127,30 +127,28 @@ TEST_CASE("Rocks namespace ranges isolate catalogs tables tablets and record dom
 	REQUIRE(DecodeNamespace(EncodeNamespace(catalog)) == catalog);
 }
 
-TEST_CASE("Rocks Delta range reads enumerate column batches with ordered commits", "[rocks_contracts]") {
-	DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 4, 5, 0, 10, 0, 0};
-	auto encoded = EncodeDeltaKey(key);
+TEST_CASE("Original Delta keys contain only bounded group column and chunk coordinates", "[rocks_contracts]") {
+	DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 4, 5, 0};
+	const auto encoded = EncodeDeltaKey(key);
+	REQUIRE(encoded.size() == STORAGE_NAMESPACE_BYTES + 12);
+	REQUIRE(encoded.substr(STORAGE_NAMESPACE_BYTES) == std::string("\0\0\0\4\0\0\0\5\0\0\0\0", 12));
 	REQUIRE(DecodeDeltaKey(encoded) == key);
-	auto range = DeltaRange(key.name_space, key.row_group_id, key.column_id, key.row_range);
-	REQUIRE(encoded >= range.lower);
+	const auto range = DeltaRange(key.name_space, key.row_group_id, key.column_id, key.row_range);
+	REQUIRE(encoded == range.lower);
 	REQUIRE(encoded < range.upper);
+	REQUIRE_THROWS(DecodeDeltaKey(encoded + std::string(16, '\0')));
 	auto later = key;
-	later.commit_version++;
+	later.row_range++;
 	REQUIRE(EncodeDeltaKey(later) > encoded);
-	REQUIRE(EncodeDeltaKey(later) < range.upper);
+	REQUIRE(EncodeDeltaKey(later) >= range.upper);
 	later = key;
-	later.statement_ordinal++;
-	REQUIRE(EncodeDeltaKey(later) > encoded);
+	later.row_group_id = UINT32_MAX;
+	REQUIRE_THROWS(EncodeDeltaKey(later));
 	later = key;
-	later.column_id++;
-	REQUIRE_FALSE((EncodeDeltaKey(later) >= range.lower && EncodeDeltaKey(later) < range.upper));
-	later = key;
-	later.row_group_id++;
-	REQUIRE_FALSE((EncodeDeltaKey(later) >= range.lower && EncodeDeltaKey(later) < range.upper));
+	later.row_range = uint64_t(UINT32_MAX) + 1;
+	REQUIRE_THROWS(EncodeDeltaKey(later));
 	key.name_space.domain = KeyDomain::DELETE;
-	REQUIRE_THROWS_AS(EncodeDeltaKey(key), std::invalid_argument);
-	key.column_id = 0;
-	REQUIRE_THROWS_AS(EncodeDeltaKey(key), std::invalid_argument);
+	REQUIRE_THROWS(EncodeDeltaKey(key));
 }
 
 TEST_CASE("Rocks descriptors are portable values and Base objects have canonical relative locators",
@@ -182,7 +180,7 @@ TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing 
 		REQUIRE_THROWS_AS(DecodeRowIdentity(std::string_view(encoded).substr(0, length)), std::invalid_argument);
 	REQUIRE_THROWS_AS(DecodeRowIdentity(encoded + "tail"), std::invalid_argument);
 	auto unknown = encoded;
-	unknown[5] = 5;
+	unknown[5] = 6;
 	REQUIRE_THROWS_AS(DecodeRowIdentity(unknown), std::invalid_argument);
 	auto overflow = encoded;
 	for (size_t i = 22; i < 26; ++i)
@@ -200,7 +198,7 @@ TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing 
 }
 
 TEST_CASE("Rocks serialized descriptors have a fixed portable byte contract", "[rocks_contracts]") {
-	const std::string golden("YRS1\0\4"
+	const std::string golden("YRS1\0\5"
 	                         "\0\0\0\0\0\0\0\1"
 	                         "\0\0\0\0\0\0\0\2"
 	                         "\0\0\0\0\0\0\0\3"
@@ -253,7 +251,7 @@ TEST_CASE("Rocks every descriptor family rejects truncation trailing data and un
 	reject(EncodeNamespace(ns), DecodeNamespace);
 	reject(EncodeRowIdentity({1, 2, EncodePrimaryKey("a")}), DecodeRowIdentity);
 	reject(EncodeRowLocation({1, 2, 0}), DecodeRowLocation);
-	reject(EncodeDeltaKey({ns, 2, 3, 0, 4, 0, 0}), DecodeDeltaKey);
+	reject(EncodeDeltaKey({ns, 2, 3, 0}), DecodeDeltaKey);
 	reject(EncodeSnapshot({1, 2, 3, 4}), DecodeSnapshot);
 	BaseFileRef file {1, 2, 3, 4, BASE_FORMAT_VERSION, 1024, {}, BaseObjectLocator(3)};
 	reject(EncodeBaseFileRef(file), DecodeBaseFileRef);

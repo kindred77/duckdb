@@ -16,7 +16,7 @@ void Require(bool condition, const char *message) {
 }
 uint32_t RangeEnd(const DeltaKey &key, DeltaRangeContext range) {
 	ValidateDeltaKey(key);
-	Require(key.column_id > 0 && key.row_group_id < UINT32_MAX && range.rows_per_range > 0 &&
+	Require(key.column_id == range.column_ordinal && key.row_group_id < UINT32_MAX && range.rows_per_range > 0 &&
 	            range.row_group_rows > 0 && range.row_group_rows <= UINT32_MAX,
 	        "Invalid original Delta page identity");
 	Require(key.row_range <= (range.row_group_rows - 1) / range.rows_per_range, "Delta range is outside its rowgroup");

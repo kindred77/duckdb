@@ -10,6 +10,158 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Committed Delta chunks retain one original fixed key and cumulative positions",
+          "[rocks_original_delta_chunk]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-fixed-delta");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{10, 100}, {20, 200}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		auto update = [&](int64_t id, int64_t value) {
+			auto transaction = domain.Begin();
+			const auto target = *transaction->Lookup(table, 1, EncodePrimaryKey(id));
+			transaction->BeginStatement();
+			DataChunk input;
+			input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(value);
+			transaction->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, {&target, 1});
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		};
+		update(10, 101);
+		auto old = domain.CaptureSnapshot();
+		update(20, 202);
+		const auto before = old->Read(table, 1, 1, 0, 2, VALUE_ONLY);
+		REQUIRE(before.data.GetValue(0, 0).GetValue<int64_t>() == 101);
+		REQUIRE(before.data.GetValue(0, 1).GetValue<int64_t>() == 200);
+		const auto after = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, VALUE_ONLY);
+		REQUIRE(after.data.GetValue(0, 0).GetValue<int64_t>() == 101);
+		REQUIRE(after.data.GetValue(0, 1).GetValue<int64_t>() == 202);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto bounds = NamespaceRange({KeyDomain::DELTA, 1, table, 1});
+	rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+	auto reads = migration::ForegroundReadOptions();
+	reads.iterate_lower_bound = &lower;
+	reads.iterate_upper_bound = &upper;
+	std::unique_ptr<rocksdb::Iterator> iterator(core->NewIterator(reads));
+	idx_t count = 0;
+	for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+		++count;
+		REQUIRE(iterator->key().size() == STORAGE_NAMESPACE_BYTES + 12);
+		const auto key = DecodeDeltaKey(iterator->key().ToStringView());
+		REQUIRE(key.column_id == 1);
+		const auto record = DecodeDeltaRecord(key, iterator->value().ToStringView(), {4096, 2, 1}, 4 * 1024 * 1024);
+		REQUIRE(record.Count() == 2);
+		REQUIRE(record.Position(0).ordinal == 0);
+		REQUIRE(record.Position(1).ordinal == 1);
+	}
+	REQUIRE(iterator->status().ok());
+	REQUIRE(count == 1);
+	iterator.reset();
+	const DeltaKey key {{KeyDomain::DELTA, 1, table, 1}, 1, 1, 0};
+	REQUIRE(core->db->Put(migration::ForegroundWriteOptions(true), EncodeDeltaKey(key), "").ok());
+	TransactionCore transaction(core);
+	transaction.statement = true;
+	const auto target =
+	    *LookupPrimary(*transaction.snapshot, nullptr, nullptr, table, 1, EncodePrimaryKey(int64_t(10)));
+	DataChunk update;
+	Rows(update, manager.GetBufferAllocator(), {{10, 303}});
+	REQUIRE_THROWS(StageData(transaction, table, 1, MutationKind::UPDATE, update, BOTH, {&target, 1}));
+}
+
+TEST_CASE("Original Delta page limit includes cells accumulated across commits", "[rocks_original_delta_chunk]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.max_page_bytes = 512;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-delta-cap"), 1,
+	                     options);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	const auto table =
+	    insert->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+	insert->FinishStatement();
+	insert->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+	{
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], 2);
+		writer.WriteValue(10);
+		writer.WriteValue(20);
+	}
+	{
+		auto writer = FlatVector::Writer<string_t>(input.data[1], 2);
+		writer.WriteValue(string_t(string(200, 'x')));
+		writer.WriteValue(string_t(string(200, 'y')));
+	}
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	for (idx_t row = 0; row < 2; ++row) {
+		auto transaction = domain.Begin();
+		const auto target = *transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(row ? 20 : 10)));
+		transaction->BeginStatement();
+		DataChunk update;
+		update.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+		FlatVector::Writer<string_t>(update.data[0], 1).WriteValue(string_t(string(200, row ? 'b' : 'a')));
+		if (row) {
+			REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::UPDATE, update, VALUE_ONLY, {&target, 1}));
+			transaction->Rollback();
+		} else {
+			transaction->Stage(table, 1, MutationKind::UPDATE, update, VALUE_ONLY, {&target, 1});
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+	}
+	const auto result = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, VALUE_ONLY);
+	REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == string(200, 'a'));
+	REQUIRE(result.data.GetValue(0, 1).GetValue<string>() == string(200, 'y'));
+}
+
+TEST_CASE("Maintenance rejects a source changed after preparing its fixed Delta chunk",
+          "[rocks_original_delta_chunk]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-delta-fence"), 1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{10, 100}});
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	maintenance->StageCompaction(table, 1, 1, 0, 1, VALUE_ONLY);
+	maintenance->FinishStatement();
+	auto prepared = maintenance->PrepareCommit();
+	auto writer = domain.Begin();
+	const auto target = *writer->Lookup(table, 1, EncodePrimaryKey(int64_t(10)));
+	writer->BeginStatement();
+	DataChunk update;
+	update.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(update.data[0], 1).WriteValue(200);
+	writer->Stage(table, 1, MutationKind::UPDATE, update, VALUE_ONLY, {&target, 1});
+	writer->FinishStatement();
+	REQUIRE(Commit(*writer).state == CommitState::COMMITTED);
+	REQUIRE(maintenance->Commit(*prepared).state == CommitState::REJECTED);
+	const auto result = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 1, VALUE_ONLY);
+	REQUIRE(result.data.GetValue(0, 0).GetValue<int64_t>() == 200);
+}
+
 TEST_CASE("Original binary primary keys persist without escaping and reject excess bytes before encoding",
           "[rocks_original_primary_key]") {
 	DuckDB db(nullptr);
@@ -321,7 +473,7 @@ TEST_CASE("Later Delta ranges persist absolute ordinals across updates snapshots
 		REQUIRE(snapshot->Read(table, 1, 1, 4, 1, VALUE_ONLY).data.data[0].Values<int64_t>()[0].GetValue() == 99);
 	}
 	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
-	const auto bounds = DeltaRange({KeyDomain::DELTA, 1, table, 1}, 1, 2, 2);
+	const auto bounds = DeltaRange({KeyDomain::DELTA, 1, table, 1}, 1, 1, 2);
 	auto iterator = core->NewIterator(migration::ForegroundReadOptions());
 	idx_t records = 0;
 	for (iterator->Seek(bounds.lower); iterator->Valid() && iterator->key().ToStringView() < bounds.upper;
@@ -1402,7 +1554,8 @@ TEST_CASE("Column compaction publishes atomically without overwriting newer writ
 			maintenance->Rollback();
 		} else {
 			const auto outcome = maintenance->Commit(*prepared);
-			REQUIRE(outcome.state == (mode == 2 || mode == 3 ? CommitState::REJECTED : CommitState::COMMITTED));
+			REQUIRE(outcome.state ==
+			        (mode == 1 || mode == 2 || mode == 3 ? CommitState::REJECTED : CommitState::COMMITTED));
 		}
 		if (mode == 5) {
 			REQUIRE(older_writer->Commit(*older_prepared).state == CommitState::REJECTED);
@@ -1560,11 +1713,8 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	SECTION("newest file visited first") {
 		mode = 1;
 	}
-	SECTION("later Delta wins despite an even later Base publication") {
+	SECTION("snapshot Delta overlays the newest Base values") {
 		mode = 2;
-	}
-	SECTION("the entire covered input commit is absorbed") {
-		mode = 3;
 	}
 	SECTION("bitmap deletes remain visible across compacted columns") {
 		mode = 4;
@@ -1620,7 +1770,6 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 		auto prepared = writer.Finish();
 		BaseEntry entry {prepared.Reference(), {1, 2}, partial ? 5ULL : 2ULL};
 		entry.columns = partial ? vector<uint32_t> {2} : vector<uint32_t> {1, 2};
-		entry.covered_input_version = partial ? 3 : 0;
 		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
 		overlay.bases[{1, 1, 1}].push_back(std::move(entry));
 	};
@@ -1629,16 +1778,12 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	}
 	append(102, true);
 	int64_t expected = 100;
-	CommitVersion delta_version = 0;
+	const bool has_delta = mode == 2;
 	if (mode == 1) {
 		std::reverse(overlay.bases[{1, 1, 1}].begin(), overlay.bases[{1, 1, 1}].end());
 	}
 	if (mode == 2) {
-		delta_version = 4;
 		expected = 200;
-	}
-	if (mode == 3) {
-		delta_version = 3;
 	}
 	const auto file_owners = overlay.bases.at({1, 1, 1});
 	auto manifest = EncodeManifest(file_owners);
@@ -1646,8 +1791,8 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	manifest[5] = 1;
 	REQUIRE_THROWS(DecodeManifest(manifest));
 	rocksdb::WriteBatch batch;
-	if (delta_version) {
-		DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, 2, 0, delta_version, 8, 9};
+	if (has_delta) {
+		DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, 1, 0};
 		Vector value(LogicalType::BIGINT);
 		FlatVector::Writer<int64_t>(value, 1).WriteValue(200);
 		const std::array<DeltaPosition, 1> positions {{{0}}};
@@ -1833,16 +1978,12 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 
 TEST_CASE("Storage hot Delta reads bound overwrite decoding including private overlays and NULL",
           "[rocks_transaction][rocks_hot_delta]") {
-	idx_t run = 0;
-	for (bool defer_overwrites : {false, true}) {
 		DuckDB db(nullptr);
 		auto &manager = BufferManager::GetBufferManager(*db.instance);
 		auto &allocator = manager.GetBufferAllocator();
 		StorageOptions options;
-		options.delta_defer_overwrites = defer_overwrites;
-		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
-		                     TestCreatePath("hot-delta-" + std::to_string(run)), 1, options);
-		TableId table;
+	    StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("hot-delta"), 1, options);
+	    TableId table;
 		{
 			auto transaction = domain.Begin();
 			transaction->BeginStatement();
@@ -1893,28 +2034,23 @@ TEST_CASE("Storage hot Delta reads bound overwrite decoding including private ov
 			REQUIRE(result.metrics.delta_decoded_pages == pages);
 			REQUIRE(result.metrics.delta_scattered_values == pages);
 			REQUIRE(result.metrics.delta_decoded_bytes <= 131072 * pages);
-			if (defer_overwrites && pages > 1) {
-				REQUIRE(result.metrics.delta_deferred_peak_bytes > 0);
-				REQUIRE(result.metrics.delta_deferred_peak_bytes <= 65545);
-			}
+
 		};
-		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'i'), defer_overwrites ? 1 : 8);
-		update(*transaction, string(65536, 'z'));
-		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'z'), defer_overwrites ? 1 : 9);
-		update(*transaction, std::nullopt);
-		check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), std::nullopt, defer_overwrites ? 1 : 9);
-		check(old->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'a'), 0);
+	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'i'), 1);
+	    update(*transaction, string(65536, 'z'));
+	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'z'), 1);
+	    update(*transaction, std::nullopt);
+	    check(transaction->Read(table, 1, 1, 0, 1, VALUE_ONLY), std::nullopt, 1);
+	    check(old->Read(table, 1, 1, 0, 1, VALUE_ONLY), string(65536, 'a'), 0);
 		transaction->Rollback();
-		++run;
-	}
 }
 
-TEST_CASE("Storage deferred overwrite owners retain partially superseded pages and release fully superseded pages",
-          "[rocks_transaction][rocks_deferred_partial]") {
+TEST_CASE("Cumulative Delta pages preserve partial overrides and NULL values",
+          "[rocks_transaction][rocks_delta_partial]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &allocator = manager.GetBufferAllocator();
-	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("deferred-partial"), 1);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("cumulative-partial"), 1);
 	TableId table;
 	{
 		auto transaction = domain.Begin();
@@ -1970,7 +2106,7 @@ TEST_CASE("Storage deferred overwrite owners retain partially superseded pages a
 	REQUIRE(result.data.GetValue(0, 2).IsNull());
 	REQUIRE(result.metrics.delta_scattered_values == 3);
 	REQUIRE(result.metrics.delta_decoded_pages == 1);
-	REQUIRE(result.metrics.delta_deferred_peak_bytes > 0);
+
 	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 	auto persisted = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 3, VALUE_ONLY);
 	REQUIRE(persisted.data.GetValue(0, 0) == result.data.GetValue(0, 0));
@@ -1979,12 +2115,12 @@ TEST_CASE("Storage deferred overwrite owners retain partially superseded pages a
 	REQUIRE(persisted.metrics.delta_scattered_values == 3);
 }
 
-TEST_CASE("Storage deferred hot history retains one candidate and releases all read allocations",
-          "[rocks_transaction][rocks_deferred_resources]") {
+TEST_CASE("Cumulative private Delta reads decode one page and release read allocations",
+          "[rocks_transaction][rocks_delta_read_resources]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &allocator = manager.GetBufferAllocator();
-	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("deferred-history"), 1);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("cumulative-history"), 1);
 	TableId table;
 	{
 		auto transaction = domain.Begin();
@@ -2021,8 +2157,6 @@ TEST_CASE("Storage deferred hot history retains one candidate and releases all r
 		REQUIRE(result.metrics.delta_records == 1);
 		REQUIRE(result.metrics.delta_decoded_pages == 1);
 		REQUIRE(result.metrics.delta_scattered_values == 1);
-		REQUIRE(result.metrics.delta_deferred_peak_bytes > 0);
-		REQUIRE(result.metrics.delta_deferred_peak_bytes <= 65545);
 	}
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }
