@@ -1,0 +1,10 @@
+{
+  "reference_root": "/home/kindred/mywork/projects/cpp/yihudb/optimizer",
+  "files": [
+    {
+      "path": "libgpopt/include/gpopt/operators/CPhysical.h",
+      "sha256": "ae969c3bc3e25156f5f936b02a504fed8428312a88f6ee0d18f277cec84f72a6",
+      "baseline": "new A5.3 closure read snapshot; not in A0 frozen73"
+    }
+  ]
+}

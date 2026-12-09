@@ -1,0 +1,88 @@
+{
+  "task": "Task5 / A5.3 child optimization order: complete",
+  "task_base_commit": "d8972537af8691acff6383f38310ba47b7c58688",
+  "slice_base_commit": "4a037837b0360cc85e472d339096e5d75ee37ab5",
+  "scope": "Explicit traversal/permutation shared by mandatory Seed and optional Expression Job, physical-slot-preserving selected contexts, dependent property/current-baseline requests and suffix recomputation, native Hash Join order, shared request lifecycle and cancellation.",
+  "prior_slices": [
+    "a5_3_child_order_v1/result.json: two tests with 110 behavior failures, then GREEN; 16 generated cases and 90 targeted/adjacent checks passed. Framework contract evidence only.",
+    "a5_3_native_order_v1/result.json: native HASH_JOIN traversal metadata RED to GREEN; actual native requests in four budget/pruning combinations; 94 targeted/adjacent checks passed, including 21 fixed roots executed twice and seven zero-budget explicit Hash Join counts."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a53_dependencies]"
+    ],
+    "before_cpu_c": 35.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "tests_log_sha256": "f12d748aff0ff106c7f14446fa9de077449c9ba497a3177b53f922d2a0da9f04"
+  },
+  "targeted_passed": 3,
+  "targeted_generated_cases": {
+    "direction_x_current_or_baseline": 4,
+    "native_shared_direction": 2,
+    "cancel_direction_x_seed_or_optional": 4
+  },
+  "current_baseline_proof": "10/100 and20/200 immutable selected CostContext snapshot pairs are passed by exact pointer identity into the later child request. Both physical traversal directions and either current or baseline pricing retain the correct suffix key/cost and unchanged original Seed; old fabricated request snapshots removed.",
+  "shared_proof": "Actual native Projection11 and Projection22 share the Dummy group; the test provider changes only root CROSS traversal. One exploration, implementation and optimization task per common group; two actual exploration waiters resume after dependency completion and both finish. Repeated requests and a rejected cyclic merge leave budget and events unchanged.",
+  "cancel_proof": "Both traversal directions cancel after the first selection in Seed and optional Job. No incomplete parent cost is published; optional cancellation retains the complete old Seed. Failed engines reject reuse, and the connection executes ordinary SQL after rollback. This does not prove all A6 rebind/recovery requirements.",
+  "production_changes_this_slice": false,
+  "fixture_build_failure": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 37.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 36.0,
+    "build_log_sha256": "bdf8ab2400e6995945b93a69c6508d9ca8c018b95db5be58813160556c83d726"
+  },
+  "fixture_build_note": "Catch OR expression required parentheses; compile-only failure corrected before running tests. Not behavior RED. New tests verify delivered contract; no production change needed.",
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 33.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "649af3435f45a84dd444b67a9a0cba924fb882052cd9ae7b25955eed80ff9cbf"
+  },
+  "full_cbo_passed": 547,
+  "skipped": 0,
+  "elapsed_seconds": 119,
+  "gate_reason": "The stable Seed/Job sparse-slot, backtracking and native Hash Join traversal changes postdate the 543-test full gate. Prior 90/94 related-consumer checks cannot exclude all native Sample, TopKey, compression and partition combinations. Run one final full matching C++/CBO SQL gate after the three targeted checks; no additional overlapping adjacent run for test-only additions.",
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 7,
+    "original_paths_preserved": 43,
+    "identity_stable_through_final_full_cbo": true,
+    "reference_note": "Four files match A0, and three are later actual reads: CPhysical.cpp, CPhysicalHashJoin.h and CPhysical.h. The added header fingerprint is recorded here; the previous two additions were frozen in the first slice. No retroactive A0 or upstream version claim. This is a scoped manifest, not the entire project dependency closure.",
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_3_audit.md",
+  "remaining": "Task6/A5.4: actual correlated statistics, CTE producer/consumer requirements backpropagation and reoptimization, rescan/materialization. Task7: stage policies. Task8: full product family/rule/entry migration and old code removal. Tasks9-10/A6: default/config, full product SQL, resources, parallelism, cancellation, rebinding, recovery, performance and final review. The A5/A6 goal remains active; no default switch is claimed."
+}

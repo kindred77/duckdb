@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-09。
-- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1、A5.2 已验收，最新稳定完整 CBO 为 543/543、0 跳过；继续优先 A5.3，其余工作按 A5 → A6 → A7 推进。
+- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1–A5.3 已验收，最新稳定完整 CBO 为 547/547、0 跳过；继续优先 A5.4，其余工作按 A5 → A6 → A7 推进。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -69,17 +69,17 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–4（A5.1、A5.2）已验收，最新完整 `[cbo]` 为 543/543、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)与 [A5.2 审计](gporca_alignment_a5_2_audit.md)。下一步推进 A5.3（Task 5）；A5.4–A5.5、全产品族迁移和 A6 仍未完成。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，最新完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。下一步推进 A5.4（Task 6）；A5.4–A5.5、全产品族迁移和 A6 仍未完成。
 
-复核来源：2026-12-09 以 `72a991d1305` 的 CBO 实现为基线，核对当时 73 个冻结 GPORCA 参考文件指纹。这是当时的静态审查记录；A5.1、A5.2 的后续实现与运行证据以各自审计为准。本节继续跟踪未闭合事项，不重复开启已关闭的 R1–R7。
+复核来源：2026-12-09 以 `72a991d1305` 的 CBO 实现为基线，核对当时 73 个冻结 GPORCA 参考文件指纹。这是当时的静态审查记录；A5.1–A5.3 的后续实现与运行证据以各自审计为准。本节继续跟踪未闭合事项，不重复开启已关闭的 R1–R7。
 
 | 顺序/优先级 | 编号 | 待办 | 前置与作用范围 |
 | --- | --- | --- | --- |
 | 已完成 | A5.1 | 当前已接纳实现的固定子统计、计划统计与定价合同 | Task 1–3 及逐项审计已关闭，A5.1 验收纪元 CBO 527/527；不代替 S5 全产品域或 A6 |
-| 已完成 | A5.2 | 规则 Promise、局部限额与正常截断结果发布 | Task 4 审计及当前完整 CBO 543/543；共享预算、原子候选和实际 Job 消费者已验证 |
-| 1，高，扩展前置 | A5.3 | 显式子优化顺序及前序固定选择消费 | A4；相关执行、依赖型 Join、CTE 接入前具备；与 A5.1 的统计合同协同 |
-| 2，高，扩展前置 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
-| 3，中，策略扩展 | A5.5 | 搜索阶段的规则集合、局部额度和结束条件 | A5.2；规则规模扩大时支持先廉价方案、再昂贵搜索，共享总预算 |
+| 已完成 | A5.2 | 规则 Promise、局部限额与正常截断结果发布 | Task 4 审计及其验收纪元完整 CBO 543/543；共享预算、原子候选和实际 Job 消费者已验证 |
+| 已完成 | A5.3 | 显式子优化顺序及前序固定选择消费 | Task 5 审计及当前完整 CBO 547/547；原生 Hash Join 顺序、固定槽位、统计对、共享及取消已验证 |
+| 1，高，扩展前置 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
+| 2，中，策略扩展 | A5.5 | 搜索阶段的规则集合、局部额度和结束条件 | A5.2；规则规模扩大时支持先廉价方案、再昂贵搜索，共享总预算 |
 
 #### A5.1：固定子统计与实际定价（已验收）
 
@@ -107,13 +107,13 @@ Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证�
 - [x] 完成递增 Join、多备选绑定、独立小空间穷举与固定物理根执行；发布仍消费同一查询总预算，局部停止也验证 Memo 不变性。
 - [x] 核对实际探索/实现 Job、冻结配置与共享预算消费者，删除无用分类和旧接口/根缓冲。必要物理工厂继续作为原生适配；阶段实际规则/工厂集合选择仍由 A5.5 完成。
 
-#### A5.3：子优化顺序与前序选择
+#### A5.3：子优化顺序与前序选择（已验收）
 
-[ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp)与 seed 已接入显式子优化排列，子请求接收按物理槽位保存的已选前序属性和统计对；框架切片 [90 项定向及相邻检查](acceptance/artifacts/alignment/a5_3_child_order_v1/result.json)通过。原生 Hash Join 现声明右孩子优先，真实 Seed/Job 请求和固定执行的[后续 94 项检查](acceptance/artifacts/alignment/a5_3_native_order_v1/result.json)通过，手动请求消费者已迁移到完整物理槽向量。反向 current/baseline 依赖、共享请求等待/恢复、取消及整项验收仍待完成；普通 Join 不因此宣称已有相关统计服务。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置。
+[ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp)与 seed 已接入显式子优化排列，子请求接收按物理槽位保存的已选前序属性和统计对；框架切片 [90 项定向及相邻检查](acceptance/artifacts/alignment/a5_3_child_order_v1/result.json)通过。原生 Hash Join 现声明右孩子优先，真实 Seed/Job 请求和固定执行的[后续 94 项检查](acceptance/artifacts/alignment/a5_3_native_order_v1/result.json)通过，手动请求消费者已迁移到完整物理槽向量。反向 current/baseline 精确快照依赖、共享请求等待/恢复及 Seed/可选 Job 取消已补齐，最终完整 `[cbo]` **547/547、0 跳过**，见 [A5.3 审计](gporca_alignment_a5_3_audit.md)。普通 Join 不因此宣称已有相关统计服务。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置。
 
-- [ ] 为候选建立显式、可验证的子优化顺序，seed 与可选 Job 共用同一合同；支持前序派生属性和 current/baseline 统计影响后续请求。
-- [ ] 优化次序改变不改变 CostContext.children/抽取的物理位置；固定前缀变化时重算后缀请求与统计，不改写已冻结子选择。
-- [ ] 覆盖左右两种顺序、前序选择改变后续请求、共享子请求等待/恢复，以及取消/预算边界；在相关/依赖型 Join、CTE 接纳前验证此合同。
+- [x] 为候选建立显式、可验证的子优化顺序，seed 与可选 Job 共用同一合同；支持前序派生属性和 current/baseline 统计影响后续请求。
+- [x] 优化次序改变不改变 CostContext.children/抽取的物理位置；固定前缀变化时重算后缀请求与统计，不改写已冻结子选择。
+- [x] 覆盖左右两种顺序、前序选择改变后续请求、共享子请求等待/恢复，以及取消/预算边界；在相关/依赖型 Join、CTE 接纳前验证此合同。
 
 #### A5.4：相关输入、CTE 与重扫/物化
 
