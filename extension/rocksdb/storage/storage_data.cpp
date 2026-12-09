@@ -20,6 +20,33 @@ idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableD
 	return Add(overhead, column_count * 96, options.max_metadata_bytes);
 }
 
+struct ReadDataCache::State {
+	struct Delta {
+		string encoded;
+		std::optional<DeltaRecordView> record;
+		unique_ptr<Vector> decoded;
+		std::map<uint32_t, idx_t> indexes;
+	};
+	explicit State(std::shared_ptr<const void> owner) : owner(std::move(owner)) {
+	}
+	std::shared_ptr<const void> owner;
+	optional_ptr<const SnapshotCore> snapshot;
+	optional_ptr<const MetadataChanges> overlay;
+	TableId table = 0;
+	TabletId tablet = 0;
+	RowGroupId group = 0;
+	idx_t first = 0, count = 0;
+	vector<uint32_t> columns;
+	bool targets = false;
+	std::optional<TabletStoragePolicy> policy;
+	std::map<ObjectId, unique_ptr<BaseSegmentReader>> bases;
+	std::map<string, unique_ptr<Delta>> deltas;
+};
+ReadDataCache::ReadDataCache(std::shared_ptr<const void> owner) : state(make_uniq<State>(std::move(owner))) {
+	Require(bool(state->owner), "Prepared read page requires an admitted owner");
+}
+ReadDataCache::~ReadDataCache() = default;
+
 namespace {
 
 uint64_t OriginalPageBytes(const DataChunk &input, const TabletStoragePolicy &policy, vector<uint32_t> &sizes) {
@@ -184,7 +211,8 @@ template <class CALLBACK>
 void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
                 TabletId tablet, const StorageRowGroupInfo &row_group, uint32_t column, uint64_t range,
                 KeyDomain domain, idx_t page_limit, StorageReadMetrics &metrics, CALLBACK &&callback,
-                const std::function<void(idx_t)> &before_decode = {}) {
+                const std::function<void(idx_t)> &before_decode = {},
+                optional_ptr<ReadDataCache::State> cache = nullptr) {
 	const auto schema_column = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
 	                                        [&](const StorageColumn &value) { return value.column_id == column; });
 	Require(schema_column != table.definition.columns.end(), "Unknown Delta column");
@@ -192,18 +220,46 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 	const DeltaKey key {
 	    {domain, snapshot.domain->catalog, table.table_id, tablet}, row_group.row_group_id, ordinal, range};
 	const auto encoded_key = EncodeDeltaKey(key);
+	if (cache) {
+		const auto found = cache->deltas.find(encoded_key);
+		if (found != cache->deltas.end()) {
+			if (found->second->record) {
+				callback(*found->second->record, found->second.get());
+			}
+			return;
+		}
+	}
 	++metrics.delta_ranges;
+	auto missing = [&]() {
+		if (cache) {
+			cache->deltas.emplace(encoded_key, make_uniq<ReadDataCache::State::Delta>());
+		}
+	};
 	auto consume = [&](std::string_view bytes) {
 		if (before_decode) {
 			before_decode(bytes.size());
 		}
-		const auto record =
-		    DecodeDeltaRecord(key, bytes, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit);
 		++metrics.delta_records;
-		callback(record);
+		if (cache) {
+			auto owned = make_uniq<ReadDataCache::State::Delta>();
+			owned->encoded.assign(bytes.data(), bytes.size());
+			owned->record.emplace(DecodeDeltaRecord(
+			    key, owned->encoded, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit));
+			for (idx_t index = 0; index < owned->record->Count(); ++index) {
+				owned->indexes.emplace(owned->record->Position(index).ordinal, index);
+			}
+			auto &record = *owned;
+			cache->deltas.emplace(encoded_key, std::move(owned));
+			callback(*record.record, &record);
+		} else {
+			const auto record = DecodeDeltaRecord(
+			    key, bytes, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit);
+			callback(record, nullptr);
+		}
 	};
 	if (overlay) {
 		if (overlay->compactions.count({table.table_id, tablet, row_group.row_group_id})) {
+			missing();
 			return;
 		}
 		const auto found = overlay->deltas.find(encoded_key);
@@ -216,6 +272,7 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 	const auto status =
 	    snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), encoded_key, &value);
 	if (status.IsNotFound()) {
+		missing();
 		return;
 	}
 	CheckRead(status);
@@ -825,9 +882,35 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical, std::optional<std::span<const uint32_t>> selection,
-              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted) {
+              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
+              optional_ptr<ReadDataCache> prepared) {
+	optional_ptr<ReadDataCache::State> cache = prepared ? prepared->state.get() : nullptr;
+	if (cache) {
+		Require(selection_visible && selection && page_admitted, "Prepared read requires resolved page selections");
+		if (!cache->snapshot) {
+			cache->snapshot = &snapshot;
+			cache->overlay = overlay;
+			cache->table = table.table_id;
+			cache->tablet = tablet;
+			cache->group = row_group.row_group_id;
+			cache->first = first;
+			cache->count = count;
+			cache->columns.assign(columns.begin(), columns.end());
+			cache->targets = include_targets;
+		} else {
+			Require(cache->snapshot.get() == &snapshot && cache->overlay.get() == overlay &&
+			            cache->table == table.table_id && cache->tablet == tablet &&
+			            cache->group == row_group.row_group_id && cache->first == first && cache->count == count &&
+			            cache->targets == include_targets && cache->columns.size() == columns.size() &&
+			            std::equal(columns.begin(), columns.end(), cache->columns.begin()),
+			        "Prepared read page identity changed");
+		}
+	}
 	const auto &options = snapshot.domain->options;
-	const auto policy = ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
+	if (cache && !cache->policy) {
+		cache->policy = ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
+	}
+	const auto policy = cache ? *cache->policy : ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
 	Require(first <= row_group.row_count && count <= row_group.row_count - first &&
 	            (selection || page_admitted || count <= options.base.max_read_rows),
@@ -877,7 +960,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			private_bases = found->second;
 		}
 	}
-	CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases);
+	if (!cache || cache->bases.empty()) {
+		CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases);
+	}
 	auto read_bases = [&](const vector<BaseEntry> &entries) {
 		for (const auto &entry : entries) {
 			const auto begin = MaxValue(first, entry.scope.first_row);
@@ -900,17 +985,38 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			}
 			auto base_options = snapshot.domain->BaseOptions(policy.page_max_bytes);
 			if (selection || page_admitted) {
-				base_options.max_read_rows = MaxValue<idx_t>(base_options.max_read_rows, slots);
+				base_options.max_read_rows = MaxValue<idx_t>(base_options.max_read_rows, cache ? count : slots);
 			}
-			BaseSegmentReader reader(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
-			                         entry.reference, entry.scope, std::move(projection), base_options);
-			for (auto column : projected_columns) {
-				CheckBasePageDirectory(reader, row_group, table.definition, entry, ids[column], committed_bases,
-				                       private_bases);
+			unique_ptr<BaseSegmentReader> transient;
+			optional_ptr<BaseSegmentReader> source;
+			bool validate = true;
+			if (cache) {
+				auto &cached = cache->bases[entry.reference.object_id];
+				validate = !cached;
+				if (!cached) {
+					cached = make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager,
+					                                      snapshot.domain->root, entry.reference, entry.scope,
+					                                      std::move(projection), base_options);
+					cached->RetainDecodedPages(cache->owner);
+				}
+				source = cached.get();
+			} else {
+				transient =
+				    make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
+				                                 entry.reference, entry.scope, std::move(projection), base_options);
+				source = transient.get();
 			}
-			if (primary_only) {
-				CheckBasePageDirectory(reader, row_group, table.definition, entry, table.definition.primary_key_column,
-				                       committed_bases, private_bases);
+			auto &reader = *source;
+			const auto before = reader.Metrics();
+			if (validate) {
+				for (auto column : projected_columns) {
+					CheckBasePageDirectory(reader, row_group, table.definition, entry, ids[column], committed_bases,
+					                       private_bases);
+				}
+				if (primary_only) {
+					CheckBasePageDirectory(reader, row_group, table.definition, entry,
+					                       table.definition.primary_key_column, committed_bases, private_bases);
+				}
 			}
 			DataChunk chunk;
 			vector<uint32_t> base_rows;
@@ -932,6 +1038,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				}
 			}
 			++metrics.base_ranges;
+			metrics.base_decoded_pages += reader.Metrics().pages_decoded - before.pages_decoded;
+			metrics.base_payload_bytes += reader.Metrics().payload_bytes - before.payload_bytes;
 			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
 			const auto order = BaseOrder(entry);
 			for (idx_t index = 0; index < chunk.size(); ++index) {
@@ -968,40 +1076,56 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				continue;
 			}
 			auto &orders = value_orders[column];
-			auto scatter = [&](const ColumnPageView &page, std::span<const ColumnScatterPosition> positions) {
-				Vector decoded(types[column]);
-				DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), decoded, policy.page_max_bytes);
-				Require(decoded.GetType() == types[column], "Delta column type does not match schema");
-				ScatterStorageColumn(decoded, positions, staging.data[column]);
-				++metrics.delta_decoded_pages;
-				metrics.delta_decoded_bytes += page.decoded_length;
+			auto scatter = [&](const ColumnPageView &page, std::span<const ColumnScatterPosition> positions,
+			                   optional_ptr<unique_ptr<Vector>> retained) {
+				unique_ptr<Vector> transient;
+				auto &decoded = retained ? *retained : transient;
+				if (!decoded) {
+					decoded = make_uniq<Vector>(types[column]);
+					DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), *decoded,
+					                 policy.page_max_bytes);
+					Require(decoded->GetType() == types[column], "Delta column type does not match schema");
+					++metrics.delta_decoded_pages;
+					metrics.delta_decoded_bytes += page.decoded_length;
+				}
+				ScatterStorageColumn(*decoded, positions, staging.data[column]);
 				metrics.delta_scattered_values += positions.size();
 			};
 			VisitRange(
 			    snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA,
 			    policy.page_max_bytes, metrics,
-			    [&](const DeltaRecordView &record) {
+			    [&](const DeltaRecordView &record, optional_ptr<ReadDataCache::State::Delta> retained) {
 				    vector<ColumnScatterPosition> positions;
-				    for (idx_t index = 0; index < record.Count(); ++index) {
-					    const auto ordinal = record.Position(index).ordinal;
-					    if (ordinal < first || ordinal - first >= count) {
-						    continue;
-					    }
-					    if (selection) {
-						    auto found = std::lower_bound(selected_order.begin(), selected_order.end(),
-						                                  std::pair<uint32_t, idx_t> {ordinal, 0});
-						    for (; found != selected_order.end() && found->first == ordinal; ++found) {
-							    positions.push_back({index, found->second});
-							    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+				    if (retained) {
+					    for (const auto &probe : selected_order) {
+						    const auto found = retained->indexes.find(probe.first);
+						    if (found != retained->indexes.end()) {
+							    positions.push_back({found->second, probe.second});
+							    orders[probe.second] = Order {UINT64_MAX - 1, 0, 0};
 						    }
-					    } else {
-						    const auto slot = ordinal - first;
-						    positions.push_back({index, slot});
-						    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+					    }
+				    } else {
+					    for (idx_t index = 0; index < record.Count(); ++index) {
+						    const auto ordinal = record.Position(index).ordinal;
+						    if (ordinal < first || ordinal - first >= count) {
+							    continue;
+						    }
+						    if (selection) {
+							    auto found = std::lower_bound(selected_order.begin(), selected_order.end(),
+							                                  std::pair<uint32_t, idx_t> {ordinal, 0});
+							    for (; found != selected_order.end() && found->first == ordinal; ++found) {
+								    positions.push_back({index, found->second});
+								    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+							    }
+						    } else {
+							    const auto slot = ordinal - first;
+							    positions.push_back({index, slot});
+							    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+						    }
 					    }
 				    }
-				    if (!positions.empty()) {
-					    scatter(record.Values(), positions);
+				    if (!positions.empty() || (selection_visible && slots)) {
+					    scatter(record.Values(), positions, retained ? &retained->decoded : nullptr);
 				    }
 			    },
 			    [&](idx_t bytes) {
@@ -1010,7 +1134,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					                 MinValue<idx_t>(row_group.delta_rows_per_range,
 					                                 row_group.row_count - range * row_group.delta_rows_per_range));
 				    }
-			    });
+			    },
+			    cache);
 		}
 	}
 	vector<uint32_t> visible_rows;
@@ -1247,6 +1372,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		resident = Add(resident, Add(header, payload * 4, limit), limit);
 		retained.Resize(Add(retained.bytes, header, limit));
 		result.metrics.base_ranges += batch.metrics.base_ranges;
+		result.metrics.base_decoded_pages += batch.metrics.base_decoded_pages;
+		result.metrics.base_payload_bytes += batch.metrics.base_payload_bytes;
 		result.metrics.delta_ranges += batch.metrics.delta_ranges;
 		result.metrics.delta_records += batch.metrics.delta_records;
 		result.metrics.delta_decoded_pages += batch.metrics.delta_decoded_pages;

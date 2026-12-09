@@ -447,6 +447,11 @@ struct ColumnScanCursor::State {
 		idx_t first, count, offset = 0;
 		uint32_t ordinal;
 	};
+	struct LatePage {
+		CursorCharge charge;
+		unique_ptr<ReadDataCache> sources;
+		idx_t source_floor = 0;
+	};
 	enum class Mode { UNSET, ORDINARY, STAGED };
 	struct Candidate {
 		StorageReadBatch batch;
@@ -471,6 +476,7 @@ struct ColumnScanCursor::State {
 	void Fail() {
 		failure = std::current_exception();
 		pending.reset();
+		late_page.reset();
 		page.reset();
 		page_ordinals_charge.reset();
 		deleted.reset();
@@ -567,15 +573,28 @@ struct ColumnScanCursor::State {
 		if (occupied > maximum) {
 			throw OutOfMemoryException("Storage scan workspace exceeds current capacity");
 		}
-		const auto available = maximum - occupied;
+		const bool reuse = !full_page && late_page.has_value();
+		const auto available = reuse ? maximum : maximum - occupied;
 		auto work = ReadPageWorkspaceBound(schema, source, begin, columns, targets,
 		                                   selection ? selection->size() : count, 1, available);
-		auto charge = ReserveCursor(workspace, work);
+		auto charge = reuse ? late_page->charge : ReserveCursor(workspace, work);
+		std::optional<LatePage> preparation;
+		optional_ptr<LatePage> access;
+		if (!full_page) {
+			if (reuse) {
+				access = &*late_page;
+			} else {
+				preparation.emplace();
+				access = &*preparation;
+				access->charge = charge;
+				access->source_floor = ReadPageWorkspaceBound(schema, source, begin, columns, targets, 0, 1, maximum);
+				access->sources = make_uniq<ReadDataCache>(charge);
+			}
+		}
 		StorageReadBatch result;
 		result.state = std::make_shared<StorageReadBatch::State>();
 		result.state->metadata = make_uniq<Reservation>(
-		    core.domain->manager,
-		    full_page ? work : MinValue<idx_t>(core.domain->options.max_metadata_bytes, work / 2));
+		    core.domain->manager, full_page ? work : MinValue<idx_t>(core.domain->options.max_metadata_bytes, work));
 		auto &metadata = *result.state->metadata;
 		auto delta = [&](idx_t bytes, idx_t rows) {
 			Check();
@@ -584,9 +603,13 @@ struct ColumnScanCursor::State {
 			if (!status.isOk()) {
 				throw OutOfMemoryException("Storage scan Delta exceeds workspace: %s", status.message());
 			}
+			if (access) {
+				access->source_floor = Add(access->source_floor, growth, maximum);
+			}
 		};
 		ReadData(core, snapshot.state->overlay.get(), schema, tablet, source, begin, count, columns, targets, result,
-		         metadata, false, selection, delta, selection.has_value(), true);
+		         metadata, false, selection, delta, selection.has_value(), true,
+		         access ? access->sources.get() : nullptr);
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
@@ -599,10 +622,33 @@ struct ColumnScanCursor::State {
 			           options.max_workspace_bytes);
 		}
 		Require(keep <= charge->bytes(), "Scan retained output exceeds admitted page");
-		if (keep < charge->bytes()) {
-			Require(charge->shrink(charge->bytes() - keep).isOk(), "Invalid retained scan charge");
+		if (preparation && page && page->offset < page->batch.data.size()) {
+			const auto extra_rows = count - selection->size();
+			const auto width = MaxValue<idx_t>(columns.size() + idx_t(targets), 1) * 256;
+			if (extra_rows <= maximum / width) {
+				const auto extra = extra_rows * width;
+				if (!extra || charge->tryGrow(extra, {}).isOk()) {
+					late_page = std::move(preparation);
+				}
+			}
 		}
-		result.state->owner = charge;
+		if (!full_page && late_page) {
+			// Copied output can detach only while the conservative full source floor remains covered.
+			if (keep <= charge->bytes() && late_page->source_floor <= charge->bytes() - keep) {
+				auto detached = std::make_shared<migration::storage_common::WorkspaceMemoryReservation>();
+				Require(charge->transferTo(*detached, keep).isOk(), "Invalid late output lease transfer");
+				result.state->owner = std::move(detached);
+			} else {
+				late_page->source_floor = MaxValue(late_page->source_floor, idx_t(charge->bytes()));
+				result.state->owner = charge;
+			}
+		} else {
+			preparation.reset();
+			if (keep < charge->bytes()) {
+				Require(charge->shrink(charge->bytes() - keep).isOk(), "Invalid retained scan charge");
+			}
+			result.state->owner = charge;
+		}
 		for (auto &column : result.data.data) {
 			result.Pin(column);
 		}
@@ -615,6 +661,7 @@ struct ColumnScanCursor::State {
 			Check();
 			if (page && page->offset == page->batch.data.size()) {
 				first = page->first + page->count;
+				late_page.reset();
 				page.reset();
 				page_ordinals_charge.reset();
 			}
@@ -686,7 +733,15 @@ struct ColumnScanCursor::State {
 			        options.max_workspace_bytes);
 			StorageReadBatch result;
 			result.state = std::make_shared<StorageReadBatch::State>();
-			result.state->owner = ReserveCursor(workspace, bound);
+			try {
+				result.state->owner = ReserveCursor(workspace, bound);
+			} catch (const OutOfMemoryException &) {
+				if (!late_page) {
+					throw;
+				}
+				late_page.reset();
+				result.state->owner = ReserveCursor(workspace, bound);
+			}
 			result.state->parent = page->batch.state;
 			result.data.InitializeEmpty(page->batch.data.GetTypes());
 			result.data.Reference(page->batch.data);
@@ -722,6 +777,7 @@ struct ColumnScanCursor::State {
 	unique_ptr<Reservation> group_metadata;
 	std::optional<migration::DeleteBitmap> deleted;
 	unique_ptr<Page> page;
+	std::optional<LatePage> late_page;
 	vector<uint32_t> output_columns, early_columns, projection;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
 	uint32_t last_page = 0;

@@ -89,6 +89,8 @@ public:
 	~BaseSegmentReader();
 	void ReadRange(idx_t first_row, idx_t count, DataChunk &output);
 	void ReadSelected(std::span<const uint32_t> row_ordinals, DataChunk &output);
+	// Retain validated physical sources within an already admitted logical-page workspace.
+	void RetainDecodedPages(std::shared_ptr<const void> owner);
 	idx_t RowCount() const;
 	// Reconstruct the original 64-byte-header page length from projected metadata.
 	idx_t LogicalPageBytes(uint32_t column_id, idx_t first_row, idx_t count) const;

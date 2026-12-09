@@ -91,6 +91,8 @@ struct StorageReadMetrics {
 	uint64_t delta_scattered_values = 0;
 	uint64_t primary_index_gets = 0;
 	uint64_t base_ranges = 0;
+	uint64_t base_decoded_pages = 0;
+	uint64_t base_payload_bytes = 0;
 };
 
 struct StorageDomainMetrics {

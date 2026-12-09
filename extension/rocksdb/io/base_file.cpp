@@ -503,6 +503,12 @@ struct BaseSegmentReader::State {
 	}
 
 	Vector ReadPage(const Page &page, const LogicalType &type, BaseReadMetrics &sample) {
+		if (retained_owner) {
+			const auto found = decoded_pages.find(page.offset);
+			if (found != decoded_pages.end()) {
+				return Vector::Ref(found->second);
+			}
+		}
 		auto payload = allocator.Allocate(page.stored_length);
 		ReadBase(fs, *file, payload.get(), page.stored_length, page.offset, options);
 		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
@@ -513,6 +519,9 @@ struct BaseSegmentReader::State {
 		                 allocator, decoded, options.max_page_bytes);
 		sample.payload_bytes = Add(sample.payload_bytes, page.stored_length);
 		sample.pages_decoded = Add(sample.pages_decoded, 1);
+		if (retained_owner) {
+			decoded_pages.emplace(page.offset, Vector::Ref(decoded));
+		}
 		return decoded;
 	}
 
@@ -539,6 +548,8 @@ struct BaseSegmentReader::State {
 	unique_ptr<FileHandle> file;
 	vector<vector<Page>> columns;
 	BaseReadMetrics metrics;
+	std::shared_ptr<const void> retained_owner;
+	std::map<idx_t, Vector> decoded_pages;
 };
 
 BaseSegmentReader::BaseSegmentReader(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
@@ -547,6 +558,10 @@ BaseSegmentReader::BaseSegmentReader(FileSystem &fs, BufferManager &manager, str
           make_uniq<State>(fs, manager, std::move(root), std::move(reference), scope, std::move(projection), options)) {
 }
 BaseSegmentReader::~BaseSegmentReader() = default;
+void BaseSegmentReader::RetainDecodedPages(std::shared_ptr<const void> owner) {
+	Require(owner && !state->retained_owner, "Base source cache requires a single admitted owner");
+	state->retained_owner = std::move(owner);
+}
 
 void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
 	auto &s = *state;

@@ -872,12 +872,20 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
                                        std::string_view encoded_key);
 void StageData(TransactionCore &transaction, TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
                std::span<const uint32_t> columns, std::span<const RowTarget> targets);
+// Execution-local prepared sources for one immutable logical page and projection.
+struct ReadDataCache {
+	explicit ReadDataCache(std::shared_ptr<const void> owner);
+	~ReadDataCache();
+	struct State;
+	unique_ptr<State> state;
+};
+
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical = false, std::optional<std::span<const uint32_t>> selection = std::nullopt,
               const std::function<void(idx_t, idx_t)> &charge_delta = {}, bool selection_visible = false,
-              bool page_admitted = false);
+              bool page_admitted = false, optional_ptr<ReadDataCache> cache = nullptr);
 idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
                               std::span<const uint32_t> columns, bool include_targets);
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
