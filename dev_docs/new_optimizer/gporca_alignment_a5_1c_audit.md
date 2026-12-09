@@ -15,8 +15,8 @@
 | HASH_AGGREGATE、PERFECT_HASH_AGGREGATE、PARTITIONED_AGGREGATE、UNGROUPED_AGGREGATE | Task 2 已验收完整统计、元数据/资格重准备及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
 | UNION_ALL、UNION_DISTINCT、EXCEPT_ALL、EXCEPT_DISTINCT、INTERSECT_ALL、INTERSECT_DISTINCT | Task 2 已验收原生布局、定价、未知统计及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
 | WINDOW | 本切片改为完整选定输入；强制派生输出对；保留原生分阶段布局 | 本切片已验证；全部提前拒绝和失败发布审计仍待完成 |
-| SAMPLE、SAMPLE_SCAN | 独立 finalizer 原子准备 current/baseline，再消费完整快照定价 | 核对已有 R5/R6 证据适用性与剩余下界；原生采样程序的 cardinality 合同独立于成本点估计 |
-| TOP_KEY_FILTER | `FinalizeSelectedRows` 仅读子 cost 行数，再按选定来源准备 key 容量 | 迁至完整统计和原生计划基数；保留真实多来源内存与 producer/receiver 配对 |
+| SAMPLE、SAMPLE_SCAN | 独立 finalizer 原子准备 current/baseline，再消费完整快照定价 | 配方仍用成本行数的 ceil，须单独复现并处理；核对剩余下界。原生采样程序的 cardinality 合同独立于成本点估计 |
+| TOP_KEY_FILTER | 本切片接入 `FinalizePlanCost`，删除旧 `FinalizeSelectedRows`；保留选定来源 key 容量包装 | 本切片已验证；全族提前拒绝和失败发布审计继续推进 |
 | EXPLAIN、PREPARE | `SelectStatement` 递归选择内层，再构造固定语句包装 | 包装入口、诊断模式与内层固定选择一致性 |
 | COLUMN_DATA_SCAN | EXPLAIN SQL/仅优化结果的物化诊断输出 | 材料化输出合同；不能误称为通用竞争候选工厂 |
 
@@ -33,3 +33,11 @@
 本页不关闭 Task 3、A5.1、A5 或 A6。待全部清点项及对应证据闭合后才更新整项状态。
 
 本切片验证结果：[记录](acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。新增回归 1 项（八组合）、相邻 53 项，共 **54 项通过、0 跳过**；固定图每组合执行两次。74 个源码、7 个运行文件在声明范围内身份稳定，原有 43 个路径未变；构建温度峰值 72.0°C，无温控中断。完整 A5.1c 仍未关闭。
+
+## TopKey 切片
+
+[结果](acceptance/artifacts/alignment/a5_1_topkey_cost_v1/result.json)。真实 5001 行、50% BERNOULLI 的单来源，以及两个该来源的 UNION ALL，分别在零/正常预算下验证。完整配对计划保留 2500.5/5001 的成本估计和原生计划基数 2500/5001；从禁用 TopKey 优化的 SQL 获取完整结果 oracle，固定图每组合执行两次。
+
+原代码四组合观察到 26 个失败检查，修复后新增 1 项和相邻 66 项通过、0 跳过。相邻范围含现有 TopKey key/source 矩阵、配对状态、内存、规则、取消恢复及通用候选/抽取检查。统一服务消费完整父/子统计对；四种缺失统计成员均被拒绝。多来源 key 状态仍由原生容量服务计算。删除原 68 行 `FinalizeSelectedRows`，不保留第二条行数专用定价通路。
+
+此切片未关闭整个 Task 3：Sample 配方基数与原生采样程序的关系、UNNEST 列表统计来源，以及其余实现/入口的下界和失败发布审计仍须完成。

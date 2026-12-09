@@ -1873,74 +1873,6 @@ struct NativePhysicalCandidateProvider::State {
 		};
 	}
 
-	void FinalizeSelectedRows(SearchCandidate &candidate, NativePhysicalImplementation implementation,
-	                          double expression_work, NativeCandidateWork &work) {
-		work.Step();
-		const auto version = memo.GetVersion();
-		auto base = candidate.implementation;
-		auto cost = candidate.cost;
-		auto derive = candidate.derive;
-		candidate.finalize = [this, version, base, cost, derive, implementation,
-		                      expression_work](const CostContext &cost_context, SearchBudget &budget,
-		                                       bool initial) -> optional<FinalizedCandidate> {
-			const auto &context_key = cost_context.key;
-			const auto &selected = cost_context.children;
-			const auto &required = context_key.required;
-			NativeCandidateWork work {budget, initial};
-			try {
-				work.Step();
-				GetVersion();
-				if (version != memo.GetVersion() || selected.size() != 1 || selected.size() != cost.inputs.size()) {
-					throw InternalException("Stale or incomplete selected-row candidate");
-				}
-				FinalizedCandidate result;
-				result.cost = cost;
-				result.cost.output.global_rows = 0;
-				result.cost.output.local_rows = 0;
-				result.cost.output.has_unknown_rows = false;
-				vector<reference<const DerivedProperties>> properties;
-				for (idx_t i = 0; i < selected.size(); i++) {
-					work.Step();
-					if (!selected[i]) {
-						throw InternalException("Selected-row candidate is missing a child");
-					}
-					const auto &child = selected[i]->cost;
-					if (!std::isfinite(child.global_rows) || child.global_rows < 0 ||
-					    !std::isfinite(child.local_rows) || child.local_rows < 0) {
-						throw InternalException("Invalid selected child row estimate");
-					}
-					properties.push_back(selected[i]->properties);
-					auto &input = result.cost.inputs[i];
-					input.global_rows = child.global_rows;
-					input.local_rows = child.local_rows;
-					input.has_unknown_rows = child.statistics_unknown;
-					result.cost.output.global_rows =
-					    NativeCandidateAdd(result.cost.output.global_rows, child.global_rows);
-					result.cost.output.local_rows = NativeCandidateAdd(result.cost.output.local_rows, child.local_rows);
-					result.cost.output.has_unknown_rows =
-					    result.cost.output.has_unknown_rows || child.statistics_unknown;
-				}
-				result.properties = derive(required, properties);
-				auto units = result.cost.operation == CostOperation::VECTOR_PROJECTION
-				                 ? std::ceil(result.cost.output.local_rows / double(STANDARD_VECTOR_SIZE))
-				                 : result.cost.output.local_rows;
-				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
-				const auto &recipe = *recipes[base.index];
-				vector<BoundOrderByNode> keys;
-				for (auto &key : recipe.enforced_keys) {
-					work.Step();
-					keys.push_back(key.Copy());
-				}
-				result.implementation =
-				    Register(recipe.expression, implementation, recipe.enforced_order,
-				             NativeCandidateEstimatedRows(result.cost.output.global_rows), work, std::move(keys));
-				return result;
-			} catch (const NativeCandidateBudgetExhausted &) {
-				return nullopt;
-			}
-		};
-	}
-
 	void FinalizeTopKeyStateCapacity(SearchCandidate &candidate, const LogicalTopKeyFilter &logical,
 	                                 NativeCandidateWork &work) {
 		vector<LogicalType> key_types;
@@ -1949,10 +1881,10 @@ struct NativePhysicalCandidateProvider::State {
 			key_types.push_back(order.expression->GetReturnType());
 		}
 		const auto limit = logical.limit;
-		auto finalize_rows = candidate.finalize;
-		candidate.finalize = [this, key_types, limit, finalize_rows](const CostContext &cost_context,
-		                                                             SearchBudget &budget,
-		                                                             bool initial) -> optional<FinalizedCandidate> {
+		auto finalize_plan_cost = candidate.finalize;
+		candidate.finalize = [this, key_types, limit,
+		                      finalize_plan_cost](const CostContext &cost_context, SearchBudget &budget,
+		                                          bool initial) -> optional<FinalizedCandidate> {
 			const auto &context_key = cost_context.key;
 			const auto &selected = cost_context.children;
 			const auto &required = context_key.required;
@@ -1991,7 +1923,7 @@ struct NativePhysicalCandidateProvider::State {
 				const auto maximum = std::numeric_limits<idx_t>::max();
 				const auto capacity = sources > maximum / workers ? maximum : sources * workers;
 				auto memory = DescribeNativeTopKeyMemory(key_types, limit, capacity, [&]() { work.Step(); });
-				auto result = finalize_rows(cost_context, budget, initial);
+				auto result = finalize_plan_cost(cost_context, budget, initial);
 				if (result) {
 					result->cost.fixed_memory_bytes = memory.initial_bytes;
 					result->cost.top_key_memory_bytes = memory.peak_bytes;
@@ -2438,14 +2370,13 @@ struct NativePhysicalCandidateProvider::State {
 		    implementation == NativePhysicalImplementation::EXCEPT_ALL ||
 		    implementation == NativePhysicalImplementation::EXCEPT_DISTINCT ||
 		    implementation == NativePhysicalImplementation::INTERSECT_ALL ||
-		    implementation == NativePhysicalImplementation::INTERSECT_DISTINCT) {
+		    implementation == NativePhysicalImplementation::INTERSECT_DISTINCT ||
+		    implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
 			                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
 			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 			                 : double(expression_count);
 			FinalizePlanCost(result, implementation, units, environment, work);
-		} else if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
-			FinalizeSelectedRows(result, implementation, double(expression_count), work);
 		}
 		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);

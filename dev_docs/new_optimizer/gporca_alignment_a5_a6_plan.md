@@ -67,6 +67,8 @@
 
 Window 切片已验证：[审计](gporca_alignment_a5_1c_audit.md)、[结果](acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。八组合保留 2.5 成本与原生计划基数 2，原生函数回调消费固定快照，缺少父/子任一统计对时拒绝；固定图执行两次。新增及相邻共 54 项通过、0 跳过。Task 3 的 TopKey、列表统计来源、其余实现/特殊入口与提前拒绝审计继续推进，不关闭整项。
 
+TopKey 切片已验证：[结果](acceptance/artifacts/alignment/a5_1_topkey_cost_v1/result.json)。单/双来源 × 零/正常预算四组合保留原生基数、完整统计对和 key 状态容量，固定图各执行两次；新增及相邻 67 项通过、0 跳过。旧 `FinalizeSelectedRows` 已删除。剩余 Sample 配方基数、UNNEST 列表来源及其余实现/入口、提前拒绝和失败发布审计继续有效。
+
 ## Task 4 — A5.2：有界变换与有效进展
 
 **Files:** rule_registry、native_rule_adapter、memo_search、native_join_rules 与现有规则测试。

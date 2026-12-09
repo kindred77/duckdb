@@ -1320,6 +1320,127 @@ TEST_CASE("Native TopKey cost is streaming key work with nonspillable memory adm
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("without spill")));
 }
 
+TEST_CASE("TopKey costs consume complete selected statistics without changing source capacity",
+          "[cbo][cbo_a5_top_key_cost]") {
+	const auto multiple_sources = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(multiple_sources, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	InitializeTopKeyInput(con, 5001);
+	const string sampled = "SELECT k FROM cbo_top_key_source USING SAMPLE 50 PERCENT (bernoulli,42)";
+	const string source = "(" + sampled + (multiple_sources ? " UNION ALL " + sampled : "") + ") q";
+	const string sql = "SELECT k,count(*) FROM " + source + " GROUP BY k ORDER BY k LIMIT 3 OFFSET 1";
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='compressed_materialization,group_by_top_key'"));
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='compressed_materialization'"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindNativeTopKeyPlan(con, binder, sql);
+	REQUIRE(FindLogicalTopKey(*logical).limit == 4);
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(logical));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEnvironment environment;
+	environment.resources.max_threads = 1;
+	environment.topology.workers_per_host = 1;
+	auto selected = engine.Optimize(root, required, environment);
+	REQUIRE(selected.best);
+	const double rows = multiple_sources ? 5001.0 : 2500.5;
+	const idx_t plan_rows = multiple_sources ? 5001 : 2500;
+	vector<shared_ptr<const CostContext>> pending {selected.best};
+	idx_t checked = 0;
+	while (!pending.empty()) {
+		auto plan = pending.back();
+		pending.pop_back();
+		const auto &recipe = provider.GetRecipe(plan->implementation);
+		if (recipe.implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
+			checked++;
+			REQUIRE(plan->statistics);
+			REQUIRE(plan->baseline_statistics);
+			REQUIRE(plan->children.size() == 1);
+			CHECK(plan->statistics->GetCardinalityForCost().GetDouble() == rows);
+			CHECK(plan->baseline_statistics->GetCardinalityForCost().GetDouble() == rows);
+			CHECK(plan->input.inputs[0].global_rows == rows);
+			CHECK(plan->input.output.global_rows == rows);
+			CHECK(recipe.estimated_cardinality == plan_rows);
+			SearchBudget control_budget(*con.context, 100000);
+			auto candidate =
+			    provider.GetSeedCandidate(plan->key.group, plan->key.required, environment, control_budget);
+			REQUIRE(candidate);
+			REQUIRE(candidate->finalize);
+			auto child = make_shared_ptr<CostContext>(*plan->children[0]);
+			child->cost.global_rows = 1000;
+			child->cost.local_rows = 1000;
+			auto owner = *plan;
+			owner.children = {child};
+			auto finalized = candidate->finalize(owner, control_budget, true);
+			REQUIRE(finalized);
+			CHECK(finalized->cost.inputs[0].global_rows == rows);
+			CHECK(finalized->cost.inputs[0].local_rows == rows);
+			CHECK(finalized->cost.output.global_rows == rows);
+			CHECK(finalized->cost.output.local_rows == rows);
+			CHECK(provider.GetRecipe(finalized->implementation).estimated_cardinality == plan_rows);
+			REQUIRE(finalized->cost.top_key_memory_bytes);
+			CHECK(*finalized->cost.top_key_memory_bytes == *plan->input.top_key_memory_bytes);
+			for (idx_t missing = 0; missing < 4; missing++) {
+				owner = *plan;
+				child = make_shared_ptr<CostContext>(*plan->children[0]);
+				owner.children = {child};
+				if (missing == 0) {
+					owner.statistics.reset();
+				} else if (missing == 1) {
+					owner.baseline_statistics.reset();
+				} else if (missing == 2) {
+					child->statistics.reset();
+				} else {
+					child->baseline_statistics.reset();
+				}
+				REQUIRE_THROWS_WITH(candidate->finalize(owner, control_budget, true), Catch::Contains("statistics"));
+			}
+		}
+		for (auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(checked == 1);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->Collection().Count() == expected->Collection().Count());
+		for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+			for (idx_t col = 0; col < expected->ColumnCount(); col++) {
+				CHECK(Value::NotDistinctFrom(actual->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+}
+
 TEST_CASE("TopKey memory admission includes separate selected input source pipelines", "[cbo][cbo_top_key_state]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -91,7 +91,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 聚合统计相关资格切片见 [结果](acceptance/artifacts/alignment/a5_1_aggregate_eligibility_v1/result.json)。代表组的函数/范围准备失败不再提前删除候选；原生实现描述可等待选定子统计，最终程序、资格和内存描述必须在 CostContext 发布前完成校验。受控 hash/perfect × 三种子统计空间，在零/可选预算及开关剪枝四组合下与原生定价穷举一致，宽范围仍拒绝 perfect、两个窄范围可接纳；固定图执行两次。该纪元定向及相邻 44 项通过、0 跳过。此夹具的 1KB 是优化器估计限额，不能作为实际数据库内存或性能验收；SetOp 受控替代空间和其余资源/取消/spill 边界仍待关闭。
 
-现有 [Build 成本准备](../../src/optimizer/cbo/physical_candidate.cpp#L2119)读取 expression/group 统计，只有部分实现进入 [FinalizePlanCost/FinalizeSelectedRows](../../src/optimizer/cbo/physical_candidate.cpp#L2339)。完整 CostContext 统计已存在，不等于所有算子的成本输入已消费它。参考 `CExpressionHandle::DerivePlanStats` 与 `CCostContext::DeriveStats` 的固定子选择、成对派生及定价顺序。
+[原生候选准备与定价](../../src/optimizer/cbo/physical_candidate.cpp)现由通用 `FinalizePlanCost` 及 Window/Sample 专用 finalizer 消费固定选定统计；TopKey 已迁入通用服务，旧 `FinalizeSelectedRows` 已删除。全部成本/配方消费者、特殊入口和提前拒绝仍须按[全族审计表](gporca_alignment_a5_1c_audit.md)逐项核对，不能仅凭已有完整 CostContext 或 finalizer 判为验收完成。参考 `CExpressionHandle::DerivePlanStats` 与 `CCostContext::DeriveStats` 的固定子选择、成对派生及定价顺序。
 
 - [ ] 清点当前可接纳算子的冻结成本路径，逐族接入“固定子选择 → 完整 current/baseline 计划统计 → 原生成本输入/配方准备 → 定价”；保留各算子原生语义与资源模型。
 - [ ] 验证子计划统计变化能传入父算子的行数、分组数、宽度和实际原生内存描述；成本/配方与选定图一致，低估计仍不能授予硬内存准入。
@@ -105,6 +105,8 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 Task 2 已按[逐项核对](gporca_alignment_a5_1b_audit.md)关闭：SetOp 未知统计 24 组合补证后，稳定完整 `[cbo]` 为 **520/520、0 跳过**，见[最终记录](acceptance/artifacts/alignment/a5_1_task2_closure_v1/result.json)。当前继续 Task 3 的其余已接纳实现和特殊入口；该结果不关闭 A5.1 或 A6。
 
 Task 3 的 Window 选定统计切片已验证，见[全族审计表](gporca_alignment_a5_1c_audit.md)和[结果](acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。完整快照进入分阶段成本、原生元数据和配方准备，八组合固定执行两次；新增及相邻 54 项通过、0 跳过。其余 Task 3 清点和 A5.1 仍未关闭。
+
+TopKey 切片已接入同一完整统计定价服务并移除旧行数专用 finalizer，见[结果](acceptance/artifacts/alignment/a5_1_topkey_cost_v1/result.json)。四组合固定执行两次，新增及相邻 67 项通过、0 跳过；保留真实多来源 key 状态容量与配对合同。Task 3 继续处理 Sample 配方基数、列表统计来源及其余全族审计。
 
 #### A5.2：规则 Promise、局部限额与有效进展
 

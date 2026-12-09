@@ -1,0 +1,82 @@
+{
+  "slice": "A5.1c TopKey full selected statistics",
+  "base_commit": "c0c7185a5eaf12c1ba6202a56c779584c6ca997d",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_top_key_cost]"
+    ],
+    "cpp_cases": 1,
+    "generated_cases": 4,
+    "failed_checks": 26,
+    "reason": "Recipe ceil2501 instead of native2500; fixed fullstats overwritten by redundant childcost1000; missing pairs accepted. No fixture or unexpected exception failures.",
+    "log_sha256": "ed3c4f6dd2544eedbcf7356e4b2dd8c3dd55b0fdf94a15507c170b2bdafd13f7"
+  },
+  "changes": [
+    "Route TOP_KEY_FILTER through existing FinalizePlanCost, including full current/baseline derivation, selected widths/rows/unknowns and output native plan hint.",
+    "Delete obsolete68line FinalizeSelectedRows; preserve native TopKey source traversal and actual key-state capacity wrapper."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_top_key_cost]"
+    ],
+    "passed": 1,
+    "generated_cases": 4,
+    "skipped": 0,
+    "fixed_execution_repeats": 2,
+    "expected_single_source": {
+      "cost_rows": 2500.5,
+      "plan_rows": 2500
+    },
+    "expected_two_sources": {
+      "cost_rows": 5001,
+      "plan_rows": 5001
+    },
+    "oracle": "Actual SQL with group_by_top_key disabled; selected whole paired native root executes twice with identity asserted.",
+    "missing_pair_variants": 4
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_top_key_state],[cbo_physical_candidates],[cbo_a5_plan_cost],[cbo_a5_window_cost],[cbo_extraction],[cbo_review_r1]"
+    ],
+    "passed": 66,
+    "skipped": 0,
+    "seconds": 25,
+    "pre_run_reason": "All TopKey candidates migrate to generic full statistics finalization; verify existing paired key/source/state/resource/rule/cancellation contracts once, plus generic candidates, unary/Window, extraction and full-stat frontier. No full CBO/default/config/product/performance claim."
+  },
+  "verification": {
+    "source_files": 74,
+    "runtime_files": 7,
+    "original_paths_preserved": 43,
+    "source_stable_build_through_tests": true,
+    "runtime_stable_during_tests": true,
+    "reference_files_match_a0": 2,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "thermal_abort": false,
+    "build_max_cpu_c": 65.0,
+    "no_sanitizers": true
+  },
+  "raw_logs": "Ignored per-plan a51c_topkey directory; RED and frozen manifests retained.",
+  "remaining": "Task3 Sample recipe precision/native-program distinction, UNNEST list-statistics provenance, other implementations/statement wrappers and early refusal/failure publication audit; Tasks4-10/allA5/A6 remain active."
+}
