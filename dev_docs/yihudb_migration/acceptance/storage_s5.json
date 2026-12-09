@@ -1,0 +1,347 @@
+{
+  "date": "2026-12-09",
+  "status": "S5_current_Windows_stage_accepted",
+  "validated_parent": "589d130ac491e35352c89feae2f25b80aaa56e45",
+  "source_sha256": {
+    "extension/rocksdb/catalog/rocks_catalog.cpp": "c318313730d7943146acb6e27fa6edae7954b827154538db4c69643e69140652",
+    "extension/rocksdb/execution/rocks_dml.cpp": "078c4f1fa329d4a507bf17601bd370e260ce39ba64e58624026c3ec90d8e9c91",
+    "extension/rocksdb/execution/rocks_scan.cpp": "41d09d4119d2b5993990ba3fef3f5754e97526260c4ff3ea6f11f2a75b37f67c",
+    "extension/rocksdb/storage/storage_domain.cpp": "ca79fdd6c4a468c59f96cc54332d91c829000fa5fc84e590a5991e3f6b7ab87a",
+    "extension/rocksdb/transaction/rocks_transaction.cpp": "c4e3820b29fb1a61caf32c3fc59b3e347bea97047dd48bae3aa05b6c61f8cc5f",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "66244079fd9ccad85d4617a17e09bd37c742c5beab285f1e251e7268eaed8909",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_catalog.hpp": "c61e8d56ae0a0cccd9ec2a6a165908d62626caaa6bdc89df391cbf9d8ec073e8",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_statement.hpp": "43cfacbf459eac5681b01afbfa646310f64221d23b7066141178734f5b416626",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp": "4d62390c1c2cb38e0aac7f79be272e600ad5dd32d1b3a65539dc371155f12005",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "99c3f66a57aa8fbe16b27088476a6d96387d5ee720e62b57958c45954381441d",
+    "extension/rocksdb/CMakeLists.txt": "f3b6bf8a58880e470ae8acc03b76c1298393c73880694e3cc12919eedac64cfa",
+    "test/rocksdb/CMakeLists.txt": "bec54cb9b225cb464f6094b53db822af6d87a3ccfbfd11172af0416c441b0cf0",
+    "test/rocksdb/test_dml_identity.cpp": "c03e44df2102255492903b006061fe2ec895690e3f4f35166ca737ddf2c157de",
+    "test/rocksdb/test_mysql_storage.cpp": "c78f19a06f74b3c5a75b68d6ec3b945bc60d410dd6e95277aeb3d04d213c778f",
+    "test/rocksdb/test_catalog_scan.cpp": "6cfe338ec7548c45f86603b560a48dfdc82edbc21de4c807a514d239b879b3fa",
+    "test/sql/rocksdb/dml.test": "1b9ca50a2bf553d4a80c6e0c6395591f1cb1ca61190882fc945caad00fecfbbf",
+    "test/sql/rocksdb/transactions.test": "f31051d71155d4839772d20b5eec33ead4745d7557b04ddcf3805727e9a335be",
+    "test/sql/rocksdb/upsert.test": "28aa5809a578385a131c28c53c843d5b94998bdd34201494e777f246b6089688"
+  },
+  "tests": {
+    "s5-native-dml-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 1
+    },
+    "s5-dml-first-green-v2": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 0
+    },
+    "s5-upsert-pk-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 1
+    },
+    "s5-transactions-connection-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 0
+    },
+    "s5-dml-family-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "[rocks_mysql]"
+      ],
+      "exit_code": 0
+    },
+    "s5-native-transaction-catalog-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_catalog]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_native_transaction]",
+        "[rocks_catalog_names]",
+        "[rocks_mysql]",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "s5-dml-duplicate-target-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    },
+    "s5-shared-statement-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "30",
+        "--fail-require-skip",
+        "[rocks_dml_identity]"
+      ],
+      "exit_code": 1
+    },
+    "s5-shared-statement-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "30",
+        "--fail-require-skip",
+        "[rocks_dml_identity]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "[rocks_mysql]"
+      ],
+      "exit_code": 1
+    },
+    "s5-shared-view-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "30",
+        "--fail-require-skip",
+        "[rocks_dml_identity]",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 0
+    },
+    "s5-shared-view-reverse-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "30",
+        "--fail-require-skip",
+        "[rocks_shared_read_view]"
+      ],
+      "exit_code": 1
+    },
+    "s5-shared-view-restored-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "30",
+        "--fail-require-skip",
+        "[rocks_dml_identity]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "[rocks_mysql]"
+      ],
+      "exit_code": 0
+    },
+    "s5-shared-admission-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "30",
+        "--fail-require-skip",
+        "[rocks_dml_identity]"
+      ],
+      "exit_code": 0
+    },
+    "s5-shared-early-admission-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "30",
+        "--fail-require-skip",
+        "[rocks_dml_identity]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "[rocks_mysql]"
+      ],
+      "exit_code": 0
+    },
+    "s5-shared-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_catalog]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_native_transaction]",
+        "[rocks_catalog_names]",
+        "[rocks_metadata]",
+        "[rocks_metadata_scale]",
+        "[rocks_prepare]",
+        "[rocks_hot_delta]",
+        "[rocks_deferred_partial]",
+        "[rocks_deferred_resources]",
+        "[rocks_zero_projection]",
+        "[rocks_primary_admission]",
+        "[rocks_native_durability]",
+        "[rocks_base_parent_sync]",
+        "[rocks_dml_identity]",
+        "[rocks_mysql]",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 1
+    },
+    "s5-manual-lifecycle-fixture-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_sql_scan]"
+      ],
+      "exit_code": 0
+    },
+    "s5-formatted-final-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_sql_scan]",
+        "[rocks_dml_identity]"
+      ],
+      "exit_code": 0
+    }
+  },
+  "final_scope": {
+    "expanded_combination": {
+      "passed": 65,
+      "failed": 1,
+      "skipped": 0,
+      "failure": "Manual callback fixture omitted StatementEnd, retaining the new 576-byte accounted read-view registry"
+    },
+    "fixture_corrected_directed": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "post_format_directed": {
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    "claim": "No single all-green 66-test run is claimed. Only fixture lifecycle and formatting changed after the expanded run."
+  },
+  "builds": {
+    "s5-shared-statement-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 30.479924800107256
+    },
+    "s5-shared-early-admission-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.372721099993214
+    },
+    "s5-manual-lifecycle-fixture-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 16.45064220018685
+    },
+    "s5-formatted-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 14.677395100006834
+    }
+  },
+  "binaries": {
+    "build/yihudb-migration-release/duckdb.exe": "14f6952200fd4fb4d5c473d2cfed8bed52c1c135d59d78e9de522005c75605f3",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "563e078bd7ccabd843ee896b5225410a7d14feb2ab1173e54a5fc42acb2d799f",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "606984413c63fce9de8d19dd698c4b4065e5d68d9d2af948c72ded7746c16146"
+  },
+  "review": {
+    "report": "storage_s5_review.md",
+    "whole_stage_reviews": 1,
+    "important_findings": 1,
+    "important_fixed": 1,
+    "new_whole_review_after_fix": false
+  },
+  "limits": [
+    "Windows native Release only; no sanitizer/Linux/distributed or intentional data-race stress",
+    "Four storage value types, explicit single BIGINT/VARCHAR PK; unsupported RETURNING/CTAS/constraints rejected",
+    "Shared writers serialize before pipeline execution; nested writes waiting on their own executing statement explicitly reject",
+    "Read-view mapping copies are bounded and admitted; encoded Delta owners and original reservation are shared once; not an exact RSS claim",
+    "S6 logical compaction/GC/maintenance/resource/recovery and S7 parallel/performance remain active",
+    "Real terminal and formal Windows program release packages remain active"
+  ]
+}

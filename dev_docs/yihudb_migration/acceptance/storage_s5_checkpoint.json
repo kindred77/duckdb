@@ -1,0 +1,153 @@
+{
+  "date": "2026-12-09",
+  "status": "S5_active_blocked_by_shared_transaction_review_finding_not_stage_acceptance",
+  "head": "589d130ac491e35352c89feae2f25b80aaa56e45",
+  "tests": {
+    "s5-native-dml-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 1
+    },
+    "s5-dml-first-green-v2": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 0
+    },
+    "s5-upsert-pk-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 1
+    },
+    "s5-upsert-pk-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 1
+    },
+    "s5-transactions-connection-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 0
+    },
+    "s5-dml-family-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "[rocks_mysql]"
+      ],
+      "exit_code": 0
+    },
+    "s5-native-transaction-catalog-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_catalog]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_native_transaction]",
+        "[rocks_catalog_names]",
+        "[rocks_mysql]",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "s5-dml-duplicate-target-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    },
+    "s5-shared-statement-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "30",
+        "--fail-require-skip",
+        "[rocks_dml_identity]"
+      ],
+      "exit_code": 1
+    }
+  },
+  "notes": [
+    "56 adjacent tests passed before final test-only strengthening; two strengthened SQL files then passed",
+    "Shared inherited write statement regression fails as expected; fix not implemented",
+    "No full/sanitizer/Linux/distributed tests; no intentional race stress or system fault experiment",
+    "First limited build had stale shell versus extension version; rebuilt actual full used target closure and reran successfully"
+  ],
+  "source_sha256": {
+    "extension/rocksdb/execution/rocks_dml.cpp": "3177be0f8f1d925dfd6d8ec1c53e1e39ae6f9e43df4b4cbffd8bf9bfafd0850d",
+    "extension/rocksdb/catalog/rocks_catalog.cpp": "3a5e1efd3c4ecf2afc15a79823a7be8d779702d85fa754a2abe00ffbce9765b8",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp": "3214531feb8bc08f065a573b83610815c67ed40623349783288d5807c8bed1a7",
+    "extension/rocksdb/transaction/rocks_transaction.cpp": "4060968b0b16774f0291d1d2d0f5ee9b42ba0c37b98686d6e7d10d77d10ffa5e",
+    "test/rocksdb/test_dml_identity.cpp": "0af03d1147ac23893b74f86f1127e1c2a734d4562508cc5987308db7babd245a",
+    "test/rocksdb/test_mysql_storage.cpp": "c78f19a06f74b3c5a75b68d6ec3b945bc60d410dd6e95277aeb3d04d213c778f",
+    "test/sql/rocksdb/dml.test": "f032bf3e442e3ffb6f2e6ed37122979c8ae2eed9f01466149af7c323bdb860e5",
+    "test/sql/rocksdb/upsert.test": "28aa5809a578385a131c28c53c843d5b94998bdd34201494e777f246b6089688",
+    "test/sql/rocksdb/transactions.test": "f31051d71155d4839772d20b5eec33ead4745d7557b04ddcf3805727e9a335be"
+  }
+}

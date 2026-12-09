@@ -1,5 +1,6 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
+#include "duckdb/rocksdb/rocks_statement.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
@@ -40,8 +41,8 @@ void StoreInfo(StorageTransaction &transaction, BufferManager &manager, idx_t li
 	    object, std::string_view(reinterpret_cast<const char *>(buffer.get()), stream.GetPosition()));
 }
 
-unique_ptr<CreateInfo> LoadInfo(RocksTransaction &transaction, ObjectId object) {
-	auto record = transaction.Storage().CatalogRecord(object);
+unique_ptr<CreateInfo> LoadInfo(RocksTransaction &transaction, ObjectId object, optional_ptr<StorageSnapshot> view) {
+	auto record = view ? view->CatalogRecord(object) : transaction.Storage().CatalogRecord(object);
 	if (!record) {
 		throw IOException("Rocks catalog object record is missing");
 	}
@@ -142,7 +143,9 @@ optional_idx RocksCatalog::GetCatalogVersion(ClientContext &context) {
 }
 namespace {
 template <class ENTRY, class FACTORY>
-shared_ptr<ENTRY> LoadEntry(RocksTransaction &transaction, ObjectId object, CatalogType type, FACTORY create) {
+shared_ptr<ENTRY> LoadEntry(RocksTransaction &transaction, ObjectId object, CatalogType type,
+                            optional_ptr<StorageSnapshot> view, FACTORY create) {
+	auto guard = transaction.LockCatalog();
 	if (auto entry = transaction.CachedEntry(object)) {
 		if (entry->type != type) {
 			throw IOException("Rocks cached catalog entry has an incorrect type");
@@ -152,7 +155,7 @@ shared_ptr<ENTRY> LoadEntry(RocksTransaction &transaction, ObjectId object, Cata
 	auto budget = transaction.EntryBudget();
 	const auto before = budget->used;
 	try {
-		auto info = LoadInfo(transaction, object);
+		auto info = LoadInfo(transaction, object, view);
 		if (info->type != type) {
 			throw IOException("Rocks catalog object record has an incorrect type");
 		}
@@ -165,20 +168,24 @@ shared_ptr<ENTRY> LoadEntry(RocksTransaction &transaction, ObjectId object, Cata
 	}
 }
 } // namespace
-shared_ptr<RocksSchemaEntry> RocksCatalog::Schema(RocksTransaction &transaction, ObjectId object) {
-	return LoadEntry<RocksSchemaEntry>(
-	    transaction, object, CatalogType::SCHEMA_ENTRY, [&](CreateInfo &info, shared_ptr<StorageReservation> budget) {
-		    return make_shared_ptr<RocksSchemaEntry>(*this, object, info.Cast<CreateSchemaInfo>(), std::move(budget));
-	    });
+shared_ptr<RocksSchemaEntry> RocksCatalog::Schema(RocksTransaction &transaction, ObjectId object,
+                                                  optional_ptr<StorageSnapshot> view) {
+	return LoadEntry<RocksSchemaEntry>(transaction, object, CatalogType::SCHEMA_ENTRY, view,
+	                                   [&](CreateInfo &info, shared_ptr<StorageReservation> budget) {
+		                                   return make_shared_ptr<RocksSchemaEntry>(
+		                                       *this, object, info.Cast<CreateSchemaInfo>(), std::move(budget));
+	                                   });
 }
 shared_ptr<RocksTableEntry> RocksCatalog::Table(RocksTransaction &transaction,
-                                                const shared_ptr<RocksSchemaEntry> &schema, ObjectId object) {
+                                                const shared_ptr<RocksSchemaEntry> &schema, ObjectId object,
+                                                optional_ptr<StorageSnapshot> view) {
 	auto entry = LoadEntry<RocksTableEntry>(
-	    transaction, object, CatalogType::TABLE_ENTRY, [&](CreateInfo &info, shared_ptr<StorageReservation> budget) {
+	    transaction, object, CatalogType::TABLE_ENTRY, view,
+	    [&](CreateInfo &info, shared_ptr<StorageReservation> budget) {
 		    if (info.GetQualifiedName().Schema() != schema->name) {
 			    throw IOException("Rocks table record does not match its schema");
 		    }
-		    const auto physical = transaction.Storage().Table(object);
+		    const auto physical = view ? view->Table(object) : transaction.Storage().Table(object);
 		    const auto before = budget->used;
 		    const auto expected = Definition(info.Cast<CreateTableInfo>(), *budget);
 		    const auto &actual = physical.definition;
@@ -210,20 +217,22 @@ optional_ptr<SchemaCatalogEntry> RocksCatalog::LookupSchema(CatalogTransaction t
 		Unsupported("time travel");
 	}
 	auto &native = NativeTransaction(transaction);
-	auto object = native.Storage().CatalogName(0, lookup.GetEntryIdentifier());
+	auto view = native.ReadView(transaction.GetContext());
+	auto object = view->CatalogName(0, lookup.GetEntryIdentifier());
 	if (!object) {
 		if (if_not_found == OnEntryNotFound::THROW_EXCEPTION) {
 			throw CatalogException::MissingEntry(lookup, "");
 		}
 		return nullptr;
 	}
-	return Schema(native, *object).get();
+	return Schema(native, *object, view.get()).get();
 }
 optional_ptr<CatalogEntry> RocksCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
 	if (info.IsNested() || !info.options.empty()) {
 		Unsupported("nested schemas or schema options");
 	}
 	auto &native = NativeTransaction(transaction);
+	auto permit = native.AcquireWrite(transaction.GetContext());
 	if (auto object = native.Storage().CatalogName(0, info.SchemaName())) {
 		if (!info.ShouldReplaceOnConflict()) {
 			return Schema(native, *object).get();
@@ -238,6 +247,7 @@ optional_ptr<CatalogEntry> RocksCatalog::CreateSchema(CatalogTransaction transac
 		StoreInfo(storage, BufferManager::GetBufferManager(db), domain->Options().max_metadata_bytes, object, info);
 		storage.SetCatalogName(0, info.SchemaName(), object);
 		storage.FinishStatement();
+		native.RefreshReadView(transaction.GetContext());
 		return Schema(native, object).get();
 	} catch (...) {
 		storage.Rollback();
@@ -246,12 +256,14 @@ optional_ptr<CatalogEntry> RocksCatalog::CreateSchema(CatalogTransaction transac
 }
 void RocksCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
 	auto &native = TransactionFor(context);
-	for (auto object : native.Storage().CatalogObjects(0)) {
-		callback(*Schema(native, object));
+	auto view = native.ReadView(context);
+	for (auto object : view->CatalogObjects(0)) {
+		callback(*Schema(native, object, view.get()));
 	}
 }
 void RocksCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 	auto &native = TransactionFor(context);
+	auto permit = native.AcquireWrite(context);
 	const auto &name = info.GetQualifiedName().Name();
 	auto object = native.Storage().CatalogName(0, name);
 	if (!object) {
@@ -273,6 +285,7 @@ void RocksCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 		native.Storage().SetCatalogName(0, name, std::nullopt);
 		native.Storage().SetCatalogRecord(*object, std::nullopt);
 		native.Storage().FinishStatement();
+		native.RefreshReadView(context);
 	} catch (...) {
 		native.Storage().Rollback();
 		throw;
@@ -281,18 +294,6 @@ void RocksCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 PhysicalOperator &RocksCatalog::PlanCreateTableAs(ClientContext &, PhysicalPlanGenerator &, LogicalCreateTable &,
                                                   PhysicalOperator &) {
 	Unsupported("CTAS");
-}
-PhysicalOperator &RocksCatalog::PlanInsert(ClientContext &, PhysicalPlanGenerator &, LogicalInsert &,
-                                           optional_ptr<PhysicalOperator>) {
-	Unsupported("SQL INSERT before DML integration");
-}
-PhysicalOperator &RocksCatalog::PlanDelete(ClientContext &, PhysicalPlanGenerator &, LogicalDelete &,
-                                           PhysicalOperator &) {
-	Unsupported("SQL DELETE before DML integration");
-}
-PhysicalOperator &RocksCatalog::PlanUpdate(ClientContext &, PhysicalPlanGenerator &, LogicalUpdate &,
-                                           PhysicalOperator &) {
-	Unsupported("SQL UPDATE before DML integration");
 }
 DatabaseSize RocksCatalog::GetDatabaseSize(ClientContext &) {
 	Unsupported("database size reporting");
@@ -322,8 +323,9 @@ void RocksSchemaEntry::Scan(ClientContext &context, CatalogType type,
 		return;
 	}
 	auto &native = Owner().TransactionFor(context);
-	for (auto object : native.Storage().CatalogObjects(oid)) {
-		callback(*Owner().Table(native, shared_from_this(), object));
+	auto view = native.ReadView(context);
+	for (auto object : view->CatalogObjects(oid)) {
+		callback(*Owner().Table(native, shared_from_this(), object, view.get()));
 	}
 }
 void RocksSchemaEntry::Scan(CatalogType, const std::function<void(CatalogEntry &)> &) {
@@ -335,11 +337,13 @@ optional_ptr<CatalogEntry> RocksSchemaEntry::LookupEntry(CatalogTransaction tran
 		return nullptr;
 	}
 	auto &native = NativeTransaction(transaction);
-	auto object = native.Storage().CatalogName(oid, lookup.GetEntryIdentifier());
-	return object ? Owner().Table(native, shared_from_this(), *object).get() : nullptr;
+	auto view = native.ReadView(transaction.GetContext());
+	auto object = view->CatalogName(oid, lookup.GetEntryIdentifier());
+	return object ? Owner().Table(native, shared_from_this(), *object, view.get()).get() : nullptr;
 }
 optional_ptr<CatalogEntry> RocksSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
 	auto &native = NativeTransaction(transaction);
+	auto permit = native.AcquireWrite(transaction.GetContext());
 	auto &base = info.Base();
 	if (native.Storage().CatalogName(oid, base.GetTableName())) {
 		if (base.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
@@ -359,6 +363,7 @@ optional_ptr<CatalogEntry> RocksSchemaEntry::CreateTable(CatalogTransaction tran
 		          Owner().Domain()->Options().max_metadata_bytes, object, base);
 		storage.SetCatalogName(oid, base.GetTableName(), object);
 		storage.FinishStatement();
+		native.RefreshReadView(transaction.GetContext());
 		return Owner().Table(native, shared_from_this(), object).get();
 	} catch (...) {
 		storage.Rollback();
@@ -370,6 +375,7 @@ void RocksSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 		Unsupported("dropping this object type");
 	}
 	auto &native = Owner().TransactionFor(context);
+	auto permit = native.AcquireWrite(context);
 	auto &storage = native.Storage();
 	const auto &name = info.GetQualifiedName().Name();
 	auto object = storage.CatalogName(oid, name);
@@ -386,6 +392,7 @@ void RocksSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 		storage.SetCatalogName(oid, name, std::nullopt);
 		storage.SetCatalogRecord(*object, std::nullopt);
 		storage.FinishStatement();
+		native.RefreshReadView(context);
 	} catch (...) {
 		storage.Rollback();
 		throw;
@@ -422,8 +429,16 @@ const ColumnList &RocksTableEntry::GetColumns() const {
 unique_ptr<BaseStatistics> RocksTableEntry::GetStatistics(ClientContext &, column_t) {
 	return nullptr;
 }
-TableStorageInfo RocksTableEntry::GetStorageInfo(ClientContext &) {
-	return {};
+TableStorageInfo RocksTableEntry::GetStorageInfo(ClientContext &context) {
+	const auto table = Owner().TransactionFor(context).ReadView(context)->Table(oid);
+	TableStorageInfo result;
+	IndexInfo primary;
+	primary.is_unique = true;
+	primary.is_primary = true;
+	primary.is_foreign = false;
+	primary.column_set.insert(table.definition.primary_key_column - 1);
+	result.index_info.push_back(std::move(primary));
+	return result;
 }
 RocksCatalog &RocksTableEntry::Owner() {
 	return catalog.Cast<RocksCatalog>();

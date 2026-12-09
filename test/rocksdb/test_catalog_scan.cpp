@@ -6,6 +6,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "duckdb/rocksdb/rocks_statement.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -488,6 +489,8 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 		writer.context->ClearInterrupt();
 		state.reset();
 		bind.reset();
+		// The manual scan also ends the statement normally ended by ClientContext.
+		scan_transaction.Statement(*writer.context)->StatementEnd(*writer.context, nullptr);
 		REQUIRE(output.GetValue(1, 0).GetValue<int64_t>() == 100);
 		output.Destroy();
 		REQUIRE(manager.GetUsedMemory() == baseline);

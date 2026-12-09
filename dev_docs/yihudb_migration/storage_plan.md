@@ -85,9 +85,11 @@
 
 **Interfaces:** PlanInsert/PlanUpdate/PlanDelete/PlanMergeInto仅映射原生已绑定计划；sink消费DataChunk并Stage到S3事务，Finalize不抢先提交。GetStorageInfo真实报告PK唯一约束，原生Binder生成的ON CONFLICT→MERGE走统一动作路径。
 
-- [ ] 写SQL RED：INSERT SELECT/UPDATE FROM/DELETE USING及过滤订正、部分列/NULL、同事务多表操作、重复PK、PK改动及重插、ON CONFLICT DO NOTHING/DO UPDATE与EXCLUDED/条件、late失败全部rollback。
-- [ ] 用S1稳定RowIdentity从原生虚拟列定位目标；表达式/类型转换由DuckDB执行。相同行被多输入命中按原生语义处理，不擅自last-row-wins。未支持形态提前明确拒绝，禁止借用DuckTableEntry错误cast。
-- [ ] 运行DML/upsert/事务文件和`[rocks_dml_identity]`；增加同statement扫描写入不反馈测试、重排/布局变化仍正确；P3 MySQL服务端以显式ATTACH新后端验证同一路径，不另写SQL执行器。显式提交S5。
+- [x] 写SQL RED：INSERT SELECT/UPDATE FROM/DELETE USING及过滤订正、部分列/NULL、同事务多表操作、重复PK、PK改动及重插、ON CONFLICT DO NOTHING/DO UPDATE与EXCLUDED/条件、late失败全部rollback。
+- [x] 用S1稳定RowIdentity从原生虚拟列定位目标；表达式/类型转换由DuckDB执行。相同行被多输入命中按原生语义处理，不擅自last-row-wins。未支持形态提前明确拒绝，禁止借用DuckTableEntry错误cast。
+- [x] 运行DML/upsert/事务文件和`[rocks_dml_identity]`；增加同statement扫描写入不反馈测试、重排/布局变化仍正确；P3 MySQL服务端以显式ATTACH新后端验证同一路径，不另写SQL执行器。显式提交S5。
+
+**当前Windows阶段验收：** 普通SQL DML/upsert与MySQL同路径已验证，共享事务审查问题已修复，见[S5验收](acceptance/storage_s5.json)。S6/S7继续活跃。
 
 ### S6：Base合并、回收、资源与故障恢复
 

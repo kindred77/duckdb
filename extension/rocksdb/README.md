@@ -1,8 +1,30 @@
-# Optional Rocks storage backend — Base file stage
+# Optional Rocks storage backend
 
 Enable `BUILD_YIHUDB_ROCKS_STORAGE=ON` in a native DuckDB build. The default is OFF. The selected `rocksdb` extension is built separately from the native backend; it is not linked into the host by this option.
 
-The extension provides build integration, reusable value contracts and an internal immutable Base file reader/writer that consumes native DataChunks. **It does not yet register a SQL storage type.** Loading it does not make `ATTACH ... (TYPE rocksdb)` available. Delta transactions, catalog and DML remain subsequent tasks in [the storage plan](../../dev_docs/yihudb_migration/storage_plan.md).
+The extension registers the `rocksdb` SQL storage type. Each attached catalog owns one RocksDB Delta database and references independent immutable columnar Base files. Persistent catalog metadata, primary-key state, deletes, manifests and commit receipts share the Delta atomic domain. DuckDB provides SQL binding, expressions, joins and aggregation; this backend supplies native DataChunks.
+
+```sql
+LOAD '<build>/extension/rocksdb/rocksdb.duckdb_extension';
+ATTACH './analytics.rocks' AS analytics (TYPE rocksdb);
+CREATE TABLE analytics.main.events(id BIGINT PRIMARY KEY, value DOUBLE, note VARCHAR);
+INSERT INTO analytics.main.events VALUES (1, 10.5, 'first');
+INSERT INTO analytics.main.events VALUES (1, 20.5, 'updated')
+    ON CONFLICT(id) DO UPDATE SET value=excluded.value, note=excluded.note;
+BEGIN;
+UPDATE analytics.main.events SET value=value+1 WHERE id=1;
+SELECT * FROM analytics.main.events;
+ROLLBACK;
+DETACH analytics;
+```
+
+Current storage types are BIGINT, DOUBLE, BOOLEAN and VARCHAR, with one explicit non-null BIGINT or VARCHAR primary key. Missing columns use native default expressions or NULL. Ordinary INSERT SELECT, UPDATE FROM, DELETE USING, ON CONFLICT and supported native MERGE actions use the same transactional write path. Unsupported types, composite or missing keys, Rocks CTAS, RETURNING, generated columns, arbitrary ALTER and additional constraints are rejected explicitly. Native DuckDB tables retain their own capabilities.
+
+Transactions use snapshot isolation and read their earlier statements' writes. A failed multi-chunk write publishes no partial result; explicit failed transactions require ROLLBACK. Statements in joined/inherited connections share one transaction writer admission, while readers retain a fixed statement overlay. Waiting checks cancellation/deadlines; a nested write that would wait on its own executing statement is rejected. Transaction writes are bounded, with no automatic chunk commits or unlimited spill. Cross-catalog writes retain DuckDB's existing restriction.
+
+READ_ONLY attachments do not initialize missing directories or mutate data files. Opening requires an exclusive lease on the existing native LOCK file; multiple independent read-only instances and read-only filesystem mounts are not supported by this contract. Old or unknown formats fail closed and preserve the directory.
+
+Default commits sync the native WAL after prepared Base files and required directories are durable. An I/O failure can report UNKNOWN with a transaction ID; preserve the directory and resolve the durable receipt rather than blindly retrying. Logical Base compaction, physical reclamation, long-snapshot maintenance/resource acceptance and real process-crash recovery remain active [S6 work](../../dev_docs/yihudb_migration/storage_s6.md). Scanning is currently single-worker; parallel and complete workload performance acceptance remain S7 work.
 
 Build actual targets `rocksdb_loadable_extension` and `yihudb_rocks_tests_loadable_extension`, plus the native `shell` and `test_loadable_extension` needed by the repository runner. Existing enabled bundles in the same build must also match the host's source version.
 
@@ -12,7 +34,7 @@ python <build>/test/unittest.py "[rocks_contracts]" "[rocks_dependency]" --worke
 python <build>/test/unittest.py "[rocks_base]" "[rocks_chunk]" "[rocks_durability]" --workers 1
 ```
 
-The dependency tests create their own data through DuckDB's existing test directory helpers. They exercise real RocksDB atomic CF batches, native snapshots, bounded namespace iteration, durable clean reopen, UTF-8 paths and actual LZ4-compressed SSTs. They are not evidence of an implemented SQL transaction manager, process-crash recovery, host resource accounting or storage performance.
+The tests generate their own data through DuckDB's existing helpers. SQL tests under `test/sql/rocksdb` and `[rocks_dml_identity]` cover native SQL/transactions and shared statement ownership. When programs are enabled, `[rocks_mysql]` exercises the same backend through real MySQL loopback connections. Dependency-only tests do not substitute for these SQL, resource or recovery checks. Current evidence and remaining scope are in [the migration tracker](../../dev_docs/yihudb_migration/主跟踪文档.md).
 
 RocksDB production sources are pinned in `third_party/rocksdb/SOURCE_MANIFEST.json`; there is no nested Git repository or external vcpkg binary dependency. The source retains complete Apache/GPL and LevelDB/range-tree notices; the Apache alternative is available in those dual-license carriers. The build uses target-level C++20, the host CRT and RTTI; it does not change the host's language standard.
 

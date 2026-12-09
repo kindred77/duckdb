@@ -574,7 +574,7 @@ struct MetadataChanges {
 		DeltaKey key;
 		EncodedDeltaRecord record;
 	};
-	std::map<string, unique_ptr<Delta>> deltas;
+	std::map<string, shared_ptr<const Delta>> deltas;
 	std::map<string, std::optional<RowTarget>> primary;
 	std::set<string> statement_targets;
 	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
@@ -670,7 +670,8 @@ struct TransactionCore {
 		return found != finished.rowsets.end() ? found->second : snapshot->Rowset(table, tablet, rowset);
 	}
 	shared_ptr<SnapshotCore> snapshot;
-	unique_ptr<Reservation> reservation;
+	mutable std::recursive_mutex operation_gate;
+	shared_ptr<Reservation> reservation;
 	MetadataChanges pending;
 	MetadataChanges finished;
 	uint64_t id = 0;
