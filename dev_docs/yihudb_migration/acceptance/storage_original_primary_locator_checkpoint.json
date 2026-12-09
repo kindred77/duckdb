@@ -1,0 +1,121 @@
+{
+  "scope": "C7 original compact persistent and private PK locator; broader migration remains active",
+  "original_source": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "path": "storage/src/column_page_codec.cpp",
+    "DecodeRowLocation": "function body byte-identical",
+    "EncodeRowLocation": "function body byte-identical"
+  },
+  "changes": [
+    "Original 8-byte little endian group/ordinal in native and private PK indexes",
+    "Reconstruct transient RowTarget from lookup namespace",
+    "Do not rewrite PK for user-column UPDATE",
+    "Catalog marker 10 rejects earlier development formats before native open"
+  ],
+  "identity_for_54": {
+    "head": "1065e9aa40f184ac9e545e6710566fedff5332fb",
+    "source_sha256": {
+      "dev_docs/yihudb_migration/主跟踪文档.md": "8c0fb95152664b231965b78ba202848dcd254d1d7fd55b5f54e726b6f87c8ed7",
+      "extension/rocksdb/storage/prepared_batch.hpp": "2808eecc1a73ea596c6b1c1bcefbe1b1f2fbadf1479246211b358d63ed615297",
+      "extension/rocksdb/storage/storage_data.cpp": "3f2114fe86816c8f2cf19033cfc9b7aff17208ecc85df3b648fa7edf55a68c35",
+      "extension/rocksdb/storage/storage_domain.cpp": "ecb083aadc69378e1e3da9f5a697bf98798761572f5a0977dea7da95ff0dc706",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "300d7c84f020e46cda7ce7e6953372e0812bc19fe4c00c99af67ffe92d71fe01",
+      "test/rocksdb/test_delta_transaction.cpp": "7d421c2a5ba20025be207d494f7933525126bf6603035b1418480a82b5382d6c",
+      "test/rocksdb/test_domain_metadata.cpp": "8510f957a440659fe04f6776a2db4745b87e86a5e79f653946e280d972f13db9",
+      "extension/rocksdb/storage/primary_location.hpp": "ffea0775a9e833802b785db617e1e5a4ef8c78a083891c6893084d3c0f047404"
+    },
+    "binary_sha256": {
+      "duckdb.exe": "bbf068372e335248716a0bbda4410b2144271c81f8a1aea58f306f6186fd715d",
+      "src/duckdb.dll": "17fd3caaebc1963950bbac21a4f4783b77997f9065a94735e95d4055f89711ff",
+      "extension/rocksdb/rocksdb.duckdb_extension": "86c4f72f6fd42960d9009e9534e3a2026108615316b31cadf2033329e19df227",
+      "extension/test/test.duckdb_extension": "a68964dd45a66b72a033ee86863cb408ff0cb7cea5b9d6d316e0a5148a9dc810",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "a8672e1d2a2774892159dc0a57da316e9abec6cfc8cbf360867688f3c4306e92"
+    }
+  },
+  "runs": {
+    "c7-primary-locator-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_locator]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "cb77f30a0bf46e23e9ac66e4d3d65fb0497836f2c0a015aae65d38d23891ac5f",
+      "result_lines": [
+        "Invalid Input Error: C++ test bundle 'yihudb_rocks_tests' failed (Catch exit code 2):",
+        "\\u274c ran tests: 0 passed, 2 failed, 0 skipped in 0s",
+        "reproduce all failed tests:"
+      ]
+    },
+    "c7-primary-locator-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_locator]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "bda093d8edcb0f1779106479bbd3957b6979fac5eb7a635e67cda27e3d139039",
+      "result_lines": [
+        "all tests passed in 0s",
+        "ran tests: 2 passed, 0 skipped in 0s"
+      ]
+    },
+    "c7-primary-locator-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_locator]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_durability]",
+        "[rocks_dml_identity]",
+        "[rocks_shared_read_view]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_namespace]",
+        "[rocks_catalog_format]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "8d2a5c86dc9aeaa22108d6dd3819f739e527c4b733693ffd37f1692dc5a8ffcf",
+      "result_lines": [
+        "all tests passed in 10s",
+        "ran tests: 54 passed, 0 skipped in 10s"
+      ]
+    }
+  },
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 20.233986200066283
+  },
+  "remaining": [
+    "SQL transient RowIdentity and duplicate PK handles",
+    "Original PK key types/1024-byte limit and physical schema mapping",
+    "MultiGet and grouped selected read",
+    "Fixed accumulated committed Delta chunks",
+    "C2-C8 remaining main-document items; no complete migration claim"
+  ],
+  "limitations": [
+    "Windows Release only",
+    "No sanitizer, Linux, distributed, performance or full domain rerun"
+  ]
+}

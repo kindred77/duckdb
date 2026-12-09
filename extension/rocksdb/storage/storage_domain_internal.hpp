@@ -6,6 +6,7 @@
 #include "bitmap_namespace.hpp"
 #include "native_access.hpp"
 #include "group_descriptor.hpp"
+#include "primary_location.hpp"
 
 #include "duckdb/rocksdb/storage_domain.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
@@ -301,7 +302,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\11", 6);
+		string identity("YHC1\0\12", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -682,7 +683,7 @@ struct MetadataChanges {
 	};
 	std::map<string, shared_ptr<const Delta>> deltas;
 	std::map<RowGroupCoordinate, vector<shared_ptr<const string>>> deleted;
-	std::map<string, std::optional<RowTarget>> primary;
+	std::map<string, std::optional<migration::codec::RowLocation>> primary;
 	std::set<string> statement_targets;
 	std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
 	std::map<RowGroupCoordinate, Compaction> compactions;

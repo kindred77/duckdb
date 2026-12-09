@@ -241,13 +241,21 @@ Order RecordOrder(const DeltaKey &key, bool private_record) {
 std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
                                        const MetadataChanges *pending, TableId table, TabletId tablet,
                                        std::string_view encoded_key) {
+	const auto limit = snapshot.domain->options.max_metadata_bytes;
+	Require(limit >= ROW_TARGET_FIXED_BYTES && encoded_key.size() <= limit - ROW_TARGET_FIXED_BYTES,
+	        "Primary target exceeds the metadata read budget");
+	auto target = [&](const migration::codec::RowLocation &location) {
+		Require(location.group_id > 0 && location.group_id < UINT32_MAX, "Invalid original primary group ID");
+		return RowTarget {{snapshot.domain->catalog, table, string(encoded_key)},
+		                  {tablet, location.group_id, location.row_ordinal}};
+	};
 	const auto key =
 	    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, snapshot.domain->catalog, table, tablet}, encoded_key);
 	for (auto changes : {pending, finished}) {
 		if (changes) {
 			const auto found = changes->primary.find(key);
 			if (found != changes->primary.end()) {
-				return found->second;
+				return found->second ? std::optional<RowTarget>(target(*found->second)) : std::nullopt;
 			}
 		}
 	}
@@ -255,10 +263,9 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 	if (!bytes) {
 		return std::nullopt;
 	}
-	auto result = DecodeRowTarget(*bytes);
-	Require(result.identity.catalog_id == snapshot.domain->catalog && result.identity.table_id == table &&
-	            result.identity.encoded_primary_key == encoded_key && result.location.tablet_id == tablet,
-	        "Primary index namespace or identity mismatch");
+	auto decoded = migration::codec::DecodeRowLocation(*bytes);
+	Require(decoded.ok(), decoded.ok() ? "" : decoded.error().message.c_str());
+	auto result = target(decoded.value());
 	const auto group = snapshot.RowGroup(table, tablet, result.location.row_group_id);
 	Reservation metadata(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
 	auto deleted = ReadDeleted(snapshot, nullptr, table, tablet, group, metadata);
@@ -365,13 +372,19 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 				        "Primary key changes require delete and insert");
 			}
 		}
-		const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
-		                                       target.identity.encoded_primary_key);
-		const auto encoded_target = EncodeRowTarget(target);
-		Require(encoded_target.size() <= domain.options.max_metadata_bytes,
-		        "Primary target exceeds the metadata read budget");
-		transaction.pending.primary.insert_or_assign(
-		    key, kind == MutationKind::DELETE ? std::nullopt : std::optional<RowTarget>(target));
+		if (kind != MutationKind::UPDATE) {
+			const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
+			                                       target.identity.encoded_primary_key);
+			Require(target.location.row_group_id > 0 && target.location.row_group_id < UINT32_MAX &&
+			            target.location.ordinal < UINT32_MAX,
+			        "Original primary location capacity exceeded");
+			using Location = migration::codec::RowLocation;
+			transaction.pending.primary.insert_or_assign(
+			    key, kind == MutationKind::DELETE
+			             ? std::nullopt
+			             : std::optional<Location>(
+			                   Location {uint32_t(target.location.row_group_id), uint32_t(target.location.ordinal)}));
+		}
 		if (kind == MutationKind::DELETE) {
 			Require(target.location.ordinal < UINT32_MAX, "Delete ordinal exceeds original uint32 domain");
 			delete_positions.push_back(uint32_t(target.location.ordinal));

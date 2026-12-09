@@ -159,10 +159,7 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 		charge(256 + entry.first.size());
 	}
 	for (const auto &entry : core.finished.primary) {
-		charge(256 + sizeof(RowTarget) + entry.first.size());
-		if (entry.second) {
-			charge(entry.second->identity.encoded_primary_key.size());
-		}
+		charge(256 + sizeof(migration::codec::RowLocation) + entry.first.size());
 	}
 	for (const auto &entry : core.finished.deleted) {
 		charge(256 + entry.second.size() * sizeof(shared_ptr<const string>) * 2);

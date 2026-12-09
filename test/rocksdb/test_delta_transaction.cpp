@@ -289,6 +289,126 @@ TEST_CASE("Later Delta ranges persist absolute ordinals across updates snapshots
 	REQUIRE(records == 1);
 }
 
+TEST_CASE("Primary index persists the original eight byte group and ordinal locator",
+          "[rocks_original_primary_locator]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-primary-locator");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{10, 100}, {20, 200}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto encoded_key = EncodePrimaryKey(int64_t(20));
+	const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, table, 1}, encoded_key);
+	const auto bytes = core->GetRequired(migration::ForegroundReadOptions(), key);
+	REQUIRE(bytes == string("\1\0\0\0\1\0\0\0", 8));
+	SnapshotCore snapshot(core);
+	const auto target = LookupPrimary(snapshot, nullptr, nullptr, table, 1, encoded_key);
+	REQUIRE(target.has_value());
+	REQUIRE(target->identity.catalog_id == 1);
+	REQUIRE(target->identity.table_id == table);
+	REQUIRE(target->identity.encoded_primary_key == encoded_key);
+	REQUIRE(target->location.tablet_id == 1);
+	REQUIRE(target->location.row_group_id == 1);
+	REQUIRE(target->location.ordinal == 1);
+}
+
+TEST_CASE("Original primary locators reject malformed and out of group values", "[rocks_original_primary_locator]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-primary-corruption");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{10, 100}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto encoded_key = EncodePrimaryKey(int64_t(10));
+	const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, table, 1}, encoded_key);
+	string bytes(8, '\0');
+	migration::codec::PutLE32(bytes.data(), 1);
+	SECTION("empty") {
+		bytes.clear();
+	}
+	SECTION("truncated") {
+		bytes.resize(7);
+	}
+	SECTION("trailing bytes") {
+		bytes.resize(9);
+	}
+	SECTION("old target envelope") {
+		bytes = "YHP1" + string(64, '\0');
+	}
+	SECTION("zero group") {
+		migration::codec::PutLE32(bytes.data(), 0);
+	}
+	SECTION("reserved group") {
+		migration::codec::PutLE32(bytes.data(), UINT32_MAX);
+	}
+	SECTION("missing group") {
+		migration::codec::PutLE32(bytes.data(), 2);
+	}
+	SECTION("ordinal outside group") {
+		migration::codec::PutLE32(bytes.data() + 4, 1);
+	}
+	SECTION("maximum ordinal") {
+		migration::codec::PutLE32(bytes.data() + 4, UINT32_MAX);
+	}
+	REQUIRE(core->db->Put(migration::ForegroundWriteOptions(true), key, bytes).ok());
+	SnapshotCore snapshot(core);
+	REQUIRE_THROWS(LookupPrimary(snapshot, nullptr, nullptr, table, 1, encoded_key));
+}
+
+TEST_CASE("Updating user columns does not stage primary index rewrites", "[rocks_original_primary_locator]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-primary-update");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{10, 100}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	TransactionCore transaction(core);
+	transaction.statement = true;
+	const auto target =
+	    *LookupPrimary(*transaction.snapshot, nullptr, nullptr, table, 1, EncodePrimaryKey(int64_t(10)));
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{10, 101}});
+	StageData(transaction, table, 1, MutationKind::UPDATE, input, BOTH, std::span<const RowTarget>(&target, 1));
+	REQUIRE(transaction.pending.primary.empty());
+	REQUIRE_FALSE(transaction.pending.deltas.empty());
+}
+
 TEST_CASE("Append persists the original canonical column page directory", "[rocks_original_group_directory]") {
 	using namespace domain_detail;
 	DuckDB db(nullptr);
