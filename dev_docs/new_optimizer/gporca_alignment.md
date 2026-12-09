@@ -123,7 +123,7 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 [选定构造参数](gporca_alignment_a5_4_cte_parameters.md)已贯穿配方/提取/原生构造，校验配置/schema/策略与已知源声明，并验证三种模式的重复固定执行；
 [基础生命周期](gporca_alignment_a5_4_cte_lifecycle.md)已验证实际中断/异常、单线程提前关闭与同图恢复。
 [条件物化与准入](gporca_alignment_a5_4_cte_admission.md)已区分必需峰值与条件估计，修复流式路径的硬额度误拒绝，保留运行时准入与严格已知请求拒绝；
-[运行时资源与模式切换](gporca_alignment_a5_4_cte_runtime_memory.md)已验证真实 OOM 后同图恢复及随预算重选模式，修复切回流式时旧物化集合残留。[非递归 CTE 客户端入口](gporca_alignment_a5_4_cte_client.md)已接通，验证共享/嵌套求值次数、参数及目录重绑定，非法作用域/布局与递归继续拒绝；当前完整 CBO 589/589 通过。完整属性及独立多 consumer 要求组合、重扫物化/未知统计、其他相关形态，以及阻塞/并发关闭等其余生命周期范围仍未完成；原生自适应模式的精确定价与性能校准继续归 A6。
+[运行时资源与模式切换](gporca_alignment_a5_4_cte_runtime_memory.md)已验证真实 OOM 后同图恢复及随预算重选模式，修复切回流式时旧物化集合残留。[非递归 CTE 客户端入口](gporca_alignment_a5_4_cte_client.md)已接通，验证共享/嵌套求值次数、参数及目录重绑定，非法作用域/布局与递归继续拒绝；该入口切片完整 CBO 589/589 通过。[独立 consumer 属性](gporca_alignment_a5_4_cte_independent_properties.md)已验证兼容排序直接继承、不兼容排序独立 Sort、native batch 声明及 rescan/replay/mark_restore 明确拒绝；修复 CTE scan 派生覆盖 Sort 交付属性的问题，定向 2 项及相邻 148 项通过。其余完整属性组合、重扫物化/未知统计、其他相关形态，以及阻塞/并发关闭等其余生命周期范围仍未完成；原生自适应模式的精确定价与性能校准继续归 A6。
 参考 `CStatsContext` 的统计对传播，以及 `FScheduleCTEOptimization` 与 `PrppCTEProducer` 的要求映射、重优化及等待流程。
 
 - [ ] 接入实际相关输入的 current/baseline 原生派生服务，验证深度、绑定、参数和发生身份，不以 canonical group 统计代替必要输入。
