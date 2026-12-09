@@ -12,6 +12,9 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -986,4 +989,139 @@ TEST_CASE("Rocks read-only open preserves files and excludes native writers", "[
 	Execute(other, attach + ")");
 	rows = RunQuery(other, "SELECT sum(value) FROM rocks.main.t");
 	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 60);
+}
+
+TEST_CASE("Rocks scans preserve requested output order independently of private filter columns",
+          "[rocks_scan_projection]") {
+	vector<idx_t> requested {2, 0, 2};
+	bool zero_output = false;
+	SECTION("repeated reordered output") {
+	}
+	SECTION("private filter column") {
+		requested = {2, 0};
+	}
+	SECTION("empty projection means identity") {
+		requested.clear();
+	}
+	SECTION("zero column output retains filtered cardinality") {
+		requested.clear();
+		zero_output = true;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " +
+	                        SQLString::ToString(TestCreatePath(string("scan-output-projection-") +
+	                                                           (requested.empty() ? (zero_output ? "zero" : "identity")
+	                                                            : requested.size() == 2 ? "private"
+	                                                                                    : "repeated"))) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT, payload BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10,100),(2,20,200),(3,30,300),(4,NULL,400),(5,50,500)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	const auto table = *storage.CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> bind;
+	auto function = entry->GetScanFunction(*connection.context, bind);
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN,
+	                                                                                Value::BIGINT(20)));
+	PhysicalPlan physical_plan(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator());
+	auto &zero = physical_plan.Make<PhysicalDummyScan>(vector<LogicalType> {}, 1);
+	TableFunctionInitInput invalid(bind.get(), vector<column_t> {0, 1, 2}, vector<idx_t> {3}, &filters);
+	REQUIRE_THROWS(function.init_global(*connection.context, invalid));
+	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1, 2}, requested, &filters, nullptr,
+	                                  zero_output ? &zero : nullptr);
+	auto state = function.init_global(*connection.context, initialize);
+	TableFunctionInput input(bind.get(), nullptr, state.get());
+	DataChunk output;
+	const auto expected = requested.empty() && !zero_output ? vector<idx_t> {0, 1, 2} : requested;
+	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+	                  vector<LogicalType>(expected.size(), LogicalType::BIGINT));
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == 2);
+	REQUIRE(output.ColumnCount() == expected.size());
+	for (idx_t row = 0; row < 2; ++row) {
+		const auto id = row ? 5 : 3;
+		const std::array<int64_t, 3> values {id, id * 10, id * 100};
+		for (idx_t column = 0; column < expected.size(); ++column) {
+			REQUIRE(output.GetValue(column, row).GetValue<int64_t>() == values[expected[column]]);
+		}
+	}
+	state.reset();
+	bind.reset();
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+	REQUIRE(output.size() == 2);
+	if (!expected.empty()) {
+		REQUIRE(output.GetValue(0, 1).GetValue<int64_t>() == (expected[0] == 0 ? 5 : expected[0] == 1 ? 50 : 500));
+	}
+}
+
+TEST_CASE("Rocks pruned scans keep SQL values across empty batches Delta deletes and held snapshots",
+          "[rocks_scan_projection_sql]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db), other(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("scan-pruned-sql")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection,
+	        "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT, payload VARCHAR, flag BOOLEAN)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i, CASE WHEN i%7=0 THEN NULL ELSE i END, 'row-' || i, i%2=0 "
+	                    "FROM range(5000) t(i)");
+	for (bool cbo : {false, true}) {
+		Execute(connection, string("SET debug_enable_cbo=") + (cbo ? "true" : "false"));
+		auto rows = RunQuery(connection, "SELECT payload,id,payload FROM rocks.main.t WHERE value >= 4997 ORDER BY id");
+		REQUIRE(rows->RowCount() == 2);
+		REQUIRE(rows->Collection().GetValue(0, 0).GetValue<string>() == "row-4997");
+		REQUIRE(rows->Collection().GetValue(1, 0).GetValue<int64_t>() == 4997);
+		REQUIRE(rows->Collection().GetValue(2, 1).GetValue<string>() == "row-4999");
+		rows = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE value >= 4997");
+		REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+		rows = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE value > 6000");
+		REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+		rows = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE value IS NULL");
+		REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 715);
+	}
+	other.BeginTransaction();
+	auto frozen = RunQuery(other, "SELECT payload FROM rocks.main.t WHERE value>=4997 ORDER BY id");
+	REQUIRE(frozen->RowCount() == 2);
+	Execute(connection, "UPDATE rocks.main.t SET value=9000, payload='updated' WHERE id=1");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=4997");
+	for (bool cbo : {false, true}) {
+		Execute(connection, string("SET debug_enable_cbo=") + (cbo ? "true" : "false"));
+		auto rows = RunQuery(connection, "SELECT payload,id,flag FROM rocks.main.t WHERE value>=4997 ORDER BY id");
+		REQUIRE(rows->RowCount() == 2);
+		REQUIRE(rows->Collection().GetValue(0, 0).GetValue<string>() == "updated");
+		REQUIRE(rows->Collection().GetValue(1, 0).GetValue<int64_t>() == 1);
+		REQUIRE_FALSE(rows->Collection().GetValue(2, 0).GetValue<bool>());
+		REQUIRE(rows->Collection().GetValue(1, 1).GetValue<int64_t>() == 4999);
+		rows = RunQuery(connection, "SELECT rowid,payload FROM rocks.main.t WHERE value=9000");
+		REQUIRE(rows->RowCount() == 1);
+		REQUIRE(DecodeBigIntPrimaryKey(DecodeRowTarget(StringValue::Get(rows->Collection().GetValue(0, 0)))
+		                                   .identity.encoded_primary_key) == 1);
+		REQUIRE(rows->Collection().GetValue(1, 0).GetValue<string>() == "updated");
+	}
+	auto prior = RunQuery(other, "SELECT payload FROM rocks.main.t WHERE value>=4997 ORDER BY id");
+	REQUIRE(prior->RowCount() == 2);
+	REQUIRE(prior->Collection().GetValue(0, 0).GetValue<string>() == "row-4997");
+	REQUIRE(frozen->Collection().GetValue(0, 1).GetValue<string>() == "row-4999");
+	other.Commit();
+	Execute(connection, "BEGIN");
+	Execute(connection, "UPDATE rocks.main.t SET value=10000 WHERE value>=4997");
+	auto private_rows = RunQuery(connection, "SELECT id FROM rocks.main.t WHERE value=10000 ORDER BY id");
+	REQUIRE(private_rows->RowCount() == 2);
+	Execute(connection, "ROLLBACK");
+	auto rows = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE value=10000");
+	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
 }
