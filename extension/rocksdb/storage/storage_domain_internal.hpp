@@ -4,11 +4,13 @@
 #include "storage_reservation.hpp"
 #include "host_native_resources.hpp"
 #include "bitmap_namespace.hpp"
+#include "native_access.hpp"
 
 #include "duckdb/rocksdb/storage_domain.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "rocksdb/cache.h"
 #include "rocksdb/db.h"
@@ -35,6 +37,12 @@ inline void Check(const rocksdb::Status &status) {
 	if (!status.ok()) {
 		throw IOException("Rocks storage: %s", status.ToString());
 	}
+}
+inline void CheckRead(const rocksdb::Status &status) {
+	if (status.IsBusy() || status.IsMemoryLimit()) {
+		throw TransactionException("Rocks native resource backpressure: %s", status.ToString());
+	}
+	Check(status);
 }
 inline idx_t Add(idx_t left, idx_t right, idx_t limit) {
 	Require(left <= limit && right <= limit - left, "Storage resource budget exceeded");
@@ -371,11 +379,15 @@ struct DomainCore {
 	}
 	std::optional<string> Get(const rocksdb::ReadOptions &reads, const string &key) const {
 		rocksdb::PinnableSlice value;
-		const auto status = db->Get(reads, db->DefaultColumnFamily(), key, &value);
+		auto governed = reads;
+		if (governed.rate_limiter_priority == rocksdb::Env::IO_TOTAL) {
+			governed.rate_limiter_priority = rocksdb::Env::IO_USER;
+		}
+		const auto status = db->Get(governed, db->DefaultColumnFamily(), key, &value);
 		if (status.IsNotFound()) {
 			return std::nullopt;
 		}
-		Check(status);
+		CheckRead(status);
 		Require(value.size() <= options.max_metadata_bytes, "Storage metadata record exceeds budget");
 		return string(value.data(), value.size());
 	}
@@ -388,12 +400,42 @@ struct DomainCore {
 		auto value = Get({}, TaggedKey(KeyDomain::CATALOG, catalog, kind));
 		return value ? ReadNumber(*value) : 0;
 	}
+	BaseFileOptions BaseOptions() const {
+		auto result = options.base;
+		result.rate_limiter =
+		    std::shared_ptr<rocksdb::RateLimiter>(native_resources, native_resources->rate_limiter().get());
+		return result;
+	}
+	std::unique_ptr<rocksdb::Iterator> NewIterator(const rocksdb::ReadOptions &reads) const {
+		return std::unique_ptr<rocksdb::Iterator>(
+		    migration::NewGovernedIterator(db.get(), native_resources, reads, db->DefaultColumnFamily()));
+	}
 	rocksdb::Status Write(rocksdb::WriteBatch &batch) {
+		return Write(batch, [] {});
+	}
+	template <class BEFORE_WRITE>
+	rocksdb::Status Write(rocksdb::WriteBatch &batch, BEFORE_WRITE before_write) {
 		Require(!options.read_only, "Read-only Rocks storage cannot write");
+		Require(!recovery, "Storage domain requires recovery");
+		auto admitted = native_resources->TryAdmitWriteBatch(batch);
+		if (!admitted.ok()) {
+			if (admitted.error().code == migration::ErrorCode::kBackpressure) {
+				throw TransactionException("Rocks native resource backpressure: %s", admitted.error().message);
+			}
+			if (admitted.error().code == migration::ErrorCode::kCapacityExceeded) {
+				throw InvalidInputException("Rocks native write capacity exceeded: %s", admitted.error().message);
+			}
+			throw IOException("Rocks native write admission failed: %s", admitted.error().message);
+		}
+		before_write();
 		++write_attempts;
-		rocksdb::WriteOptions writes;
-		writes.sync = true;
-		return db->Write(writes, &batch);
+		// Submission can make the durable outcome uncertain even if native code throws.
+		recovery = true;
+		const auto status = db->Write(migration::ForegroundWriteOptions(true), &batch);
+		if (status.ok()) {
+			recovery = false;
+		}
+		return status;
 	}
 	uint64_t Allocate(bool transaction) {
 		std::lock_guard<std::mutex> guard(gate);
@@ -479,7 +521,7 @@ struct SnapshotCore {
 		}
 	}
 	rocksdb::ReadOptions Reads() const {
-		rocksdb::ReadOptions result;
+		auto result = migration::ForegroundReadOptions();
 		result.snapshot = snapshot;
 		return result;
 	}
@@ -490,14 +532,14 @@ struct SnapshotCore {
 		auto reads = Reads();
 		reads.iterate_lower_bound = &lower;
 		reads.iterate_upper_bound = &upper;
-		std::unique_ptr<rocksdb::Iterator> iterator(domain->db->NewIterator(reads));
+		std::unique_ptr<rocksdb::Iterator> iterator(domain->NewIterator(reads));
 		vector<TableId> result;
 		for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
 			// Account vector capacity growth and the returned ID copy conservatively.
 			scratch.Take(sizeof(TableId) * 4);
 			result.push_back(DecodeNamespace(iterator->key().ToStringView()).table_id);
 		}
-		Check(iterator->status());
+		CheckRead(iterator->status());
 		return result;
 	}
 	StorageTableInfo Table(TableId id) const {

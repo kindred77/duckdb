@@ -263,6 +263,28 @@
         "C5 maintenance scheduling/cancel/shutdown",
         "remaining C2-C8"
       ]
+    },
+    "native_consumer_adaptation": {
+      "source": "storage/src/rocks_store.h",
+      "source_sha256": "f3fe1d3e98921135c42e06b3ef25b54d0b4f3ed8b27d2ac5c31f520fbaf5f2d4",
+      "target": "extension/rocksdb/storage/native_access.hpp",
+      "adaptations": [
+        "extract original foreground options and original iterator body as free functions with explicit db/native/CF receiver; bodies unchanged"
+      ],
+      "algorithm_changes": [],
+      "install_source": "storage/src/column_page_tablet.cpp Tablet::Impl::Install",
+      "install_mapping": "DomainCore::Write exact native batch admission before callback that finalizes fixed prepared fields/Base ownership, arm existing recovery fence only on submission; original native write lease spans completion",
+      "base_carrier_adapter": "BaseOptions alias original native owner/limiter and RequestToken grant loops at actual Base IO, preserving original Base+Delta shared IO policy under approved external files",
+      "consumers": [
+        "storage_domain_internal.hpp",
+        "storage_domain.cpp",
+        "storage_data.cpp",
+        "catalog_names.hpp",
+        "reclamation.hpp",
+        "dropped_table_reclamation.hpp",
+        "io/base_file.cpp"
+      ],
+      "ownership_boundary": "DomainCore returns unique_ptr immediately; original native iterator body and RegisterCleanup algorithm remain exact"
     }
   }
 }

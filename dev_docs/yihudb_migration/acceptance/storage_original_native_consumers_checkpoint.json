@@ -1,0 +1,242 @@
+{
+  "date": "2026-12-09",
+  "status": "C1 production native resource consumers verified on Windows; original design correction goal and C2-C8 active",
+  "base_commit": "9735bebd1208b694e96b7b1748dceebdf389bf3d",
+  "source_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "platform": "Windows native MSVC Release; no sanitizer/Linux/distributed work",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "03158d12450fbfb01acb476d89752083c101e6847a18d24951e7631b2bb944d4",
+    "extension/rocksdb/io/base_file.cpp": "ada6fcf8b3fbb49833b4f6bb2c21058566d49be1bbf80f431f93d71ad66eb271",
+    "extension/rocksdb/storage/catalog_names.hpp": "e8a592610c11b4e3d10b6279cba5051c71413b11fa44bcdf48cd99719e20e356",
+    "extension/rocksdb/storage/dropped_table_reclamation.hpp": "1a76a6220bfeed9d59520a3a1661d364460f5864d9cc4a08e8c10344abcd28c7",
+    "extension/rocksdb/storage/native_access.hpp": "33ab8cef127a4915acaa485329ab24926f06d021db010c6eb41c512675d9798d",
+    "extension/rocksdb/storage/reclamation.hpp": "073e4a8a6d13e62099df5ad3dc1e29c291d379f967c1c8cc943cad1d141c4c7e",
+    "extension/rocksdb/storage/storage_data.cpp": "83c0c1324bacdae9db590db29825e4ac1716c4fb51c2d969763201712fa8a53f",
+    "extension/rocksdb/storage/storage_domain.cpp": "f3c700eb64f95939c18e666b0f88baa09dc93f10a31e25308f9aca1fd9a00f61",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "7ab9ef2530dfcf113695c2a1bc68385c9c3d5e0d9b26d7b6fb890fd6fcc6fe49",
+    "test/rocksdb/test_native_resources.cpp": "3543ebc6c070cfaeaab79d7d719fa75324cf31dd1d413c0882a70d3d1ee53349"
+  },
+  "binary_sha256_for_final_77_only": {
+    "duckdb.exe": "146ec8581ab8e72f06f1f0c23bf666ac57f4234b3b71c98ea85e7d9628e08ed6",
+    "src/duckdb.dll": "ac9aef029527191a7eefc2d1ae9a032e6ef10568097944ca54cc5a0f3deda7ea",
+    "extension/rocksdb/rocksdb.duckdb_extension": "17469ef5494dd6d5c3347adba8033baab75c3cd298242b55e0041be07c9c1007",
+    "extension/test/test.duckdb_extension": "b5728c9346c2789b5e42193969807c9c28bca0986f5920ef4419eb62764cee32",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "9a989f73b7057d8aa5e714fc7a25baeb15ab49b6ce65e2e950563534ed4303e7"
+  },
+  "runs": {
+    "c1-native-consumers-red-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 5.6130329999141395
+    },
+    "c1-native-consumers-red-build-v2": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.159253100166097
+    },
+    "c1-native-base-io-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.234864799771458
+    },
+    "c1-native-consumers-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 9.328175900038332
+    },
+    "c1-native-consumers-build-v2": {
+      "exit_code": 0,
+      "elapsed_seconds": 37.251854999922216
+    },
+    "c1-native-boundaries-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 22.524263700004667
+    },
+    "c1-native-consumers-formatted-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 16.695321599952877
+    },
+    "c1-native-consumers-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_native_consumers]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "5c3c333bba7369b8419a416de87dc1760cbae2aaecbd3b90a7cab3c8a669ccad"
+    },
+    "c1-native-base-io-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_native_base_io]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "5ab4a3128ab5ab9cbf8f88f1cfcb4567694eaccb289c6bd103747c6d01056f62"
+    },
+    "c1-native-consumers-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_native_consumers]",
+        "[rocks_native_base_io]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "ac88296057f7818a7200d5ff4cc9c56de52bfe77f1227e9cb16f869d27b67726"
+    },
+    "c1-native-boundaries-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_native_consumers]",
+        "[rocks_native_base_io]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "bbee7dffff80f6c4a45db3ed548a568cd3b36666e398d5bd811294df384d4302"
+    },
+    "c1-native-consumers-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_native_consumers]",
+        "[rocks_native_base_io]",
+        "[rocks_native_resources_migration]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_base]",
+        "[rocks_base_admission]",
+        "[rocks_durability]",
+        "[rocks_compaction]",
+        "[rocks_drop_reclamation]",
+        "[rocks_reclamation]",
+        "[rocks_catalog_names]",
+        "[rocks_filters]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "5724156442df4fb1341797b336da7b4ab00f875cdf9bd67e8248d3ae17b10e77"
+    }
+  },
+  "outcomes": [
+    "Actual RED: 3 production resource tests failed, including multiple sections: admission bypass, iterator bypass and IO_USER bytes0 on WAL/read/enumeration",
+    "Actual Base RED: 311 encoded/read file bytes were charged as0",
+    "Compile-only dependency gaps (advanced_cache.h, relocated CF argument, transaction exception include) corrected before behavior acceptance",
+    "4 candidate and 5 boundary tests passed, no skips; latter includes64-byte bursts, iterator cleanup and nonempty Delta read refusal",
+    "Final formatted build exit0; 77 pass, 0 skip, 39s. Scope predeclared in tracker: original node shared owner/gates/Base IO, bitmap, transaction/private snapshot/prepare, actual WAL errors/reopen, Base/directory durability, compaction/DROP/retirement, catalog names, nonempty default/CBO filters and real dml/upsert/rowgroups SQL"
+  ],
+  "original_fidelity": {
+    "rocks_store_h_sha256": "f3fe1d3e98921135c42e06b3ef25b54d0b4f3ed8b27d2ac5c31f520fbaf5f2d4",
+    "column_page_tablet_cpp_sha256": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+    "checks": [
+      "ForegroundReadOptions/ForegroundWriteOptions bodies copied exactly",
+      "Original NewIterator body copied exactly; only method receiver exposed as db/native/CF parameters",
+      "Original TryAdmitWriteBatch/headroom/WBM algorithm unchanged",
+      "Original Install order restored: admit -> prepare publication/Base ownership -> arm outcome uncertainty -> native write -> clear only on success"
+    ]
+  },
+  "host_adaptation": [
+    "One mandatory DomainCore native owner for all production iterators, with original RegisterCleanup retaining owner until iterator destruction",
+    "Original Busy/MemoryLimit read backpressure mapped to DuckDB transaction exception; ordinary native IO failures keep IO classification",
+    "Pure write-admission refusal leaves prepared stamps/consumption/Base Retain/WAL-attempt count/recovery unchanged; direct prepared commit can retry, SQL facade may roll back normally",
+    "Before native submission domain recovery fence is armed; native failure/throw cannot be misreported as an admission rejection. Submitted failures preserve UNKNOWN",
+    "Approved external Base carrier uses same original limiter RequestToken and actual granted IO chunks; no new token algorithm or independent limiter",
+    "Effective Base IO options alias the shared native owner; plain creation options do not gain a hidden native lease"
+  ],
+  "cleanup": [
+    "Removed raw ungated production iterator construction from six storage consumers",
+    "Removed default IO_TOTAL foreground point/range/WAL choices",
+    "Removed pre-admission prepared-consumption/Base-Retain ordering"
+  ],
+  "not_complete": [
+    "C2 original row/byte sealing and page defaults",
+    "C3 batched MultiGet and grouped lookup",
+    "C4 ReadSelected and synopsis/statistics",
+    "C5 complete maintenance queue/debt/backpressure/cancel/shutdown using DuckDB scheduling",
+    "C6 original fold/rewrite and scan tasks",
+    "C7 original compact identity/OperationId receipt audit; live ResolveCommit contract not changed here",
+    "C8 whole consumer/obsolete path audit and preserved pending GC tablet proof"
+  ],
+  "limits": [
+    "No full-suite/performance/RSS claim",
+    "No claim of complete C5 or migration acceptance",
+    "Existing native submitted-write UNKNOWN contract preserved; only pre-submit admission is known not submitted"
+  ],
+  "post_merge_and_ownership_cleanup": {
+    "reviewed_remote_commit": "084cacee30b",
+    "scope": "CBO aggregate metadata eligibility and optimizer tests/docs only, no storage/policy overlap",
+    "cleanup": "DomainCore immediately wraps original native raw iterator in unique_ptr; consumer ownership and original cleanup algorithm unchanged",
+    "builds": {
+      "c1-native-consumers-aggregate-merge-build": {
+        "exit_code": 0,
+        "elapsed_seconds": 68.31261590006761
+      },
+      "c1-native-consumers-owned-iterator-build": {
+        "exit_code": 0,
+        "elapsed_seconds": 22.11638280004263
+      }
+    },
+    "controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_native_consumers]",
+        "[rocks_native_base_io]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]"
+      ],
+      "exit_code": 0
+    },
+    "controls_log_sha256": "9ca1e6cbdd98e574c330ece8c6ed4bd83852012e2d9eca79b0d67b3ee4b83ee6",
+    "outcome": "7 pass, 0 skip, 27s: native admission/iterator/IO/Base byte boundaries and nonempty default/CBO filters/SQL scan; no repeat of77",
+    "final_source_sha256": {
+      "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "03158d12450fbfb01acb476d89752083c101e6847a18d24951e7631b2bb944d4",
+      "extension/rocksdb/io/base_file.cpp": "ada6fcf8b3fbb49833b4f6bb2c21058566d49be1bbf80f431f93d71ad66eb271",
+      "extension/rocksdb/storage/catalog_names.hpp": "e8a592610c11b4e3d10b6279cba5051c71413b11fa44bcdf48cd99719e20e356",
+      "extension/rocksdb/storage/dropped_table_reclamation.hpp": "1a76a6220bfeed9d59520a3a1661d364460f5864d9cc4a08e8c10344abcd28c7",
+      "extension/rocksdb/storage/native_access.hpp": "33ab8cef127a4915acaa485329ab24926f06d021db010c6eb41c512675d9798d",
+      "extension/rocksdb/storage/reclamation.hpp": "073e4a8a6d13e62099df5ad3dc1e29c291d379f967c1c8cc943cad1d141c4c7e",
+      "extension/rocksdb/storage/storage_data.cpp": "83c0c1324bacdae9db590db29825e4ac1716c4fb51c2d969763201712fa8a53f",
+      "extension/rocksdb/storage/storage_domain.cpp": "f3c700eb64f95939c18e666b0f88baa09dc93f10a31e25308f9aca1fd9a00f61",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "f6a9af2aa374c902b1eca6de5a0823dec6948c91a54fbe2a1554933bc606a945",
+      "test/rocksdb/test_native_resources.cpp": "3543ebc6c070cfaeaab79d7d719fa75324cf31dd1d413c0882a70d3d1ee53349"
+    },
+    "binary_sha256_for_these_7_only": {
+      "duckdb.exe": "b87d501485da1ed2bd6a20ec4323d3c7fed65c21cd4ffa4158324d6e0fca8217",
+      "src/duckdb.dll": "27acb27dc13ebef0c16be39d1a2990a2e93a6e3035d83558d74fced909a38af2",
+      "extension/rocksdb/rocksdb.duckdb_extension": "27f39c6d6d5c7fc0d81ba69558e46bfd893096925ad51b2e9f8254274933ab48",
+      "extension/test/test.duckdb_extension": "9a53a1930c1f8cf78db9dded352c6c613077bcf207c80a7c64f77e6a66e1822e",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "296154d27f0d7a1cf835933906c35c3b64b95fb5544b9defe2e21c5bb043d3cd"
+    }
+  }
+}

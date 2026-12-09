@@ -3,6 +3,7 @@
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "../storage/storage_reservation.hpp"
+#include "rocksdb/rate_limiter.h"
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,26 @@ idx_t Add(idx_t left, idx_t right, idx_t limit = std::numeric_limits<idx_t>::max
 void Require(bool condition, const char *message) {
 	if (!condition) {
 		throw InvalidInputException(message);
+	}
+}
+
+idx_t BaseIOGrant(const BaseFileOptions &options, idx_t bytes, rocksdb::RateLimiter::OpType operation) {
+	if (!options.rate_limiter) {
+		return bytes;
+	}
+	const auto granted = options.rate_limiter->RequestToken(bytes, 0, rocksdb::Env::IO_USER, nullptr, operation);
+	Require(granted > 0 && granted <= bytes, "Invalid Base IO limiter grant");
+	return granted;
+}
+
+void ReadBase(FileSystem &fs, FileHandle &file, void *data, idx_t bytes, idx_t offset, const BaseFileOptions &options) {
+	auto target = static_cast<char *>(data);
+	while (bytes) {
+		const auto granted = BaseIOGrant(options, bytes, rocksdb::RateLimiter::OpType::kRead);
+		fs.Read(file, target, granted, offset);
+		target += granted;
+		offset += granted;
+		bytes -= granted;
 	}
 }
 
@@ -210,7 +231,14 @@ struct BaseSegmentWriter::State {
 
 	void Write(void *bytes, idx_t length) {
 		const auto next = Add(position, length, options.max_file_bytes);
-		fs.Write(*owner->file, bytes, length, position);
+		auto source = static_cast<char *>(bytes);
+		while (length) {
+			const auto granted = BaseIOGrant(options, length, rocksdb::RateLimiter::OpType::kWrite);
+			fs.Write(*owner->file, source, granted, position);
+			source += granted;
+			position += granted;
+			length -= granted;
+		}
 		position = next;
 	}
 	void Write(string &bytes) {
@@ -479,7 +507,7 @@ struct BaseSegmentReader::State {
 		        "Base metadata range exceeds its budget");
 		string bytes(length, '\0');
 		if (length) {
-			fs.Read(*file, bytes.data(), length, offset);
+			ReadBase(fs, *file, bytes.data(), length, offset, options);
 		}
 		metrics.metadata_bytes = Add(metrics.metadata_bytes, length);
 		return bytes;
@@ -530,7 +558,7 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
 				continue;
 			}
 			auto payload = s.allocator.Allocate(page.stored_length);
-			s.fs.Read(*s.file, payload.get(), page.stored_length, page.offset);
+			ReadBase(s.fs, *s.file, payload.get(), page.stored_length, page.offset, s.options);
 			auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
 			Require(Digest(bytes) == page.digest, "Base page checksum mismatch");
 			Vector decoded(types[col], nullptr);

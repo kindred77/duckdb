@@ -198,7 +198,7 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 	auto reads = snapshot.Reads();
 	reads.iterate_lower_bound = &lower;
 	reads.iterate_upper_bound = &upper;
-	std::unique_ptr<rocksdb::Iterator> iterator(snapshot.domain->db->NewIterator(reads));
+	std::unique_ptr<rocksdb::Iterator> iterator(snapshot.domain->NewIterator(reads));
 	++metrics.delta_ranges;
 	auto consume = [&](const DeltaKey &key, std::string_view bytes, bool private_record) {
 		const auto record = DecodeDeltaRecord(key, bytes, {row_group.delta_rows_per_range, row_group.row_count},
@@ -211,7 +211,7 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		Require(key.commit_version <= snapshot.descriptor.commit_version, "Delta exceeds snapshot commit version");
 		consume(key, iterator->value().ToStringView(), false);
 	}
-	Check(iterator->status());
+	CheckRead(iterator->status());
 	if (overlay) {
 		for (auto found = overlay->deltas.lower_bound(bounds.lower);
 		     found != overlay->deltas.end() && found->first < bounds.upper; ++found) {
@@ -407,7 +407,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			Require(found != columns.end(), "Base INSERT omitted a required column");
 			base.data[index + 1].Reference(input.data[found - columns.begin()]);
 		}
-		auto options = domain.options.base;
+		auto options = domain.BaseOptions();
 		Require(transaction.private_base_bytes < domain.options.max_private_base_bytes,
 		        "Private Base file budget exhausted");
 		options.max_file_bytes =
@@ -509,14 +509,14 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 			auto reads = transaction.snapshot->Reads();
 			reads.iterate_lower_bound = &lower;
 			reads.iterate_upper_bound = &upper;
-			std::unique_ptr<rocksdb::Iterator> iterator(domain.db->NewIterator(reads));
+			std::unique_ptr<rocksdb::Iterator> iterator(domain.NewIterator(reads));
 			iterator->SeekToLast();
 			if (iterator->Valid()) {
 				const auto key = iterator->key().ToStringView();
 				Require(key.size() == bounds.lower.size() + 8, "Invalid rowgroup key");
 				id = ReadNumber(key.substr(bounds.lower.size()));
 			}
-			Check(iterator->status());
+			CheckRead(iterator->status());
 			for (const auto *changes : {&transaction.finished, &transaction.pending}) {
 				auto found = changes->row_groups.upper_bound({table, tablet, UINT64_MAX});
 				if (found != changes->row_groups.begin()) {
@@ -599,7 +599,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				}
 			}
 			BaseSegmentReader reader(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
-			                         entry.reference, entry.scope, std::move(projection), options.base);
+			                         entry.reference, entry.scope, std::move(projection),
+			                         snapshot.domain->BaseOptions());
 			DataChunk chunk;
 			reader.ReadRange(begin, end - begin, chunk);
 			++metrics.base_ranges;
@@ -831,7 +832,7 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 			auto reads = snapshot.Reads();
 			reads.iterate_lower_bound = &lower;
 			reads.iterate_upper_bound = &upper;
-			std::unique_ptr<rocksdb::Iterator> iterator(domain.db->NewIterator(reads));
+			std::unique_ptr<rocksdb::Iterator> iterator(domain.NewIterator(reads));
 			for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
 				const auto key = DecodeDeltaKey(iterator->key().ToStringView());
 				Require(key.commit_version <= snapshot.descriptor.commit_version,
@@ -839,14 +840,14 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 				transaction.Charge(256 + iterator->key().size() * 2);
 				intent.absorbed.push_back(iterator->key().ToString());
 			}
-			Check(iterator->status());
+			CheckRead(iterator->status());
 		}
 	};
 	collect(0, KeyDomain::DELTA);
 	for (auto id : ids) {
 		collect(id, KeyDomain::DELTA);
 	}
-	auto options = domain.options.base;
+	auto options = domain.BaseOptions();
 	Require(transaction.private_base_bytes < domain.options.max_private_base_bytes, "Private Base budget exhausted");
 	options.max_file_bytes =
 	    MinValue(options.max_file_bytes, domain.options.max_private_base_bytes - transaction.private_base_bytes);

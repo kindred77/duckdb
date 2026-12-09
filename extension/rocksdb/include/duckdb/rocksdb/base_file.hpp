@@ -4,6 +4,11 @@
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include <memory>
+
+namespace rocksdb {
+class RateLimiter;
+}
 
 namespace duckdb {
 namespace rocks_storage {
@@ -29,6 +34,7 @@ struct BaseFileOptions {
 	idx_t max_read_rows = STANDARD_VECTOR_SIZE;
 	idx_t max_file_bytes = idx_t(INT64_MAX);
 	bool compress_pages = true;
+	std::shared_ptr<rocksdb::RateLimiter> rate_limiter;
 };
 
 struct BaseReadScope {

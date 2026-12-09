@@ -24,7 +24,7 @@ inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {
 	auto reads = snapshot->Reads();
 	reads.iterate_lower_bound = &lower;
 	reads.iterate_upper_bound = &upper;
-	std::unique_ptr<rocksdb::Iterator> iterator(domain.db->NewIterator(reads));
+	std::unique_ptr<rocksdb::Iterator> iterator(domain.NewIterator(reads));
 	idx_t reclaimed = 0;
 	idx_t visited = 0;
 	for (iterator->Seek(start); iterator->Valid() && visited < max_records; iterator->Next(), ++visited) {
@@ -76,7 +76,7 @@ inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {
 		if (domain.fs.FileExists(path)) {
 			{
 				BaseSegmentReader verify(domain.fs, domain.manager, domain.root, retired.reference, retired.scope,
-				                         {{0, LogicalType::VARCHAR}}, domain.options.base);
+				                         {{0, LogicalType::VARCHAR}}, domain.BaseOptions());
 			}
 			domain.fs.RemoveFile(path);
 		}
@@ -94,7 +94,7 @@ inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {
 		}
 		++reclaimed;
 	}
-	Check(iterator->status());
+	CheckRead(iterator->status());
 	if (!iterator->Valid()) {
 		domain.next_reclaim_object = 0;
 	}

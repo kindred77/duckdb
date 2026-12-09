@@ -290,7 +290,7 @@ vector<RowGroupId> StorageSnapshot::RowGroups(TableId table, TabletId tablet) co
 	auto reads = core.Reads();
 	reads.iterate_lower_bound = &lower;
 	reads.iterate_upper_bound = &upper;
-	std::unique_ptr<rocksdb::Iterator> iterator(core.domain->db->NewIterator(reads));
+	std::unique_ptr<rocksdb::Iterator> iterator(core.domain->NewIterator(reads));
 	std::set<RowGroupId> ids;
 	for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
 		const auto key = iterator->key().ToStringView();
@@ -298,7 +298,7 @@ vector<RowGroupId> StorageSnapshot::RowGroups(TableId table, TabletId tablet) co
 		scratch.Take(128);
 		ids.insert(ReadNumber(key.substr(bounds.lower.size())));
 	}
-	Check(iterator->status());
+	CheckRead(iterator->status());
 	if (state->overlay) {
 		for (const auto &entry : state->overlay->row_groups) {
 			if (std::get<0>(entry.first) == table && std::get<1>(entry.first) == tablet) {
@@ -618,22 +618,32 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	if (core.finished.schema_changed) {
 		descriptor.schema_version = NextVersion(current.schema_version);
 	}
-	item.batch->PublishVersions(descriptor);
-	item.consumed = true;
-	core.closed = true;
-	for (auto &entry : core.finished.bases) {
-		if (core.IsDropped(std::get<0>(entry.first))) {
-			continue;
-		}
-		for (auto &base : entry.second) {
-			base.prepared->Retain();
-		}
-	}
-	const auto status = domain.Write(*item.batch);
-	if (!status.ok()) {
-		domain.recovery = true;
+	auto unknown = [&]() {
 		item.reason = "native WAL commit outcome is unknown";
-		return {CommitState::UNKNOWN, core.id, 0};
+		return CommitOutcome {CommitState::UNKNOWN, core.id, 0};
+	};
+	try {
+		const auto status = domain.Write(*item.batch, [&] {
+			item.batch->PublishVersions(descriptor);
+			item.consumed = true;
+			core.closed = true;
+			for (auto &entry : core.finished.bases) {
+				if (core.IsDropped(std::get<0>(entry.first))) {
+					continue;
+				}
+				for (auto &base : entry.second) {
+					base.prepared->Retain();
+				}
+			}
+		});
+		if (!status.ok()) {
+			return unknown();
+		}
+	} catch (...) {
+		if (domain.recovery) {
+			return unknown();
+		}
+		throw;
 	}
 	return {CommitState::COMMITTED, core.id, version};
 }
