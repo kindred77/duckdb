@@ -58,6 +58,10 @@ idx_t SearchBudget::GetConsumedWork() const {
 	return used;
 }
 
+idx_t SearchBudget::GetRemainingWork() const {
+	return optional_limit - used;
+}
+
 idx_t SearchBudget::GetConsumedWork(SearchWork kind) const {
 	if (kind >= SearchWork::COUNT) {
 		throw InternalException("Invalid CBO search work kind");

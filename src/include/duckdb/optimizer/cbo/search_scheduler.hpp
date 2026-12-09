@@ -31,6 +31,7 @@ public:
 	void RecordMandatoryWork();
 	void CheckInterrupt() const;
 	idx_t GetConsumedWork() const;
+	idx_t GetRemainingWork() const;
 	idx_t GetConsumedWork(SearchWork kind) const;
 	idx_t GetMandatoryWorkCount() const;
 	bool IsExhausted() const;

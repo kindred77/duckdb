@@ -131,47 +131,54 @@ private:
 						if (!TryConsumeWork()) {
 							return;
 						}
-						subsets[mask].push_back(shapes.size());
+						auto recipe = shapes.size();
 						shapes.push_back({mask, l, r, at_node});
+						if (mask == full) {
+							if (!EmitRecipe(recipe, count)) {
+								return;
+							}
+							shapes.pop_back();
+						} else {
+							subsets[mask].push_back(recipe);
+						}
 					}
 				}
 			}
 		}
-		for (auto recipe : subsets[full]) {
-			if (!TryConsumeWork()) {
-				return;
-			}
-			auto candidate =
-			    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
-			if (!candidate) {
-				return;
-			}
-			auto original = candidate->GetOutputBindings();
-			vector<unique_ptr<LogicalOperator>> leaves(count);
-			CollectLeaves(std::move(candidate->GetPlan()), leaves);
-			candidate->GetPlan() = BuildJoinPlan(recipe, leaves);
-			auto actual = candidate->GetPlan()->GetColumnBindings();
-			column_binding_map_t<idx_t> original_positions;
-			for (idx_t i = 0; i < original.size(); i++) {
-				ConsumeWork();
-				if (!original_positions.emplace(original[i], i).second) {
-					return;
-				}
-			}
-			vector<idx_t> mapping;
-			for (auto column : actual) {
-				ConsumeWork();
-				auto found = original_positions.find(column);
-				if (found == original_positions.end()) {
-					throw InternalException("Native join candidate introduced an output binding");
-				}
-				mapping.push_back(found->second);
-			}
-			auto plan = candidate->CreateCandidatePlan();
-			if (!plan || !emit.EmitPlanCandidate(std::move(*plan), std::move(mapping))) {
-				return;
+	}
+
+	bool EmitRecipe(idx_t recipe, idx_t count) {
+		if (!TryConsumeWork()) {
+			return false;
+		}
+		auto candidate =
+		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
+		if (!candidate) {
+			return false;
+		}
+		auto original = candidate->GetOutputBindings();
+		vector<unique_ptr<LogicalOperator>> leaves(count);
+		CollectLeaves(std::move(candidate->GetPlan()), leaves);
+		candidate->GetPlan() = BuildJoinPlan(recipe, leaves);
+		auto actual = candidate->GetPlan()->GetColumnBindings();
+		column_binding_map_t<idx_t> original_positions;
+		for (idx_t i = 0; i < original.size(); i++) {
+			ConsumeWork();
+			if (!original_positions.emplace(original[i], i).second) {
+				return false;
 			}
 		}
+		vector<idx_t> mapping;
+		for (auto column : actual) {
+			ConsumeWork();
+			auto found = original_positions.find(column);
+			if (found == original_positions.end()) {
+				throw InternalException("Native join candidate introduced an output binding");
+			}
+			mapping.push_back(found->second);
+		}
+		auto plan = candidate->CreateCandidatePlan();
+		return plan && emit.EmitPlanCandidate(std::move(*plan), std::move(mapping));
 	}
 
 private:
@@ -325,6 +332,9 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "native_join_graph_alternatives";
 	rule.option = OptimizerType::JOIN_ORDER;
+	rule.binding_limit = 32;
+	rule.work_limit = 65536;
+	rule.remaining_work_divisor = 4;
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.pattern = MemoPattern::CreateJoinRegionPattern();
 	rule.promise = [](GroupExpressionId expression, NativeRuleContext &context) {

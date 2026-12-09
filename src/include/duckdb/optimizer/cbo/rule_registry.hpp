@@ -63,6 +63,7 @@ struct NativeRuleDefinition {
 	MemoPattern pattern;
 	optional<idx_t> binding_limit;
 	optional<idx_t> work_limit;
+	optional<idx_t> remaining_work_divisor;
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
 	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
@@ -97,6 +98,7 @@ struct NativeRuleTrigger {
 struct NativeRulePolicy {
 	bool enabled = true;
 	set<OptimizerType> disabled;
+	optional<idx_t> work_limit;
 };
 
 class NativeRuleSearch {
