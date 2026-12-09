@@ -1,6 +1,7 @@
 #pragma once
 
 #include "storage_domain_internal.hpp"
+#include "manifest_retirement.hpp"
 
 namespace duckdb {
 namespace rocks_storage {
@@ -121,11 +122,15 @@ private:
 };
 
 inline idx_t PublicationStampCount(const TransactionCore &core) {
+	Reservation scratch(core.snapshot->domain->manager, 0);
 	const auto limit = core.snapshot->domain->options.max_metadata_bytes / sizeof(PreparedWriteBatch::Stamp);
 	auto count = Add(4, core.finished.tables.size() * 2, limit);
 	count = Add(count, core.finished.deltas.size(), limit);
 	for (const auto &entry : core.finished.bases) {
 		count = Add(count, entry.second.size() + 1, limit);
+		if (core.finished.compactions.count(entry.first)) {
+			count = Add(count, core.snapshot->Bases(entry.first, scratch).size(), limit);
+		}
 	}
 	return count;
 }
@@ -190,13 +195,21 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		}
 	}
 	for (const auto &entry : core.finished.bases) {
-		auto previous = core.snapshot->Bases(entry.first);
+		auto previous = core.snapshot->Bases(entry.first, scratch);
 		const auto old_count = previous.size();
-		reserve_scratch(128 + (old_count + entry.second.size()) * 1024);
+		reserve_scratch(Add(BaseScratchBytes(previous, domain.options.max_transaction_bytes),
+		                    BaseScratchBytes(entry.second, domain.options.max_transaction_bytes),
+		                    domain.options.max_transaction_bytes));
 		vector<BaseEntry> bases = std::move(previous);
 		for (auto base : entry.second) {
 			base.commit_version = 0;
 			bases.push_back(std::move(base));
+		}
+		if (core.finished.compactions.count(entry.first)) {
+			for (const auto &file : RetireCoveredBases(bases, old_count, std::get<1>(entry.first))) {
+				batch.PutRecord(RetiredBaseKey(domain.catalog, file.reference.object_id), EncodeRetiredBase(file));
+				batch.AddStamp(false, 6, PublicationField::COMMIT);
+			}
 		}
 		const auto bytes = EncodeManifest(bases);
 		Require(bytes.size() <= domain.options.max_metadata_bytes, "Base manifest exceeds metadata budget");
@@ -210,7 +223,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		idx_t offset = 10;
 		for (idx_t index = 0; index < bases.size(); ++index) {
 			offset += 4 + EncodeBaseFileRef(bases[index].reference).size() + 32;
-			if (index >= old_count) {
+			if (bases[index].commit_version == 0) {
 				batch.AddStamp(false, offset, PublicationField::COMMIT);
 			}
 			offset += 28 + bases[index].columns.size() * 4;

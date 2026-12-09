@@ -216,6 +216,7 @@ public:
 	StorageDomainMetrics Metrics() const;
 	const StorageOptions &Options() const;
 	void Flush();
+	idx_t Reclaim(idx_t max_records = 64);
 
 private:
 	friend class StorageSnapshot;

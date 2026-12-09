@@ -4,6 +4,7 @@
 #include "storage_domain_internal.hpp"
 #include "prepared_batch.hpp"
 #include "catalog_names.hpp"
+#include "reclamation.hpp"
 
 namespace duckdb {
 namespace rocks_storage {
@@ -63,6 +64,9 @@ StorageDomain::StorageDomain(FileSystem &fs, BufferManager &manager, string root
 	state->core = make_shared_ptr<DomainCore>(fs, manager, std::move(root), catalog, options, native_options);
 }
 StorageDomain::~StorageDomain() = default;
+idx_t StorageDomain::Reclaim(idx_t max_records) {
+	return ReclaimFiles(state->core, max_records);
+}
 const StorageOptions &StorageDomain::Options() const {
 	return state->core->options;
 }

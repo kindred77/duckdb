@@ -132,7 +132,7 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 		const auto root = TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "compact-wal-before" : "compact-wal-after");
 		TableId table;
 		CommitOutcome uncertain;
-		BaseFileRef file;
+		BaseFileRef file, old_file;
 		{
 			StorageDomain domain(fs, manager, root, 1, {}, native);
 			table = Seed(domain);
@@ -140,9 +140,19 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 			insert->BeginStatement();
 			DataChunk input;
 			Rows(input, allocator, {{1, 10}, {2, std::nullopt}});
-			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
 			insert->FinishStatement();
 			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			old_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+			const auto target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			auto update = domain.Begin();
+			update->BeginStatement();
+			DataChunk value;
+			value.Initialize(allocator, {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(100);
+			update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+			update->FinishStatement();
+			REQUIRE(Commit(*update).state == CommitState::COMMITTED);
 			auto maintenance = domain.Begin();
 			maintenance->BeginStatement();
 			maintenance->StageCompaction(table, 1, 1, 0, 2, BOTH);
@@ -161,20 +171,73 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 		auto snapshot = reopened.CaptureSnapshot();
 		auto result = snapshot->Read(table, 1, 1, 0, 2, BOTH);
 		REQUIRE(result.data.size() == 2);
-		REQUIRE(result.data.data[1].Values<int64_t>()[0].GetValue() == 10);
+		REQUIRE(result.data.data[1].Values<int64_t>()[0].GetValue() == 100);
 		REQUIRE_FALSE(result.data.data[1].Values<int64_t>()[1].IsValid());
 		if (mode == FaultMode::BEFORE_APPEND) {
 			REQUIRE(fault->blocked_appends.load() > 0);
 			REQUIRE(outcome.state == CommitState::REJECTED);
-			REQUIRE(snapshot->BaseFiles(table, 1).empty());
+			REQUIRE(snapshot->BaseFiles(table, 1).size() == 1);
+			REQUIRE(snapshot->BaseFiles(table, 1)[0] == old_file);
 			REQUIRE(result.metrics.delta_records > 0);
+			REQUIRE(reopened.Reclaim() == 0);
+			REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
 		} else {
 			REQUIRE(fault->durable_sync_errors.load() > 0);
 			REQUIRE(outcome.state == CommitState::COMMITTED);
 			REQUIRE(snapshot->BaseFiles(table, 1).size() == 1);
+			REQUIRE(snapshot->BaseFiles(table, 1)[0] == file);
 			REQUIRE(result.metrics.delta_records == 0);
+			REQUIRE(reopened.Reclaim() == 1);
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
 		}
 		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	}
+}
+
+TEST_CASE("Reclamation WAL cleanup failures replay without losing the live Base",
+          "[rocks_reclamation][rocks_wal_fault]") {
+	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto fault = std::make_shared<WalFault>();
+		const auto native = Environment(fault);
+		const auto root = TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "gc-wal-before" : "gc-wal-after");
+		TableId table;
+		BaseFileRef old_file, live_file;
+		{
+			StorageDomain domain(fs, manager, root, 1, {}, native);
+			table = Seed(domain);
+			{
+				auto insert = domain.Begin();
+				insert->BeginStatement();
+				DataChunk input;
+				Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+				insert->FinishStatement();
+				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			}
+			old_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+			{
+				auto maintenance = domain.Begin();
+				maintenance->BeginStatement();
+				maintenance->StageCompaction(table, 1, 1, 0, 2, BOTH);
+				maintenance->FinishStatement();
+				REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+			}
+			live_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+			fault->mode = mode;
+			REQUIRE_THROWS(domain.Reclaim());
+			REQUIRE(domain.NeedsRecovery());
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+			REQUIRE(fs.FileExists(fs.JoinPath(root, live_file.relative_locator)));
+		}
+		fault->mode = FaultMode::NONE;
+		StorageDomain reopened(fs, manager, root, 1, {}, native);
+		REQUIRE(reopened.Reclaim() == (mode == FaultMode::BEFORE_APPEND ? 1 : 0));
+		REQUIRE(reopened.Reclaim() == 0);
+		auto result = reopened.CaptureSnapshot()->Read(table, 1, 1, 0, 2, BOTH);
+		REQUIRE(result.data.data[1].Values<int64_t>()[1].GetValue() == 20);
 	}
 }
 

@@ -190,6 +190,14 @@ struct BaseEntry {
 	vector<uint32_t> columns;
 	CommitVersion covered_input_version = 0;
 };
+inline idx_t BaseScratchBytes(const vector<BaseEntry> &entries, idx_t limit) {
+	idx_t bytes = 128;
+	for (const auto &entry : entries) {
+		bytes = Add(bytes, 2048, limit);
+		bytes = Add(bytes, entry.columns.size() * 16, limit);
+	}
+	return bytes;
+}
 inline string EncodeManifest(const vector<BaseEntry> &entries) {
 	string output("YHM1\0\2", 6);
 	UInt(output, entries.size(), 4);
@@ -418,6 +426,8 @@ struct DomainCore {
 	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
 	std::unique_ptr<rocksdb::DB> db;
 	mutable std::mutex gate;
+	std::mutex reclamation_gate;
+	ObjectId next_reclaim_object = 0;
 	bool recovery = false;
 	uint64_t write_attempts = 0;
 	uint64_t transaction_high = 0;
@@ -576,7 +586,7 @@ struct SnapshotCore {
 			throw;
 		}
 	}
-	vector<BaseEntry> Bases(const RowsetCoordinate &coordinate) const {
+	vector<BaseEntry> Bases(const RowsetCoordinate &coordinate, optional_ptr<Reservation> copy_budget = nullptr) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
 		const auto table = std::get<0>(coordinate);
 		// A table created by the caller's private transaction has no committed manifest.
@@ -584,6 +594,10 @@ struct SnapshotCore {
 			return {};
 		}
 		Rowset(table, std::get<1>(coordinate), std::get<2>(coordinate));
+		if (copy_budget) {
+			const auto bytes = BaseScratchBytes(bases.at(coordinate), domain->options.max_transaction_bytes);
+			copy_budget->Resize(MaxValue(copy_budget->bytes, bytes));
+		}
 		return bases.at(coordinate);
 	}
 	shared_ptr<DomainCore> domain;
