@@ -92,7 +92,7 @@ TEST_CASE("Base preparation synchronizes file then directories and rejects durab
 		observed.reject_directory = variant == 2;
 		string path;
 		{
-			BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, {{1, LogicalType::BIGINT}});
+			BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, {{1, LogicalType::BIGINT}});
 			path = fs.JoinPath(root, "base/0000000000000003.yhb");
 			if (variant == 0) {
 				auto prepared = writer.Finish();
@@ -119,7 +119,7 @@ TEST_CASE("Base finish durably publishes a directory created by an unfinished wr
 		CAPTURE(variant);
 		const auto root = TestCreatePath("base-parent-sync-" + std::to_string(variant));
 		fs.CreateDirectory(root);
-		auto first = make_uniq<BaseSegmentWriter>(fs, manager, root, BaseFileLayout {1, 2, 3, 1, 7, 1},
+		auto first = make_uniq<BaseSegmentWriter>(fs, manager, root, BaseFileLayout {1, 2, 3, 1, 7},
 		                                          vector<BaseColumnSpec> {{1, LogicalType::BIGINT}});
 		if (variant != 1) {
 			first.reset();
@@ -128,7 +128,7 @@ TEST_CASE("Base finish durably publishes a directory created by an unfinished wr
 		observed.rejected_directory = variant == 2 ? root : string();
 		const auto path = fs.JoinPath(root, BaseObjectLocator(4));
 		{
-			BaseSegmentWriter second(fs, manager, root, {1, 2, 4, 1, 7, 1}, {{1, LogicalType::BIGINT}});
+			BaseSegmentWriter second(fs, manager, root, {1, 2, 4, 1, 7}, {{1, LogicalType::BIGINT}});
 			if (variant == 2) {
 				REQUIRE_THROWS(second.Finish());
 				REQUIRE_THROWS(second.Finish());

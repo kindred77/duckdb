@@ -9,6 +9,418 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Full rowgroups seal and new inserts use independent ordinal spaces", "[rocks_rowgroups]") {
+	InsertStorage storage = InsertStorage::DELTA;
+	SECTION("Delta") {
+	}
+	SECTION("Base") {
+		storage = InsertStorage::BASE;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = STANDARD_VECTOR_SIZE;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(storage == InsertStorage::BASE ? "groups-base" : "groups-delta"), 1, options);
+	const auto table = Seed(domain);
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
+		for (idx_t column = 0; column < 2; ++column) {
+			auto writer = FlatVector::Writer<int64_t>(input.data[column], STANDARD_VECTOR_SIZE);
+			for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; ++row) {
+				writer.WriteValue(int64_t(row * (column ? 10 : 1)));
+			}
+		}
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	auto before = domain.CaptureSnapshot();
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{STANDARD_VECTOR_SIZE, 777}});
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	auto snapshot = domain.CaptureSnapshot();
+	const auto first = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(0)));
+	const auto next = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(STANDARD_VECTOR_SIZE)));
+	REQUIRE(first);
+	REQUIRE(next);
+	REQUIRE(first->location.row_group_id != next->location.row_group_id);
+	REQUIRE(first->location.ordinal == 0);
+	REQUIRE(next->location.ordinal == 0);
+	REQUIRE(snapshot->RowGroups(table, 1).size() == 2);
+	REQUIRE(snapshot->RowGroup(table, 1, first->location.row_group_id).sealed);
+	REQUIRE_FALSE(snapshot->RowGroup(table, 1, next->location.row_group_id).sealed);
+	REQUIRE_FALSE(before->Lookup(table, 1, EncodePrimaryKey(int64_t(STANDARD_VECTOR_SIZE))));
+	REQUIRE(snapshot->Read(table, 1, next->location.row_group_id, 0, 1, BOTH)
+	            .data.data[1]
+	            .Values<int64_t>()[0]
+	            .GetValue() == 777);
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{0, 11}, {STANDARD_VECTOR_SIZE, 22}});
+		const vector<RowTarget> targets {*first, *next};
+		transaction->Stage(table, 1, MutationKind::UPDATE, input, BOTH, targets);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	auto updated = domain.CaptureSnapshot();
+	REQUIRE(updated->Read(table, 1, first->location.row_group_id, 0, 1, BOTH)
+	            .data.data[1]
+	            .Values<int64_t>()[0]
+	            .GetValue() == 11);
+	REQUIRE(
+	    updated->Read(table, 1, next->location.row_group_id, 0, 1, BOTH).data.data[1].Values<int64_t>()[0].GetValue() ==
+	    22);
+	REQUIRE(
+	    before->Read(table, 1, first->location.row_group_id, 0, 1, BOTH).data.data[1].Values<int64_t>()[0].GetValue() ==
+	    0);
+}
+
+TEST_CASE("One input batch spans multiple rowgroups and remains private until commit", "[rocks_rowgroups]") {
+	InsertStorage storage = InsertStorage::DELTA;
+	SECTION("Delta") {
+	}
+	SECTION("Base") {
+		storage = InsertStorage::BASE;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(storage == InsertStorage::BASE ? "split-base" : "split-delta"), 1, options);
+	const auto table = Seed(domain);
+	auto old = domain.CaptureSnapshot();
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}});
+	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
+	transaction->FinishStatement();
+	{
+		StorageSnapshot view(*transaction);
+		REQUIRE(view.RowGroups(table, 1).size() == 3);
+		REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).size() == 1);
+	}
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	auto snapshot = domain.CaptureSnapshot();
+	const auto ids = snapshot->RowGroups(table, 1);
+	REQUIRE(ids.size() == 3);
+	idx_t count = 0;
+	int64_t sum = 0;
+	for (auto id : ids) {
+		const auto group = snapshot->RowGroup(table, 1, id);
+		auto batch = snapshot->Read(table, 1, id, 0, group.row_count, BOTH, true);
+		for (auto entry : batch.data.data[1].Values<int64_t>()) {
+			sum += entry.GetValue();
+		}
+		for (const auto &target : batch.targets) {
+			REQUIRE(target.location.row_group_id == id);
+			REQUIRE(target.location.ordinal < 2);
+			++count;
+		}
+	}
+	REQUIRE(count == 5);
+	REQUIRE(sum == 150);
+	REQUIRE(old->RowGroup(table, 1).row_count == 0);
+}
+
+TEST_CASE("Aborted rowgroup IDs are not reused after reopening", "[rocks_rowgroups]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("group-id-reopen");
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	RowGroupId abandoned;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		for (idx_t attempt = 0; attempt < 2; ++attempt) {
+			auto transaction = domain.Begin();
+			transaction->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{int64_t(attempt), 10}});
+			transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			transaction->FinishStatement();
+			if (attempt == 0) {
+				REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+			} else {
+				abandoned = transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
+				transaction->Rollback();
+			}
+		}
+	}
+	StorageDomain domain(fs, manager, root, 1, options);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 20}});
+	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	transaction->FinishStatement();
+	const auto current = transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	REQUIRE(current);
+	REQUIRE(current->location.row_group_id > abandoned);
+	REQUIRE(current->location.ordinal == 0);
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).size() == 2);
+}
+
+TEST_CASE("DROP uses bounded range tombstones for a populated Delta table", "[rocks_drop_reclamation]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("drop-delta-range"), 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 4096);
+		for (idx_t column = 0; column < 2; ++column) {
+			auto writer = FlatVector::Writer<int64_t>(input.data[column], 4096);
+			for (idx_t row = 0; row < 4096; ++row) {
+				writer.WriteValue(int64_t(row * (column ? 10 : 1)));
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	{
+		auto dropping = domain.Begin();
+		dropping->BeginStatement();
+		dropping->DropTable(table);
+		dropping->FinishStatement();
+		auto prepared = dropping->PrepareCommit();
+		REQUIRE(prepared->Metrics().mutation_count <= 12);
+		REQUIRE(prepared->Metrics().serialized_bytes <= 2048);
+		REQUIRE(dropping->Commit(*prepared).state == CommitState::COMMITTED);
+	}
+	REQUIRE(old->Read(table, 1, 1, 4095, 1, BOTH).data.data[1].Values<int64_t>()[0].GetValue() == 40950);
+	REQUIRE(domain.CaptureSnapshot()->Tables().empty());
+	REQUIRE(domain.Reclaim(1) == 0);
+}
+
+TEST_CASE("Create insert and DROP discard unpublished Base owners in one transaction", "[rocks_drop_reclamation]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("create-base-drop");
+	StorageDomain domain(fs, manager, root, 1);
+	BaseFileRef file;
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		const auto table = transaction->CreateTable(Definition());
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+		transaction->FinishStatement();
+		file = transaction->BaseFiles(table, 1).back();
+		transaction->BeginStatement();
+		transaction->DropTable(table);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	REQUIRE(domain.CaptureSnapshot()->Tables().empty());
+	REQUIRE(domain.Reclaim() == 0);
+}
+
+TEST_CASE("Dropped manifest conversion and file cleanup progress in bounded calls", "[rocks_drop_reclamation]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("drop-bounded-manifest");
+	StorageDomain domain(fs, manager, root, 1);
+	const auto table = Seed(domain);
+	vector<BaseFileRef> files;
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		for (int64_t key = 1; key <= 3; ++key) {
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{key, key * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+		}
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	files = domain.CaptureSnapshot()->BaseFiles(table, 1);
+	{
+		auto dropping = domain.Begin();
+		dropping->BeginStatement();
+		dropping->DropTable(table);
+		dropping->FinishStatement();
+		REQUIRE(Commit(*dropping).state == CommitState::COMMITTED);
+	}
+	idx_t reclaimed = 0;
+	for (idx_t attempt = 0; attempt < 8; ++attempt) {
+		const auto completed = domain.Reclaim(1);
+		REQUIRE(completed <= 1);
+		reclaimed += completed;
+	}
+	REQUIRE(reclaimed == 3);
+	for (const auto &file : files) {
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	}
+}
+
+TEST_CASE("DROP reclaims table namespaces and files while old and private snapshots remain valid",
+          "[rocks_drop_reclamation]") {
+	using namespace duckdb::rocks_storage::domain_detail;
+	uint32_t mode = 0;
+	SECTION("commit") {
+	}
+	SECTION("rollback") {
+		mode = 1;
+	}
+	SECTION("maintenance publishes after DROP preparation") {
+		mode = 2;
+	}
+	SECTION("private Base followed by DROP") {
+		mode = 3;
+	}
+	SECTION("private snapshot survives DROP") {
+		mode = 4;
+	}
+	SECTION("concurrent user write rejects DROP") {
+		mode = 5;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	const auto root = TestCreatePath("drop-reclaim-" + std::to_string(mode));
+	TableId table, keep;
+	BaseFileRef original, private_file;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain, true);
+		keep = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk base, delta, other;
+			Rows(base, allocator, {{1, 10}, {2, 20}});
+			Rows(delta, allocator, {{3, 30}, {4, 40}});
+			Rows(other, allocator, {{9, 90}});
+			insert->Stage(table, 1, MutationKind::INSERT, base, BOTH, {}, InsertStorage::BASE);
+			insert->Stage(table, 2, MutationKind::INSERT, delta, BOTH);
+			insert->Stage(keep, 1, MutationKind::INSERT, other, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		{
+			auto update = domain.Begin();
+			const auto first = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			const auto second = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+			update->BeginStatement();
+			DataChunk value, empty;
+			value.Initialize(allocator, {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(100);
+			update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&first, 1});
+			update->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+			update->FinishStatement();
+			REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+		}
+		original = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+		auto old = domain.CaptureSnapshot();
+		unique_ptr<StorageSnapshot> private_view;
+		{
+			auto dropping = domain.Begin();
+			if (mode == 3 || mode == 4) {
+				dropping->BeginStatement();
+				DataChunk extra;
+				Rows(extra, allocator, {{5, 50}});
+				dropping->Stage(table, 1, MutationKind::INSERT, extra, BOTH, {}, InsertStorage::BASE);
+				dropping->FinishStatement();
+				private_file = dropping->BaseFiles(table, 1).back();
+				if (mode == 4) {
+					private_view = make_uniq<StorageSnapshot>(*dropping);
+				}
+			}
+			dropping->BeginStatement();
+			dropping->DropTable(table);
+			dropping->FinishStatement();
+			if (mode == 1) {
+				dropping->Rollback();
+			} else {
+				auto prepared = dropping->PrepareCommit();
+				if (mode == 2) {
+					auto maintenance = domain.Begin();
+					maintenance->BeginStatement();
+					maintenance->StageCompaction(table, 1, 1, 0, 2, BOTH);
+					maintenance->FinishStatement();
+					REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+				}
+				if (mode == 5) {
+					auto concurrent = domain.Begin();
+					const auto target = *concurrent->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+					concurrent->BeginStatement();
+					DataChunk value;
+					value.Initialize(allocator, {LogicalType::BIGINT});
+					FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(200);
+					concurrent->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+					concurrent->FinishStatement();
+					REQUIRE(Commit(*concurrent).state == CommitState::COMMITTED);
+				}
+				REQUIRE(dropping->Commit(*prepared).state ==
+				        (mode == 5 ? CommitState::REJECTED : CommitState::COMMITTED));
+			}
+		}
+		REQUIRE(domain.Reclaim() == 0);
+		REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.data[1].Values<int64_t>()[0].GetValue() == 100);
+		REQUIRE(old->Lookup(table, 2, EncodePrimaryKey(int64_t(3))).has_value());
+		REQUIRE(domain.CaptureSnapshot()->Read(keep, 1, 1, 0, 1, BOTH).data.data[1].Values<int64_t>()[0].GetValue() ==
+		        90);
+		old.reset();
+		if (mode == 4) {
+			REQUIRE(domain.Reclaim() == 0);
+			REQUIRE(private_view->Read(table, 1, 1, 0, 3, BOTH).data.size() == 2);
+			REQUIRE(fs.FileExists(fs.JoinPath(root, private_file.relative_locator)));
+			private_view.reset();
+		}
+		REQUIRE(domain.Reclaim() == (mode == 1 || mode == 5 ? 0 : mode == 2 ? 2 : 1));
+		REQUIRE(fs.FileExists(fs.JoinPath(root, original.relative_locator)) == (mode == 1 || mode == 5));
+		if (mode == 3 || mode == 4) {
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, private_file.relative_locator)));
+		}
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	for (auto kind : {KeyDomain::PRIMARY_KEY, KeyDomain::DELTA, KeyDomain::DELETE, KeyDomain::ROW_GROUP_INDEX,
+	                  KeyDomain::MANIFEST}) {
+		idx_t keys = 0;
+		for (auto tablet : {TabletId(1), TabletId(2)}) {
+			const auto range = NamespaceRange({kind, 1, table, tablet});
+			rocksdb::Slice lower(range.lower), upper(range.upper);
+			rocksdb::ReadOptions reads;
+			reads.iterate_lower_bound = &lower;
+			reads.iterate_upper_bound = &upper;
+			std::unique_ptr<rocksdb::Iterator> iterator(core->db->NewIterator(reads));
+			for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+				++keys;
+			}
+			Check(iterator->status());
+		}
+		CAPTURE(kind, keys);
+		REQUIRE((keys > 0) == (mode == 1 || mode == 5));
+	}
+}
+
 TEST_CASE("Reclamation checks pins current references and replay after file removal", "[rocks_reclamation]") {
 	using namespace duckdb::rocks_storage::domain_detail;
 	uint32_t mode = 0;
@@ -80,7 +492,7 @@ TEST_CASE("Reclamation checks pins current references and replay after file remo
 		}
 		rocksdb::WriteBatch batch;
 		Check(batch.Put(RetiredBaseKey(1, file.object_id),
-		                EncodeRetiredBase({file, 1, {1, 1, 2}, mode == 5 ? 4ULL : 3ULL})));
+		                EncodeRetiredBase({file, 1, {1, 2}, mode == 5 ? 4ULL : 3ULL})));
 		Check(core->Write(batch));
 		REQUIRE_THROWS(ReclaimFiles(core, 64));
 		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
@@ -98,7 +510,7 @@ TEST_CASE("Reclamation checks pins current references and replay after file remo
 		REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
 	}
 	if (mode != 2) {
-		BaseSegmentReader reader(fs, manager, root, live_file, {1, 1, 2}, {{2, LogicalType::BIGINT}});
+		BaseSegmentReader reader(fs, manager, root, live_file, {1, 2}, {{2, LogicalType::BIGINT}});
 		DataChunk data;
 		reader.ReadRange(0, 2, data);
 		REQUIRE(data.data[0].Values<int64_t>()[1].GetValue() == 20);
@@ -292,7 +704,7 @@ TEST_CASE("Column compaction publishes atomically without overwriting newer writ
 			REQUIRE(older_writer->Commit(*older_prepared).state == CommitState::REJECTED);
 		}
 		auto current = domain.CaptureSnapshot();
-		REQUIRE(current->Rowset(table, 1).row_count == (mode == 1 || mode == 2 ? 7 : 6));
+		REQUIRE(current->RowGroup(table, 1).row_count == (mode == 1 || mode == 2 ? 7 : 6));
 		auto result = current->Read(table, 1, 1, 0, 4, BOTH, true);
 		REQUIRE(result.data.size() == 3);
 		REQUIRE(result.data.data[0].Values<int64_t>()[0].GetValue() == 1);
@@ -309,7 +721,7 @@ TEST_CASE("Column compaction publishes atomically without overwriting newer writ
 			if (mode != 3) {
 				const auto file = current->BaseFiles(table, 1).back();
 				auto read_wrong_column = [&]() {
-					BaseSegmentReader reader(fs, manager, root, file, {1, 1, 4}, {{1, LogicalType::BIGINT}});
+					BaseSegmentReader reader(fs, manager, root, file, {1, 4}, {{1, LogicalType::BIGINT}});
 					DataChunk missing;
 					reader.ReadRange(0, 4, missing);
 				};
@@ -472,7 +884,7 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	table.table_id = 1;
 	table.schema_version = 1;
 	table.definition = Definition();
-	StorageRowsetInfo rowset {1, 1, 2, 2048};
+	StorageRowGroupInfo row_group {1, 2, 2048};
 	MetadataChanges overlay;
 	auto append = [&](ObjectId object, bool partial) {
 		vector<BaseColumnSpec> columns {{0, LogicalType::VARCHAR}};
@@ -508,10 +920,10 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 			writer.WriteValue(partial ? 100 : 10);
 			writer.WriteNull();
 		}
-		BaseSegmentWriter writer(fs, manager, domain->root, {1, 1, object, 1, 1, 1}, columns);
+		BaseSegmentWriter writer(fs, manager, domain->root, {1, 1, object, 1, 1}, columns);
 		writer.Append(input);
 		auto prepared = writer.Finish();
-		BaseEntry entry {prepared.Reference(), {1, 1, 2}, partial ? 5ULL : 2ULL};
+		BaseEntry entry {prepared.Reference(), {1, 2}, partial ? 5ULL : 2ULL};
 		entry.columns = partial ? vector<uint32_t> {2} : vector<uint32_t> {1, 2};
 		entry.covered_input_version = partial ? 3 : 0;
 		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
@@ -538,7 +950,7 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	REQUIRE_THROWS(DecodeManifest(manifest));
 	rocksdb::WriteBatch batch;
 	if (delta_version) {
-		DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, 1, 2, 0, delta_version, 8, 9};
+		DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, 2, 0, delta_version, 8, 9};
 		Vector value(LogicalType::BIGINT);
 		FlatVector::Writer<int64_t>(value, 1).WriteValue(200);
 		auto page = EncodeColumnPage(value, 0, 1, allocator, 4096);
@@ -549,7 +961,7 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	if (mode == 6) {
 		const std::array<DeltaPosition, 1> positions {{{1, {8, 1}, 0}}};
 		for (uint32_t column = 0; column <= 2; ++column) {
-			DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, 1, column, 0, 4, 0, 0};
+			DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, column, 0, 4, 0, 0};
 			Vector value(LogicalType::BIGINT);
 			FlatVector::Writer<int64_t>(value, 1).WriteValue(column == 1 ? 22 : 900);
 			auto page = EncodeColumnPage(value, 0, 1, allocator, 4096);
@@ -565,11 +977,11 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	Reservation metadata(manager, domain->options.max_metadata_bytes);
 	StorageReadBatch output;
 	if (mode == 5) {
-		REQUIRE_THROWS(ReadData(snapshot, &overlay, table, 1, rowset, 0, 2, BOTH, false, output, metadata));
+		REQUIRE_THROWS(ReadData(snapshot, &overlay, table, 1, row_group, 0, 2, BOTH, false, output, metadata));
 		REQUIRE(output.data.size() == 0);
 		return;
 	}
-	ReadData(snapshot, &overlay, table, 1, rowset, 0, 2, BOTH, false, output, metadata);
+	ReadData(snapshot, &overlay, table, 1, row_group, 0, 2, BOTH, false, output, metadata);
 	REQUIRE(output.data.size() == (mode == 4 ? 1 : 2));
 	auto keys = output.data.data[0].Values<int64_t>();
 	auto values = output.data.data[1].Values<int64_t>();
@@ -601,7 +1013,7 @@ TEST_CASE("Storage zero column projections scan lifecycle across Base Delta and 
 		DataChunk input;
 		Rows(input, allocator, {{1, 10}, {2, std::nullopt}, {3, 30}});
 		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, storage);
-		REQUIRE(transaction->Rowset(table, 1).row_count == 0);
+		REQUIRE(transaction->RowGroup(table, 1).row_count == 0);
 		transaction->FinishStatement();
 		auto private_rows = transaction->Read(table, 1, 1, 0, 3, {});
 		REQUIRE(private_rows.data.ColumnCount() == 0);
@@ -611,7 +1023,7 @@ TEST_CASE("Storage zero column projections scan lifecycle across Base Delta and 
 		REQUIRE((storage == InsertStorage::BASE ? private_rows.metrics.base_ranges == 1
 		                                        : private_rows.metrics.delta_records > 0));
 		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
-		REQUIRE(empty_snapshot->Rowset(table, 1).row_count == 0);
+		REQUIRE(empty_snapshot->RowGroup(table, 1).row_count == 0);
 		auto before_delete = domain.CaptureSnapshot();
 		auto values = before_delete->Read(table, 1, 1, 0, 3, BOTH, true);
 		auto deleting = domain.Begin();
@@ -630,7 +1042,7 @@ TEST_CASE("Storage zero column projections scan lifecycle across Base Delta and 
 		REQUIRE(Commit(*deleting).state == CommitState::COMMITTED);
 		REQUIRE(before_delete->Read(table, 1, 1, 0, 3, {}).data.size() == 3);
 		auto after_delete = domain.CaptureSnapshot();
-		REQUIRE(after_delete->Rowset(table, 1).row_count == 3);
+		REQUIRE(after_delete->RowGroup(table, 1).row_count == 3);
 		auto rows = after_delete->Read(table, 1, 1, 0, 3, {});
 		REQUIRE(rows.data.size() == 2);
 		REQUIRE(rows.metrics.delta_decoded_pages == 0);
@@ -740,7 +1152,7 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 	}
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	REQUIRE(domain.Metrics().write_attempts == write_attempts);
-	REQUIRE(domain.CaptureSnapshot()->Rowset(table, 1).row_count == 1);
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 1);
 }
 
 TEST_CASE("Storage hot Delta reads bound overwrite decoding including private overlays and NULL",
@@ -956,7 +1368,7 @@ TEST_CASE("Storage deferred hot history retains one candidate and releases all r
 		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 	}
 	auto snapshot = domain.CaptureSnapshot();
-	snapshot->Rowset(table, 1);
+	snapshot->RowGroup(table, 1);
 	const auto baseline = manager.GetUsedMemory();
 	{
 		auto result = snapshot->Read(table, 1, 1, 0, 1, VALUE_ONLY);
@@ -984,13 +1396,13 @@ TEST_CASE("Storage statements hide pending chunks then share nullable column ove
 	DataChunk first;
 	Rows(first, allocator, {{1, 10}, {2, std::nullopt}});
 	transaction->Stage(table, 1, MutationKind::INSERT, first, BOTH);
-	REQUIRE(transaction->Rowset(table, 1).row_count == 0);
+	REQUIRE(transaction->RowGroup(table, 1).row_count == 0);
 	REQUIRE_FALSE(transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).has_value());
 	DataChunk second;
 	Rows(second, allocator, {{3, 30}});
 	transaction->Stage(table, 1, MutationKind::INSERT, second, BOTH);
 	transaction->FinishStatement();
-	REQUIRE(transaction->Rowset(table, 1).row_count == 3);
+	REQUIRE(transaction->RowGroup(table, 1).row_count == 3);
 	auto rows = transaction->Read(table, 1, 1, 0, 3, BOTH, true);
 	REQUIRE(rows.data.size() == 3);
 	REQUIRE(rows.data.GetValue(1, 1).IsNull());
@@ -1014,7 +1426,7 @@ TEST_CASE("Storage statements hide pending chunks then share nullable column ove
 	transaction->AbortStatement();
 	REQUIRE(transaction->Read(table, 1, 1, 0, 3, BOTH).data.size() == 3);
 	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
-	REQUIRE(old->Rowset(table, 1).row_count == 0);
+	REQUIRE(old->RowGroup(table, 1).row_count == 0);
 	auto current = domain.CaptureSnapshot();
 	auto result = current->Read(table, 1, 1, 0, 3, BOTH);
 	REQUIRE(result.data.GetValue(1, 1).GetValue<int64_t>() == 55);
@@ -1042,7 +1454,7 @@ TEST_CASE("Storage late duplicate chunks invalidate a transaction without publis
 	}
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	auto snapshot = domain.CaptureSnapshot();
-	REQUIRE(snapshot->Rowset(table, 1).row_count == 0);
+	REQUIRE(snapshot->RowGroup(table, 1).row_count == 0);
 	REQUIRE_FALSE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).has_value());
 }
 
@@ -1181,13 +1593,13 @@ TEST_CASE(
 	writer->Stage(second, 1, MutationKind::INSERT, input, BOTH);
 	writer->FinishStatement();
 	auto prepared = writer->PrepareCommit();
-	REQUIRE(domain.CaptureSnapshot()->Rowset(second, 1).row_count == 0);
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(second, 1).row_count == 0);
 	REQUIRE(writer->Commit(*prepared).state == CommitState::COMMITTED);
 	auto after = domain.CaptureSnapshot();
-	REQUIRE(after->Rowset(first, 1).row_count == 1);
-	REQUIRE(after->Rowset(first, 2).row_count == 1);
-	REQUIRE(after->Rowset(second, 1).row_count == 1);
-	REQUIRE(before->Rowset(first, 2).row_count == 0);
+	REQUIRE(after->RowGroup(first, 1).row_count == 1);
+	REQUIRE(after->RowGroup(first, 2).row_count == 1);
+	REQUIRE(after->RowGroup(second, 1).row_count == 1);
+	REQUIRE(before->RowGroup(first, 2).row_count == 0);
 	auto a = domain.Begin();
 	auto b = domain.Begin();
 	a->BeginStatement();
@@ -1259,7 +1671,7 @@ TEST_CASE("Storage private Base quota rejects the complete transaction and remov
 	REQUIRE_THROWS(transaction->FinishStatement());
 	REQUIRE_THROWS(transaction->PrepareCommit());
 	transaction->Rollback();
-	REQUIRE(domain.CaptureSnapshot()->Rowset(table, 1).row_count == 0);
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
 	bool empty = true;
 	REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"), [&](const string &, bool) { empty = false; }));
 	REQUIRE(empty);
@@ -1281,8 +1693,8 @@ TEST_CASE("Storage primary key uniqueness applies across every tablet in one log
 	REQUIRE_THROWS(transaction->PrepareCommit());
 	transaction->Rollback();
 	auto snapshot = domain.CaptureSnapshot();
-	REQUIRE(snapshot->Rowset(table, 1).row_count == 0);
-	REQUIRE(snapshot->Rowset(table, 2).row_count == 0);
+	REQUIRE(snapshot->RowGroup(table, 1).row_count == 0);
+	REQUIRE(snapshot->RowGroup(table, 2).row_count == 0);
 }
 
 TEST_CASE("Storage target key copies share the read metadata budget while value only scans remain available",

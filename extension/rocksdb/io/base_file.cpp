@@ -100,7 +100,7 @@ struct Page {
 };
 
 struct ColumnDirectory {
-	uint64_t rowgroup;
+	uint64_t batch_index;
 	uint32_t column_id;
 	uint8_t physical_type;
 	idx_t offset = 0;
@@ -111,7 +111,7 @@ struct ColumnDirectory {
 
 string SerializeDirectory(const ColumnDirectory &column) {
 	string result("YHBCOL01", 8);
-	UInt(result, 1, 2);
+	UInt(result, BASE_FORMAT_VERSION, 2);
 	UInt(result, 0, 2);
 	UInt(result, column.pages.size(), 4);
 	for (const auto &page : column.pages) {
@@ -183,7 +183,7 @@ struct BaseSegmentWriter::State {
 		        "Base schema exceeds its metadata budget");
 		CheckColumns(this->columns);
 		budget.Take(Add(1024, this->columns.size() * 256));
-		EncodeRowLocation({1, layout.rowset_id, layout.layout_epoch, 0});
+		EncodeRowLocation({1, layout.row_group_id, 0});
 		Add(layout.first_row, 0, UINT64_MAX - 1);
 		BaseFileRef reference {layout.catalog_id, layout.table_id, layout.object_id, layout.schema_version};
 		reference.file_size = 112;
@@ -198,7 +198,7 @@ struct BaseSegmentWriter::State {
 		owner->owned = true;
 		Require(owner->file->file_system.IsLocalFileSystem(), "Base durability currently requires a local filesystem");
 		string header("YHBASE01", 8);
-		UInt(header, 1, 2);
+		UInt(header, BASE_FORMAT_VERSION, 2);
 		UInt(header, 0, 2);
 		UInt(header, 64, 4);
 		for (auto id : {layout.catalog_id, layout.table_id, layout.object_id, layout.schema_version}) {
@@ -229,7 +229,7 @@ struct BaseSegmentWriter::State {
 	vector<ColumnDirectory> directories;
 	idx_t position = 0;
 	idx_t row_count = 0;
-	uint64_t rowgroup = 0;
+	uint64_t batch_index = 0;
 	bool failed = false;
 };
 
@@ -252,7 +252,7 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 		}
 		const auto next_rows = Add(s.row_count, input.size(), UINT64_MAX - 1);
 		Add(s.layout.first_row, next_rows, UINT64_MAX - 1);
-		const auto group = NextVersion(s.rowgroup);
+		const auto group = NextVersion(s.batch_index);
 		for (idx_t i = 0; i < s.columns.size(); ++i) {
 			s.budget.Take(1024);
 			ColumnDirectory directory {group, s.columns[i].column_id, StoragePhysicalType(s.columns[i].type)};
@@ -271,7 +271,7 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 			s.directories.push_back(std::move(directory));
 		}
 		s.row_count = next_rows;
-		s.rowgroup = group;
+		s.batch_index = group;
 	} catch (...) {
 		s.failed = true;
 		throw;
@@ -283,7 +283,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 	auto &s = *state;
 	try {
 		std::sort(s.directories.begin(), s.directories.end(), [](const ColumnDirectory &a, const ColumnDirectory &b) {
-			return std::tie(a.rowgroup, a.column_id) < std::tie(b.rowgroup, b.column_id);
+			return std::tie(a.batch_index, a.column_id) < std::tie(b.batch_index, b.column_id);
 		});
 		for (auto &directory : s.directories) {
 			auto bytes = SerializeDirectory(directory);
@@ -293,13 +293,12 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 			s.Write(bytes);
 		}
 		string root("YHBDIR01", 8);
-		UInt(root, 1, 2);
+		UInt(root, BASE_FORMAT_VERSION, 2);
 		UInt(root, 0, 2);
 		UInt(root, s.directories.size(), 4);
 		for (const auto &directory : s.directories) {
-			UInt(root, s.layout.rowset_id, 8);
-			UInt(root, s.layout.layout_epoch, 8);
-			UInt(root, directory.rowgroup, 8);
+			UInt(root, s.layout.row_group_id, 8);
+			UInt(root, directory.batch_index, 8);
 			UInt(root, directory.column_id, 4);
 			UInt(root, directory.physical_type, 1);
 			UInt(root, 0, 3);
@@ -314,7 +313,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 		string trailer;
 		UInt(trailer, root_offset, 8);
 		UInt(trailer, root.size(), 8);
-		UInt(trailer, 1, 2);
+		UInt(trailer, BASE_FORMAT_VERSION, 2);
 		UInt(trailer, 0, 2);
 		UInt(trailer, 32, 4);
 		trailer.append("YHBFEND1", 8);
@@ -348,7 +347,7 @@ struct BaseSegmentReader::State {
 		        "Base projection exceeds its metadata budget");
 		CheckColumns(this->projection);
 		EncodeBaseFileRef(this->reference);
-		EncodeRowLocation({1, scope.rowset_id, scope.layout_epoch, 0});
+		EncodeRowLocation({1, scope.row_group_id, 0});
 		const auto row_end = Add(scope.first_row, scope.row_count, UINT64_MAX - 1);
 		budget.Take(Add(1024, this->projection.size() * 256));
 		file = fs.OpenFile(fs.JoinPath(root, this->reference.relative_locator), FileFlags::FILE_FLAGS_READ);
@@ -370,7 +369,8 @@ struct BaseSegmentReader::State {
 		Cursor trailer(trailer_bytes);
 		const auto root_offset = trailer.UInt(8);
 		const auto root_length = trailer.UInt(8);
-		Require(trailer.UInt(2) == 1 && trailer.UInt(2) == 0 && trailer.UInt(4) == 32 && trailer.Take(8) == "YHBFEND1",
+		Require(trailer.UInt(2) == BASE_FORMAT_VERSION && trailer.UInt(2) == 0 && trailer.UInt(4) == 32 &&
+		            trailer.Take(8) == "YHBFEND1",
 		        "Invalid Base trailer format");
 		Range(root_offset, root_length, end);
 		Require(root_length >= 16 && root_offset + root_length == end, "Invalid Base footer range");
@@ -379,24 +379,22 @@ struct BaseSegmentReader::State {
 		Cursor cursor(root_bytes);
 		cursor.Header("YHBDIR01");
 		const auto count = cursor.UInt(4);
-		Require(count == (root_length - 16) / 88 && (root_length - 16) % 88 == 0, "Invalid Base footer item count");
+		Require(count == (root_length - 16) / 80 && (root_length - 16) % 80 == 0, "Invalid Base footer item count");
 		Require((count == 0) == (scope.row_count == 0), "Base empty-file manifest mismatch");
 		columns.resize(this->projection.size());
 		vector<std::pair<idx_t, idx_t>> directory_ranges;
-		std::tuple<uint64_t, uint64_t, uint64_t, uint32_t> previous {};
+		std::tuple<uint64_t, uint64_t, uint32_t> previous {};
 		idx_t payload_end = root_offset;
 		for (idx_t i = 0; i < count; ++i) {
 			budget.Take(1024);
-			const auto rowset = cursor.UInt(8);
-			const auto layout = cursor.UInt(8);
+			const auto row_group = cursor.UInt(8);
 			const auto group = cursor.UInt(8);
 			const auto column = uint32_t(cursor.UInt(4));
 			const auto physical_type = uint8_t(cursor.UInt(1));
 			StorageLogicalType(physical_type);
-			const auto coordinate = std::make_tuple(rowset, layout, group, column);
-			Require(rowset == scope.rowset_id && layout == scope.layout_epoch && group > 0 && group != UINT64_MAX &&
-			            column != UINT32_MAX && (column != 0 || physical_type == 4) &&
-			            (i == 0 || previous < coordinate) && cursor.UInt(3) == 0,
+			const auto coordinate = std::make_tuple(row_group, group, column);
+			Require(row_group == scope.row_group_id && group > 0 && group != UINT64_MAX && column != UINT32_MAX &&
+			            (column != 0 || physical_type == 4) && (i == 0 || previous < coordinate) && cursor.UInt(3) == 0,
 			        "Invalid Base footer coordinate or ordering");
 			previous = coordinate;
 			const auto offset = cursor.UInt(8);

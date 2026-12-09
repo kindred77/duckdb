@@ -12,6 +12,25 @@ inline string RetiredBasePrefix(CatalogId catalog) {
 inline string RetiredBaseKey(CatalogId catalog, ObjectId object) {
 	return RetiredBasePrefix(catalog) + Number(object);
 }
+inline string DroppedTablePrefix(CatalogId catalog) {
+	return Key(KeyDomain::CATALOG, catalog) + 'D';
+}
+inline string DroppedTableKey(CatalogId catalog, TableId table) {
+	return DroppedTablePrefix(catalog) + Number(table);
+}
+inline string EncodeDroppedTable(CommitVersion version) {
+	string bytes("YHDT\0\1", 6);
+	UInt(bytes, version);
+	return bytes;
+}
+inline CommitVersion DecodeDroppedTable(std::string_view bytes) {
+	Reader reader(bytes);
+	reader.ReadHeader("YHDT", 1);
+	const auto version = reader.Get(8);
+	reader.End();
+	Require(version > 0 && version != UINT64_MAX, "Invalid dropped table version");
+	return version;
+}
 struct RetiredBase {
 	BaseFileRef reference;
 	TabletId tablet;
@@ -19,11 +38,10 @@ struct RetiredBase {
 	CommitVersion version;
 };
 inline string EncodeRetiredBase(const RetiredBase &entry) {
-	string bytes("YHRT\0\1", 6);
+	string bytes("YHRT\0\2", 6);
 	UInt(bytes, entry.version);
 	UInt(bytes, entry.tablet);
-	for (auto value : {entry.scope.rowset_id, entry.scope.layout_epoch, uint64_t(entry.scope.row_count),
-	                   uint64_t(entry.scope.first_row)}) {
+	for (auto value : {entry.scope.row_group_id, uint64_t(entry.scope.row_count), uint64_t(entry.scope.first_row)}) {
 		UInt(bytes, value);
 	}
 	const auto reference = EncodeBaseFileRef(entry.reference);
@@ -33,15 +51,14 @@ inline string EncodeRetiredBase(const RetiredBase &entry) {
 }
 inline RetiredBase DecodeRetiredBase(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHRT");
+	reader.ReadHeader("YHRT", 2);
 	const auto version = reader.Get(8);
 	const auto tablet = reader.Get(8);
-	const BaseReadScope scope {reader.Get(8), reader.Get(8), reader.Get(8), reader.Get(8)};
+	const BaseReadScope scope {reader.Get(8), reader.Get(8), reader.Get(8)};
 	const auto reference = DecodeBaseFileRef(reader.Take(reader.Get(4)));
 	reader.End();
-	Require(version > 0 && version != UINT64_MAX && tablet > 0 && tablet != UINT64_MAX && scope.rowset_id > 0 &&
-	            scope.rowset_id != UINT64_MAX && scope.layout_epoch > 0 && scope.layout_epoch != UINT64_MAX &&
-	            scope.row_count <= UINT64_MAX - scope.first_row,
+	Require(version > 0 && version != UINT64_MAX && tablet > 0 && tablet != UINT64_MAX && scope.row_group_id > 0 &&
+	            scope.row_group_id != UINT64_MAX && scope.row_count <= UINT64_MAX - scope.first_row,
 	        "Invalid retired Base identity");
 	return {reference, tablet, scope, version};
 }

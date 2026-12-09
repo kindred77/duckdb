@@ -1,0 +1,48 @@
+# name: test/sql/rocksdb/rowgroups.test
+# description: Multiple stable rowgroups share a native scan and SQL mutation path
+# group: [rocksdb]
+
+require rocksdb
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_rowgroups' AS r (TYPE rocksdb)
+
+statement ok
+CREATE TABLE r.main.t(k BIGINT PRIMARY KEY, v BIGINT)
+
+loop i 0 33
+
+statement ok
+INSERT INTO r.main.t SELECT k, k FROM range(${i} * 2048, (${i} + 1) * 2048) x(k)
+
+endloop
+
+query III
+SELECT count(*), count(DISTINCT k), sum(v) FROM r.main.t
+----
+67584	67584	2283764736
+
+statement ok
+UPDATE r.main.t SET v = -1 WHERE k IN (0, 65536)
+
+query II rowsort
+SELECT k, v FROM r.main.t WHERE k IN (0, 65536)
+----
+0	-1
+65536	-1
+
+statement ok
+DELETE FROM r.main.t WHERE k IN (0, 65536)
+
+statement ok
+INSERT INTO r.main.t VALUES (0, 100), (65536, 200)
+
+query III
+SELECT count(*), count(DISTINCT k), sum(v) FROM r.main.t
+----
+67584	67584	2283699500
+
+statement ok
+DETACH r

@@ -1,0 +1,199 @@
+{
+  "date": "2026-12-09",
+  "status": "P0-1 stable rowgroup topology slice verified on Windows; S6 and P0/P1 remain active",
+  "base_commit": "7fb862a957bba4596d31024c3eed91d5c4bd3c52",
+  "platform": "Windows native MSVC Release",
+  "source_sha256": {
+    "extension/rocksdb/README.md": "ba126f2081e51990e0662f0bbde5933343fa93c5405471a56611a8baa763103f",
+    "extension/rocksdb/execution/rocks_scan.cpp": "03f2e7b5b26120ed01c431c9c57e1ab20fb165717234ecfd5d19abdb819f03df",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "5a6f0113cfaa5b9722018c94f64404c6594260d7aafe2a861bc0ea898e1477fd",
+    "extension/rocksdb/include/duckdb/rocksdb/delta_store.hpp": "a304b53e209778ef837220a1cd16c04578d5c4784855caebfd407cf8006eb465",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "138b421c3f7fc7db4fb2f128ba0a8a4c9f5de8362224ddc4e055cdc4370c7aab",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "acb2e9ce1a48f5e37729523c53abf8a67a87190986e0cf3bfbdb73cf120ba0ec",
+    "extension/rocksdb/io/base_file.cpp": "687d6d62a72610bf4d0ba22d58f6696bfdfd3e1173151406ea810fa274f2d59a",
+    "extension/rocksdb/storage/delta_store.cpp": "b95f2f4661cac050b85ee9eb350e860fe6272e94efdf1398661bffaeab084b0b",
+    "extension/rocksdb/storage/dropped_table_reclamation.hpp": "04fbbbb1a9a01fe91fd7b8dc606eb07abf9c5ca31b80c001ef88b9d550ff0aff",
+    "extension/rocksdb/storage/manifest_retirement.hpp": "f4cd38063e7f6d8ed5873052c7536a198a4e384baa12e8fbd58738e9fc77ea62",
+    "extension/rocksdb/storage/prepared_batch.hpp": "44d23efedba5839b93958427018568cc07b8759a5ef856809d998059b8d64d77",
+    "extension/rocksdb/storage/reclamation.hpp": "3b491329d859a89d46d569866a23dc0ec3701f8d22ce6ea4e82e5df157cf5982",
+    "extension/rocksdb/storage/storage_contracts.cpp": "71ddc5384199cd2fc7b47adce4bb6190a517435caa99f67a1c2eba1157b1acb1",
+    "extension/rocksdb/storage/storage_data.cpp": "9a39972d423124d2199d1ba8fd90327c1f3ab79f40100d20ef047a1f0d2154e1",
+    "extension/rocksdb/storage/storage_domain.cpp": "143705ea24235dd6c90f4310bc09828dfe93d65dce4a83e630253d092f417c72",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "9bcb8f13052d796e51c45ae1eb10ffa5f5704d1d90da7ff995486b303b0e79d9",
+    "test/rocksdb/test_base_file.cpp": "eacc7c7efe6bf0e5e7fe2e7ca674c84dd9d0309c0f817a4c554a248ed674f7d8",
+    "test/rocksdb/test_delta_records.cpp": "f9cb5c351cc15de65913e489001a1826598ae946072f19337a45336b7c865c0e",
+    "test/rocksdb/test_delta_transaction.cpp": "7c242e0318dbad2e862803ca89061cf8e64f5aa5b8cf1002ae1f5e1f1edf671c",
+    "test/rocksdb/test_directory_sync.cpp": "0081c7ba1671ea580216be9fc95e8488173ba805a47ad36b4f63d1aff873c837",
+    "test/rocksdb/test_dml_identity.cpp": "8bf0ad034a56def0ec0edba7b428ec86314b2ccc5358ac836adedfed6e9ae8a3",
+    "test/rocksdb/test_domain_metadata.cpp": "2b70fb505ace5ef99e82e1dfc2299001500bc82824729698ca1333c8764c6f57",
+    "test/rocksdb/test_storage_contracts.cpp": "cbccffdea4ec3c170be59375f2a1531e285cf958870d54cc5df01910fdbaa734",
+    "test/rocksdb/test_wal_faults.cpp": "3ffca8724d9bda816813fd691937498c8ceec66ada4c1d27b91f4027309013fb",
+    "test/sql/rocksdb/ddl.test": "3b6793ad84bfe0e36fe42715c8c0233499239123b2e8446cc287752f771e8832",
+    "test/sql/rocksdb/rowgroups.test": "c7a36c34413153836f57ddde9334e40c02fbd89c8d0d004d7a459aa122edc54a"
+  },
+  "binary_sha256": {
+    "duckdb.exe": "2ebb60306934ca3c5640d61e63de6f46d748e0947473b65bfd2ac6cd4b5a4fb2",
+    "extension/rocksdb/rocksdb.duckdb_extension": "a4607e0580704047ba9b78e803ce4e26b3b747d2d8c6b67640d7b3053cfcb9b0",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "80fabfeaf10d7b071429765aa38051e1e796edbfacb81607441958fc335ec32f",
+    "test/extension/yihudb_program_tests.duckdb_extension": "b86833a447117dfb1bed0836cadf8333ed97e88820c76aa7f691e86cbfe8aa0b"
+  },
+  "runs": {
+    "p0-rowgroups-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_rowgroups]"
+      ],
+      "exit_code": 1,
+      "summary": "0 pass, 1 fail with Base/Delta sections both 1 != 1"
+    },
+    "p0-rowgroups-contract-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_rowgroups]",
+        "[rocks_contracts]",
+        "[rocks_base]",
+        "[rocks_metadata]",
+        "[rocks_compaction_publish]"
+      ],
+      "exit_code": 1,
+      "summary": "17 pass, 9 fail; format synchronization and fixture offsets"
+    },
+    "p0-rowgroups-contract-controls-v2": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_rowgroups]",
+        "[rocks_contracts]",
+        "[rocks_base]",
+        "[rocks_metadata]"
+      ],
+      "exit_code": 0,
+      "summary": "26 pass, 0 skip"
+    },
+    "p0-rowgroups-boundaries-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_rowgroups]",
+        "test/sql/rocksdb/rowgroups.test",
+        "[rocks_compaction]",
+        "[rocks_reclamation]",
+        "[rocks_drop_reclamation]",
+        "[rocks_wal_fault]"
+      ],
+      "exit_code": 0,
+      "summary": "18 pass, 0 skip, 5s"
+    },
+    "p0-rowgroups-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_rowgroups]",
+        "[rocks_catalog_format]",
+        "[rocks_contracts]",
+        "[rocks_base]",
+        "[rocks_chunk]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_metadata]",
+        "[rocks_metadata_scale]",
+        "[rocks_catalog_names]",
+        "[rocks_compaction]",
+        "[rocks_reclamation]",
+        "[rocks_drop_reclamation]",
+        "[rocks_wal_fault]",
+        "[rocks_catalog]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "[rocks_dml_identity]",
+        "test/sql/rocksdb/attach.test",
+        "test/sql/rocksdb/ddl.test",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "summary": "98 pass, 0 skip, 49s"
+    },
+    "p0-rowgroups-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 71.26334520010278
+    },
+    "p0-rowgroups-contract-build-v3": {
+      "exit_code": 0,
+      "elapsed_seconds": 25.17363420012407
+    },
+    "p0-rowgroups-formatted-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 40.31644279998727
+    }
+  },
+  "limitations": [
+    "No position-changing rewrite API or tablet split implemented",
+    "No sanitizer, Linux, distributed or hardware power-loss validation",
+    "Unpublished/UNKNOWN orphan proof, maintenance resources/debt/backpressure and real process recovery remain open",
+    "P1 parallel scan/performance/final integration review remain open",
+    "Existing unfinished DROP work was adapted into this source slice; DROP/GC controls pass but orphan completeness is not claimed"
+  ],
+  "post_combination_lookup_cleanup": {
+    "source_sha256": {
+      "extension/rocksdb/storage/storage_domain.cpp": "5e5bd6f619648d3f54ae827b148ef18aaa8c36a9c16b5c82980a4a3a6d2950e4"
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.183191600022838
+    },
+    "test": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_rowgroups]",
+        "[rocks_native_transaction]",
+        "[rocks_primary_lookup]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    },
+    "summary": "9 pass, 0 skip, 1s; table/tablet validation replaces initial group=1 loading",
+    "binary_sha256": {
+      "extension/rocksdb/rocksdb.duckdb_extension": "95808e5f8a50ecbba8aaa0fb04359f465292bb9abaf6ead0811bfe5d32addff2",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "84e334d99ad98225455e97c3637e9cfe544c6524c230791d44a5081a02c5ff08"
+    }
+  }
+}

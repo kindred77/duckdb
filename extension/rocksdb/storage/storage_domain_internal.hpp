@@ -48,9 +48,9 @@ using Reservation = StorageReservation;
 inline string Key(KeyDomain domain, CatalogId catalog, TableId table = 0, TabletId tablet = 0) {
 	return EncodeNamespace({domain, catalog, table, tablet});
 }
-inline string RowsetKey(CatalogId catalog, TableId table, TabletId tablet, RowsetId rowset) {
-	auto result = Key(KeyDomain::ROWSET_INDEX, catalog, table, tablet);
-	UInt(result, rowset);
+inline string RowGroupKey(CatalogId catalog, TableId table, TabletId tablet, RowGroupId row_group) {
+	auto result = Key(KeyDomain::ROW_GROUP_INDEX, catalog, table, tablet);
+	UInt(result, row_group);
 	return result;
 }
 inline string TaggedKey(KeyDomain domain, CatalogId catalog, char tag, uint64_t id = 0) {
@@ -119,7 +119,7 @@ inline idx_t TableMetadataCost(idx_t record_bytes, idx_t columns, idx_t tablets,
 }
 inline idx_t TableMetadataCost(std::string_view bytes, idx_t limit) {
 	Reader header(bytes);
-	header.ReadHeader("YHT1");
+	header.ReadHeader("YHT1", 1);
 	header.Get(8);
 	header.Get(8);
 	header.Get(8);
@@ -131,7 +131,7 @@ inline idx_t TableMetadataCost(std::string_view bytes, idx_t limit) {
 }
 inline StorageTableInfo DecodeTable(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHT1");
+	reader.ReadHeader("YHT1", 1);
 	StorageTableInfo result;
 	result.table_id = reader.Get(8);
 	result.schema_version = reader.Get(8);
@@ -158,23 +158,26 @@ inline StorageTableInfo DecodeTable(std::string_view bytes) {
 	ValidateDefinition(result.definition);
 	return result;
 }
-inline string EncodeRowset(const StorageRowsetInfo &rowset) {
-	Require(rowset.rowset_id > 0 && rowset.rowset_id != UINT64_MAX && rowset.layout_epoch > 0 &&
-	            rowset.layout_epoch != UINT64_MAX && rowset.row_count != UINT64_MAX && rowset.delta_rows_per_range > 0,
-	        "Invalid storage rowset coordinates");
-	string output("YHR1\0\1", 6);
-	UInt(output, rowset.rowset_id);
-	UInt(output, rowset.layout_epoch);
-	UInt(output, rowset.row_count);
-	UInt(output, rowset.delta_rows_per_range, 4);
+inline string EncodeRowGroup(const StorageRowGroupInfo &row_group) {
+	Require(row_group.row_group_id > 0 && row_group.row_group_id != UINT64_MAX && row_group.row_count != UINT64_MAX &&
+	            row_group.delta_rows_per_range > 0,
+	        "Invalid storage row_group coordinates");
+	string output("YHR1\0\2", 6);
+	UInt(output, row_group.row_group_id);
+	UInt(output, row_group.row_count);
+	UInt(output, row_group.delta_rows_per_range, 4);
+	UInt(output, row_group.sealed, 1);
 	return output;
 }
-inline StorageRowsetInfo DecodeRowset(std::string_view bytes) {
+inline StorageRowGroupInfo DecodeRowGroup(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHR1");
-	StorageRowsetInfo result {reader.Get(8), reader.Get(8), reader.Get(8), uint32_t(reader.Get(4))};
+	reader.ReadHeader("YHR1", 2);
+	StorageRowGroupInfo result {reader.Get(8), reader.Get(8), uint32_t(reader.Get(4))};
+	const auto sealed = reader.Get(1);
+	Require(sealed <= 1, "Invalid rowgroup state");
+	result.sealed = sealed != 0;
 	reader.End();
-	EncodeRowset(result);
+	EncodeRowGroup(result);
 	return result;
 }
 
@@ -199,13 +202,13 @@ inline idx_t BaseScratchBytes(const vector<BaseEntry> &entries, idx_t limit) {
 	return bytes;
 }
 inline string EncodeManifest(const vector<BaseEntry> &entries) {
-	string output("YHM1\0\2", 6);
+	string output("YHM1\0\3", 6);
 	UInt(output, entries.size(), 4);
 	for (const auto &entry : entries) {
 		const auto ref = EncodeBaseFileRef(entry.reference);
 		UInt(output, ref.size(), 4);
 		output.append(ref);
-		for (auto coordinate : {entry.scope.rowset_id, entry.scope.layout_epoch, uint64_t(entry.scope.row_count),
+		for (auto coordinate : {entry.scope.row_group_id, uint64_t(entry.scope.row_count),
 		                        uint64_t(entry.scope.first_row), entry.commit_version}) {
 			UInt(output, coordinate);
 		}
@@ -225,7 +228,7 @@ inline string EncodeManifest(const vector<BaseEntry> &entries) {
 }
 inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHM1", 2);
+	reader.ReadHeader("YHM1", 3);
 	const auto count = reader.Get(4);
 	Require(count <= bytes.size() / 64, "Invalid Base manifest count");
 	vector<BaseEntry> result;
@@ -233,7 +236,7 @@ inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 		BaseEntry entry;
 		const auto length = reader.Get(4);
 		entry.reference = DecodeBaseFileRef(reader.Take(length));
-		entry.scope = {reader.Get(8), reader.Get(8), reader.Get(8), reader.Get(8)};
+		entry.scope = {reader.Get(8), reader.Get(8), reader.Get(8)};
 		entry.commit_version = reader.Get(8);
 		entry.statement_ordinal = uint32_t(reader.Get(4));
 		entry.piece_ordinal = uint32_t(reader.Get(4));
@@ -257,13 +260,13 @@ inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 	reader.End();
 	return result;
 }
-inline string ManifestKey(CatalogId catalog, TableId table, TabletId tablet, RowsetId rowset) {
+inline string ManifestKey(CatalogId catalog, TableId table, TabletId tablet, RowGroupId row_group) {
 	auto key = Key(KeyDomain::MANIFEST, catalog, table, tablet);
-	UInt(key, rowset);
+	UInt(key, row_group);
 	return key;
 }
-inline string ManifestGenerationKey(CatalogId catalog, TableId table, TabletId tablet, RowsetId rowset) {
-	return ManifestKey(catalog, table, tablet, rowset) + 'G';
+inline string ManifestGenerationKey(CatalogId catalog, TableId table, TabletId tablet, RowGroupId row_group) {
+	return ManifestKey(catalog, table, tablet, row_group) + 'G';
 }
 
 struct NativeLockDeleter {
@@ -282,13 +285,14 @@ struct DomainCore {
 		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
 		            options.max_record_bytes >= 40 && options.max_record_bytes <= idx_t(INT32_MAX) &&
 		            options.native_cache_bytes > 0 && options.native_write_buffer_bytes > 0 &&
-		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0,
+		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0 &&
+		            options.rowgroup_max_rows > 0 && options.rowgroup_max_rows < UINT64_MAX,
 		        "Invalid storage domain resource options");
 		const auto native_bytes = Add(Add(options.native_cache_bytes, options.native_write_buffer_bytes, UINT64_MAX),
 		                              options.native_headroom_bytes, UINT64_MAX);
 		native_reservation = make_uniq<Reservation>(manager, native_bytes);
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\2", 6);
+		string identity("YHC1\0\3", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -428,6 +432,7 @@ struct DomainCore {
 	mutable std::mutex gate;
 	std::mutex reclamation_gate;
 	ObjectId next_reclaim_object = 0;
+	TableId next_dropped_table = 0;
 	bool recovery = false;
 	uint64_t write_attempts = 0;
 	uint64_t transaction_high = 0;
@@ -440,7 +445,7 @@ struct DomainCore {
 	std::multiset<CommitVersion> snapshot_horizons;
 };
 
-using RowsetCoordinate = std::tuple<TableId, TabletId, RowsetId>;
+using RowGroupCoordinate = std::tuple<TableId, TabletId, RowGroupId>;
 
 struct SnapshotCore {
 	explicit SnapshotCore(shared_ptr<DomainCore> domain)
@@ -522,25 +527,25 @@ struct SnapshotCore {
 			throw;
 		}
 	}
-	StorageRowsetInfo Rowset(TableId table_id, TabletId tablet, RowsetId rowset_id) const {
+	StorageRowGroupInfo RowGroup(TableId table_id, TabletId tablet, RowGroupId row_group_id) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
 		const auto table = Table(table_id);
 		Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), tablet) !=
 		                table.definition.tablets.end() &&
-		            rowset_id == 1,
-		        "Storage rowset does not exist in this snapshot");
-		const RowsetCoordinate coordinate {table_id, tablet, rowset_id};
-		auto found = rowsets.find(coordinate);
-		if (found != rowsets.end()) {
+		            row_group_id > 0 && row_group_id != UINT64_MAX,
+		        "Storage row_group does not exist in this snapshot");
+		const RowGroupCoordinate coordinate {table_id, tablet, row_group_id};
+		auto found = row_groups.find(coordinate);
+		if (found != row_groups.end()) {
 			return found->second;
 		}
 		const auto before = metadata.used;
 		try {
 			metadata.Take(256);
-			const auto rowset =
-			    DecodeRowset(domain->GetRequired(Reads(), RowsetKey(domain->catalog, table_id, tablet, rowset_id)));
-			Require(rowset.rowset_id == rowset_id, "Storage rowset key mismatch");
-			const auto manifest = domain->Get(Reads(), ManifestKey(domain->catalog, table_id, tablet, rowset_id));
+			const auto row_group = DecodeRowGroup(
+			    domain->GetRequired(Reads(), RowGroupKey(domain->catalog, table_id, tablet, row_group_id)));
+			Require(row_group.row_group_id == row_group_id, "Storage row_group key mismatch");
+			const auto manifest = domain->Get(Reads(), ManifestKey(domain->catalog, table_id, tablet, row_group_id));
 			vector<BaseEntry> entries;
 			if (manifest) {
 				Require(manifest->size() <= metadata.bytes / 9, "Storage manifest metadata exceeds budget");
@@ -554,12 +559,11 @@ struct SnapshotCore {
 					}
 					Require(entry.reference.catalog_id == domain->catalog && entry.reference.table_id == table_id &&
 					            entry.reference.schema_version <= table.schema_version &&
-					            entry.scope.rowset_id == rowset.rowset_id &&
-					            entry.scope.layout_epoch == rowset.layout_epoch &&
-					            entry.scope.first_row <= rowset.row_count &&
-					            entry.scope.row_count <= rowset.row_count - entry.scope.first_row &&
+					            entry.scope.row_group_id == row_group.row_group_id &&
+					            entry.scope.first_row <= row_group.row_count &&
+					            entry.scope.row_count <= row_group.row_count - entry.scope.first_row &&
 					            entry.commit_version <= descriptor.commit_version,
-					        "Base manifest does not match rowset snapshot");
+					        "Base manifest does not match row_group snapshot");
 					auto file = domain->fs.OpenFile(domain->fs.JoinPath(domain->root, entry.reference.relative_locator),
 					                                FileFlags::FILE_FLAGS_READ);
 					Require(file->GetFileSize() == entry.reference.file_size,
@@ -575,25 +579,27 @@ struct SnapshotCore {
 			}
 			bases.emplace(coordinate, std::move(entries));
 			try {
-				rowsets.emplace(coordinate, rowset);
+				row_groups.emplace(coordinate, row_group);
 			} catch (...) {
 				bases.erase(coordinate);
 				throw;
 			}
-			return rowset;
+			return row_group;
 		} catch (...) {
 			metadata.used = before;
 			throw;
 		}
 	}
-	vector<BaseEntry> Bases(const RowsetCoordinate &coordinate, optional_ptr<Reservation> copy_budget = nullptr) const {
+	vector<BaseEntry> Bases(const RowGroupCoordinate &coordinate,
+	                        optional_ptr<Reservation> copy_budget = nullptr) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
 		const auto table = std::get<0>(coordinate);
 		// A table created by the caller's private transaction has no committed manifest.
-		if (!domain->Get(Reads(), Key(KeyDomain::TABLE_METADATA, domain->catalog, table))) {
+		if (!domain->Get(Reads(),
+		                 RowGroupKey(domain->catalog, table, std::get<1>(coordinate), std::get<2>(coordinate)))) {
 			return {};
 		}
-		Rowset(table, std::get<1>(coordinate), std::get<2>(coordinate));
+		RowGroup(table, std::get<1>(coordinate), std::get<2>(coordinate));
 		if (copy_budget) {
 			const auto bytes = BaseScratchBytes(bases.at(coordinate), domain->options.max_transaction_bytes);
 			copy_budget->Resize(MaxValue(copy_budget->bytes, bytes));
@@ -606,18 +612,17 @@ struct SnapshotCore {
 	SnapshotDescriptor descriptor;
 	mutable std::recursive_mutex metadata_gate;
 	mutable std::map<TableId, StorageTableInfo> tables;
-	mutable std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
-	mutable std::map<RowsetCoordinate, vector<BaseEntry>> bases;
+	mutable std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
+	mutable std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
 };
 
 struct MetadataChanges {
 	struct Compaction {
-		LayoutEpoch layout;
 		vector<string> absorbed;
 	};
 	bool schema_changed = false;
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
-	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
+	std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
 	std::map<ObjectId, std::optional<string>> catalog;
 	std::map<string, std::optional<ObjectId>> catalog_names;
 	struct Delta {
@@ -627,10 +632,10 @@ struct MetadataChanges {
 	std::map<string, shared_ptr<const Delta>> deltas;
 	std::map<string, std::optional<RowTarget>> primary;
 	std::set<string> statement_targets;
-	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
-	std::map<RowsetCoordinate, Compaction> compactions;
+	std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
+	std::map<RowGroupCoordinate, Compaction> compactions;
 	bool Empty() const {
-		return tables.empty() && rowsets.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
+		return tables.empty() && row_groups.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
 		       primary.empty() && bases.empty() && compactions.empty();
 	}
 	void Merge(MetadataChanges &other) {
@@ -638,8 +643,8 @@ struct MetadataChanges {
 		for (auto &entry : other.tables) {
 			tables.insert_or_assign(entry.first, std::move(entry.second));
 		}
-		for (auto &entry : other.rowsets) {
-			rowsets.insert_or_assign(entry.first, entry.second);
+		for (auto &entry : other.row_groups) {
+			row_groups.insert_or_assign(entry.first, entry.second);
 		}
 		for (auto &entry : other.catalog) {
 			catalog.insert_or_assign(entry.first, std::move(entry.second));
@@ -661,7 +666,7 @@ struct MetadataChanges {
 		}
 		for (auto &entry : other.compactions) {
 			Require(compactions.emplace(entry.first, std::move(entry.second)).second,
-			        "Duplicate compaction rowset in a transaction");
+			        "Duplicate compaction row_group in a transaction");
 		}
 		other = {};
 	}
@@ -673,6 +678,10 @@ struct TransactionCore {
 	}
 	void CheckActive() const {
 		Require(!invalid && !closed && !prepared, "Storage transaction is invalid, closed or prepared");
+	}
+	bool IsDropped(TableId table) const {
+		const auto entry = finished.tables.find(table);
+		return entry != finished.tables.end() && !entry->second;
 	}
 	void CheckStatement() const {
 		CheckActive();
@@ -712,17 +721,18 @@ struct TransactionCore {
 		}
 		return snapshot->Table(id);
 	}
-	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset, bool include_pending = false) const {
+	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group,
+	                             bool include_pending = false) const {
 		Table(table, include_pending);
-		const RowsetCoordinate coordinate {table, tablet, rowset};
+		const RowGroupCoordinate coordinate {table, tablet, row_group};
 		if (include_pending) {
-			auto found = pending.rowsets.find(coordinate);
-			if (found != pending.rowsets.end()) {
+			auto found = pending.row_groups.find(coordinate);
+			if (found != pending.row_groups.end()) {
 				return found->second;
 			}
 		}
-		auto found = finished.rowsets.find(coordinate);
-		return found != finished.rowsets.end() ? found->second : snapshot->Rowset(table, tablet, rowset);
+		auto found = finished.row_groups.find(coordinate);
+		return found != finished.row_groups.end() ? found->second : snapshot->RowGroup(table, tablet, row_group);
 	}
 	shared_ptr<SnapshotCore> snapshot;
 	mutable std::recursive_mutex operation_gate;
@@ -750,11 +760,11 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 void StageData(TransactionCore &transaction, TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
                std::span<const uint32_t> columns, std::span<const RowTarget> targets, InsertStorage storage);
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
-              TabletId tablet, const StorageRowsetInfo &rowset, idx_t first, idx_t count,
+              TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical = false);
-void StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowsetId rowset, idx_t first,
-                         idx_t count, std::span<const uint32_t> columns);
+void StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
+                         idx_t first, idx_t count, std::span<const uint32_t> columns);
 
 } // namespace domain_detail
 } // namespace rocks_storage

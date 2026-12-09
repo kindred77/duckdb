@@ -74,7 +74,7 @@ uint8_t DomainScope(KeyDomain domain) {
 	case KeyDomain::DELTA:
 	case KeyDomain::DELETE:
 	case KeyDomain::MANIFEST:
-	case KeyDomain::ROWSET_INDEX:
+	case KeyDomain::ROW_GROUP_INDEX:
 		return 2;
 	}
 	throw std::invalid_argument("unknown storage key domain");
@@ -105,8 +105,7 @@ void Identity(const RowIdentity &value) {
 }
 void Location(const RowLocation &value) {
 	Id(value.tablet_id);
-	Id(value.rowset_id);
-	Id(value.layout_epoch);
+	Id(value.row_group_id);
 	Version(value.ordinal);
 }
 void Snapshot(const SnapshotDescriptor &value) {
@@ -126,25 +125,22 @@ std::string Successor(std::string value) {
 	}
 	throw std::invalid_argument("storage prefix has no finite successor");
 }
-void DeltaCoordinates(const KeyNamespace &value, LayoutEpoch layout, RowsetId rowset, uint32_t column, uint64_t range) {
+void DeltaCoordinates(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
 	NameSpace(value);
 	Require(value.domain == KeyDomain::DELTA || value.domain == KeyDomain::DELETE, "not a Delta namespace");
 	Require(value.domain != KeyDomain::DELETE || column == 0, "delete record must address the system column");
 	Require(column != UINT32_MAX, "reserved column ID");
-	Id(layout);
-	Id(rowset);
+	Id(row_group);
 	Version(range);
 }
 void DeltaOrder(const DeltaKey &value) {
 	Id(value.commit_version);
 	Require(value.statement_ordinal != UINT32_MAX && value.piece_ordinal != UINT32_MAX, "reserved Delta ordinal");
 }
-std::string DeltaPrefix(const KeyNamespace &value, LayoutEpoch layout, RowsetId rowset, uint32_t column,
-                        uint64_t range) {
-	DeltaCoordinates(value, layout, rowset, column, range);
+std::string DeltaPrefix(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
+	DeltaCoordinates(value, row_group, column, range);
 	auto result = EncodeNamespace(value);
-	Put(result, layout, 8);
-	Put(result, rowset, 8);
+	Put(result, row_group, 8);
 	Put(result, column, 4);
 	Put(result, range, 8);
 	return result;
@@ -207,7 +203,7 @@ std::string EncodeRowIdentity(const RowIdentity &value) {
 }
 RowIdentity DecodeRowIdentity(std::string_view encoded) {
 	Reader input(encoded);
-	input.ReadHeader("YRI1");
+	input.ReadHeader("YRI1", STORAGE_FORMAT_VERSION);
 	RowIdentity value;
 	value.catalog_id = input.Get(8);
 	value.table_id = input.Get(8);
@@ -224,7 +220,7 @@ std::string EncodeRowLocation(const RowLocation &value) {
 	Location(value);
 	std::string result;
 	Header(result, "YRL1");
-	for (auto coordinate : {value.tablet_id, value.rowset_id, value.layout_epoch, value.ordinal})
+	for (auto coordinate : {value.tablet_id, value.row_group_id, value.ordinal})
 		Put(result, coordinate, 8);
 	return result;
 }
@@ -243,17 +239,17 @@ std::string EncodeRowTarget(const RowTarget &value) {
 }
 RowTarget DecodeRowTarget(std::string_view encoded) {
 	Reader input(encoded);
-	input.ReadHeader("YHP1");
+	input.ReadHeader("YHP1", STORAGE_FORMAT_VERSION);
 	const auto identity = input.Take(size_t(input.Get(4)));
-	const auto location = input.Take(38);
+	const auto location = input.Take(30);
 	input.End();
 	const auto decoded_location = DecodeRowLocation(location);
 	return {DecodeRowIdentity(identity), decoded_location};
 }
 RowLocation DecodeRowLocation(std::string_view encoded) {
 	Reader input(encoded);
-	input.ReadHeader("YRL1");
-	RowLocation value {input.Get(8), input.Get(8), input.Get(8), input.Get(8)};
+	input.ReadHeader("YRL1", STORAGE_FORMAT_VERSION);
+	RowLocation value {input.Get(8), input.Get(8), input.Get(8)};
 	input.End();
 	Location(value);
 	return value;
@@ -269,7 +265,7 @@ std::string EncodeNamespace(const KeyNamespace &value) {
 }
 KeyNamespace DecodeNamespace(std::string_view encoded) {
 	Reader input(encoded);
-	input.ReadHeader("YRK1");
+	input.ReadHeader("YRK1", STORAGE_FORMAT_VERSION);
 	KeyNamespace value {KeyDomain(input.Get(1)), input.Get(8), input.Get(8), input.Get(8)};
 	input.End();
 	NameSpace(value);
@@ -283,6 +279,13 @@ KeyRange CatalogDomainRange(KeyDomain domain, CatalogId catalog) {
 	const auto scope = DomainScope(domain);
 	auto prefix = EncodeNamespace({domain, catalog, scope > 0 ? 1ULL : 0ULL, scope > 1 ? 1ULL : 0ULL});
 	prefix.resize(NAMESPACE_SIZE - 16);
+	return {prefix, Successor(prefix)};
+}
+KeyRange TableDomainRange(KeyDomain domain, CatalogId catalog, TableId table) {
+	const auto scope = DomainScope(domain);
+	Require(scope > 0, "storage domain has no table scope");
+	auto prefix = EncodeNamespace({domain, catalog, table, scope > 1 ? 1ULL : 0ULL});
+	prefix.resize(NAMESPACE_SIZE - 8);
 	return {prefix, Successor(prefix)};
 }
 bool KeyBelongsToNamespace(std::string_view key, const KeyNamespace &value) {
@@ -304,22 +307,21 @@ std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view en
 }
 std::string EncodeDeltaKey(const DeltaKey &value) {
 	DeltaOrder(value);
-	auto result = DeltaPrefix(value.name_space, value.layout_epoch, value.rowset_id, value.column_id, value.row_range);
+	auto result = DeltaPrefix(value.name_space, value.row_group_id, value.column_id, value.row_range);
 	Put(result, value.commit_version, 8);
 	Put(result, value.statement_ordinal, 4);
 	Put(result, value.piece_ordinal, 4);
 	return result;
 }
 void ValidateDeltaKey(const DeltaKey &value) {
-	DeltaCoordinates(value.name_space, value.layout_epoch, value.rowset_id, value.column_id, value.row_range);
+	DeltaCoordinates(value.name_space, value.row_group_id, value.column_id, value.row_range);
 	DeltaOrder(value);
 }
 DeltaKey DecodeDeltaKey(std::string_view encoded) {
 	Reader input(encoded);
 	DeltaKey value;
 	value.name_space = DecodeNamespace(input.Take(NAMESPACE_SIZE));
-	value.layout_epoch = input.Get(8);
-	value.rowset_id = input.Get(8);
+	value.row_group_id = input.Get(8);
 	value.column_id = uint32_t(input.Get(4));
 	value.row_range = input.Get(8);
 	value.commit_version = input.Get(8);
@@ -327,13 +329,12 @@ DeltaKey DecodeDeltaKey(std::string_view encoded) {
 	value.piece_ordinal = uint32_t(input.Get(4));
 	input.End();
 	// Use the same semantic validator for every producer and consumer.
-	DeltaCoordinates(value.name_space, value.layout_epoch, value.rowset_id, value.column_id, value.row_range);
+	DeltaCoordinates(value.name_space, value.row_group_id, value.column_id, value.row_range);
 	DeltaOrder(value);
 	return value;
 }
-KeyRange DeltaRange(const KeyNamespace &value, LayoutEpoch layout, RowsetId rowset, uint32_t column,
-                    uint64_t row_range) {
-	auto prefix = DeltaPrefix(value, layout, rowset, column, row_range);
+KeyRange DeltaRange(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t row_range) {
+	auto prefix = DeltaPrefix(value, row_group, column, row_range);
 	return {prefix, Successor(prefix)};
 }
 std::string EncodeSnapshot(const SnapshotDescriptor &value) {
@@ -346,7 +347,7 @@ std::string EncodeSnapshot(const SnapshotDescriptor &value) {
 }
 SnapshotDescriptor DecodeSnapshot(std::string_view encoded) {
 	Reader input(encoded);
-	input.ReadHeader("YRS1");
+	input.ReadHeader("YRS1", STORAGE_FORMAT_VERSION);
 	SnapshotDescriptor value {input.Get(8), input.Get(8), input.Get(8), input.Get(8)};
 	input.End();
 	Snapshot(value);
@@ -377,7 +378,7 @@ std::string EncodeBaseFileRef(const BaseFileRef &value) {
 }
 BaseFileRef DecodeBaseFileRef(std::string_view encoded) {
 	Reader input(encoded);
-	input.ReadHeader("YRF1");
+	input.ReadHeader("YRF1", STORAGE_FORMAT_VERSION);
 	BaseFileRef value;
 	value.catalog_id = input.Get(8);
 	value.table_id = input.Get(8);

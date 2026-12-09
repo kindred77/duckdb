@@ -18,7 +18,7 @@ TEST_CASE("Base metadata admission respects remaining host memory before opening
 	BaseFileOptions options;
 	options.max_metadata_bytes = 2048;
 	auto prepared = [&]() {
-		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, {{1, LogicalType::BIGINT}}, options);
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, {{1, LogicalType::BIGINT}}, options);
 		return writer.Finish();
 	}();
 	const auto baseline = manager.GetUsedMemory();
@@ -32,7 +32,7 @@ TEST_CASE("Base metadata admission respects remaining host memory before opening
 	}
 	SECTION("reader") {
 		REQUIRE_THROWS_MATCHES(
-		    BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 0}, {{1, LogicalType::BIGINT}}, options),
+		    BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 0}, {{1, LogicalType::BIGINT}}, options),
 		    std::exception, ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
 	}
 	manager.SetMemoryLimit(limit);
@@ -121,7 +121,7 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 	options.page_rows = 2;
 	DataChunk input;
 	FillChunk(input, allocator);
-	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns(), options);
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, Columns(), options);
 	writer.Append(input);
 	writer.Append(input);
 	auto prepared = writer.Finish();
@@ -132,8 +132,8 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 	input.Destroy();
 	DataChunk output;
 	{
-		BaseSegmentReader reader(fs, manager, root, ref, {7, 1, 6},
-		                         {{4, LogicalType::VARCHAR}, {1, LogicalType::BIGINT}}, options);
+		BaseSegmentReader reader(fs, manager, root, ref, {7, 6}, {{4, LogicalType::VARCHAR}, {1, LogicalType::BIGINT}},
+		                         options);
 		REQUIRE(reader.RowCount() == 6);
 		REQUIRE(reader.Metrics().directories_read == 4);
 		reader.ReadRange(1, 4, output);
@@ -149,7 +149,7 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 	REQUIRE(output.GetValue(1, 0).IsNull());
 	REQUIRE(output.GetValue(1, 1).GetValue<int64_t>() == 42);
 	REQUIRE(output.GetValue(1, 2).GetValue<int64_t>() == -1);
-	BaseSegmentReader all(fs, manager, root, ref, {7, 1, 6}, Columns(), options);
+	BaseSegmentReader all(fs, manager, root, ref, {7, 6}, Columns(), options);
 	all.ReadRange(0, 3, output);
 	REQUIRE(output.GetValue(1, 0).GetValue<double>() == 1.25);
 	REQUIRE_FALSE(output.GetValue(2, 1).GetValue<bool>());
@@ -171,7 +171,7 @@ TEST_CASE("Base projection skips other column payloads and failed late columns p
 	options.compress_pages = false;
 	DataChunk input;
 	FillChunk(input, allocator);
-	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns(), options);
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, Columns(), options);
 	writer.Append(input);
 	auto prepared = writer.Finish();
 	const auto path = fs.JoinPath(root, prepared.Reference().relative_locator);
@@ -180,16 +180,15 @@ TEST_CASE("Base projection skips other column payloads and failed late columns p
 	{
 		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
 		const auto footer = ReadLE(fs, *file, prepared.Reference().file_size - 32, 8);
-		column_directory = ReadLE(fs, *file, footer + 16 + 3 * 88 + 32, 8);
+		column_directory = ReadLE(fs, *file, footer + 16 + 3 * 80 + 24, 8);
 		page_offset = ReadLE(fs, *file, column_directory + 32, 8);
 	}
 	FlipByte(fs, path, page_offset);
 	DataChunk output;
-	BaseSegmentReader projected(fs, manager, root, prepared.Reference(), {7, 1, 3}, {{1, LogicalType::BIGINT}},
-	                            options);
+	BaseSegmentReader projected(fs, manager, root, prepared.Reference(), {7, 3}, {{1, LogicalType::BIGINT}}, options);
 	projected.ReadRange(0, 3, output);
 	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
-	BaseSegmentReader all(fs, manager, root, prepared.Reference(), {7, 1, 3}, Columns(), options);
+	BaseSegmentReader all(fs, manager, root, prepared.Reference(), {7, 3}, Columns(), options);
 	const auto metrics = all.Metrics();
 	REQUIRE_THROWS(all.ReadRange(0, 3, output));
 	REQUIRE(output.ColumnCount() == 1);
@@ -197,11 +196,11 @@ TEST_CASE("Base projection skips other column payloads and failed late columns p
 	REQUIRE(all.Metrics().payload_bytes == metrics.payload_bytes);
 	REQUIRE(all.Metrics().rows_returned == 0);
 	FlipByte(fs, path, column_directory);
-	BaseSegmentReader still_projected(fs, manager, root, prepared.Reference(), {7, 1, 3}, {{1, LogicalType::BIGINT}},
+	BaseSegmentReader still_projected(fs, manager, root, prepared.Reference(), {7, 3}, {{1, LogicalType::BIGINT}},
 	                                  options);
 	still_projected.ReadRange(0, 3, output);
 	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == -1);
-	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 3}, Columns(), options));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 3}, Columns(), options));
 }
 
 TEST_CASE("Base files reject truncation unknown versions and identity mismatch without publishing", "[rocks_base]") {
@@ -210,24 +209,24 @@ TEST_CASE("Base files reject truncation unknown versions and identity mismatch w
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	const auto root = TestCreatePath("base-invalid");
 	fs.CreateDirectory(root);
-	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns());
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, Columns());
 	auto prepared = writer.Finish();
-	BaseSegmentReader empty(fs, manager, root, prepared.Reference(), {7, 1, 0}, Columns());
+	BaseSegmentReader empty(fs, manager, root, prepared.Reference(), {7, 0}, Columns());
 	DataChunk output;
 	empty.ReadRange(0, 0, output);
 	REQUIRE(output.size() == 0);
 	auto ref = prepared.Reference();
 	ref.schema_version = 2;
-	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {7, 1, 0}, Columns()));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {7, 0}, Columns()));
 	const auto path = fs.JoinPath(root, prepared.Reference().relative_locator);
 	FlipByte(fs, path, 8);
-	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 0}, Columns()));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 0}, Columns()));
 	FlipByte(fs, path, 8);
 	{
 		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE);
 		file->Truncate(prepared.Reference().file_size - 1);
 	}
-	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 0}, Columns()));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 0}, Columns()));
 }
 
 TEST_CASE("Base private owners clean only their files and metadata reservations release after outputs",
@@ -240,7 +239,7 @@ TEST_CASE("Base private owners clean only their files and metadata reservations 
 	const auto baseline = manager.GetUsedMemory();
 	string path;
 	{
-		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns());
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, Columns());
 		auto prepared = writer.Finish();
 		path = fs.JoinPath(root, prepared.Reference().relative_locator);
 		REQUIRE(fs.FileExists(path));
@@ -248,17 +247,17 @@ TEST_CASE("Base private owners clean only their files and metadata reservations 
 	REQUIRE_FALSE(fs.FileExists(path));
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	{
-		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns());
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, Columns());
 		auto prepared = writer.Finish();
 		prepared.Retain();
 	}
 	REQUIRE(fs.FileExists(path));
-	REQUIRE_THROWS(BaseSegmentWriter(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns()));
+	REQUIRE_THROWS(BaseSegmentWriter(fs, manager, root, {1, 2, 3, 1, 7}, Columns()));
 	REQUIRE(fs.FileExists(path));
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }
 
-TEST_CASE("Base replacement files retain rowset coordinates for a nonzero column range", "[rocks_base]") {
+TEST_CASE("Base replacement files retain row_group coordinates for a nonzero column range", "[rocks_base]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -266,10 +265,10 @@ TEST_CASE("Base replacement files retain rowset coordinates for a nonzero column
 	fs.CreateDirectory(root);
 	DataChunk input;
 	FillChunk(input, BufferAllocator::Get(*db.instance));
-	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 2, 100}, Columns());
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 100}, Columns());
 	writer.Append(input);
 	auto prepared = writer.Finish();
-	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 2, 3, 100}, {{1, LogicalType::BIGINT}});
+	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 3, 100}, {{1, LogicalType::BIGINT}});
 	DataChunk output;
 	reader.ReadRange(100, 3, output);
 	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == -1);
@@ -278,8 +277,8 @@ TEST_CASE("Base replacement files retain rowset coordinates for a nonzero column
 	reader.ReadRange(103, 0, output);
 	REQUIRE(output.size() == 0);
 	REQUIRE_THROWS(reader.ReadRange(99, 1, output));
-	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 2, 3, 99}, Columns()));
-	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 1, 3, 100}, Columns()));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 3, 99}, Columns()));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {8, 3, 100}, Columns()));
 }
 
 TEST_CASE("Base files accept dictionary constant sliced and empty chunks while retained strings remain charged",
@@ -297,7 +296,7 @@ TEST_CASE("Base files accept dictionary constant sliced and empty chunks while r
 	{
 		BaseFileOptions options;
 		options.page_rows = 2;
-		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 1}, Columns(), options);
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, Columns(), options);
 		DataChunk source;
 		FillChunk(source, allocator);
 		DataChunk dictionary;
@@ -331,7 +330,7 @@ TEST_CASE("Base files accept dictionary constant sliced and empty chunks while r
 		source.Destroy();
 		constants.Destroy();
 		auto prepared = writer.Finish();
-		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 1, 8}, Columns(), options);
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 8}, Columns(), options);
 		reader.ReadRange(0, 8, output);
 		observed_peak = MaxValue(observed_peak, manager.GetUsedMemory());
 		REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == 42);
@@ -370,7 +369,7 @@ TEST_CASE("Base authenticated metadata rejects overflowing lengths counts flags 
 	FillChunk(input, BufferAllocator::Get(*db.instance));
 	for (idx_t variant = 0; variant < 8; ++variant) {
 		CAPTURE(variant);
-		BaseSegmentWriter writer(fs, manager, root, {1, 2, variant + 1, 1, 7, 1}, Columns());
+		BaseSegmentWriter writer(fs, manager, root, {1, 2, variant + 1, 1, 7}, Columns());
 		writer.Append(input);
 		auto prepared = writer.Finish();
 		auto reference = prepared.Reference();
@@ -379,16 +378,16 @@ TEST_CASE("Base authenticated metadata rejects overflowing lengths counts flags 
 			                        FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
 			const auto root_offset = ReadLE(fs, *file, reference.file_size - 32, 8);
 			const auto root_length = ReadLE(fs, *file, reference.file_size - 24, 8);
-			const auto directory = ReadLE(fs, *file, root_offset + 16 + 32, 8);
-			const auto directory_length = ReadLE(fs, *file, root_offset + 16 + 40, 8);
+			const auto directory = ReadLE(fs, *file, root_offset + 16 + 24, 8);
+			const auto directory_length = ReadLE(fs, *file, root_offset + 16 + 32, 8);
 			if (variant == 0) {
 				WriteLE(fs, *file, reference.file_size - 24, UINT64_MAX, 8);
 			} else if (variant == 1) {
 				WriteLE(fs, *file, root_offset + 12, UINT32_MAX, 4);
 			} else if (variant == 2) {
-				WriteLE(fs, *file, root_offset + 16 + 32, UINT64_MAX, 8);
+				WriteLE(fs, *file, root_offset + 16 + 24, UINT64_MAX, 8);
 			} else if (variant == 3) {
-				WriteLE(fs, *file, root_offset + 16 + 40, UINT64_MAX, 8);
+				WriteLE(fs, *file, root_offset + 16 + 32, UINT64_MAX, 8);
 			} else {
 				if (variant == 4) {
 					WriteLE(fs, *file, directory + 16 + 32, UINT64_MAX, 8);
@@ -400,13 +399,13 @@ TEST_CASE("Base authenticated metadata rejects overflowing lengths counts flags 
 					WriteLE(fs, *file, directory + 16 + 45, UINT32_MAX, 4);
 				}
 				auto hash = RangeHash(fs, *file, directory, directory_length);
-				fs.Write(*file, hash.data(), hash.size(), root_offset + 16 + 56);
+				fs.Write(*file, hash.data(), hash.size(), root_offset + 16 + 48);
 			}
 			reference.footer_sha256 = RangeHash(fs, *file, root_offset, root_length);
 			file->Sync();
 		}
 		const auto baseline = manager.GetUsedMemory();
-		REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, reference, {7, 1, 3}, Columns()));
+		REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, reference, {7, 3}, Columns()));
 		REQUIRE(manager.GetUsedMemory() == baseline);
 	}
 }
@@ -430,7 +429,7 @@ TEST_CASE("Base writer budget failures invalidate the private file and never lea
 			options.max_page_bytes = 8;
 		}
 		{
-			BaseSegmentWriter writer(fs, manager, root, {1, 2, variant + 1, 1, 7, 1}, Columns(), options);
+			BaseSegmentWriter writer(fs, manager, root, {1, 2, variant + 1, 1, 7}, Columns(), options);
 			REQUIRE_THROWS(writer.Append(input));
 			REQUIRE_THROWS(writer.Finish());
 			REQUIRE_THROWS(writer.Append(input));

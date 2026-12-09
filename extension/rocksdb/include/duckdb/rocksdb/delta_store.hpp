@@ -20,7 +20,7 @@ struct DeltaPosition {
 
 struct DeltaRangeContext {
 	uint32_t rows_per_range;
-	uint64_t rowset_rows;
+	uint64_t row_group_rows;
 };
 
 struct EncodedDeltaRecord {

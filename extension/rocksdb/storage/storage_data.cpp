@@ -190,10 +190,10 @@ private:
 
 template <class CALLBACK>
 void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
-                TabletId tablet, const StorageRowsetInfo &rowset, uint32_t column, uint64_t range, KeyDomain domain,
-                StorageReadMetrics &metrics, CALLBACK &&callback) {
+                TabletId tablet, const StorageRowGroupInfo &row_group, uint32_t column, uint64_t range,
+                KeyDomain domain, StorageReadMetrics &metrics, CALLBACK &&callback) {
 	const KeyNamespace ns {domain, snapshot.domain->catalog, table.table_id, tablet};
-	const auto bounds = DeltaRange(ns, rowset.layout_epoch, rowset.rowset_id, column, range);
+	const auto bounds = DeltaRange(ns, row_group.row_group_id, column, range);
 	rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
 	auto reads = snapshot.Reads();
 	reads.iterate_lower_bound = &lower;
@@ -201,7 +201,7 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 	std::unique_ptr<rocksdb::Iterator> iterator(snapshot.domain->db->NewIterator(reads));
 	++metrics.delta_ranges;
 	auto consume = [&](const DeltaKey &key, std::string_view bytes, bool private_record) {
-		const auto record = DecodeDeltaRecord(key, bytes, {rowset.delta_rows_per_range, rowset.row_count},
+		const auto record = DecodeDeltaRecord(key, bytes, {row_group.delta_rows_per_range, row_group.row_count},
 		                                      snapshot.domain->options.max_record_bytes);
 		++metrics.delta_records;
 		callback(key, record, private_record);
@@ -251,9 +251,9 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 	return result;
 }
 
-void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, MutationKind kind,
-               const DataChunk &input, std::span<const uint32_t> columns, std::span<const RowTarget> targets,
-               InsertStorage storage) {
+void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
+                    MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
+                    std::span<const RowTarget> targets, InsertStorage storage) {
 	transaction.CheckStatement();
 	auto &domain = *transaction.snapshot->domain;
 	Require(storage == InsertStorage::DELTA || (storage == InsertStorage::BASE && kind == MutationKind::INSERT),
@@ -261,7 +261,7 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
 	        "Invalid storage mutation kind");
 	const auto table = transaction.Table(table_id, true);
-	auto rowset = transaction.Rowset(table_id, tablet, 1, true);
+	auto row_group = transaction.RowGroup(table_id, tablet, group_id, true);
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
 	Require(kind != MutationKind::DELETE || (columns.empty() && input.ColumnCount() == 0),
@@ -325,16 +325,16 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 				        "Duplicate storage primary key");
 			}
 			target = {{domain.catalog, table_id, keys[index], {transaction.id, transaction.creation_ordinal}},
-			          {tablet, 1, rowset.layout_epoch, rowset.row_count}};
+			          {tablet, group_id, row_group.row_count}};
 			transaction.creation_ordinal = NextVersion(transaction.creation_ordinal);
-			rowset.row_count = NextVersion(rowset.row_count);
+			row_group.row_count = NextVersion(row_group.row_count);
 		} else {
 			target = targets[index];
 			transaction.write_metrics.primary_target_copied_bytes += target.identity.encoded_primary_key.size();
 			const auto current = LookupPrimary(*transaction.snapshot, &transaction.finished, &transaction.pending,
 			                                   table_id, tablet, target.identity.encoded_primary_key);
 			Require(current && current->identity == target.identity && current->location == target.location &&
-			            target.location.rowset_id == 1 && target.location.layout_epoch == rowset.layout_epoch,
+			            target.location.row_group_id == group_id,
 			        "Storage target identity or layout is stale");
 			Require(transaction.pending.statement_targets.insert(EncodeRowIdentity(target.identity)).second,
 			        "A storage statement targeted the same row more than once");
@@ -350,8 +350,8 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		        "Primary target exceeds the metadata read budget");
 		transaction.pending.primary.insert_or_assign(
 		    key, kind == MutationKind::DELETE ? std::nullopt : std::optional<RowTarget>(target));
-		auto &group = groups[target.location.ordinal / rowset.delta_rows_per_range];
-		group.positions.push_back({uint32_t(target.location.ordinal % rowset.delta_rows_per_range),
+		auto &group = groups[target.location.ordinal / row_group.delta_rows_per_range];
+		group.positions.push_back({uint32_t(target.location.ordinal % row_group.delta_rows_per_range),
 		                           target.identity.incarnation, transaction.next_operation + uint32_t(index)});
 		group.selection.push_back(sel_t(index));
 	}
@@ -386,17 +386,16 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		        "Private Base file budget exhausted");
 		options.max_file_bytes =
 		    MinValue(options.max_file_bytes, domain.options.max_private_base_bytes - transaction.private_base_bytes);
-		const auto first = rowset.row_count - count;
+		const auto first = row_group.row_count - count;
 		BaseSegmentWriter writer(
 		    domain.fs, domain.manager, domain.root,
-		    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, 1, rowset.layout_epoch, first},
-		    std::move(specs), options);
+		    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, group_id, first}, std::move(specs),
+		    options);
 		writer.Append(base);
 		auto prepared = writer.Finish();
 		transaction.private_base_bytes =
 		    Add(transaction.private_base_bytes, prepared.Reference().file_size, domain.options.max_private_base_bytes);
-		BaseEntry entry {
-		    prepared.Reference(), {1, rowset.layout_epoch, count, first}, 0, transaction.statement_ordinal, piece};
+		BaseEntry entry {prepared.Reference(), {group_id, count, first}, 0, transaction.statement_ordinal, piece};
 		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
 		transaction.Charge(table.definition.columns.size() * sizeof(uint32_t) * 2);
 		for (const auto &column : table.definition.columns) {
@@ -404,7 +403,7 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		}
 		std::sort(entry.columns.begin(), entry.columns.end());
 		transaction.Charge(Add(EncodeBaseFileRef(entry.reference).size(), 512, domain.options.max_transaction_bytes));
-		transaction.pending.bases[{table_id, tablet, 1}].push_back(std::move(entry));
+		transaction.pending.bases[{table_id, tablet, group_id}].push_back(std::move(entry));
 	}
 	for (auto &entry : groups) {
 		if (storage == InsertStorage::BASE) {
@@ -427,15 +426,15 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		auto emit = [&](uint32_t column, std::optional<ColumnPageView> page) {
 			DeltaKey key {
 			    {kind == MutationKind::DELETE ? KeyDomain::DELETE : KeyDomain::DELTA, domain.catalog, table_id, tablet},
-			    rowset.layout_epoch,
-			    rowset.rowset_id,
+			    row_group.row_group_id,
 			    column,
 			    entry.first,
 			    1,
 			    transaction.statement_ordinal,
 			    piece};
-			auto record = EncodeDeltaRecord(key, kind, positions, page, {rowset.delta_rows_per_range, rowset.row_count},
-			                                domain.manager.GetBufferAllocator(), domain.options.max_record_bytes);
+			auto record =
+			    EncodeDeltaRecord(key, kind, positions, page, {row_group.delta_rows_per_range, row_group.row_count},
+			                      domain.manager.GetBufferAllocator(), domain.options.max_record_bytes);
 			transaction.Charge(256);
 			transaction.ChargeData(record.byte_count);
 			auto value = make_uniq<MetadataChanges::Delta>();
@@ -455,18 +454,87 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 			emit(columns[column], page.View());
 		}
 	}
-	transaction.pending.rowsets.insert_or_assign({table_id, tablet, rowset.rowset_id}, rowset);
+	if (kind == MutationKind::INSERT && row_group.row_count >= domain.options.rowgroup_max_rows) {
+		row_group.sealed = true;
+	}
+	transaction.pending.row_groups.insert_or_assign({table_id, tablet, row_group.row_group_id}, row_group);
 	transaction.pending.tables.insert_or_assign(table_id, table);
 }
 
+void StageData(TransactionCore &transaction, TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
+               std::span<const uint32_t> columns, std::span<const RowTarget> targets, InsertStorage storage) {
+	transaction.CheckStatement();
+	auto &domain = *transaction.snapshot->domain;
+	const auto definition = transaction.Table(table, true).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown storage tablet");
+	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
+	Require(kind == MutationKind::INSERT ? targets.empty() : targets.size() == count, "Invalid mutation targets");
+	if (!count) {
+		StageGroupData(transaction, table, tablet, 1, kind, input, columns, targets, storage);
+		return;
+	}
+	idx_t offset = 0;
+	while (offset < count) {
+		RowGroupId id = kind == MutationKind::INSERT ? 1 : targets[offset].location.row_group_id;
+		idx_t length = count - offset;
+		if (kind == MutationKind::INSERT) {
+			const auto bounds = NamespaceRange({KeyDomain::ROW_GROUP_INDEX, domain.catalog, table, tablet});
+			rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+			auto reads = transaction.snapshot->Reads();
+			reads.iterate_lower_bound = &lower;
+			reads.iterate_upper_bound = &upper;
+			std::unique_ptr<rocksdb::Iterator> iterator(domain.db->NewIterator(reads));
+			iterator->SeekToLast();
+			if (iterator->Valid()) {
+				const auto key = iterator->key().ToStringView();
+				Require(key.size() == bounds.lower.size() + 8, "Invalid rowgroup key");
+				id = ReadNumber(key.substr(bounds.lower.size()));
+			}
+			Check(iterator->status());
+			for (const auto *changes : {&transaction.finished, &transaction.pending}) {
+				auto found = changes->row_groups.upper_bound({table, tablet, UINT64_MAX});
+				if (found != changes->row_groups.begin()) {
+					--found;
+					if (std::get<0>(found->first) == table && std::get<1>(found->first) == tablet) {
+						id = MaxValue(id, std::get<2>(found->first));
+					}
+				}
+			}
+			auto group = transaction.RowGroup(table, tablet, id, true);
+			if (group.sealed || group.row_count >= domain.options.rowgroup_max_rows) {
+				transaction.Charge(256);
+				id = domain.Allocate(false);
+				group = {id, 0, domain.options.delta_rows_per_range};
+				transaction.pending.row_groups.emplace(RowGroupCoordinate {table, tablet, id}, group);
+			}
+			length = MinValue(length, domain.options.rowgroup_max_rows - group.row_count);
+		} else {
+			length = 1;
+			while (length < count - offset && targets[offset + length].location.row_group_id == id) {
+				++length;
+			}
+		}
+		DataChunk selected;
+		selected.InitializeEmpty(input.GetTypes());
+		if (kind != MutationKind::DELETE) {
+			selected.Slice(input, offset, offset + length);
+		}
+		StageGroupData(transaction, table, tablet, id, kind, selected, columns,
+		               kind == MutationKind::INSERT ? std::span<const RowTarget>() : targets.subspan(offset, length),
+		               storage);
+		offset += length;
+	}
+}
+
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
-              TabletId tablet, const StorageRowsetInfo &rowset, idx_t first, idx_t count,
+              TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical) {
 	const auto &options = snapshot.domain->options;
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
-	Require(first <= rowset.row_count && count <= rowset.row_count - first && count <= options.base.max_read_rows,
-	        "Storage read range exceeds its rowset or batch budget");
+	Require(first <= row_group.row_count && count <= row_group.row_count - first && count <= options.base.max_read_rows,
+	        "Storage read range exceeds its row_group or batch budget");
 	vector<uint32_t> ids(columns.begin(), columns.end());
 	std::set<uint32_t> unique(ids.begin(), ids.end());
 	Require(unique.size() == ids.size(), "Storage projection must contain distinct columns");
@@ -551,7 +619,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			}
 		}
 	};
-	const RowsetCoordinate coordinate {table.table_id, tablet, rowset.rowset_id};
+	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
 	read_bases(snapshot.Bases(coordinate));
 	if (overlay) {
 		auto bases = overlay->bases.find(coordinate);
@@ -559,14 +627,14 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			read_bases(bases->second);
 		}
 	}
-	for (idx_t range = first / rowset.delta_rows_per_range;
-	     count && range <= (first + count - 1) / rowset.delta_rows_per_range; ++range) {
+	for (idx_t range = first / row_group.delta_rows_per_range;
+	     count && range <= (first + count - 1) / row_group.delta_rows_per_range; ++range) {
 		for (auto domain : {KeyDomain::DELTA, KeyDomain::DELETE}) {
-			VisitRange(snapshot, overlay, table, tablet, rowset, 0, range, domain, metrics,
+			VisitRange(snapshot, overlay, table, tablet, row_group, 0, range, domain, metrics,
 			           [&](const DeltaKey &key, const DeltaRecordView &record, bool private_record) {
 				           for (idx_t index = 0; index < record.Count(); ++index) {
 					           const auto position = record.Position(index);
-					           const auto ordinal = range * rowset.delta_rows_per_range + position.offset;
+					           const auto ordinal = range * row_group.delta_rows_per_range + position.offset;
 					           if (ordinal < first || ordinal - first >= count) {
 						           continue;
 					           }
@@ -591,13 +659,13 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				metrics.delta_decoded_bytes += page.decoded_length;
 				metrics.delta_scattered_values += positions.size();
 			};
-			VisitRange(snapshot, overlay, table, tablet, rowset, ids[column], range, KeyDomain::DELTA, metrics,
+			VisitRange(snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA, metrics,
 			           [&](const DeltaKey &key, const DeltaRecordView &record, bool private_record) {
 				           vector<ColumnScatterPosition> positions;
 				           vector<ColumnScatterPosition> overwrites;
 				           for (idx_t index = 0; index < record.Count(); ++index) {
 					           const auto position = record.Position(index);
-					           const auto ordinal = range * rowset.delta_rows_per_range + position.offset;
+					           const auto ordinal = range * row_group.delta_rows_per_range + position.offset;
 					           if (ordinal < first || ordinal - first >= count) {
 						           continue;
 					           }
@@ -658,7 +726,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			const auto slot = active.get_index(index);
 			output.targets.push_back(
 			    {{snapshot.domain->catalog, table.table_id, std::move(keys[index]), lives[slot].incarnation},
-			     {tablet, rowset.rowset_id, rowset.layout_epoch, first + slot}});
+			     {tablet, row_group.row_group_id, first + slot}});
 		}
 	}
 	types.resize(columns.size());
@@ -688,26 +756,26 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	output.metrics = metrics;
 }
 
-void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowsetId rowset_id,
+void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId row_group_id,
                          idx_t first, idx_t count, std::span<const uint32_t> columns) {
 	transaction.CheckStatement();
 	auto &snapshot = *transaction.snapshot;
 	auto &domain = *snapshot.domain;
 	auto pure = [](const MetadataChanges &changes) {
-		return changes.tables.empty() && changes.rowsets.empty() && changes.catalog.empty() &&
+		return changes.tables.empty() && changes.row_groups.empty() && changes.catalog.empty() &&
 		       changes.catalog_names.empty() && changes.deltas.empty() && changes.primary.empty();
 	};
 	Require(pure(transaction.finished) && pure(transaction.pending), "Compaction cannot mix with user writes");
 	const auto table = snapshot.Table(table_id);
-	const auto rowset = snapshot.Rowset(table_id, tablet, rowset_id);
-	Require(first < rowset.row_count && count > 0 && count <= rowset.row_count - first &&
-	            first % rowset.delta_rows_per_range == 0 &&
-	            (first + count == rowset.row_count || count % rowset.delta_rows_per_range == 0),
+	const auto row_group = snapshot.RowGroup(table_id, tablet, row_group_id);
+	Require(first < row_group.row_count && count > 0 && count <= row_group.row_count - first &&
+	            first % row_group.delta_rows_per_range == 0 &&
+	            (first + count == row_group.row_count || count % row_group.delta_rows_per_range == 0),
 	        "Compaction must cover complete Delta row ranges");
 	Require(snapshot.descriptor.commit_version > 0, "Compaction requires a committed input version");
-	const RowsetCoordinate coordinate {table_id, tablet, rowset_id};
+	const RowGroupCoordinate coordinate {table_id, tablet, row_group_id};
 	Require(!transaction.finished.compactions.count(coordinate) && !transaction.pending.compactions.count(coordinate),
-	        "A transaction can prepare a rowset compaction once");
+	        "A transaction can prepare a row_group compaction once");
 	Require(columns.size() <= domain.options.max_transaction_bytes / 128, "Compaction projection exceeds budget");
 	transaction.Charge(Add(1024, columns.size() * 128, domain.options.max_transaction_bytes));
 	vector<uint32_t> ids(columns.begin(), columns.end());
@@ -718,12 +786,10 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 		specs.push_back({id, Column(table, id).type});
 	}
 	MetadataChanges::Compaction intent;
-	intent.layout = rowset.layout_epoch;
-	const auto last_range = (first + count - 1) / rowset.delta_rows_per_range;
+	const auto last_range = (first + count - 1) / row_group.delta_rows_per_range;
 	auto collect = [&](uint32_t column, KeyDomain key_domain) {
-		for (idx_t range = first / rowset.delta_rows_per_range; range <= last_range; ++range) {
-			const auto bounds = DeltaRange({key_domain, domain.catalog, table_id, tablet}, rowset.layout_epoch,
-			                               rowset_id, column, range);
+		for (idx_t range = first / row_group.delta_rows_per_range; range <= last_range; ++range) {
+			const auto bounds = DeltaRange({key_domain, domain.catalog, table_id, tablet}, row_group_id, column, range);
 			rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
 			auto reads = snapshot.Reads();
 			reads.iterate_lower_bound = &lower;
@@ -750,15 +816,15 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 	    MinValue(options.max_file_bytes, domain.options.max_private_base_bytes - transaction.private_base_bytes);
 	BaseSegmentWriter writer(
 	    domain.fs, domain.manager, domain.root,
-	    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, rowset_id, rowset.layout_epoch, first},
-	    std::move(specs), options);
+	    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, row_group_id, first}, std::move(specs),
+	    options);
 	const auto capacity = StorageReadRowCapacity(domain.options, table.definition, ids, false);
 	Require(capacity > 0, "Maintenance read cannot fit its metadata budget");
 	for (idx_t offset = 0; offset < count;) {
 		const auto batch_rows = MinValue(capacity, count - offset);
 		Reservation metadata(domain.manager, domain.options.max_metadata_bytes);
 		StorageReadBatch batch;
-		ReadData(snapshot, nullptr, table, tablet, rowset, first + offset, batch_rows, ids, false, batch, metadata,
+		ReadData(snapshot, nullptr, table, tablet, row_group, first + offset, batch_rows, ids, false, batch, metadata,
 		         true);
 		writer.Append(batch.data);
 		offset += batch_rows;
@@ -768,8 +834,7 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 	    Add(transaction.private_base_bytes, prepared.Reference().file_size, domain.options.max_private_base_bytes);
 	const auto piece = transaction.next_piece;
 	transaction.next_piece = NextOrdinal(transaction.next_piece);
-	BaseEntry entry {
-	    prepared.Reference(), {rowset_id, rowset.layout_epoch, count, first}, 0, transaction.statement_ordinal, piece};
+	BaseEntry entry {prepared.Reference(), {row_group_id, count, first}, 0, transaction.statement_ordinal, piece};
 	entry.columns = std::move(ids);
 	entry.covered_input_version = snapshot.descriptor.commit_version;
 	entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));

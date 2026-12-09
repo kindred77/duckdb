@@ -216,7 +216,7 @@ TEST_CASE("Rocks statement snapshots retain private Base and Delta after transac
 		transaction.reset();
 		REQUIRE(frozen->CatalogName(0, "original") == object);
 		REQUIRE(frozen->CatalogRecord(object) == "original");
-		REQUIRE(frozen->Rowset(table, 1).row_count == 2);
+		REQUIRE(frozen->RowGroup(table, 1).row_count == 2);
 		auto retained = frozen->Read(table, 1, 1, 0, 2, BOTH);
 		REQUIRE(retained.data.size() == 2);
 		REQUIRE(retained.data.GetValue(1, 0).GetValue<int64_t>() == 10);

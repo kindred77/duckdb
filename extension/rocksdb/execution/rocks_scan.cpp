@@ -35,6 +35,8 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	}
 	shared_ptr<StorageSnapshot> storage;
 	vector<TabletId> tablets;
+	vector<RowGroupId> groups;
+	idx_t group = 0;
 	vector<uint32_t> columns;
 	vector<ProjectionColumn> projection;
 	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
@@ -92,18 +94,28 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	while (state.tablet < state.tablets.size()) {
 		context.InterruptCheck();
 		const auto tablet = state.tablets[state.tablet];
-		const auto rowset = state.storage->Rowset(bind.entry->oid, tablet);
-		if (state.first == rowset.row_count) {
+		if (state.groups.empty()) {
+			state.groups = state.storage->RowGroups(bind.entry->oid, tablet);
+		}
+		if (state.group == state.groups.size()) {
 			++state.tablet;
+			state.groups.clear();
+			state.group = 0;
+			continue;
+		}
+		const auto id = state.groups[state.group];
+		const auto row_group = state.storage->RowGroup(bind.entry->oid, tablet, id);
+		if (state.first == row_group.row_count) {
+			++state.group;
 			state.first = 0;
 			continue;
 		}
-		auto count = MinValue(MinValue(state.batch_rows, output.GetCapacity()), rowset.row_count - state.first);
+		auto count = MinValue(MinValue(state.batch_rows, output.GetCapacity()), row_group.row_count - state.first);
 		auto batch = [&]() {
 			while (true) {
 				context.InterruptCheck();
 				try {
-					return state.storage->Read(bind.entry->oid, tablet, 1, state.first, count, state.columns,
+					return state.storage->Read(bind.entry->oid, tablet, id, state.first, count, state.columns,
 					                           state.include_targets);
 				} catch (const StorageReadCapacityException &capacity) {
 					if (!capacity.rows || capacity.rows >= count) {
