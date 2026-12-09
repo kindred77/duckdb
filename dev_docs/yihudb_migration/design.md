@@ -4,6 +4,8 @@
 
 最终承载：Base为不可变列式文件；Delta仅RocksDB，无封存Delta文件层；单机每attached Rocks catalog一个Delta DB，表/tablet按namespace共享；提交必需的本地索引、版本、manifest与Delta共原子域。采用snapshot isolation、读己之写和默认持久提交。本轮不实现FE，只保留未来可拆分的职责、逻辑身份及版本边界。
 
+2026-12-09定位模型修订：沿用`tablet + rowgroup + ordinal`，不设置独立rowset层。RowGroupId持久分配、不复用；保持位置的列维护只更新manifest，位置变化则创建新group并原子切换定位，旧快照保留旧映射。以group身份固定行布局，不再额外依赖LayoutEpoch；schema/manifest/commit及逻辑行incarnation仍各自保留。完整规则与格式改造边界见[存储合同最新修订](storage_contracts.md)。当前代码尚未按此收敛，实施优先级见主跟踪P0-1。
+
 ## 1. 目标、选型与交付边界
 
 在当前DuckDB仓库迁移并重构MySQL服务端/客户端、终端依赖和RocksDB列式tablet存储。复用本仓库的SQL前端、catalog/类型/函数、优化入口、DataChunk/向量计算、执行器、任务调度及测试套件。保留原生存储，用户通过 `ATTACH 'path' AS r (TYPE rocksdb)` 显式使用新后端；普通SQL访问 `r.main.table`，不引入另一套SQL引擎。

@@ -1,5 +1,7 @@
 # S6 合并、回收、资源与恢复实施跟踪
 
+2026-12-09用户修订：先完成主跟踪P0-1，按[最新定位合同](storage_contracts.md)沿用tablet/rowgroup/ordinal，收敛当前独立rowset/layout层。以下rowset/generation/scope描述既有实现与历史证据，不代表新模型已经落地。DROP已有工作区改动及部分定向结果，最新补充未验收，仍列P0-2；后续维护/GC/恢复必须消费同一新group合同。本轮只更新文档。
+
 2026-12-09；活跃。S5当前Windows阶段已完成，执行[存储计划](storage_plan.md)S6及[设计](design.md)§6/8，不新增FE、RPC或分布式运行时。sanitizer、Linux及可能触发安全管控的操作按用户指令暂不执行。
 
 ## 源码复用审计与已定位缺口

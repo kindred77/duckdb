@@ -16,6 +16,8 @@
 
 ## Review Focus
 
+- 2026-12-09新增P0前置：按[最新定位合同](storage_contracts.md)沿用tablet/rowgroup/ordinal；旧S1—S5勾选仅代表原实现阶段证据，不能代替新模型的验收。
+
 - Base先写成而DB提交失败/UNKNOWN：S2/S3/S6验证引用、孤儿回收与恢复，不靠“写失败”等于未提交。
 - 元数据读取与Delta snapshot不一致：S3/S4固定同一native snapshot/manifest，跨表验证。
 - 布局变化/PK删除再插入：S1/S3/S5验证稳定行身份与incarnation，不把旧row ordinal当永恒rowid。
@@ -92,6 +94,8 @@
 **当前Windows阶段验收：** 普通SQL DML/upsert与MySQL同路径已验证，共享事务审查问题已修复，见[S5验收](acceptance/storage_s5.json)。S6/S7继续活跃。
 
 ### S6：Base合并、回收、资源与故障恢复
+
+- [ ] P0-1：将当前固定rowset=1的实现收敛到原tablet/rowgroup/ordinal模型；审计复用旧group分配/追加/封存规则，统一公共codec及所有读写/维护/回收/恢复消费者。落实group ID不复用、槽位稳定、位置变化创建新group、同批发布及过期prepared校验；显式格式升级/打开前拒绝旧目录。增加真实多group、同ordinal隔离、PK重插、旧快照与UNKNOWN反例；不以改名或保留双层坐标算完成。
 
 **Files:** `storage/{compaction.cpp,reclamation.cpp,native_resources.cpp}`、`io/file_lifecycle.cpp`及必要迁入预算原语；`test/rocksdb/{test_compaction.cpp,test_recovery.cpp,test_resource_limits.cpp}`、`test/sql/rocksdb/long_snapshot.test`。
 
