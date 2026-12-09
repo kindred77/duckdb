@@ -15,7 +15,7 @@
 | HASH_AGGREGATE、PERFECT_HASH_AGGREGATE、PARTITIONED_AGGREGATE、UNGROUPED_AGGREGATE | Task 2 已验收完整统计、元数据/资格重准备及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
 | UNION_ALL、UNION_DISTINCT、EXCEPT_ALL、EXCEPT_DISTINCT、INTERSECT_ALL、INTERSECT_DISTINCT | Task 2 已验收原生布局、定价、未知统计及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
 | WINDOW | 本切片改为完整选定输入；强制派生输出对；保留原生分阶段布局 | 本切片已验证；全部提前拒绝和失败发布审计仍待完成 |
-| SAMPLE、SAMPLE_SCAN | 独立 finalizer 原子准备 current/baseline，再消费完整快照定价 | 配方仍用成本行数的 ceil，须单独复现并处理；核对剩余下界。原生采样程序的 cardinality 合同独立于成本点估计 |
+| SAMPLE、SAMPLE_SCAN | 独立 finalizer 原子准备 current/baseline，再消费完整快照定价 | 本切片已修复输出配方基数；原生采样程序的 cardinality 合同独立于成本点估计。剩余下界/失败发布审计继续推进 |
 | TOP_KEY_FILTER | 本切片接入 `FinalizePlanCost`，删除旧 `FinalizeSelectedRows`；保留选定来源 key 容量包装 | 本切片已验证；全族提前拒绝和失败发布审计继续推进 |
 | EXPLAIN、PREPARE | `SelectStatement` 递归选择内层，再构造固定语句包装 | 包装入口、诊断模式与内层固定选择一致性 |
 | COLUMN_DATA_SCAN | EXPLAIN SQL/仅优化结果的物化诊断输出 | 材料化输出合同；不能误称为通用竞争候选工厂 |
@@ -41,3 +41,11 @@
 原代码四组合观察到 26 个失败检查，修复后新增 1 项和相邻 66 项通过、0 跳过。相邻范围含现有 TopKey key/source 矩阵、配对状态、内存、规则、取消恢复及通用候选/抽取检查。统一服务消费完整父/子统计对；四种缺失统计成员均被拒绝。多来源 key 状态仍由原生容量服务计算。删除原 68 行 `FinalizeSelectedRows`，不保留第二条行数专用定价通路。
 
 此切片未关闭整个 Task 3：Sample 配方基数与原生采样程序的关系、UNNEST 列表统计来源，以及其余实现/入口的下界和失败发布审计仍须完成。
+
+## Sample 配方切片
+
+[结果](acceptance/artifacts/alignment/a5_1_sample_hint_v1/result.json)。六形态 × 两种预算共十二组合：Bernoulli/System/Reservoir 百分比、融合 System 扫描、嵌套百分比及小数输入后的 System 行采样。原代码只有 14 个输出配方基数检查失败；采样程序、采样率和固定执行检查已通过。
+
+最终配方改用完整输出快照的 `GetCardinalityForPlan`，移除无用成本行数局部变量。原生采样程序仍消费原始选定树的 `EstimateCardinality`，不以成本点估计替换：回归独立检查输入基数 5/2，System 行上限 1 与采样率 0.5。成本保留 2.5/1.25，配方使用原生整数 2/1；含 NULL 的固定 CBO 图每组合执行两次，与原生物理生成器的结果一致。
+
+新增及相邻共 **17 项通过、0 跳过**。Task 3 继续处理 UNNEST 列表来源、其余实现/入口及提前拒绝、失败发布审计。

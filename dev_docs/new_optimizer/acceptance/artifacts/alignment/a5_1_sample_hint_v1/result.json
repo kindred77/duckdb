@@ -1,0 +1,68 @@
+{
+  "slice": "A5.1c Sample native output plan hint",
+  "base_commit": "03dea17ef1386f7e3e829a27ea3dcd20312b915a",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_sample_hint]"
+    ],
+    "generated_cases": 12,
+    "failed_checks": 14,
+    "failure_scope": "Only recipe hint ceil3/2 versus native2/1; native program, rate and fixed execution checks already pass.",
+    "log_sha256": "9849f87f4b40ed3c26d905e930f3b8d4f17f0dd22f62f2533665c120a2f9d8a2"
+  },
+  "changes": "Sample and fused SampleScan use complete output pair.current.GetCardinalityForPlan for final recipe; remove obsolete local global_rows. Keep original native input EstimateCardinality for sampling program/rate.",
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_sample_hint]"
+    ],
+    "passed": 1,
+    "generated_cases": 12,
+    "fixed_execution_repeats": 2,
+    "skipped": 0,
+    "coverage": "Bernoulli/System/Reservoir percentage; fused System scan; nested Bernoulli; discrete System after fractional input. Native program input5/2 and row-limit1 rate0.5 independently asserted. NULL-bearing fixed CBO root matches raw native PhysicalPlanGenerator oracle twice."
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_sample_candidates],[cbo_sample_scan],[cbo_sample_rate_native],[cbo_review_r5],[cbo_review_r6],[cbo_a5_plan_cost],[cbo_a5_window_cost],[cbo_extraction],[cbo_review_r1]"
+    ],
+    "passed": 16,
+    "skipped": 0,
+    "scope": "Existing Sample candidates/scan/native rate, R5/R6 precision, unary/Window, extraction and full-stat frontier. Native program/resource formulas unchanged; no broad mode/pressure/default/config/performance rerun."
+  },
+  "verification": {
+    "source_files": 74,
+    "runtime_files": 7,
+    "original_paths_preserved": 43,
+    "source_stable_build_through_tests": true,
+    "runtime_stable_during_tests": true,
+    "reference_files_match_a0": 2,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "thermal_abort": false,
+    "build_max_cpu_c": 71.0,
+    "no_sanitizers": true
+  },
+  "raw_logs": "Ignored per-plan a51c_sample_hint directory.",
+  "remaining": "Task3 UNNEST source/list-total provenance, generic families/wrappers/early rejection/failure publication audit; Tasks4-10/allA5/A6 remain open."
+}
