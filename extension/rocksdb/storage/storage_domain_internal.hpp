@@ -65,6 +65,16 @@ inline string RowGroupKey(CatalogId catalog, TableId table, TabletId tablet, Row
 	UInt(result, row_group);
 	return result;
 }
+inline KeyRange DeltaGroupRange(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group) {
+	Require(group > 0 && group < UINT32_MAX, "Invalid original Delta group range");
+	auto lower = Key(KeyDomain::DELTA, catalog, table, tablet);
+	auto upper = lower;
+	UInt(lower, group, 4);
+	UInt(upper, group + 1, 4);
+	lower.append(8, '\0');
+	upper.append(8, '\0');
+	return {std::move(lower), std::move(upper)};
+}
 inline string TaggedKey(KeyDomain domain, CatalogId catalog, char tag, uint64_t id = 0) {
 	auto result = Key(domain, catalog);
 	result.push_back(tag);
@@ -299,7 +309,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\15", 6);
+		string identity("YHC1\0\16", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -666,7 +676,8 @@ struct SnapshotCore {
 
 struct MetadataChanges {
 	struct Compaction {
-		vector<string> absorbed;
+		StorageRowGroupInfo group;
+		bool retired = false;
 	};
 	bool schema_changed = false;
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
@@ -766,6 +777,11 @@ struct TransactionCore {
 		CheckActive();
 		Require(statement, "Storage write requires an active statement");
 	}
+	void CheckMutation() const {
+		CheckStatement();
+		Require(finished.compactions.empty() && pending.compactions.empty(),
+		        "Maintenance cannot mix with another storage mutation");
+	}
 	uint64_t Id() {
 		CheckActive();
 		if (!id) {
@@ -773,17 +789,28 @@ struct TransactionCore {
 		}
 		return id;
 	}
+	idx_t Budget() const {
+		return compaction_options ? compaction_options->max_workspace_bytes
+		                          : snapshot->domain->options.max_transaction_bytes;
+	}
+	idx_t BatchLimit() const {
+		return compaction_options ? compaction_options->max_write_batch_bytes
+		                          : snapshot->domain->options.max_transaction_bytes;
+	}
 	void Charge(idx_t bytes) {
 		Id();
+		const auto limit = Budget();
 		if (!reservation) {
-			reservation =
-			    make_uniq<Reservation>(snapshot->domain->manager, snapshot->domain->options.max_transaction_bytes);
+			reservation = make_uniq<Reservation>(snapshot->domain->manager, compaction_options ? 0 : limit);
+		}
+		if (compaction_options) {
+			reservation->Resize(Add(reservation->used, bytes, limit));
 		}
 		reservation->Take(bytes);
-		logical_bytes = Add(logical_bytes, bytes, snapshot->domain->options.max_transaction_bytes);
+		logical_bytes = Add(logical_bytes, bytes, limit);
 	}
 	void ChargeData(idx_t bytes) {
-		logical_bytes = Add(logical_bytes, bytes, snapshot->domain->options.max_transaction_bytes);
+		logical_bytes = Add(logical_bytes, bytes, Budget());
 	}
 	StorageTableInfo Table(TableId id, bool include_pending = false) const {
 		if (include_pending) {
@@ -804,6 +831,13 @@ struct TransactionCore {
 	                             bool include_pending = false) const {
 		Table(table, include_pending);
 		const RowGroupCoordinate coordinate {table, tablet, row_group};
+		for (const auto *changes : {&pending, &finished}) {
+			const auto compact = changes->compactions.find(coordinate);
+			if (compact != changes->compactions.end()) {
+				Require(!compact->second.retired, "Storage rowgroup was retired");
+				return compact->second.group;
+			}
+		}
 		if (include_pending) {
 			auto found = pending.row_groups.find(coordinate);
 			if (found != pending.row_groups.end()) {
@@ -825,6 +859,7 @@ struct TransactionCore {
 	idx_t logical_bytes = 0;
 	idx_t private_base_bytes = 0;
 	StorageWriteMetrics write_metrics;
+	std::optional<CompactionOptions> compaction_options;
 	bool statement = false;
 	bool invalid = false;
 	bool closed = false;
@@ -840,8 +875,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical = false);
-void StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
-                         idx_t first, idx_t count, std::span<const uint32_t> columns);
+CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
+                                    const CompactionOptions &options);
 
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
                                     TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,

@@ -132,7 +132,7 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 	if (core.finished.Empty()) {
 		return;
 	}
-	const auto limit = core.snapshot->domain->options.max_transaction_bytes;
+	const auto limit = core.Budget();
 	idx_t bytes = 512;
 	auto charge = [&](idx_t amount) {
 		bytes = Add(bytes, amount, limit);
@@ -172,10 +172,8 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 		}
 	}
 	for (const auto &entry : core.finished.compactions) {
-		charge(256 + sizeof(MetadataChanges::Compaction));
-		for (const auto &key : entry.second.absorbed) {
-			charge(2 * sizeof(string) + key.size() * 2);
-		}
+		charge(256 + sizeof(MetadataChanges::Compaction) +
+		       entry.second.group.pages.size() * sizeof(StoragePageEntry) * 6);
 	}
 	state->overlay_metadata = make_uniq<Reservation>(core.snapshot->domain->manager, bytes);
 	state->overlay_owner = core.reservation;
@@ -204,7 +202,7 @@ vector<ObjectId> StorageTransaction::CatalogObjects(ObjectId parent) const {
 ObjectId StorageTransaction::AllocateObjectId() {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
-	core.CheckStatement();
+	core.CheckMutation();
 	try {
 		core.Charge(64);
 		return core.snapshot->domain->Allocate(false);
@@ -216,7 +214,7 @@ ObjectId StorageTransaction::AllocateObjectId() {
 void StorageTransaction::SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
-	core.CheckStatement();
+	core.CheckMutation();
 	try {
 		auto &domain = *core.snapshot->domain;
 		const auto bytes = CatalogNameKeyBytes(parent, name, domain.options.max_metadata_bytes);
@@ -272,6 +270,11 @@ StorageTableInfo StorageSnapshot::Table(TableId table) const {
 StorageRowGroupInfo StorageSnapshot::RowGroup(TableId table, TabletId tablet, RowGroupId row_group) const {
 	if (state->overlay) {
 		Table(table);
+		const auto compact = state->overlay->compactions.find({table, tablet, row_group});
+		if (compact != state->overlay->compactions.end()) {
+			Require(!compact->second.retired, "Storage rowgroup was retired");
+			return compact->second.group;
+		}
 		auto found = state->overlay->row_groups.find({table, tablet, row_group});
 		if (found != state->overlay->row_groups.end()) {
 			return found->second;
@@ -304,6 +307,11 @@ vector<RowGroupId> StorageSnapshot::RowGroups(TableId table, TabletId tablet) co
 			if (std::get<0>(entry.first) == table && std::get<1>(entry.first) == tablet) {
 				scratch.Take(128);
 				ids.insert(std::get<2>(entry.first));
+			}
+		}
+		for (const auto &entry : state->overlay->compactions) {
+			if (entry.second.retired && std::get<0>(entry.first) == table && std::get<1>(entry.first) == tablet) {
+				ids.erase(std::get<2>(entry.first));
 			}
 		}
 	}
@@ -375,7 +383,7 @@ void StorageTransaction::BeginStatement() {
 TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
-	core.CheckStatement();
+	core.CheckMutation();
 	try {
 		const auto limit = core.snapshot->domain->options.max_metadata_bytes;
 		Require(definition.columns.size() <= limit / 6 && definition.tablets.size() <= limit / 8,
@@ -415,7 +423,7 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 void StorageTransaction::DropTable(TableId table) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
-	core.CheckStatement();
+	core.CheckMutation();
 	try {
 		core.Table(table, true);
 		core.Charge(256);
@@ -429,7 +437,7 @@ void StorageTransaction::DropTable(TableId table) {
 void StorageTransaction::SetCatalogRecord(ObjectId object, std::optional<string> record) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
-	core.CheckStatement();
+	core.CheckMutation();
 	try {
 		Require(object > 0 && object != UINT64_MAX, "Invalid native catalog object ID");
 		Require(!record || record->size() <= core.snapshot->domain->options.max_metadata_bytes,
@@ -470,6 +478,12 @@ void StorageTransaction::AbortStatement() {
 	auto &core = *state->core;
 	core.CheckStatement();
 	core.pending = {};
+	if (core.compaction_options && core.finished.Empty()) {
+		core.compaction_options.reset();
+		core.reservation.reset();
+		core.logical_bytes = 0;
+		core.private_base_bytes = 0;
+	}
 	core.statement = false;
 }
 bool StorageTransaction::HasWrites() const {
@@ -490,7 +504,7 @@ bool StorageTransaction::HasCatalogChanges() const {
 void StorageTransaction::SetCatalogRecordBytes(ObjectId object, std::string_view record) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
-	core.CheckStatement();
+	core.CheckMutation();
 	try {
 		Require(object > 0 && object != UINT64_MAX, "Invalid native catalog object ID");
 		Require(record.size() <= core.snapshot->domain->options.max_metadata_bytes,
@@ -566,17 +580,18 @@ unique_ptr<PreparedCommit> StorageTransaction::PrepareCommit() {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return make_uniq<PreparedCommit>(*this);
 }
-void StorageTransaction::StageCompaction(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
-                                         std::span<const uint32_t> columns) {
+CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tablet, RowGroupId row_group,
+                                                    const CompactionOptions &options) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	try {
-		StageCompactionData(core, table, tablet, row_group, first, count, columns);
+		return StageCompactionData(core, table, tablet, row_group, options);
 	} catch (...) {
 		core.invalid = true;
 		throw;
 	}
 }
+
 CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
@@ -592,6 +607,9 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 		core.closed = true;
 		return CommitOutcome {CommitState::REJECTED, core.id, 0};
 	};
+	if (core.compaction_options && core.compaction_options->stop_token.stop_requested()) {
+		return reject("maintenance cancelled before publication");
+	}
 	const auto current = DecodeSnapshot(domain.GetRequired({}, Key(KeyDomain::CATALOG, domain.catalog)));
 	if (current.schema_version != core.snapshot->descriptor.schema_version) {
 		return reject("catalog schema changed");
@@ -671,11 +689,7 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 	std::lock_guard<std::recursive_mutex> operation_guard(core.operation_gate);
 	core.CheckActive();
 	Require(!core.statement && transaction.HasWrites(), "Preparing commit requires finished write statements");
-	Require(core.finished.compactions.empty() ||
-	            (core.finished.tables.empty() && core.finished.row_groups.empty() && core.finished.catalog.empty() &&
-	             core.finished.catalog_names.empty() && core.finished.deltas.empty() && core.finished.primary.empty() &&
-	             core.finished.deleted.empty() && core.finished.tablet_policies.empty()),
-	        "Compaction cannot mix with user writes");
+
 	core.Id();
 	state->core = transaction.state->core;
 	try {
@@ -732,9 +746,11 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 			}
 		}
 
-		state->batch = make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps,
-		                                             domain.options.max_transaction_bytes);
+		state->batch = make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps, core.BatchLimit());
 		BuildPreparedBatch(core, *state->batch);
+		if (core.compaction_options) {
+			Add(core.private_base_bytes, state->batch->GetDataSize(), core.BatchLimit());
+		}
 		core.prepared = true;
 	} catch (...) {
 		core.invalid = true;
