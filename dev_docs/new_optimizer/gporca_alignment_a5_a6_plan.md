@@ -139,6 +139,8 @@ CTE 原生工厂与实际内部搜索切片已验证：[说明/能力矩阵](gpo
 
 CTE 选定物理上下文与 consumer 属性切片已验证：[说明](gporca_alignment_a5_4_cte_properties.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_properties_v1/result.json)。独立物理帧进入请求身份并验证人口/阶段/provider，producer 槽映射驱动 consumer 排序，资格延后且保留 Sort fallback。原生源声明由 producer 与冻结保序/线程策略确定，不必等待最终 fanout 模式固定；八配置的声明和 24 次固定根完整结果一致，相同人口下不同方案及 producer 槽置换正确隔离/重绑定，已有排序无额外 enforcer。最终定向 4 项、相邻 200 项通过，0 跳过、36 秒（计数重叠），128 源码、7 运行文件、17 参考及原有 43 文件保持。替代前一切片统一未知的临时源处理；要求回推/producer 重优化/CTE 等待恢复、模式成本/资源、取消/关闭及主入口仍未完成。
 
+CTE 顺序回推与实际重优化 Job 切片已验证：[说明](gporca_alignment_a5_4_cte_reoptimization.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_reoptimization_v1/result.json)。完整 sequence 定价后，由现有 scheduler 创建有界 CTE 子 Job，覆盖 producer 要求、携新帧重新选择 query，父 Job 等待/恢复；去重并防止自身递归回推，保留基线和共享预算。精确绑定映射不使用跨 consumer Join 等价；提取拒绝混合 producer/query 图。16 组合共 48 次固定根完整执行、序列 6/12/18 计数、原生成本候选对照及子 Job 未完成时的预算截断验证通过。最终定向 3 项、相邻 213 项通过，0 跳过、30 秒（计数重叠），128 源码、7 运行文件、17 参考及原 43 文件保持。完整属性/独立多要求组合、最终模式成本/资源、重扫物化、实际取消/关闭及主入口仍未完成，Task 6 开放。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

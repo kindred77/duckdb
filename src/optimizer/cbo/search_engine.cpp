@@ -347,6 +347,7 @@ struct SearchEngine::State {
 	optional<StatisticsVersion> statistics_version;
 	idx_t implementation_version = 0;
 	idx_t run = 0;
+	idx_t next_cte_request = 0;
 	idx_t cost_context_count = 0;
 	idx_t pruned = 0;
 	idx_t frontier_comparisons = 0;
@@ -979,8 +980,9 @@ struct SearchEngine::State {
 
 	class ExpressionOptimizationJob final : public SearchJob {
 	public:
-		ExpressionOptimizationJob(State &search, OptimizationContextId context, SearchCandidate candidate)
-		    : search(search), context(context), candidate(std::move(candidate)) {
+		ExpressionOptimizationJob(State &search, OptimizationContextId context, SearchCandidate candidate,
+		                          bool cte_refinement = false)
+		    : search(search), context(context), candidate(std::move(candidate)), cte_refinement(cte_refinement) {
 		}
 		SearchJobResult Execute() override {
 			search.CheckStable();
@@ -1095,7 +1097,45 @@ struct SearchEngine::State {
 			}
 			if (phase == ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED) {
 				search.PriceCost(owner, pending);
-				pending.reset();
+				auto priced = std::move(pending);
+				if (!cte_refinement && priced->IsExecutable()) {
+					auto request = search.implementations.GetCTEProducerRequest(*priced, search.budget);
+					search.CheckStable();
+					if (request) {
+						bool scheduled = false;
+						for (auto &previous : cte_requests) {
+							if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
+								SetPhase(ExpressionOptimizationState::SELF_OPTIMIZED);
+								return SearchJobResult::YIELD;
+							}
+							scheduled = scheduled || previous == *request;
+						}
+						if (!scheduled && search.budget.TryConsumeWork(SearchWork::GENERATE)) {
+							cte_requests.push_back(*request);
+							auto refined = candidate;
+							auto child_request = refined.child_request;
+							refined.child_request = [child_request, required = std::move(*request)](
+							                            idx_t index, const OptimizationContextKey &parent,
+							                            const vector<shared_ptr<const CostContext>> &previous) {
+								auto result = child_request(index, parent, previous);
+								if (index == 0) {
+									result.required = required;
+								}
+								return result;
+							};
+							auto task = search.scheduler->ScheduleJob(
+							    {SearchTaskType::OPTIMIZE_CTE, context.index, search.next_cte_request++, search.run},
+							    make_uniq<ExpressionOptimizationJob>(search, context, std::move(refined), true));
+							SetPhase(ExpressionOptimizationState::OPTIMIZING_CTE_PRODUCER);
+							search.scheduler->AddDependency(GetTaskId(), task);
+							return SearchJobResult::YIELD;
+						}
+					}
+				}
+				SetPhase(ExpressionOptimizationState::SELF_OPTIMIZED);
+				return SearchJobResult::YIELD;
+			}
+			if (phase == ExpressionOptimizationState::OPTIMIZING_CTE_PRODUCER) {
 				SetPhase(ExpressionOptimizationState::SELF_OPTIMIZED);
 				return SearchJobResult::YIELD;
 			}
@@ -1134,6 +1174,8 @@ struct SearchEngine::State {
 		State &search;
 		OptimizationContextId context;
 		SearchCandidate candidate;
+		bool cte_refinement;
+		vector<RequiredProperties> cte_requests;
 		ExpressionOptimizationState phase = ExpressionOptimizationState::INITIALIZED;
 		vector<idx_t> order;
 		idx_t depth = 0;

@@ -1,0 +1,135 @@
+{
+  "slice": "Task6 / A5.4 CTE order backprop, producer reoptimization and actual dependency wait/resume",
+  "base_commit": "d1c39bd5139ffe6def35d823d5929ecb3d30aa15",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_reoptimization]"
+    ],
+    "before_cpu_c": 44.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 44.0,
+    "tests_log_sha256": "673ba851e3c4b873620ac12b95f41752dd0c34f28b1df3cf17f09fc70799d7e9"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 5,
+  "red_reasons": [
+    "Four normal-budget/pruning/single-or-two-consumer cases had no refined sequence.",
+    "Native selection accepted a query still tied to a different producer physical context."
+  ],
+  "implementation": [
+    "Native adapter returns producer required properties from the delivered query order using exact column bindings and proven raw/canonical slot remaps. It does not collapse different producer columns using Join consumer equalities.",
+    "After pricing a complete sequence, ExpressionOptimizationJob optionally schedules a bounded OPTIMIZE_CTE child job. Reuse ordinary child optimization, override only producer0 requirements, and reselect query1 with the new producer frame. Parent waits and resumes through the existing scheduler.",
+    "Retain the published base incumbent, shared budget, per-request deduplication and one-refinement flag. Native costs and frontier comparison choose the winner; no forced refined winner or in-place mutation of an old CostContext.",
+    "Respect volatile/throwing/side-effect and evaluation-sensitive query barriers. Unsafe optional refinement is skipped; the base query remains executable.",
+    "NativePlanSelection validates lexical CTE owner and exact producer frame consistency, rejecting mixed selection graphs before extraction."
+  ],
+  "adaptation": "Generate optional requests from the currently priced executable sequence rather than requiring it to replace an equal-cost top-level Sort incumbent first. This explores a legal bounded refinement even when the incumbent root is an enforcer. Winner selection remains independent native costing.",
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_reoptimization]"
+    ],
+    "before_cpu_c": 48.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "tests_log_sha256": "1bfde03f913bb492e965dd279a880df18b5ed7b2a377d8cb256967ff3cfbcedd"
+  },
+  "targeted_passed": 3,
+  "controls": {
+    "optional_quotas": [
+      0,
+      200000
+    ],
+    "pruning": [
+      false,
+      true
+    ],
+    "consumer_shapes": [
+      "one consumer",
+      "two consumers joined ON a.k=b.v"
+    ],
+    "producer_effects": [
+      "ordinary",
+      "volatile nextval"
+    ],
+    "combinations": 16,
+    "fixed_executions_per_combination": 3,
+    "fixed_executions": 48,
+    "rows_per_shape": [
+      6,
+      8
+    ],
+    "columns_per_execution": 2,
+    "volatile_sequence_values_after_each_execution": [
+      6,
+      12,
+      18
+    ],
+    "producer_required_slots": [
+      0,
+      1
+    ],
+    "producer_order_directions": [
+      "ASCENDING",
+      "DESCENDING"
+    ],
+    "actual_cte_job_creation_and_parent_wait_resume": true,
+    "fresh_query_context_and_exact_selected_producer_frame": true,
+    "single_consumer_query_sorts_after_refinement": 0,
+    "single_consumer_native_cost_matches_base": true,
+    "winner_no_more_expensive_than_base_or_refined": true,
+    "volatile_refinement_skipped": true,
+    "zero_quota_refinement_skipped": true,
+    "mixed_producer_query_selection_rejected": true,
+    "budget_cut": "Use the full native work count to choose finite cut points; observe a created but uncompleted CTE child with BUDGET_WITH_PLAN, exhausted shared budget and a complete extractable/native-buildable incumbent. This is not cancellation/close evidence."
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "CBO Memo*,[cbo_scheduler],[cbo_traits],[cbo_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_physical_candidates],[cbo_plan_selection],[cbo_physical_builder],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed],[cbo_a5_plan_cost],[cbo_cost_search],[cbo_topn],[cbo_properties],[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 30.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 32.0,
+    "tests_log_sha256": "91e682922f63a48efc5d5276fd07118b4bd0c4b39f596c1ec43f33cddb8a1646"
+  },
+  "regression_passed": 213,
+  "skipped": 0,
+  "elapsed_seconds": 30,
+  "counts_overlap": true,
+  "regression_scope": "Scheduler, Memo/traits/statistics/child/input contexts, search/optimization/implementation Jobs, candidates, selection/builder/extraction/client/lifecycle, fixed Join/A5 cost/model/TopN/properties and CTE statistics. No mechanical full CBO/default/config/performance rerun.",
+  "verification": {
+    "source_files": 128,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Same17 scoped GPORCA snapshots as selected physical context slice; not one unified upstream version or a full dependency closure."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_reoptimization.md",
+  "remaining": "Full property and independently differing consumer requirement combinations, native mode pricing/resource/rewind/materialization ownership, unknown-statistics boundaries and actual cancellation/close remain Task6. Main CanOptimize still rejects CTE until all contracts are ready. Other correlated/recursive/special forms and Task7-10/full A5/A6 remain open."
+}

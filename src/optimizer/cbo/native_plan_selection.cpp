@@ -11,6 +11,8 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -67,6 +69,7 @@ private:
 	SearchStageId stage;
 	idx_t nodes = 0;
 	reference_set_t<const CostContext> active;
+	unordered_map<TableIndex, shared_ptr<const CostContext>> cte_producers;
 	reference_map_t<const MemoBinding, reference<const CostContext>> selected_nodes;
 	reference_map_t<const MemoBinding, vector<ColumnBinding>> selected_outputs;
 	reference_map_t<const LogicalOperator, NativePhysicalImplementation> implementations;
@@ -145,6 +148,20 @@ private:
 			active.erase(plan);
 			return binding;
 		}
+		auto &op = memo.GetOperatorSnapshot(plan.expression).GetOperator();
+		TableIndex cte;
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			cte = op.Cast<LogicalMaterializedCTE>().table_index;
+		} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto id = op.Cast<LogicalCTERef>().cte_index;
+			auto owner = cte_producers.find(id);
+			auto input = std::find_if(plan.key.inputs.cte_plans.begin(), plan.key.inputs.cte_plans.end(),
+			                          [&](const CTEPlanInput &entry) { return entry.cte == id; });
+			if (owner == cte_producers.end() || input == plan.key.inputs.cte_plans.end() ||
+			    owner->second != input->producer) {
+				throw InternalException("Native CTE query retained a different selected producer");
+			}
+		}
 		const auto &groups = memo.GetChildGroups(plan.expression);
 		if (groups.size() != plan.children.size()) {
 			throw InternalException("Native selection child arity does not match its expression");
@@ -158,7 +175,15 @@ private:
 			if (!plan.children[i]) {
 				throw InternalException("Missing native selection child");
 			}
+			if (cte.IsValid() && i == 1) {
+				if (!cte_producers.emplace(cte, plan.children[0]).second) {
+					throw InternalException("Native selection has ambiguous CTE producers");
+				}
+			}
 			binding.children.push_back(Bind(groups[i], *plan.children[i], depth + 1));
+			if (cte.IsValid() && i == 1) {
+				cte_producers.erase(cte);
+			}
 		}
 		active.erase(plan);
 		return binding;

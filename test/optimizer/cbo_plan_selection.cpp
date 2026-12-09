@@ -1422,3 +1422,241 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	REQUIRE_THROWS(engine.Optimize(consumer->key.group, consumer->key.required, {}, SearchStageId(1), inputs));
 	con.Rollback();
 }
+
+TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete producer and query reselection",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_reoptimization]") {
+	const auto quota = GENERATE(0, 200000);
+	const auto pruning = GENERATE(false, true);
+	const auto multiple = GENERATE(false, true);
+	const auto effects = GENERATE(false, true);
+	CAPTURE(quota, pruning, multiple, effects);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=2; CREATE TABLE cs_cte_reopt(k INTEGER,v INTEGER); "
+	    "INSERT INTO cs_cte_reopt VALUES(2,2),(1,1),(1,3),(3,NULL),(NULL,4),(1,1); CREATE SEQUENCE cs_cte_reopt_seq"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT k,v" + string(effects ? ",nextval('cs_cte_reopt_seq') n" : "") +
+	                   " FROM cs_cte_reopt) " +
+	                   string(multiple ? "SELECT a.k,b.v FROM q a JOIN q b ON a.k=b.v" : "SELECT k,v FROM q");
+	auto expected =
+	    con.Query(multiple ? "SELECT * FROM (VALUES (1,1),(1,1),(1,1),(1,1),(1,1),(1,1),(2,2),(3,3)) t(k,v) "
+	                         "ORDER BY k ASC NULLS LAST,v DESC NULLS LAST"
+	                       : "SELECT * FROM (VALUES (1,3),(1,1),(1,1),(2,2),(3,NULL),(NULL,4)) t(k,v) "
+	                         "ORDER BY k ASC NULLS LAST,v DESC NULLS LAST");
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> fixed;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, quota);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""},
+		                       {1, OrderType::DESCENDING, OrderByNullType::NULLS_LAST, ""}};
+		required.order.scope = PropertyScope::GLOBAL;
+		SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, nullptr, true);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		shared_ptr<const CostContext> baseline;
+		shared_ptr<const CostContext> refined;
+		for (auto &plan : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+			if (!plan->IsExecutable() || plan->enforcer || plan->children.size() != 2 ||
+			    memo.GetOperatorSnapshot(plan->expression).GetOperator().type !=
+			        LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+				continue;
+			}
+			if (plan->children[0]->key.required.order.keys.empty()) {
+				if (!baseline || plan->cost.total < baseline->cost.total) {
+					baseline = plan;
+				}
+			} else if (!refined || plan->cost.total < refined->cost.total) {
+				refined = plan;
+			}
+		}
+		vector<SearchTaskId> jobs;
+		vector<SearchTaskId> parents;
+		for (auto &event : engine.GetJobEvents()) {
+			if (event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::OPTIMIZE_CTE) {
+				jobs.push_back(event.task);
+			}
+		}
+		if (quota && !effects) {
+			REQUIRE(baseline);
+			REQUIRE(refined);
+			REQUIRE_FALSE(jobs.empty());
+			for (auto &event : engine.GetJobEvents()) {
+				if (event.type == SearchEventType::WAITING &&
+				    std::find(jobs.begin(), jobs.end(), event.dependency) != jobs.end()) {
+					parents.push_back(event.task);
+				}
+			}
+			CHECK_FALSE(parents.empty());
+			bool resumed = false;
+			for (auto &event : engine.GetJobEvents()) {
+				resumed = resumed || (event.type == SearchEventType::RESUMED &&
+				                      std::find(parents.begin(), parents.end(), event.task) != parents.end());
+			}
+			CHECK(resumed);
+			auto &order = refined->children[0]->key.required.order;
+			REQUIRE(order.keys.size() == 2);
+			CHECK(order.keys[0].slot == 0);
+			CHECK(order.keys[1].slot == 1);
+			CHECK(order.keys[0].direction == OrderType::ASCENDING);
+			CHECK(order.keys[1].direction == OrderType::DESCENDING);
+			CHECK(refined->children[1]->key.inputs.cte_plans[0].producer == refined->children[0]);
+			CHECK(refined->children[1]->context != baseline->children[1]->context);
+			if (!multiple) {
+				std::function<idx_t(const CostContext &)> sorts = [&](const CostContext &plan) {
+					idx_t count =
+					    provider.GetRecipe(plan.implementation).implementation == NativePhysicalImplementation::ORDER;
+					for (auto &child : plan.children) {
+						count += sorts(*child);
+					}
+					return count;
+				};
+				CHECK(sorts(*refined->children[1]) == 0);
+				CHECK(refined->cost.total == Approx(baseline->cost.total));
+			}
+			CHECK(result.best->cost.total <= baseline->cost.total);
+			CHECK(result.best->cost.total <= refined->cost.total);
+		} else {
+			CHECK_FALSE(refined);
+			CHECK(jobs.empty());
+		}
+		auto chosen = refined ? refined : result.best;
+		auto selected = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan =
+		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		fixed = owner.physical_plan->Root();
+	}
+	con.Commit();
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	auto collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == fixed.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		config.get_result_collector = collector;
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == expected->Collection().Count());
+		for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+			for (idx_t col = 0; col < 2; col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+		}
+		if (effects) {
+			config.get_result_collector = nullptr;
+			auto sequence = con.Query("SELECT currval('cs_cte_reopt_seq')");
+			REQUIRE_NO_FAIL(*sequence);
+			CHECK(sequence->Collection().GetValue(0, 0) == Value::BIGINT((repeat + 1) * 6));
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
+}
+
+TEST_CASE("CBO CTE selection rejects a query that retained a different producer physical context",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_reoptimization]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_cte_mixed(k INTEGER); INSERT INTO cs_cte_mixed VALUES(2),(1)"));
+	con.BeginTransaction();
+	Memo memo;
+	shared_ptr<Binder> binder;
+	auto root =
+	    BindSelectedQuery(con, memo, "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_mixed) SELECT k FROM q", binder);
+	SearchBudget budget(*con.context, 200000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto baseline = engine.Optimize(root, required);
+	REQUIRE(baseline.best);
+	REQUIRE_FALSE(baseline.best->enforcer);
+	REQUIRE(baseline.best->children.size() == 2);
+	auto producer_group = memo.GetChildGroups(baseline.best->expression)[0];
+	RequiredProperties ordered;
+	ordered.columns = provider.GetOutputColumns(producer_group, budget);
+	ordered.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
+	ordered.order.scope = PropertyScope::GLOBAL;
+	auto producer = engine.Optimize(producer_group, ordered);
+	REQUIRE(producer.best);
+	auto mixed = make_shared_ptr<CostContext>(*baseline.best);
+	mixed->children[0] = producer.best;
+	REQUIRE_THROWS(NativePlanSelection::Extract(memo, root, *mixed, provider, budget, *binder));
+	REQUIRE_NOTHROW(NativePlanSelection::Extract(memo, root, *baseline.best, provider, budget, *binder));
+	con.Rollback();
+}
+
+TEST_CASE("CBO interrupted CTE refinement budgets retain a complete executable incumbent",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_reoptimization]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cs_cte_budget(k INTEGER,v INTEGER); "
+	                          "INSERT INTO cs_cte_budget VALUES(2,2),(1,1),(3,NULL)"));
+	con.BeginTransaction();
+	auto run = [&](idx_t quota) {
+		Memo memo;
+		shared_ptr<Binder> binder;
+		auto root = BindSelectedQuery(
+		    con, memo, "WITH q AS MATERIALIZED (SELECT k,v FROM cs_cte_budget) SELECT k,v FROM q", binder);
+		SearchBudget budget(*con.context, quota);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
+		required.order.scope = PropertyScope::GLOBAL;
+		SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		CHECK(budget.GetConsumedWork() <= quota);
+		vector<SearchTaskId> incomplete;
+		for (auto &event : engine.GetJobEvents()) {
+			if (event.key.type != SearchTaskType::OPTIMIZE_CTE) {
+				continue;
+			}
+			if (event.type == SearchEventType::CREATED) {
+				incomplete.push_back(event.task);
+			} else if (event.type == SearchEventType::COMPLETED) {
+				incomplete.erase(std::remove(incomplete.begin(), incomplete.end(), event.task), incomplete.end());
+			}
+		}
+		if (!incomplete.empty()) {
+			CHECK(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+			CHECK(budget.IsExhausted());
+		}
+		auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *binder);
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		CHECK(physical->Root().GetTypes() == vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER});
+		return std::make_pair(budget.GetConsumedWork(), !incomplete.empty());
+	};
+	auto total = run(200000).first;
+	REQUIRE(total > 0);
+	const auto step = MaxValue<idx_t>(1, total / 64);
+	bool pending = false;
+	for (idx_t quota = step; quota < total && !pending; quota += step) {
+		CAPTURE(quota, total);
+		pending = run(quota).second;
+	}
+	CHECK(pending);
+	con.Rollback();
+}
