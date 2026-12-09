@@ -1,0 +1,15 @@
+{
+  "reference_root": "/home/kindred/mywork/projects/cpp/yihudb/optimizer",
+  "files": [
+    {
+      "path": "libnaucrates/src/statistics/CFilterStatsProcessor.cpp",
+      "sha256": "071494f9cc29a34401d1fc99a66b271cfa922bd62ce01e9c32c7fad5d98fc481",
+      "baseline": "new A5.4 Filter actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libnaucrates/src/statistics/CJoinStatsProcessor.cpp",
+      "sha256": "493b28a7a961d2fe5c5cb7ab7e770c8f8ebab3e6ad77620ca452e1d2eb35e4b1",
+      "baseline": "new A5.4 Filter actual-read snapshot; not an A0 equivalence claim"
+    }
+  ]
+}

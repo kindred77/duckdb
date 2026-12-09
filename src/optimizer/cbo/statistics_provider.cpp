@@ -512,7 +512,7 @@ static shared_ptr<const BaseStatistics> ScaleOuterMetadata(const shared_ptr<cons
 
 static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsView> &children,
                                 optional_ptr<const vector<NativeStatisticsScope>> outer, const NativeScopeIndex &index,
-                                const Memo &memo, SearchBudget &budget) {
+                                const Memo &memo, SearchBudget &budget, column_binding_set_t &parameters) {
 	vector<reference<unique_ptr<Expression>>> scalar;
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    node, [&](optional_ptr<unique_ptr<Expression>> expression) { scalar.emplace_back(*expression); });
@@ -547,7 +547,8 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	if (correlated.empty()) {
 		return false;
 	}
-	if (node.type != LogicalOperatorType::LOGICAL_PROJECTION || children.size() != 1) {
+	if ((node.type != LogicalOperatorType::LOGICAL_PROJECTION && node.type != LogicalOperatorType::LOGICAL_FILTER) ||
+	    children.size() != 1) {
 		throw NotImplementedException("No native outer statistics service for %s", node.GetName());
 	}
 	idx_t table = 0;
@@ -611,6 +612,7 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 			children[0].columns.push_back(std::move(metadata));
 			found = scope.emplace(reference.Binding(), binding).first;
 		}
+		parameters.insert(found->second);
 		slot = reference.WithBinding(found->second, 0);
 	}
 	return true;
@@ -688,7 +690,8 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		node->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], bindings));
 	}
 	node->ResolveOperatorTypes();
-	auto bound_outer = BindOuterStatistics(*node, children, outer, scope_index, memo, budget);
+	column_binding_set_t parameters;
+	auto bound_outer = BindOuterStatistics(*node, children, outer, scope_index, memo, budget, parameters);
 	NativeStatisticsView result;
 	auto partition = memo.GetPartitionEstimate(expression);
 	optional_idx partition_rows;
@@ -725,6 +728,14 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		relation = RelationStatisticsHelper::ExtractGetStats(get, context, known_rows ? result.rows.GetIndex() : 1,
 		                                                     partition_rows);
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
+	} else if (bound_outer && node->type == LogicalOperatorType::LOGICAL_FILTER) {
+		vector<optional_ptr<const BaseStatistics>> metadata;
+		for (auto &column : children[0].columns) {
+			budget.RecordMandatoryWork();
+			metadata.push_back(column.statistics.get());
+		}
+		relation = RelationStatisticsHelper::ExtractParameterFilterStats(
+		    context, child_stats[0], node->expressions, snapshot.GetOutputBindings(), parameters, metadata);
 	} else if (bound_outer) {
 		relation =
 		    RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats, snapshot.GetOutputBindings());
@@ -842,6 +853,10 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 				}
 				break;
 			}
+		}
+		auto domain_bound = result.relation.columns[i].semi_anti_join_domain_evidence.GetDomainBound();
+		if (column.distinct_count.IsValid() && domain_bound.IsValid()) {
+			column.distinct_count = MinValue(column.distinct_count.GetIndex(), domain_bound.GetIndex());
 		}
 		result.width_bytes =
 		    MinValue(std::numeric_limits<double>::max(),

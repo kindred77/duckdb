@@ -1,0 +1,145 @@
+{
+  "slice": "Task6 / A5.4 native Filter statistics with scoped single-value parameters",
+  "base_commit": "4701403c9836a836020185960fb0e68550a2f304",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_filter]"
+    ],
+    "before_cpu_c": 28.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 28.0,
+    "tests_log_sha256": "8887cb0a8aa973be08202afafc5de87ca995fde6717346ecc8d852eb9d79c974"
+  },
+  "red_failed_tests": 1,
+  "red_failed_checks": 4,
+  "red_fixture_exceptions": 0,
+  "null_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_filter]"
+    ],
+    "before_cpu_c": 40.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "7278b5f2bbb5f3ebab2e2801d1d8368e78de1fcbc8d35b94974328063bf02bc2"
+  },
+  "null_red_failed_checks": 4,
+  "nullsafe_disjoint_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_filter]"
+    ],
+    "before_cpu_c": 54.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 48.0,
+    "tests_log_sha256": "99148eec2a73c9c62946d2319b23b11152cd67432153659804caa010e242f535"
+  },
+  "nullsafe_disjoint_red_failed_checks": 4,
+  "implementation": [
+    "Reuse the existing immutable scope index and node-copy binding isolation for Filter. Keep complete input validation and original output coordinates; do not multiply outer population rows into local cardinality.",
+    "Native RelationStatisticsHelper::ExtractParameterFilterStats flattens AND, conditions local conjuncts first, then scoped conjuncts on the updated domains. OR is retained as one expression.",
+    "Use existing native equality/inequality estimates for direct local-column versus single-value parameter comparisons. Preserve native fallback for unavailable distributions and unsupported expressions.",
+    "Use read-only native metadata and copied positional predicates for range proofs. Handle known NULL parameters explicitly under ordinary and null-safe filter semantics; reuse the native distinctness normalizer before range checks.",
+    "Expose the existing StatisticsPropagator comparison-context enum and normalization method beside public comparison utilities; implementation and existing callers are unchanged.",
+    "Parameter equality bounds the local current value domain by one, and native column hints respect genuine domain bounds. Producer uniqueness, external population row bounds and temporary bindings are not introduced into the output."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_filter]"
+    ],
+    "before_cpu_c": 54.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 54.0,
+    "tests_log_sha256": "7f01684a7029087df4f41cbf9dd46f6f01acc52668f94bdede7ba25078717063"
+  },
+  "targeted_passed": 3,
+  "controls": {
+    "comparison_types": [
+      "EQUAL",
+      "NOT_DISTINCT_FROM"
+    ],
+    "operand_orders": 2,
+    "parameter_cases": [
+      "in-domain",
+      "disjoint",
+      "NULL",
+      "unknown metadata",
+      "both inputs NULL"
+    ],
+    "local_and_scoped_condition_orders": 2,
+    "paired_current_baseline_rows": [
+      0,
+      1
+    ]
+  },
+  "independent_expectations": [
+    "12 input rows with NDV4 produce3 rows for an equality parameter in-domain, zero with a disjoint non-NULL parameter and semantic bound0.",
+    "A local IN condition retains6 rows and updates another column domain to3.5; the following native equality estimate is ceil(6/3.5)=2 under either input condition order.",
+    "Known NULL ordinary comparisons filter all rows; null-safe equality retains all12 rows when local and parameter inputs are both NULL.",
+    "Unknown parameter metadata retains the native NDV estimate and original row upper bound, and missing frames still reject after canonical statistics are cached."
+  ],
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[relation_statistics],[cbo_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_physical_candidates],[cbo_plan_selection],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed],[cbo_a5_plan_cost]"
+    ],
+    "before_cpu_c": 43.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 42.0,
+    "tests_log_sha256": "242002783d220582fbab31e7af0076b135262657ddd881e80ed16e3582c048bc"
+  },
+  "regression_passed": 222,
+  "skipped": 0,
+  "elapsed_seconds": 23,
+  "regression_scope": "Native relation_statistics tests plus CBO statistics, child statistics, input contexts, search/jobs, physical candidates, selection/extraction/client/lifecycle, existing fixed Join roots and first A5 fixed-cost tests. Targeted tests are included in the regression count.",
+  "verification": {
+    "source_files": 96,
+    "runtime_files": 7,
+    "reference_files": 11,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Previous9 references plus separately fingerprinted CFilterStatsProcessor and CJoinStatsProcessor actual reads;4 entries match A0 and7 are later reads. Scoped manifest, not full dependency closure or upstream version equivalence."
+  },
+  "build_notes": "One owned build was manually stopped to correct a mis-targeted declaration edit. A later compile exposed the reused normalizer as private; its existing declaration was moved to public comparison utilities. These are build-workflow records, not behavior RED evidence.",
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_filter_statistics.md",
+  "remaining": "Task6 remains open for Join outer statistics, actual correlated fixed execution and rebind scheduling, CTE producer/consumer requirements propagation and reoptimization/wait-resume, native rescan/materialization and full side-effect/unknown-statistics/resource/cancel/close gates. Native physical admission still rejects unsupported correlated expressions. No full CBO/default/config/full SQL/performance or complete A5/A6 claim."
+}

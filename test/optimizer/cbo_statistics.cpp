@@ -14,6 +14,9 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -46,7 +49,7 @@ struct StatisticsBindData : TableFunctionData {
 };
 
 unique_ptr<LogicalGet> StatisticsScan(shared_ptr<idx_t> calls, bool known,
-                                      const LogicalType &type = LogicalType::INTEGER) {
+                                      const LogicalType &type = LogicalType::INTEGER, idx_t count = 1) {
 	TableFunction function;
 	function.name = "cbo_statistics_metadata_only";
 	if (known) {
@@ -61,10 +64,16 @@ unique_ptr<LogicalGet> StatisticsScan(shared_ptr<idx_t> calls, bool known,
 	}
 	auto data = make_uniq<StatisticsBindData>();
 	data->metadata_calls = std::move(calls);
+	vector<Identifier> names;
+	vector<ColumnIndex> columns;
+	for (idx_t i = 0; i < count; i++) {
+		names.emplace_back(i == 0 ? "x" : "x" + std::to_string(i));
+		columns.emplace_back(i);
+	}
 	auto scan =
 	    make_uniq<LogicalGet>(TableIndex(1), BoundTableFunction(function), cow_ptr<FunctionData>(std::move(data)),
-	                          vector<LogicalType> {type}, vector<Identifier> {"x"});
-	scan->SetColumnIds({ColumnIndex(0)});
+	                          vector<LogicalType>(count, type), std::move(names));
+	scan->SetColumnIds(std::move(columns));
 	scan->ResolveOperatorTypes();
 	return scan;
 }
@@ -1474,5 +1483,156 @@ TEST_CASE("CBO scoped projection keeps local rows and scales native outer list m
 		CHECK(ListStats::TotalListLength(*scope->columns[0].statistics) == optional_idx(length * 12));
 		CHECK_FALSE(input->columns[0].statistics);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped Filter statistics consume parameter bounds and preserve local layout",
+          "[cbo][cbo_statistics][cbo_a54_outer_filter]") {
+	const auto flip = GENERATE(false, true);
+	const auto comparison = GENERATE(ExpressionType::COMPARE_EQUAL, ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	CAPTURE(flip, comparison);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto local =
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	auto outer =
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)), 1);
+	auto condition =
+	    BoundComparisonExpression::Bind(*con.context, comparison, flip ? std::move(outer) : std::move(local),
+	                                    flip ? std::move(local) : std::move(outer));
+	auto filter = make_uniq<LogicalFilter>(std::move(condition));
+	filter->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true));
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto view = provider.GetGroupStatistics(child);
+	auto range = make_shared_ptr<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
+	range->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	NumericStats::SetMin(*range, Value::INTEGER(0));
+	NumericStats::SetMax(*range, Value::INTEGER(3));
+	view.columns[0].statistics = range;
+	view.columns[0].distinct_count = optional_idx(4);
+	auto &column = view.relation.columns[0];
+	column.total_domain = column.current_domain = DistinctCount(4, DistinctCountSource::EXACT);
+	column.base_stats = range;
+	column.value_bounds = range;
+	auto input = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+	auto parameter = [&](const Value &value) {
+		auto scope = view;
+		RelationStatisticsHelper::ApplyCardinality(scope.relation, 1);
+		scope.rows = 1;
+		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(value));
+		scope.columns[0].statistics = metadata;
+		scope.columns[0].distinct_count = optional_idx(1);
+		auto &bound = scope.relation.columns[0];
+		bound.total_domain = bound.current_domain = DistinctCount(1, DistinctCountSource::EXACT);
+		bound.base_stats = metadata;
+		bound.value_bounds = metadata;
+		return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, scope, budget);
+	};
+	for (int32_t value : {1, 9}) {
+		CAPTURE(value);
+		auto scope = parameter(Value::INTEGER(value));
+		shared_ptr<const NativeStatisticsSnapshot> result;
+		CHECK_NOTHROW(result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{scope, 1}}));
+		if (result) {
+			CHECK(result->estimated_rows == (value == 1 ? 3 : 0));
+			CHECK(result->bindings == input->bindings);
+			REQUIRE(result->columns.size() == 1);
+			if (value == 1) {
+				auto output = result->CopyStatistics(budget);
+				CHECK(output.relation.columns[0].current_domain.distinct_count == 1);
+				CHECK(output.relation.columns[0].semi_anti_join_domain_evidence.GetDomainBound() == optional_idx(1));
+				CHECK(result->columns[0].distinct_count == optional_idx(1));
+			} else {
+				CHECK(result->max_cardinality == optional_idx(0));
+			}
+		}
+	}
+	auto null_scope = parameter(Value(LogicalType::INTEGER));
+	auto empty = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{null_scope, 1}});
+	CHECK(empty->estimated_rows == 0);
+	CHECK(empty->max_cardinality == optional_idx(0));
+	auto unknown = parameter(Value::INTEGER(1))->CopyStatistics(budget);
+	unknown.columns[0].statistics = nullptr;
+	unknown.relation.columns[0].base_stats = nullptr;
+	unknown.relation.columns[0].value_bounds = nullptr;
+	auto unknown_scope = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, unknown, budget);
+	auto estimated = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{unknown_scope, 1}});
+	CHECK(estimated->estimated_rows == 3);
+	CHECK(estimated->max_cardinality == input->max_cardinality);
+	provider.GetGroupStatisticsSnapshot(root);
+	REQUIRE_THROWS_MATCHES(provider.GetPlanStatisticsSnapshot(expression, root, {input}), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("outer")));
+
+	auto null_input = input->CopyStatistics(budget);
+	auto null_metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value(LogicalType::INTEGER)));
+	null_input.columns[0].statistics = null_metadata;
+	null_input.columns[0].distinct_count = optional_idx(0);
+	null_input.relation.columns[0].base_stats = null_metadata;
+	null_input.relation.columns[0].value_bounds = null_metadata;
+	null_input.relation.columns[0].total_domain = null_input.relation.columns[0].current_domain =
+	    DistinctCount(0, DistinctCountSource::EXACT);
+	auto null_rows = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, null_input, budget);
+	auto null_result = provider.GetPlanStatisticsSnapshot(expression, root, {null_rows}, {{null_scope, 1}});
+	CHECK(null_result->estimated_rows == (comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM ? 12 : 0));
+	CHECK(input->estimated_rows == 12);
+	CHECK(NumericStats::Max(*input->columns[0].statistics) == Value::INTEGER(3));
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped Filter derives local conditions before parameter conditions",
+          "[cbo][cbo_statistics][cbo_a54_outer_filter]") {
+	const auto reverse = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto comparison = BoundComparisonExpression::Bind(
+	    *con.context, ExpressionType::COMPARE_EQUAL,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)), 1));
+	vector<unique_ptr<Expression>> values;
+	values.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(1))));
+	values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+	values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+	auto local =
+	    make_uniq<BoundOperatorExpression>(ExpressionType::COMPARE_IN, LogicalType::BOOLEAN, std::move(values));
+	auto filter = make_uniq<LogicalFilter>();
+	filter->expressions.push_back(std::move(comparison));
+	filter->expressions.push_back(std::move(local));
+	if (reverse) {
+		std::reverse(filter->expressions.begin(), filter->expressions.end());
+	}
+	filter->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true, LogicalType::INTEGER, 2));
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto view = provider.GetGroupStatistics(child);
+	for (auto &column : view.relation.columns) {
+		column.total_domain = column.current_domain = DistinctCount(4, DistinctCountSource::EXACT);
+	}
+	for (auto &column : view.columns) {
+		column.distinct_count = optional_idx(4);
+	}
+	auto input = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+	RelationStatisticsHelper::ApplyCardinality(view.relation, 1);
+	view.rows = 1;
+	auto scope = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+	auto result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{scope, 1}});
+	// Local IN retains six rows; its updated x domain makes the parameter equality estimate ceil(6/3.5).
+	CHECK(result->estimated_rows == 2);
+	CHECK(result->bindings == input->bindings);
+	REQUIRE(result->columns.size() == 2);
+	CHECK(result->columns[0].distinct_count == optional_idx(1));
+	CHECK(result->columns[1].distinct_count == optional_idx(2));
+	CHECK(input->estimated_rows == 12);
 	con.Rollback();
 }

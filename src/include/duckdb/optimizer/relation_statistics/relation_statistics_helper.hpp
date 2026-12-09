@@ -99,6 +99,12 @@ public:
 	                                                  const vector<unique_ptr<Expression>> &expressions,
 	                                                  const vector<ColumnBinding> &input_bindings,
 	                                                  const vector<ColumnBinding> &output_bindings);
+	//! Apply local conditions before conditions using single-value outer parameters.
+	static optional<RelationStats>
+	ExtractParameterFilterStats(ClientContext &context, const RelationStats &input,
+	                            const vector<unique_ptr<Expression>> &expressions,
+	                            const vector<ColumnBinding> &output_bindings, const column_binding_set_t &parameters,
+	                            const vector<optional_ptr<const BaseStatistics>> &metadata);
 	//! Condition an input snapshot without requiring an attached logical operator or changing its layout.
 	static RelationStats ConditionFilterStats(const RelationStats &input,
 	                                          const vector<unique_ptr<Expression>> &expressions,

@@ -1,5 +1,7 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/main/client_context.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -17,6 +19,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
@@ -328,14 +331,145 @@ static FilterEstimate EstimateEqualityRows(CardinalityValue cardinality, Express
 	return {rows, true};
 }
 
+struct ParameterFilterContext {
+	ParameterFilterContext(ClientContext &context, const column_binding_set_t &parameters,
+	                       const vector<ColumnBinding> &bindings,
+	                       const vector<optional_ptr<const BaseStatistics>> &metadata)
+	    : context(context), parameters(parameters), bindings(bindings), metadata(metadata) {
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			context.InterruptCheck();
+			positions.emplace(bindings[i], i);
+		}
+	}
+
+	bool IsParameter(const Expression &expression) const {
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &ref = expression.Cast<BoundColumnRefExpression>();
+			return !ref.Depth() && parameters.count(ref.Binding());
+		}
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			auto index = expression.Cast<BoundReferenceExpression>().Index();
+			return index < bindings.size() && parameters.count(bindings[index]);
+		}
+		return false;
+	}
+
+	bool Contains(const Expression &expression) const {
+		vector<reference<const Expression>> pending {expression};
+		while (!pending.empty()) {
+			context.InterruptCheck();
+			auto &entry = pending.back().get();
+			pending.pop_back();
+			if (IsParameter(entry)) {
+				return true;
+			}
+			ExpressionIterator::EnumerateChildren(entry, [&](const Expression &child) { pending.emplace_back(child); });
+		}
+		return false;
+	}
+
+	FilterPropagateResult Check(const Expression &expression) const {
+		if (!Contains(expression) || expression.IsVolatile() || expression.CanThrow()) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		auto positional = expression.Copy();
+		bool complete = true;
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    positional, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
+			    auto found = positions.find(ref.Binding());
+			    if (ref.Depth() || found == positions.end()) {
+				    complete = false;
+				    return;
+			    }
+			    slot = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), found->second);
+		    });
+		if (!complete) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		auto statistics = [&](const Expression &operand) -> optional_ptr<const BaseStatistics> {
+			if (operand.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+				auto index = operand.Cast<BoundReferenceExpression>().Index();
+				if (index < metadata.size()) {
+					return metadata[index];
+				}
+			}
+			return nullptr;
+		};
+		ExpressionIterator::VisitExpressionMutable<BoundFunctionExpression>(
+		    positional, [&](BoundFunctionExpression &comparison, unique_ptr<Expression> &) {
+			    if (!BoundComparisonExpression::IsComparison(comparison)) {
+				    return;
+			    }
+			    auto type = StatisticsPropagator::SimplifyDistinctComparison(
+			        comparison.GetExpressionType(), statistics(BoundComparisonExpression::Left(comparison)),
+			        statistics(BoundComparisonExpression::Right(comparison)),
+			        StatisticsPropagator::ComparisonContext::JOIN);
+			    if (type != comparison.GetExpressionType()) {
+				    BoundComparisonExpression::SetType(comparison, type);
+			    }
+		    });
+		return ExpressionFilter::CheckRowStatistics(context, *positional, metadata);
+	}
+
+	ClientContext &context;
+	const column_binding_set_t &parameters;
+	const vector<ColumnBinding> &bindings;
+	const vector<optional_ptr<const BaseStatistics>> &metadata;
+	column_binding_map_t<idx_t> positions;
+};
+
 static FilterEstimate EstimateComparisonRows(CardinalityValue cardinality, const BoundFunctionExpression &comparison,
                                              const RelationColumnStatsLookup &columns,
                                              const vector<ColumnBinding> &positional_bindings,
                                              FilterPropagateResult pruning, optional_ptr<IntegerRangeEstimate> range,
-                                             bool can_have_null) {
+                                             bool can_have_null,
+                                             optional_ptr<const ParameterFilterContext> parameters = nullptr) {
 	const auto selectivity = RelationStatisticsHelper::DEFAULT_SELECTIVITY;
 	auto &children = comparison.GetChildren();
 	auto type = comparison.GetExpressionType();
+	if (parameters && parameters->IsParameter(*children[0]) != parameters->IsParameter(*children[1])) {
+		const idx_t local = parameters->IsParameter(*children[0]) ? 1 : 0;
+		auto column = FilterColumn(*children[local], columns, positional_bindings);
+		if (!column) {
+			return {cardinality, false};
+		}
+		if (local == 1) {
+			type = FlipComparisonExpression(type);
+		}
+		auto position = parameters->positions.find(column->binding);
+		auto stats = position != parameters->positions.end() ? parameters->metadata[position->second] : nullptr;
+		auto parameter = FilterColumn(*children[1 - local], columns, positional_bindings);
+		auto parameter_position =
+		    parameter ? parameters->positions.find(parameter->binding) : parameters->positions.end();
+		auto parameter_stats = parameter_position != parameters->positions.end()
+		                           ? parameters->metadata[parameter_position->second]
+		                           : nullptr;
+		if (StatisticsPropagator::HasNoValidValue(parameter_stats)) {
+			if (type == ExpressionType::COMPARE_NOT_DISTINCT_FROM || type == ExpressionType::COMPARE_DISTINCT_FROM) {
+				const bool equal = type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+				if (stats && (!stats->CanHaveNull() || !stats->CanHaveNoNull())) {
+					const bool passes = equal == stats->CanHaveNull();
+					return {passes ? cardinality : CardinalityValue(0), true, !passes};
+				}
+				return {FilterFraction(cardinality, equal ? selectivity : 1 - selectivity), true};
+			}
+			return {0, true, true};
+		}
+		switch (type) {
+		case ExpressionType::COMPARE_EQUAL:
+		case ExpressionType::COMPARE_NOTEQUAL:
+		case ExpressionType::COMPARE_DISTINCT_FROM:
+		case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+			return EstimateEqualityRows(cardinality, type, *column, !stats || stats->CanHaveNull());
+		case ExpressionType::COMPARE_LESSTHAN:
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		case ExpressionType::COMPARE_GREATERTHAN:
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			return {FilterFraction(cardinality, selectivity), true};
+		default:
+			return {cardinality, false};
+		}
+	}
 	auto column = FilterColumn(*children[0], columns, positional_bindings);
 	optional_ptr<const Expression> value = *children[1];
 	if (!column) {
@@ -385,19 +519,27 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
                                          const vector<ColumnBinding> &positional_bindings,
                                          optional_ptr<ClientContext> context = nullptr,
                                          optional_ptr<const BaseStatistics> scan_statistics = nullptr,
-                                         optional_ptr<IntegerRangeEstimate> range = nullptr) {
+                                         optional_ptr<IntegerRangeEstimate> range = nullptr,
+                                         optional_ptr<const ParameterFilterContext> parameters = nullptr) {
 	if (ExpressionFilter::IsRootOptionalExpression(expr)) {
 		return {cardinality, true};
 	}
 	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		FilterEstimate result {cardinality, true};
 		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-			result.Combine(
-			    EstimateFilterRows(cardinality, *child, columns, positional_bindings, context, scan_statistics, range));
+			result.Combine(EstimateFilterRows(cardinality, *child, columns, positional_bindings, context,
+			                                  scan_statistics, range, parameters));
 		}
 		return result;
 	}
-	auto pruning = FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	auto pruning = parameters ? parameters->Check(expr) : FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	if (pruning == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+		return {cardinality, true};
+	}
+	if (pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	    pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		return {0, true, true};
+	}
 	if (scan_statistics && !expr.HasParameter()) {
 		pruning = ExpressionFilter::CheckRowStatistics(context, expr, *scan_statistics);
 		if (pruning == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
@@ -424,7 +566,7 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
 	}
 	if (BoundComparisonExpression::IsComparison(expr)) {
 		return EstimateComparisonRows(cardinality, expr.Cast<BoundFunctionExpression>(), columns, positional_bindings,
-		                              pruning, range, !scan_statistics || scan_statistics->CanHaveNull());
+		                              pruning, range, !scan_statistics || scan_statistics->CanHaveNull(), parameters);
 	}
 	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
@@ -453,6 +595,36 @@ static void ApplyFilterDomainCap(RelationColumnStats &column, optional_idx cap) 
 	    DistinctCount(MinValue(column.current_domain.distinct_count, CardinalityValue(cap.GetIndex())),
 	                  DistinctCountSource::CARDINALITY);
 	column.semi_anti_join_domain_evidence.TightenDomainBound(cap.GetIndex());
+}
+
+static void ApplyParameterFilterDomains(RelationStats &stats, const Expression &expression,
+                                        const ParameterFilterContext &parameters) {
+	if (ExpressionFilter::IsRootOptionalExpression(expression)) {
+		return;
+	}
+	if (expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expression.Cast<BoundConjunctionExpression>().GetChildren()) {
+			ApplyParameterFilterDomains(stats, *child, parameters);
+		}
+		return;
+	}
+	if (!BoundComparisonExpression::IsComparison(expression) ||
+	    (expression.GetExpressionType() != ExpressionType::COMPARE_EQUAL &&
+	     expression.GetExpressionType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+		return;
+	}
+	auto &comparison = expression.Cast<BoundFunctionExpression>();
+	auto &children = comparison.GetChildren();
+	if (parameters.IsParameter(*children[0]) == parameters.IsParameter(*children[1])) {
+		return;
+	}
+	const idx_t local = parameters.IsParameter(*children[0]) ? 1 : 0;
+	RelationColumnStatsLookup lookup(stats);
+	auto column = FilterColumn(*children[local], lookup, parameters.bindings);
+	if (column) {
+		auto position = stats.FindColumn(column->binding);
+		ApplyFilterDomainCap(stats.columns[position.GetIndex()], optional_idx(1));
+	}
 }
 
 static void ApplyDirectFilterDomain(RelationStats &stats, const Expression &expression,
@@ -734,13 +906,14 @@ static const Expression &GetFilterExpression(reference<const Expression> express
 template <class T>
 static RelationStats ConditionFilterStatsInternal(const RelationStats &child_stats, const vector<T> &expressions,
                                                   const vector<ColumnBinding> &bindings,
-                                                  optional_idx filtered_cardinality) {
+                                                  optional_idx filtered_cardinality,
+                                                  optional_ptr<const ParameterFilterContext> parameters = nullptr) {
 	auto result = child_stats;
 	RelationColumnStatsLookup columns(child_stats);
 	FilterEstimate estimate {child_stats.cardinality, true};
 	for (auto &expression : expressions) {
-		estimate.Combine(
-		    EstimateFilterRows(child_stats.cardinality, GetFilterExpression(expression), columns, bindings));
+		estimate.Combine(EstimateFilterRows(child_stats.cardinality, GetFilterExpression(expression), columns, bindings,
+		                                    nullptr, nullptr, nullptr, parameters));
 	}
 	if (filtered_cardinality.IsValid()) {
 		RelationStatisticsHelper::ApplyCardinality(result, filtered_cardinality.GetIndex());
@@ -838,6 +1011,44 @@ RelationStats RelationStatisticsHelper::ExtractColumnDataGetStats(LogicalColumnD
 	result.CapCurrentDomainsToCardinality();
 	result.Verify(column_data_get.GetColumnBindings());
 	return result;
+}
+
+optional<RelationStats> RelationStatisticsHelper::ExtractParameterFilterStats(
+    ClientContext &context, const RelationStats &input, const vector<unique_ptr<Expression>> &expressions,
+    const vector<ColumnBinding> &output_bindings, const column_binding_set_t &parameters,
+    const vector<optional_ptr<const BaseStatistics>> &metadata) {
+	if (metadata.size() != input.columns.size()) {
+		throw InvalidInputException("Parameter filter statistics require the complete input layout");
+	}
+	vector<ColumnBinding> bindings;
+	for (auto &column : input.columns) {
+		bindings.push_back(column.binding);
+	}
+	ParameterFilterContext parameter_context(context, parameters, bindings, metadata);
+	vector<reference<const Expression>> local;
+	vector<reference<const Expression>> dependent;
+	vector<reference<const Expression>> pending;
+	for (auto &expression : expressions) {
+		pending.emplace_back(*expression);
+	}
+	while (!pending.empty()) {
+		context.InterruptCheck();
+		auto &expression = pending.back().get();
+		pending.pop_back();
+		if (expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+			for (auto &child : expression.Cast<BoundConjunctionExpression>().GetChildren()) {
+				pending.emplace_back(*child);
+			}
+		} else {
+			(parameter_context.Contains(expression) ? dependent : local).push_back(expression);
+		}
+	}
+	auto result = ConditionFilterStatsInternal(input, local, bindings, optional_idx());
+	result = ConditionFilterStatsInternal(result, dependent, bindings, optional_idx(), &parameter_context);
+	for (auto &expression : dependent) {
+		ApplyParameterFilterDomains(result, expression, parameter_context);
+	}
+	return ProjectOutputStats(result, output_bindings);
 }
 
 } // namespace duckdb
