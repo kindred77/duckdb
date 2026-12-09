@@ -461,9 +461,10 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowsetInfo &rowset, idx_t first, idx_t count,
-              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output,
-              Reservation &metadata) {
+              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
+              bool physical) {
 	const auto &options = snapshot.domain->options;
+	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
 	Require(first <= rowset.row_count && count <= rowset.row_count - first && count <= options.base.max_read_rows,
 	        "Storage read range exceeds its rowset or batch budget");
 	vector<uint32_t> ids(columns.begin(), columns.end());
@@ -633,6 +634,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				Require(value_lives[column][index] == lives[index].incarnation,
 				        "A visible storage row has no value for a projected column");
 			}
+		}
+		if (physical || lives[index].active) {
 			active.set_index(selected++, index);
 		}
 	}
@@ -659,13 +662,119 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	}
 	types.resize(columns.size());
+	if (physical) {
+		types.insert(types.begin(), LogicalType::VARCHAR);
+	}
 	output.data.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(selected, 1));
+	if (physical) {
+		auto writer = FlatVector::Writer<string_t>(output.data.data[0], count);
+		for (const auto &life : lives) {
+			if (!life.active) {
+				writer.WriteNull();
+				continue;
+			}
+			string identity;
+			UInt(identity, life.incarnation.creation_transaction);
+			UInt(identity, life.incarnation.creation_ordinal);
+			writer.WriteValue(string_t(identity));
+		}
+	}
 	for (idx_t column = 0; column < columns.size(); ++column) {
-		VectorOperations::Copy(staging.data[column], output.data.data[column], active, selected, 0, 0);
-		FlatVector::SetSize(output.data.data[column], selected);
+		auto &destination = output.data.data[column + (physical ? 1 : 0)];
+		VectorOperations::Copy(staging.data[column], destination, active, selected, 0, 0);
+		FlatVector::SetSize(destination, selected);
 	}
 	output.data.SetChildCardinality(selected);
 	output.metrics = metrics;
+}
+
+void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowsetId rowset_id,
+                         idx_t first, idx_t count, std::span<const uint32_t> columns) {
+	transaction.CheckStatement();
+	auto &snapshot = *transaction.snapshot;
+	auto &domain = *snapshot.domain;
+	auto pure = [](const MetadataChanges &changes) {
+		return changes.tables.empty() && changes.rowsets.empty() && changes.catalog.empty() &&
+		       changes.catalog_names.empty() && changes.deltas.empty() && changes.primary.empty();
+	};
+	Require(pure(transaction.finished) && pure(transaction.pending), "Compaction cannot mix with user writes");
+	const auto table = snapshot.Table(table_id);
+	const auto rowset = snapshot.Rowset(table_id, tablet, rowset_id);
+	Require(first < rowset.row_count && count > 0 && count <= rowset.row_count - first &&
+	            first % rowset.delta_rows_per_range == 0 &&
+	            (first + count == rowset.row_count || count % rowset.delta_rows_per_range == 0),
+	        "Compaction must cover complete Delta row ranges");
+	Require(snapshot.descriptor.commit_version > 0, "Compaction requires a committed input version");
+	const RowsetCoordinate coordinate {table_id, tablet, rowset_id};
+	Require(!transaction.finished.compactions.count(coordinate) && !transaction.pending.compactions.count(coordinate),
+	        "A transaction can prepare a rowset compaction once");
+	Require(columns.size() <= domain.options.max_transaction_bytes / 128, "Compaction projection exceeds budget");
+	transaction.Charge(Add(1024, columns.size() * 128, domain.options.max_transaction_bytes));
+	vector<uint32_t> ids(columns.begin(), columns.end());
+	std::sort(ids.begin(), ids.end());
+	Require(std::adjacent_find(ids.begin(), ids.end()) == ids.end(), "Duplicate compaction column");
+	vector<BaseColumnSpec> specs {{0, LogicalType::VARCHAR}};
+	for (auto id : ids) {
+		specs.push_back({id, Column(table, id).type});
+	}
+	MetadataChanges::Compaction intent;
+	intent.layout = rowset.layout_epoch;
+	const auto last_range = (first + count - 1) / rowset.delta_rows_per_range;
+	auto collect = [&](uint32_t column, KeyDomain key_domain) {
+		for (idx_t range = first / rowset.delta_rows_per_range; range <= last_range; ++range) {
+			const auto bounds = DeltaRange({key_domain, domain.catalog, table_id, tablet}, rowset.layout_epoch,
+			                               rowset_id, column, range);
+			rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+			auto reads = snapshot.Reads();
+			reads.iterate_lower_bound = &lower;
+			reads.iterate_upper_bound = &upper;
+			std::unique_ptr<rocksdb::Iterator> iterator(domain.db->NewIterator(reads));
+			for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+				const auto key = DecodeDeltaKey(iterator->key().ToStringView());
+				Require(key.commit_version <= snapshot.descriptor.commit_version,
+				        "Compaction Delta exceeds the input snapshot");
+				transaction.Charge(256 + iterator->key().size() * 2);
+				intent.absorbed.push_back(iterator->key().ToString());
+			}
+			Check(iterator->status());
+		}
+	};
+	collect(0, KeyDomain::DELTA);
+	collect(0, KeyDomain::DELETE);
+	for (auto id : ids) {
+		collect(id, KeyDomain::DELTA);
+	}
+	auto options = domain.options.base;
+	Require(transaction.private_base_bytes < domain.options.max_private_base_bytes, "Private Base budget exhausted");
+	options.max_file_bytes =
+	    MinValue(options.max_file_bytes, domain.options.max_private_base_bytes - transaction.private_base_bytes);
+	BaseSegmentWriter writer(
+	    domain.fs, domain.manager, domain.root,
+	    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, rowset_id, rowset.layout_epoch, first},
+	    std::move(specs), options);
+	const auto capacity = StorageReadRowCapacity(domain.options, table.definition, ids, false);
+	Require(capacity > 0, "Maintenance read cannot fit its metadata budget");
+	for (idx_t offset = 0; offset < count;) {
+		const auto batch_rows = MinValue(capacity, count - offset);
+		Reservation metadata(domain.manager, domain.options.max_metadata_bytes);
+		StorageReadBatch batch;
+		ReadData(snapshot, nullptr, table, tablet, rowset, first + offset, batch_rows, ids, false, batch, metadata,
+		         true);
+		writer.Append(batch.data);
+		offset += batch_rows;
+	}
+	auto prepared = writer.Finish();
+	transaction.private_base_bytes =
+	    Add(transaction.private_base_bytes, prepared.Reference().file_size, domain.options.max_private_base_bytes);
+	const auto piece = transaction.next_piece;
+	transaction.next_piece = NextOrdinal(transaction.next_piece);
+	BaseEntry entry {
+	    prepared.Reference(), {rowset_id, rowset.layout_epoch, count, first}, 0, transaction.statement_ordinal, piece};
+	entry.columns = std::move(ids);
+	entry.covered_input_version = snapshot.descriptor.commit_version;
+	entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+	transaction.pending.bases[coordinate].push_back(std::move(entry));
+	transaction.pending.compactions.emplace(coordinate, std::move(intent));
 }
 
 } // namespace domain_detail

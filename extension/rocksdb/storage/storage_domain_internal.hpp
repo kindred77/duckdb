@@ -254,6 +254,9 @@ inline string ManifestKey(CatalogId catalog, TableId table, TabletId tablet, Row
 	UInt(key, rowset);
 	return key;
 }
+inline string ManifestGenerationKey(CatalogId catalog, TableId table, TabletId tablet, RowsetId rowset) {
+	return ManifestKey(catalog, table, tablet, rowset) + 'G';
+}
 
 struct NativeLockDeleter {
 	std::shared_ptr<rocksdb::Env> owner;
@@ -594,6 +597,10 @@ struct SnapshotCore {
 };
 
 struct MetadataChanges {
+	struct Compaction {
+		LayoutEpoch layout;
+		vector<string> absorbed;
+	};
 	bool schema_changed = false;
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
 	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
@@ -607,9 +614,10 @@ struct MetadataChanges {
 	std::map<string, std::optional<RowTarget>> primary;
 	std::set<string> statement_targets;
 	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
+	std::map<RowsetCoordinate, Compaction> compactions;
 	bool Empty() const {
 		return tables.empty() && rowsets.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
-		       primary.empty() && bases.empty();
+		       primary.empty() && bases.empty() && compactions.empty();
 	}
 	void Merge(MetadataChanges &other) {
 		schema_changed = schema_changed || other.schema_changed;
@@ -636,6 +644,10 @@ struct MetadataChanges {
 			for (auto &base : entry.second) {
 				target.push_back(std::move(base));
 			}
+		}
+		for (auto &entry : other.compactions) {
+			Require(compactions.emplace(entry.first, std::move(entry.second)).second,
+			        "Duplicate compaction rowset in a transaction");
 		}
 		other = {};
 	}
@@ -725,7 +737,10 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
                std::span<const uint32_t> columns, std::span<const RowTarget> targets, InsertStorage storage);
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowsetInfo &rowset, idx_t first, idx_t count,
-              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata);
+              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
+              bool physical = false);
+void StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowsetId rowset, idx_t first,
+                         idx_t count, std::span<const uint32_t> columns);
 
 } // namespace domain_detail
 } // namespace rocks_storage

@@ -28,6 +28,7 @@ struct PreparedCommit::State {
 	unique_ptr<PreparedWriteBatch> batch;
 	vector<std::pair<TableId, CommitVersion>> table_fences;
 	vector<std::pair<RowsetCoordinate, LayoutEpoch>> layout_fences;
+	vector<std::pair<string, uint64_t>> manifest_fences;
 	const char *reason = "";
 	bool consumed = false;
 };
@@ -160,6 +161,12 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 		for (const auto &base : entry.second) {
 			charge(2 * sizeof(BaseEntry) + 256 + base.reference.relative_locator.size() +
 			       base.columns.size() * sizeof(uint32_t) * 2);
+		}
+	}
+	for (const auto &entry : core.finished.compactions) {
+		charge(256 + sizeof(MetadataChanges::Compaction));
+		for (const auto &key : entry.second.absorbed) {
+			charge(2 * sizeof(string) + key.size() * 2);
 		}
 	}
 	state->overlay_metadata = make_uniq<Reservation>(core.snapshot->domain->manager, bytes);
@@ -529,6 +536,17 @@ unique_ptr<PreparedCommit> StorageTransaction::PrepareCommit() {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return make_uniq<PreparedCommit>(*this);
 }
+void StorageTransaction::StageCompaction(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+                                         std::span<const uint32_t> columns) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		StageCompactionData(core, table, tablet, rowset, first, count, columns);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
 CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
@@ -560,6 +578,12 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 		const auto latest = domain.Get({}, Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.first));
 		if (!latest || DecodeTable(*latest).write_version != entry.second) {
 			return reject("table write version changed");
+		}
+	}
+	for (const auto &entry : item.manifest_fences) {
+		const auto latest = domain.Get({}, entry.first);
+		if ((latest ? ReadNumber(*latest) : 0) != entry.second) {
+			return reject("rowset manifest changed");
 		}
 	}
 	const auto version = NextVersion(current.commit_version);
@@ -606,6 +630,10 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 	std::lock_guard<std::recursive_mutex> operation_guard(core.operation_gate);
 	core.CheckActive();
 	Require(!core.statement && transaction.HasWrites(), "Preparing commit requires finished write statements");
+	Require(core.finished.compactions.empty() ||
+	            (core.finished.tables.empty() && core.finished.rowsets.empty() && core.finished.catalog.empty() &&
+	             core.finished.catalog_names.empty() && core.finished.deltas.empty() && core.finished.primary.empty()),
+	        "Compaction cannot mix with user writes");
 	core.Id();
 	state->core = transaction.state->core;
 	try {
@@ -614,18 +642,32 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 		const auto limit = domain.options.max_metadata_bytes;
 		const auto table_width = sizeof(decltype(state->table_fences)::value_type) * 2;
 		const auto layout_width = sizeof(decltype(state->layout_fences)::value_type) * 2;
+		const auto maintenance_count = core.finished.compactions.size();
+		const auto manifest_count = core.finished.bases.size();
+		const auto manifest_width = sizeof(decltype(state->manifest_fences)::value_type) * 2 + 128;
 		Require(core.finished.tables.size() <= limit / table_width &&
-		            core.finished.rowsets.size() <= limit / layout_width,
+		            core.finished.rowsets.size() <= limit / layout_width && manifest_count <= limit / manifest_width,
 		        "Prepared conflict fences exceed metadata budget");
 		const auto fence_bytes =
-		    Add(core.finished.tables.size() * table_width, core.finished.rowsets.size() * layout_width, limit);
+		    Add(Add(core.finished.tables.size() * table_width, core.finished.rowsets.size() * layout_width, limit),
+		        Add(manifest_count * manifest_width, maintenance_count * layout_width, limit), limit);
 		const auto metadata_bytes =
 		    Add(Add(128, stamps * sizeof(PreparedWriteBatch::Stamp) * 2, limit), fence_bytes, limit);
 		state->buffer = make_uniq<Reservation>(domain.manager, 0);
 		state->metadata = make_uniq<Reservation>(domain.manager, metadata_bytes);
 		state->metadata->Take(fence_bytes);
 		state->table_fences.reserve(core.finished.tables.size());
-		state->layout_fences.reserve(core.finished.rowsets.size());
+		state->layout_fences.reserve(core.finished.rowsets.size() + maintenance_count);
+		state->manifest_fences.reserve(manifest_count);
+		for (const auto &entry : core.finished.compactions) {
+			state->layout_fences.emplace_back(entry.first, entry.second.layout);
+		}
+		for (const auto &entry : core.finished.bases) {
+			const auto key = ManifestGenerationKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first),
+			                                       std::get<2>(entry.first));
+			const auto value = domain.Get(core.snapshot->Reads(), key);
+			state->manifest_fences.emplace_back(key, value ? ReadNumber(*value) : 0);
+		}
 		{
 			std::lock_guard<std::recursive_mutex> guard(core.snapshot->metadata_gate);
 			for (const auto &entry : core.finished.tables) {

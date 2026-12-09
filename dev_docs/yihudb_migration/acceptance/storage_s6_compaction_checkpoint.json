@@ -1,0 +1,186 @@
+{
+  "date": "2026-12-09",
+  "status": "S6 maintenance preparation/publication slice verified; S6 remains active",
+  "base_commit": "df487e1e4f45d16acc9bba1dfc04b48d953d94af",
+  "platform": "Windows native MSVC Release",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "dbb12f7152830708f8c96c2fcd361c7eb9ccb825529f76a39fe1a5753e59c8ef",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "6641f32f5e50da324c22e33c8e351c0b8f3a616483cfc3569a50700fb09f63d2",
+    "extension/rocksdb/storage/storage_domain.cpp": "03d6bdcd718fc0e9c1adc7a8be826d5969b514e5862f563be7dd248217cc1600",
+    "extension/rocksdb/storage/storage_data.cpp": "ab267568d357e64fdb47355ccbeaf8892bab26c0b24e1fc6672b35699ddf5021",
+    "extension/rocksdb/storage/prepared_batch.hpp": "f3de5aaa22abc006ea08c975ead49e6a9b8bfb570328a96adacf359b90447e4a",
+    "test/rocksdb/test_delta_transaction.cpp": "72ab138b0fc9071cbbd5f90c2060131f1b17306d451d830c9596a90f5a8d0180",
+    "test/rocksdb/test_wal_faults.cpp": "2721f63a3d51c550daa577ce3a987dad27f120e21a4e7586ae37813f025fa858"
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "cbd87c1b6795170543a8de8daae55a7d19e7e39e155c7b47542d1b05c7a28e9c",
+    "build/yihudb-migration-release/src/duckdb.dll": "e5c7361b7513e2afd372c7ba9472710ce2f3b23f030c41f7ef71b1de82da6f6e",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "671ae69001e2c46db32512ddf5d396bad6710d455ae8c52e3c7cdd1d54445771",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "11b51638140f21207689534a8d35d85637e05da72b90cae1f0bb53e21a1c696d"
+  },
+  "runs": {
+    "s6-compaction-publish-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 32.53958160011098
+    },
+    "s6-compaction-publish-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_compaction]"
+      ],
+      "exit_code": 1
+    },
+    "s6-compaction-publish-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.46783969993703
+    },
+    "s6-compaction-publish-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_compaction]",
+        "[rocks_column_base]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 0
+    },
+    "s6-base-writer-fence-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.36940460000187
+    },
+    "s6-base-writer-fence-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_compaction]"
+      ],
+      "exit_code": 1
+    },
+    "s6-base-writer-fence-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.45056050014682
+    },
+    "s6-base-writer-fence-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_compaction]",
+        "[rocks_column_base]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 0
+    },
+    "s6-compaction-boundaries-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.09402219997719
+    },
+    "s6-compaction-boundaries": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_compaction]",
+        "[rocks_column_base]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 0
+    },
+    "s6-compaction-admission-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.110351299867034
+    },
+    "s6-compaction-admission": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_compaction]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 0
+    },
+    "s6-compaction-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_compaction]",
+        "[rocks_column_base]",
+        "[rocks_catalog_format]",
+        "[rocks_zero_projection]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_contracts]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_catalog]",
+        "[rocks_readonly]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    }
+  },
+  "final_result": {
+    "passed": 61,
+    "failed": 0,
+    "skipped": 0,
+    "elapsed_seconds_reported": 39
+  },
+  "controls": [
+    "Seven publication/race/rollback/lifecycle-only sections.",
+    "Delta outside the compacted range survives.",
+    "A selected-column file does not contain the untouched primary-key column.",
+    "Three bounded two-row read batches preserve deleted physical slots.",
+    "Four invalid-input/budget controls preserve data and exact host reservation baseline.",
+    "Real WAL append-before-write and error-after-durable-sync preserve UNKNOWN and recover manifest/Delta/receipt atomically."
+  ],
+  "reverse_control": {
+    "change": "Temporarily omit generation fence for ordinary Base writes only.",
+    "observed": "Ordinary prepared Base committed after maintenance (COMMITTED=1 versus expected REJECTED=2).",
+    "additional_fixture_failure": "Missing-column reader constructor threw before its REQUIRE_THROWS; assertion now encloses construction and read.",
+    "restored_source_backup_sha256": "162f34f064ea6094113a565a1a332d015303862763a86e35f0c757cb55b8dfb4"
+  },
+  "limits": [
+    "Old Base references are still retained; logical read coverage is not manifest retirement or physical GC.",
+    "No automatic scheduler, maintenance subquota/debt/backpressure/cancellation/shutdown acceptance.",
+    "WAL IOStatus injection and normal reopen are not process-crash or hardware power-loss evidence.",
+    "One continuous range plan per rowset per maintenance transaction; no mixing ordinary user writes.",
+    "S7 parallel/performance and Windows formal packaging/real terminal remain active.",
+    "No sanitizers, Linux validation, distributed work or high-risk operations."
+  ]
+}
