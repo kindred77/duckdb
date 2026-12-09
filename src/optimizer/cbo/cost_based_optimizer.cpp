@@ -4,6 +4,8 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
@@ -97,15 +99,22 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 	if (!GroupByTopKey::DescribeExistingPairs(plan, pairs, [&]() { context.InterruptCheck(); })) {
 		return false;
 	}
-	vector<pair<reference<const LogicalOperator>, idx_t>> pending {{plan, initial_depth}};
+	struct CapabilityNode {
+		reference<const LogicalOperator> op;
+		idx_t depth;
+		optional_idx cte_scope;
+	};
+	vector<CapabilityNode> pending {{plan, initial_depth, {}}};
+	vector<pair<reference<const LogicalMaterializedCTE>, optional_idx>> cte_scopes;
+	unordered_set<TableIndex> cte_producers;
 	idx_t nodes = 0;
 	idx_t expressions = 0;
 	while (!pending.empty()) {
 		context.InterruptCheck();
 		auto entry = pending.back();
 		pending.pop_back();
-		auto &op = entry.first.get();
-		if (entry.second >= 1000 || ++nodes > 100000) {
+		auto &op = entry.op.get();
+		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
@@ -121,20 +130,23 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		} catch (const NotImplementedException &) {
 			return false;
 		}
-		bool supported = false;
+		bool supported = op.type == LogicalOperatorType::LOGICAL_CTE_REF &&
+		                 NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
+		                                                        op.children.size());
 		for (auto implementation :
-		     {NativePhysicalImplementation::TABLE_SCAN,     NativePhysicalImplementation::DUMMY_SCAN,
-		      NativePhysicalImplementation::FILTER,         NativePhysicalImplementation::PROJECTION,
-		      NativePhysicalImplementation::HASH_JOIN,      NativePhysicalImplementation::NESTED_LOOP_JOIN,
-		      NativePhysicalImplementation::HASH_AGGREGATE, NativePhysicalImplementation::UNGROUPED_AGGREGATE,
-		      NativePhysicalImplementation::ORDER,          NativePhysicalImplementation::STREAMING_LIMIT,
-		      NativePhysicalImplementation::TOP_N,          NativePhysicalImplementation::CROSS_PRODUCT,
-		      NativePhysicalImplementation::EMPTY_RESULT,   NativePhysicalImplementation::UNNEST,
-		      NativePhysicalImplementation::UNION_ALL,      NativePhysicalImplementation::UNION_DISTINCT,
-		      NativePhysicalImplementation::EXCEPT_ALL,     NativePhysicalImplementation::EXCEPT_DISTINCT,
-		      NativePhysicalImplementation::INTERSECT_ALL,  NativePhysicalImplementation::INTERSECT_DISTINCT,
-		      NativePhysicalImplementation::WINDOW,         NativePhysicalImplementation::SAMPLE,
-		      NativePhysicalImplementation::SAMPLE_SCAN,    NativePhysicalImplementation::TOP_KEY_FILTER}) {
+		     {NativePhysicalImplementation::TABLE_SCAN,      NativePhysicalImplementation::DUMMY_SCAN,
+		      NativePhysicalImplementation::FILTER,          NativePhysicalImplementation::PROJECTION,
+		      NativePhysicalImplementation::HASH_JOIN,       NativePhysicalImplementation::NESTED_LOOP_JOIN,
+		      NativePhysicalImplementation::HASH_AGGREGATE,  NativePhysicalImplementation::UNGROUPED_AGGREGATE,
+		      NativePhysicalImplementation::ORDER,           NativePhysicalImplementation::STREAMING_LIMIT,
+		      NativePhysicalImplementation::TOP_N,           NativePhysicalImplementation::CROSS_PRODUCT,
+		      NativePhysicalImplementation::EMPTY_RESULT,    NativePhysicalImplementation::UNNEST,
+		      NativePhysicalImplementation::UNION_ALL,       NativePhysicalImplementation::UNION_DISTINCT,
+		      NativePhysicalImplementation::EXCEPT_ALL,      NativePhysicalImplementation::EXCEPT_DISTINCT,
+		      NativePhysicalImplementation::INTERSECT_ALL,   NativePhysicalImplementation::INTERSECT_DISTINCT,
+		      NativePhysicalImplementation::WINDOW,          NativePhysicalImplementation::SAMPLE,
+		      NativePhysicalImplementation::SAMPLE_SCAN,     NativePhysicalImplementation::TOP_KEY_FILTER,
+		      NativePhysicalImplementation::MATERIALIZED_CTE}) {
 			if (NativePhysicalPlanBuilder::IsSupported(op, implementation, op.children.size())) {
 				supported = true;
 				break;
@@ -142,6 +154,28 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		}
 		if (!supported) {
 			return false;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &consumer = op.Cast<LogicalCTERef>();
+			auto scope = entry.cte_scope;
+			while (scope.IsValid() && cte_scopes[scope.GetIndex()].first.get().table_index != consumer.cte_index) {
+				context.InterruptCheck();
+				scope = cte_scopes[scope.GetIndex()].second;
+			}
+			if (!scope.IsValid()) {
+				return false;
+			}
+			auto &producer = cte_scopes[scope.GetIndex()].first.get();
+			if (consumer.chunk_types.size() != producer.column_count) {
+				return false;
+			}
+			auto &types = producer.children[0]->types;
+			for (idx_t i = 0; i < types.size(); i++) {
+				context.InterruptCheck();
+				if (!types[i].EqualsIncludingCollation(consumer.chunk_types[i])) {
+					return false;
+				}
+			}
 		}
 		vector<pair<reference<const Expression>, idx_t>> scalar;
 		LogicalOperatorVisitor::EnumerateExpressions(
@@ -171,8 +205,20 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 			ExpressionIterator::EnumerateChildren(
 			    expression, [&](const Expression &child) { scalar.emplace_back(child, current.second + 1); });
 		}
-		for (auto &child : op.children) {
-			pending.emplace_back(*child, entry.second + 1);
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			if (!cte.table_index.IsValid() || !cte.column_count || !cte_producers.insert(cte.table_index).second ||
+			    (!cte.children[0]->types.empty() && cte.column_count != cte.children[0]->types.size())) {
+				return false;
+			}
+			auto scope = cte_scopes.size();
+			cte_scopes.emplace_back(cte, entry.cte_scope);
+			pending.push_back({*cte.children[1], entry.depth + 1, scope});
+			pending.push_back({*cte.children[0], entry.depth + 1, entry.cte_scope});
+		} else {
+			for (auto &child : op.children) {
+				pending.push_back({*child, entry.depth + 1, entry.cte_scope});
+			}
 		}
 	}
 	return true;

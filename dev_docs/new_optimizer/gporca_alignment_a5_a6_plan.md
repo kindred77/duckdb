@@ -151,6 +151,8 @@ CTE 条件物化与资源准入切片已验证：[说明](gporca_alignment_a5_4_
 
 CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5_4_cte_runtime_memory.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_runtime_memory_v1/result.json)。三模式 × 两预算的六固定图，在 1MB 且禁用落盘时流式成功两次、物化/hybrid 真实 OOM 四次，随后提高额度同图完整恢复 18 次。另两个宽 producer/双 Hash Join 固定图随 192MB→512MB→192MB 原生重选 streaming→materialized→streaming，各阶段重复两次；失败回归发现最后流式阶段仍留 200000 行，已将 working table 的重置移到模式分支之前。保留原生策略，未伪造模式或估计。最终定向 2 项、完整当前 CBO 586/586、原生 CTE 16 项通过，0 跳过；156 相关源码/测试、7 运行文件、17 参考及原有 43 文件保持。其余并发/重绑定/外存与完整成本及属性范围继续开放，主入口未开启。
 
+非递归 CTE 公共入口切片已验证：[说明](gporca_alignment_a5_4_cte_client.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_client_v1/result.json)。既有有界遍历加入只读词法作用域、producer 唯一性及布局预检，接纳已支持的 producer/consumer，不开放任意 CHUNK_GET。零/正常预算 × 共享/嵌套四组合经正常客户端各执行三次，完整结果、序列求值次数、规划期不求值和实际接纳均验证；API Prepare 参数及目录重绑定正确。非法作用域、布局、recurring 与递归保持拒绝。定向 3 项、完整当前 CBO 589/589 通过、0 跳过；156 源码/测试、7 运行、17 参考及原有 43 文件保持。原生 ADAPTIVE 工厂无需伪造规划期最终模式；精确定价/性能校准继续归 A6。独立 consumer 完整属性、未知统计、重扫/物化、其他相关形态及其余生命周期边界仍开放，本切片不关闭 Task 6。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

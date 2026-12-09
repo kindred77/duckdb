@@ -1,3 +1,7 @@
+#include <algorithm>
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/client_config.hpp"
@@ -254,4 +258,230 @@ TEST_CASE("CBO client routes mandatory aggregate DAG lowering before entry", "[c
 	for (idx_t col = 0; col < result->ColumnCount(); col++) {
 		REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, 0), expected->Collection().GetValue(col, 0)));
 	}
+}
+
+namespace {
+optional_ptr<LogicalOperator> ClientFindLogicalType(LogicalOperator &op, LogicalOperatorType type) {
+	if (op.type == type) {
+		return op;
+	}
+	for (auto &child : op.children) {
+		auto found = ClientFindLogicalType(*child, type);
+		if (found) {
+			return found;
+		}
+	}
+	return nullptr;
+}
+
+struct ClientCTEAdmissionInfo : PlannerExtensionInfo {
+	idx_t seen = 0;
+	idx_t admitted = 0;
+};
+
+shared_ptr<ClientCTEAdmissionInfo> ObserveClientCTEAdmission(Connection &con) {
+	auto info = make_shared_ptr<ClientCTEAdmissionInfo>();
+	PlannerExtension extension;
+	extension.planner_info = info;
+	extension.post_bind_function = [](PlannerExtensionInput &input, BoundStatement &statement) {
+		if (!statement.plan || !input.binder.GetStatementProperties().bound_all_parameters) {
+			return;
+		}
+		vector<reference<LogicalOperator>> pending {*statement.plan};
+		while (!pending.empty()) {
+			auto &op = pending.back().get();
+			pending.pop_back();
+			if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+				auto &info = static_cast<ClientCTEAdmissionInfo &>(*input.info);
+				info.seen++;
+				info.admitted += CostBasedOptimizer::ShouldOptimize(input.context, *statement.plan);
+				return;
+			}
+			for (auto &child : op.children) {
+				pending.emplace_back(*child);
+			}
+		}
+	};
+	PlannerExtension::Register(DBConfig::GetConfig(*con.context), std::move(extension));
+	return info;
+}
+} // namespace
+
+TEST_CASE("CBO client enters shared and nested CTE search without evaluating the producer during planning",
+          "[cbo][cbo_client][cbo_a54_cte_client]") {
+	const auto quota = GENERATE(0, 300000);
+	const auto nested = GENERATE(false, true);
+	CAPTURE(quota, nested);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; CREATE TABLE cc_cte(k INTEGER,v INTEGER); "
+	                          "INSERT INTO cc_cte VALUES(1,10),(1,20),(2,NULL),(NULL,40); CREATE SEQUENCE cc_cte_seq"));
+	REQUIRE_NO_FAIL(con.Query("SELECT nextval('cc_cte_seq')"));
+	auto expected = con.Query("SELECT * FROM (VALUES (1,10,10),(1,10,20),(1,20,10),(1,20,20),(2,NULL,NULL)) "
+	                          "t(k,v,w) ORDER BY k,v,w");
+	REQUIRE_NO_FAIL(*expected);
+	const string sql = "WITH q AS MATERIALIZED (SELECT k,v,nextval('cc_cte_seq') n FROM cc_cte)" +
+	                   string(nested ? ",r AS MATERIALIZED (SELECT k,v,n FROM q)" : "") +
+	                   " SELECT a.k,a.v,b.v,a.n,b.n FROM q a JOIN " + string(nested ? "r" : "q") +
+	                   " b ON a.k=b.k ORDER BY a.k,a.v,b.v";
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+	auto admission = ObserveClientCTEAdmission(con);
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		CHECK(optimizer.GetInfo().physical_built);
+		CHECK(optimizer.GetInfo().had_incumbent);
+		CHECK(std::count(optimizer.GetInfo().implementations.begin(), optimizer.GetInfo().implementations.end(),
+		                 NativePhysicalImplementation::MATERIALIZED_CTE) == (nested ? 2 : 1));
+		CHECK(ClientPhysicalCount(physical->Root(), PhysicalOperatorType::CTE) == (nested ? 2 : 1));
+	}
+	con.Commit();
+	auto before = con.Query("SELECT currval('cc_cte_seq')");
+	REQUIRE_NO_FAIL(*before);
+	CHECK(before->Collection().GetValue(0, 0) == Value::BIGINT(1));
+	admission->seen = admission->admitted = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::CTE) == (nested ? 2 : 1));
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 5);
+		REQUIRE(result->ColumnCount() == 5);
+		for (idx_t row = 0; row < 5; row++) {
+			for (idx_t col = 0; col < 3; col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+			const idx_t left[] = {1, 1, 2, 2, 3};
+			const idx_t right[] = {1, 2, 1, 2, 3};
+			CHECK(result->Collection().GetValue(3, row) == Value::BIGINT(1 + 4 * repeat + left[row]));
+			CHECK(result->Collection().GetValue(4, row) == Value::BIGINT(1 + 4 * repeat + right[row]));
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
+	CHECK(admission->seen >= 3);
+	CHECK(admission->admitted == admission->seen);
+	auto after = con.Query("SELECT currval('cc_cte_seq')");
+	REQUIRE_NO_FAIL(*after);
+	CHECK(after->Collection().GetValue(0, 0) == Value::BIGINT(13));
+}
+
+TEST_CASE("CBO client CTE parameters and catalog changes use current bindings",
+          "[cbo][cbo_client][cbo_a54_cte_client]") {
+	const auto quota = GENERATE(0, 300000);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_cte_rebind(k INTEGER,v INTEGER); "
+	                          "INSERT INTO cc_cte_rebind VALUES(1,10),(1,20),(2,NULL),(NULL,40); "
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=" +
+	                          std::to_string(quota)));
+	auto admission = ObserveClientCTEAdmission(con);
+	auto prepared = con.Prepare("WITH q AS MATERIALIZED (SELECT k,v FROM cc_cte_rebind WHERE k >= $1) "
+	                            "SELECT count(*) n,sum(v) s FROM q");
+	REQUIRE_FALSE(prepared->HasError());
+	admission->seen = admission->admitted = 0;
+	auto first = prepared->Execute(1);
+	REQUIRE_NO_FAIL(*first);
+	REQUIRE(first->Collection().Count() == 1);
+	CHECK(first->Collection().GetValue(0, 0) == Value::BIGINT(3));
+	CHECK(first->Collection().GetValue(1, 0) == Value::HUGEINT(30));
+	auto second = prepared->Execute(2);
+	REQUIRE_NO_FAIL(*second);
+	CHECK(second->Collection().GetValue(0, 0) == Value::BIGINT(1));
+	CHECK(second->Collection().GetValue(1, 0).IsNull());
+	const auto bindings = admission->seen;
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO cc_cte_rebind VALUES(3,50); "
+	                          "ALTER TABLE cc_cte_rebind ADD COLUMN unused INTEGER DEFAULT 7"));
+	auto rebound = prepared->Execute(2);
+	REQUIRE_NO_FAIL(*rebound);
+	CHECK(rebound->ColumnName(0) == "n");
+	CHECK(rebound->ColumnName(1) == "s");
+	CHECK(rebound->Collection().GetValue(0, 0) == Value::BIGINT(2));
+	CHECK(rebound->Collection().GetValue(1, 0) == Value::HUGEINT(50));
+	CHECK(admission->seen > bindings);
+	CHECK(admission->admitted == admission->seen);
+	CHECK(admission->admitted > 0);
+}
+
+TEST_CASE("CBO client CTE capability checks reject invalid scopes and recursive input",
+          "[cbo][cbo_client][cbo_a54_cte_client]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_cte_scope(k INTEGER); SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	SECTION("orphan consumer") {
+		auto consumer = make_uniq<LogicalCTERef>(TableIndex(10), TableIndex(11),
+		                                         vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+		CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *consumer));
+	}
+	SECTION("self reference in nonrecursive producer") {
+		Parser parser(*con.context);
+		parser.ParseQuery("WITH q AS MATERIALIZED (SELECT k FROM cc_cte_scope) SELECT k FROM q");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+		auto &cte = planner.plan->Cast<LogicalMaterializedCTE>();
+		cte.children[0] = make_uniq<LogicalCTERef>(
+		    TableIndex(999), cte.table_index, vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+		CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, cte));
+	}
+	SECTION("consumer layout") {
+		Parser parser(*con.context);
+		parser.ParseQuery("WITH q AS MATERIALIZED (SELECT k FROM cc_cte_scope) SELECT k FROM q");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		planner.plan->ResolveOperatorTypes();
+		auto consumer = ClientFindLogicalType(*planner.plan, LogicalOperatorType::LOGICAL_CTE_REF);
+		REQUIRE(consumer);
+		SECTION("different arity") {
+			consumer->Cast<LogicalCTERef>().chunk_types.push_back(LogicalType::INTEGER);
+		}
+		SECTION("different type") {
+			consumer->Cast<LogicalCTERef>().chunk_types[0] = LogicalType::VARCHAR;
+		}
+		SECTION("recurring reference") {
+			consumer->Cast<LogicalCTERef>().is_recurring = true;
+		}
+		CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	}
+	SECTION("duplicate producers") {
+		Parser parser(*con.context);
+		parser.ParseQuery(
+		    "WITH q AS MATERIALIZED (SELECT k FROM cc_cte_scope),r AS MATERIALIZED (SELECT k FROM q) SELECT k FROM r");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+		auto &outer = planner.plan->Cast<LogicalMaterializedCTE>();
+		auto inner = ClientFindLogicalType(*outer.children[1], LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+		REQUIRE(inner);
+		inner->Cast<LogicalMaterializedCTE>().table_index = outer.table_index;
+		auto consumer = ClientFindLogicalType(*inner->children[1], LogicalOperatorType::LOGICAL_CTE_REF);
+		REQUIRE(consumer);
+		consumer->Cast<LogicalCTERef>().cte_index = outer.table_index;
+		CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	}
+	SECTION("recursive CTE") {
+		Parser parser(*con.context);
+		parser.ParseQuery(
+		    "WITH RECURSIVE q(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM q WHERE k<3) SELECT sum(k) FROM q");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	}
+	con.Rollback();
 }

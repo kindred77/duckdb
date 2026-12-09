@@ -1,0 +1,124 @@
+{
+  "slice": "Task6 / A5.4 supported nonrecursive CTE public admission and client rebinding",
+  "base_commit": "76b641a8761619e21e5170dcb557023ee1cd17b3",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_client]"
+    ],
+    "before_cpu_c": 32.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 32.0,
+    "tests_log_sha256": "0085f1187ed9c1c132b665293a5f93f05f8314855c8bba483069d228367b7e58"
+  },
+  "red_failed_tests": 2,
+  "red_reason": "Four shared/nested quota combinations rejected CanOptimize. Parameter/catalog tests returned correct legacy results but all six fully-bound CTE plans per quota were rejected.",
+  "fixture_correction": "PlannerExtensionInfo has no Cast method; use static_cast to the owned test info. Initial compile failure is not functional RED.",
+  "implementation": "Bounded read-only lexical CTE scope preflight, producer-ID uniqueness, declared arity and resolved type/collation validation; admit existing MATERIALIZED_CTE and CTE_REF implementations through the same optimizer. No general CHUNK_GET admission. Preserve native ADAPTIVE factory and all unsupported guards.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 26.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 45.0,
+    "build_log_sha256": "d05b8a021ac6d810fecbfe2bfca5bc24a78bc4ea69aa5c6601aa37174f3d09fd"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_client]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 30.0,
+    "tests_log_sha256": "efd0de15824b47ee9170fe8215115184fc9ad2a26bdd7017a14cdf96c2e37315"
+  },
+  "targeted_passed": 3,
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 40.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "tests_log_sha256": "45ad5c9ec2b5c9831bdf23750f1be2868564a0c48f680b5908620910c2acf202"
+  },
+  "full_cbo_passed": 589,
+  "skipped": 0,
+  "elapsed_seconds": 134,
+  "counts_overlap": true,
+  "client_controls": {
+    "optional_work_quotas": [
+      0,
+      300000
+    ],
+    "shared_nested_combinations": 4,
+    "executions_per_combination": 3,
+    "sequence_before": 1,
+    "sequence_after": 13,
+    "expected_rows_per_execution": 5,
+    "expected_columns": 5,
+    "producer_evaluations_per_execution": 4,
+    "direct_planning_does_not_evaluate_producer": true,
+    "normal_client_root_not_manually_installed": true,
+    "fully_bound_cte_plans_observed_and_admitted": true,
+    "prepared_parameters": [
+      1,
+      2
+    ],
+    "catalog_rebind": "insert new row and alter table add column; parameter2 result changes count1/NULL to count2/sum50",
+    "negative_guards": [
+      "orphan",
+      "self-reference",
+      "consumer arity",
+      "consumer type",
+      "recurring",
+      "duplicate producer IDs",
+      "recursive plan"
+    ]
+  },
+  "verification": {
+    "source_files": 156,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "identity_stable_through_full_gate": true,
+    "original_paths_preserved": 43,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "scope_reason": "Public CTE admission changes which existing rule/client inputs enter CBO. Full589 gate supersedes previous586 for this source epoch. No native execution code changed; previous native16 evidence belongs to its recorded epoch, no repeated default/native/performance gate claimed.",
+    "reference_note": "Same scoped17 GPORCA snapshots, no unified upstream or complete dependency closure claim."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_client.md",
+  "remaining": "Task6 independent consumer/full native property requests, unknown statistics, rewind/materialization boundaries, other correlation/Delim/recursive/special forms and remaining concurrent/blocked/spill/format lifecycle variants. Exact adaptive-mode cost calibration remains A6. Task7-10/full A5/A6 and final whole-branch review remain active; debug_enable_cbo defaults false."
+}
