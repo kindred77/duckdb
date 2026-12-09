@@ -63,6 +63,58 @@ void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, strin
 }
 } // namespace
 
+TEST_CASE("Native catalog decoder checks bounded input before requesting string payload",
+          "[rocks_catalog][rocks_catalog_decode_bounds]") {
+	class ObservedStream : public MemoryStream {
+	public:
+		ObservedStream(data_ptr_t buffer, idx_t size) : MemoryStream(buffer, size) {
+		}
+		void ReadData(data_ptr_t buffer, idx_t size) override {
+			if (GetPosition() > GetCapacity() || size > GetCapacity() - GetPosition()) {
+				++out_of_bounds_requests;
+			}
+			MemoryStream::ReadData(buffer, size);
+		}
+		idx_t out_of_bounds_requests = 0;
+	};
+	MemoryStream encoded;
+	BinarySerializer serializer(encoded);
+	serializer.Begin();
+	serializer.WriteProperty<string>(100, "text", string(4096, 'x'));
+	serializer.End();
+	// Only a small safe length is declared. No large allocation experiment is needed.
+	ObservedStream truncated(encoded.GetData(), sizeof(field_id_t) + 2);
+	BinaryDeserializer deserializer(truncated);
+	deserializer.Begin();
+	REQUIRE_THROWS_AS(deserializer.ReadProperty<string>(100, "text"), std::exception);
+	// Reject the announced size before allocation and before asking for its payload.
+	REQUIRE(truncated.out_of_bounds_requests == 0);
+	SECTION("valid strings preserve bytes and consume the exact record") {
+		for (const auto &text : {string(), string("a\0b", 3), string(4096, 'x')}) {
+			MemoryStream output;
+			BinarySerializer encoder(output);
+			encoder.Begin();
+			encoder.WriteProperty<string>(100, "text", text);
+			encoder.End();
+			MemoryStream input(output.GetData(), output.GetPosition());
+			BinaryDeserializer decoder(input);
+			decoder.Begin();
+			REQUIRE(decoder.ReadProperty<string>(100, "text") == text);
+			decoder.End();
+			REQUIRE(input.GetPosition() == output.GetPosition());
+		}
+	}
+	SECTION("invalid read sizes do not move the cursor") {
+		MemoryStream input(encoded.GetData(), encoded.GetPosition());
+		input.SetPosition(1);
+		REQUIRE_THROWS_AS(input.VerifyReadSize(NumericLimits<idx_t>::Maximum()), std::exception);
+		REQUIRE(input.GetPosition() == 1);
+		input.SetPosition(input.GetCapacity() + 1);
+		REQUIRE_THROWS_AS(input.VerifyReadSize(0), std::exception);
+		REQUIRE(input.GetPosition() == input.GetCapacity() + 1);
+	}
+}
+
 TEST_CASE("Rocks SQL batches wide row targets within the shared read budget", "[rocks_catalog][rocks_scan_budget]") {
 	bool hidden_primary = false;
 	SECTION("projected primary key") {

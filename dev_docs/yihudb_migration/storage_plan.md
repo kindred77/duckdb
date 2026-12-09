@@ -72,10 +72,12 @@
 
 **Interfaces:** StorageExtension::attach/create_transaction_manager注册`rocksdb`；继承当前Catalog/SchemaCatalogEntry/TableCatalogEntry；GetScanFunction绑定S3快照、S2reader及Delta列范围merge，GetStatistics返回数据来源/版本可信度，不读开发TSV；虚拟RowIdentity列经GetVirtualColumns/GetRowIdColumns交给原生DML。
 
-- [ ] 写SQL RED：ATTACH新/重开、显式PK建表、DDL事务内可见/rollback、重复名/不支持类型/无PK/CTAS明确拒绝、原生CTAS对照；schema/tablet/文件身份重开稳定，未知目录fail-closed不修改。
-- [ ] 接入本地catalog持久化、事务私有DDL和commit发布；不依赖server注册内存表；DROP延迟回收、旧plan/snapshot继续合法。StorageExtension生命周期持有正确shared owner，DETACH期间对象不悬空。
-- [ ] scan统一Base+Delta+本事务前语句overlay，投影/支持的TableFilter推下、其余原生残余计算；统计与剪枝分别处理陈旧/缺失，避免Base旧边界误裁剪Delta更新值。不把metadata count当向量性能主成绩。
-- [ ] 运行三个SQL文件及`[rocks_catalog]`，验证默认/CBO入口通过当前Catalog回调，不通过关CBO规避缺口；需要通用callback修复先协调最小公共接线，不重写其规则。显式提交S4。
+- [x] 写SQL RED：ATTACH新/重开、显式PK建表、DDL事务内可见/rollback、重复名/不支持类型/无PK/CTAS明确拒绝、原生CTAS对照；schema/tablet/文件身份重开稳定，未知目录fail-closed不修改。
+- [x] 接入本地catalog持久化、事务私有DDL和commit发布；不依赖server注册内存表；DROP延迟回收、旧plan/snapshot继续合法。StorageExtension生命周期持有正确shared owner，DETACH期间对象不悬空。
+- [x] scan统一Base+Delta+本事务前语句overlay，投影/支持的TableFilter推下、其余原生残余计算；统计与剪枝分别处理陈旧/缺失，避免Base旧边界误裁剪Delta更新值。不把metadata count当向量性能主成绩。
+- [x] 运行三个SQL文件及`[rocks_catalog]`，验证默认/CBO入口通过当前Catalog回调，不通过关CBO规避缺口；需要通用callback修复先协调最小公共接线，不重写其规则。显式提交S4。
+
+**当前Windows阶段验收：** I1/I2审查问题已修复，最终定向57项通过、0跳过，见[验收](acceptance/storage_s4.json)。S5/S6继续实施，未宣称完整存储后端或其他平台完成。
 
 ### S5：普通SQL写入与upsert
 

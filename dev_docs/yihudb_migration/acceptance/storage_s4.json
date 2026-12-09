@@ -1,0 +1,75 @@
+{
+  "date": "2026-12-09",
+  "status": "S4_current_Windows_stage_accepted",
+  "validated_parent": "489cc6ac94d582bfb5f0764419b7f7241f39a79c",
+  "tests": {
+    "i2_red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_catalog_decode_bounds]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 1
+    },
+    "i2_green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "[rocks_catalog_decode_bounds]",
+        "--batch-timeout",
+        "60"
+      ],
+      "exit_code": 0
+    },
+    "catalog_serialization_controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_catalog]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_native_transaction]",
+        "[rocks_catalog_names]",
+        "test/sql/rocksdb/*",
+        "test/sql/serialization/*",
+        "test/sql/attach/attach_serialize_dependency.test"
+      ],
+      "exit_code": 0,
+      "passed": 57,
+      "skipped": 0
+    }
+  },
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 231.05647810013033
+  },
+  "controls_build": {
+    "exit_code": 0,
+    "elapsed_seconds": 16.694192099850625
+  },
+  "source_sha256": {
+    "src\\common\\serializer\\binary_deserializer.cpp": "2898a6b9f1b60929e4da5f6293a4fd4f07832b3f5276a6de57847a6aff75c581",
+    "src\\common\\serializer\\memory_stream.cpp": "7d1d8c676368541ef01e06789423d6039fbfcb0de98b794b83e012b805521259",
+    "src\\include\\duckdb\\common\\serializer\\memory_stream.hpp": "35eee00f601df5c5dff9434d5a41193d4ac0bcf497c1f0c04026878f545e6848",
+    "src\\include\\duckdb\\common\\serializer\\read_stream.hpp": "e3d74843c138f3cf2362cfa2a9853e65b066887c0dfb1542a1493c8f9df504fd",
+    "test\\rocksdb\\test_catalog_scan.cpp": "d50c5806b976911c57da05f7187712a55c4d8e6e7219ad9f84160808e92e3cb7"
+  },
+  "limitations": [
+    "Windows native Release only; no sanitizer, Linux or distributed validation",
+    "Unknown-length streaming sources retain normal read checks",
+    "No precise arbitrary decoded-object RSS bound; S6 native resource acceptance remains active",
+    "S5 SQL DML and S6 maintenance/crash recovery remain incomplete"
+  ],
+  "format": "clang-format 19.1.5; all five changed C++ files produced identical output; git diff --check clean"
+}

@@ -19,6 +19,12 @@ namespace duckdb {
 
 class ReadStream {
 public:
+	//! Validate a future read without consuming input. Bounded streams override this
+	//! so decoders can reject invalid lengths before allocating a destination.
+	//! Streaming sources without a known boundary retain their normal read checks.
+	virtual void VerifyReadSize(idx_t read_size) const {
+	}
+
 	// Reads a set amount of data from the stream into the specified buffer and moves the stream forward accordingly
 	virtual void ReadData(data_ptr_t buffer, idx_t read_size) = 0;
 	// Variant that attributes the work (e.g. buffer pins) to the given context. Defaults to the plain variant

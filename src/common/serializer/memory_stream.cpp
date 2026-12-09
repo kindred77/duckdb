@@ -78,10 +78,14 @@ void MemoryStream::GrowCapacity(idx_t write_size) {
 	}
 }
 
-void MemoryStream::ReadData(data_ptr_t destination, idx_t read_size) {
-	if (position + read_size > capacity) {
+void MemoryStream::VerifyReadSize(idx_t read_size) const {
+	if (position > capacity || read_size > capacity - position) {
 		throw SerializationException("Failed to deserialize: not enough data in buffer to fulfill read request");
 	}
+}
+
+void MemoryStream::ReadData(data_ptr_t destination, idx_t read_size) {
+	VerifyReadSize(read_size);
 	memcpy(destination, data + position, read_size);
 	position += read_size;
 }

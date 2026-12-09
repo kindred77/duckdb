@@ -1,6 +1,6 @@
 # S4 原生catalog、DDL与扫描实施跟踪
 
-2026-12-09；活跃。上游依赖S3当前Windows阶段已完成，见[阶段验收](acceptance/storage_s3.json)。继续执行已确认[存储计划](storage_plan.md)S4，不增加新的产品选择或重新请求已授权事项。完成S4后继续S5、S6，目标不缩小为内部API。
+2026-12-09；当前Windows阶段完成。上游依赖S3当前Windows阶段已完成，见[阶段验收](acceptance/storage_s3.json)。继续执行已确认[存储计划](storage_plan.md)S4，不增加新的产品选择或重新请求已授权事项。完成S4后继续S5、S6，目标不缩小为内部API。
 
 ## 目标与退出边界
 
@@ -23,6 +23,14 @@
 5. SQL测试先RED再实现；S4非空fixture可由C++在同Native事务中写DataChunk验证SQL扫描，不添加仅为测试的产品SQL函数，也不把S5尚未接入的INSERT伪称可用。
 
 ## 当前状态
+
+2026-12-09更新：I2公共解码边界修复已完成当前Windows定向验收。ReadString先调用ReadStream::VerifyReadSize，MemoryStream用减法检查剩余输入后才分配字符串；安全4KiB反例RED→GREEN，空串/嵌入NUL/合法4KiB及越界位置/长度溢出控制通过。公共API依赖闭包构建成功，catalog/DDL/扫描/事务/快照与原生序列化组合57项通过、0跳过。I1、I2均已处理，结合既有阶段证据及一次整体审查，S4当前Windows阶段完成。S5普通SQL DML、S6维护/资源/真实进程恢复继续活跃；S7及Windows发布交付后续推进，sanitizer、Linux和分布式按用户指令暂不执行。见[阶段验收](acceptance/storage_s4.json)。
+
+以下为按时间逆序保留的历史实施记录，旧“待修复/未完成”不代表最新状态。
+
+I2实施审计与验证范围：公共ReadStream新增VerifyReadSize非消费检查，MemoryStream以减法校验剩余容量（包含位置越界和长度加法溢出）；BinaryDeserializer::ReadString在分配前检查，直接填充返回string，删除临时数组。catalog始终以记录精确长度建立非拥有MemoryStream，记录已受4MiB共享租约的16倍保守准入控制，所有消耗输入的字符串长度总和不可能超过记录输入字节，不能由短记录扩成任意声明大小。现有vector/map/ColumnList逐元素读取，无按未校验count预reserve；本修复不声称任意原生对象图的分配均精确计费或给出RSS硬上限，S6 native资源范围仍活跃。未新增专用catalog解析器。
+
+本次修改ReadStream虚函数表和MemoryStream实现，影响核心及所有派生流的ABI。只重建Rocks扩展不足，须在同一Release配置完整构建当前核心、shell、test扩展、MySQL程序及所用bundle/本地扩展仓库的依赖闭包；不在构建中修改源码。定向验收选择安全损坏长度反例、合法字符串/边界、catalog/DDL/事务及原生序列化SQL控制。构建依赖闭包不等同授权全库full测试，暂不启动full或sanitizer。
 
 I2安全反例：`s4-catalog-decode-red`用原生Serializer生成声明4KiB字符串、只保留长度头的有界MemoryStream，观察到解码器向stream发出超界payload读请求（1而非0），对应代码先分配后ReadData。未做巨量分配实验。该测试当前保留在工作区，修复尚未实施。原生容器Read<vector/map>逐元素读取、不预reserve声明数量，ColumnList复用同一vector路径；现有DeserializationPolicy只有类型/literal许可，没有输入或分配预算。下一步在原生输入/解码公共边界解决，避免专用CreateInfo解析器。I1合并远端CBO后已重新构建，`s4-budget-cbo-merge-green`4通过、0跳过。
 
