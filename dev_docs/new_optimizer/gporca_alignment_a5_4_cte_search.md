@@ -2,6 +2,10 @@
 
 状态：本切片已验证；Task 6 / A5.4、A5/A6 整体仍未完成。主入口 `CanOptimize` 的 CTE 拒绝保持，下面证明内部 Memo/Engine/Job/提取/固定执行链路。
 
+后续更新（2026-12-10）：[选定物理上下文切片](gporca_alignment_a5_4_cte_properties.md)已接通 producer 的静态源声明与排序传播。
+下面的统一未知/固定模式查询拒绝描述属于本切片当时的临时边界；有验证过的 producer 物理帧时现可派生已知声明，无帧时仍未知。
+最终 fanout 模式的成本、资源及主入口待办继续有效。
+
 ## 实现
 
 通过既有 `NativePhysicalCandidateProvider::State::Build` 注册物化 CTE 与非递归 consumer 工厂，复用候选、固定配方、最终定价和 Job。

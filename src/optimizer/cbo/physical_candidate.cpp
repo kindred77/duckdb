@@ -1,6 +1,7 @@
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
@@ -108,6 +109,8 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 		return OrderPreservationType::INSERTION_ORDER;
 	};
 	switch (implementation) {
+	case NativePhysicalImplementation::MATERIALIZED_CTE:
+		return children[1];
 	case NativePhysicalImplementation::TABLE_SCAN: {
 		auto &function = op.Cast<LogicalGet>().function;
 		return {function.order_preservation_type, bool(function.get_partition_data)};
@@ -120,7 +123,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::EMPTY_RESULT:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			throw InvalidInputException("Native CTE source capabilities require a fixed execution mode");
+			throw InvalidInputException("Native CTE source capabilities require a selected producer");
 		}
 		return {OrderPreservationType::INSERTION_ORDER, true};
 	case NativePhysicalImplementation::ORDER:
@@ -358,7 +361,7 @@ struct NativePhysicalCandidateProvider::State {
 	bool statistics_enabled;
 	bool preserve_insertion_order;
 	bool sample_pushdown_enabled;
-	idx_t sample_threads;
+	idx_t native_threads;
 
 	State(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
 	    : context(context), memo(memo), statistics(statistics), observed_memo_version(memo.GetVersion()),
@@ -369,12 +372,12 @@ struct NativePhysicalCandidateProvider::State {
 	      statistics_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)),
 	      preserve_insertion_order(Settings::Get<PreserveInsertionOrderSetting>(context)),
 	      sample_pushdown_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)),
-	      sample_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()) {
+	      native_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()) {
 	}
 
 	idx_t GetVersion() const {
-		if (TaskScheduler::GetScheduler(context).NumberOfThreads() != sample_threads) {
-			throw InternalException("Native SAMPLE thread policy changed during planning");
+		if (TaskScheduler::GetScheduler(context).NumberOfThreads() != native_threads) {
+			throw InternalException("Native thread policy changed during planning");
 		}
 		if (Settings::Get<PreserveInsertionOrderSetting>(context) != preserve_insertion_order) {
 			throw InternalException("Native physical source order policy changed during planning");
@@ -1658,7 +1661,7 @@ struct NativePhysicalCandidateProvider::State {
 				    *input.native_source_order == OrderPreservationType::FIXED_ORDER ||
 				    (*input.native_source_order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order);
 				auto program = CreateNativeSamplePlan(
-				    options, child_rows, preserve, preserve && sample_threads > 1 && *input.native_source_batch_index);
+				    options, child_rows, preserve, preserve && native_threads > 1 && *input.native_source_batch_index);
 				if (ordered_streaming) {
 					if (!preserve) {
 						return nullopt;
@@ -1744,12 +1747,12 @@ struct NativePhysicalCandidateProvider::State {
 				    !blocking && ((options.is_percentage && (pushed || !options.repeatable)) ||
 				                  (pushed && (program.limit_mode == NativeSampleLimitMode::BATCH ||
 				                              program.limit_mode == NativeSampleLimitMode::STREAMING_PARALLEL)));
-				cost.threads = cost.parallel ? MinValue(sample_threads, MinValue(environment.resources.max_threads,
+				cost.threads = cost.parallel ? MinValue(native_threads, MinValue(environment.resources.max_threads,
 				                                                                 environment.topology.workers_per_host))
 				                             : 1;
 				cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
 				const auto memory = DescribeNativeSampleMemory(
-				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.size(), sample_threads,
+				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.size(), native_threads,
 				    view.relation.max_cardinality.IsValid() && view.relation.max_cardinality.GetIndex() == 0);
 				cost.fixed_memory_bytes = memory.initial_bytes;
 				cost.sample_memory_bytes = memory.peak_bytes;
@@ -1786,6 +1789,68 @@ struct NativePhysicalCandidateProvider::State {
 		PrepareStatisticsRequests(candidate, work);
 		candidate.executable = true;
 		return candidate;
+	}
+
+	NativePhysicalSourceCapabilities CTESourceCapabilities(const NativePhysicalSourceCapabilities &producer) const {
+		const bool preserve =
+		    producer.source_order == OrderPreservationType::FIXED_ORDER ||
+		    (producer.source_order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order);
+		return {preserve ? producer.source_order : OrderPreservationType::NO_ORDER,
+		        preserve && native_threads > 1 && producer.supports_batch_index};
+	}
+
+	optional_ptr<const CostContext> CTEProducer(const CostContext &consumer) {
+		auto &ref = memo.GetOperatorSnapshot(consumer.expression).GetOperator().Cast<LogicalCTERef>();
+		optional_ptr<const CostContext> result;
+		for (auto &input : consumer.key.inputs.cte_plans) {
+			if (input.cte != ref.cte_index) {
+				continue;
+			}
+			if (result || !input.producer || !input.producer->IsExecutable() ||
+			    input.producer->key.stage != consumer.key.stage ||
+			    input.producer->key.implementations != GetVersion() ||
+			    !(input.producer->key.statistics == statistics.GetVersion()) ||
+			    memo.ResolveGroup(statistics.GetCTEProducerGroup(consumer.expression)) != input.producer->key.group) {
+				throw InvalidInputException("Native CTE physical input does not match its producer");
+			}
+			result = *input.producer;
+		}
+		return result;
+	}
+
+	void DeriveCTEProperties(const CostContext &consumer, DerivedProperties &properties, NativeCandidateWork &work) {
+		auto producer = CTEProducer(consumer);
+		if (!producer) {
+			return;
+		}
+		auto sources = NativeChildSourceCapabilities({producer->properties});
+		if (!sources) {
+			return;
+		}
+		auto caps = CTESourceCapabilities((*sources)[0]);
+		SetNativeSourceProperties(properties, caps, preserve_insertion_order);
+		if (caps.source_order == OrderPreservationType::NO_ORDER) {
+			return;
+		}
+		auto input = statistics.GetCTEProducerGroup(consumer.expression);
+		auto input_slots = Slots(input, producer->key.group, work);
+		auto output_slots = Slots(memo.GetExpressionGroup(consumer.expression), consumer.key.group, work);
+		if (input_slots.size() != output_slots.size()) {
+			throw InvalidInputException("Native CTE physical input changes its producer layout");
+		}
+		vector<idx_t> mapping(input_slots.size());
+		for (idx_t i = 0; i < mapping.size(); i++) {
+			work.Step();
+			mapping[input_slots[i]] = output_slots[i];
+		}
+		properties.order = producer->properties.order;
+		for (auto &key : properties.order.keys) {
+			work.Step();
+			if (key.slot >= mapping.size()) {
+				throw InvalidInputException("Native CTE producer order has an invalid output slot");
+			}
+			key.slot = mapping[key.slot];
+		}
 	}
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
@@ -1830,6 +1895,10 @@ struct NativePhysicalCandidateProvider::State {
 					properties.push_back(child->properties);
 				}
 				result.properties = derive(owner.key.required, properties);
+				if (memo.GetOperatorSnapshot(owner.expression).GetOperator().type ==
+				    LogicalOperatorType::LOGICAL_CTE_REF) {
+					DeriveCTEProperties(owner, result.properties, work);
+				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
 				if (result.cost.operation == CostOperation::VECTOR_PROJECTION) {
 					units = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
@@ -2162,6 +2231,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				auto inputs = context_key.inputs;
 				inputs.cte_statistics.push_back({cte_id, previous[0]->statistics, previous[0]->baseline_statistics});
+				inputs.cte_plans.push_back({cte_id, previous[0]});
 				result.inputs = std::move(inputs);
 			}
 			return result;
@@ -2446,12 +2516,7 @@ struct NativePhysicalCandidateProvider::State {
 			return {{SourceRequestRouting::CTE_QUERY, nullopt, optional_idx(), nullopt, optional_idx()}};
 		case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-				DerivedProperties facts;
-				facts.single_source = true;
-				facts.native_single_source = true;
-				return facts.Satisfies(NativeSourceRequest(required), environment.topology)
-				           ? vector<SourceRequestVariant> {{routing, nullopt, optional_idx(), nullopt, optional_idx()}}
-				           : vector<SourceRequestVariant> {};
+				return {{routing, nullopt, optional_idx(), nullopt, optional_idx()}};
 			}
 			break;
 		case NativePhysicalImplementation::TOP_KEY_FILTER:
@@ -2490,7 +2555,7 @@ struct NativePhysicalCandidateProvider::State {
 				              : vector<SourceRequestVariant> {};
 			}
 			vector<SourceRequestVariant> result;
-			if (sample_threads > 1 && own_ok) {
+			if (native_threads > 1 && own_ok) {
 				result.push_back(
 				    {SourceRequestRouting::SAMPLE_BATCH, nullopt, optional_idx(), nullopt, optional_idx()});
 			}
@@ -2869,8 +2934,10 @@ optional<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidate(Grou
 	auto expression = state->memo.GetRepresentativeExpressionId(group);
 	for (auto implementation : NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type)) {
 		auto candidate = state->Build(expression, implementation, required, environment, work);
-		if (candidate && (required.order.keys.empty() ||
-		                  candidate->derive(required, {}).Satisfies(required, environment.topology))) {
+		if (candidate &&
+		    (state->memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF ||
+		     required.order.keys.empty() ||
+		     candidate->derive(required, {}).Satisfies(required, environment.topology))) {
 			return candidate;
 		}
 	}
@@ -2890,6 +2957,16 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 		return result;
 	}
 	const auto first_kind = GetRecipe(first->implementation).implementation;
+	const auto first_expression = state->memo.GetRepresentativeExpressionId(state->memo.ResolveGroup(group));
+	if (state->memo.GetOperatorSnapshot(first_expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		result.push_back(std::move(*first));
+		NativeCandidateWork work {budget, true};
+		auto sort = state->Sort(group, required, environment, work);
+		if (sort) {
+			result.push_back(std::move(*sort));
+		}
+		return result;
+	}
 	const bool deferred = first->cost.memory_check_deferred ||
 	                      first_kind == NativePhysicalImplementation::SAMPLE_SCAN ||
 	                      first_kind == NativePhysicalImplementation::SAMPLE;
@@ -3069,6 +3146,13 @@ NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapab
 			return {OrderPreservationType::FIXED_ORDER, true};
 		}
 		auto &op = state->memo.GetOperatorSnapshot(recipe.expression).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto producer = state->CTEProducer(selected);
+			if (!producer) {
+				throw InvalidInputException("Native CTE source capabilities require a selected producer");
+			}
+			return state->CTESourceCapabilities(describe(*producer, depth + 1));
+		}
 		if (recipe.window_program) {
 			auto program = recipe.window_program->Copy();
 			return DescribeNativeSourceCapabilities(op, recipe.implementation, children, program, work);
