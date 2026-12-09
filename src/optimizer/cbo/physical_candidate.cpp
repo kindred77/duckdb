@@ -1732,7 +1732,6 @@ struct NativePhysicalCandidateProvider::State {
 				cost.inputs[0].has_unknown_rows =
 				    cost.inputs[0].has_unknown_rows || selected[0]->cost.statistics_unknown;
 				cost.output = CostRelation::FromSingleHostStatistics(*pair.current);
-				const auto global_rows = cost.output.global_rows;
 				const auto local_rows = cost.output.local_rows;
 				cost.output.has_unknown_rows = cost.output.has_unknown_rows || selected[0]->cost.statistics_unknown;
 				cost.parallel =
@@ -1766,7 +1765,7 @@ struct NativePhysicalCandidateProvider::State {
 				                implementation,
 				                {},
 				                version,
-				                NativeCandidateEstimatedRows(global_rows),
+				                pair.current->GetCardinalityForPlan(),
 				                {},
 				                {},
 				                {},

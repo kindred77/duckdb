@@ -4702,6 +4702,119 @@ TEST_CASE("Native source optimization requests reserve zero for the generic temp
 	con.Rollback();
 }
 
+TEST_CASE("Native SAMPLE recipes retain native cardinality without changing sampling programs",
+          "[cbo][cbo_a5_sample_hint]") {
+	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5));
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(shape, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=false; "
+	                          "CREATE TABLE sample_hint AS SELECT CASE WHEN i=3 THEN NULL ELSE i::INTEGER END i "
+	                          "FROM range(1,6) t(i)"));
+	if (shape != 3) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='sampling_pushdown'"));
+	}
+	string sql = "SELECT * FROM sample_hint USING SAMPLE 50 PERCENT (";
+	sql += shape == 1 || shape == 3 ? "system,42)" : (shape == 2 ? "reservoir,42)" : "bernoulli,42)");
+	if (shape >= 4) {
+		sql = "SELECT * FROM (SELECT * FROM (" + sql + ") q LIMIT 10) t USING SAMPLE ";
+		sql += shape == 4 ? "50 PERCENT (bernoulli,43)" : "1 ROWS (system,43)";
+	}
+	auto prepared = con.Prepare(sql);
+	auto reference = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	REQUIRE_FALSE(reference->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	vector<shared_ptr<const CostContext>> pending {selected.best};
+	idx_t samples = 0;
+	idx_t scans = 0;
+	while (!pending.empty()) {
+		auto plan = pending.back();
+		pending.pop_back();
+		const auto &recipe = provider.GetRecipe(plan->implementation);
+		if (recipe.implementation == NativePhysicalImplementation::SAMPLE ||
+		    recipe.implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
+			const bool outer = shape >= 4 && samples == 0;
+			samples++;
+			scans += recipe.implementation == NativePhysicalImplementation::SAMPLE_SCAN;
+			REQUIRE(plan->statistics);
+			REQUIRE(plan->baseline_statistics);
+			REQUIRE(recipe.sample_program);
+			const double rows = outer ? (shape == 4 ? 1.25 : 1.0) : 2.5;
+			const idx_t plan_rows = outer ? 1 : 2;
+			CHECK(plan->statistics->GetCardinalityForCost().GetDouble() == rows);
+			CHECK(plan->baseline_statistics->GetCardinalityForCost().GetDouble() == rows);
+			CHECK(plan->input.output.global_rows == rows);
+			CHECK(plan->statistics->GetCardinalityForPlan() == plan_rows);
+			CHECK(recipe.estimated_cardinality == plan_rows);
+			auto program = recipe.sample_program->Copy();
+			CHECK(program.input_cardinality == (outer ? 2 : 5));
+			if (outer && shape == 5) {
+				CHECK(program.row_limit == 1);
+				CHECK(program.options->sample_rate == 0.5);
+			}
+		}
+		for (auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	CHECK(samples == (shape >= 4 ? 2 : 1));
+	CHECK(scans == (shape == 3 ? 1 : 0));
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	Parser native_parser(*con.context);
+	native_parser.ParseQuery(sql);
+	Planner native_planner(*con.context);
+	native_planner.CreatePlan(std::move(native_parser.statements[0]));
+	PhysicalPlanGenerator generator(*con.context);
+	auto &native = *ClientData::Get(*con.context).prepared_statements.at(Identifier(reference->GetName()));
+	native.physical_plan = generator.Plan(std::move(native_planner.plan));
+	native.properties.always_require_rebind = false;
+	con.Commit();
+	auto tuples = [](QueryResult &result) {
+		vector<string> rows;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			rows.push_back(result.Collection().GetValue(0, row).ToString());
+		}
+		std::sort(rows.begin(), rows.end());
+		return rows;
+	};
+	auto &config = ClientConfig::GetConfig(*con.context);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto expected = reference->Execute();
+		REQUIRE_NO_FAIL(*expected);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == physical_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		auto actual = prepared->Execute();
+		config.get_result_collector = nullptr;
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(tuples(*actual) == tuples(*expected));
+	}
+}
+
 TEST_CASE("Native SAMPLE prices fractional selected statistics after LIMIT", "[cbo][cbo_review_r5]") {
 	const auto limit = GENERATE(idx_t(0), idx_t(100000));
 	DuckDB db(nullptr);
