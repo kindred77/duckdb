@@ -349,6 +349,7 @@ struct SearchEngine::State {
 	bool staging = false;
 	bool failed = false;
 	vector<SearchStageResult> stage_results;
+	unordered_map<idx_t, vector<bool>> stage_rules;
 	optional<StatisticsVersion> statistics_version;
 	idx_t implementation_version = 0;
 	idx_t run = 0;
@@ -1424,22 +1425,23 @@ shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, Requi
 
 SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment,
                                     SearchStageId stage, OptimizationInputs inputs) {
-	return OptimizeStages(group, std::move(required), {stage}, environment, std::move(inputs));
+	return OptimizeStages(group, std::move(required), {{stage}}, environment, std::move(inputs));
 }
 
 SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties required, SearchEnvironment environment,
-                                         SearchStageId stage, OptimizationInputs inputs) {
+                                         const SearchStage &stage, const vector<bool> &exploration_rules,
+                                         OptimizationInputs inputs) {
 	try {
-		state->jobs.Prepare(stage.index);
-		auto id = state->Begin(group, required, environment, stage, inputs);
-		state->root_request = State::RootRequest {group, std::move(required), environment, stage, std::move(inputs)};
+		state->jobs.Prepare(stage.id.index, exploration_rules);
+		auto id = state->Begin(group, required, environment, stage.id, inputs);
+		state->root_request = State::RootRequest {group, std::move(required), environment, stage.id, std::move(inputs)};
 		state->root_context = id;
 		state->optimization_started = false;
 		if (state->contexts[id.index]->state != OptimizationContextState::OPTIMIZED ||
 		    state->jobs.GetState(group) < MemoState::IMPLEMENTED) {
 			state->context_tasks.clear();
-			state->scheduler = make_uniq<SearchScheduler>(state->budget, 100000,
-			                                              state->collect_trace ? &state->events : nullptr, stage.index);
+			state->scheduler = make_uniq<SearchScheduler>(
+			    state->budget, 100000, state->collect_trace ? &state->events : nullptr, stage.id.index);
 			state->run++;
 			state->scheduler->ScheduleJob({SearchTaskType::MAIN, 0, 0, state->run}, make_uniq<State::MainJob>(*state));
 			auto result = state->scheduler->ExecuteTasks();
@@ -1464,9 +1466,8 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 	}
 }
 
-SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required,
-                                          const vector<SearchStageId> &stages, SearchEnvironment environment,
-                                          OptimizationInputs inputs) {
+SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStage> &stages,
+                                          SearchEnvironment environment, OptimizationInputs inputs) {
 	if (state->failed || state->running || state->staging) {
 		state->failed = true;
 		throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
@@ -1477,17 +1478,28 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			throw InvalidInputException("CBO search requires at least one stage");
 		}
 		unordered_set<idx_t> identities;
-		for (auto stage : sequence) {
+		vector<vector<bool>> exploration_rules;
+		for (const auto &stage : sequence) {
 			state->budget.RecordMandatoryWork();
-			if (!stage.IsValid() || !identities.insert(stage.index).second) {
+			if (!stage.id.IsValid() || !identities.insert(stage.id.index).second) {
 				throw InvalidInputException("CBO search stages require valid unique identities");
 			}
+			auto enabled = state->jobs.SelectExplorationRules(stage.exploration_rules);
+			auto previous = state->stage_rules.find(stage.id.index);
+			if (previous != state->stage_rules.end() && previous->second != enabled) {
+				throw InvalidInputException("Cannot change a frozen CBO stage rule policy");
+			}
+			exploration_rules.push_back(std::move(enabled));
+		}
+		for (idx_t i = 0; i < sequence.size(); i++) {
+			state->stage_rules.emplace(sequence[i].id.index, exploration_rules[i]);
 		}
 		state->staging = true;
 		state->stage_results.clear();
 		shared_ptr<const CostContext> best;
-		for (auto stage : sequence) {
-			auto result = OptimizeStage(group, required, environment, stage, inputs);
+		for (idx_t i = 0; i < sequence.size(); i++) {
+			const auto &stage = sequence[i];
+			auto result = OptimizeStage(group, required, environment, stage, exploration_rules[i], inputs);
 			state->budget.CheckInterrupt();
 			auto statistics_version = state->statistics.GetVersion();
 			auto implementation_version = state->implementations.GetVersion();
@@ -1506,7 +1518,7 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 					best = result.best;
 				}
 			}
-			state->stage_results.push_back({stage, result});
+			state->stage_results.push_back({stage.id, result, exploration_rules[i]});
 			if (result.outcome == SearchOutcome::BUDGET_WITH_PLAN ||
 			    result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
 				state->staging = false;

@@ -1,0 +1,150 @@
+{
+  "slice": "Task7 / A5.5 frozen exploratory rule sets per search stage",
+  "base_commit": "bb21a379565e7b26edabdafdb4074e00cc243281",
+  "task6_remains_open": true,
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_stage_rules]"
+    ],
+    "before_cpu_c": 49.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 45.0,
+    "tests_log_sha256": "127bc4c604b7e2d3a26fd74d1d8f27392a7e85deff3d2dab86430eefb8870975"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 9,
+  "red_reasons": [
+    "Two pruning variants execute Join exploration in the explicitly empty first stage.",
+    "Unknown and duplicate RuleIds are accepted, jobs run and consume56 optional work in each negative section.",
+    "Same stage identity can be reused under a changed rule policy."
+  ],
+  "scaffold_note": "Before functional RED only add SearchStage type and migrate existing ID-only sequence calls; Engine still ignores the rule field. No legacy sequence overload retained.",
+  "implementation": [
+    "SearchStage{id, optional exploration RuleIds}; unset means all query-enabled, explicit empty means no exploration.",
+    "MemoSearch validates selection and intersects query-enabled rule bits; native implementation factories remain available.",
+    "Engine freezes accepted sequence and all effective stage masks before callbacks, validates every later-stage policy before work, binds effective masks to stage identity within the session and rejects semantic changes.",
+    "MemoSearch.Prepare and expression exploration jobs consume the frozen mask. SearchStageResult records actual effective bits. Existing query-wide budget, seed/incumbent, request isolation, version invalidation and immutable cost graph machinery remain."
+  ],
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 51.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 53.0,
+    "build_log_sha256": "c26d99e0ddcfb48c217fe80f6cf4c634c2052da94c750a01926e7e50d8657975"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_stage_rules]"
+    ],
+    "before_cpu_c": 30.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 26.0,
+    "tests_log_sha256": "c17b964c3ed9ceaaef0b978ec1de1c4756f4f0857c052e65ded4fe60b88817f3"
+  },
+  "targeted_passed": 2,
+  "controls": {
+    "real_rule": "RegisterNativeJoinRules / native_join_graph_alternatives",
+    "mock_cost_or_runtime_callback_switch_drives_stages": false,
+    "pruning": [
+      false,
+      true
+    ],
+    "query_join_rule_enabled": [
+      false,
+      true
+    ],
+    "combinations": 4,
+    "stages": [
+      {
+        "id": 10,
+        "rules": [],
+        "complete_executable_winner": true,
+        "native_implementation_jobs": true,
+        "join_transform": false
+      },
+      {
+        "id": 20,
+        "rules": [
+          0
+        ],
+        "join_transform_and_actual_memo_candidates": "iff query Join optimization enabled"
+      }
+    ],
+    "actual_recorded_masks": [
+      "[false]",
+      "[queryJoinEnabled]"
+    ],
+    "final_winner_statistics_version_current": true,
+    "one_shared_query_optional_budget": 1000000,
+    "budget_exhausted": false,
+    "negative_checks": [
+      "unknown RuleId in later stage rejected before first-stage jobs",
+      "invalid RuleId",
+      "duplicate RuleId",
+      "changed effective policy under frozen stage ID"
+    ],
+    "invalid_configuration_optional_work": 0,
+    "existing_stage_sequence_callbacks_snapshot_test_migrated": true
+  },
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 27.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 35.0,
+    "tests_log_sha256": "4530bcfb32ac4ec637c941048700f34e799920b20fc4b6a51f04f79b80a64bbb"
+  },
+  "full_cbo_passed": 594,
+  "skipped": 0,
+  "elapsed_seconds": 115,
+  "counts_overlap": true,
+  "verification": {
+    "source_files": 156,
+    "runtime_files": 7,
+    "reference_files": 20,
+    "original_paths_preserved": 43,
+    "identity_stable_through_full_gate": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "old_id_only_stage_sequence_interface_removed": true,
+    "scope_reason": "Typed stage API, MemoSearch and default Engine policy freezing affect all native rule/candidate/client consumers; old589 gate predates this core and CTE Sort fix. One full current594 gate covers adjacent stage/context/rule/cancel/reentry tests as well; no duplicate separate adjacent gate. Not a full A6 default/config/product/performance acceptance.",
+    "reference_note": "Retain prior17 scoped snapshots, add CSearchStage header and exploration/implementation Job sources. Two new Job sources match A0; new stage header is separately frozen. No unified upstream or complete dependency closure claim."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_5_stage_rules.md",
+  "remaining": "Task7 still needs stage-local work/stopping conditions, full cheap-first/expensive-later policy and product strategy integration, new-policy cancellation/reentry/version invalidation combinations. Default stays one stage/all query-enabled exploration; debug_enable_cbo remains false. Task6, Task8-10/full A5/A6 and final whole-branch review remain open."
+}

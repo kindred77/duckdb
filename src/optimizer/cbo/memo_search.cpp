@@ -390,8 +390,31 @@ MemoSearch::MemoSearch(Memo &memo, SearchBudget &budget, optional_ptr<NativeRule
     : state(make_uniq<State>(memo, budget, rules, implementations)) {
 }
 MemoSearch::~MemoSearch() = default;
-void MemoSearch::Prepare(idx_t stage) {
+vector<bool> MemoSearch::SelectExplorationRules(const optional<vector<RuleId>> &selection) const {
 	auto enabled = state->rules ? state->rules->GetEnabledExplorationRules() : vector<bool>();
+	if (!selection) {
+		return enabled;
+	}
+	vector<bool> selected(enabled.size(), false);
+	for (auto rule : *selection) {
+		state->budget.RecordMandatoryWork();
+		if (!rule.IsValid() || rule.index >= selected.size() || selected[rule.index]) {
+			throw InvalidInputException("CBO stage requires valid unique exploration rule IDs");
+		}
+		selected[rule.index] = true;
+	}
+	for (idx_t i = 0; i < enabled.size(); i++) {
+		enabled[i] = enabled[i] && selected[i];
+	}
+	return enabled;
+}
+
+void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) {
+	auto enabled = exploration_rules ? std::move(*exploration_rules) : SelectExplorationRules(nullopt);
+	const auto count = state->rules ? state->rules->GetEnabledExplorationRules().size() : 0;
+	if (enabled.size() != count) {
+		throw InvalidInputException("CBO stage exploration mask belongs to a different rule registry");
+	}
 	auto version = state->implementations ? optional<idx_t>(state->implementations->GetVersion()) : nullopt;
 	const bool semantics_changed =
 	    state->provider_version != version && state->observed_memo_version == state->memo.GetVersion();

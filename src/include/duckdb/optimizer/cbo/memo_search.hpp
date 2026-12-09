@@ -14,7 +14,8 @@ public:
 	~MemoSearch();
 	MemoSearch(const MemoSearch &) = delete;
 	MemoSearch &operator=(const MemoSearch &) = delete;
-	void Prepare(idx_t stage = 0);
+	vector<bool> SelectExplorationRules(const optional<vector<RuleId>> &selection) const;
+	void Prepare(idx_t stage = 0, optional<vector<bool>> exploration_rules = nullopt);
 	bool HasExplorationRules() const;
 	MemoState GetState(GroupId group) const;
 	SearchTaskId ScheduleExploration(SearchScheduler &scheduler, GroupId group);
