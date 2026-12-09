@@ -1,0 +1,92 @@
+{
+  "slice": "A5.1c Window selected statistics",
+  "base_commit": "14e6b6cdfb882c6bcb70ca54dbd3a3ebdba2d4ff",
+  "red": [
+    {
+      "scope": "red",
+      "failed_checks": 96,
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a5_window_cost]"
+      ],
+      "log_sha256": "795a6f32a9c68dd28e9b20cde4b42e2b73d85d558c5ae584fcbbab802215cd55"
+    },
+    {
+      "scope": "metadata_red",
+      "failed_checks": 2,
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a5_window_cost]"
+      ],
+      "log_sha256": "dcdbbc3fe5ad2d21c5b38cc70090ff3f99bae300cc660ee075b39f67defaf637"
+    }
+  ],
+  "changes": [
+    "Window derives complete current/baseline through existing plan statistics service before finalization.",
+    "Window pipeline consumes full selected input snapshot; native sort/function preparation uses snapshot plan cardinality; output recipe uses owner snapshot plan cardinality.",
+    "Require complete parent/child pairs even with statistics propagation disabled; retain invalid cost-row checks.",
+    "Preserve native staged tuple layouts and state/spill/sort models; no new cost core."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_window_cost]"
+    ],
+    "cpp_cases": 1,
+    "generated_cases": 8,
+    "fixed_execution_repeats": 2,
+    "passed": 1,
+    "skipped": 0,
+    "missing_pair_variants": 4,
+    "metadata_probe": "Native SUM statistics callback observes2 rather than redundant1000; full5row50%sample snapshots retain2.5 while native plan hint2."
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_window_partition_source],[cbo_window_partition_fixed],[cbo_window_entry],[cbo_window_ranges],[cbo_window_range_rule],[cbo_source_exact],[cbo_physical_candidates],[cbo_aggregate_metadata_local],[cbo_a5_aggregate_cost],[cbo_a5_aggregate_metadata],[cbo_a5_aggregate_eligibility],[cbo_a5_aggregate_unknown],[cbo_a5_aggregate_failure],[cbo_perfect_aggregate],[cbo_aggregate_memory],[cbo_a5_plan_cost],[cbo_extraction],[cbo_review_r1]"
+    ],
+    "passed": 53,
+    "skipped": 0,
+    "seconds": 11,
+    "scope": "Window partition/source/range/entry; native candidate provider; common metadata/aggregate consumers; unary/extraction/fullstats frontier. No full CBO/default/config/product/performance claim."
+  },
+  "verification": {
+    "source_files": 74,
+    "runtime_files": 7,
+    "original_paths_preserved": 43,
+    "source_stable_build_through_tests": true,
+    "runtime_stable_during_tests": true,
+    "reference_files_match_a0": 2,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "thermal_abort": false,
+    "build_max_cpu_c": 72.0,
+    "no_sanitizers": true
+  },
+  "remaining": "Task3 TopKey, list-statistics provenance, other accepted families/statement entries and early-refusal/failure-publication audit; Tasks4-10/A5/A6 remain active.",
+  "raw_logs": "Ignored per-plan a51c_window directory; original and isolated metadata RED logs retained, SHA256 recorded; frozen before-build/test manifests retained."
+}

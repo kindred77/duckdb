@@ -104,6 +104,8 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 Task 2 已按[逐项核对](gporca_alignment_a5_1b_audit.md)关闭：SetOp 未知统计 24 组合补证后，稳定完整 `[cbo]` 为 **520/520、0 跳过**，见[最终记录](acceptance/artifacts/alignment/a5_1_task2_closure_v1/result.json)。当前继续 Task 3 的其余已接纳实现和特殊入口；该结果不关闭 A5.1 或 A6。
 
+Task 3 的 Window 选定统计切片已验证，见[全族审计表](gporca_alignment_a5_1c_audit.md)和[结果](acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。完整快照进入分阶段成本、原生元数据和配方准备，八组合固定执行两次；新增及相邻 54 项通过、0 跳过。其余 Task 3 清点和 A5.1 仍未关闭。
+
 #### A5.2：规则 Promise、局部限额与有效进展
 
 当前 [ApplyRule](../../src/optimizer/cbo/rule_registry.cpp#L148)在完整 binding 后判断 legal，枚举未完成时不提交暂存结果；[Join 枚举](../../src/optimizer/cbo/native_join_rules.cpp#L93)先构建形状再发射候选。参考 `CGroupExpression::Transform` 的绑定前 Promise、规则 binding 限额与停止条件，以及 `CJobTransformation` 对正常截断结果的发布；具体阈值按本项目工作量制定。

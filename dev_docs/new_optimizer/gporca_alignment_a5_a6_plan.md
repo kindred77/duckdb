@@ -65,6 +65,8 @@
 - [ ] 对缺少固定子选择/可信下界的路径先写失败回归，移除不安全的提前拒绝；保留已证明的硬资源和相同完整统计下的有效剪枝。
 - [ ] 验证真实固定图执行、取消/异常不发布半对，完成全部已接纳实现的 A5.1 覆盖后提交/push。
 
+Window 切片已验证：[审计](gporca_alignment_a5_1c_audit.md)、[结果](acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。八组合保留 2.5 成本与原生计划基数 2，原生函数回调消费固定快照，缺少父/子任一统计对时拒绝；固定图执行两次。新增及相邻共 54 项通过、0 跳过。Task 3 的 TopKey、列表统计来源、其余实现/特殊入口与提前拒绝审计继续推进，不关闭整项。
+
 ## Task 4 — A5.2：有界变换与有效进展
 
 **Files:** rule_registry、native_rule_adapter、memo_search、native_join_rules 与现有规则测试。

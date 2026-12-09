@@ -1,0 +1,35 @@
+# A5.1c：其余实现与入口审计
+
+状态：**进行中**。本表覆盖当前 26 个候选工厂实现和 3 个语句包装实现，只是 A5.1 的清点范围；完整产品域继续以 S5/S6 矩阵为准。已有 finalizer 不等于该族全部合同已验收，也不能把工厂未枚举的产品入口归为永久不支持。
+
+## 统计与定价路径清点
+
+| 实现 | 当前路径 | 尚须核对 |
+| --- | --- | --- |
+| TABLE_SCAN、DUMMY_SCAN、EMPTY_RESULT | `FinalizePlanCost`，叶节点使用完整输出快照 | 来源/未知统计、空关系与语义上界、无子选择的下界 |
+| FILTER、PROJECTION | `FinalizePlanCost`，固定子 current/baseline | 列映射、宽度、选择率和副作用相关的提前拒绝 |
+| STREAMING_LIMIT、TOP_N | Task 1 已验证小数输入和原生配方基数 | 全族审计中的下界/资源消费者 |
+| UNNEST | Task 1 保留原生派生服务 | 列表统计来源、total length 证据和原生倍数；不得凭实际结果臆造点估计 |
+| ORDER | `FinalizePlanCost`；排序布局来自原生服务 | 固定子统计与原生排序状态/资源拒绝一致性 |
+| CROSS_PRODUCT、HASH_JOIN、NESTED_LOOP_JOIN | `FinalizePlanCost`，固定全部子统计 | 方向、域/宽度、算法准备和提前拒绝依赖 |
+| HASH_AGGREGATE、PERFECT_HASH_AGGREGATE、PARTITIONED_AGGREGATE、UNGROUPED_AGGREGATE | Task 2 已验收完整统计、元数据/资格重准备及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
+| UNION_ALL、UNION_DISTINCT、EXCEPT_ALL、EXCEPT_DISTINCT、INTERSECT_ALL、INTERSECT_DISTINCT | Task 2 已验收原生布局、定价、未知统计及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
+| WINDOW | 本切片改为完整选定输入；强制派生输出对；保留原生分阶段布局 | 本切片已验证；全部提前拒绝和失败发布审计仍待完成 |
+| SAMPLE、SAMPLE_SCAN | 独立 finalizer 原子准备 current/baseline，再消费完整快照定价 | 核对已有 R5/R6 证据适用性与剩余下界；原生采样程序的 cardinality 合同独立于成本点估计 |
+| TOP_KEY_FILTER | `FinalizeSelectedRows` 仅读子 cost 行数，再按选定来源准备 key 容量 | 迁至完整统计和原生计划基数；保留真实多来源内存与 producer/receiver 配对 |
+| EXPLAIN、PREPARE | `SelectStatement` 递归选择内层，再构造固定语句包装 | 包装入口、诊断模式与内层固定选择一致性 |
+| COLUMN_DATA_SCAN | EXPLAIN SQL/仅优化结果的物化诊断输出 | 材料化输出合同；不能误称为通用竞争候选工厂 |
+
+## Window 切片
+
+参考仍为 A0 冻结的本地 YihuDB/GPORCA `CCostContext::DeriveStats/CostCompute` 与 `CExpressionHandle::DerivePlanStats`：先取得固定子选择的 current/baseline，完整派生后定价；不要求复制 GPOS 所有权或 ORCA 节点布局。两个参考文件的 SHA-256 在本切片重新核对一致。
+
+回归使用真实五行表和 50% BERNOULLI，固定选定统计为 2.5。覆盖流式/阻塞 Window、统计传播开关、零/正常预算八组合。原代码观察到 96 个失败检查：原生计划基数错误向上取整、成本读取冗余 child.cost、缺少统计对仍可定价。另保留旧元数据行数路径做隔离 RED，两个 SUM Window 用例观察到回调收到 1000 而非 2。
+
+修复让函数元数据与排序描述使用选定快照的原生计划基数，成本输入使用完整选定快照，Window 输出 current/baseline 由现有服务派生。输出宽度仍来自各原生阶段的 TupleDataLayout；不以通用快照宽度覆盖原生排序/物化布局。最终配方使用输出快照的计划基数。统计传播关闭时同样要求父/子完整统计对。
+
+最终验证范围在启动前登记于专项 ledger：新增 Window 回归与固定图重复执行；Window 来源/分区/范围/入口，通用候选、共用函数元数据与受影响聚合检查，计划抽取和完整统计 frontier。该切片不重复整个 CBO 或默认/配置/性能门；这些门仍按稳定检查点和 A6 计划执行。
+
+本页不关闭 Task 3、A5.1、A5 或 A6。待全部清点项及对应证据闭合后才更新整项状态。
+
+本切片验证结果：[记录](acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。新增回归 1 项（八组合）、相邻 53 项，共 **54 项通过、0 跳过**；固定图每组合执行两次。74 个源码、7 个运行文件在声明范围内身份稳定，原有 43 个路径未变；构建温度峰值 72.0°C，无温控中断。完整 A5.1c 仍未关闭。

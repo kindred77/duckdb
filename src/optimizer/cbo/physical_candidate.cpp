@@ -1055,9 +1055,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		unique_ptr<NodeStatistics> rows;
 		if (selected_input) {
-			rows = selected_input->cost.statistics_unknown
+			rows = selected_input->cost.statistics_unknown || !input.rows.IsValid()
 			           ? make_uniq<NodeStatistics>()
-			           : make_uniq<NodeStatistics>(NativeCandidateEstimatedRows(selected_input->cost.global_rows));
+			           : make_uniq<NodeStatistics>(selected_input->statistics->GetCardinalityForPlan());
 		} else {
 			rows = input.rows.IsValid() ? make_uniq<NodeStatistics>(input.GetEstimatedRows())
 			                            : make_uniq<NodeStatistics>();
@@ -1264,16 +1264,13 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	CostInput WindowCost(GroupExpressionId expression, const NativeWindowPlan &program,
-	                     const CostEstimate &selected_input, const SearchEnvironment &environment,
+	                     const CostContext &selected_input, const SearchEnvironment &environment,
 	                     NativeCandidateWork &work) {
-		auto child = memo.GetChildGroups(expression)[0];
-		auto view = statistics.GetGroupStatistics(child);
 		CostInput result;
 		result.operation = CostOperation::WINDOW;
-		result.inputs = {CostRelation::FromStatistics(view, selected_input.local_rows)};
-		result.inputs[0].global_rows = selected_input.global_rows;
-		result.inputs[0].has_unknown_rows = selected_input.statistics_unknown;
-		const auto estimated_rows = NativeCandidateEstimatedRows(selected_input.global_rows);
+		result.inputs = {CostRelation::FromSingleHostStatistics(*selected_input.statistics)};
+		result.inputs[0].has_unknown_rows = result.inputs[0].has_unknown_rows || selected_input.cost.statistics_unknown;
+		const auto estimated_rows = selected_input.statistics->GetCardinalityForPlan();
 		result.topology = environment.topology;
 		auto current = result.inputs[0];
 		auto types = program.child_types;
@@ -1417,6 +1414,7 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		SearchCandidate candidate;
+		candidate.derive_plan_statistics = true;
 		candidate.physical_operator = PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::WINDOW) * 2);
 		candidate.expression = expression;
 		candidate.children = {child};
@@ -1443,8 +1441,15 @@ struct NativePhysicalCandidateProvider::State {
 			NativeCandidateWork work {budget, initial};
 			try {
 				work.Step();
-				if (version != memo.GetVersion() || selected.size() != 1 || !selected[0]) {
-					throw InternalException("Stale or incomplete Window candidate");
+				GetVersion();
+				if (version != memo.GetVersion() || !cost_context.statistics || !cost_context.baseline_statistics ||
+				    selected.size() != 1 || !selected[0] || !selected[0]->statistics ||
+				    !selected[0]->baseline_statistics) {
+					throw InternalException("Stale or incomplete Window statistics");
+				}
+				if (!std::isfinite(selected[0]->cost.global_rows) || selected[0]->cost.global_rows < 0 ||
+				    !std::isfinite(selected[0]->cost.local_rows) || selected[0]->cost.local_rows < 0) {
+					throw InternalException("Invalid selected child row estimate");
 				}
 				auto program = DescribeWindow(expression, *selected[0], work);
 				FinalizedCandidate result;
@@ -1492,8 +1497,8 @@ struct NativePhysicalCandidateProvider::State {
 						result.properties.single_value_partitions = required.single_value_partitions;
 					}
 				}
-				result.cost = WindowCost(expression, program, selected[0]->cost, environment, work);
-				auto rows = NativeCandidateEstimatedRows(selected[0]->cost.global_rows);
+				result.cost = WindowCost(expression, program, *selected[0], environment, work);
+				auto rows = cost_context.statistics->GetCardinalityForPlan();
 				work.Step();
 				result.implementation = ImplementationId(recipes.size());
 				StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(

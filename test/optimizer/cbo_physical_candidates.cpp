@@ -1,5 +1,6 @@
 #include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_context_state.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/progress_data.hpp"
@@ -189,6 +190,20 @@ private:
 			}
 		}
 		return result;
+	}
+};
+
+struct NativeWindowMetadataRows : ClientContextState {
+	vector<idx_t> rows;
+
+	static unique_ptr<BaseStatistics> Statistics(ClientContext &context, BoundAggregateExpression &,
+	                                             AggregateStatisticsInput &input) {
+		auto state = context.GetContext().GetRegisteredState().Get<NativeWindowMetadataRows>("cbo-window-rows");
+		REQUIRE(state);
+		REQUIRE(input.node_stats);
+		REQUIRE(input.node_stats->has_estimated_cardinality);
+		state->rows.push_back(input.node_stats->estimated_cardinality);
+		return nullptr;
 	}
 };
 
@@ -4981,6 +4996,156 @@ TEST_CASE("Native unary costs retain fractional selected plan statistics", "[cbo
 		REQUIRE(budget.GetConsumedWork() == 0);
 	}
 	con.Rollback();
+}
+
+TEST_CASE("Native Window costs and recipes consume the selected statistics pair", "[cbo][cbo_a5_window_cost]") {
+	const auto blocking = GENERATE(false, true);
+	const auto enabled = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(blocking, enabled, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE window_plan_stats AS SELECT i::INTEGER i FROM range(1,6) t(i)"));
+	if (!enabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	}
+	const string sql = string("SELECT i,") + (blocking ? "sum(i) OVER(ORDER BY i)" : "row_number() OVER()") +
+	                   " FROM (SELECT * FROM window_plan_stats USING SAMPLE 50 PERCENT (bernoulli,42)) t";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto metadata = make_shared_ptr<NativeWindowMetadataRows>();
+	con.context->GetContext().GetRegisteredState().Insert("cbo-window-rows", metadata);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	if (blocking && enabled) {
+		vector<reference<LogicalOperator>> nodes {*planner.plan};
+		while (!nodes.empty()) {
+			auto &node = nodes.back().get();
+			nodes.pop_back();
+			if (node.type == LogicalOperatorType::LOGICAL_WINDOW) {
+				node.expressions[0]->Cast<BoundWindowExpression>().AggregateFunctionMutable()->SetStatisticsCallback(
+				    NativeWindowMetadataRows::Statistics);
+			}
+			for (auto &child : node.children) {
+				nodes.emplace_back(*child);
+			}
+		}
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	vector<shared_ptr<const CostContext>> pending {result.best};
+	idx_t checked = 0;
+	while (!pending.empty()) {
+		auto plan = pending.back();
+		pending.pop_back();
+		const auto &recipe = provider.GetRecipe(plan->implementation);
+		if (recipe.implementation == NativePhysicalImplementation::WINDOW) {
+			checked++;
+			REQUIRE(plan->children.size() == 1);
+			REQUIRE(plan->statistics);
+			REQUIRE(plan->baseline_statistics);
+			CHECK(plan->statistics->GetCardinalityForCost().GetDouble() == 2.5);
+			CHECK(plan->baseline_statistics->GetCardinalityForCost().GetDouble() == 2.5);
+			CHECK(recipe.estimated_cardinality == 2);
+			auto check_rows = [](const CostInput &cost) {
+				REQUIRE(cost.inputs.size() == 1);
+				CHECK(cost.inputs[0].global_rows == 2.5);
+				CHECK(cost.inputs[0].local_rows == 2.5);
+				CHECK(cost.output.global_rows == 2.5);
+				CHECK(cost.output.local_rows == 2.5);
+				REQUIRE_FALSE(cost.window_stages.empty());
+				for (const auto &stage : cost.window_stages) {
+					CHECK(stage.inputs[0].global_rows == 2.5);
+					CHECK(stage.output.global_rows == 2.5);
+				}
+			};
+			check_rows(plan->input);
+			SearchBudget control_budget(*con.context, 100000);
+			auto candidate =
+			    provider.GetSeedCandidate(plan->key.group, plan->key.required, plan->key.environment, control_budget);
+			REQUIRE(candidate);
+			REQUIRE(candidate->finalize);
+			auto child = make_shared_ptr<CostContext>(*plan->children[0]);
+			// Full selected snapshots own the estimate, even when a cost record has a different row hint.
+			child->cost.global_rows = 1000;
+			child->cost.local_rows = 1000;
+			auto owner = *plan;
+			owner.children = {child};
+			metadata->rows.clear();
+			auto finalized = candidate->finalize(owner, control_budget, true);
+			REQUIRE(finalized);
+			check_rows(finalized->cost);
+			if (blocking && enabled) {
+				REQUIRE_FALSE(metadata->rows.empty());
+				for (auto rows : metadata->rows) {
+					CHECK(rows == 2);
+				}
+			}
+			CHECK(provider.GetRecipe(finalized->implementation).estimated_cardinality == 2);
+			for (idx_t missing = 0; missing < 4; missing++) {
+				owner = *plan;
+				child = make_shared_ptr<CostContext>(*plan->children[0]);
+				owner.children = {child};
+				if (missing == 0) {
+					owner.statistics.reset();
+				} else if (missing == 1) {
+					owner.baseline_statistics.reset();
+				} else if (missing == 2) {
+					child->statistics.reset();
+				} else {
+					child->baseline_statistics.reset();
+				}
+				REQUIRE_THROWS_WITH(candidate->finalize(owner, control_budget, true), Catch::Contains("statistics"));
+			}
+		}
+		for (auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(checked == 1);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto tuples = [](QueryResult &result) {
+		vector<string> rows;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			rows.push_back(result.Collection().GetValue(0, row).ToString() + ":" +
+			               result.Collection().GetValue(1, row).ToString());
+		}
+		std::sort(rows.begin(), rows.end());
+		return rows;
+	};
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	const auto expected_rows = tuples(*expected);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(tuples(*actual) == expected_rows);
+	}
+	config.get_result_collector = nullptr;
 }
 
 TEST_CASE("Native aggregate costs consume fractional selected inputs", "[cbo][cbo_a5_aggregate_cost]") {
