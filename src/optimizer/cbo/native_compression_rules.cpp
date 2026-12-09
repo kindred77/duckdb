@@ -46,7 +46,6 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 	                  LogicalOperatorType::LOGICAL_COMPARISON_JOIN}) {
 		NativeRuleDefinition rule;
 		rule.name = "compressed_materialization_" + LogicalOperatorToString(type);
-
 		rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 		rule.option = OptimizerType::COMPRESSED_MATERIALIZATION;
 		vector<MemoPattern> children {MemoPattern::CreateFilterRegionPattern()};
