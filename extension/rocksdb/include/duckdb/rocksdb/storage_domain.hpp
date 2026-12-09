@@ -7,6 +7,8 @@
 #include "duckdb/common/exception.hpp"
 
 #include <optional>
+#include <cstddef>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -106,14 +108,16 @@ struct StorageReadBatch {
 private:
 	friend class StorageSnapshot;
 	friend class StorageTransaction;
+	friend class ColumnScanCursor;
 	struct State;
-	unique_ptr<State> state;
+	std::shared_ptr<State> state;
 
 public:
 	StorageReadBatch();
 	~StorageReadBatch();
 	StorageReadBatch(StorageReadBatch &&) noexcept;
 	StorageReadBatch &operator=(StorageReadBatch &&) noexcept;
+	void Pin(Vector &vector) const;
 	DataChunk data;
 	vector<RowTarget> targets;
 	StorageReadMetrics metrics;
@@ -140,6 +144,39 @@ public:
 	vector<uint32_t> projection;
 	DataChunk batch;
 	StorageReadMetrics metrics;
+};
+
+struct ScanReadPlan {
+	vector<uint32_t> output_columns;
+	vector<uint32_t> early_columns;
+	uint32_t batch_rows = 4096;
+	bool project_all_when_empty = true;
+};
+struct ScanPageToken {
+	std::array<std::byte, 16> authority {};
+	uint64_t sequence = 0;
+	uint32_t group_id = 0, page_ordinal = 0;
+	friend bool operator==(const ScanPageToken &, const ScanPageToken &) = default;
+};
+struct ScanCandidateBatch {
+	std::shared_ptr<const void> owner;
+	ScanPageToken token;
+	StorageReadBatch early;
+	std::span<const uint32_t> row_ordinals;
+};
+class ColumnScanCursor {
+public:
+	~ColumnScanCursor();
+	std::optional<StorageReadBatch> Next();
+	std::optional<ScanCandidateBatch> NextCandidates();
+	StorageReadBatch ReadSelected(const ScanPageToken &, std::span<const uint32_t> selection);
+	const vector<uint32_t> &projection() const;
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	explicit ColumnScanCursor(unique_ptr<State> state);
+	unique_ptr<State> state;
 };
 
 class StorageDomain;
@@ -173,9 +210,14 @@ public:
 	                                 std::span<const uint32_t> projection = {},
 	                                 const ReadRequestOptions &options = {}) const;
 
+	unique_ptr<ColumnScanCursor> OpenColumnScan(TableId table, TabletId tablet, const ScanReadPlan &plan = {},
+	                                            const ReadRequestOptions &options = {},
+	                                            bool include_targets = false) const;
+
 private:
 	friend class StorageTransaction;
 	friend class StorageDomain;
+	friend class ColumnScanCursor;
 	struct State;
 	shared_ptr<State> state;
 };

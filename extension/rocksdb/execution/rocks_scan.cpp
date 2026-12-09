@@ -36,8 +36,7 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	}
 	shared_ptr<StorageSnapshot> storage;
 	vector<TabletId> tablets;
-	vector<RowGroupId> groups;
-	idx_t group = 0;
+	unique_ptr<ColumnScanCursor> cursor;
 	vector<uint32_t> columns;
 	vector<ProjectionColumn> projection;
 	vector<idx_t> output_projection;
@@ -46,7 +45,6 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
 	bool include_targets = false;
 	idx_t tablet = 0;
-	idx_t first = 0;
 	idx_t batch_rows = 0;
 };
 
@@ -123,38 +121,20 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	while (state.tablet < state.tablets.size()) {
 		context.InterruptCheck();
 		const auto tablet = state.tablets[state.tablet];
-		if (state.groups.empty()) {
-			state.groups = state.storage->RowGroups(bind.entry->oid, tablet);
+		if (!state.cursor) {
+			ScanReadPlan plan;
+			plan.project_all_when_empty = false;
+			plan.output_columns = state.columns;
+			plan.batch_rows = uint32_t(MinValue(state.batch_rows, output.GetCapacity()));
+			state.cursor = state.storage->OpenColumnScan(bind.entry->oid, tablet, plan, {}, state.include_targets);
 		}
-		if (state.group == state.groups.size()) {
+		auto next = state.cursor->Next();
+		if (!next) {
 			++state.tablet;
-			state.groups.clear();
-			state.group = 0;
+			state.cursor.reset();
 			continue;
 		}
-		const auto id = state.groups[state.group];
-		const auto row_group = state.storage->RowGroup(bind.entry->oid, tablet, id);
-		if (state.first == row_group.row_count) {
-			++state.group;
-			state.first = 0;
-			continue;
-		}
-		auto count = MinValue(MinValue(state.batch_rows, output.GetCapacity()), row_group.row_count - state.first);
-		auto batch = [&]() {
-			while (true) {
-				context.InterruptCheck();
-				try {
-					return state.storage->Read(bind.entry->oid, tablet, id, state.first, count, state.columns,
-					                           state.include_targets);
-				} catch (const StorageReadCapacityException &capacity) {
-					if (!capacity.rows || capacity.rows >= count) {
-						throw;
-					}
-					count = capacity.rows;
-				}
-			}
-		}();
-		state.first += count;
+		auto batch = std::move(*next);
 		if (!batch.data.size()) {
 			continue;
 		}
@@ -179,6 +159,7 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			} else {
 				scanned.data[index].Reference(batch.data.data[column.storage_index]);
 			}
+			batch.Pin(scanned.data[index]);
 		}
 		scanned.SetChildCardinality(batch.data.size());
 		idx_t remaining = scanned.size();
