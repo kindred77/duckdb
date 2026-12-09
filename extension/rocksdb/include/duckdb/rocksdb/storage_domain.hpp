@@ -36,6 +36,7 @@ struct StorageColumn {
 };
 
 struct StorageTableDefinition {
+	//! Physical schema order starts with the primary key; column IDs retain their logical identities.
 	vector<StorageColumn> columns;
 	uint32_t primary_key_column;
 	vector<TabletId> tablets {1};
