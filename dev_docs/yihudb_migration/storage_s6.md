@@ -20,3 +20,15 @@
 5. 按影响面选择定向、相邻及原生对照，归档Windows源码/二进制/结果身份；未满足必要门前不勾选S6，也不将未决资源/恢复转为独立遗留。
 
 当前仅完成复用与缺口审计，未实现逻辑compaction、物理GC、维护调度或真实进程恢复，不宣称S6验收。
+
+## S5收口后的实现裁决与首批切片
+
+S5代码61421fd36e7已提交，合并远端两项仅CBO文档的变更后以245d3d00f19推送；源码与已验证二进制未因文档合并改变，不重复构建/回归。下一步直接实施S6，不重做S5整体审查。
+
+1. 扩展现有BaseEntry/manifest，显式携带有效用户列集合与固定输入commit水位，生命周期列0仍由每个文件提供。新Base发布版本与数据覆盖版本分开；按列比较值版本，不能只因生命周期较新就把所有旧列标成已覆盖。普通完整Base使用全部列集合，列替换可保留其他列的旧引用，不新增平行reader。
+2. 合并按现有Delta行范围边界准备，保留物理ordinal及layout，不为列合并重建PK索引或搬移幸存行。复用ReadData生成物理范围及生命周期，删除槽以明确的生命周期墓碑保留；新Delta的版本高于固定输入水位时正常覆盖新Base。普通Base中无效生命周期仍须报损坏，不能把所有NULL都静默解释为墓碑。
+3. 维护意图进入同一MetadataChanges/PreparedCommit。纯维护不覆盖旧snapshot的table/rowset计数，也不因普通新Delta的table write_version变化必然拒绝；核对schema/layout及该rowset的manifest generation。manifest generation采用集中构造的同域固定宽度记录，与manifest同批发布，提交门只比较固定字段，不在门内重新枚举/复制完整manifest。普通Base INSERT也维护该generation；所有读取、恢复和GC消费同一键合同。
+4. 被吸收Delta按列、行范围及输入commit上限收集并原子删除，包含已被新Base生命周期覆盖的列0记录；不删除并发新版本。原生snapshot继续保护旧Rocks版本，文件回收同时检查manifest范围/列覆盖、快照水位与pin。旧文件仅在其整个有效列/生命周期范围都有较新引用后退休，不能只检查某一列或首个range。
+5. 现有catalog.identity直接使用EncodeSnapshot固定字节，无法独立表达新的磁盘布局。manifest新格式与独立catalog格式标记须同一切片落地；旧标记在打开RocksDB之前拒绝，保留目录全部字节。不改S1的Snapshot/Base容器v1黄金字节，不引入旧开发格式双读或自动清库。
+
+首批测试先用真实BaseSegmentWriter生成只含生命周期及一列的文件，验证未改列仍从原引用读取、覆盖水位之后的新Delta不被遮蔽、删除/重插不复活；再验证新manifest编码、旧目录拒绝及提交fence。随后才接维护准备/发布API、GC和调度。此处是依据已确认设计作出的实施裁决，不是这些能力已实现或通过验收。
