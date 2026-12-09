@@ -1,0 +1,147 @@
+{
+  "slice": "Task6 / A5.4 native CTE factories, selected producer inputs and actual internal search",
+  "base_commit": "5850c33b7764642ea72b73327048092344ae2c6b",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_search]"
+    ],
+    "before_cpu_c": 35.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 35.0,
+    "tests_log_sha256": "27226e4d027323882b8272059bbbafacaee22a3a5fadeb84396196e7b26f2eb8"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 3,
+  "red_reasons": [
+    "Unknown cost operation after enum scaffolding, before model behavior.",
+    "No executable CTE winner at zero or normal quota."
+  ],
+  "source_capabilities_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_search]"
+    ],
+    "before_cpu_c": 34.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 35.0,
+    "tests_log_sha256": "c785fb769f34ac1f103cc17f416d785a038c4d5a503feef36c2dca9d22674366"
+  },
+  "source_capabilities_red_failed_checks": 2,
+  "source_capabilities_red_reason": "Public source introspection incorrectly returned generic chunk scan insertion-order/batch-index declarations for CTE references.",
+  "implementation": [
+    "Register native MATERIALIZED_CTE and non-recurring CTE_REF factories through ordinary State.Build/finalize/recipe/Job machinery.",
+    "Explicit producer0 then query1 child optimization order. Query requests append the completed producer current/baseline pair to existing OptimizationInputs; normal context validation, hashing and statistics services consume it.",
+    "Map transparent output/order/source properties through querychild1. CTE scans retain unknown order/batch declarations; strict unsupported source requests and public fixed-mode introspection reject. Owned single sources can derive their independent capabilities despite unknown child metadata.",
+    "Add binary CTE cost: sum producer/query child totals once, charge producer-width transfer/storage, retain query output cardinality and mark native execution-mode memory admission deferred. This is a coarse materialization proxy, not calibrated mode selection or a hard memory bound."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_search]"
+    ],
+    "before_cpu_c": 53.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "bc552c7e6df65bb6182352762d03ad296c78cda820b995f7ad7f5c26d2d21dec"
+  },
+  "targeted_passed": 2,
+  "controls": {
+    "optional_quotas": [
+      0,
+      200000
+    ],
+    "producer_variants": [
+      "ordinary",
+      "volatile sequence"
+    ],
+    "query_combinations": 4,
+    "consumers_per_query": 2,
+    "fixed_executions_per_query": 3,
+    "total_fixed_executions": 12,
+    "complete_rows_per_execution": 5,
+    "columns_per_variant": [
+      3,
+      5
+    ],
+    "sequence_values_per_execution": 4,
+    "normal_quota_root_expression_job_self_optimized": true,
+    "consumer_request_pair_points_to_selected_producer": true,
+    "scan_source_metadata_unknown": true,
+    "scan_batch_request_rejected": true,
+    "public_cte_scan_capabilities_rejected_until_mode_fixed": true,
+    "query_sort_source_order": "FIXED_ORDER",
+    "query_sort_batch_index": true,
+    "query_order_keys": 3,
+    "strict_known_memory_rejected": true,
+    "zero_memory_rejected": true,
+    "independent_cost_unit": {
+      "producer_rows": 8,
+      "producer_width_bytes": 16,
+      "query_rows": 5,
+      "query_width_bytes": 8,
+      "producer_total": 2,
+      "query_total": 3,
+      "child_cost": 5,
+      "own_read_bytes": 128,
+      "own_write_bytes": 128,
+      "own_memory_payload_bytes": 128,
+      "memory_admission_deferred": true
+    }
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "CBO Memo*,[cbo_physical_candidates],[cbo_plan_selection],[cbo_physical_builder],[cbo_extraction],[cbo_client],[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_cost_search],[cbo_topn],[cbo_properties],[cbo_child_statistics],[cbo_input_contexts],[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 46.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 38.0,
+    "tests_log_sha256": "56516031bb3c5a3ea4f8696b56d337e31c968c2843cb29ae910a89e200829a6a"
+  },
+  "regression_passed": 170,
+  "skipped": 0,
+  "elapsed_seconds": 17,
+  "counts_overlap": true,
+  "regression_scope": "Memo, native candidates, plan selection/builder/extraction/client, engine/optimization/implementation Jobs, cost/TopN/properties and child/input/CTE statistics. No mechanical full CBO/default/config/performance rerun.",
+  "verification": {
+    "source_files": 125,
+    "runtime_files": 7,
+    "reference_files": 13,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "compile_correction": "One initial production build misspelled preserve_source_order; corrected before behavioral verification. Not counted as functional RED.",
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_search.md",
+  "remaining": "Main CanOptimize still rejects CTE until complete contracts. Consumer requirements backprop, producer reoptimization and actual CTE dependency wait/resume, frozen native modes with cost/resource/rewind ownership, unknown statistics/resource/cancellation/close and other correlated/recursive/special forms remain Task6. Tasks7-10/full A5/A6 remain open."
+}

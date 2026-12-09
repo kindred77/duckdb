@@ -35,7 +35,8 @@ enum class CostOperation : uint8_t {
 	WINDOW,
 	SAMPLE,
 	SAMPLE_SCAN,
-	TOP_KEY_FILTER
+	TOP_KEY_FILTER,
+	CTE
 };
 
 enum class CostRejection : uint8_t { NONE, CHILD, THREADS, MEMORY, UNKNOWN_MEMORY };

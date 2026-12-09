@@ -42,6 +42,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 		return 2;
 	case CostOperation::SCAN:
 		return 0;
+	case CostOperation::CTE:
 	case CostOperation::HASH_JOIN:
 	case CostOperation::NESTED_LOOP_JOIN:
 		return 2;
@@ -485,6 +486,19 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			startup_cpu = cpu;
 			write_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
 		}
+		break;
+	case CostOperation::CTE:
+		cpu = AddCost(cpu, input.inputs[0].local_rows);
+		read_bytes = MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes);
+		write_bytes = read_bytes;
+		startup_cpu = cpu;
+		startup_bytes = AddCost(read_bytes, write_bytes);
+		if (!children.empty()) {
+			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
+		}
+		memory = AddCost(memory, write_bytes);
+		variable_memory = variable_memory || input.inputs[0].has_variable_width;
+		memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		break;
 	case CostOperation::MATERIALIZE:
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
