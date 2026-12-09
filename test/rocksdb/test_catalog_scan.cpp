@@ -213,7 +213,8 @@ TEST_CASE("Rocks SQL batches wide row targets within the shared read budget", "[
 	}
 }
 
-TEST_CASE("Rocks SQL splits batches for variable primary target bytes", "[rocks_catalog][rocks_scan_variable_budget]") {
+TEST_CASE("Rocks SQL scans maximum original primary keys across vector boundaries",
+          "[rocks_catalog][rocks_scan_variable_budget]") {
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	DuckDB db(nullptr, &config);
@@ -223,8 +224,8 @@ TEST_CASE("Rocks SQL splits batches for variable primary target bytes", "[rocks_
 	Execute(connection,
 	        "ATTACH " + SQLString::ToString(TestCreatePath("scan-budget-variable-pk")) + " AS rocks (TYPE rocksdb)");
 	Execute(connection, "CREATE TABLE rocks.main.t(id VARCHAR PRIMARY KEY, value BIGINT)");
-	// Each key fits comfortably; their aggregate exceeds the read metadata budget.
-	for (idx_t first = 0; first < 1024; first += 64) {
+	// Preserve aggregate key volume using legal original keys across multiple vectors.
+	for (idx_t first = 0; first < 4096; first += 64) {
 		connection.BeginTransaction();
 		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
 		auto &native = catalog.TransactionFor(*connection.context);
@@ -241,7 +242,7 @@ TEST_CASE("Rocks SQL splits batches for variable primary target bytes", "[rocks_
 		{
 			auto writer = FlatVector::Writer<string_t>(chunk.data[0], 64);
 			for (idx_t row = 0; row < 64; ++row) {
-				writer.WriteValue(string(4096, 'x') + std::to_string(first + row));
+				writer.WriteValue(string(1020, 'x') + std::to_string(first + row));
 			}
 		}
 		{
@@ -255,25 +256,25 @@ TEST_CASE("Rocks SQL splits batches for variable primary target bytes", "[rocks_
 		connection.Commit();
 	}
 	auto result = RunQuery(connection, "SELECT rowid, value FROM rocks.main.t");
-	REQUIRE(result->RowCount() == 1024);
-	vector<bool> seen(1024, false);
+	REQUIRE(result->RowCount() == 4096);
+	vector<bool> seen(4096, false);
 	for (idx_t row = 0; row < result->RowCount(); ++row) {
 		const auto target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, row)));
 		const auto value = result->Collection().GetValue(1, row).GetValue<int64_t>();
 		REQUIRE(value >= 0);
-		REQUIRE(value < 1024);
+		REQUIRE(value < 4096);
 		REQUIRE_FALSE(seen[idx_t(value)]);
 		seen[idx_t(value)] = true;
-		REQUIRE(target.identity.encoded_primary_key == EncodePrimaryKey(string(4096, 'x') + std::to_string(value)));
+		REQUIRE(target.identity.encoded_primary_key == EncodePrimaryKey(string(1020, 'x') + std::to_string(value)));
 	}
 	Execute(connection, "SET debug_enable_cbo=true");
-	result = RunQuery(connection, "SELECT rowid, value FROM rocks.main.t WHERE value >= 1000 ORDER BY value");
-	REQUIRE(result->RowCount() == 24);
+	result = RunQuery(connection, "SELECT rowid, value FROM rocks.main.t WHERE value >= 4000 ORDER BY value");
+	REQUIRE(result->RowCount() == 96);
 	for (idx_t row = 0; row < result->RowCount(); ++row) {
 		const auto target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, row)));
-		REQUIRE(result->Collection().GetValue(1, row).GetValue<int64_t>() == int64_t(1000 + row));
+		REQUIRE(result->Collection().GetValue(1, row).GetValue<int64_t>() == int64_t(4000 + row));
 		REQUIRE(target.identity.encoded_primary_key ==
-		        EncodePrimaryKey(string(4096, 'x') + std::to_string(1000 + row)));
+		        EncodePrimaryKey(string(1020, 'x') + std::to_string(4000 + row)));
 	}
 }
 

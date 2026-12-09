@@ -18,7 +18,6 @@ struct StorageOptions {
 	bool read_only = false;
 	idx_t max_transaction_bytes = 16 * 1024 * 1024;
 	idx_t max_metadata_bytes = 4 * 1024 * 1024;
-	idx_t max_record_bytes = 8 * 1024 * 1024;
 	idx_t max_private_base_bytes = 256 * 1024 * 1024;
 	uint32_t delta_rows_per_range = 4096;
 	idx_t rowgroup_max_rows = 65536;

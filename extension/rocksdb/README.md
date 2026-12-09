@@ -20,7 +20,7 @@ ROLLBACK;
 DETACH analytics;
 ```
 
-Current storage types are BIGINT, DOUBLE, BOOLEAN and VARCHAR, with one explicit non-null BIGINT or VARCHAR primary key. Missing columns use native default expressions or NULL. Ordinary INSERT SELECT, UPDATE FROM, DELETE USING, ON CONFLICT and supported native MERGE actions use the same transactional write path. Unsupported types, composite or missing keys, Rocks CTAS, RETURNING, generated columns, arbitrary ALTER and additional constraints are rejected explicitly. Native DuckDB tables retain their own capabilities.
+Current storage types are BIGINT, DOUBLE, BOOLEAN and VARCHAR, with one explicit non-null BIGINT or VARCHAR primary key. VARCHAR primary keys retain their raw bytes and are limited to 1024 bytes. Missing columns use native default expressions or NULL. Ordinary INSERT SELECT, UPDATE FROM, DELETE USING, ON CONFLICT and supported native MERGE actions use the same transactional write path. Unsupported types, composite or missing keys, Rocks CTAS, RETURNING, generated columns, arbitrary ALTER and additional constraints are rejected explicitly. Native DuckDB tables retain their own capabilities.
 
 Transactions use snapshot isolation and read their earlier statements' writes. A failed multi-chunk write publishes no partial result; explicit failed transactions require ROLLBACK. Statements in joined/inherited connections share one transaction writer admission, while readers retain a fixed statement overlay. Waiting checks cancellation/deadlines; a nested write that would wait on its own executing statement is rejected. Transaction writes are bounded, with no automatic chunk commits or unlimited spill. Cross-catalog writes retain DuckDB's existing restriction.
 

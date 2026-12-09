@@ -10,6 +10,56 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Original binary primary keys persist without escaping and reject excess bytes before encoding",
+          "[rocks_original_primary_key]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("original-primary-key");
+	TableId table;
+	const string key(1024, '\0');
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		table = transaction->CreateTable({{{1, LogicalType::VARCHAR, false}, {2, LogicalType::BIGINT, true}}, 1, {1}});
+		transaction->FinishStatement();
+		transaction->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::BIGINT});
+		{
+			auto writer = FlatVector::Writer<string_t>(input.data[0], 2);
+			writer.WriteValue(string_t(key));
+			writer.WriteValue(string_t(""));
+		}
+		{
+			auto writer = FlatVector::Writer<int64_t>(input.data[1], 2);
+			writer.WriteValue(42);
+			writer.WriteValue(43);
+		}
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	REQUIRE(domain.CaptureSnapshot()->Lookup(table, 1, key).has_value());
+	const auto empty = domain.CaptureSnapshot()->Lookup(table, 1, "");
+	REQUIRE(empty.has_value());
+	REQUIRE(empty->location.ordinal == 1);
+	auto transaction = domain.Begin();
+	transaction->TransactionId();
+	const auto attempts = domain.Metrics().write_attempts;
+	transaction->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::BIGINT});
+	FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(1025, 'x')));
+	FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(1);
+	REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+	REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
+	transaction->Rollback();
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+}
+
 TEST_CASE("Original tablet page defaults remain independent of the DuckDB vector size",
           "[rocks_original_tablet_policy]") {
 	StorageOptions options;
@@ -287,6 +337,126 @@ TEST_CASE("Later Delta ranges persist absolute ordinals across updates snapshots
 	}
 	REQUIRE(iterator->status().ok());
 	REQUIRE(records == 1);
+}
+
+TEST_CASE("Primary index persists the original eight byte group and ordinal locator",
+          "[rocks_original_primary_locator]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-primary-locator");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{10, 100}, {20, 200}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto encoded_key = EncodePrimaryKey(int64_t(20));
+	const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, table, 1}, encoded_key);
+	const auto bytes = core->GetRequired(migration::ForegroundReadOptions(), key);
+	REQUIRE(bytes == string("\1\0\0\0\1\0\0\0", 8));
+	SnapshotCore snapshot(core);
+	const auto target = LookupPrimary(snapshot, nullptr, nullptr, table, 1, encoded_key);
+	REQUIRE(target.has_value());
+	REQUIRE(target->identity.catalog_id == 1);
+	REQUIRE(target->identity.table_id == table);
+	REQUIRE(target->identity.encoded_primary_key == encoded_key);
+	REQUIRE(target->location.tablet_id == 1);
+	REQUIRE(target->location.row_group_id == 1);
+	REQUIRE(target->location.ordinal == 1);
+}
+
+TEST_CASE("Original primary locators reject malformed and out of group values", "[rocks_original_primary_locator]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-primary-corruption");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{10, 100}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto encoded_key = EncodePrimaryKey(int64_t(10));
+	const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, table, 1}, encoded_key);
+	string bytes(8, '\0');
+	migration::codec::PutLE32(bytes.data(), 1);
+	SECTION("empty") {
+		bytes.clear();
+	}
+	SECTION("truncated") {
+		bytes.resize(7);
+	}
+	SECTION("trailing bytes") {
+		bytes.resize(9);
+	}
+	SECTION("old target envelope") {
+		bytes = "YHP1" + string(64, '\0');
+	}
+	SECTION("zero group") {
+		migration::codec::PutLE32(bytes.data(), 0);
+	}
+	SECTION("reserved group") {
+		migration::codec::PutLE32(bytes.data(), UINT32_MAX);
+	}
+	SECTION("missing group") {
+		migration::codec::PutLE32(bytes.data(), 2);
+	}
+	SECTION("ordinal outside group") {
+		migration::codec::PutLE32(bytes.data() + 4, 1);
+	}
+	SECTION("maximum ordinal") {
+		migration::codec::PutLE32(bytes.data() + 4, UINT32_MAX);
+	}
+	REQUIRE(core->db->Put(migration::ForegroundWriteOptions(true), key, bytes).ok());
+	SnapshotCore snapshot(core);
+	REQUIRE_THROWS(LookupPrimary(snapshot, nullptr, nullptr, table, 1, encoded_key));
+}
+
+TEST_CASE("Updating user columns does not stage primary index rewrites", "[rocks_original_primary_locator]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-primary-update");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{10, 100}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	TransactionCore transaction(core);
+	transaction.statement = true;
+	const auto target =
+	    *LookupPrimary(*transaction.snapshot, nullptr, nullptr, table, 1, EncodePrimaryKey(int64_t(10)));
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{10, 101}});
+	StageData(transaction, table, 1, MutationKind::UPDATE, input, BOTH, std::span<const RowTarget>(&target, 1));
+	REQUIRE(transaction.pending.primary.empty());
+	REQUIRE_FALSE(transaction.pending.deltas.empty());
 }
 
 TEST_CASE("Append persists the original canonical column page directory", "[rocks_original_group_directory]") {
@@ -1567,7 +1737,7 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &allocator = manager.GetBufferAllocator();
 	const auto root = TestCreatePath("primary-preparation");
-	const string large(100000, 'x');
+	const string large(1024, 'x');
 	TableId table;
 	RowTarget target;
 	{
@@ -1582,7 +1752,7 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(large));
 		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(1);
 		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
-		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == large.size() + 3);
+		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == large.size());
 		transaction->FinishStatement();
 		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 		target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(large));
@@ -1602,19 +1772,19 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 		transaction->BeginStatement();
 		DataChunk input;
 		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
-		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(100000, 'y')));
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(1025, 'y')));
 		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(2);
 		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
 		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
 		REQUIRE_THROWS(transaction->FinishStatement());
 		transaction->Rollback();
 	}
-	SECTION("zero escaping INSERT") {
+	SECTION("binary string INSERT") {
 		auto transaction = domain.Begin();
 		transaction->BeginStatement();
 		DataChunk input;
 		input.Initialize(allocator, {LogicalType::VARCHAR, LogicalType::BIGINT});
-		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(100000, '\0')));
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(string(1025, '\0')));
 		FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(2);
 		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH));
 		REQUIRE(transaction->WriteMetrics().primary_key_encoded_bytes == 0);
@@ -2319,30 +2489,50 @@ TEST_CASE("Storage prepare budget failure happens before WAL publication and rel
 	REQUIRE_FALSE(domain.CaptureSnapshot()->CatalogRecord(1).has_value());
 }
 
-TEST_CASE("Storage rejects primary keys that would make their persisted target unreadable under its metadata budget",
-          "[rocks_transaction]") {
+TEST_CASE("Original maximum primary key remains readable with bounded snapshot metadata",
+          "[rocks_transaction][rocks_original_primary_key]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	StorageOptions options;
-	options.max_metadata_bytes = 2048;
-	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("primary-record-budget"), 1,
-	                     options);
-	auto transaction = domain.Begin();
+	SECTION("insufficient rowgroup manifest budget") {
+		options.max_metadata_bytes = 2048;
+	}
+	SECTION("bounded metadata accepts the original maximum key") {
+		options.max_metadata_bytes = 4096;
+	}
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("primary-record-budget");
+	auto domain = make_uniq<StorageDomain>(fs, manager, root, 1);
+	auto transaction = domain->Begin();
 	transaction->BeginStatement();
 	const auto table = transaction->CreateTable({{{1, LogicalType::VARCHAR, false}}, 1, {1}});
 	transaction->FinishStatement();
 	transaction->BeginStatement();
 	DataChunk input;
 	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
-	const string key(2200, 'x');
+	const string key(1024, 'x');
 	{
 		auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
 		writer.WriteValue(string_t(key));
 	}
 	const std::array<uint32_t, 1> columns {1};
-	REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::INSERT, input, columns));
-	REQUIRE_THROWS(transaction->FinishStatement());
-	REQUIRE_THROWS(transaction->PrepareCommit());
-	transaction->Rollback();
-	REQUIRE(domain.CaptureSnapshot()->Tables().empty());
+	transaction->Stage(table, 1, MutationKind::INSERT, input, columns);
+	transaction->FinishStatement();
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	transaction.reset();
+	domain.reset();
+	domain = make_uniq<StorageDomain>(fs, manager, root, 1, options);
+	auto snapshot = domain->CaptureSnapshot();
+	if (options.max_metadata_bytes == 2048) {
+		REQUIRE(ROW_TARGET_FIXED_BYTES + key.size() < options.max_metadata_bytes);
+		REQUIRE_NOTHROW(snapshot->Table(table));
+		REQUIRE_THROWS_WITH(snapshot->RowGroup(table, 1, 1), Catch::Contains("budget"));
+		REQUIRE_THROWS_WITH(snapshot->Lookup(table, 1, key), Catch::Contains("budget"));
+		return;
+	}
+	std::optional<RowTarget> target;
+	REQUIRE_NOTHROW(target = snapshot->Lookup(table, 1, key));
+	REQUIRE(target.has_value());
+	auto result = snapshot->Read(table, 1, target->location.row_group_id, target->location.ordinal, 1, columns);
+	REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == key);
 }

@@ -17,7 +17,7 @@ using SchemaVersion = uint64_t;
 using ManifestVersion = uint64_t;
 using CommitVersion = uint64_t;
 
-constexpr uint16_t STORAGE_FORMAT_VERSION = 3;
+constexpr uint16_t STORAGE_FORMAT_VERSION = 4;
 constexpr uint16_t BASE_FORMAT_VERSION = 2;
 constexpr uint32_t STORAGE_NAMESPACE_BYTES = 31;
 
