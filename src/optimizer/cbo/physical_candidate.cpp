@@ -1084,6 +1084,58 @@ struct NativePhysicalCandidateProvider::State {
 		return node;
 	}
 
+	void PrepareSetOperationCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
+	                             double expression_work, NativeCandidateWork &work, CostInput &cost) {
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		auto &setop = snapshot.GetOperator().Cast<LogicalSetOperation>();
+		cost.window_inputs.clear();
+		cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * cost.inputs[0].local_rows);
+		if (implementation == NativePhysicalImplementation::UNION_ALL) {
+			cost.operation = CostOperation::UNION_ALL;
+		}
+		if (implementation == NativePhysicalImplementation::UNION_DISTINCT) {
+			cost.operation = CostOperation::UNION_DISTINCT;
+		}
+		if (implementation == NativePhysicalImplementation::EXCEPT_ALL) {
+			cost.operation = CostOperation::EXCEPT_ALL;
+		}
+		if (implementation == NativePhysicalImplementation::EXCEPT_DISTINCT) {
+			cost.operation = CostOperation::EXCEPT_DISTINCT;
+		}
+		if (implementation == NativePhysicalImplementation::INTERSECT_ALL) {
+			cost.operation = CostOperation::INTERSECT_ALL;
+		}
+		if (implementation == NativePhysicalImplementation::INTERSECT_DISTINCT) {
+			cost.operation = CostOperation::INTERSECT_DISTINCT;
+		}
+		if (setop.setop_all && setop.type != LogicalOperatorType::LOGICAL_UNION) {
+			auto descriptions = GetSetOperationWindowMaterializations(context, setop, snapshot.GetChildOutputTypes());
+			work.budget.CheckInterrupt();
+			for (idx_t index = 0; index < descriptions.size(); index++) {
+				work.Step();
+				CostWindowInput window;
+				window.grouping = cost.inputs[index];
+				window.grouping.width_bytes = double(descriptions[index].row_width);
+				window.grouping.has_variable_width = descriptions[index].variable_width;
+				window.partitioned = descriptions[index].partitioned;
+				window.sort_key_bytes = double(descriptions[index].sort_key_width);
+				window.sort_payload_bytes = double(descriptions[index].sort_payload_width);
+				window.variable_sort_width = descriptions[index].variable_sort_width;
+				cost.window_inputs.push_back(std::move(window));
+			}
+		}
+		cost.groups = cost.output.local_rows;
+		cost.group_state_bytes = NativeCandidateAdd(64, cost.output.width_bytes);
+		cost.variable_state = !setop.setop_all || setop.type != LogicalOperatorType::LOGICAL_UNION;
+		if (!setop.setop_all || setop.type != LogicalOperatorType::LOGICAL_UNION) {
+			for (auto &input : cost.inputs) {
+				work.Step();
+				cost.extra_cpu_work = NativeCandidateAdd(
+				    cost.extra_cpu_work, double(setop.column_count + (setop.setop_all ? 1 : 0)) * input.local_rows);
+			}
+		}
+	}
+
 	shared_ptr<const NativeAggregateRecipe>
 	PrepareAggregateCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
@@ -1749,6 +1801,10 @@ struct NativePhysicalCandidateProvider::State {
 					if (!child || !child->statistics || !child->baseline_statistics) {
 						throw InternalException("Native cost statistics require the selected child pair");
 					}
+					if (!std::isfinite(child->cost.global_rows) || child->cost.global_rows < 0 ||
+					    !std::isfinite(child->cost.local_rows) || child->cost.local_rows < 0) {
+						throw InternalException("Invalid selected child row estimate");
+					}
 					result.cost.inputs[i] = CostRelation::FromSingleHostStatistics(*child->statistics);
 					result.cost.inputs[i].has_unknown_rows =
 					    result.cost.inputs[i].has_unknown_rows || child->cost.statistics_unknown;
@@ -1780,6 +1836,18 @@ struct NativePhysicalCandidateProvider::State {
 						return nullopt;
 					}
 				}
+				switch (result.cost.operation) {
+				case CostOperation::UNION_ALL:
+				case CostOperation::UNION_DISTINCT:
+				case CostOperation::EXCEPT_ALL:
+				case CostOperation::EXCEPT_DISTINCT:
+				case CostOperation::INTERSECT_ALL:
+				case CostOperation::INTERSECT_DISTINCT:
+					PrepareSetOperationCost(recipe.expression, implementation, expression_work, work, result.cost);
+					break;
+				default:
+					break;
+				}
 				result.implementation = Register(recipe.expression, implementation, recipe.enforced_order,
 				                                 owner.statistics->GetCardinalityForPlan(), work, std::move(keys),
 				                                 std::move(group_statistics), std::move(aggregate_program));
@@ -1807,9 +1875,7 @@ struct NativePhysicalCandidateProvider::State {
 			try {
 				work.Step();
 				GetVersion();
-				const bool concatenate = implementation == NativePhysicalImplementation::UNION_ALL;
-				if (version != memo.GetVersion() || selected.empty() || selected.size() != cost.inputs.size() ||
-				    (!concatenate && selected.size() != 1)) {
+				if (version != memo.GetVersion() || selected.size() != 1 || selected.size() != cost.inputs.size()) {
 					throw InternalException("Stale or incomplete selected-row candidate");
 				}
 				FinalizedCandidate result;
@@ -2221,53 +2287,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::EXCEPT_DISTINCT:
 		case NativePhysicalImplementation::INTERSECT_ALL:
 		case NativePhysicalImplementation::INTERSECT_DISTINCT: {
-			auto &setop = op.Cast<LogicalSetOperation>();
-			if (implementation == NativePhysicalImplementation::UNION_ALL) {
-				result.cost.operation = CostOperation::UNION_ALL;
-			}
-			if (implementation == NativePhysicalImplementation::UNION_DISTINCT) {
-				result.cost.operation = CostOperation::UNION_DISTINCT;
-			}
-			if (implementation == NativePhysicalImplementation::EXCEPT_ALL) {
-				result.cost.operation = CostOperation::EXCEPT_ALL;
-			}
-			if (implementation == NativePhysicalImplementation::EXCEPT_DISTINCT) {
-				result.cost.operation = CostOperation::EXCEPT_DISTINCT;
-			}
-			if (implementation == NativePhysicalImplementation::INTERSECT_ALL) {
-				result.cost.operation = CostOperation::INTERSECT_ALL;
-			}
-			if (implementation == NativePhysicalImplementation::INTERSECT_DISTINCT) {
-				result.cost.operation = CostOperation::INTERSECT_DISTINCT;
-			}
-			if (setop.setop_all && setop.type != LogicalOperatorType::LOGICAL_UNION) {
-				auto descriptions =
-				    GetSetOperationWindowMaterializations(context, setop, snapshot.GetChildOutputTypes());
-				work.budget.CheckInterrupt();
-				for (idx_t index = 0; index < descriptions.size(); index++) {
-					work.Step();
-					CostWindowInput window;
-					window.grouping = result.cost.inputs[index];
-					window.grouping.width_bytes = double(descriptions[index].row_width);
-					window.grouping.has_variable_width = descriptions[index].variable_width;
-					window.partitioned = descriptions[index].partitioned;
-					window.sort_key_bytes = double(descriptions[index].sort_key_width);
-					window.sort_payload_bytes = double(descriptions[index].sort_payload_width);
-					window.variable_sort_width = descriptions[index].variable_sort_width;
-					result.cost.window_inputs.push_back(std::move(window));
-				}
-			}
-			result.cost.groups = result.cost.output.local_rows;
-			result.cost.group_state_bytes = NativeCandidateAdd(64, result.cost.output.width_bytes);
-			result.cost.variable_state = !setop.setop_all || setop.type != LogicalOperatorType::LOGICAL_UNION;
-			if (!setop.setop_all || setop.type != LogicalOperatorType::LOGICAL_UNION) {
-				for (auto &input : result.cost.inputs) {
-					work.Step();
-					result.cost.extra_cpu_work =
-					    NativeCandidateAdd(result.cost.extra_cpu_work,
-					                       double(setop.column_count + (setop.setop_all ? 1 : 0)) * input.local_rows);
-				}
-			}
+			PrepareSetOperationCost(expression, implementation, double(expression_count), work, result.cost);
 			break;
 		}
 		case NativePhysicalImplementation::TABLE_SCAN:
@@ -2395,14 +2415,19 @@ struct NativePhysicalCandidateProvider::State {
 		    implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
 		    implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE ||
 		    implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
-		    implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
+		    implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE ||
+		    implementation == NativePhysicalImplementation::UNION_ALL ||
+		    implementation == NativePhysicalImplementation::UNION_DISTINCT ||
+		    implementation == NativePhysicalImplementation::EXCEPT_ALL ||
+		    implementation == NativePhysicalImplementation::EXCEPT_DISTINCT ||
+		    implementation == NativePhysicalImplementation::INTERSECT_ALL ||
+		    implementation == NativePhysicalImplementation::INTERSECT_DISTINCT) {
 			auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
 			                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
 			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 			                 : double(expression_count);
 			FinalizePlanCost(result, implementation, units, environment, work);
-		} else if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
-		           implementation == NativePhysicalImplementation::UNION_ALL) {
+		} else if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
 			FinalizeSelectedRows(result, implementation, double(expression_count), work);
 		}
 		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {

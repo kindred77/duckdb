@@ -34,6 +34,7 @@
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 
@@ -2922,7 +2923,7 @@ TEST_CASE("CBO row-preserving candidates retain selected child cardinality", "[c
 	}
 }
 
-TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_union_selected_rows]") {
+TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries", "[cbo][cbo_union_selected_rows]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ur_fact AS SELECT (i%10)::INTEGER AS k,CASE WHEN i=0 THEN NULL ELSE "
@@ -2965,16 +2966,19 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
 		struct RowCase {
 			double left;
 			double right;
+			double left_cost;
+			double right_cost;
 			double sum;
 			idx_t hint;
 			bool left_unknown;
 			bool right_unknown;
 		};
 		const auto maximum = std::numeric_limits<double>::max();
-		const vector<RowCase> cases {{0, 0, 0, 0, false, false},
-		                             {0, 17, 17, 17, false, true},
-		                             {0.25, 0.5, 0.75, 1, true, false},
-		                             {maximum, maximum, maximum, std::numeric_limits<idx_t>::max(), false, true}};
+		const vector<RowCase> cases {
+		    {0, 0, 1, 1, 1, 1, false, false},
+		    {0, 17, 1, 17, 17, 17, false, true},
+		    {0.25, 0.5, 1, 1, 1, 1, true, false},
+		    {maximum, maximum, maximum, maximum, maximum, std::numeric_limits<idx_t>::max(), false, true}};
 		for (const auto &entry : cases) {
 			CAPTURE(entry.left, entry.right);
 			auto left = make_shared_ptr<CostContext>(*result.best->children[0]);
@@ -2983,13 +2987,27 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
 			right->cost.global_rows = right->cost.local_rows = entry.right;
 			left->cost.statistics_unknown = entry.left_unknown;
 			right->cost.statistics_unknown = entry.right_unknown;
-			auto finalized = candidate->finalize(
-			    DirectFinalizationContext(*result.best, required, environment, {left, right}), control_budget, false);
+			for (auto &child : {left, right}) {
+				auto view = child->statistics->CopyStatistics(control_budget);
+				// Controlled estimates do not introduce a semantic row bound.
+				view.relation.max_cardinality = optional_idx();
+				RelationStatisticsHelper::ApplyCardinality(view.relation, child->cost.global_rows);
+				view.rows = view.GetEstimatedRows();
+				child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+				    statistics.GetVersion(), child->key.group, view, control_budget);
+			}
+			auto owner = DirectFinalizationContext(*result.best, required, environment, {left, right});
+			owner.statistics.reset();
+			owner.baseline_statistics.reset();
+			owner.derive_plan_statistics = true;
+			owner.DeriveStatistics(memo, statistics, control_budget);
+			CHECK(owner.statistics->cardinality == CardinalityValue(entry.left) + CardinalityValue(entry.right));
+			auto finalized = candidate->finalize(owner, control_budget, false);
 			REQUIRE(finalized);
-			REQUIRE(finalized->cost.inputs[0].global_rows == entry.left);
-			REQUIRE(finalized->cost.inputs[1].global_rows == entry.right);
-			REQUIRE(finalized->cost.inputs[0].local_rows == entry.left);
-			REQUIRE(finalized->cost.inputs[1].local_rows == entry.right);
+			REQUIRE(finalized->cost.inputs[0].global_rows == entry.left_cost);
+			REQUIRE(finalized->cost.inputs[1].global_rows == entry.right_cost);
+			REQUIRE(finalized->cost.inputs[0].local_rows == entry.left_cost);
+			REQUIRE(finalized->cost.inputs[1].local_rows == entry.right_cost);
 			REQUIRE(finalized->cost.output.global_rows == entry.sum);
 			REQUIRE(finalized->cost.output.local_rows == entry.sum);
 			REQUIRE(finalized->cost.output.has_unknown_rows == (entry.left_unknown || entry.right_unknown));
@@ -3016,18 +3034,19 @@ TEST_CASE("CBO UNION ALL costs retain the sum of selected children", "[cbo][cbo_
 		    candidate->finalize(DirectFinalizationContext(*result.best, required, environment, {}), control_budget,
 		                        false),
 		    std::exception,
-		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete selected-row candidate")));
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete native cost statistics")));
 		REQUIRE_THROWS_MATCHES(
 		    candidate->finalize(
 		        DirectFinalizationContext(*result.best, required, environment, {result.best->children[0]}),
 		        control_budget, false),
 		    std::exception,
-		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete selected-row candidate")));
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete native cost statistics")));
 		REQUIRE_THROWS_MATCHES(
 		    candidate->finalize(DirectFinalizationContext(*result.best, required, environment,
 		                                                  {shared_ptr<const CostContext>(), result.best->children[1]}),
 		                        control_budget, false),
-		    std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("missing a child")));
+		    std::exception,
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("require the selected child pair")));
 		REQUIRE(memo.GetVersion() == version);
 		REQUIRE(statistics.GetGroupStatistics(root).GetEstimatedRows() == representative_rows);
 		con.Rollback();

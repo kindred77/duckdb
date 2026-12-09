@@ -17,6 +17,7 @@
 #include "test_exception_matcher.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
+#include "duckdb/execution/set_operation_plan.hpp"
 #include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/execution/radix_partitioned_hashtable.hpp"
 #include "duckdb/execution/aggregate_state_spilling.hpp"
@@ -5022,4 +5023,135 @@ TEST_CASE("Native aggregate recipes retain selected column metadata at equal car
 	}
 	CHECK(checked == 2);
 	con.Rollback();
+}
+
+TEST_CASE("Native set operation costs consume selected fractional inputs", "[cbo][cbo_a5_setop_cost]") {
+	const auto operation = GENERATE(string("UNION ALL"), string("UNION"), string("EXCEPT ALL"), string("EXCEPT"),
+	                                string("INTERSECT ALL"), string("INTERSECT"));
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(operation, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	for (auto &table : {string("setop_plan_left"), string("setop_plan_right")}) {
+		const idx_t rows = table == "setop_plan_left" ? 5 : 7;
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE " + table +
+		                          " AS SELECT (i%3)::INTEGER i,"
+		                          "CASE WHEN i%3=0 THEN NULL ELSE (i%3)::VARCHAR END s,"
+		                          "[(i%3)::INTEGER,NULL] a FROM range(" +
+		                          std::to_string(rows) + ") t(i)"));
+	}
+	const string sql = "SELECT * FROM (SELECT * FROM setop_plan_left USING SAMPLE 50 PERCENT (bernoulli,42)) l " +
+	                   operation +
+	                   " SELECT * FROM (SELECT * FROM setop_plan_right USING SAMPLE 50 PERCENT (bernoulli,43)) r "
+	                   "ORDER BY ALL";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const auto binding_sql = StringUtil::Replace(sql, " " + operation + " SELECT", " UNION ALL SELECT");
+	parser.ParseQuery(binding_sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	vector<reference<LogicalOperator>> operators {*planner.plan};
+	idx_t converted = 0;
+	while (!operators.empty()) {
+		auto &op = operators.back().get();
+		operators.pop_back();
+		if (op.type == LogicalOperatorType::LOGICAL_UNION) {
+			auto &setop = op.Cast<LogicalSetOperation>();
+			setop.type = StringUtil::StartsWith(operation, "EXCEPT")      ? LogicalOperatorType::LOGICAL_EXCEPT
+			             : StringUtil::StartsWith(operation, "INTERSECT") ? LogicalOperatorType::LOGICAL_INTERSECT
+			                                                              : LogicalOperatorType::LOGICAL_UNION;
+			setop.setop_all = StringUtil::EndsWith(operation, "ALL");
+			converted++;
+		}
+		for (auto &child : op.children) {
+			operators.push_back(*child);
+		}
+	}
+	REQUIRE(converted == 1);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	vector<shared_ptr<const CostContext>> pending {result.best};
+	idx_t checked = 0;
+	while (!pending.empty()) {
+		auto plan = pending.back();
+		pending.pop_back();
+		auto &recipe = provider.GetRecipe(plan->implementation);
+		auto type = memo.GetOperatorSnapshot(recipe.expression).GetOperator().type;
+		if (type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
+		    type == LogicalOperatorType::LOGICAL_INTERSECT) {
+			checked++;
+			REQUIRE(plan->children.size() == 2);
+			REQUIRE(plan->input.inputs.size() == 2);
+			const bool bag = type != LogicalOperatorType::LOGICAL_UNION && StringUtil::EndsWith(operation, "ALL");
+			CHECK(plan->input.window_inputs.size() == (bag ? 2 : 0));
+			vector<SetOperationWindowMaterialization> layouts;
+			if (bag) {
+				auto &snapshot = memo.GetOperatorSnapshot(recipe.expression);
+				layouts = GetSetOperationWindowMaterializations(
+				    *con.context, snapshot.GetOperator().Cast<LogicalSetOperation>(), snapshot.GetChildOutputTypes());
+			}
+			for (idx_t i = 0; i < 2; i++) {
+				const auto rows = i ? 3.5 : 2.5;
+				CHECK(plan->children[i]->statistics->GetCardinalityForCost().GetDouble() == rows);
+				CHECK(plan->input.inputs[i].global_rows == rows);
+				CHECK(plan->input.inputs[i].local_rows == rows);
+				if (!plan->input.window_inputs.empty()) {
+					REQUIRE(plan->input.window_inputs.size() == 2);
+					CHECK(plan->input.window_inputs[i].grouping.global_rows == rows);
+					CHECK(plan->input.window_inputs[i].grouping.local_rows == rows);
+					CHECK(plan->input.window_inputs[i].grouping.width_bytes == double(layouts[i].row_width));
+				}
+			}
+			const auto rows = plan->statistics->GetCardinalityForCost().GetDouble();
+			CHECK(plan->input.output.global_rows == rows);
+			CHECK(plan->input.output.local_rows == rows);
+			CHECK(recipe.estimated_cardinality == plan->statistics->GetCardinalityForPlan());
+			if (operation != "UNION ALL") {
+				CHECK(plan->input.groups == rows);
+			}
+		}
+		for (auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(checked == 1);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->Collection().Count() == expected->Collection().Count());
+		REQUIRE(actual->GetTypes() == expected->GetTypes());
+		for (idx_t row = 0; row < actual->Collection().Count(); row++) {
+			for (idx_t col = 0; col < actual->ColumnCount(); col++) {
+				CHECK(Value::NotDistinctFrom(actual->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
 }

@@ -1,0 +1,281 @@
+{
+  "slice": "A5.1b fixed SetOp statistics and native materialization pricing",
+  "base_commit": "54ce9c0297cdbe4abc7e6feb4ccc8f811d601819",
+  "source_changes": [
+    "All six native SetOp implementations now use existing FinalizePlanCost and complete selected current/baseline plan statistics.",
+    "One PrepareSetOperationCost service rebuilds native bag Window grouping/sort layouts and selected row counts, group count and comparison work; cost formulas unchanged.",
+    "Remove old UNION_ALL cost-row-only finalization route; shared finalizer retains finite/nonnegative selected-child cost-row validation.",
+    "Migrate existing direct UNION test from stale prototype statistics/cost-row injection to complete selected snapshots and real pair derivation; preserve raw sums and established native floors/saturation."
+  ],
+  "red": {
+    "setop_precision": {
+      "passed": 0,
+      "failed": 1,
+      "generator_cases": 12,
+      "precision_failures": 80,
+      "fixture_failures": 8,
+      "fixture_failure_cause": "Value::operator== throws for NULL; corrected to existing Value::NotDistinctFrom without changing precision assertions.",
+      "initial_fixture_correction": "Native Binder lowers DISTINCT EXCEPT/INTERSECT to Join. Existing fixed-native fixture pattern binds UNION_ALL and configures LogicalSetOperation type/all, using actual SQL as execution oracle.",
+      "evidence_note": "First native-correct RED had 80 precision checks plus 8 NULL comparison API exceptions. First production GREEN removed all 80 cost failures, leaving only those 8 oracle exceptions. Correcting NULL comparison then passed all twelve cases. No claim of a fresh all-red run of the final NULL-correct test source."
+    },
+    "union_defensive_boundary": {
+      "passed": 0,
+      "failed": 1,
+      "cause": "Full-snapshot direct UNION fixture passed raw sums/cost floors/plan hints, then failed because negative selected child cost did not throw after route migration. Shared validation restored, final regression passed."
+    }
+  },
+  "green": {
+    "tests": {
+      "aggregate": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_cost]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "aggregate_metadata": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_metadata]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "bag_alternatives": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_setop_aggregate]"
+        ],
+        "passed": 4,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "bag_sort": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_bag_window_sort_cost]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "bag_window": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_bag_window_cost]"
+        ],
+        "passed": 2,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "fractional": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_setop_cost]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "layout": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_setop_layout]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "physical": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_physical_candidates]"
+        ],
+        "passed": 18,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "scaled": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_review_r6]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "selection": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_plan_selection]"
+        ],
+        "passed": 10,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "setops": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_setops]"
+        ],
+        "passed": 7,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "unary": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_plan_cost]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "union_rows": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_union_selected_rows]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      }
+    },
+    "total_passed": 49,
+    "skipped": 0,
+    "fixed_execution": {
+      "operations": [
+        "UNION_ALL",
+        "UNION_DISTINCT",
+        "EXCEPT_ALL",
+        "EXCEPT_DISTINCT",
+        "INTERSECT_ALL",
+        "INTERSECT_DISTINCT"
+      ],
+      "optional_work_limits": [
+        0,
+        100000
+      ],
+      "generator_cases": 12,
+      "repeats_per_case": 2,
+      "input_cost_rows": [
+        2.5,
+        3.5
+      ],
+      "data": "SQL-generated duplicate INTEGER/VARCHAR/NULL/LIST rows",
+      "oracle": "Requested SQL result, ORDER BY ALL, every cell compared NULL-safely; physical root identity checked against replanning."
+    },
+    "native_boundaries": "Controlled UNION inputs retain raw0/.25/.5/2*max statistics; absent semantic emptiness proof the established cost minimum1 applies; only cost boundary saturates large values. Malformed selected cost rows/children still reject.",
+    "build": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 37.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 51.0
+    },
+    "identity": {
+      "source_files": 69,
+      "runtime_files": 7,
+      "original_paths_preserved": 43,
+      "stable_during_final_verification": true,
+      "cpp_standard": "C++17",
+      "compile_commands_contain_fsanitize": false
+    }
+  },
+  "remaining": [
+    "Task2 controlled alternative estimates/exhaustive candidate comparison, statistics-dependent eligibility/early rejection and remaining resource/spill/cancel boundaries remain open.",
+    "Task3 remaining-family/statistics audit and later A5/A6 requirements remain active.",
+    "These scoped results do not certify complete CBO/default/config/product/performance gates."
+  ],
+  "raw_logs": "Ignored plan workspace a51b_setop_*, a51b_union_*; no large logs committed."
+}

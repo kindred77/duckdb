@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-09。
-- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，整项均未验收，A5.1 首个一元定价切片已验证；前两项优先，剩余工作仍按 A5 → A6 → A7 推进。
+- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，整项均未验收，A5.1 的一元、聚合及集合操作定价切片已验证；前两项优先，剩余工作仍按 A5 → A6 → A7 推进。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -69,13 +69,13 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进，A5.1a 一元定价切片已验证，当前继续 A5.1 聚合/集合操作及全族审计；其余条目未实现/验收。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进，A5.1 的一元、聚合及集合操作定价切片已验证，当前继续其余合同验收及全族审计；其余条目未实现/验收。
 
 2026-12-09 后续复核以 `72a991d1305` 的 CBO 实现为基线，73 个冻结 GPORCA 参考文件指纹全部一致；当前分支随后快进至 `589d130ac49`，新增存储提交未改变本轮涉及的 CBO 文件。本轮为静态代码审查，未新增运行时 RED/GREEN，不能把 A4 的 510/510 外推为下列能力已完成。以下条目统一在本节跟踪，不重复开启已关闭的 R1–R7。
 
 | 顺序/优先级 | 编号 | 待办 | 前置与作用范围 |
 | --- | --- | --- | --- |
-| 1，高，先做 | A5.1 | 全部已支持算子的固定子统计、计划统计与定价接入 | A4；LIMIT/TopN/UNNEST 定价切片已验证，继续 Aggregate、部分 SetOp 及全族审计 |
+| 1，高，先做 | A5.1 | 全部已支持算子的固定子统计、计划统计与定价接入 | A4；一元、聚合与集合操作定价切片已验证，继续受控候选空间/提前拒绝及全族审计 |
 | 2，高，先做 | A5.2 | 规则 Promise、单变换限额和正常截断后的有效结果发布 | A4；优先覆盖组合增长的 Join 变换，保留后续实现/定价预算 |
 | 3，高，扩展前置 | A5.3 | 显式子优化顺序及前序固定选择消费 | A4；相关执行、依赖型 Join、CTE 接入前具备；与 A5.1 的统计合同协同 |
 | 4，高，扩展前置 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
@@ -85,7 +85,9 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 已完成切片：[A5.1a](acceptance/artifacts/alignment/a5_1_unary_cost_v1/result.json)。LIMIT/TopN/UNNEST 复用现有计划定价服务，六种预算/算子组合观察到 2 与 2.5 的 RED→GREEN，定向及相邻 31 项通过。未改变原生 UNNEST 点估计，列表统计来源/倍数仍归全族审计；本结果不关闭整个 A5.1 或 A6。
 
-聚合定价切片已验证：[结果](acceptance/artifacts/alignment/a5_1_aggregate_cost_v1/result.json)。聚合复用计划定价服务，按选定 current/baseline 派生输出，按选定输入重新准备原生函数、分组数、perfect hash 范围与 hash 内存描述；相同行数下不同列统计的聚合配方不再错误复用。十二种形态/预算组合完成固定原生图的两次完整结果校验，连同元数据、资源及相邻检查共 48 项通过。集合操作、统计变化下的候选覆盖/提前拒绝及 Task 2 其余验收仍未关闭，不据此宣称整个 Aggregate 族或 A5/A6 已完成。
+聚合定价切片已验证：[结果](acceptance/artifacts/alignment/a5_1_aggregate_cost_v1/result.json)。聚合复用计划定价服务，按选定 current/baseline 派生输出，按选定输入重新准备原生函数、分组数、perfect hash 范围与 hash 内存描述；相同行数下不同列统计的聚合配方不再错误复用。十二种形态/预算组合完成固定原生图的两次完整结果校验，当次元数据、资源及相邻检查共 48 项通过。后续集合操作切片见下段；统计变化下的候选覆盖/提前拒绝及 Task 2 其余验收仍未关闭，不据此宣称整个 Aggregate 族或 A5/A6 已完成。
+
+集合操作定价切片已验证：[结果](acceptance/artifacts/alignment/a5_1_setop_cost_v1/result.json)。六种原生 SetOp 均消费完整选定统计，重建 bag Window 物化行数/原生布局及分组、比较工作；UNION ALL 不再另走仅读取 child.cost 的旧通路。十二组合固定执行两次，含重复值、NULL、字符串及列表；本源码纪元定向及相邻 49 项通过、0 跳过。UNION 直接回归已迁到完整统计对，保留原始小数/超大估计之和、原生成本下限/饱和与无效行数拒绝。夹具修正与真实 RED 的区别见结果记录；候选空间、提前拒绝和其余资源边界继续验收。
 
 现有 [Build 成本准备](../../src/optimizer/cbo/physical_candidate.cpp#L2119)读取 expression/group 统计，只有部分实现进入 [FinalizePlanCost/FinalizeSelectedRows](../../src/optimizer/cbo/physical_candidate.cpp#L2339)。完整 CostContext 统计已存在，不等于所有算子的成本输入已消费它。参考 `CExpressionHandle::DerivePlanStats` 与 `CCostContext::DeriveStats` 的固定子选择、成对派生及定价顺序。
 
