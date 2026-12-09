@@ -77,6 +77,7 @@ private:
 	ExtractLayoutCallback on_layout;
 	unique_ptr<LogicalOperator> plan;
 	vector<Boundary> boundaries;
+	unordered_map<TableIndex, TableIndex> cte_instances;
 	vector<ColumnBinding> output_bindings;
 	vector<idx_t> output_mapping;
 };

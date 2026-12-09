@@ -1,0 +1,117 @@
+{
+  "slice": "Task6 / A5.4 lexical CTE identity and selected producer layout extraction",
+  "base_commit": "dc6a92ae351419c886cb6bc9e9e7400f883a2cbb",
+  "identity_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_extraction]"
+    ],
+    "before_cpu_c": 30.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 30.0,
+    "tests_log_sha256": "4fbfbcd084701b1c0b31c7309fcce9614209b60a82417174f13f91a4fd89c3b2"
+  },
+  "identity_red_note": "One failing test reached Catch failure limit100 on original IDs and repeated identities. Header path compile error fixed before behavioral RED.",
+  "layout_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_extraction]"
+    ],
+    "before_cpu_c": 32.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 45.0,
+    "tests_log_sha256": "89c86b823594f342069fc37e31eea9188aef9e47b847f6b0823edcdaa018da7f"
+  },
+  "layout_red_failed_checks": 2,
+  "layout_red_note": "Selected VARCHAR/INTEGER producer was not restored to INTEGER/VARCHAR consumer layout; native fixed builder rejected mismatched column type. One unused nonexistent test include corrected before behavioral RED.",
+  "implementation": [
+    "Fresh producer IDs visible only in the lexical consumer branch, ancestor access preserved; detached consumers and ambiguous active producer identities rejected.",
+    "Fresh consumer output aliases participate in existing column binding remapping. No changes to optional CopyBinding identity handling.",
+    "Clear copied identity-dependent CTEFilterDependency; immutable Memo retains its original IDs and guarantee fields.",
+    "Use existing layout projection and on_layout callback for selected producer permutations before CTE construction."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_extraction]"
+    ],
+    "before_cpu_c": 61.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 61.0,
+    "tests_log_sha256": "824893017fb5d3b8d317fc70b1d7cf48b8c480517866f193f0e7731e5f8f3a60"
+  },
+  "targeted_passed": 2,
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "CBO Memo*,[cbo_physical_builder],[cbo_fragments],[cbo_extraction],[cbo_native_rules],[cbo_plan_selection],[cbo_client],[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 40.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "6390b210f9b709acb8256d535038d81e08c7cb4a0de41e39de36693016277394"
+  },
+  "regression_passed": 85,
+  "skipped": 0,
+  "elapsed_seconds": 8,
+  "counts_overlap": true,
+  "controls": {
+    "join_kernels": [
+      "HASH_JOIN",
+      "NESTED_LOOP_JOIN"
+    ],
+    "producers": 2,
+    "consumers": 3,
+    "copies_per_memo": 2,
+    "independent_preparations_per_kernel": 2,
+    "repeated_fixed_executions_per_preparation": 3,
+    "complete_rows_per_execution": 5,
+    "row_values": "(1,10,10),(1,10,20),(1,20,10),(1,20,20),(2,NULL,NULL)",
+    "producer_permutation": [
+      "VARCHAR/INTEGER selected",
+      "INTEGER/VARCHAR required"
+    ],
+    "memo_unchanged": true,
+    "detached_consumer_rejected": true
+  },
+  "regression_scope": "Memo name-prefix, native physical builder, fragments/extraction/native rules, plan selection/client and CTE statistics. No estimator/search/cost production modifications; no full CBO/default/config/performance rerun.",
+  "verification": {
+    "source_files": 125,
+    "runtime_files": 7,
+    "reference_files": 13,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_extraction.md",
+  "remaining": "Full native CTE factories and Memo/Job admission, selected producer child inputs, consumer requirements backprop/producer reoptimization/dependency wait-resume, cost/property/resource integration and cancellation/close remain. Task6-10 and full A5/A6 stay open."
+}
