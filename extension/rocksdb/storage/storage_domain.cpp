@@ -37,6 +37,28 @@ struct StorageReadBatch::State {
 	unique_ptr<Reservation> metadata;
 };
 
+struct ColumnLookupResult::State {
+	unique_ptr<Reservation> metadata;
+};
+ColumnLookupResult::ColumnLookupResult() = default;
+ColumnLookupResult::~ColumnLookupResult() = default;
+ColumnLookupResult::ColumnLookupResult(ColumnLookupResult &&other) noexcept
+    : state(std::move(other.state)), positions(std::move(other.positions)), projection(std::move(other.projection)),
+      metrics(other.metrics) {
+	batch.Move(other.batch);
+}
+ColumnLookupResult &ColumnLookupResult::operator=(ColumnLookupResult &&other) noexcept {
+	if (this != &other) {
+		batch.Destroy();
+		batch.Move(other.batch);
+		positions = std::move(other.positions);
+		projection = std::move(other.projection);
+		metrics = other.metrics;
+		state = std::move(other.state);
+	}
+	return *this;
+}
+
 StorageReadBatch::StorageReadBatch() = default;
 StorageReadBatch::~StorageReadBatch() = default;
 StorageReadBatch::StorageReadBatch(StorageReadBatch &&other) noexcept
@@ -361,6 +383,20 @@ std::optional<RowTarget> StorageSnapshot::Lookup(TableId table, TabletId tablet,
 	return LookupPrimary(*state->core, state->overlay.get(), nullptr, table, tablet, key);
 }
 
+ColumnLookupResult StorageSnapshot::LookupColumns(TableId table, TabletId tablet, const Vector &keys,
+                                                  std::span<const uint32_t> projection,
+                                                  const ReadRequestOptions &options) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Storage lookup cancelled");
+	}
+	ColumnLookupResult result;
+	result.state = make_uniq<ColumnLookupResult::State>();
+	result.state->metadata = make_uniq<Reservation>(state->core->domain->manager, 0);
+	LookupColumnsData(*state->core, state->overlay.get(), Table(table), tablet, keys, projection, options, result,
+	                  *result.state->metadata);
+	return result;
+}
+
 StorageTransaction::StorageTransaction(StorageDomain &domain) : state(make_shared_ptr<State>()) {
 	state->core = make_shared_ptr<TransactionCore>(domain.state->core);
 }
@@ -576,6 +612,22 @@ std::optional<RowTarget> StorageTransaction::Lookup(TableId table, TabletId tabl
 	        "Unknown storage tablet");
 	return LookupPrimary(*state->core->snapshot, &state->core->finished, nullptr, table, tablet, key);
 }
+ColumnLookupResult StorageTransaction::LookupColumns(TableId table, TabletId tablet, const Vector &keys,
+                                                     std::span<const uint32_t> projection,
+                                                     const ReadRequestOptions &options) const {
+	std::lock_guard<std::recursive_mutex> guard(state->core->operation_gate);
+	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Storage lookup cancelled");
+	}
+	ColumnLookupResult result;
+	result.state = make_uniq<ColumnLookupResult::State>();
+	result.state->metadata = make_uniq<Reservation>(state->core->snapshot->domain->manager, 0);
+	LookupColumnsData(*state->core->snapshot, &state->core->finished, Table(table), tablet, keys, projection, options,
+	                  result, *result.state->metadata);
+	return result;
+}
+
 unique_ptr<PreparedCommit> StorageTransaction::PrepareCommit() {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return make_uniq<PreparedCommit>(*this);

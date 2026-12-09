@@ -1,0 +1,405 @@
+#include "storage_test_helpers.hpp"
+#include "test_exception_matcher.hpp"
+#include "duckdb/rocksdb/base_file.hpp"
+#include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "rocksdb/perf_context.h"
+#include "rocksdb/perf_level.h"
+
+using namespace duckdb;
+using namespace duckdb::rocks_storage;
+using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Original column lookup preserves probe positions duplicates and snapshot values", "[rocks_lookup_columns]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-column-lookup"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	for (int64_t id = 1; id <= 3; ++id) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{id, id * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	auto change = domain.Begin();
+	const auto second = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+	const auto third = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	change->BeginStatement();
+	DataChunk empty, value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteNull();
+	change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&third, 1});
+	change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+	change->FinishStatement();
+	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	Vector keys(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(keys, 5);
+		for (int64_t id : {3, 999, 1, 3, 2}) {
+			writer.WriteValue(id);
+		}
+	}
+	auto verify = [&]<class VIEW>(VIEW &view, bool previous) {
+		auto result = view.LookupColumns(table, 1, keys, VALUE_ONLY);
+		REQUIRE(result.projection == vector<uint32_t> {2});
+		REQUIRE(result.positions == (previous ? vector<idx_t> {0, 2, 3, 4} : vector<idx_t> {0, 2, 3}));
+		REQUIRE(result.batch.ColumnCount() == 2);
+		REQUIRE(result.batch.GetValue(0, 0).template GetValue<int64_t>() == 3);
+		REQUIRE(result.batch.GetValue(0, 1).template GetValue<int64_t>() == 1);
+		REQUIRE(result.batch.GetValue(0, 2).template GetValue<int64_t>() == 3);
+		REQUIRE(result.batch.GetValue(1, 0).IsNull() == !previous);
+		REQUIRE(result.batch.GetValue(1, 1).template GetValue<int64_t>() == 10);
+	};
+	verify(*old, true);
+	auto current = domain.CaptureSnapshot();
+	verify(*current, false);
+	auto transaction = domain.Begin();
+	verify(*transaction, false);
+}
+
+TEST_CASE("Selected Base reads decode each physical page once for duplicate probes", "[rocks_selected_base]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("selected-base-probes");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.page_rows = 3;
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	{
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], 10);
+		for (int64_t id = 7; id < 17; ++id) {
+			writer.WriteValue(id * 10);
+		}
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 7}, {{1, LogicalType::BIGINT}}, options);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 10, 7}, {{1, LogicalType::BIGINT}}, options);
+	const std::array<uint32_t, 4> probes {16, 7, 16, 10};
+	auto check = [&]<class READER>(READER &source) {
+		DataChunk result;
+		source.ReadSelected(probes, result);
+		REQUIRE(result.size() == 4);
+		REQUIRE(result.GetValue(0, 0).GetValue<int64_t>() == 160);
+		REQUIRE(result.GetValue(0, 1).GetValue<int64_t>() == 70);
+		REQUIRE(result.GetValue(0, 2).GetValue<int64_t>() == 160);
+		REQUIRE(result.GetValue(0, 3).GetValue<int64_t>() == 100);
+		REQUIRE(source.Metrics().pages_decoded == 3);
+		const std::array<uint32_t, 1> invalid {17};
+		REQUIRE_THROWS(source.ReadSelected(invalid, result));
+		REQUIRE(result.GetValue(0, 0).GetValue<int64_t>() == 160);
+	};
+	check(reader);
+}
+
+TEST_CASE("Column lookup shares one bitmap decision for all probes in a group", "[rocks_lookup_bitmap_once]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("lookup-one-bitmap");
+	TableId table;
+	RowGroupId deleted_group;
+	{
+		StorageOptions options;
+		options.rowgroup_max_rows = 2;
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		for (int64_t id = 1; id <= 3; ++id) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{id, id * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto remove = domain.Begin();
+		const auto target = *remove->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		deleted_group = target.location.row_group_id;
+		remove->BeginStatement();
+		DataChunk empty;
+		remove->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+		remove->FinishStatement();
+		REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+	}
+	auto read = [&]() {
+		StorageDomain domain(fs, manager, root, 1);
+		auto snapshot = domain.CaptureSnapshot();
+		REQUIRE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+		REQUIRE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(3))));
+		Vector keys(LogicalType::BIGINT);
+		{
+			auto writer = FlatVector::Writer<int64_t>(keys, 3);
+			for (int64_t id : {1, 3, 3}) {
+				writer.WriteValue(id);
+			}
+		}
+		const auto previous = rocksdb::GetPerfLevel();
+		struct Restore {
+			rocksdb::PerfLevel level;
+			~Restore() {
+				rocksdb::SetPerfLevel(level);
+			}
+		} restore {previous};
+		rocksdb::SetPerfLevel(rocksdb::kEnableCount);
+		rocksdb::get_perf_context()->Reset();
+		const auto result = snapshot->LookupColumns(table, 1, keys, VALUE_ONLY);
+		const auto bytes = rocksdb::get_perf_context()->get_read_bytes;
+		REQUIRE(result.batch.size() == 3);
+		REQUIRE(result.batch.GetValue(1, 0).GetValue<int64_t>() == 10);
+		return bytes;
+	};
+	const auto with_bitmap = read();
+	idx_t bitmap_bytes;
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = BitmapKey(1, table, 1, deleted_group);
+		bitmap_bytes = core->GetRequired(migration::ForegroundReadOptions(), key).size();
+		Check(core->db->Delete(migration::ForegroundWriteOptions(true), key));
+	}
+	const auto without_bitmap = read();
+	REQUIRE(with_bitmap - without_bitmap == bitmap_bytes);
+}
+
+TEST_CASE("Column lookup owns projected private values after rollback and source release", "[rocks_lookup_columns]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	ColumnLookupResult retained;
+	{
+		StorageOptions options;
+		options.rowgroup_max_rows = 1;
+		auto domain = make_uniq<StorageDomain>(fs, manager, TestCreatePath("lookup-private-owner"), 1, options);
+		auto writer = domain->Begin();
+		writer->BeginStatement();
+		const auto table = writer->CreateTable({{{1, LogicalType::BIGINT, false},
+		                                         {2, LogicalType::VARCHAR, true},
+		                                         {3, LogicalType::DOUBLE, true},
+		                                         {4, LogicalType::BOOLEAN, true}},
+		                                        1,
+		                                        {1}});
+		writer->FinishStatement();
+		writer->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(),
+		                 {LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::DOUBLE, LogicalType::BOOLEAN});
+		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(7);
+		FlatVector::Writer<string_t>(input.data[1], 1).WriteValue(string_t("x\0y", 3));
+		FlatVector::Writer<double>(input.data[2], 1).WriteValue(2.5);
+		FlatVector::Writer<bool>(input.data[3], 1).WriteValue(true);
+		const std::array<uint32_t, 4> all {1, 2, 3, 4};
+		writer->Stage(table, 1, MutationKind::INSERT, input, all);
+		Vector keys(LogicalType::BIGINT);
+		{
+			auto values = FlatVector::Writer<int64_t>(keys, 3);
+			values.WriteValue(7);
+			values.WriteValue(999);
+			values.WriteValue(7);
+		}
+		REQUIRE(writer->LookupColumns(table, 1, keys).positions.empty());
+		writer->FinishStatement();
+		auto frozen = make_uniq<StorageSnapshot>(*writer);
+		const std::array<uint32_t, 3> projection {4, 2, 3};
+		retained = frozen->LookupColumns(table, 1, keys, projection);
+		REQUIRE(retained.projection == vector<uint32_t>({4, 2, 3}));
+		REQUIRE(retained.positions == vector<idx_t>({0, 2}));
+		const std::array<uint32_t, 1> primary {1}, unknown {99};
+		const std::array<uint32_t, 2> duplicate {2, 2};
+		REQUIRE_THROWS(frozen->LookupColumns(table, 1, keys, primary));
+		REQUIRE_THROWS(frozen->LookupColumns(table, 1, keys, unknown));
+		REQUIRE_THROWS(frozen->LookupColumns(table, 1, keys, duplicate));
+		Vector empty(LogicalType::BIGINT);
+		const auto missing = frozen->LookupColumns(table, 1, empty);
+		REQUIRE(missing.batch.size() == 0);
+		REQUIRE(missing.batch.ColumnCount() == 4);
+		ReadRequestOptions small;
+		small.max_workspace_bytes = 1024;
+		REQUIRE_THROWS(frozen->LookupColumns(table, 1, keys, {}, small));
+		writer->Rollback();
+		writer.reset();
+		frozen.reset();
+		domain.reset();
+	}
+	REQUIRE(retained.batch.ColumnCount() == 4);
+	for (idx_t row = 0; row < 2; ++row) {
+		REQUIRE(retained.batch.GetValue(0, row).GetValue<int64_t>() == 7);
+		REQUIRE(retained.batch.GetValue(1, row).GetValue<bool>());
+		REQUIRE(retained.batch.GetValue(2, row).GetValue<string>() == string("x\0y", 3));
+		REQUIRE(retained.batch.GetValue(3, row).GetValue<double>() == 2.5);
+	}
+	const auto charged = manager.GetUsedMemory();
+	retained = ColumnLookupResult {};
+	REQUIRE(manager.GetUsedMemory() < charged);
+}
+
+TEST_CASE("Column lookup selects more than a vector from one original 65536 row page", "[rocks_lookup_columns_large]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_transaction_bytes = 128ULL << 20;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("lookup-original-large-page"),
+	                     1, options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 65536);
+	{
+		auto keys = FlatVector::Writer<int64_t>(input.data[0], 65536);
+		auto values = FlatVector::Writer<int64_t>(input.data[1], 65536);
+		for (int64_t id = 1; id <= 65536; ++id) {
+			keys.WriteValue(id);
+			if (id % 7) {
+				values.WriteValue(-id);
+			} else {
+				values.WriteNull();
+			}
+		}
+	}
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	input.Destroy();
+	insert.reset();
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->RowGroup(table, 1).page_set_count == 1);
+	Vector probes(LogicalType::BIGINT, 4098);
+	{
+		auto keys = FlatVector::Writer<int64_t>(probes, 4098);
+		for (int64_t i = 0; i < 4096; ++i) {
+			keys.WriteValue((i * 17) % 65536 + 1);
+		}
+		keys.WriteValue(1);
+		keys.WriteValue(65536);
+	}
+	const auto result = snapshot->LookupColumns(table, 1, probes, VALUE_ONLY);
+	REQUIRE(result.batch.size() == 4098);
+	REQUIRE(result.metrics.base_ranges == 1);
+	for (idx_t row = 0; row < 4098; ++row) {
+		const auto id = row < 4096 ? int64_t((row * 17) % 65536 + 1) : row == 4096 ? 1 : 65536;
+		REQUIRE(result.positions[row] == row);
+		REQUIRE(result.batch.GetValue(0, row).GetValue<int64_t>() == id);
+		const auto value = result.batch.GetValue(1, row);
+		REQUIRE(value.IsNull() == (id % 7 == 0));
+		if (id % 7) {
+			REQUIRE(value.GetValue<int64_t>() == -id);
+		}
+	}
+}
+
+TEST_CASE("Cancelled column lookup performs no table metadata reads", "[rocks_lookup_cancel]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("lookup-pre-cancel"), 1);
+	const auto table = Seed(domain);
+	auto view = domain.CaptureSnapshot();
+	Vector keys(LogicalType::BIGINT);
+	FlatVector::Writer<int64_t>(keys, 1).WriteValue(1);
+	std::stop_source stop;
+	ReadRequestOptions options;
+	options.stop_token = stop.get_token();
+	stop.request_stop();
+	const auto previous = rocksdb::GetPerfLevel();
+	struct Restore {
+		rocksdb::PerfLevel level;
+		~Restore() {
+			rocksdb::SetPerfLevel(level);
+		}
+	} restore {previous};
+	rocksdb::SetPerfLevel(rocksdb::kEnableCount);
+	rocksdb::get_perf_context()->Reset();
+	REQUIRE_THROWS_MATCHES(view->LookupColumns(table, 1, keys, {}, options), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+	REQUIRE(rocksdb::get_perf_context()->get_read_bytes == 0);
+}
+
+TEST_CASE("Column lookup preserves string primary probes and typed Delta values", "[rocks_lookup_columns]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.page_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("lookup-string-primary"), 1,
+	                     options);
+	const string embedded("a\0z", 3), long_key(1024, 'k');
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	const auto table = insert->CreateTable({{{1, LogicalType::VARCHAR, false},
+	                                         {2, LogicalType::VARCHAR, true},
+	                                         {3, LogicalType::DOUBLE, true},
+	                                         {4, LogicalType::BOOLEAN, true}},
+	                                        1,
+	                                        {1}});
+	insert->FinishStatement();
+	insert->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(),
+	                 {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::DOUBLE, LogicalType::BOOLEAN});
+	{
+		auto keys = FlatVector::Writer<string_t>(input.data[0], 3);
+		auto texts = FlatVector::Writer<string_t>(input.data[1], 3);
+		auto numbers = FlatVector::Writer<double>(input.data[2], 3);
+		auto flags = FlatVector::Writer<bool>(input.data[3], 3);
+		for (const auto &key : vector<string> {"", embedded, long_key}) {
+			keys.WriteValue(string_t(key));
+			texts.WriteValue(string_t("old"));
+			numbers.WriteValue(1.0);
+			flags.WriteValue(false);
+		}
+	}
+	const std::array<uint32_t, 4> all {1, 2, 3, 4};
+	insert->Stage(table, 1, MutationKind::INSERT, input, all);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	auto update = domain.Begin();
+	const auto target = *update->Lookup(table, 1, EncodePrimaryKey(std::string_view(embedded)));
+	update->BeginStatement();
+	DataChunk changed;
+	changed.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::DOUBLE, LogicalType::BOOLEAN});
+	FlatVector::Writer<string_t>(changed.data[0], 1).WriteValue(string_t("n\0w", 3));
+	FlatVector::Writer<double>(changed.data[1], 1).WriteNull();
+	FlatVector::Writer<bool>(changed.data[2], 1).WriteValue(true);
+	const std::array<uint32_t, 3> changed_columns {2, 3, 4};
+	update->Stage(table, 1, MutationKind::UPDATE, changed, changed_columns, {&target, 1});
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	Vector probes(LogicalType::VARCHAR);
+	{
+		auto keys = FlatVector::Writer<string_t>(probes, 5);
+		for (const auto &key : vector<string> {embedded, "missing", long_key, "", embedded}) {
+			keys.WriteValue(string_t(key));
+		}
+	}
+	auto current = domain.CaptureSnapshot();
+	const auto result = current->LookupColumns(table, 1, probes);
+	REQUIRE(result.positions == vector<idx_t>({0, 2, 3, 4}));
+	REQUIRE(result.batch.GetValue(0, 0).GetValue<string>() == embedded);
+	REQUIRE(result.batch.GetValue(0, 1).GetValue<string>() == long_key);
+	REQUIRE(result.batch.GetValue(0, 2).GetValue<string>().empty());
+	for (idx_t row : {idx_t(0), idx_t(3)}) {
+		REQUIRE(result.batch.GetValue(1, row).GetValue<string>() == string("n\0w", 3));
+		REQUIRE(result.batch.GetValue(2, row).IsNull());
+		REQUIRE(result.batch.GetValue(3, row).GetValue<bool>());
+	}
+	REQUIRE(result.metrics.delta_decoded_pages == 3);
+	REQUIRE(result.metrics.delta_scattered_values == 6);
+	const auto previous = old->LookupColumns(table, 1, probes);
+	REQUIRE(previous.batch.GetValue(1, 0).GetValue<string>() == "old");
+	Vector nulls(LogicalType::VARCHAR), wrong(LogicalType::BIGINT), too_long(LogicalType::VARCHAR);
+	FlatVector::Writer<string_t>(nulls, 1).WriteNull();
+	FlatVector::Writer<int64_t>(wrong, 1).WriteValue(1);
+	const string invalid(1025, 'k');
+	FlatVector::Writer<string_t>(too_long, 1).WriteValue(string_t(invalid));
+	REQUIRE_THROWS(current->LookupColumns(table, 1, nulls));
+	REQUIRE_THROWS(current->LookupColumns(table, 1, wrong));
+	REQUIRE_THROWS(current->LookupColumns(table, 1, too_long));
+}

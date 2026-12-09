@@ -1,5 +1,6 @@
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "../storage/storage_reservation.hpp"
@@ -9,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <tuple>
 
 namespace duckdb {
@@ -367,8 +369,8 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 struct BaseSegmentReader::State {
 	State(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference, BaseReadScope scope,
 	      vector<BaseColumnSpec> projection, BaseFileOptions options)
-	    : fs(fs), allocator(manager.GetBufferAllocator()), reference(std::move(reference)), scope(scope),
-	      projection(std::move(projection)), options(CheckOptions(options)),
+	    : fs(fs), manager(manager), allocator(manager.GetBufferAllocator()), reference(std::move(reference)),
+	      scope(scope), projection(std::move(projection)), options(CheckOptions(options)),
 	      budget(manager, this->options.max_metadata_bytes) {
 		Require(this->projection.size() <= this->options.max_metadata_bytes / 256,
 		        "Base projection exceeds its metadata budget");
@@ -500,6 +502,20 @@ struct BaseSegmentReader::State {
 		}
 	}
 
+	Vector ReadPage(const Page &page, const LogicalType &type, BaseReadMetrics &sample) {
+		auto payload = allocator.Allocate(page.stored_length);
+		ReadBase(fs, *file, payload.get(), page.stored_length, page.offset, options);
+		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
+		Require(Digest(bytes) == page.digest, "Base page checksum mismatch");
+		Vector decoded(type, nullptr);
+		DecodeColumnPage({StoragePhysicalType(type), page.row_count, page.encoding, page.compression, page.null_count,
+		                  page.decoded_length, bytes},
+		                 allocator, decoded, options.max_page_bytes);
+		sample.payload_bytes = Add(sample.payload_bytes, page.stored_length);
+		sample.pages_decoded = Add(sample.pages_decoded, 1);
+		return decoded;
+	}
+
 	string ReadMetadata(idx_t offset, idx_t length) {
 		Require(offset <= reference.file_size && length <= reference.file_size - offset &&
 		            length <= options.max_metadata_bytes / 4,
@@ -513,6 +529,7 @@ struct BaseSegmentReader::State {
 	}
 
 	FileSystem &fs;
+	BufferManager &manager;
 	Allocator &allocator;
 	BaseFileRef reference;
 	BaseReadScope scope;
@@ -556,18 +573,9 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
 			if (begin >= end) {
 				continue;
 			}
-			auto payload = s.allocator.Allocate(page.stored_length);
-			ReadBase(s.fs, *s.file, payload.get(), page.stored_length, page.offset, s.options);
-			auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
-			Require(Digest(bytes) == page.digest, "Base page checksum mismatch");
-			Vector decoded(types[col], nullptr);
-			DecodeColumnPage({StoragePhysicalType(types[col]), page.row_count, page.encoding, page.compression,
-			                  page.null_count, page.decoded_length, bytes},
-			                 s.allocator, decoded, s.options.max_page_bytes);
+			auto decoded = s.ReadPage(page, types[col], metrics);
 			Vector slice(decoded, begin - page.first_row, end - page.first_row);
 			staging.data[col].Append(slice, end - begin);
-			metrics.payload_bytes = Add(metrics.payload_bytes, page.stored_length);
-			metrics.pages_decoded = Add(metrics.pages_decoded, 1);
 		}
 	}
 	if (types.empty()) {
@@ -575,6 +583,46 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
 	}
 	staging.CheckCardinality(count);
 	metrics.rows_returned = Add(metrics.rows_returned, count);
+	output.Move(staging);
+	s.metrics = metrics;
+}
+
+void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &output) {
+	auto &s = *state;
+	Require(rows.size() <= s.options.max_read_rows, "Base selection exceeds its row budget");
+	const auto end = Add(s.scope.first_row, s.scope.row_count);
+	for (auto row : rows) {
+		Require(row >= s.scope.first_row && row < end, "Base selected row is outside coverage");
+	}
+	MetadataBudget scratch(s.manager, Add(1024, rows.size() * 128, idx_t(INT64_MAX)));
+	vector<LogicalType> types;
+	for (const auto &column : s.projection) {
+		types.push_back(column.type);
+	}
+	DataChunk staging;
+	staging.Initialize(s.allocator, types, MaxValue<idx_t>(rows.size(), 1));
+	for (auto &column : staging.data) {
+		FlatVector::SetSize(column, rows.size());
+	}
+	auto metrics = s.metrics;
+	for (idx_t column = 0; column < s.columns.size(); ++column) {
+		const auto &pages = s.columns[column];
+		std::map<idx_t, vector<ColumnScatterPosition>> selected;
+		for (idx_t probe = 0; probe < rows.size(); ++probe) {
+			const auto page =
+			    std::lower_bound(pages.begin(), pages.end(), rows[probe], [](const Page &candidate, idx_t row) {
+				    return candidate.first_row + candidate.row_count <= row;
+			    });
+			Require(page != pages.end() && rows[probe] >= page->first_row, "Base selected row has no page");
+			selected[idx_t(page - pages.begin())].push_back({rows[probe] - page->first_row, probe});
+		}
+		for (const auto &entry : selected) {
+			auto decoded = s.ReadPage(pages[entry.first], types[column], metrics);
+			ScatterStorageColumn(decoded, entry.second, staging.data[column]);
+		}
+	}
+	staging.SetChildCardinality(rows.size());
+	metrics.rows_returned = Add(metrics.rows_returned, rows.size());
 	output.Move(staging);
 	s.metrics = metrics;
 }

@@ -21,6 +21,7 @@
 #include "rocksdb/write_buffer_manager.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -874,7 +875,11 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
-              bool physical = false);
+              bool physical = false, std::optional<std::span<const uint32_t>> selection = std::nullopt,
+              const std::function<void(idx_t, idx_t)> &charge_delta = {}, bool selection_visible = false);
+void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+                       TabletId tablet, const Vector &keys, std::span<const uint32_t> projection,
+                       const ReadRequestOptions &options, ColumnLookupResult &result, Reservation &retained);
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
                                     const CompactionOptions &options);
 

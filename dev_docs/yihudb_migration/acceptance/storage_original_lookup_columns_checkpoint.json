@@ -1,0 +1,250 @@
+{
+  "date": "2026-12-09",
+  "scope": "Restore original LookupColumns storage snapshot/transaction body and selected external Base reads; SQL/CBO lookup consumer remains pending.",
+  "base_head": "8e75cfb76d3afdbf95428de148148398e000e728",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "original_frozen_sources": {
+    "storage/src/column_page_tablet.cpp": {
+      "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_codec.cpp": {
+      "git_blob_sha256": "89d9b7cd4383c8140bbb699ddc1abb2bb90672da39f8c9de8b1ca2f2a7cf9789",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/include/yihudb/rocks_storage/column_page_tablet.h": {
+      "git_blob_sha256": "e60ccfcea623f9039efb51ec91ade0d51891ef50fd601594d198874e36d5300f",
+      "working_tree_matches_head_after_line_end_normalization": true
+    }
+  },
+  "behavior": [
+    "Shared primary MultiGet/ResolveRows and one bitmap decision per group in the same immutable view.",
+    "Original group/page probe planning; duplicates, input order, misses, positions, PK-first results, projection validation and default all non-PK columns.",
+    "Original ReadRequestOptions default 128 MiB and stop_token; cancelled calls reject before table metadata reads.",
+    "External Base selected reads share range checksum/decode implementation, decode each selected physical page once and publish output/metrics only after full success.",
+    "Shared ReadData applies fixed-page Delta once and scatters to duplicate probes without a second per-key decoder.",
+    "Native DataChunk move ownership and logical column IDs adapt the existing DuckDB schema; temporary group/page charges release after gather while result buffers/metadata remain owned."
+  ],
+  "removed": [
+    "Duplicate Base range payload validation/decode loop, now shared with selected reads.",
+    "Temporary requires-detection test fallbacks used solely to obtain executable RED.",
+    "Duplicate lookup bitmap reread after shared ResolveRows visibility decision."
+  ],
+  "red_evidence": {
+    "c3-lookup-columns-red": "0 passed, 2 failed, 0 skipped: actual missing LookupColumns/ReadSelected behavior.",
+    "c3-lookup-bitmap-red": "0 passed, 1 failed, 0 skipped: bitmap native value bytes 68 instead of one 34-byte bitmap.",
+    "c3-lookup-final-probes": "5 passed, 1 failed, 0 skipped: cancelled lookup still read 62 bytes of table metadata."
+  },
+  "controls": [
+    "4098 probes (including duplicates) on one original 65536-row page with default 128 MiB read limit; every position/value/NULL checked.",
+    "Unsorted absolute Base probes [16,7,16,10] across 3 physical pages; 3 decodes.",
+    "String PK empty/NUL/1024-byte limit and 1025-byte rejection; wrong/NULL keys rejected.",
+    "VARCHAR/DOUBLE/BOOLEAN Delta values, repeated selected NULL and independent old snapshot.",
+    "Private unfinished statement excluded; finished/frozen result survives rollback and source release; projected order and empty/all-miss typed output.",
+    "Bad late Base column preserves prior output and metrics for both range and selected paths."
+  ],
+  "persistent_formats": "Unchanged: catalog 14; original PK 8-byte LE32 group/ordinal; Delta6; Base2; manifest4; primitive5.",
+  "final_source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "90e17a9ab69a1d35ecebc55f709306a60791d1c7999f59bc809a5e11eb23de72",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "aa15d14fce491d45cf9afbe47031db7859279343ee64cb89d02d55af62132bcf",
+    "extension/rocksdb/io/base_file.cpp": "81e7cdcf0d6a6755a27cc4326df4d4c5d8672439d6c348db88dbb43f0759d3b4",
+    "extension/rocksdb/storage/storage_data.cpp": "f6bf59862bf65f3657ca66564bdc5b8095ce4355f052dd35e83da7c8cd1f4a3c",
+    "extension/rocksdb/storage/storage_domain.cpp": "0fc7d7e88adb22e1caa93b74d07929d61d571b2a5705ce84bb9f4f6b3e30e1fa",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "17bb2530cb3025b84075f7a9fd3e84c34a6c87cb7bacac83e851bbdf5099ca87",
+    "test/rocksdb/CMakeLists.txt": "10638fe22adac83fe574e1c23dd95599a03db32b18c85e358220842065bb21fb",
+    "test/rocksdb/test_base_file.cpp": "174aca025f4f2d83c046470e2c7722205f24a6cbfcd487e0499e2d46e5ca4485",
+    "test/rocksdb/test_lookup_columns.cpp": "3b2cd03882f28d9065f42cd876b321b03e373f42036397a2d1c4a8e943f5e507"
+  },
+  "final_binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "7a78c264b0a1bcd80e1933e94981d194a19959d688b1cbb94a023b1bb4190a53",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "13cde9f357c28751a5abc312a39f6bb16f6d5e8022fce7dff075c1a1455207fc",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "04f3063578290511f415162663a9d5b4c75b083dee062112664ca101732836df"
+  },
+  "builds": {
+    "c3-lookup-bitmap-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.264077299972996
+    },
+    "c3-lookup-cancel-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.09125189995393
+    },
+    "c3-lookup-columns-green-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 12.282861799933016
+    },
+    "c3-lookup-columns-green-build2": {
+      "exit_code": 0,
+      "elapsed_seconds": 38.14797759987414
+    },
+    "c3-lookup-columns-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 95.1146106000524
+    },
+    "c3-lookup-final-probes-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 18.464667899999768
+    },
+    "c3-lookup-final-probes-build2": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.73139790003188
+    },
+    "c3-lookup-formatted-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 49.45142519986257
+    }
+  },
+  "runs": {
+    "c3-lookup-bitmap-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_lookup_bitmap_once]"
+      ],
+      "exit_code": 1,
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c3-lookup-cancel-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_lookup_columns],[rocks_lookup_columns_large],[rocks_lookup_bitmap_once],[rocks_lookup_cancel],[rocks_selected_base],[rocks_base]"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 15 passed, 0 skipped in 2s"
+      ]
+    },
+    "c3-lookup-columns-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_lookup_columns]",
+        "[rocks_selected_base]",
+        "[rocks_base]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 39 passed, 0 skipped in 4s"
+      ]
+    },
+    "c3-lookup-columns-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_lookup_columns]",
+        "[rocks_selected_base]"
+      ],
+      "exit_code": 1,
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 2 failed, 0 skipped in 0s"
+      ]
+    },
+    "c3-lookup-final-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_lookup_columns],[rocks_lookup_columns_large],[rocks_lookup_bitmap_once],[rocks_lookup_cancel],[rocks_selected_base],[rocks_primary_batch],[rocks_primary_batch_preflight],[rocks_original_primary_key],[rocks_original_primary_locator],[rocks_original_primary_schema],[rocks_original_delta_chunk],[rocks_original_delta_positions],[rocks_original_delta_page],[rocks_bitmap_migration],[rocks_delete_bitmap_consumer],[rocks_base],[rocks_base_admission],[rocks_base_directory_proof],[rocks_base_directory_missing],[rocks_column_base],[rocks_delta_partial],[rocks_delta_read_resources],[rocks_transaction],[rocks_snapshot],[rocks_prepare],[rocks_wal_fault],[rocks_original_maintenance],[rocks_original_maintenance_large],[rocks_maintenance_abort],[rocks_reclamation],[rocks_drop_reclamation],[rocks_zero_projection],[rocks_filters],[rocks_sql_scan]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 102 passed, 0 skipped in 43s"
+      ]
+    },
+    "c3-lookup-final-probes": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_lookup_columns],[rocks_lookup_columns_large],[rocks_lookup_bitmap_once],[rocks_lookup_cancel],[rocks_selected_base]"
+      ],
+      "exit_code": 1,
+      "result_lines": [
+        "\\u274c ran tests: 5 passed, 1 failed, 0 skipped in 1s"
+      ]
+    }
+  },
+  "limitations": [
+    "Windows native Release evidence only.",
+    "No performance speedup claim; PerfContext measures native returned-value byte work, not physical IO.",
+    "C3 SQL/CBO consuming access path, C4 and remaining C5-C8 audit stay active.",
+    "No full-domain rerun, sanitizer, Linux or distributed validation."
+  ],
+  "tool_failures": [
+    "The first green build lacked the explicit FlatVector include; compile failure was corrected and is not a behavioral RED.",
+    "Final probe build used forbidden DuckDB REQUIRE_THROWS_AS; replaced with existing ExceptionMatches and rebuilt before the actual cancellation RED."
+  ],
+  "integration": {
+    "product_commit": "72deedbdf0b",
+    "remote_reviewed": "dc6a92ae351",
+    "merge_commit": "84853c17ff92f7db64e4cd27f0dd06b2ffce87dd",
+    "reviewed_scope": "Fixed CTE execution, Memo identity and producer/consumer statistics; optimizer headers/tests/docs only, no storage or developer-policy overlap.",
+    "storage_source_and_test_diff_from_product_empty": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 80.16641120007262
+    },
+    "supplemental_run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_lookup_columns],[rocks_lookup_columns_large],[rocks_lookup_bitmap_once],[rocks_lookup_cancel],[rocks_original_primary_schema],[rocks_filters],[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 13 passed, 0 skipped in 27s"
+      ]
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "43d49e8dd11a0c969ea02083cb35fc0a115d08d99695f952c17bd50d19d0676b",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "9b7c0fc406d4eaf44ec07d0453f6a463c3663c8e2fa2a05bada1ddc43aa45c8f",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "10c0edc479316a31727381cf86b9b47a67f2e917e2647b3b3985fc0a94c3a956"
+    },
+    "scope": "Supplement lookup/default large page/bitmap once/cancellation and physical PK schema, nonempty default/CBO filters and actual scan/upsert SQL. Prior 102 tests not repeated or summed; remote CTE C++ tests are not enabled in this storage build and are not claimed."
+  }
+}
