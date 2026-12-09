@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/rocksdb/scan_read_metrics.hpp"
+
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/compaction.hpp"
 #include "duckdb/rocksdb/delta_store.hpp"
@@ -169,6 +171,7 @@ struct ScanReadPlan {
 	uint32_t batch_rows = 4096;
 	bool project_all_when_empty = true;
 	vector<ColumnPredicate> predicates;
+	bool collect_metrics = false;
 };
 struct ScanPageToken {
 	std::array<std::byte, 16> authority {};
@@ -189,6 +192,7 @@ public:
 	std::optional<ScanCandidateBatch> NextCandidates();
 	StorageReadBatch ReadSelected(const ScanPageToken &, std::span<const uint32_t> selection);
 	const vector<uint32_t> &projection() const;
+	const ScanReadMetrics *metrics() const;
 
 private:
 	friend class StorageSnapshot;

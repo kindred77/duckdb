@@ -212,7 +212,8 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
                 TabletId tablet, const StorageRowGroupInfo &row_group, uint32_t column, uint64_t range,
                 KeyDomain domain, idx_t page_limit, StorageReadMetrics &metrics, CALLBACK &&callback,
                 const std::function<void(idx_t)> &before_decode = {},
-                optional_ptr<ReadDataCache::State> cache = nullptr) {
+                optional_ptr<ReadDataCache::State> cache = nullptr,
+                optional_ptr<ScanReadMetrics> scan_metrics = nullptr) {
 	const auto schema_column = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
 	                                        [&](const StorageColumn &value) { return value.column_id == column; });
 	Require(schema_column != table.definition.columns.end(), "Unknown Delta column");
@@ -262,11 +263,20 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 			missing();
 			return;
 		}
+		if (scan_metrics) {
+			++scan_metrics->delta_gets;
+		}
 		const auto found = overlay->deltas.find(encoded_key);
 		if (found != overlay->deltas.end()) {
+			if (scan_metrics) {
+				scan_metrics->delta_bytes += found->second->record.View().size();
+			}
 			consume(found->second->record.View());
 			return;
 		}
+	}
+	if (scan_metrics && !overlay) {
+		++scan_metrics->delta_gets;
 	}
 	rocksdb::PinnableSlice value;
 	const auto status =
@@ -276,6 +286,9 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		return;
 	}
 	CheckRead(status);
+	if (scan_metrics) {
+		scan_metrics->delta_bytes += value.size();
+	}
 	Require(value.size() <= page_limit, "Original Delta page exceeds page limit");
 	Reservation encoded(snapshot.domain->manager, value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
 	consume(value.ToStringView());
@@ -883,7 +896,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical, std::optional<std::span<const uint32_t>> selection,
               const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
-              optional_ptr<ReadDataCache> prepared) {
+              optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics) {
 	optional_ptr<ReadDataCache::State> cache = prepared ? prepared->state.get() : nullptr;
 	if (cache) {
 		Require(selection_visible && selection && page_admitted, "Prepared read requires resolved page selections");
@@ -1032,9 +1045,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			}
 			if (!projected_columns.empty()) {
 				if (selection) {
-					reader.ReadSelected(base_rows, chunk);
+					reader.ReadSelected(base_rows, chunk, scan_metrics);
 				} else {
-					reader.ReadRange(begin, end - begin, chunk);
+					reader.ReadRange(begin, end - begin, chunk, scan_metrics);
 				}
 			}
 			++metrics.base_ranges;
@@ -1084,6 +1097,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					decoded = make_uniq<Vector>(types[column]);
 					DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), *decoded,
 					                 policy.page_max_bytes);
+					if (scan_metrics) {
+						++scan_metrics->delta_pages_decoded;
+						scan_metrics->delta_rows_decoded += page.row_count;
+					}
 					Require(decoded->GetType() == types[column], "Delta column type does not match schema");
 					++metrics.delta_decoded_pages;
 					metrics.delta_decoded_bytes += page.decoded_length;
@@ -1135,7 +1152,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					                                 row_group.row_count - range * row_group.delta_rows_per_range));
 				    }
 			    },
-			    cache);
+			    cache, scan_metrics);
 		}
 	}
 	vector<uint32_t> visible_rows;

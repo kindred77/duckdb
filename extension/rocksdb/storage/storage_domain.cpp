@@ -492,6 +492,39 @@ struct ColumnScanCursor::State {
 		ColumnPredicate predicate;
 	};
 	enum class Mode { UNSET, ORDINARY, STAGED };
+	std::optional<ScanReadMetrics> metrics_state;
+	ScanReadMetrics *Metrics() {
+		return metrics_state ? &*metrics_state : nullptr;
+	}
+	struct DataPhase {
+		ScanReadMetrics *total;
+		ScanDataReadWork *phase = nullptr;
+		ScanDataReadWork before;
+		DataPhase(ScanReadMetrics *metrics, bool late) : total(metrics) {
+			if (!total || !total->stages) {
+				return;
+			}
+			phase = late ? &total->stages->late : &total->stages->early;
+			before = {total->base_gets,           total->base_bytes,         total->delta_gets,
+			          total->delta_bytes,         total->base_pages_decoded, total->base_rows_decoded,
+			          total->delta_pages_decoded, total->delta_rows_decoded};
+		}
+		DataPhase(const DataPhase &) = delete;
+		DataPhase &operator=(const DataPhase &) = delete;
+		~DataPhase() {
+			if (!phase) {
+				return;
+			}
+			phase->base_gets += total->base_gets - before.base_gets;
+			phase->base_bytes += total->base_bytes - before.base_bytes;
+			phase->delta_gets += total->delta_gets - before.delta_gets;
+			phase->delta_bytes += total->delta_bytes - before.delta_bytes;
+			phase->base_pages_decoded += total->base_pages_decoded - before.base_pages_decoded;
+			phase->base_rows_decoded += total->base_rows_decoded - before.base_rows_decoded;
+			phase->delta_pages_decoded += total->delta_pages_decoded - before.delta_pages_decoded;
+			phase->delta_rows_decoded += total->delta_rows_decoded - before.delta_rows_decoded;
+		}
+	};
 	struct Candidate {
 		StorageReadBatch batch;
 		vector<uint32_t> ordinals;
@@ -583,6 +616,9 @@ struct ColumnScanCursor::State {
 				return false;
 			}
 			group = snapshot.RowGroup(table, tablet, *id);
+			if (auto *m = Metrics()) {
+				++m->groups_considered;
+			}
 			after_group = *id;
 			first = 0;
 			const auto limit = options.max_workspace_bytes;
@@ -616,6 +652,9 @@ struct ColumnScanCursor::State {
 		if (!rows || predicates.empty()) {
 			return;
 		}
+		if (auto *m = Metrics()) {
+			m->predicate_rows += rows;
+		}
 		SelectionVector selected(rows);
 		for (idx_t row = 0; row < rows; ++row) {
 			selected.set_index(row, row);
@@ -647,6 +686,9 @@ struct ColumnScanCursor::State {
 						        "Scan predicate column has invalid UTF8 text");
 					}
 				}
+			}
+			if (auto *m = Metrics()) {
+				m->predicate_evaluations += remaining;
 			}
 			auto input = Vector::Ref(column);
 			input.Slice(selected, remaining);
@@ -769,7 +811,7 @@ struct ColumnScanCursor::State {
 		};
 		ReadData(core, snapshot.state->overlay.get(), schema, tablet, source, begin, count, columns, targets, result,
 		         metadata, false, selection, delta, selection.has_value(), true,
-		         access ? access->sources.get() : nullptr);
+		         access ? access->sources.get() : nullptr, Metrics());
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
@@ -834,6 +876,11 @@ struct ColumnScanCursor::State {
 					    return p.column_id == 0 && p.first_row_ordinal == first;
 				    });
 				Require(entry != group->pages.end(), "Scan range has no original primary page");
+				if (auto *m = Metrics()) {
+					++m->pages_considered;
+					m->candidate_rows += entry->row_count;
+					m->candidate_rows_after_pruning += entry->row_count;
+				}
 				auto loaded = make_uniq<Page>();
 				loaded->first = entry->first_row_ordinal;
 				loaded->count = entry->row_count;
@@ -853,7 +900,13 @@ struct ColumnScanCursor::State {
 				if (read_columns.empty() && !targets) {
 					loaded->batch.data.SetChildCardinality(loaded->ordinals.size());
 				}
+				if (auto *m = Metrics()) {
+					m->visible_rows += loaded->batch.data.size();
+				}
 				FilterAndProject(*loaded, columns);
+				if (auto *m = Metrics()) {
+					m->matched_rows += loaded->batch.data.size();
+				}
 				// Ordinals belong to the cursor page; returned candidates copy their admitted slice.
 				page_ordinals_charge = std::move(ordinal_charge);
 				page = std::move(loaded);
@@ -926,6 +979,10 @@ struct ColumnScanCursor::State {
 			last_page = page->ordinal;
 			Check();
 			page->offset += count;
+			if (auto *m = mode == Mode::STAGED ? nullptr : Metrics()) {
+				m->returned_rows += count;
+				++m->output_batches;
+			}
 			return result;
 		}
 	}
@@ -955,6 +1012,9 @@ struct ColumnScanCursor::State {
 ColumnScanCursor::ColumnScanCursor(unique_ptr<State> state) : state(std::move(state)) {
 }
 ColumnScanCursor::~ColumnScanCursor() = default;
+const ScanReadMetrics *ColumnScanCursor::metrics() const {
+	return state->metrics_state ? &*state->metrics_state : nullptr;
+}
 const vector<uint32_t> &ColumnScanCursor::projection() const {
 	return state->projection;
 }
@@ -982,7 +1042,11 @@ std::optional<ScanCandidateBatch> ColumnScanCursor::NextCandidates() {
 			}
 			s.mode = State::Mode::STAGED;
 			s.BuildReadProjection(s.early_columns);
+			if (auto *m = s.Metrics()) {
+				m->stages.emplace();
+			}
 		}
+		State::DataPhase phase(s.Metrics(), false);
 		auto pending = std::make_shared<State::Candidate>();
 		auto batch = s.Step(s.early_columns, false, &pending->ordinals);
 		if (!batch) {
@@ -1006,6 +1070,10 @@ std::optional<ScanCandidateBatch> ColumnScanCursor::NextCandidates() {
 		result.early.metrics = pending->batch.metrics;
 		result.row_ordinals = pending->ordinals;
 		s.pending = std::move(pending);
+		if (auto *m = s.Metrics()) {
+			++m->stages->candidate_batches;
+			m->stages->candidate_rows += result.early.data.size();
+		}
 		return result;
 	} catch (...) {
 		s.Fail();
@@ -1022,7 +1090,12 @@ StorageReadBatch ColumnScanCursor::ReadSelected(const ScanPageToken &token, std:
 			            std::binary_search(s.pending->ordinals.begin(), s.pending->ordinals.end(), selection[i]),
 			        "Selection is not an ordered candidate subset");
 		}
+		State::DataPhase phase(s.Metrics(), true);
 		if (selection.empty()) {
+			if (auto *m = s.Metrics()) {
+				++m->stages->selected_batches;
+				++m->stages->empty_selections;
+			}
 			s.pending.reset();
 			return StorageReadBatch {};
 		}
@@ -1091,6 +1164,11 @@ StorageReadBatch ColumnScanCursor::ReadSelected(const ScanPageToken &token, std:
 			result.Pin(column);
 		}
 		s.Check();
+		if (auto *m = s.Metrics()) {
+			m->returned_rows += result.data.size();
+			++m->output_batches;
+			++m->stages->selected_batches;
+		}
 		s.pending.reset();
 		return result;
 	} catch (...) {
@@ -1164,6 +1242,9 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, Tabl
 		if (id != schema.definition.primary_key_column) {
 			s.projection.push_back(id);
 		}
+	}
+	if (plan.collect_metrics) {
+		s.metrics_state.emplace();
 	}
 	s.batch_rows = plan.batch_rows;
 	s.include_targets = include_targets;

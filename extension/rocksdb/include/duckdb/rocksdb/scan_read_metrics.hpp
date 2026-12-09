@@ -1,0 +1,61 @@
+#pragma once
+#include <cstdint>
+#include <optional>
+
+namespace duckdb {
+namespace rocks_storage {
+
+// Logical data work only; independent synopsis/meta probes stay in the total.
+struct ScanDataReadWork {
+	std::uint64_t base_gets {0}, base_bytes {0}, delta_gets {0}, delta_bytes {0};
+	std::uint64_t base_pages_decoded {0}, base_rows_decoded {0};
+	std::uint64_t delta_pages_decoded {0}, delta_rows_decoded {0};
+};
+struct ScanStageReadMetrics {
+	ScanDataReadWork early, late;
+	std::uint64_t candidate_batches {0}, candidate_rows {0};
+	std::uint64_t selected_batches {0}, empty_selections {0};
+};
+
+// Cursor-local, single-caller exact cumulative work counters. Disabled reads
+// expose no metrics object, rather than presenting unmeasured work as zero.
+// Values describe work already performed, including failed/partial Next calls.
+struct ScanReadMetrics {
+	// Present only after entering the candidate API with metrics enabled.
+	std::optional<ScanStageReadMetrics> stages;
+	std::uint64_t groups_considered {0};
+	std::uint64_t pages_considered {0};
+	std::uint64_t candidate_rows {0};        // physical directory rows, before visibility
+	std::uint64_t visible_rows {0};          // rows materialized after delete visibility
+	std::uint64_t predicate_rows {0};        // rows entering the first AND conjunct
+	std::uint64_t predicate_evaluations {0}; // row predicate evaluations (native vector kernels)
+	std::uint64_t predicate_null_checks {0}; // checked NULL tests under a value-range proof
+	std::uint64_t matched_rows {0};          // successful precise filtering, before slicing
+	std::uint64_t returned_rows {0};
+	std::uint64_t output_batches {0};
+	// Logical source attempts include repeated requests and
+	// NotFound/errors; bytes count successful encoded values, including repeat
+	// reads. Base counts external payload reads; file metadata is excluded.
+	// These are not physical device IO or unique on-disk byte counts.
+	std::uint64_t base_gets {0};
+	std::uint64_t base_bytes {0};
+	std::uint64_t delta_gets {0};
+	std::uint64_t delta_bytes {0};
+	// Successful codec decodes only; delta rows are sparse override cells,
+	// distinct from physical Base rows or final selected result rows.
+	std::uint64_t base_pages_decoded {0};
+	std::uint64_t base_rows_decoded {0};
+	std::uint64_t delta_pages_decoded {0};
+	std::uint64_t delta_rows_decoded {0};
+	std::uint64_t group_synopsis_checks {0}; // logical Group probes, not columns
+	std::uint64_t page_synopsis_checks {0};
+	std::uint64_t synopsis_gets {0};  // independent meta values, including errors
+	std::uint64_t synopsis_bytes {0}; // successful logical value bytes
+	std::uint64_t synopsis_decodes {0};
+	std::uint64_t groups_skipped {0};
+	std::uint64_t pages_skipped {0};                // incremental, excludes skipped groups' pages
+	std::uint64_t rows_pruned {0};                  // disjoint directory rows from both levels
+	std::uint64_t candidate_rows_after_pruning {0}; // physical rows in admitted pages
+};
+} // namespace rocks_storage
+} // namespace duckdb
