@@ -9,7 +9,7 @@ namespace duckdb {
 void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "scan_filter_pushdown";
-	rule.category = NativeRuleClass::EXPLORE;
+
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.option = OptimizerType::FILTER_PUSHDOWN;
 	rule.pattern = MemoPattern::CreateOperatorPattern(

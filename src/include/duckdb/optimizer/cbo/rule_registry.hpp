@@ -20,8 +20,6 @@ enum class NativeRuleDependency : uint8_t {
 	BINDING_LAYOUTS
 };
 
-enum class NativeRuleClass : uint8_t { MANDATORY, NORMALIZE, EXPLORE, IMPLEMENT, FINALIZE };
-
 struct NativeRuleContext {
 	Optimizer &optimizer;
 	const Memo &memo;
@@ -57,7 +55,6 @@ enum class NativeRuleResult : uint8_t { COMPLETED, BINDING_LIMIT, WORK_LIMIT, BU
 
 struct NativeRuleDefinition {
 	string name;
-	NativeRuleClass category = NativeRuleClass::EXPLORE;
 	NativeRuleDependency dependency = NativeRuleDependency::MEMO_VERSION;
 	optional<OptimizerType> option;
 	MemoPattern pattern;
@@ -98,6 +95,7 @@ struct NativeRuleTrigger {
 struct NativeRulePolicy {
 	bool enabled = true;
 	set<OptimizerType> disabled;
+	optional<idx_t> binding_limit;
 	optional<idx_t> work_limit;
 };
 

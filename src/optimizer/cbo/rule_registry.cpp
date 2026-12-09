@@ -82,10 +82,9 @@ NativeRuleSearch::NativeRuleSearch(Optimizer &optimizer_p, Memo &memo_p, SearchB
 
 bool NativeRuleSearch::IsRuleEnabled(const NativeRuleDefinition &rule) const {
 	if (policy) {
-		return rule.category == NativeRuleClass::EXPLORE && policy->enabled &&
-		       (!rule.option || !policy->disabled.count(*rule.option));
+		return policy->enabled && (!rule.option || !policy->disabled.count(*rule.option));
 	}
-	return rule.category == NativeRuleClass::EXPLORE && Settings::Get<EnableOptimizerSetting>(optimizer.context) &&
+	return Settings::Get<EnableOptimizerSetting>(optimizer.context) &&
 	       (!rule.option || !optimizer.OptimizerDisabled(*rule.option));
 }
 
@@ -150,7 +149,11 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (budget.IsExhausted()) {
 		return NativeRuleResult::BUDGET_EXHAUSTED;
 	}
-	if (rule.binding_limit && !*rule.binding_limit) {
+	auto binding_limit = rule.binding_limit;
+	if (policy && policy->binding_limit && (!binding_limit || *policy->binding_limit < *binding_limit)) {
+		binding_limit = *policy->binding_limit;
+	}
+	if (binding_limit && !*binding_limit) {
 		return NativeRuleResult::BINDING_LIMIT;
 	}
 	vector<NativeCandidateEmitter::Candidate> staged;
@@ -223,7 +226,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				    if (!apply_binding(binding)) {
 					    return false;
 				    }
-				    limited = rule.binding_limit && bindings >= *rule.binding_limit;
+				    limited = binding_limit && bindings >= *binding_limit;
 				    return !limited;
 			    });
 			if (result == MemoMatchResult::BUDGET_EXHAUSTED) {

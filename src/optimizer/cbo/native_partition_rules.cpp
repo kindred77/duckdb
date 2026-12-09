@@ -21,7 +21,7 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 		rule.name = type == LogicalOperatorType::LOGICAL_ORDER_BY ? "native_order_range_split"
 		            : type == LogicalOperatorType::LOGICAL_WINDOW ? "native_window_range_split"
 		                                                          : "native_aggregate_range_split";
-		rule.category = NativeRuleClass::EXPLORE;
+
 		rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 		rule.option = OptimizerType::PARTITIONED_EXECUTION;
 		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateFilterRegionPattern()});

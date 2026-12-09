@@ -100,7 +100,7 @@ Task 1–3 已按[逐项审计](gporca_alignment_a5_1c_audit.md)关闭：当前 
 
 #### A5.2：规则 Promise、局部限额与有效进展
 
-当前 [ApplyRule](../../src/optimizer/cbo/rule_registry.cpp#L148)在完整 binding 后判断 legal，枚举未完成时不提交暂存结果；[Join 枚举](../../src/optimizer/cbo/native_join_rules.cpp#L93)先构建形状再发射候选。参考 `CGroupExpression::Transform` 的绑定前 Promise、规则 binding 限额与停止条件，以及 `CJobTransformation` 对正常截断结果的发布；具体阈值按本项目工作量制定。
+当前 [ApplyRule](../../src/optimizer/cbo/rule_registry.cpp)已在绑定前执行 Promise，按冻结策略和单变换额度保留正常截断的完整候选；[Join 枚举](../../src/optimizer/cbo/native_join_rules.cpp)已逐个生成完整根候选并保留后续预算。参考 `CGroupExpression::Transform` 的绑定前 Promise、规则 binding 限额与停止条件，以及 `CJobTransformation` 对正常截断结果的发布；具体阈值按本项目工作量制定。
 
 - [ ] 复用现有 matcher/合法性判断，补低成本的表达式级 Promise 和规则局部 binding/工作限额；保持具体语义判断与候选生成由原生规则承担。
 - [ ] 区分正常局部截断、全局预算耗尽、异常和取消；正常截断保留已完成的合法候选并让后续规则、实现和定价取得进展，状态/诊断明确记录停止原因。
@@ -114,6 +114,8 @@ Promise 首切片已接入并验证，见 [A5.2 证据](acceptance/artifacts/ali
 共享预算上的工作量限额及生成中途停止已验证，见 [工作量限额证据](acceptance/artifacts/alignment/a5_2_work_limit_v1/result.json)。完整候选保留、不完整绑定可重试，未完成片段和提交中途的多节点候选不进入 Memo；异常、取消与全局耗尽保持独立。定向及相邻共 81 项通过、0 跳过。生产规则阈值、递增 Join/穷举及策略消费者清理仍未关闭。
 
 生产 Join 已接入绝对额度和剩余预算比例上限，并移除整批根树形缓冲，见 [Join 有界枚举证据](acceptance/artifacts/alignment/a5_2_join_bound_v1/result.json)。14 组递增规模、独立小空间 2/8/40 对照及 21 组固定根两次执行通过；同生产源码 116 项相邻回归通过，加强映射夹具后最终 16 项相关检查通过。A5.2 的多绑定/策略消费者核对和无用分类清理尚未收尾，不据此关闭 A5/A6。
+
+冻结绑定策略与无用分类清理已完成对应验证，见 [策略证据](acceptance/artifacts/alignment/a5_2_policy_v1/result.json)。当前完整 CBO 为 542/542、0 跳过。A5.2 仍待局部停止异常的 Memo 不变性校验回归与收尾；A5.3–A5.5、全产品迁移和 A6 继续保留。
 
 #### A5.3：子优化顺序与前序选择
 

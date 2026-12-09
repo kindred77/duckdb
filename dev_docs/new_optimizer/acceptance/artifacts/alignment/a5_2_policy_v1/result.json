@@ -1,0 +1,102 @@
+{
+  "slice": "A5.2 frozen binding policy and removal of unused rule classification",
+  "base_commit": "b5c977131e2ef7eaafe5fd186af6a1efd32ce895",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a52_binding_policy],[cbo_a52_implementation_policy],[cbo_a52_policy_validation]"
+    ],
+    "before_cpu_c": 59.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 59.0,
+    "tests_log_sha256": "24a47fb396e5e3d0f9ab8405e3a13b943b220dd40b454668a4bac563dd1839cc"
+  },
+  "red_summary": {
+    "passed": 2,
+    "failed": 1,
+    "source_failed_checks": 8,
+    "fixture_exceptions": 0
+  },
+  "changes": [
+    "Apply minimum of rule and frozen policy binding limits; copy policy so caller mutations do not change the active transformation.",
+    "Remove NativeRuleClass/category and all live assignments/guards. Logical native transformations remain registry callbacks; native physical factories remain actual implementation Jobs under frozen native configuration and the same query budget.",
+    "Actual child-Join commutation creates2 child views, exercising root binding product under0/1/2/3 caps; completed bindings each retain8 complete native candidates and source/output mappings.",
+    "Native implementation consumer test prices both Hash and NestedLoop with exploration disabled or locally stopped; invalid relative work divisor0/1 rejects,2/4 accepts."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a52_binding_policy],[cbo_a52_implementation_policy],[cbo_a52_policy_validation]"
+    ],
+    "before_cpu_c": 64.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 47.0,
+    "tests_log_sha256": "29f406871f596228b7ab1c5c5ff30e3eb41859fab03ab3b8f77822fdf78ae712"
+  },
+  "targeted_passed": 3,
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rules],[cbo_native_rules],[cbo_join_rules],[cbo_setop_aggregate],[cbo_lifecycle_audit],[cbo_scheduler],[cbo_job_lifetime],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_candidate_plan],[cbo_fragments],[cbo_client],[cbo_join_types],[cbo_optimizer]"
+    ],
+    "before_cpu_c": 49.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 38.0,
+    "tests_log_sha256": "9a2754e05ed15b9a884ff3868c931c442cd34c9d5b0d9d11cf1270edd1c40f3c"
+  },
+  "regression_passed": 119,
+  "full": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 50.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "ac79c0aecc16a47f08b3ab89ddf827b56d9baff75f476fe73374f5b5568efd46"
+  },
+  "full_passed": 542,
+  "skipped": 0,
+  "full_scope": "Matching C++ and CBO SQL tests only, not full product/default/config/allSQL/performance A6 gates. Scope/reason recorded before launch in Task4 plan.",
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 4,
+    "original_paths_preserved": 43,
+    "frozen_identity_stable_targeted_through_full": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "live_NativeRuleClass_references": 0,
+    "historical_source_snapshots": "Preserved historical dev_docs acceptance epoch copies are not production build inputs."
+  },
+  "adaptation": "Physical factory transforms remain finite native per-root descriptors (currently<=4) consumed by real IMPLEMENT_TRANSFORM jobs, with frozen native config/provider epochs and shared total budget. Logical exploration disable/zero caps must not silently remove required execution capabilities. Explicit stage rule/factory selection remains Task7 A5.5; not claimed complete here.",
+  "remaining": "Task4 still open: code inspection found typed local stop may bypass matcher callback postcondition checking Memo version/count. Reproduce and fix before finalTask4 closure; current542 does not prove that negative contract. All A5.3-A5.5, Task8 and A6 remain."
+}
