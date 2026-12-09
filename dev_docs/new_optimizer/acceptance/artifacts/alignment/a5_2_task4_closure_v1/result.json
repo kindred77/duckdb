@@ -1,0 +1,107 @@
+{
+  "task": "Task4 / A5.2 bounded transformations and valid progress",
+  "task_base_commit": "3d2714ff476eb9b1601cf319741e928fa5316742",
+  "final_fix_parent": "62164bd7a68e7fb8878c5e8c24462bb3b8bbe425",
+  "status": "complete",
+  "previous_slices": [
+    "a5_2_promise_v1",
+    "a5_2_binding_limit_v1",
+    "a5_2_work_limit_v1",
+    "a5_2_join_bound_v1",
+    "a5_2_policy_v1"
+  ],
+  "memo_guard_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a52_memo_guard]"
+    ],
+    "before_cpu_c": 49.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 49.0,
+    "tests_log_sha256": "a658c08182989c00490d35f3f488a64756f53fdabdf8af8a2f1431019b9ffd97"
+  },
+  "memo_guard_failed_checks": 3,
+  "memo_guard_fix": "Check Memo version/count after ordinary callback returns and before propagating a typed local stop. Illegal callback mutation raises InternalException and no staged candidate is published; ordinary native exceptions/cancellation remain unchanged. External illegal writes are not rolled back by the matcher interface.",
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a52_memo_guard],[cbo_rule_work_limit],[cbo_a52_binding_policy],[cbo_a52_implementation_policy],[cbo_a52_policy_validation]"
+    ],
+    "before_cpu_c": 58.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 43.0,
+    "tests_log_sha256": "87f438ddf35969eb9a5db4b88efd5b65d96dec4163361ce34454e7ce8521a97b"
+  },
+  "targeted_passed": 9,
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rules],[cbo_native_rules],[cbo_join_rules],[cbo_setop_aggregate],[cbo_lifecycle_audit],[cbo_scheduler],[cbo_job_lifetime],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_candidate_plan],[cbo_fragments],[cbo_client],[cbo_join_types],[cbo_optimizer]"
+    ],
+    "before_cpu_c": 38.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 38.0,
+    "tests_log_sha256": "968c131b88b4c951bfd19ccc9bc4b630c4fb7c5f48b2ef69adbae71aabaae355"
+  },
+  "regression_passed": 120,
+  "full": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 50.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 39.0,
+    "tests_log_sha256": "7536b3962169f17197788182f02f1ef52df7142b60279ff7fef3d98d20b5f473"
+  },
+  "full_passed": 543,
+  "skipped": 0,
+  "full_scope": "All matching [cbo] C++ and CBO SQL tests; not allSQL/default/config/allproduct/resource/performance A6. BUILD_YIHUDB_ROCKS_STORAGE=OFF; independent RocksDB gates not claimed.",
+  "gate_reason": "Task4 production changes span root Promise, shared work metering, normal truncation publication, Job stop state, native Join limits/streaming and rule registration cleanup. EarlierTask3 527 gate predates them. FirstTask4 542 gate passed, then actualnegative found a missing exceptional matcher postcondition; newproductionguard required finalsame-source543, with both runs and failedtest retained. Scope recorded before each full run.",
+  "requirements": {
+    "promise_before_binding": "Optional expression callback after enable/root check, native root predicates moved before cursor. Disabled and late-alternative tests.",
+    "local_binding_work": "Minimum rule/copied-policy limits, monotonic shared SearchBudget WorkScope, production Join32binding/65536work/remainingquarter. No budgetreset/secondcontroller.",
+    "normal_truncation": "Complete emitter entries preserved before destruction; atomic candidate plans publish after matching, still charge total. Partial binding not remembered as complete. Stops distinguish binding/work/global; exceptions/cancel propagate.",
+    "coverage_progress": "Native growth14pairs, independent chain2/8/40 spaces, actual child-Join2views under4bindingcaps, fixed native distinct-source21cases executed2x, same physical roots and complete tuple multisets.",
+    "implementation_consumer": "Actual IMPLEMENT_TRANSFORM jobs consume finite native factory descriptors, frozen native config/provider version and samequerybudget; Hash/NL remain priced when exploration disabled/stopped. Real per-stage rule/factory selection remainsTask7 A5.5.",
+    "cleanup": "LiveNativeRuleClass/category/assignments removed; oldboolApplyRule/fullrootbuffer/delayedrootemission removed. Originalhistoricalevidence notproductionbuild remains."
+  },
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 4,
+    "original_paths_preserved": 43,
+    "identity_stable_targeted_through_final_full": true,
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "remaining": "Task5 A5.3 child optimization order, Task6 A5.4 correlated/CTE/rescan, Task7 A5.5 realstagepolicy, Task8 allproductmigration, Task9-10 allA6 gates remain. A7 independentclosure/defaultswitch not done. A5/A6goalactive."
+}

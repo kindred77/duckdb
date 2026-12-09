@@ -60,7 +60,6 @@ bool IsFilterRegionLegal(const MemoBinding &binding, NativeRuleContext &context)
 void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "native_relation_filter_pushdown";
-
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.option = OptimizerType::FILTER_PUSHDOWN;
 	rule.pattern = MemoPattern::CreateFilterRegionPattern();

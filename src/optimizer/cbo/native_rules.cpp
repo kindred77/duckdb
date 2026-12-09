@@ -19,7 +19,6 @@ struct RowNumberGenerationExhausted {};
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "native_row_number_scan";
-
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.option = OptimizerType::ROW_NUMBER_REWRITER;
 	rule.pattern = MemoPattern::CreateOperatorPattern(
@@ -53,7 +52,6 @@ void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "single_side_aggregate_pushdown";
-
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.option = OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN;
 	auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
@@ -91,7 +89,6 @@ void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
 		NativeRuleDefinition bag;
 		bag.name =
 		    type == LogicalOperatorType::LOGICAL_EXCEPT ? "except_all_to_aggregate" : "intersect_all_to_aggregate";
-
 		bag.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 		bag.option = OptimizerType::SET_OPERATION_AGGREGATE;
 		bag.pattern = MemoPattern::CreateOperatorPattern(

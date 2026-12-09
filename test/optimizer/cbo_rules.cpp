@@ -67,7 +67,6 @@ unique_ptr<LogicalOperator> RuleScan(idx_t table, shared_ptr<idx_t> copies) {
 NativeRuleDefinition RegistryConstantRule(string name, idx_t table = 2) {
 	NativeRuleDefinition rule;
 	rule.name = std::move(name);
-
 	rule.option = OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN;
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                  {MemoPattern::CreateGroupPattern()});
@@ -791,6 +790,39 @@ TEST_CASE("CBO work truncation publishes whole plans and discards unfinished fra
 			CHECK(op.Cast<LogicalProjection>().table_index != TableIndex(60));
 		}
 	}
+}
+
+TEST_CASE("CBO local stops still reject Memo mutations during candidate generation",
+          "[cbo][cbo_rules][cbo_rule_work_limit][cbo_a52_memo_guard]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto expression = memo.GetLogicalGroupExpressions(root)[0];
+	auto version = memo.GetVersion();
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("mutation_before_local_stop");
+	rule.work_limit = 32;
+	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		REQUIRE(emit.EmitCandidate(RuleConstantSnapshot(2, 42), context.memo.GetChildGroups(binding.expression)));
+		memo.InsertLogicalPlan(RuleConstant(3, 99));
+		for (idx_t i = 0; i < 1000; i++) {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return;
+			}
+		}
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	CHECK_THROWS_WITH(search.ApplyRule(expression, id), Catch::Contains("Memo changed during native rule matching"));
+	CHECK(memo.GetVersion() != version);
+	CHECK(search.GetCandidateRecords().empty());
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 1);
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(budget.TryConsumeWork(SearchWork::CONTEXT));
 }
 
 TEST_CASE("CBO local scopes release the shared budget after cancellation and native errors",

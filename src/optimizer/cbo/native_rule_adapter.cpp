@@ -381,10 +381,19 @@ static MemoMatchResult EnumerateCursorBindings(const Memo &memo, NativeBindingCu
 		}
 		auto version = memo.GetVersion();
 		auto count = memo.GetExpressionCount();
-		auto proceed = emit(binding);
-		if (memo.GetVersion() != version || memo.GetExpressionCount() != count) {
-			throw InternalException("Memo changed during native rule matching");
+		auto verify_memo = [&]() {
+			if (memo.GetVersion() != version || memo.GetExpressionCount() != count) {
+				throw InternalException("Memo changed during native rule matching");
+			}
+		};
+		bool proceed = false;
+		try {
+			proceed = emit(binding);
+		} catch (const SearchBudget::WorkLimitReached &) {
+			verify_memo();
+			throw;
 		}
+		verify_memo();
 		budget.CheckInterrupt();
 		if (budget.IsExhausted()) {
 			return MemoMatchResult::BUDGET_EXHAUSTED;
