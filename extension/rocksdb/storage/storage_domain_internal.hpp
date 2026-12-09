@@ -5,6 +5,7 @@
 #include "host_native_resources.hpp"
 #include "bitmap_namespace.hpp"
 #include "native_access.hpp"
+#include "group_descriptor.hpp"
 
 #include "duckdb/rocksdb/storage_domain.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
@@ -169,27 +170,18 @@ inline StorageTableInfo DecodeTable(std::string_view bytes) {
 	return result;
 }
 inline string EncodeRowGroup(const StorageRowGroupInfo &row_group) {
-	Require(row_group.row_group_id > 0 && row_group.row_group_id != UINT64_MAX && row_group.row_count != UINT64_MAX &&
+	Require(row_group.row_group_id > 0 && row_group.row_group_id < UINT32_MAX && row_group.row_count <= UINT32_MAX &&
 	            row_group.delta_rows_per_range > 0,
 	        "Invalid storage row_group coordinates");
-	string output("YHR1\0\3", 6);
-	UInt(output, row_group.row_group_id);
-	UInt(output, row_group.row_count);
-	UInt(output, row_group.delta_rows_per_range, 4);
-	UInt(output, row_group.sealed, 1);
-	UInt(output, row_group.bytes);
-	return output;
+	Require(row_group.pages.size() <= UINT32_MAX, "Original group page directory capacity exceeded");
+	return migration::codec::EncodeGroupDescriptor(row_group);
 }
-inline StorageRowGroupInfo DecodeRowGroup(std::string_view bytes) {
-	Reader reader(bytes);
-	reader.ReadHeader("YHR1", 3);
-	StorageRowGroupInfo result {reader.Get(8), reader.Get(8), uint32_t(reader.Get(4))};
-	const auto sealed = reader.Get(1);
-	Require(sealed <= 1, "Invalid rowgroup state");
-	result.sealed = sealed != 0;
-	result.bytes = reader.Get(8);
-	reader.End();
-	EncodeRowGroup(result);
+inline StorageRowGroupInfo DecodeRowGroup(std::string_view bytes, RowGroupId expected, uint32_t delta_rows) {
+	Require(expected > 0 && expected < UINT32_MAX, "Original group ID capacity exceeded");
+	auto decoded = migration::codec::DecodeGroup(rocksdb::Slice(bytes.data(), bytes.size()), uint32_t(expected));
+	Require(decoded.ok(), decoded.ok() ? "" : decoded.error().message.c_str());
+	auto result = std::move(decoded.value());
+	result.delta_rows_per_range = delta_rows;
 	return result;
 }
 
@@ -309,7 +301,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\6", 6);
+		string identity("YHC1\0\7", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -590,9 +582,14 @@ struct SnapshotCore {
 		}
 		const auto before = metadata.used;
 		try {
-			metadata.Take(256);
-			const auto row_group = DecodeRowGroup(
-			    domain->GetRequired(Reads(), RowGroupKey(domain->catalog, table_id, tablet, row_group_id)));
+			const auto bytes =
+			    domain->GetRequired(Reads(), RowGroupKey(domain->catalog, table_id, tablet, row_group_id));
+			metadata.Take(Add(256,
+			                  Add(bytes.size() * 2, (bytes.size() / 20) * sizeof(StoragePageEntry) * 6, metadata.bytes),
+			                  metadata.bytes));
+			const auto row_group = DecodeRowGroup(bytes, row_group_id, Policy(table_id, tablet).delta_page_rows);
+			const auto valid = migration::codec::ValidateGroup(table.definition.columns.size(), row_group);
+			Require(valid.ok(), valid.ok() ? "" : valid.error().message.c_str());
 			Require(row_group.row_group_id == row_group_id, "Storage row_group key mismatch");
 			const auto manifest = domain->Get(Reads(), ManifestKey(domain->catalog, table_id, tablet, row_group_id));
 			vector<BaseEntry> entries;

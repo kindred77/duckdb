@@ -1,0 +1,190 @@
+{
+  "date": "2026-12-09",
+  "status": "Original group directory slice verified on Windows; C2 Delta complete-page admission, physical page mapping and maintenance accounting and C3-C8 still active",
+  "base_commit": "3c6fc98183d3ba36904426ffbf1db6384844c26d",
+  "original_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "source_mapping": {
+    "group_descriptor.hpp": "column_page_codec.cpp EncodeGroupDescriptor/DecodeGroup/FindGroupPage; column_page_tablet.cpp ValidateGroup",
+    "storage_domain.hpp": "Original PageEntry fields and GroupDescriptor page_set_count/pages; existing adapter identity/count fields have checked uint32 wire bounds",
+    "storage_data.cpp": "Original StageAppend page-major/column-minor directory entries and page-set increment; approved external Base/Delta carriers"
+  },
+  "body_comparison": {
+    "EncodeGroupDescriptor": "Identical body after existing adapter group field name and schema column-count substitutions",
+    "DecodeGroup": "Identical body after existing adapter group field name and schema column-count substitutions",
+    "FindGroupPage": "Identical body after existing adapter group field name and schema column-count substitutions",
+    "ValidateGroup": "Identical body after existing adapter group field name and schema column-count substitutions"
+  },
+  "source_sha256_for_79": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "89ea06761a1b1727c336ffae407e49a6b854c6c40c41d30ab34baa8586b8da6d",
+    "extension/rocksdb/storage/storage_data.cpp": "7d90068f77a29aa2c14a6150bd6d6a335256509517b14c7bf9f92efe8f44c3e1",
+    "extension/rocksdb/storage/storage_domain.cpp": "4544b4f3af78591f2b020a79eebc54f50d5508596b7cd7519fbca881ab0c9580",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "3052a9a678472a60eabbf1d2b6154ee57ce5676ed37d1fc5ffeedb01cb14666d",
+    "test/rocksdb/test_delta_transaction.cpp": "ef8d991caca21bf94cc08b2919d9d649bab61606adc6a562aa64aa89d7cb5c37",
+    "test/rocksdb/test_domain_metadata.cpp": "ac9a43a22de357a2b43b2992655c67e55eb2cab30f21ec4ef52c122538a311eb",
+    "extension/rocksdb/storage/group_descriptor.hpp": "c04266045f42efbc1ab3b5fc3c399d4ea7f43830f5dda8fe1c67bbb4fe712567"
+  },
+  "binary_sha256_for_79": {
+    "duckdb.exe": "4e23538134563c14814ebbb017afea2d984ff4a1467cc6cf479a0237e615b22b",
+    "src/duckdb.dll": "d53cfa644620167730f5a3eb377ace99c8fed868db461230f94fbd0253d45b87",
+    "extension/rocksdb/rocksdb.duckdb_extension": "bb709d9f7cc6af2966bbc68819999288b79b05629a53bc6bf7b9fa854a9fb1bb",
+    "extension/test/test.duckdb_extension": "cd58cef60ed1584a039695b0719e9a4689dc43df3ed2f9580c9ea24f0526ecfb",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "a3667984468cadbccdc1a2cc9f7288f3334440672cb7db948db08486adb3b3e7"
+  },
+  "runs": {
+    "c2-directory-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_group_directory]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "40ed31023847d0b3b4d88c5ed334e14e16acd2b7a448a8686263b320d80e3dea"
+    },
+    "c2-directory-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_group_directory]",
+        "[rocks_original_tablet_policy]",
+        "[rocks_rowgroups]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "475a3530eaa335ff4587dc9449eb7ad6c925dc31ae786c3b769fce5cc38dfcab"
+    },
+    "c2-directory-boundaries": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_group_directory]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "8365042868f21610a8c35fd1b9cbb1123d7a5a47d9e1687ddf3a3f3f58f63119"
+    },
+    "c2-directory-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_group_directory]",
+        "[rocks_original_tablet_policy]",
+        "[rocks_rowgroups]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_catalog_format]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_namespace]",
+        "[rocks_wal_fault]",
+        "[rocks_base]",
+        "[rocks_base_admission]",
+        "[rocks_column_base]",
+        "[rocks_compaction]",
+        "[rocks_zero_projection]",
+        "[rocks_durability]",
+        "[rocks_drop_reclamation]",
+        "[rocks_reclamation]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "6a61004ccc491fa3a32d2c8b0a0fc77df93feec9d6ab73ab1dc88a70cfa5bf4f"
+    },
+    "c2-directory-red-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 8.030336800031364
+    },
+    "c2-directory-red-build-v2": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.27275160001591
+    },
+    "c2-directory-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 39.49476639996283
+    },
+    "c2-directory-boundaries-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 23.314795500133187
+    },
+    "c2-directory-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 39.89172949991189
+    },
+    "c2-directory-remote-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_group_directory]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "f6043eb401c753cb3a1193e848568d1504b623744a55086bbe33bdfab6f94d39"
+    },
+    "c2-directory-remote-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 69.02905380004086
+    }
+  },
+  "results": {
+    "red": "1 failed: 35-byte YHR1 summary instead of original 120-byte directory for two column page sets",
+    "green": "10 passed, 0 skipped before added corruption/admission boundaries",
+    "boundaries": "2 passed, 0 skipped, 1 second; Base/Delta golden wire/private view/reopen plus eight corruption/admission sections; no reservation leakage",
+    "final": "79 passed, 0 skipped, 15 seconds; declared consumers including DROP/reclamation and real dml/upsert/rowgroups SQL",
+    "build_note": "Initial test build failed to compile due to missing explicit NativeDeltaOptions constructor argument; corrected before RED execution"
+  },
+  "changes": [
+    "Real commits and snapshots use original 40-byte YHG1 v6 header and 20-byte PageEntry encoding; YHR1 codec removed",
+    "Validate canonical directory, row continuity, column alignment, group byte and row totals at append and snapshot load",
+    "Delta range size comes from persisted tablet policy, without duplicate per-group persisted field",
+    "Precharge directory decode/cache/copy/validation and private snapshot memory before allocations",
+    "Catalog v7 rejects older formats before native open and preserves files"
+  ],
+  "remaining": [
+    "Logical user-page directory does not certify physical compressed external Base page layout",
+    "Delta original 32-byte envelope plus portable positions plus original column page cap pending with C7 extra identity/lifecycle removal",
+    "Original fold/rewrite must rebuild page entries and group bytes: C2/C6 active",
+    "C3-C8 and isolated pending GC tablet ownership proof incomplete; no sanitizer/Linux/distributed execution"
+  ],
+  "remote_review": {
+    "merged": "52dc8666c036445d8d7432cdc49bbce6f2f305fa",
+    "changes": "CBO retains completed candidates at local binding limits; optimizer tests/docs only",
+    "overlap": "No storage or product policies changed",
+    "post_merge_result": "4 passed, 0 skipped, 27 seconds; original directory plus nonempty default/CBO filter and SQL scan; no repeat of 79"
+  },
+  "binary_sha256_for_remote_4": {
+    "duckdb.exe": "aed74e457832cbdf462404548b87862819fe7bc8bd68926890243e63b49d405c",
+    "src/duckdb.dll": "a13628e85391bfa49bb5a36bd89a8957408b94bcad4152ef30eaf779497ffcb8",
+    "extension/rocksdb/rocksdb.duckdb_extension": "8660e992151f77c123af71c08eebf2eee7f45d829e3c5e48ec720087a3d8ceb4",
+    "extension/test/test.duckdb_extension": "5efe8eaa6fb6834e544225ba197ce8fefca7f7d4571cc38c3435090c7aa1d360",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "72617624a9a9aa8d93327400a76f1b3b619b9474b8af0cf1a31b20093ad62788"
+  },
+  "obsolete_symbol_check": {
+    "command": "rg -n YHR1 extension/rocksdb",
+    "matches": 0
+  }
+}

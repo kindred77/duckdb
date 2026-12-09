@@ -10,13 +10,14 @@ namespace rocks_storage {
 namespace domain_detail {
 namespace {
 
-uint64_t OriginalPageBytes(const DataChunk &input, const TabletStoragePolicy &policy) {
+uint64_t OriginalPageBytes(const DataChunk &input, const TabletStoragePolicy &policy, vector<uint32_t> &sizes) {
 	Require(policy.page_max_bytes >= 64, "Original column page header exceeds page limit");
 	uint64_t bytes = 0;
 	for (idx_t column = 0; column < input.ColumnCount(); ++column) {
 		const auto page_bytes =
 		    64 + ColumnPageDecodedSize(input.data[column], 0, input.size(), policy.page_max_bytes - 64);
 		bytes = Add(bytes, page_bytes, UINT64_MAX);
+		sizes.push_back(uint32_t(page_bytes));
 	}
 	return bytes;
 }
@@ -274,7 +275,8 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 
 void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
                     MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
-                    std::span<const RowTarget> targets, InsertStorage storage) {
+                    std::span<const RowTarget> targets, InsertStorage storage, const TabletStoragePolicy &policy,
+                    std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0) {
 	transaction.CheckStatement();
 	auto &domain = *transaction.snapshot->domain;
 	Require(storage == InsertStorage::DELTA || (storage == InsertStorage::BASE && kind == MutationKind::INSERT),
@@ -282,7 +284,6 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
 	        "Invalid storage mutation kind");
 	const auto table = transaction.Table(table_id, true);
-	const auto policy = transaction.Policy(table_id, tablet, true);
 	auto row_group = transaction.RowGroup(table_id, tablet, group_id, true);
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
@@ -310,6 +311,10 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	if (count == 0) {
 		return;
 	}
+	transaction.Charge(
+	    Add(256, row_group.pages.size() * sizeof(StoragePageEntry) * 6, domain.options.max_transaction_bytes));
+	Require(kind != MutationKind::INSERT || row_group.page_set_count < UINT32_MAX,
+	        "Original group page-set capacity exceeded");
 	Require(count <= UINT32_MAX - 1 - transaction.next_operation, "Storage statement operation space exhausted");
 	const auto limit = domain.options.max_transaction_bytes;
 	idx_t primary_bytes = 0;
@@ -492,7 +497,19 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 		}
 	}
 	if (kind == MutationKind::INSERT) {
-		row_group.bytes = Add(row_group.bytes, OriginalPageBytes(input, policy), UINT64_MAX);
+		Require(append_page_bytes.size() == input.ColumnCount(), "Missing original append page sizes");
+		transaction.Charge(table.definition.columns.size() * sizeof(StoragePageEntry) * 6);
+		for (idx_t column = 0; column < table.definition.columns.size(); ++column) {
+			const auto found = std::find(columns.begin(), columns.end(), table.definition.columns[column].column_id);
+			Require(found != columns.end(), "Append page directory omitted a required column");
+			row_group.pages.push_back({uint32_t(column), row_group.page_set_count,
+			                           uint32_t(row_group.row_count - count), uint32_t(count),
+			                           append_page_bytes[found - columns.begin()]});
+		}
+		++row_group.page_set_count;
+		row_group.bytes = Add(row_group.bytes, append_bytes, UINT64_MAX);
+		const auto valid = migration::codec::ValidateGroup(table.definition.columns.size(), row_group);
+		Require(valid.ok(), valid.ok() ? "" : valid.error().message.c_str());
 		if (row_group.row_count >= policy.group_max_rows || row_group.bytes >= policy.group_max_bytes) {
 			row_group.sealed = true;
 		}
@@ -512,12 +529,14 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	Require(kind == MutationKind::INSERT ? targets.empty() : targets.size() == count, "Invalid mutation targets");
 	const auto policy = transaction.Policy(table, tablet, true);
 	uint64_t page_bytes = 0;
+	vector<uint32_t> page_sizes;
 	if (kind == MutationKind::INSERT && count) {
 		// Original page admission precedes compression and any range/group partitioning.
-		page_bytes = OriginalPageBytes(input, policy);
+		transaction.Charge(input.ColumnCount() * sizeof(uint32_t) * 4);
+		page_bytes = OriginalPageBytes(input, policy, page_sizes);
 	}
 	if (!count) {
-		StageGroupData(transaction, table, tablet, 1, kind, input, columns, targets, storage);
+		StageGroupData(transaction, table, tablet, 1, kind, input, columns, targets, storage, policy);
 		return;
 	}
 	idx_t offset = 0;
@@ -573,7 +592,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		}
 		StageGroupData(transaction, table, tablet, id, kind, selected, columns,
 		               kind == MutationKind::INSERT ? std::span<const RowTarget>() : targets.subspan(offset, length),
-		               storage);
+		               storage, policy, page_sizes, page_bytes);
 		offset += length;
 	}
 }

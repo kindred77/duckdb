@@ -7,6 +7,7 @@
 
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -63,12 +64,22 @@ public:
 	idx_t rows;
 };
 
+struct StoragePageEntry {
+	uint32_t column_id = 0;
+	uint32_t page_ordinal = 0;
+	uint32_t first_row_ordinal = 0;
+	uint32_t row_count = 0;
+	uint32_t page_bytes = 0;
+};
+
 struct StorageRowGroupInfo {
-	RowGroupId row_group_id;
-	idx_t row_count;
-	uint32_t delta_rows_per_range;
+	RowGroupId row_group_id = 0;
+	idx_t row_count = 0;
+	uint32_t delta_rows_per_range = 0;
 	bool sealed = false;
 	uint64_t bytes = 0;
+	uint32_t page_set_count = 0;
+	std::vector<StoragePageEntry> pages;
 };
 
 struct StorageReadMetrics {
