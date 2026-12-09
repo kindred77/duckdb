@@ -211,5 +211,40 @@
   "tool_failures": [
     "The first green build lacked the explicit FlatVector include; compile failure was corrected and is not a behavioral RED.",
     "Final probe build used forbidden DuckDB REQUIRE_THROWS_AS; replaced with existing ExceptionMatches and rebuilt before the actual cancellation RED."
-  ]
+  ],
+  "integration": {
+    "product_commit": "72deedbdf0b",
+    "remote_reviewed": "dc6a92ae351",
+    "merge_commit": "84853c17ff92f7db64e4cd27f0dd06b2ffce87dd",
+    "reviewed_scope": "Fixed CTE execution, Memo identity and producer/consumer statistics; optimizer headers/tests/docs only, no storage or developer-policy overlap.",
+    "storage_source_and_test_diff_from_product_empty": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 80.16641120007262
+    },
+    "supplemental_run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_lookup_columns],[rocks_lookup_columns_large],[rocks_lookup_bitmap_once],[rocks_lookup_cancel],[rocks_original_primary_schema],[rocks_filters],[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 13 passed, 0 skipped in 27s"
+      ]
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "43d49e8dd11a0c969ea02083cb35fc0a115d08d99695f952c17bd50d19d0676b",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "9b7c0fc406d4eaf44ec07d0453f6a463c3663c8e2fa2a05bada1ddc43aa45c8f",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "10c0edc479316a31727381cf86b9b47a67f2e917e2647b3b3985fc0a94c3a956"
+    },
+    "scope": "Supplement lookup/default large page/bitmap once/cancellation and physical PK schema, nonempty default/CBO filters and actual scan/upsert SQL. Prior 102 tests not repeated or summed; remote CTE C++ tests are not enabled in this storage build and are not claimed."
+  }
 }
