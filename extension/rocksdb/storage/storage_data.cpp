@@ -248,6 +248,16 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 	Require(result.identity.catalog_id == snapshot.domain->catalog && result.identity.table_id == table &&
 	            result.identity.encoded_primary_key == encoded_key && result.location.tablet_id == tablet,
 	        "Primary index namespace or identity mismatch");
+	const auto group = snapshot.RowGroup(table, tablet, result.location.row_group_id);
+	Reservation metadata(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
+	auto deleted = ReadDeleted(snapshot, nullptr, table, tablet, group, metadata);
+	Require(result.location.ordinal <= UINT32_MAX, "Primary ordinal exceeds original uint32 domain");
+	const std::array<uint32_t, 1> probe {uint32_t(result.location.ordinal)};
+	auto visible = deleted.ProbeVisible(probe);
+	Require(visible.ok(), "Primary index points outside its rowgroup");
+	if (!visible.value()[0]) {
+		return std::nullopt;
+	}
 	return result;
 }
 
@@ -315,6 +325,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 		vector<sel_t> selection;
 	};
 	std::map<uint64_t, Group> groups;
+	vector<uint32_t> delete_positions;
 	for (idx_t index = 0; index < count; ++index) {
 		RowTarget target;
 		if (kind == MutationKind::INSERT) {
@@ -350,6 +361,11 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 		        "Primary target exceeds the metadata read budget");
 		transaction.pending.primary.insert_or_assign(
 		    key, kind == MutationKind::DELETE ? std::nullopt : std::optional<RowTarget>(target));
+		if (kind == MutationKind::DELETE) {
+			Require(target.location.ordinal < UINT32_MAX, "Delete ordinal exceeds original uint32 domain");
+			delete_positions.push_back(uint32_t(target.location.ordinal));
+			continue;
+		}
 		auto &group = groups[target.location.ordinal / row_group.delta_rows_per_range];
 		group.positions.push_back({uint32_t(target.location.ordinal % row_group.delta_rows_per_range),
 		                           target.identity.incarnation, transaction.next_operation + uint32_t(index)});
@@ -358,6 +374,16 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	const auto piece = transaction.next_piece;
 	transaction.next_piece = NextOrdinal(transaction.next_piece);
 	transaction.next_operation += uint32_t(count);
+	if (kind == MutationKind::DELETE) {
+		Require(row_group.row_count <= UINT32_MAX, "Delete row bound exceeds original uint32 domain");
+		transaction.Charge(Add(1024, count * 16, limit));
+		migration::DeleteBitmap operand(BitmapGroup(group_id), uint32_t(row_group.row_count));
+		Require(operand.AddDeleted(delete_positions).ok(), "Invalid private delete bitmap positions");
+		auto encoded = migration::codec::EncodeDeleteBitmap(operand);
+		transaction.Charge(Add(256, encoded.size(), limit));
+		transaction.pending.deleted[{table_id, tablet, group_id}].push_back(
+		    make_shared_ptr<const string>(std::move(encoded)));
+	}
 	if (storage == InsertStorage::BASE) {
 		vector<BaseColumnSpec> specs {{0, LogicalType::VARCHAR}};
 		vector<LogicalType> types {LogicalType::VARCHAR};
@@ -424,14 +450,13 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			selection.set_index(index, group.selection[order[index]]);
 		}
 		auto emit = [&](uint32_t column, std::optional<ColumnPageView> page) {
-			DeltaKey key {
-			    {kind == MutationKind::DELETE ? KeyDomain::DELETE : KeyDomain::DELTA, domain.catalog, table_id, tablet},
-			    row_group.row_group_id,
-			    column,
-			    entry.first,
-			    1,
-			    transaction.statement_ordinal,
-			    piece};
+			DeltaKey key {{KeyDomain::DELTA, domain.catalog, table_id, tablet},
+			              row_group.row_group_id,
+			              column,
+			              entry.first,
+			              1,
+			              transaction.statement_ordinal,
+			              piece};
 			auto record =
 			    EncodeDeltaRecord(key, kind, positions, page, {row_group.delta_rows_per_range, row_group.row_count},
 			                      domain.manager.GetBufferAllocator(), domain.options.max_record_bytes);
@@ -620,6 +645,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		}
 	};
 	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
+	auto deleted = ReadDeleted(snapshot, overlay, table.table_id, tablet, row_group, metadata);
 	read_bases(snapshot.Bases(coordinate));
 	if (overlay) {
 		auto bases = overlay->bases.find(coordinate);
@@ -629,8 +655,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	}
 	for (idx_t range = first / row_group.delta_rows_per_range;
 	     count && range <= (first + count - 1) / row_group.delta_rows_per_range; ++range) {
-		for (auto domain : {KeyDomain::DELTA, KeyDomain::DELETE}) {
-			VisitRange(snapshot, overlay, table, tablet, row_group, 0, range, domain, metrics,
+		{
+			VisitRange(snapshot, overlay, table, tablet, row_group, 0, range, KeyDomain::DELTA, metrics,
 			           [&](const DeltaKey &key, const DeltaRecordView &record, bool private_record) {
 				           for (idx_t index = 0; index < record.Count(); ++index) {
 					           const auto position = record.Position(index);
@@ -641,7 +667,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					           auto &life = lives[ordinal - first];
 					           const auto order = RecordOrder(key, position, private_record);
 					           if (order > life.order) {
-						           life = {record.Kind() == MutationKind::INSERT, position.incarnation, order};
+						           life = {true, position.incarnation, order};
 					           }
 				           }
 			           });
@@ -692,6 +718,16 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				           }
 			           });
 			deferred.Finish(scatter);
+		}
+	}
+	auto visible = deleted.SelectVisible(uint32_t(first), uint32_t(count));
+	Require(visible.ok(), "Invalid bitmap visibility range");
+	idx_t next_visible = 0;
+	for (idx_t index = 0; index < count; ++index) {
+		if (next_visible < visible.value().size() && visible.value()[next_visible] == index) {
+			++next_visible;
+		} else {
+			lives[index].active = false;
 		}
 	}
 	SelectionVector active(count);
@@ -763,7 +799,8 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 	auto &domain = *snapshot.domain;
 	auto pure = [](const MetadataChanges &changes) {
 		return changes.tables.empty() && changes.row_groups.empty() && changes.catalog.empty() &&
-		       changes.catalog_names.empty() && changes.deltas.empty() && changes.primary.empty();
+		       changes.catalog_names.empty() && changes.deltas.empty() && changes.primary.empty() &&
+		       changes.deleted.empty() && changes.tablet_policies.empty();
 	};
 	Require(pure(transaction.finished) && pure(transaction.pending), "Compaction cannot mix with user writes");
 	const auto table = snapshot.Table(table_id);
@@ -806,7 +843,6 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 		}
 	};
 	collect(0, KeyDomain::DELTA);
-	collect(0, KeyDomain::DELETE);
 	for (auto id : ids) {
 		collect(id, KeyDomain::DELTA);
 	}

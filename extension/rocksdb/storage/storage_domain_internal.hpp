@@ -3,6 +3,7 @@
 #include "../io/native_environment.hpp"
 #include "storage_reservation.hpp"
 #include "host_native_resources.hpp"
+#include "bitmap_namespace.hpp"
 
 #include "duckdb/rocksdb/storage_domain.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
@@ -297,7 +298,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\4", 6);
+		string identity("YHC1\0\5", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -333,6 +334,7 @@ struct DomainCore {
 		native.compression = rocksdb::kLZ4Compression;
 		native_resources->ConfigureDatabase(native);
 		native_resources->ConfigureColumnFamily(native);
+		native.merge_operator = std::make_shared<CatalogBitmapMerge>(catalog, native_resources);
 		env = DurableNativeEnvironment(fs, std::shared_ptr<rocksdb::Env>(native_resources, native.env));
 		native.env = env.get();
 		const auto delta_path = fs.JoinPath(this->root, "delta");
@@ -617,6 +619,7 @@ struct MetadataChanges {
 	bool schema_changed = false;
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
 	std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
+	std::map<std::pair<TableId, TabletId>, BitmapMergePolicy> tablet_policies;
 	std::map<ObjectId, std::optional<string>> catalog;
 	std::map<string, std::optional<ObjectId>> catalog_names;
 	struct Delta {
@@ -624,13 +627,14 @@ struct MetadataChanges {
 		EncodedDeltaRecord record;
 	};
 	std::map<string, shared_ptr<const Delta>> deltas;
+	std::map<RowGroupCoordinate, vector<shared_ptr<const string>>> deleted;
 	std::map<string, std::optional<RowTarget>> primary;
 	std::set<string> statement_targets;
 	std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
 	std::map<RowGroupCoordinate, Compaction> compactions;
 	bool Empty() const {
 		return tables.empty() && row_groups.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
-		       primary.empty() && bases.empty() && compactions.empty();
+		       primary.empty() && bases.empty() && compactions.empty() && deleted.empty() && tablet_policies.empty();
 	}
 	void Merge(MetadataChanges &other) {
 		schema_changed = schema_changed || other.schema_changed;
@@ -639,6 +643,9 @@ struct MetadataChanges {
 		}
 		for (auto &entry : other.row_groups) {
 			row_groups.insert_or_assign(entry.first, entry.second);
+		}
+		for (auto &entry : other.tablet_policies) {
+			tablet_policies.insert_or_assign(entry.first, entry.second);
 		}
 		for (auto &entry : other.catalog) {
 			catalog.insert_or_assign(entry.first, std::move(entry.second));
@@ -651,6 +658,12 @@ struct MetadataChanges {
 		}
 		for (auto &entry : other.primary) {
 			primary.insert_or_assign(entry.first, std::move(entry.second));
+		}
+		for (auto &entry : other.deleted) {
+			auto &target = deleted[entry.first];
+			for (auto &operand : entry.second) {
+				target.push_back(std::move(operand));
+			}
 		}
 		for (auto &entry : other.bases) {
 			auto &target = bases[entry.first];
@@ -759,6 +772,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               bool physical = false);
 void StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
                          idx_t first, idx_t count, std::span<const uint32_t> columns);
+
+migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
+                                    TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,
+                                    bool persisted = true);
 
 } // namespace domain_detail
 } // namespace rocks_storage

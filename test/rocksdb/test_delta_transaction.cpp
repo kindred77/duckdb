@@ -2,12 +2,150 @@
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../extension/rocksdb/storage/reclamation.hpp"
+#include "../../extension/rocksdb/storage/bitmap_codec.h"
 
 #include <chrono>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Bitmap consumers reject corrupt persisted values before exposing rows and remain scoped",
+          "[rocks_delete_bitmap_consumer]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("bitmap-corrupt-consumer");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain, true);
+	}
+	StorageOptions options;
+	options.max_metadata_bytes = 1024;
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	migration::DeleteBitmap bad(2, 8192);
+	SECTION("wrong group envelope") {
+	}
+	SECTION("row outside the consumer bound") {
+		bad = migration::DeleteBitmap(1, 8192);
+		const std::array<uint32_t, 1> positions {2};
+		REQUIRE(bad.AddDeleted(positions).ok());
+	}
+	SECTION("encoded input exceeds the request budget") {
+		bad = migration::DeleteBitmap(1, 8192);
+		vector<uint32_t> positions;
+		for (uint32_t row = 0; row < 8192; row += 2) {
+			positions.push_back(row);
+		}
+		REQUIRE(bad.AddDeleted(positions).ok());
+	}
+	const auto encoded = migration::codec::EncodeDeleteBitmap(bad);
+	REQUIRE(core->db->Put({}, BitmapKey(1, table, 1, 1), encoded).ok());
+	SnapshotCore snapshot(core);
+	const auto baseline = manager.GetUsedMemory();
+	{
+		Reservation retained(manager, 1024);
+		REQUIRE_THROWS(ReadDeleted(snapshot, nullptr, table, 1, {1, 2, 2048}, retained));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	{
+		Reservation retained(manager, 1024);
+		auto untouched = ReadDeleted(snapshot, nullptr, table, 2, {1, 2, 2048}, retained);
+		REQUIRE(untouched.cardinality() == 0);
+	}
+}
+
+TEST_CASE("Committed deletes persist the original bitmap and merge debt in the catalog atomic domain",
+          "[rocks_delete_bitmap_consumer]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-delete-consumer");
+	StorageOptions options;
+	options.bitmap_merge_max_operands = 1;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{10, 100}, {20, 200}, {30, 300}, {40, 400}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		auto before = domain.CaptureSnapshot();
+		auto rows = before->Read(table, 1, 1, 0, 4, BOTH, true);
+		const std::array<RowTarget, 2> targets {rows.targets[1], rows.targets[2]};
+		auto remove = domain.Begin();
+		remove->BeginStatement();
+		DataChunk empty;
+		remove->Stage(table, 1, MutationKind::DELETE, empty, {}, targets);
+		remove->FinishStatement();
+		REQUIRE(remove->Read(table, 1, 1, 0, 4, BOTH).data.size() == 2);
+		REQUIRE(before->Read(table, 1, 1, 0, 4, BOTH).data.size() == 4);
+		REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+		REQUIRE(before->Read(table, 1, 1, 0, 4, BOTH).data.size() == 4);
+	}
+	using namespace domain_detail;
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto prefix = EncodeNamespace({KeyDomain::DELETE, 1, table, 1});
+	std::string bytes;
+	const auto status = core->db->Get({}, prefix + migration::codec::DeleteBitmapKey(1), &bytes);
+	REQUIRE(status.ok());
+	auto bitmap = migration::codec::DecodeDeleteBitmap(bytes, 1, 4);
+	REQUIRE(bitmap.ok());
+	REQUIRE(bitmap.value().cardinality() == 2);
+	REQUIRE(bitmap.value().Contains(1));
+	REQUIRE(bitmap.value().Contains(2));
+	REQUIRE(core->db->Get({}, prefix + migration::codec::MergeDebtKey(1), &bytes).ok());
+	auto debt = migration::codec::DecodeMergeDebt(bytes, 1);
+	REQUIRE(debt.ok());
+	REQUIRE(debt.value().chain_inputs == 1);
+	const auto bounds = NamespaceRange({KeyDomain::DELETE, 1, table, 1});
+	std::unique_ptr<rocksdb::Iterator> iterator(core->db->NewIterator({}));
+	idx_t records = 0;
+	for (iterator->Seek(bounds.lower); iterator->Valid() && iterator->key().ToStringView() < bounds.upper;
+	     iterator->Next()) {
+		++records;
+	}
+	REQUIRE(iterator->status().ok());
+	REQUIRE(records == 2);
+	iterator.reset();
+	core.reset();
+	for (idx_t phase = 0; phase < 2; ++phase) {
+		{
+			StorageDomain domain(fs, manager, root, 1);
+			auto remove = domain.Begin();
+			auto before = domain.CaptureSnapshot();
+			const auto target = before->Lookup(table, 1, EncodePrimaryKey(int64_t(phase ? 40 : 10)));
+			REQUIRE(target);
+			remove->BeginStatement();
+			DataChunk empty;
+			const std::array<RowTarget, 1> selected {*target};
+			remove->Stage(table, 1, MutationKind::DELETE, empty, {}, selected);
+			remove->FinishStatement();
+			StorageSnapshot fixed(*remove);
+			REQUIRE(fixed.Read(table, 1, 1, 0, 4, BOTH).data.size() == 1 - phase);
+			REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+			REQUIRE(before->Read(table, 1, 1, 0, 4, BOTH).data.size() == 2 - phase);
+			REQUIRE(fixed.Read(table, 1, 1, 0, 4, BOTH).data.size() == 1 - phase);
+		}
+		core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+		REQUIRE(core->db->Get({}, prefix + migration::codec::DeleteBitmapKey(1), &bytes).ok());
+		bitmap = migration::codec::DecodeDeleteBitmap(bytes, 1, 4);
+		REQUIRE(bitmap.ok());
+		REQUIRE(bitmap.value().cardinality() == 3 + phase);
+		REQUIRE(core->db->Get({}, prefix + migration::codec::MergeDebtKey(1), &bytes).ok());
+		debt = migration::codec::DecodeMergeDebt(bytes, 1);
+		REQUIRE(debt.ok());
+		REQUIRE(debt.value().operands == (phase ? 0 : 1));
+		REQUIRE(debt.value().chain_inputs == (phase ? 1 : 2));
+		core.reset();
+	}
+}
 
 TEST_CASE("Full rowgroups seal and new inserts use independent ordinal spaces", "[rocks_rowgroups]") {
 	InsertStorage storage = InsertStorage::DELTA;

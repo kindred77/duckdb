@@ -27,6 +27,10 @@ public:
 		ReserveRecord(key.size(), 0);
 		Check(Delete(key));
 	}
+	void MergeRecord(const string &key, std::string_view value) {
+		ReserveRecord(key.size(), value.size());
+		Check(Merge(key, rocksdb::Slice(value.data(), value.size())));
+	}
 	void DeleteRangeRecords(const KeyRange &range) {
 		ReserveRecord(range.lower.size(), range.upper.size());
 		Check(DeleteRange(range.lower, range.upper));
@@ -47,6 +51,9 @@ public:
 			}
 			rocksdb::Status DeleteCF(uint32_t cf, const rocksdb::Slice &key) override {
 				return Visit(cf, key, {});
+			}
+			rocksdb::Status MergeCF(uint32_t cf, const rocksdb::Slice &key, const rocksdb::Slice &value) override {
+				return Visit(cf, key, value);
 			}
 			rocksdb::Status DeleteRangeCF(uint32_t cf, const rocksdb::Slice &begin,
 			                              const rocksdb::Slice &end) override {
@@ -174,6 +181,12 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		    RowGroupKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
 		    EncodeRowGroup(entry.second));
 	}
+	for (const auto &entry : core.finished.tablet_policies) {
+		if (!core.IsDropped(entry.first.first)) {
+			batch.PutRecord(Key(KeyDomain::TABLET_METADATA, domain.catalog, entry.first.first, entry.first.second),
+			                EncodeBitmapMergePolicy(entry.second));
+		}
+	}
 	for (const auto &entry : core.finished.catalog) {
 		const auto key = TaggedKey(KeyDomain::CATALOG, domain.catalog, 'C', entry.first);
 		if (entry.second) {
@@ -193,6 +206,64 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 	for (const auto &entry : core.finished.deltas) {
 		batch.PutRecord(entry.first, entry.second->record.View());
 		batch.AddStamp(true, 51, PublicationField::COMMIT);
+	}
+	for (const auto &entry : core.finished.deleted) {
+		using namespace migration;
+		const auto table = std::get<0>(entry.first);
+		const auto tablet = std::get<1>(entry.first);
+		const auto group_id = BitmapGroup(std::get<2>(entry.first));
+		if (core.IsDropped(table)) {
+			continue;
+		}
+		const auto group = core.RowGroup(table, tablet, group_id);
+		Reservation bitmap_metadata(domain.manager, domain.options.max_metadata_bytes);
+		auto current = ReadDeleted(*core.snapshot, &core.finished, table, tablet, group, bitmap_metadata);
+		auto operand = ReadDeleted(*core.snapshot, &core.finished, table, tablet, group, bitmap_metadata, false);
+		const auto portable_bytes =
+		    Add(current.PortableSizeUpperBound(), operand.PortableSizeUpperBound(), bitmap_metadata.bytes);
+		bitmap_metadata.Take(Add(bitmap_metadata.used * 2, portable_bytes * 2, bitmap_metadata.bytes));
+		auto encoded = codec::EncodeDeleteBitmap(operand);
+		codec::MergeDebt debt;
+		const auto bytes = domain.Get(core.snapshot->Reads(), BitmapKey(domain.catalog, table, tablet, group_id, true));
+		if (bytes) {
+			auto decoded = codec::DecodeMergeDebt(*bytes, group_id);
+			Require(decoded.ok(), "Invalid persisted bitmap merge debt");
+			debt = decoded.value();
+		}
+		const auto private_policy = core.finished.tablet_policies.find({table, tablet});
+		const auto policy =
+		    private_policy != core.finished.tablet_policies.end()
+		        ? private_policy->second
+		        : DecodeBitmapMergePolicy(domain.GetRequired(
+		              core.snapshot->Reads(), Key(KeyDomain::TABLET_METADATA, domain.catalog, table, tablet)));
+		auto next = debt;
+		auto operand_usage =
+		    InspectPositionSet(std::string_view(encoded.data() + 16, encoded.size() - 16), uint32_t(group.row_count));
+		Require(operand_usage.ok() || operand_usage.error().code == ErrorCode::kCapacityExceeded,
+		        "Invalid delete bitmap operand");
+		const bool chain_fits = operand_usage.ok() && debt.chain_inputs != 0 &&
+		                        AddPositionSetChainInput(next.chain_usage, next.chain_bytes, next.chain_inputs,
+		                                                 operand_usage.value(), encoded.size()) &&
+		                        CanPersistPositionSetChain(next.chain_usage, next.chain_bytes, next.chain_inputs);
+		if (!chain_fits || debt.operands >= policy.max_operands || encoded.size() > policy.max_bytes ||
+		    debt.bytes > policy.max_bytes - encoded.size()) {
+			auto baseline = codec::EncodeDeleteBitmap(current);
+			auto usage = InspectPositionSet(std::string_view(baseline.data() + 16, baseline.size() - 16),
+			                                uint32_t(group.row_count));
+			Require(usage.ok(), "Delete bitmap baseline exceeds original capability");
+			batch.PutRecord(BitmapKey(domain.catalog, table, tablet, group_id), baseline);
+			debt = {};
+			debt.chain_inputs = 1;
+			debt.chain_bytes = baseline.size();
+			debt.chain_usage = usage.value();
+		} else {
+			batch.MergeRecord(BitmapKey(domain.catalog, table, tablet, group_id), encoded);
+			debt = next;
+			++debt.operands;
+			debt.bytes += encoded.size();
+		}
+		batch.PutRecord(BitmapKey(domain.catalog, table, tablet, group_id, true),
+		                codec::EncodeMergeDebt(group_id, debt));
 	}
 	for (const auto &entry : core.finished.primary) {
 		if (entry.second) {

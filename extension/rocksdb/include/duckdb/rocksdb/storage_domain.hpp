@@ -22,6 +22,9 @@ struct StorageOptions {
 	uint32_t delta_rows_per_range = STANDARD_VECTOR_SIZE;
 	idx_t rowgroup_max_rows = 65536;
 	uint32_t id_reservation_size = 1024;
+	// Creation defaults; each tablet retains its persisted merge policy on reopen.
+	uint32_t bitmap_merge_max_operands = 32;
+	uint64_t bitmap_merge_max_bytes = 65536;
 	// Disable to restore eager decoding for controlled comparisons or rollback.
 	bool delta_defer_overwrites = true;
 	BaseFileOptions base;

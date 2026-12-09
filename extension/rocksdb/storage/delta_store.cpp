@@ -34,16 +34,13 @@ void PositionValid(const DeltaPosition &position, uint64_t range_rows) {
 
 void ValueContract(const DeltaKey &key, MutationKind kind, uint32_t count, const std::optional<ColumnPageView> &values,
                    idx_t limit) {
-	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
-	        "Unknown Delta mutation kind");
-	Require((kind == MutationKind::DELETE) == (key.name_space.domain == KeyDomain::DELETE),
-	        "Delta operation/domain mismatch");
+	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE, "Unknown Delta mutation kind");
+	Require(key.name_space.domain == KeyDomain::DELTA, "Delta operation/domain mismatch");
 	if (key.column_id == 0) {
-		Require((kind == MutationKind::INSERT || kind == MutationKind::DELETE) && !values,
-		        "System Delta records must contain only insert/delete identities");
+		Require(kind == MutationKind::INSERT && !values, "System Delta records must contain only insert identities");
 		return;
 	}
-	Require(kind != MutationKind::DELETE && values.has_value(), "User Delta column requires values");
+	Require(values.has_value(), "User Delta column requires values");
 	const auto &page = *values;
 	StorageLogicalType(page.physical_type);
 	Require(page.row_count == count && page.encoding == (page.physical_type == 4 ? 2 : 1) && page.compression <= 1 &&

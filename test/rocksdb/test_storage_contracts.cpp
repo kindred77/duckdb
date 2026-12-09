@@ -135,7 +135,7 @@ TEST_CASE("Rocks Delta range reads enumerate column batches with ordered commits
 	key.name_space.domain = KeyDomain::DELETE;
 	REQUIRE_THROWS_AS(EncodeDeltaKey(key), std::invalid_argument);
 	key.column_id = 0;
-	REQUIRE(DecodeDeltaKey(EncodeDeltaKey(key)) == key);
+	REQUIRE_THROWS_AS(EncodeDeltaKey(key), std::invalid_argument);
 }
 
 TEST_CASE("Rocks descriptors are portable values and Base objects have canonical relative locators",

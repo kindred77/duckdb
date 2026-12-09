@@ -3,11 +3,33 @@
 #include "../../extension/rocksdb/storage/host_native_resources.hpp"
 #include "../../extension/rocksdb/storage/bitmap_codec.h"
 #include "../../extension/rocksdb/storage/bitmap_merge.h"
+#include "../../extension/rocksdb/storage/bitmap_namespace.hpp"
 #include "duckdb/main/config.hpp"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::migration;
+
+TEST_CASE("Catalog bitmap merge adapts only valid owned namespaces and preserves original values",
+          "[rocks_bitmap_namespace]") {
+	DeleteBitmap bitmap(7, 10);
+	const std::array<uint32_t, 1> positions {3};
+	REQUIRE(bitmap.AddDeleted(positions).ok());
+	const auto encoded = codec::EncodeDeleteBitmap(bitmap);
+	const std::deque<rocksdb::Slice> operands {encoded};
+	domain_detail::CatalogBitmapMerge merger(1, {});
+	std::string output = "unchanged";
+	REQUIRE(merger.PartialMergeMulti(domain_detail::BitmapKey(1, 2, 3, 7), operands, &output, nullptr));
+	REQUIRE(codec::DecodeDeleteBitmap(output, 7, 10).ok());
+	for (const auto &key : {domain_detail::BitmapKey(2, 2, 3, 7), domain_detail::BitmapKey(1, 2, 3, 8),
+	                        domain_detail::BitmapKey(1, 2, 3, 7, true), std::string("Vshort"),
+	                        EncodeNamespace({KeyDomain::DELTA, 1, 2, 3}) + codec::DeleteBitmapKey(7)}) {
+		output = "unchanged";
+		REQUIRE_FALSE(merger.PartialMergeMulti(key, operands, &output, nullptr));
+		REQUIRE(output == "unchanged");
+	}
+	REQUIRE_THROWS(domain_detail::BitmapKey(1, 2, 3, uint64_t(UINT32_MAX) + 1));
+}
 
 TEST_CASE("Original native admission owns one host provision and bounded child write leases",
           "[rocks_native_resources_migration]") {
