@@ -877,7 +877,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical = false, std::optional<std::span<const uint32_t>> selection = std::nullopt,
               const std::function<void(idx_t, idx_t)> &charge_delta = {}, bool selection_visible = false,
-              optional_ptr<vector<uint32_t>> ordinals = nullptr, bool page_admitted = false);
+              bool page_admitted = false);
 idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
                               std::span<const uint32_t> columns, bool include_targets);
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
@@ -891,7 +891,8 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table,
 
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
                                     TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,
-                                    bool persisted = true, const MetadataChanges *pending = nullptr);
+                                    bool persisted = true, const MetadataChanges *pending = nullptr,
+                                    const std::function<void(idx_t)> &charge_input = {});
 
 } // namespace domain_detail
 } // namespace rocks_storage

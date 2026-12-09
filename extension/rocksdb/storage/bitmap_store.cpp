@@ -4,7 +4,8 @@ namespace duckdb::rocks_storage::domain_detail {
 
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
                                     TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,
-                                    bool persisted, const MetadataChanges *pending) {
+                                    bool persisted, const MetadataChanges *pending,
+                                    const std::function<void(idx_t)> &charge_input) {
 	using namespace migration;
 	const auto id = BitmapGroup(group.row_group_id);
 	Require(group.row_count <= UINT32_MAX, "Bitmap row bound exceeds original uint32 domain");
@@ -39,6 +40,9 @@ migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const Metadata
 		Require(usage.ok() && AddPositionSetChainInput(aggregate, bytes, count, usage.value(), value.size()),
 		        "Delete bitmap union exceeds original resource capability");
 	});
+	if (charge_input) {
+		charge_input(bytes);
+	}
 	// Encoded input, decoded operands, union copies and returned bitmap remain admitted together.
 	Require(bytes <= limit / 2 && aggregate.decoded_bytes <= limit / 3, "Delete bitmap read exceeds metadata budget");
 	scratch.Take(Add(bytes * 2, aggregate.decoded_bytes * 3, limit));

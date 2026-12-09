@@ -825,8 +825,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
               bool physical, std::optional<std::span<const uint32_t>> selection,
-              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible,
-              optional_ptr<vector<uint32_t>> ordinals, bool page_admitted) {
+              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted) {
 	const auto &options = snapshot.domain->options;
 	const auto policy = ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
@@ -1073,12 +1072,6 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		FlatVector::SetSize(destination, selected);
 	}
 	output.data.SetChildCardinality(selected);
-	if (ordinals) {
-		ordinals->reserve(selected);
-		for (idx_t row = 0; row < selected; ++row) {
-			ordinals->push_back(uint32_t(ordinal_at(active.get_index(row))));
-		}
-	}
 	output.metrics = metrics;
 }
 

@@ -48,10 +48,30 @@ TEST_CASE("Original column cursor shares full and staged traversal across groups
 	}
 	REQUIRE(seen == vector<int64_t>({1, 3, 4, 5, 6}));
 	REQUIRE_FALSE(full->Next());
+	{
+		ScanReadPlan packed;
+		packed.output_columns = {1};
+		packed.early_columns = {1};
+		packed.batch_rows = 2;
+		auto cursor = view->OpenColumnScan(table, 1, packed);
+		auto first = cursor->NextCandidates();
+		REQUIRE(first);
+		REQUIRE(first->early.data.size() == 2);
+		REQUIRE(first->early.data.GetValue(0, 0).GetValue<int64_t>() == 1);
+		REQUIRE(first->early.data.GetValue(0, 1).GetValue<int64_t>() == 3);
+		REQUIRE(vector<uint32_t>(first->row_ordinals.begin(), first->row_ordinals.end()) == vector<uint32_t>({0, 2}));
+		cursor->ReadSelected(first->token, {});
+		auto second = cursor->NextCandidates();
+		REQUIRE(second);
+		REQUIRE(second->token.group_id != first->token.group_id);
+		REQUIRE(second->early.data.size() == 2);
+		REQUIRE(second->early.data.GetValue(0, 0).GetValue<int64_t>() == 4);
+		REQUIRE(second->early.data.GetValue(0, 1).GetValue<int64_t>() == 5);
+	}
 	ScanReadPlan plan;
 	plan.output_columns = {2, 1};
 	plan.early_columns = {1};
-	plan.batch_rows = 2;
+	plan.batch_rows = 1;
 	auto cursor = view->OpenColumnScan(table, 1, plan);
 	REQUIRE(cursor->projection() == vector<uint32_t>({2}));
 	auto first = cursor->NextCandidates();
@@ -61,7 +81,20 @@ TEST_CASE("Original column cursor shares full and staged traversal across groups
 	REQUIRE(first->early.data.GetValue(0, 0).GetValue<int64_t>() == 1);
 	auto empty_selection = cursor->ReadSelected(first->token, {});
 	REQUIRE(empty_selection.data.size() == 0);
-	auto third_candidate = cursor->NextCandidates();
+	auto third_candidate = [&]() {
+		const auto previous = rocksdb::GetPerfLevel();
+		struct Restore {
+			rocksdb::PerfLevel level;
+			~Restore() {
+				rocksdb::SetPerfLevel(level);
+			}
+		} restore {previous};
+		rocksdb::SetPerfLevel(rocksdb::kEnableCount);
+		rocksdb::get_perf_context()->Reset();
+		auto result = cursor->NextCandidates();
+		REQUIRE(rocksdb::get_perf_context()->get_read_bytes == 0);
+		return result;
+	}();
 	REQUIRE(third_candidate);
 	const std::array<uint32_t, 1> two {2}, one {1};
 	auto third_result = cursor->ReadSelected(third_candidate->token, two);
@@ -70,8 +103,12 @@ TEST_CASE("Original column cursor shares full and staged traversal across groups
 	auto next_group = cursor->NextCandidates();
 	REQUIRE(next_group);
 	REQUIRE(next_group->token.group_id != third_candidate->token.group_id);
-	REQUIRE(next_group->early.data.size() == 2);
-	auto fifth_result = cursor->ReadSelected(next_group->token, one);
+	REQUIRE(next_group->early.data.size() == 1);
+	REQUIRE(next_group->early.data.GetValue(0, 0).GetValue<int64_t>() == 4);
+	cursor->ReadSelected(next_group->token, {});
+	auto fifth = cursor->NextCandidates();
+	REQUIRE(fifth);
+	auto fifth_result = cursor->ReadSelected(fifth->token, one);
 	REQUIRE(fifth_result.data.GetValue(0, 0).GetValue<int64_t>() == 50);
 	REQUIRE(fifth_result.data.GetValue(1, 0).GetValue<int64_t>() == 5);
 	auto last = cursor->NextCandidates();
@@ -405,4 +442,81 @@ TEST_CASE("Original cursor owns a frozen private publication through later write
 	REQUIRE(result.data.GetValue(0, 0).GetValue<int64_t>() == 10);
 	auto published = domain.CaptureSnapshot()->OpenColumnScan(table, 1);
 	REQUIRE_FALSE(published->Next());
+}
+
+TEST_CASE("Original scan pages decode one immutable Delta once across output batches", "[rocks_scan_page_cache]") {
+	bool staged = false;
+	SECTION("ordinary full page") {
+	}
+	SECTION("staged early page") {
+		staged = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.page_rows = 16;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(staged ? "late-page-reuse" : "full-page-reuse"), 1, options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 256);
+	{
+		auto keys = FlatVector::Writer<int64_t>(rows.data[0], 256);
+		auto values = FlatVector::Writer<int64_t>(rows.data[1], 256);
+		for (int64_t id = 1; id <= 256; ++id) {
+			keys.WriteValue(id);
+			values.WriteValue(id * 10);
+		}
+	}
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto update = domain.Begin();
+	vector<RowTarget> targets;
+	for (int64_t id = 1; id <= 256; ++id) {
+		targets.push_back(*update->Lookup(table, 1, EncodePrimaryKey(id)));
+	}
+	update->BeginStatement();
+	DataChunk changed;
+	changed.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 256);
+	{
+		auto values = FlatVector::Writer<int64_t>(changed.data[0], 256);
+		for (int64_t id = 1; id <= 256; ++id) {
+			values.WriteValue(id * 100);
+		}
+	}
+	update->Stage(table, 1, MutationKind::UPDATE, changed, VALUE_ONLY, targets);
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto snapshot = domain.CaptureSnapshot();
+	ScanReadPlan plan;
+	plan.output_columns = {2};
+	plan.early_columns = {2};
+	plan.batch_rows = staged ? 8 : 1;
+	auto cursor = snapshot->OpenColumnScan(table, 1, plan);
+	idx_t rows_seen = 0, decoded = 0, gets = 0;
+	if (staged) {
+		while (auto candidate = cursor->NextCandidates()) {
+			const std::array<uint32_t, 1> selected {candidate->row_ordinals[0]};
+			auto batch = cursor->ReadSelected(candidate->token, selected);
+			REQUIRE(batch.data.GetValue(0, 0).GetValue<int64_t>() == int64_t(selected[0] + 1) * 100);
+			decoded += candidate->early.metrics.delta_decoded_pages;
+			gets += candidate->early.metrics.delta_ranges;
+			REQUIRE(batch.metrics.delta_decoded_pages == 0);
+			REQUIRE(batch.metrics.delta_ranges == 0);
+			++rows_seen;
+		}
+		REQUIRE(rows_seen == 32);
+	} else {
+		while (auto batch = cursor->Next()) {
+			REQUIRE(batch->data.GetValue(0, 0).GetValue<int64_t>() == int64_t(++rows_seen) * 100);
+			decoded += batch->metrics.delta_decoded_pages;
+			gets += batch->metrics.delta_ranges;
+		}
+		REQUIRE(rows_seen == 256);
+	}
+	REQUIRE(decoded == 1);
+	REQUIRE(gets == 1);
 }
