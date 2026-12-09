@@ -237,12 +237,26 @@ TEST_CASE("Base projection skips other column payloads and failed late columns p
 	}
 	FlipByte(fs, path, page_offset);
 	DataChunk output;
+	bool selected = false;
+	SECTION("range") {
+	}
+	SECTION("selected") {
+		selected = true;
+	}
+	auto read = [&](BaseSegmentReader &reader) {
+		const std::array<uint32_t, 3> probes {0, 1, 2};
+		if (selected) {
+			reader.ReadSelected(probes, output);
+		} else {
+			reader.ReadRange(0, 3, output);
+		}
+	};
 	BaseSegmentReader projected(fs, manager, root, prepared.Reference(), {7, 3}, {{1, LogicalType::BIGINT}}, options);
-	projected.ReadRange(0, 3, output);
+	read(projected);
 	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
 	BaseSegmentReader all(fs, manager, root, prepared.Reference(), {7, 3}, Columns(), options);
 	const auto metrics = all.Metrics();
-	REQUIRE_THROWS(all.ReadRange(0, 3, output));
+	REQUIRE_THROWS(read(all));
 	REQUIRE(output.ColumnCount() == 1);
 	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
 	REQUIRE(all.Metrics().payload_bytes == metrics.payload_bytes);
@@ -250,7 +264,7 @@ TEST_CASE("Base projection skips other column payloads and failed late columns p
 	FlipByte(fs, path, column_directory);
 	BaseSegmentReader still_projected(fs, manager, root, prepared.Reference(), {7, 3}, {{1, LogicalType::BIGINT}},
 	                                  options);
-	still_projected.ReadRange(0, 3, output);
+	read(still_projected);
 	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == -1);
 	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, prepared.Reference(), {7, 3}, Columns(), options));
 }

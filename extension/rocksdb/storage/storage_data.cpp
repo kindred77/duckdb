@@ -183,7 +183,8 @@ void CheckBasePageDirectory(const BaseSegmentReader &reader, const StorageRowGro
 template <class CALLBACK>
 void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
                 TabletId tablet, const StorageRowGroupInfo &row_group, uint32_t column, uint64_t range,
-                KeyDomain domain, idx_t page_limit, StorageReadMetrics &metrics, CALLBACK &&callback) {
+                KeyDomain domain, idx_t page_limit, StorageReadMetrics &metrics, CALLBACK &&callback,
+                const std::function<void(idx_t)> &before_decode = {}) {
 	const auto schema_column = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
 	                                        [&](const StorageColumn &value) { return value.column_id == column; });
 	Require(schema_column != table.definition.columns.end(), "Unknown Delta column");
@@ -193,6 +194,9 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 	const auto encoded_key = EncodeDeltaKey(key);
 	++metrics.delta_ranges;
 	auto consume = [&](std::string_view bytes) {
+		if (before_decode) {
+			before_decode(bytes.size());
+		}
 		const auto record =
 		    DecodeDeltaRecord(key, bytes, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit);
 		++metrics.delta_records;
@@ -304,9 +308,10 @@ StorageRowGroupInfo PrimaryGroup(const SnapshotCore &snapshot, const MetadataCha
 	return snapshot.RowGroup(table, tablet, group);
 }
 
-vector<std::optional<PrimaryLocation>> ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished,
-                                                   const MetadataChanges *pending, TableId table, TabletId tablet,
-                                                   std::span<const std::string_view> keys) {
+vector<std::optional<PrimaryLocation>>
+ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const MetadataChanges *pending,
+            TableId table, TabletId tablet, std::span<const std::string_view> keys,
+            const std::function<void(const StorageRowGroupInfo &)> &on_group = {}) {
 	vector<std::optional<PrimaryLocation>> locations(keys.size());
 	vector<string> native_keys;
 	vector<idx_t> native_probes;
@@ -351,6 +356,9 @@ vector<std::optional<PrimaryLocation>> ResolveRows(const SnapshotCore &snapshot,
 	Reservation bitmap_metadata(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
 	for (const auto &entry : probes_by_group) {
 		const auto group = PrimaryGroup(snapshot, finished, pending, table, tablet, entry.first);
+		if (on_group) {
+			on_group(group);
+		}
 		{
 			auto deleted = ReadDeleted(snapshot, finished, table, tablet, group, bitmap_metadata, true, pending);
 			vector<uint32_t> ordinals;
@@ -816,12 +824,22 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
-              bool physical) {
+              bool physical, std::optional<std::span<const uint32_t>> selection,
+              const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible) {
 	const auto &options = snapshot.domain->options;
 	const auto policy = ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
-	Require(first <= row_group.row_count && count <= row_group.row_count - first && count <= options.base.max_read_rows,
+	Require(first <= row_group.row_count && count <= row_group.row_count - first &&
+	            (selection || count <= options.base.max_read_rows),
 	        "Storage read range exceeds its row_group or batch budget");
+	Require(!selection_visible || (selection && !physical && !include_targets),
+	        "Only resolved lookup probes may share visibility");
+	const auto slots = selection ? selection->size() : count;
+	Require(slots <= UINT32_MAX, "Selected read exceeds original row domain");
+	auto ordinal_at = [&](idx_t slot) {
+		return selection ? idx_t((*selection)[slot]) : first + slot;
+	};
+	vector<std::pair<uint32_t, idx_t>> selected_order;
 	vector<uint32_t> ids(columns.begin(), columns.end());
 	std::set<uint32_t> unique(ids.begin(), ids.end());
 	Require(unique.size() == ids.size(), "Storage projection must contain distinct columns");
@@ -833,15 +851,23 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		types.push_back(Column(table, column).type);
 	}
 	auto bytes_per_row = ReadMetadataBytesPerRow(options, table.definition, columns, include_targets);
-	Require(count <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
-	metadata.Take(count * bytes_per_row);
-	DataChunk staging;
-	staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(count, 1));
-	for (auto &column : staging.data) {
-		FlatVector::SetSize(column, count);
-		FlatVector::ValidityMutable(column).SetAllInvalid(count);
+	Require(slots <= metadata.bytes / bytes_per_row, "Storage read metadata exceeds budget");
+	metadata.Take(slots * bytes_per_row);
+	if (selection) {
+		for (idx_t slot = 0; slot < slots; ++slot) {
+			const auto row = ordinal_at(slot);
+			Require(row >= first && row - first < count, "Selected row is outside its original page");
+			selected_order.emplace_back(uint32_t(row), slot);
+		}
+		std::sort(selected_order.begin(), selected_order.end());
 	}
-	vector<vector<Order>> value_orders(ids.size(), vector<Order>(count));
+	DataChunk staging;
+	staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(slots, 1));
+	for (auto &column : staging.data) {
+		FlatVector::SetSize(column, slots);
+		FlatVector::ValidityMutable(column).SetAllInvalid(slots);
+	}
+	vector<vector<Order>> value_orders(ids.size(), vector<Order>(slots));
 	StorageReadMetrics metrics;
 	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
 	const auto committed_bases = snapshot.Bases(coordinate);
@@ -873,9 +899,12 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			if (primary_only) {
 				projection.push_back({table.definition.primary_key_column, table.definition.columns.front().type});
 			}
+			auto base_options = snapshot.domain->BaseOptions(policy.page_max_bytes);
+			if (selection) {
+				base_options.max_read_rows = MaxValue<idx_t>(base_options.max_read_rows, slots);
+			}
 			BaseSegmentReader reader(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
-			                         entry.reference, entry.scope, std::move(projection),
-			                         snapshot.domain->BaseOptions(policy.page_max_bytes));
+			                         entry.reference, entry.scope, std::move(projection), base_options);
 			for (auto column : projected_columns) {
 				CheckBasePageDirectory(reader, row_group, table.definition, entry, ids[column], committed_bases,
 				                       private_bases);
@@ -885,14 +914,29 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				                       committed_bases, private_bases);
 			}
 			DataChunk chunk;
+			vector<uint32_t> base_rows;
+			vector<idx_t> base_slots;
+			if (selection) {
+				for (idx_t slot = 0; slot < slots; ++slot) {
+					const auto row = ordinal_at(slot);
+					if (row >= begin && row < end) {
+						base_rows.push_back(uint32_t(row));
+						base_slots.push_back(slot);
+					}
+				}
+			}
 			if (!projected_columns.empty()) {
-				reader.ReadRange(begin, end - begin, chunk);
+				if (selection) {
+					reader.ReadSelected(base_rows, chunk);
+				} else {
+					reader.ReadRange(begin, end - begin, chunk);
+				}
 			}
 			++metrics.base_ranges;
 			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
 			const auto order = BaseOrder(entry);
 			for (idx_t index = 0; index < chunk.size(); ++index) {
-				const auto slot = begin + index - first;
+				const auto slot = selection ? base_slots[index] : begin + index - first;
 				for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
 					const auto column = projected_columns[projected];
 					if (order > value_orders[column][slot]) {
@@ -907,7 +951,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			}
 		}
 	};
-	auto deleted = ReadDeleted(snapshot, overlay, table.table_id, tablet, row_group, metadata);
+	std::optional<migration::DeleteBitmap> deleted;
+	if (!selection_visible) {
+		deleted.emplace(ReadDeleted(snapshot, overlay, table.table_id, tablet, row_group, metadata));
+	}
 	read_bases(committed_bases);
 	if (overlay) {
 		auto bases = overlay->bases.find(coordinate);
@@ -931,31 +978,61 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				metrics.delta_decoded_bytes += page.decoded_length;
 				metrics.delta_scattered_values += positions.size();
 			};
-			VisitRange(snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA,
-			           policy.page_max_bytes, metrics, [&](const DeltaRecordView &record) {
-				           vector<ColumnScatterPosition> positions;
-				           for (idx_t index = 0; index < record.Count(); ++index) {
-					           const auto ordinal = record.Position(index).ordinal;
-					           if (ordinal < first || ordinal - first >= count) {
-						           continue;
-					           }
-					           const auto slot = ordinal - first;
-					           positions.push_back({index, slot});
-					           orders[slot] = Order {UINT64_MAX - 1, 0, 0};
-				           }
-				           if (!positions.empty()) {
-					           scatter(record.Values(), positions);
-				           }
-			           });
+			VisitRange(
+			    snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA,
+			    policy.page_max_bytes, metrics,
+			    [&](const DeltaRecordView &record) {
+				    vector<ColumnScatterPosition> positions;
+				    for (idx_t index = 0; index < record.Count(); ++index) {
+					    const auto ordinal = record.Position(index).ordinal;
+					    if (ordinal < first || ordinal - first >= count) {
+						    continue;
+					    }
+					    if (selection) {
+						    auto found = std::lower_bound(selected_order.begin(), selected_order.end(),
+						                                  std::pair<uint32_t, idx_t> {ordinal, 0});
+						    for (; found != selected_order.end() && found->first == ordinal; ++found) {
+							    positions.push_back({index, found->second});
+							    orders[found->second] = Order {UINT64_MAX - 1, 0, 0};
+						    }
+					    } else {
+						    const auto slot = ordinal - first;
+						    positions.push_back({index, slot});
+						    orders[slot] = Order {UINT64_MAX - 1, 0, 0};
+					    }
+				    }
+				    if (!positions.empty()) {
+					    scatter(record.Values(), positions);
+				    }
+			    },
+			    [&](idx_t bytes) {
+				    if (charge_delta) {
+					    charge_delta(bytes,
+					                 MinValue<idx_t>(row_group.delta_rows_per_range,
+					                                 row_group.row_count - range * row_group.delta_rows_per_range));
+				    }
+			    });
 		}
 	}
-	auto visible = deleted.SelectVisible(uint32_t(first), uint32_t(count));
-	Require(visible.ok(), "Invalid bitmap visibility range");
-	SelectionVector active(count);
+	vector<uint32_t> visible_rows;
+	vector<uint8_t> visible_probes;
+	if (selection_visible) {
+		visible_probes.assign(slots, 1);
+	} else if (selection) {
+		auto visible = deleted->ProbeVisible(*selection);
+		Require(visible.ok(), "Invalid selected bitmap probes");
+		visible_probes = std::move(visible.value());
+	} else {
+		auto visible = deleted->SelectVisible(uint32_t(first), uint32_t(count));
+		Require(visible.ok(), "Invalid bitmap visibility range");
+		visible_rows = std::move(visible.value());
+	}
+	SelectionVector active(slots);
 	idx_t selected = 0;
 	idx_t next_visible = 0;
-	for (idx_t index = 0; index < count; ++index) {
-		const bool alive = next_visible < visible.value().size() && visible.value()[next_visible] == index;
+	for (idx_t index = 0; index < slots; ++index) {
+		const bool alive = selection ? visible_probes[index] != 0
+		                             : next_visible < visible_rows.size() && visible_rows[next_visible] == index;
 		next_visible += alive;
 		if (alive) {
 			for (idx_t column = 0; column < ids.size(); ++column) {
@@ -974,9 +1051,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		// Determine a safe physical prefix before allocating any encoded keys.
 		// The caller may retry that prefix against the same immutable snapshot.
 		if (primary.GetType() == LogicalType::BIGINT) {
-			CheckTargetCapacity<int64_t>(primary, active, count, bytes_per_row, metadata.bytes);
+			CheckTargetCapacity<int64_t>(primary, active, slots, bytes_per_row, metadata.bytes);
 		} else {
-			CheckTargetCapacity<string_t>(primary, active, count, bytes_per_row, metadata.bytes);
+			CheckTargetCapacity<string_t>(primary, active, slots, bytes_per_row, metadata.bytes);
 		}
 		auto keys = PrimaryKeys(primary, metadata.bytes - metadata.used);
 		for (const auto &key : keys) {
@@ -985,7 +1062,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 		for (idx_t index = 0; index < selected; ++index) {
 			const auto slot = active.get_index(index);
 			output.targets.push_back({{snapshot.domain->catalog, table.table_id, std::move(keys[index])},
-			                          {tablet, row_group.row_group_id, first + slot}});
+			                          {tablet, row_group.row_group_id, ordinal_at(slot)}});
 		}
 	}
 	types.resize(columns.size());
@@ -997,6 +1074,188 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	}
 	output.data.SetChildCardinality(selected);
 	output.metrics = metrics;
+}
+
+void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
+                       TabletId tablet, const Vector &input_keys, std::span<const uint32_t> projection,
+                       const ReadRequestOptions &options, ColumnLookupResult &result, Reservation &retained) {
+	Require(options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX),
+	        "Invalid lookup workspace limit");
+	const auto limit = idx_t(options.max_workspace_bytes);
+	auto stop = [&]() {
+		if (options.stop_token.stop_requested()) {
+			throw InterruptException("Storage lookup cancelled");
+		}
+	};
+	stop();
+	Require(input_keys.size() <= UINT32_MAX && input_keys.GetType() == table.definition.columns.front().type,
+	        "Lookup keys do not match the primary schema");
+	Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), tablet) !=
+	            table.definition.tablets.end(),
+	        "Unknown storage tablet");
+	const auto key_bytes = PrimaryKeyBytes(input_keys, limit, 1024);
+	auto planning = Add(65536, table.definition.columns.size() * 256, limit);
+	Require(input_keys.size() <= limit / 1024, "Lookup probe count exceeds workspace");
+	planning = Add(planning, input_keys.size() * 1024, limit);
+	if (input_keys.GetType() == LogicalType::VARCHAR) {
+		planning = Add(planning, (key_bytes - input_keys.size() * sizeof(string)) * 4, limit);
+	}
+	retained.Resize(planning);
+	std::set<uint32_t> seen;
+	if (projection.empty()) {
+		for (idx_t column = 1; column < table.definition.columns.size(); ++column) {
+			result.projection.push_back(table.definition.columns[column].column_id);
+		}
+	} else {
+		for (auto column : projection) {
+			Column(table, column);
+			Require(column != table.definition.primary_key_column && seen.insert(column).second,
+			        "Invalid lookup projection");
+			result.projection.push_back(column);
+		}
+	}
+	vector<uint32_t> columns {table.definition.primary_key_column};
+	columns.insert(columns.end(), result.projection.begin(), result.projection.end());
+	vector<LogicalType> types;
+	for (auto id : columns) {
+		types.push_back(Column(table, id).type);
+	}
+	auto keys = PrimaryKeys(input_keys, limit);
+	vector<std::string_view> views;
+	views.reserve(keys.size());
+	for (const auto &key : keys) {
+		views.push_back(key);
+	}
+	idx_t resident = planning;
+	std::unordered_map<RowGroupId, StorageRowGroupInfo> groups;
+	auto retain_group = [&](const StorageRowGroupInfo &group) {
+		const auto valid = migration::codec::ValidateGroup(table.definition.columns.size(), group);
+		Require(valid.ok(), valid.ok() ? "" : valid.error().message.c_str());
+		const auto descriptor_bytes = Add(40, group.pages.size() * 20, limit);
+		Require(descriptor_bytes <= limit / 16 && group.row_count <= limit / 64, "Lookup group exceeds workspace");
+		const auto charge = Add(65536, Add(descriptor_bytes * 16, group.row_count * 64, limit), limit);
+		resident = Add(resident, charge, limit);
+		retained.Resize(Add(retained.bytes, charge, limit));
+		groups.emplace(group.row_group_id, group);
+	};
+	const auto locations = ResolveRows(snapshot, overlay, nullptr, table.table_id, tablet, views, retain_group);
+	stop();
+	using PageId = std::pair<RowGroupId, uint32_t>;
+	std::map<PageId, vector<std::pair<uint32_t, idx_t>>> pages;
+	for (idx_t probe = 0; probe < locations.size(); ++probe) {
+		if (!locations[probe]) {
+			continue;
+		}
+		const auto &group = groups.at(locations[probe]->group_id);
+		const auto ordinal = locations[probe]->row_ordinal;
+		const auto first = std::find_if(group.pages.begin(), group.pages.end(), [&](const StoragePageEntry &entry) {
+			return entry.column_id == 0 && ordinal >= entry.first_row_ordinal &&
+			       ordinal - entry.first_row_ordinal < entry.row_count;
+		});
+		Require(first != group.pages.end(), "Lookup row has no original primary page");
+		pages[{group.row_group_id, first->page_ordinal}].push_back({ordinal, result.positions.size()});
+		result.positions.push_back(probe);
+	}
+	vector<unique_ptr<DataChunk>> batches;
+	vector<vector<ColumnScatterPosition>> output_positions;
+	const auto policy = ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
+	for (const auto &entry : pages) {
+		stop();
+		const auto &group = groups.at(entry.first.first);
+		const auto page = migration::codec::FindGroupPage(group, 0, entry.first.second);
+		Require(page, "Lookup primary page disappeared");
+		vector<uint32_t> selected;
+		vector<ColumnScatterPosition> output;
+		for (idx_t i = 0; i < entry.second.size(); ++i) {
+			selected.push_back(entry.second[i].first);
+			output.push_back({i, entry.second[i].second});
+		}
+		auto sorted = selected;
+		std::sort(sorted.begin(), sorted.end());
+		idx_t multiplicity = 1, run = 0;
+		uint32_t previous = 0;
+		for (auto row : sorted) {
+			run = run && row == previous ? run + 1 : 1;
+			previous = row;
+			multiplicity = MaxValue(multiplicity, run);
+		}
+		idx_t work = 0;
+		auto bound = [&](idx_t count, idx_t width) {
+			Require(width > 0 && count <= (limit - resident - work) / width, "Lookup page exceeds workspace");
+			work += count * width;
+		};
+		bound(1, 65536);
+		bound(page->row_count + selected.size(), columns.size() * 256);
+		const auto chunks = (uint64_t(page->first_row_ordinal) + page->row_count - 1) / policy.delta_page_rows -
+		                    page->first_row_ordinal / policy.delta_page_rows + 1;
+		bound(columns.size(), chunks * 512);
+		for (auto column : columns) {
+			const auto physical = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+			                                   [&](const StorageColumn &spec) { return spec.column_id == column; });
+			const auto source = migration::codec::FindGroupPage(
+			    group, uint32_t(physical - table.definition.columns.begin()), page->page_ordinal);
+			Require(source, "Lookup selected column has no original page");
+			bound(source->page_bytes, 16 + multiplicity * 4);
+		}
+		StorageReadBatch batch;
+		{
+			Reservation page_charge(snapshot.domain->manager, work);
+			auto delta_charge = [&](idx_t bytes, idx_t rows) {
+				stop();
+				bound(rows, 512);
+				bound(bytes, 16 + multiplicity * 4);
+				page_charge.Resize(work);
+			};
+			ReadData(snapshot, overlay, table, tablet, group, page->first_row_ordinal, page->row_count, columns, false,
+			         batch, page_charge, false, std::span<const uint32_t>(selected), delta_charge, true);
+			Require(batch.data.size() == selected.size(), "Lookup visibility changed inside the captured view");
+		}
+		const auto header = Add(65536, (selected.size() + 1) * columns.size() * 256, limit);
+		idx_t payload = 0;
+		for (auto &column : batch.data.data) {
+			payload = Add(payload, ColumnPageDecodedSize(column, 0, batch.data.size(), limit), limit);
+		}
+		Require(payload <= limit / 4, "Lookup retained output exceeds workspace");
+		resident = Add(resident, Add(header, payload * 4, limit), limit);
+		retained.Resize(Add(retained.bytes, header, limit));
+		result.metrics.base_ranges += batch.metrics.base_ranges;
+		result.metrics.delta_ranges += batch.metrics.delta_ranges;
+		result.metrics.delta_records += batch.metrics.delta_records;
+		result.metrics.delta_decoded_pages += batch.metrics.delta_decoded_pages;
+		result.metrics.delta_decoded_bytes += batch.metrics.delta_decoded_bytes;
+		result.metrics.delta_scattered_values += batch.metrics.delta_scattered_values;
+		batches.push_back(make_uniq<DataChunk>());
+		batches.back()->Move(batch.data);
+		output_positions.push_back(std::move(output));
+	}
+	stop();
+	const auto output_header = Add(65536, (result.positions.size() + 1) * columns.size() * 256, limit);
+	idx_t output_payload = 0;
+	for (const auto &batch : batches) {
+		for (const auto &column : batch->data) {
+			output_payload = Add(output_payload, ColumnPageDecodedSize(column, 0, batch->size(), limit), limit);
+		}
+	}
+	Require(output_payload <= limit / 4, "Lookup gathered output exceeds workspace");
+	Add(resident, Add(output_header, output_payload * 4, limit), limit);
+	retained.Resize(Add(retained.bytes, output_header, limit));
+	result.batch.Initialize(snapshot.domain->manager.GetBufferAllocator(), types,
+	                        MaxValue<idx_t>(result.positions.size(), 1));
+	for (auto &column : result.batch.data) {
+		FlatVector::SetSize(column, result.positions.size());
+	}
+	for (idx_t batch = 0; batch < batches.size(); ++batch) {
+		stop();
+		for (idx_t column = 0; column < columns.size(); ++column) {
+			ScatterStorageColumn(batches[batch]->data[column], output_positions[batch], result.batch.data[column]);
+		}
+	}
+	result.batch.SetChildCardinality(result.positions.size());
+	groups.clear();
+	batches.clear();
+	output_positions.clear();
+	pages.clear();
+	retained.Resize(Add(planning, output_header, limit));
 }
 
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId source,

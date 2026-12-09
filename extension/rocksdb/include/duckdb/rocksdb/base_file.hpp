@@ -5,6 +5,7 @@
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include <memory>
+#include <span>
 
 namespace rocksdb {
 class RateLimiter;
@@ -87,6 +88,7 @@ public:
 	                  BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options = {});
 	~BaseSegmentReader();
 	void ReadRange(idx_t first_row, idx_t count, DataChunk &output);
+	void ReadSelected(std::span<const uint32_t> row_ordinals, DataChunk &output);
 	idx_t RowCount() const;
 	// Reconstruct the original 64-byte-header page length from projected metadata.
 	idx_t LogicalPageBytes(uint32_t column_id, idx_t first_row, idx_t count) const;

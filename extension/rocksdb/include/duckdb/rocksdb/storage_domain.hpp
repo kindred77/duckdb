@@ -119,6 +119,29 @@ public:
 	StorageReadMetrics metrics;
 };
 
+struct ReadRequestOptions {
+	std::uint64_t max_workspace_bytes = 128ull << 20;
+	std::stop_token stop_token;
+};
+
+struct ColumnLookupResult {
+private:
+	friend class StorageSnapshot;
+	friend class StorageTransaction;
+	struct State;
+	unique_ptr<State> state;
+
+public:
+	ColumnLookupResult();
+	~ColumnLookupResult();
+	ColumnLookupResult(ColumnLookupResult &&) noexcept;
+	ColumnLookupResult &operator=(ColumnLookupResult &&) noexcept;
+	vector<idx_t> positions;
+	vector<uint32_t> projection;
+	DataChunk batch;
+	StorageReadMetrics metrics;
+};
+
 class StorageDomain;
 class StorageTransaction;
 
@@ -146,6 +169,9 @@ public:
 	StorageReadBatch Read(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
 	                      std::span<const uint32_t> columns, bool include_targets = false) const;
 	std::optional<RowTarget> Lookup(TableId table, TabletId tablet, std::string_view encoded_primary_key) const;
+	ColumnLookupResult LookupColumns(TableId table, TabletId tablet, const Vector &keys,
+	                                 std::span<const uint32_t> projection = {},
+	                                 const ReadRequestOptions &options = {}) const;
 
 private:
 	friend class StorageTransaction;
@@ -199,6 +225,9 @@ public:
 	StorageReadBatch Read(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
 	                      std::span<const uint32_t> columns, bool include_targets = false) const;
 	std::optional<RowTarget> Lookup(TableId table, TabletId tablet, std::string_view encoded_primary_key) const;
+	ColumnLookupResult LookupColumns(TableId table, TabletId tablet, const Vector &keys,
+	                                 std::span<const uint32_t> projection = {},
+	                                 const ReadRequestOptions &options = {}) const;
 	unique_ptr<PreparedCommit> PrepareCommit();
 	CommitOutcome Commit(PreparedCommit &prepared);
 	void FinishRead();
