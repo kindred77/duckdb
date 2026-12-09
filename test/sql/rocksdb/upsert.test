@@ -1,0 +1,103 @@
+# name: test/sql/rocksdb/upsert.test
+# description: Rocks upsert uses native conflict binding and generic MERGE actions
+# group: [rocks_dml]
+
+require rocksdb
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_upsert' AS rocks (TYPE rocksdb)
+
+statement ok
+CREATE TABLE rocks.main.t(id VARCHAR PRIMARY KEY, n BIGINT, text VARCHAR)
+
+statement ok
+INSERT INTO rocks.main.t VALUES ('a', 1, 'old'), ('b', 2, NULL)
+
+statement ok
+INSERT INTO rocks.main.t VALUES ('a', 10, 'ignored'), ('c', 3, 'new') ON CONFLICT DO NOTHING
+
+query IT
+SELECT sum(n), string_agg(id, '' ORDER BY id) FROM rocks.main.t
+----
+6
+abc
+
+statement ok
+INSERT INTO rocks.main.t VALUES ('a', 10, 'changed'), ('d', 4, 'insert') ON CONFLICT(id) DO UPDATE SET n=t.n+excluded.n, text=excluded.text WHERE excluded.n>5
+
+query TIT rowsort
+SELECT id, n, text FROM rocks.main.t
+----
+a	11	changed
+b	2	NULL
+c	3	new
+d	4	insert
+
+statement ok
+INSERT INTO rocks.main.t VALUES ('b', 1, 'ignored') ON CONFLICT(id) DO UPDATE SET n=excluded.n WHERE excluded.n>5
+
+query I
+SELECT n FROM rocks.main.t WHERE id='b'
+----
+2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO rocks.main.t VALUES ('a', 20, 'private') ON CONFLICT(id) DO UPDATE SET n=excluded.n
+
+query I
+SELECT n FROM rocks.main.t WHERE id='a'
+----
+20
+
+statement ok
+ROLLBACK
+
+query I
+SELECT n FROM rocks.main.t WHERE id='a'
+----
+11
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+INSERT INTO rocks.main.t VALUES ('a', 100, 'first'), ('a', 200, 'second'), ('e', 5, 'new') ON CONFLICT(id) DO UPDATE SET n=excluded.n, text=excluded.text
+
+query IT
+SELECT n, text FROM rocks.main.t WHERE id='a'
+----
+100
+first
+
+statement ok
+MERGE INTO rocks.main.t USING (VALUES ('b',20),('f',6)) s(id,n) ON t.id=s.id WHEN MATCHED THEN UPDATE SET n=s.n WHEN NOT MATCHED THEN INSERT (id,n,text) VALUES (s.id,s.n,NULL)
+
+query I
+SELECT sum(n) FROM rocks.main.t WHERE id IN ('b','f')
+----
+26
+
+statement ok
+INSERT INTO rocks.main.t VALUES ('a', 7, 'move') ON CONFLICT(id) DO UPDATE SET id='g', n=excluded.n
+
+query IT
+SELECT n, text FROM rocks.main.t WHERE id='g'
+----
+7
+first
+
+query I
+SELECT count(*) FROM rocks.main.t WHERE id='a'
+----
+0
+
+statement ok
+SET debug_enable_cbo=false
+
+statement ok
+DETACH rocks

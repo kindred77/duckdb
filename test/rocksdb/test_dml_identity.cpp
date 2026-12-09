@@ -1,0 +1,293 @@
+#include "storage_test_helpers.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/rocksdb/rocks_catalog.hpp"
+
+#include <chrono>
+#include <condition_variable>
+#include <future>
+
+using namespace duckdb;
+
+TEST_CASE("Rocks nested writes reject waiting on their own active statement", "[rocks_dml_identity]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB database(nullptr, &config);
+	Connection connection(database);
+	auto execute = [&](const string &sql) {
+		auto result = connection.Query(sql);
+		result->Complete();
+		return result->HasError() ? result->GetError() : string();
+	};
+	REQUIRE(execute("LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"))
+	            .empty());
+	REQUIRE(execute("ATTACH " + SQLString::ToString(TestCreatePath("rocks-nested-write")) + " AS rocks (TYPE rocksdb)")
+	            .empty());
+	REQUIRE(execute("CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, n BIGINT)").empty());
+	ScalarFunction nested("rocks_nested_write", {LogicalType::BIGINT}, LogicalType::BIGINT,
+	                      [](DataChunk &args, ExpressionState &state, Vector &result) {
+		                      auto child = Connection::CreateInTransaction(state.GetClientContext());
+		                      auto written = child.Query("INSERT INTO rocks.main.t VALUES (2,20)");
+		                      written->Complete();
+		                      if (written->HasError()) {
+			                      written->GetErrorObject().Throw();
+		                      }
+		                      result.Reference(args.data[0]);
+	                      });
+	nested.SetStability(FunctionStability::VOLATILE);
+	CreateScalarFunctionInfo info(std::move(nested));
+	connection.context->RunFunctionInTransaction(
+	    [&] { Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context, info); });
+	REQUIRE(execute("SET max_execution_time=2000").empty());
+	const auto error = execute("INSERT INTO rocks.main.t VALUES (1,rocks_nested_write(10))");
+	INFO(error);
+	REQUIRE(error.find("own active statement") != string::npos);
+	REQUIRE(execute("INSERT INTO rocks.main.t VALUES (3,30)").empty());
+	auto result = connection.Query("SELECT count(*), sum(n) FROM rocks.main.t");
+	result->Complete();
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 30);
+}
+
+TEST_CASE("Rocks inherited connections serialize overlapping write statements", "[rocks_dml_identity]") {
+	bool update = false;
+	bool merge = false;
+	SECTION("MERGE captures input after shared admission") {
+		update = true;
+		merge = true;
+	}
+	bool cancel = false;
+	bool ddl = false;
+	SECTION("waiter cancellation releases admission") {
+		cancel = true;
+	}
+	SECTION("DDL waits for a preceding shared write") {
+		ddl = true;
+	}
+	SECTION("independent inserts") {
+	}
+	SECTION("updates read the preceding shared statement") {
+		update = true;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB database(nullptr, &config);
+	Connection first(database);
+	auto execute = [](Connection &connection, const string &sql) {
+		auto result = connection.Query(sql);
+		result->Complete();
+		return result->HasError() ? result->GetError() : string();
+	};
+	REQUIRE(execute(first,
+	                "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"))
+	            .empty());
+	REQUIRE(execute(first, "ATTACH " +
+	                           SQLString::ToString(TestCreatePath(merge    ? "rocks-shared-merge"
+	                                                              : update ? "rocks-shared-updates"
+	                                                              : cancel ? "rocks-shared-cancel"
+	                                                              : ddl    ? "rocks-shared-ddl"
+	                                                                       : "rocks-shared-writes")) +
+	                           " AS rocks (TYPE rocksdb)")
+	            .empty());
+	REQUIRE(execute(first, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, n BIGINT)").empty());
+	if (update) {
+		REQUIRE(execute(first, "INSERT INTO rocks.main.t VALUES (1,10)").empty());
+	}
+	struct Gate {
+		std::mutex lock;
+		std::condition_variable changed;
+		bool entered = false;
+		bool released = false;
+	};
+	auto gate = make_shared_ptr<Gate>();
+	ScalarFunction pause(
+	    "rocks_write_gate", {LogicalType::BIGINT}, LogicalType::BIGINT,
+	    [gate](DataChunk &args, ExpressionState &, Vector &result) {
+		    std::unique_lock<std::mutex> guard(gate->lock);
+		    gate->entered = true;
+		    gate->changed.notify_all();
+		    if (!gate->changed.wait_for(guard, std::chrono::seconds(5), [&] { return gate->released; })) {
+			    throw InvalidInputException("Rocks shared-write test gate timed out");
+		    }
+		    result.Reference(args.data[0]);
+	    });
+	pause.SetStability(FunctionStability::VOLATILE);
+	CreateScalarFunctionInfo info(std::move(pause));
+	first.context->RunFunctionInTransaction(
+	    [&] { Catalog::GetSystemCatalog(*first.context).CreateFunction(*first.context, info); });
+	REQUIRE(execute(first, "BEGIN").empty());
+	auto second = Connection::CreateInTransaction(*first.context);
+	if (cancel) {
+		REQUIRE(execute(second, "SET max_execution_time=50").empty());
+	}
+	auto writing = std::async(std::launch::async, [&] {
+		return execute(first, merge    ? "INSERT INTO rocks.main.t VALUES (1,rocks_write_gate(10)) ON CONFLICT(id) DO "
+		                                 "UPDATE SET n=excluded.n+1"
+		                      : update ? "UPDATE rocks.main.t SET n=rocks_write_gate(n)+1"
+		                               : "INSERT INTO rocks.main.t VALUES (1, rocks_write_gate(10))");
+	});
+	bool entered;
+	{
+		std::unique_lock<std::mutex> guard(gate->lock);
+		entered = gate->changed.wait_for(guard, std::chrono::seconds(3), [&] { return gate->entered; });
+	}
+	auto other = std::async(std::launch::async, [&] {
+		return execute(second, merge    ? "INSERT INTO rocks.main.t VALUES (1,0) ON CONFLICT(id) DO UPDATE SET n=t.n+1"
+		                       : update ? "UPDATE rocks.main.t SET n=n+1"
+		                       : ddl    ? "CREATE TABLE rocks.main.other(id BIGINT PRIMARY KEY)"
+		                                : "INSERT INTO rocks.main.t VALUES (2,20)");
+	});
+	const auto waiter_status = other.wait_for(std::chrono::milliseconds(cancel ? 500 : 100));
+	{
+		std::lock_guard<std::mutex> guard(gate->lock);
+		gate->released = true;
+	}
+	gate->changed.notify_all();
+	const auto first_error = writing.get();
+	const auto second_error = other.get();
+	INFO(first_error);
+	INFO(second_error);
+	REQUIRE(entered);
+	if (cancel) {
+		REQUIRE(waiter_status == std::future_status::ready);
+		REQUIRE(second_error.find("maximum execution time") != string::npos);
+		REQUIRE(execute(first, "ROLLBACK").empty());
+		auto result = first.Query("SELECT count(*) FROM rocks.main.t");
+		result->Complete();
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+		return;
+	}
+	REQUIRE(waiter_status == std::future_status::timeout);
+	REQUIRE(first_error.empty());
+	REQUIRE(second_error.empty());
+	auto result = first.Query("SELECT count(*), sum(n) FROM rocks.main.t");
+	result->Complete();
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == (update || ddl ? 1 : 2));
+	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == (update ? 12 : ddl ? 10 : 30));
+	REQUIRE(execute(first, "ROLLBACK").empty());
+}
+
+TEST_CASE("Rocks statement snapshots retain private Base and Delta after transaction rollback",
+          "[rocks_dml_identity]") {
+	using namespace duckdb::rocks_storage;
+	using namespace duckdb::rocks_storage::test_support;
+	bool base = true;
+	SECTION("Base file owner") {
+	}
+	SECTION("Delta encoded owner") {
+		base = false;
+	}
+	DuckDB database(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*database.instance);
+	auto &fs = FileSystem::GetFileSystem(*database.instance);
+	StorageDomain domain(fs, manager, TestCreatePath(base ? "rocks-private-base-view" : "rocks-private-delta-view"), 1);
+	const auto table = Seed(domain);
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		transaction->Stage(table, 1, MutationKind::INSERT, rows, BOTH, {},
+		                   base ? InsertStorage::BASE : InsertStorage::DELTA);
+		const auto object = transaction->AllocateObjectId();
+		transaction->SetCatalogRecord(object, "original");
+		transaction->SetCatalogName(0, "original", object);
+		transaction->FinishStatement();
+		auto frozen = make_uniq<StorageSnapshot>(*transaction);
+		auto targets = transaction->Read(table, 1, 1, 0, 2, BOTH, true);
+		transaction->BeginStatement();
+		DataChunk empty;
+		transaction->Stage(table, 1, MutationKind::DELETE, empty, {},
+		                   std::span<const RowTarget>(targets.targets.data(), 1));
+		transaction->SetCatalogRecord(object, "changed");
+		transaction->SetCatalogName(0, "original", std::nullopt);
+		transaction->FinishStatement();
+		REQUIRE(transaction->Read(table, 1, 1, 0, 2, BOTH).data.size() == 1);
+		transaction->Rollback();
+		transaction.reset();
+		REQUIRE(frozen->CatalogName(0, "original") == object);
+		REQUIRE(frozen->CatalogRecord(object) == "original");
+		REQUIRE(frozen->Rowset(table, 1).row_count == 2);
+		auto retained = frozen->Read(table, 1, 1, 0, 2, BOTH);
+		REQUIRE(retained.data.size() == 2);
+		REQUIRE(retained.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE(retained.data.GetValue(1, 1).GetValue<int64_t>() == 20);
+		frozen.reset();
+		REQUIRE(retained.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Rocks shared readers keep one overlay while other connections finish writes",
+          "[rocks_dml_identity][rocks_shared_read_view]") {
+	using namespace duckdb::rocks_storage;
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB database(nullptr, &config);
+	Connection writer(database);
+	auto execute = [](Connection &connection, const string &sql) {
+		auto result = connection.Query(sql);
+		result->Complete();
+		INFO((result->HasError() ? result->GetError() : string()));
+		REQUIRE_FALSE(result->HasError());
+	};
+	execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	execute(writer,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-shared-read-view")) + " AS rocks (TYPE rocksdb)");
+	execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, n BIGINT)");
+	execute(writer, "BEGIN");
+	execute(writer, "INSERT INTO rocks.main.t SELECT i,0 FROM range(3000) t(i)");
+	auto reader = Connection::CreateInTransaction(*writer.context);
+	auto &catalog = Catalog::GetCatalog(*reader.context, "rocks").Cast<RocksCatalog>();
+	auto &native = catalog.TransactionFor(*reader.context);
+	auto &storage = native.Storage();
+	const auto schema = storage.CatalogName(0, "main");
+	REQUIRE(schema);
+	const auto table = storage.CatalogName(*schema, "t");
+	REQUIRE(table);
+	auto entry = catalog.Table(native, catalog.Schema(native, *schema), *table);
+	unique_ptr<FunctionData> bind;
+	auto function = entry->GetScanFunction(*reader.context, bind);
+	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
+	auto state = function.init_global(*reader.context, initialize);
+	DataChunk output;
+	output.Initialize(BufferManager::GetBufferManager(*database.instance).GetBufferAllocator(),
+	                  {LogicalType::BIGINT, LogicalType::BIGINT});
+	TableFunctionInput input(bind.get(), nullptr, state.get());
+	function.function(*reader.context, input, output);
+	const auto first_count = output.size();
+	REQUIRE(first_count > 0);
+	REQUIRE(first_count < 3000);
+	execute(writer, "UPDATE rocks.main.t SET n=n+10");
+	idx_t count = first_count;
+	while (true) {
+		output.Reset();
+		function.function(*reader.context, input, output);
+		if (!output.size()) {
+			break;
+		}
+		for (auto value : output.data[1].Values<int64_t>()) {
+			REQUIRE(value.GetValue() == 0);
+		}
+		count += output.size();
+	}
+	REQUIRE(count == 3000);
+	state.reset();
+	bind.reset();
+	native.RefreshReadView(*reader.context);
+	auto result = reader.Query("SELECT sum(n) FROM rocks.main.t");
+	result->Complete();
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 30000);
+	execute(writer, "ROLLBACK");
+}

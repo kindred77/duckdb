@@ -120,6 +120,7 @@ struct PreparedCommitMetrics {
 class StorageSnapshot {
 public:
 	explicit StorageSnapshot(StorageDomain &domain);
+	explicit StorageSnapshot(StorageTransaction &transaction);
 	~StorageSnapshot();
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
@@ -194,6 +195,7 @@ public:
 
 private:
 	friend class PreparedCommit;
+	friend class StorageSnapshot;
 	struct State;
 	shared_ptr<State> state;
 };

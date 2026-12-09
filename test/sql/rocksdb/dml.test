@@ -1,0 +1,159 @@
+# name: test/sql/rocksdb/dml.test
+# description: Rocks SQL writes share the native statement and storage transaction
+# group: [rocks_dml]
+
+require rocksdb
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_dml' AS rocks (TYPE rocksdb)
+
+statement ok
+CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, n DOUBLE, flag BOOLEAN, text VARCHAR DEFAULT 'default')
+
+statement ok
+INSERT INTO rocks.main.t SELECT i, i::DOUBLE / 2, i % 2 = 0, 'row' || i FROM range(3000) r(i)
+
+query II
+SELECT count(*), sum(id) FROM rocks.main.t
+----
+3000
+4498500
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO rocks.main.t(id, n) VALUES (3000, NULL)
+
+query IT
+SELECT id, text FROM rocks.main.t WHERE id=3000
+----
+3000
+default
+
+statement ok
+UPDATE rocks.main.t SET text=NULL, n=n+10 WHERE id<10
+
+query I
+SELECT count(*) FROM rocks.main.t WHERE id<10 AND text IS NULL AND n>=10
+----
+10
+
+statement ok
+DELETE FROM rocks.main.t USING (VALUES (10),(11)) v(id) WHERE t.id=v.id
+
+query I
+SELECT count(*) FROM rocks.main.t
+----
+2999
+
+statement ok
+ROLLBACK
+
+query II
+SELECT count(*), sum(id) FROM rocks.main.t
+----
+3000
+4498500
+
+statement error
+INSERT INTO rocks.main.t SELECT CASE WHEN i=2500 THEN 0 ELSE i+4000 END, i, true, 'late' FROM range(3000) r(i)
+----
+primary key
+
+query I
+SELECT count(*) FROM rocks.main.t
+----
+3000
+
+statement ok
+INSERT INTO rocks.main.t SELECT id+4000, n, flag, text FROM rocks.main.t WHERE id<5
+
+query I
+SELECT count(*) FROM rocks.main.t
+----
+3005
+
+statement ok
+CREATE TABLE rocks.main.late(id BIGINT PRIMARY KEY, n BIGINT)
+
+statement ok
+EXPLAIN INSERT INTO rocks.main.late VALUES (1,1)
+
+query I
+SELECT count(*) FROM rocks.main.late
+----
+0
+
+statement error
+INSERT INTO rocks.main.late SELECT i, CAST(CASE WHEN i=2500 THEN 'bad' ELSE i::VARCHAR END AS BIGINT) FROM range(3000) r(i)
+----
+Conversion Error
+
+query I
+SELECT count(*) FROM rocks.main.late
+----
+0
+
+statement error
+INSERT INTO rocks.main.late SELECT i, i FROM range(50000) r(i)
+----
+budget
+
+query I
+SELECT count(*) FROM rocks.main.late
+----
+0
+
+statement ok
+SET debug_enable_cbo=true
+
+query I
+INSERT INTO rocks.main.late SELECT i, i*10 FROM range(5) r(i)
+----
+5
+
+query I
+UPDATE rocks.main.late SET n=v.n FROM (VALUES (1,100),(2,200)) v(id,n) WHERE late.id=v.id
+----
+2
+
+query II
+SELECT count(*), sum(n) FROM rocks.main.late
+----
+5
+370
+
+query I
+UPDATE rocks.main.late SET n=v.n FROM (VALUES (3,300),(3,300)) v(id,n) WHERE late.id=v.id
+----
+1
+
+query I
+DELETE FROM rocks.main.late WHERE id<2
+----
+2
+
+query I
+DELETE FROM rocks.main.late USING (VALUES (2),(2)) v(id) WHERE late.id=v.id
+----
+1
+
+statement ok
+SET debug_enable_cbo=false
+
+statement ok
+DETACH rocks
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_dml' AS reopened (TYPE rocksdb)
+
+query I
+SELECT count(*) FROM reopened.main.t
+----
+3005
+
+statement ok
+DETACH reopened

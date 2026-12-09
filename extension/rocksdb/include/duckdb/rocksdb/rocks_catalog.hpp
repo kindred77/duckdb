@@ -36,9 +36,10 @@ public:
 	string GetDBPath() override;
 	shared_ptr<StorageDomain> Domain() const;
 	RocksTransaction &TransactionFor(ClientContext &context);
-	shared_ptr<RocksSchemaEntry> Schema(RocksTransaction &transaction, ObjectId object);
+	shared_ptr<RocksSchemaEntry> Schema(RocksTransaction &transaction, ObjectId object,
+	                                    optional_ptr<StorageSnapshot> view = nullptr);
 	shared_ptr<RocksTableEntry> Table(RocksTransaction &transaction, const shared_ptr<RocksSchemaEntry> &schema,
-	                                  ObjectId object);
+	                                  ObjectId object, optional_ptr<StorageSnapshot> view = nullptr);
 
 private:
 	shared_ptr<StorageDomain> domain;

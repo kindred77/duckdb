@@ -14,6 +14,9 @@ struct StorageDomain::State {
 };
 struct StorageSnapshot::State {
 	shared_ptr<SnapshotCore> core;
+	shared_ptr<Reservation> overlay_owner;
+	unique_ptr<Reservation> overlay_metadata;
+	unique_ptr<MetadataChanges> overlay;
 };
 struct StorageTransaction::State {
 	shared_ptr<TransactionCore> core;
@@ -116,25 +119,74 @@ void StorageDomain::Flush() {
 StorageSnapshot::StorageSnapshot(StorageDomain &domain) : state(make_shared_ptr<State>()) {
 	state->core = make_shared_ptr<SnapshotCore>(domain.state->core);
 }
+StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_shared_ptr<State>()) {
+	auto &core = *transaction.state->core;
+	std::lock_guard<std::recursive_mutex> guard(core.operation_gate);
+	core.CheckActive();
+	state->core = core.snapshot;
+	if (core.finished.Empty()) {
+		return;
+	}
+	const auto limit = core.snapshot->domain->options.max_transaction_bytes;
+	idx_t bytes = 512;
+	auto charge = [&](idx_t amount) {
+		bytes = Add(bytes, amount, limit);
+	};
+	for (const auto &entry : core.finished.tables) {
+		charge(256 + sizeof(entry));
+		if (entry.second) {
+			charge(TableMetadataCost(0, entry.second->definition.columns.size(),
+			                         entry.second->definition.tablets.size(), limit));
+		}
+	}
+	charge(core.finished.rowsets.size() * (sizeof(StorageRowsetInfo) + 256));
+	for (const auto &entry : core.finished.catalog) {
+		charge(256 + (entry.second ? entry.second->size() : 0));
+	}
+	for (const auto &entry : core.finished.catalog_names) {
+		charge(256 + entry.first.size());
+	}
+	for (const auto &entry : core.finished.deltas) {
+		charge(256 + entry.first.size());
+	}
+	for (const auto &entry : core.finished.primary) {
+		charge(256 + sizeof(RowTarget) + entry.first.size());
+		if (entry.second) {
+			charge(entry.second->identity.encoded_primary_key.size());
+		}
+	}
+	for (const auto &entry : core.finished.bases) {
+		charge(256);
+		for (const auto &base : entry.second) {
+			charge(2 * sizeof(BaseEntry) + 256 + base.reference.relative_locator.size());
+		}
+	}
+	state->overlay_metadata = make_uniq<Reservation>(core.snapshot->domain->manager, bytes);
+	state->overlay_owner = core.reservation;
+	state->overlay = make_uniq<MetadataChanges>(core.finished);
+}
 StorageSnapshot::~StorageSnapshot() = default;
 std::optional<ObjectId> StorageSnapshot::CatalogName(ObjectId parent, const Identifier &name) const {
 	return LookupCatalogNameKey(
-	    *state->core, nullptr, nullptr,
+	    *state->core, state->overlay.get(), nullptr,
 	    CatalogNameKey(state->core->domain->catalog, parent, name, state->core->domain->options.max_metadata_bytes));
 }
 vector<ObjectId> StorageSnapshot::CatalogObjects(ObjectId parent) const {
-	return ListCatalogObjects(*state->core, nullptr, parent);
+	return ListCatalogObjects(*state->core, state->overlay.get(), parent);
 }
 std::optional<ObjectId> StorageTransaction::CatalogName(ObjectId parent, const Identifier &name) const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	return LookupCatalogNameKey(*core.snapshot, &core.finished, nullptr,
 	                            CatalogNameKey(core.snapshot->domain->catalog, parent, name,
 	                                           core.snapshot->domain->options.max_metadata_bytes));
 }
 vector<ObjectId> StorageTransaction::CatalogObjects(ObjectId parent) const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return ListCatalogObjects(*state->core->snapshot, &state->core->finished, parent);
 }
 ObjectId StorageTransaction::AllocateObjectId() {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
@@ -146,6 +198,7 @@ ObjectId StorageTransaction::AllocateObjectId() {
 	}
 }
 void StorageTransaction::SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
@@ -172,17 +225,52 @@ const SnapshotDescriptor &StorageSnapshot::Descriptor() const {
 	return state->core->descriptor;
 }
 vector<TableId> StorageSnapshot::Tables() const {
-	return state->core->Tables();
+	auto result = state->core->Tables();
+	if (state->overlay) {
+		Reservation scratch(state->core->domain->manager, state->core->domain->options.max_metadata_bytes);
+		scratch.Take(result.capacity() * sizeof(TableId));
+		for (const auto &entry : state->overlay->tables) {
+			auto found = std::find(result.begin(), result.end(), entry.first);
+			if (!entry.second && found != result.end()) {
+				result.erase(found);
+			} else if (entry.second && found == result.end()) {
+				scratch.Take(sizeof(TableId) * 4);
+				result.push_back(entry.first);
+			}
+		}
+		std::sort(result.begin(), result.end());
+	}
+	return result;
 }
 
 StorageTableInfo StorageSnapshot::Table(TableId table) const {
+	if (state->overlay) {
+		auto found = state->overlay->tables.find(table);
+		if (found != state->overlay->tables.end()) {
+			Require(found->second.has_value(), "Storage table was dropped");
+			return *found->second;
+		}
+	}
 	return state->core->Table(table);
 }
 StorageRowsetInfo StorageSnapshot::Rowset(TableId table, TabletId tablet, RowsetId rowset) const {
+	if (state->overlay) {
+		Table(table);
+		auto found = state->overlay->rowsets.find({table, tablet, rowset});
+		if (found != state->overlay->rowsets.end()) {
+			return found->second;
+		}
+	}
 	return state->core->Rowset(table, tablet, rowset);
 }
 std::optional<string> StorageSnapshot::CatalogRecord(ObjectId object) const {
 	Require(object > 0 && object != UINT64_MAX, "Invalid native catalog object ID");
+	if (state->overlay) {
+		auto found = state->overlay->catalog.find(object);
+		if (found != state->overlay->catalog.end()) {
+			return found->second;
+		}
+	}
 	return state->core->domain->Get(state->core->Reads(),
 	                                TaggedKey(KeyDomain::CATALOG, state->core->domain->catalog, 'C', object));
 }
@@ -192,6 +280,14 @@ vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId table, TabletId tablet, R
 	for (const auto &entry : state->core->Bases({table, tablet, rowset})) {
 		result.push_back(entry.reference);
 	}
+	if (state->overlay) {
+		auto found = state->overlay->bases.find({table, tablet, rowset});
+		if (found != state->overlay->bases.end()) {
+			for (const auto &entry : found->second) {
+				result.push_back(entry.reference);
+			}
+		}
+	}
 	return result;
 }
 StorageReadBatch StorageSnapshot::Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
@@ -200,13 +296,13 @@ StorageReadBatch StorageSnapshot::Read(TableId table, TabletId tablet, RowsetId 
 	result.state = make_uniq<StorageReadBatch::State>();
 	result.state->metadata =
 	    make_uniq<Reservation>(state->core->domain->manager, state->core->domain->options.max_metadata_bytes);
-	ReadData(*state->core, nullptr, Table(table), tablet, Rowset(table, tablet, rowset), first, count, columns, targets,
-	         result, *result.state->metadata);
+	ReadData(*state->core, state->overlay.get(), Table(table), tablet, Rowset(table, tablet, rowset), first, count,
+	         columns, targets, result, *result.state->metadata);
 	return result;
 }
 std::optional<RowTarget> StorageSnapshot::Lookup(TableId table, TabletId tablet, std::string_view key) const {
 	Rowset(table, tablet, 1);
-	return LookupPrimary(*state->core, nullptr, nullptr, table, tablet, key);
+	return LookupPrimary(*state->core, state->overlay.get(), nullptr, table, tablet, key);
 }
 
 StorageTransaction::StorageTransaction(StorageDomain &domain) : state(make_shared_ptr<State>()) {
@@ -214,9 +310,11 @@ StorageTransaction::StorageTransaction(StorageDomain &domain) : state(make_share
 }
 StorageTransaction::~StorageTransaction() = default;
 uint64_t StorageTransaction::TransactionId() {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return state->core->Id();
 }
 void StorageTransaction::BeginStatement() {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckActive();
 	Require(!core.snapshot->domain->options.read_only, "Read-only Rocks storage cannot begin a write statement");
@@ -228,6 +326,7 @@ void StorageTransaction::BeginStatement() {
 	core.statement = true;
 }
 TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
@@ -259,6 +358,7 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 	}
 }
 void StorageTransaction::DropTable(TableId table) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
@@ -272,6 +372,7 @@ void StorageTransaction::DropTable(TableId table) {
 	}
 }
 void StorageTransaction::SetCatalogRecord(ObjectId object, std::optional<string> record) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
@@ -288,6 +389,7 @@ void StorageTransaction::SetCatalogRecord(ObjectId object, std::optional<string>
 }
 void StorageTransaction::ReconfigureEmptyRowset(TableId table, TabletId tablet, RowsetId rowset,
                                                 uint32_t rows_per_range) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
@@ -306,6 +408,7 @@ void StorageTransaction::ReconfigureEmptyRowset(TableId table, TabletId tablet, 
 void StorageTransaction::Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
                                std::span<const uint32_t> columns, std::span<const RowTarget> targets,
                                InsertStorage storage) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	try {
 		StageData(core, table, tablet, kind, input, columns, targets, storage);
@@ -315,6 +418,7 @@ void StorageTransaction::Stage(TableId table, TabletId tablet, MutationKind kind
 	}
 }
 void StorageTransaction::FinishStatement() {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
@@ -326,24 +430,29 @@ void StorageTransaction::FinishStatement() {
 	}
 }
 void StorageTransaction::AbortStatement() {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	core.pending = {};
 	core.statement = false;
 }
 bool StorageTransaction::HasWrites() const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return !state->core->finished.Empty() || !state->core->pending.Empty();
 }
 StorageWriteMetrics StorageTransaction::WriteMetrics() const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return state->core->write_metrics;
 }
 const SnapshotDescriptor &StorageTransaction::Descriptor() const {
 	return state->core->snapshot->descriptor;
 }
 bool StorageTransaction::HasCatalogChanges() const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return state->core->pending.schema_changed || state->core->finished.schema_changed;
 }
 void StorageTransaction::SetCatalogRecordBytes(ObjectId object, std::string_view record) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
@@ -359,12 +468,15 @@ void StorageTransaction::SetCatalogRecordBytes(ObjectId object, std::string_view
 	}
 }
 StorageTableInfo StorageTransaction::Table(TableId table) const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return state->core->Table(table);
 }
 StorageRowsetInfo StorageTransaction::Rowset(TableId table, TabletId tablet, RowsetId rowset) const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return state->core->Rowset(table, tablet, rowset);
 }
 std::optional<string> StorageTransaction::CatalogRecord(ObjectId object) const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	auto found = core.finished.catalog.find(object);
 	if (found != core.finished.catalog.end()) {
@@ -375,6 +487,7 @@ std::optional<string> StorageTransaction::CatalogRecord(ObjectId object) const {
 	                                  TaggedKey(KeyDomain::CATALOG, core.snapshot->domain->catalog, 'C', object));
 }
 vector<BaseFileRef> StorageTransaction::BaseFiles(TableId table, TabletId tablet, RowsetId rowset) const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	Rowset(table, tablet, rowset);
 	vector<BaseFileRef> result;
 	const RowsetCoordinate coordinate {table, tablet, rowset};
@@ -394,6 +507,7 @@ vector<BaseFileRef> StorageTransaction::BaseFiles(TableId table, TabletId tablet
 }
 StorageReadBatch StorageTransaction::Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
                                           std::span<const uint32_t> columns, bool targets) const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
 	auto &snapshot = *state->core->snapshot;
 	StorageReadBatch result;
@@ -405,14 +519,17 @@ StorageReadBatch StorageTransaction::Read(TableId table, TabletId tablet, Rowset
 	return result;
 }
 std::optional<RowTarget> StorageTransaction::Lookup(TableId table, TabletId tablet, std::string_view key) const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
 	Rowset(table, tablet, 1);
 	return LookupPrimary(*state->core->snapshot, &state->core->finished, nullptr, table, tablet, key);
 }
 unique_ptr<PreparedCommit> StorageTransaction::PrepareCommit() {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return make_uniq<PreparedCommit>(*this);
 }
 CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	auto &item = *prepared.state;
 	Require(item.core.get() == state->core.get() && !item.consumed && !core.closed && core.prepared,
@@ -468,12 +585,14 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	return {CommitState::COMMITTED, core.id, version};
 }
 void StorageTransaction::FinishRead() {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.CheckActive();
 	Require(!core.statement && !HasWrites(), "Read-only completion cannot discard writes or an active statement");
 	core.closed = true;
 }
 void StorageTransaction::Rollback() noexcept {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	core.pending = {};
 	core.finished = {};
@@ -483,6 +602,7 @@ void StorageTransaction::Rollback() noexcept {
 
 PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uniq<State>()) {
 	auto &core = *transaction.state->core;
+	std::lock_guard<std::recursive_mutex> operation_guard(core.operation_gate);
 	core.CheckActive();
 	Require(!core.statement && transaction.HasWrites(), "Preparing commit requires finished write statements");
 	core.Id();

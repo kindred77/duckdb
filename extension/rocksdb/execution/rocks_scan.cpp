@@ -31,9 +31,9 @@ struct RocksScanState final : public GlobalTableFunctionState {
 		column_t column_id;
 		idx_t storage_index;
 	};
-	explicit RocksScanState(StorageTransaction &storage) : storage(storage) {
+	explicit RocksScanState(shared_ptr<StorageSnapshot> storage) : storage(std::move(storage)) {
 	}
-	StorageTransaction &storage;
+	shared_ptr<StorageSnapshot> storage;
 	vector<TabletId> tablets;
 	vector<uint32_t> columns;
 	vector<ProjectionColumn> projection;
@@ -47,9 +47,9 @@ struct RocksScanState final : public GlobalTableFunctionState {
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
 	const auto &bind = input.bind_data->Cast<RocksScanBind>();
 	auto &catalog = bind.entry->Owner();
-	auto &storage = catalog.TransactionFor(context).Storage();
+	auto storage = catalog.TransactionFor(context).ReadView(context);
 	auto state = make_uniq<RocksScanState>(storage);
-	state->tablets = storage.Table(bind.entry->oid).definition.tablets;
+	state->tablets = storage->Table(bind.entry->oid).definition.tablets;
 	for (auto column : input.column_ids) {
 		if (column == COLUMN_IDENTIFIER_EMPTY || column == COLUMN_IDENTIFIER_ROW_ID) {
 			state->projection.push_back({column, DConstants::INVALID_INDEX});
@@ -77,9 +77,9 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		// Multi-column filters are optional pruning hints; their residual expression remains in the plan.
 	}
 	const auto &options = catalog.Domain()->Options();
-	state->batch_rows =
-	    MinValue<idx_t>(STANDARD_VECTOR_SIZE, StorageReadRowCapacity(options, storage.Table(bind.entry->oid).definition,
-	                                                                 state->columns, state->include_targets));
+	state->batch_rows = MinValue<idx_t>(STANDARD_VECTOR_SIZE,
+	                                    StorageReadRowCapacity(options, storage->Table(bind.entry->oid).definition,
+	                                                           state->columns, state->include_targets));
 	if (!state->batch_rows) {
 		throw OutOfMemoryException("Rocks scan has no row capacity");
 	}
@@ -92,7 +92,7 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	while (state.tablet < state.tablets.size()) {
 		context.InterruptCheck();
 		const auto tablet = state.tablets[state.tablet];
-		const auto rowset = state.storage.Rowset(bind.entry->oid, tablet);
+		const auto rowset = state.storage->Rowset(bind.entry->oid, tablet);
 		if (state.first == rowset.row_count) {
 			++state.tablet;
 			state.first = 0;
@@ -103,8 +103,8 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			while (true) {
 				context.InterruptCheck();
 				try {
-					return state.storage.Read(bind.entry->oid, tablet, 1, state.first, count, state.columns,
-					                          state.include_targets);
+					return state.storage->Read(bind.entry->oid, tablet, 1, state.first, count, state.columns,
+					                           state.include_targets);
 				} catch (const StorageReadCapacityException &capacity) {
 					if (!capacity.rows || capacity.rows >= count) {
 						throw;
