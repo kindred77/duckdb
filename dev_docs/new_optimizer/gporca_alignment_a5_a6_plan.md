@@ -176,6 +176,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 产品阶段策略切片已验证：[说明](gporca_alignment_a5_5_product_stages.md)、[结果](acceptance/artifacts/alignment/a5_5_product_stages_v1/result.json)。CostBasedOptimizer 默认先无探索实现搜索（局部 min(总可选额度/8,4096)）、后开放查询启用规则，两阶段共享总预算；内部显式策略替换默认，完整预检早于规范化/元数据/seed，初始 incumbent 使用首配置阶段身份。纯值诊断记录阶段状态/额度/有效规则，不借用搜索对象。16 个策略/额度/剪枝组合、32 次固定图与四次正常客户端执行验证完整结果；六类错误均在元数据回调前拒绝，另验局部无方案及查询总预算优先。定向 3 项、完整当前 CBO 602/602 通过、0 跳过；1/8 与 4096 是搜索分配而非性能校准，不新增 SQL 设置或默认启用 CBO。其余停止条件和生命周期/版本矩阵继续待办，Task 7 与 Task 6、8–10 均未关闭。
 
+成本目标切片已验证：[说明](gporca_alignment_a5_5_cost_threshold.md)、[结果](acceptance/artifacts/alignment/a5_5_cost_threshold_v1/result.json)。阶段可选目标在全序列预检中要求有限非负；阶段边界仅当前有效完整 winner 成本不超过目标时结束后续阶段，整体使用独立 COST_THRESHOLD_WITH_PLAN，保留阶段实际结果，查询总预算及异常优先。四个原生图共八次固定执行验证达标停止与未达标继续真实 Join 搜索；有/无 seed、查询零额度、恰等目标、回调修改输入目标及三类非法值已覆盖。初始四测试 17 处 RED，最终定向 4 项、阶段/产品入口相邻 39 项通过、0 跳过；156 源码/测试、7 运行、21 参考及原有 43 文件保持。默认目标未设置，不重复完整 CBO/默认/配置/性能门。时间停止与其余生命周期/版本矩阵继续开放，Task 7 未关闭。
+
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
 - [ ] 依主覆盖矩阵迁完 Join、Aggregate、Order/TopN、SetOp、Window、Sample、TopKey，以及相关/CTE/递归/共享状态和原生扩展/特殊入口的既定能力；逐项消费所需合同，不按单个成功 SQL 关闭一族。

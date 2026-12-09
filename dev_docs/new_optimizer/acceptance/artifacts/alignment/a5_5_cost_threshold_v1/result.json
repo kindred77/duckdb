@@ -1,0 +1,170 @@
+{
+  "slice": "Task7 / A5.5 stage cost target stopping",
+  "base_commit": "f3d320eed44cc50dbadccdb719f7d86e193b6bdf",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_cost_threshold]"
+    ],
+    "before_cpu_c": 49.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 51.0,
+    "tests_log_sha256": "f5d2811e59f0c8a13951a7606b60d5134d404e703c834a83a2930529b4d929eb"
+  },
+  "red_failed_tests": 4,
+  "red_failed_checks": 17,
+  "red_reasons": [
+    "Qualifying complete plan still runs later stages.",
+    "Cost equal to frozen target does not stop; caller mutation snapshot proof fails.",
+    "Negative/NaN/infinite targets enter callbacks, consume work and create contexts."
+  ],
+  "fixture_note": "Initial build failed on a Catch chained comparison; parenthesized the boolean subexpression before functional RED. Not a production failure or functional RED.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 60.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 54.0,
+    "build_log_sha256": "0c5c94d7774521f974c8a4bb84c162277ebe0ef921dda5e7fb56e9a8d88c56e7"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_cost_threshold]"
+    ],
+    "before_cpu_c": 46.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 70.0,
+    "tests_log_sha256": "ee85c3483b94a1aa9e799b4392ddbb5a05cff3f57bd2ab6cc21967990f25e1e8"
+  },
+  "targeted_passed": 4,
+  "targeted_seconds": 2,
+  "adjacent": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_cost_threshold],[cbo_stage_sequence],[cbo_optimizer]"
+    ],
+    "before_cpu_c": 50.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 47.0,
+    "tests_log_sha256": "f72ccef10cd8457c327177a5b573bf289711d5b680e931ae1070552421b3d011"
+  },
+  "adjacent_passed": 39,
+  "adjacent_seconds": 14,
+  "skipped": 0,
+  "counts_overlap": true,
+  "implementation": [
+    "Optional finite nonnegative cost_threshold validated for all stages before callbacks. Unset defaults unchanged; zero accepted.",
+    "At stage boundary, select only executable/current statistics+implementation version winner, then apply inclusive cost target.",
+    "Query budget return precedes cost target; no plan cannot satisfy target.",
+    "COST_THRESHOLD_WITH_PLAN identifies early sequence finish; raw individual stage outcomes retained. Accepted sequence owns target snapshot."
+  ],
+  "native_controls": {
+    "cost_targets": [
+      0,
+      "largest finite double"
+    ],
+    "pruning": [
+      false,
+      true
+    ],
+    "graphs": 4,
+    "first_stage_local_optional_work": 0,
+    "first_stage_rules": [],
+    "first_stage_had_complete_plan": true,
+    "qualified_target_stops_after_one_stage": true,
+    "unsatisfied_target_runs_actual_later_join_search": true,
+    "caller_mutation_after_constructor_does_not_change_owned_target": true,
+    "fixed_executions": 8,
+    "replays_per_graph": 2,
+    "optimizer_binder_planner_released_before_replay": true,
+    "same_root_checked": true,
+    "oracle_types": [
+      "INTEGER",
+      "INTEGER",
+      "INTEGER"
+    ],
+    "oracle_rows": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        2,
+        2,
+        2
+      ]
+    ],
+    "full_results_checked": true
+  },
+  "framework_controls": {
+    "seed": [
+      false,
+      true
+    ],
+    "query_budget": [
+      0,
+      10000
+    ],
+    "zero_global_budget_priority": true,
+    "no_plan_does_not_stop": true,
+    "callback_mutates_accepted_input_target_from_2_to_0": true,
+    "actual_cost_2_equals_original_target_and_stops": true,
+    "invalid_later_targets": [
+      -1,
+      "NaN",
+      "positive infinity"
+    ],
+    "invalid_target_callbacks_contexts_optional_work_all_zero": true,
+    "note": "Controlled framework feasibility only; actual execution proof is native4 graphs/8 fixed executions."
+  },
+  "verification": {
+    "source_files": 156,
+    "runtime_files": 7,
+    "reference_files": 21,
+    "original_paths_preserved": 43,
+    "identity_stable_through_adjacent_gate": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "scope_reason": "Explicit-only cost target predicate and shared optional-field preflight; defaults leave target unset. New4 + all stage-sequence/product-optimizer adjacent39 cover affected control and product consumers. No repeat of full CBO/default/config/performance gates;602 is earlier product-stage epoch, not a fresh full result for this slice."
+  },
+  "reference_note": "Prior20 frozen references plus independently frozen CSearchStage.cpp. Current local reference declares FAchievedReqdCost but has no active consumer; this is contract adaptation with our native execution evidence, not a claim of copying an exercised local reference control path.",
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_5_cost_threshold.md",
+  "remaining": "Stage time threshold and remaining lifecycle/version/candidate/pruning audit still open. Task6,Task8-10/full A5/A6 remain active; no default CBO switch or performance calibration claim."
+}

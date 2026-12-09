@@ -19,6 +19,9 @@ void SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, 
 		if (!stage.id.IsValid() || !identities.insert(stage.id.index).second) {
 			throw InvalidInputException("CBO search stages require valid unique identities");
 		}
+		if (stage.cost_threshold && (!std::isfinite(*stage.cost_threshold) || *stage.cost_threshold < 0)) {
+			throw InvalidInputException("CBO stage cost threshold must be finite and nonnegative");
+		}
 		if (stage.exploration_rules) {
 			unordered_set<idx_t> rules;
 			for (auto rule : *stage.exploration_rules) {
@@ -1549,6 +1552,10 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			    result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
 				state->staging = false;
 				return {best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN, std::move(best)};
+			}
+			if (stage.cost_threshold && best && best->cost.total <= *stage.cost_threshold) {
+				state->staging = false;
+				return {SearchOutcome::COST_THRESHOLD_WITH_PLAN, std::move(best)};
 			}
 		}
 		state->staging = false;

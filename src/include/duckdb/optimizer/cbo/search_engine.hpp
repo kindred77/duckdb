@@ -20,6 +20,7 @@ struct SearchStage {
 	//! Unset selects all query-enabled exploration rules; an empty set selects none.
 	optional<vector<RuleId>> exploration_rules;
 	optional<idx_t> optional_work_limit;
+	optional<double> cost_threshold;
 	static void Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget);
 };
 
@@ -239,7 +240,8 @@ enum class SearchOutcome : uint8_t {
 	BUDGET_WITH_PLAN,
 	BUDGET_WITHOUT_PLAN,
 	STAGE_LIMIT_WITH_PLAN,
-	STAGE_LIMIT_WITHOUT_PLAN
+	STAGE_LIMIT_WITHOUT_PLAN,
+	COST_THRESHOLD_WITH_PLAN
 };
 
 struct SearchResult {
