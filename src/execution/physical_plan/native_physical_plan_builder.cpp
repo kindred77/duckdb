@@ -13,6 +13,7 @@
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
 #include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
 #include <limits>
@@ -103,8 +104,13 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_PREPARE;
 		break;
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
-		expected = LogicalOperatorType::LOGICAL_CHUNK_GET;
+		expected = op.type == LogicalOperatorType::LOGICAL_CTE_REF ? LogicalOperatorType::LOGICAL_CTE_REF
+		                                                           : LogicalOperatorType::LOGICAL_CHUNK_GET;
 		arity = 0;
+		break;
+	case NativePhysicalImplementation::MATERIALIZED_CTE:
+		expected = LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+		arity = 2;
 		break;
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 		expected = LogicalOperatorType::LOGICAL_LIMIT;
@@ -114,6 +120,13 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (op.type != expected || child_count != arity) {
 		return "Native physical implementation does not match logical operator";
+	}
+	if (expected == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto &reference = op.Cast<LogicalCTERef>();
+		if (reference.is_recurring || reference.chunk_types.empty() ||
+		    reference.correlated_columns > reference.chunk_types.size()) {
+			return "Native CTE scan requires a non-recurring materialized reference with a valid layout";
+		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_UNION || expected == LogicalOperatorType::LOGICAL_EXCEPT ||
 	    expected == LogicalOperatorType::LOGICAL_INTERSECT) {
@@ -154,7 +167,8 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
-		if (join.join_type == JoinType::INVALID || join.conditions.empty() || !join.mark_types.empty() ||
+		if (join.join_type == JoinType::INVALID || join.conditions.empty() ||
+		    (join.join_type == JoinType::MARK && !join.mark_types.empty()) ||
 		    !join.duplicate_eliminated_columns.empty()) {
 			return "Native physical recipe requires an ordinary comparison join without delim state";
 		}
@@ -205,6 +219,55 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 bool NativePhysicalPlanBuilder::IsSupported(const LogicalOperator &op, NativePhysicalImplementation implementation,
                                             idx_t child_count) {
 	return NativeImplementationRejection(op, implementation, child_count) == nullptr;
+}
+
+static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &logical) {
+	vector<pair<reference<LogicalMaterializedCTE>, optional_idx>> scopes;
+	vector<pair<reference<LogicalOperator>, optional_idx>> pending {{logical, optional_idx()}};
+	unordered_set<TableIndex> producers;
+	while (!pending.empty()) {
+		context.InterruptCheck();
+		auto entry = pending.back();
+		pending.pop_back();
+		auto &op = entry.first.get();
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			if (!cte.table_index.IsValid() || !producers.insert(cte.table_index).second ||
+			    cte.column_count != cte.children[0]->types.size()) {
+				throw InvalidInputException("Invalid or duplicate native CTE producer");
+			}
+			auto scope = scopes.size();
+			scopes.emplace_back(cte, entry.second);
+			pending.emplace_back(*cte.children[1], scope);
+			// A nonrecursive producer can read ancestors, but cannot read itself.
+			pending.emplace_back(*cte.children[0], entry.second);
+			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &consumer = op.Cast<LogicalCTERef>();
+			auto scope = entry.second;
+			while (scope.IsValid() && scopes[scope.GetIndex()].first.get().table_index != consumer.cte_index) {
+				context.InterruptCheck();
+				scope = scopes[scope.GetIndex()].second;
+			}
+			if (!scope.IsValid()) {
+				throw InvalidInputException("Native CTE consumer has no visible producer");
+			}
+			auto &types = scopes[scope.GetIndex()].first.get().children[0]->types;
+			if (consumer.chunk_types.size() != types.size()) {
+				throw InvalidInputException("Native CTE consumer changes its producer layout");
+			}
+			for (idx_t i = 0; i < types.size(); i++) {
+				context.InterruptCheck();
+				if (!consumer.chunk_types[i].EqualsIncludingCollation(types[i])) {
+					throw InvalidInputException("Native CTE consumer changes its producer column type");
+				}
+			}
+		}
+		for (auto &child : op.children) {
+			pending.emplace_back(*child, entry.second);
+		}
+	}
 }
 
 void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator &logical,
@@ -292,6 +355,7 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 		}
 	}
 	vector<reference<LogicalOperator>> pending {logical};
+	bool has_cte = false;
 	while (!pending.empty()) {
 		context.InterruptCheck();
 		auto &op = pending.back().get();
@@ -299,9 +363,15 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 		if (implementations.find(op) == implementations.end()) {
 			throw InternalException("Missing native physical recipe");
 		}
+		has_cte = has_cte || op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		          op.type == LogicalOperatorType::LOGICAL_CTE_REF;
 		for (auto &child : op.children) {
 			pending.emplace_back(*child);
 		}
+	}
+	if (has_cte) {
+		logical.ResolveOperatorTypes();
+		ValidateNativeCTEScopes(context, logical);
 	}
 }
 
@@ -405,7 +475,12 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 	case NativePhysicalImplementation::PREPARE:
 		return generator.CreatePlan(op.Cast<LogicalPrepare>());
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			return generator.CreatePlan(op.Cast<LogicalCTERef>());
+		}
 		return generator.CreatePlan(op.Cast<LogicalColumnDataGet>());
+	case NativePhysicalImplementation::MATERIALIZED_CTE:
+		return generator.CreatePlan(op.Cast<LogicalMaterializedCTE>());
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
 		auto &join = op.Cast<LogicalComparisonJoin>();

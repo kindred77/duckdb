@@ -7,6 +7,11 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/execution/operator/set/physical_cte.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
@@ -38,6 +43,15 @@ void CollectPhysicalRecipes(LogicalOperator &op, vector<NativePhysicalPlanRecipe
 		break;
 	case LogicalOperatorType::LOGICAL_FILTER:
 		implementation = NativePhysicalImplementation::FILTER;
+		break;
+	case LogicalOperatorType::LOGICAL_CTE_REF:
+		implementation = NativePhysicalImplementation::COLUMN_DATA_SCAN;
+		break;
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		implementation = NativePhysicalImplementation::CROSS_PRODUCT;
+		break;
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		implementation = NativePhysicalImplementation::MATERIALIZED_CTE;
 		break;
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		implementation = join;
@@ -270,4 +284,185 @@ TEST_CASE("CBO native builder retains the native debug vector wrapper", "[cbo][c
 	REQUIRE(plan->Root().type == PhysicalOperatorType::VERIFY_VECTOR);
 	REQUIRE(plan->Root().GetTypes() == vector<LogicalType> {LogicalType::INTEGER});
 	con.Rollback();
+}
+
+TEST_CASE("CBO fixed CTE graphs retain selected join kernels and execute complete correlated tuples",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_fixed]") {
+	const auto implementation =
+	    GENERATE(NativePhysicalImplementation::HASH_JOIN, NativePhysicalImplementation::NESTED_LOOP_JOIN);
+	CAPTURE(implementation);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cb_corr_outer(id INTEGER,k INTEGER,v INTEGER); "
+	                          "INSERT INTO cb_corr_outer VALUES(1,1,10),(2,1,10),(3,1,20),(4,2,10),(5,NULL,0),(6,3,0); "
+	                          "CREATE TABLE cb_corr_inner(k INTEGER,v INTEGER,p INTEGER[]); "
+	                          "INSERT INTO cb_corr_inner VALUES(1,15,[1,NULL]),(1,25,[]),(1,25,[2]),"
+	                          "(2,5,NULL),(NULL,7,[7]),(3,NULL,[3])"));
+	const string sql = "SELECT o.id,l.v,l.p FROM cb_corr_outer o, LATERAL "
+	                   "(SELECT i.v,i.p FROM cb_corr_inner i WHERE i.k=o.k AND i.v>o.v GROUP BY i.v,i.p) l "
+	                   "ORDER BY o.id,l.v,l.p";
+	auto expected = con.Query("SELECT * FROM (VALUES (1,15,[1,NULL]),(1,25,[]),(1,25,[2]),"
+	                          "(2,15,[1,NULL]),(2,25,[]),(2,25,[2]),(3,25,[]),(3,25,[2])) t(id,v,p) "
+	                          "ORDER BY id,v,p");
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> selected;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		INFO(planner.plan->ToString());
+		REQUIRE(FindLogicalType(*planner.plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE));
+		vector<NativePhysicalPlanRecipe> recipes;
+		CollectPhysicalRecipes(*planner.plan, recipes, implementation);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan.reset();
+		CHECK_NOTHROW(owner.physical_plan =
+		                  NativePhysicalPlanBuilder::Plan(*con.context, std::move(planner.plan), recipes));
+		if (!owner.physical_plan) {
+			con.Rollback();
+			return;
+		}
+		auto wrapper = FindPhysicalType(owner.physical_plan->Root(), PhysicalOperatorType::CTE);
+		REQUIRE(wrapper);
+		auto &physical = wrapper->Cast<PhysicalCTE>();
+		REQUIRE(physical.working_table);
+		REQUIRE_FALSE(physical.cte_scans.empty());
+		for (auto &scan : physical.cte_scans) {
+			CHECK(scan.get().Cast<PhysicalColumnDataScan>().collection == physical.working_table.get());
+		}
+		auto chosen_join = implementation == NativePhysicalImplementation::HASH_JOIN
+		                       ? PhysicalOperatorType::HASH_JOIN
+		                       : PhysicalOperatorType::NESTED_LOOP_JOIN;
+		auto unchosen_join = implementation == NativePhysicalImplementation::HASH_JOIN
+		                         ? PhysicalOperatorType::NESTED_LOOP_JOIN
+		                         : PhysicalOperatorType::HASH_JOIN;
+		CHECK(CountPhysicalType(owner.physical_plan->Root(), chosen_join) > 0);
+		CHECK(CountPhysicalType(owner.physical_plan->Root(), unchosen_join) == 0);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		selected = owner.physical_plan->Root();
+	}
+	con.Commit();
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == selected.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() == expected->GetTypes());
+		CHECK(result->GetNames() == expected->GetNames());
+		REQUIRE(result->Collection().Count() == 8);
+		for (idx_t row = 0; row < 8; row++) {
+			for (idx_t col = 0; col < 3; col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
+}
+
+TEST_CASE("CBO fixed CTE scopes reject invalid consumers before dependency callbacks",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_fixed]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cb_cte_invalid(k INTEGER)"));
+	con.BeginTransaction();
+	auto logical = BindPhysicalQuery(con, "WITH x AS MATERIALIZED (SELECT k FROM cb_cte_invalid) SELECT k FROM x");
+	auto cte = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	auto reference = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_CTE_REF);
+	auto source = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_GET);
+	REQUIRE(cte);
+	REQUIRE(reference);
+	REQUIRE(source);
+	source->Cast<LogicalGet>().function.dependency = [](LogicalDependencyList &, const FunctionData *) {
+		throw InvalidInputException("Unexpected dependency callback before scope preflight");
+	};
+	auto &ref = reference->Cast<LogicalCTERef>();
+	SECTION("foreign producer") {
+		ref.cte_index = TableIndex(999999);
+	}
+	SECTION("wrong consumer column type") {
+		ref.chunk_types[0] = LogicalType::VARCHAR;
+	}
+	SECTION("wrong consumer column count") {
+		ref.chunk_types.push_back(LogicalType::INTEGER);
+	}
+	SECTION("recurring reference without a recursive producer") {
+		ref.is_recurring = true;
+	}
+	SECTION("reference in its own producer is not a nonrecursive CTE") {
+		auto &owner = cte->Cast<LogicalMaterializedCTE>();
+		auto self = make_uniq<LogicalCTERef>(TableIndex(999999), owner.table_index,
+		                                     vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+		owner.children[0] = std::move(self);
+	}
+	vector<NativePhysicalPlanRecipe> recipes;
+	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
+	                  Catch::Contains("CTE"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO fixed CTE producers evaluate side effects once per row and per execution",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_fixed]") {
+	const auto implementation =
+	    GENERATE(NativePhysicalImplementation::HASH_JOIN, NativePhysicalImplementation::NESTED_LOOP_JOIN);
+	CAPTURE(implementation);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE cb_cte_sequence START 1"));
+	const string sql = "WITH x AS MATERIALIZED (SELECT i,nextval('cb_cte_sequence') v FROM range(4) t(i)) "
+	                   "SELECT a.i,a.v,b.v FROM x a JOIN x b ON a.i=b.i ORDER BY a.i";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> selected;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		vector<NativePhysicalPlanRecipe> recipes;
+		CollectPhysicalRecipes(*planner.plan, recipes, implementation);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(planner.plan), recipes);
+		auto cte = FindPhysicalType(owner.physical_plan->Root(), PhysicalOperatorType::CTE);
+		REQUIRE(cte);
+		CHECK(cte->Cast<PhysicalCTE>().cte_scans.size() == 2);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		selected = owner.physical_plan->Root();
+	}
+	con.Commit();
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == selected.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 4);
+		for (idx_t row = 0; row < 4; row++) {
+			CHECK(result->Collection().GetValue(0, row) == Value::BIGINT(row));
+			CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(repeat * 4 + row + 1));
+			CHECK(result->Collection().GetValue(2, row) == result->Collection().GetValue(1, row));
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
 }
