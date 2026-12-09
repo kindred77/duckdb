@@ -43,6 +43,8 @@
 
 集合操作后续切片见 [结果](acceptance/artifacts/alignment/a5_1_setop_cost_v1/result.json)。六种 SetOp 的固定统计/分组/原生 bag Window 物化和比较成本改由公共计划定价服务准备；移除 UNION ALL 的旧成本行数通路，保留无效成本行数拒绝及原生下限/饱和。十二组合固定执行两次，本纪元定向及相邻 49 项通过、0 跳过。仍需受控不同子估计的小空间对照、统计相关候选资格/提前拒绝和其余资源边界；本 Task 保持未完成。
 
+聚合代表统计提前拒绝已修复，见 [结果](acceptance/artifacts/alignment/a5_1_aggregate_eligibility_v1/result.json)：四组合观察到 20 项候选/胜者失败，再通过保留待选定输入的描述、按实现种类执行最终原生校验修复。hash/perfect × 三个完整子统计的定价对照及固定执行通过，当次相邻共 44 项通过、0 跳过。暂存描述缺少的聚合程序不得直接发布为可执行 CostContext；现有延后内存标志仅帮助 seed 保留替代机会，选定输入准备前清除暂存资源字段，最终再确定真实准入/拒绝。继续 SetOp 受控替代空间及未知统计、资源、spill/取消边界，不关闭整个 Task。
+
 - [ ] 用受控不同子估计、相同物理属性/资源与小空间穷举，先复现父层冻结 groups/rows/Window 物化成本的问题。
 - [ ] 在固定子组合后准备原生函数/布局及完整输入输出；覆盖 grouped/ungrouped/perfect/partitioned、DISTINCT/ALL bag 路径及未知统计。
 - [ ] 覆盖边界/NULL/字符串和嵌套类型、硬资源拒绝、spill/取消及固定执行；删除被替代的冻结成本路径，定向及必要相邻回归后提交/push。

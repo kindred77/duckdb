@@ -89,6 +89,8 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 集合操作定价切片已验证：[结果](acceptance/artifacts/alignment/a5_1_setop_cost_v1/result.json)。六种原生 SetOp 均消费完整选定统计，重建 bag Window 物化行数/原生布局及分组、比较工作；UNION ALL 不再另走仅读取 child.cost 的旧通路。十二组合固定执行两次，含重复值、NULL、字符串及列表；本源码纪元定向及相邻 49 项通过、0 跳过。UNION 直接回归已迁到完整统计对，保留原始小数/超大估计之和、原生成本下限/饱和与无效行数拒绝。夹具修正与真实 RED 的区别见结果记录；候选空间、提前拒绝和其余资源边界继续验收。
 
+聚合统计相关资格切片见 [结果](acceptance/artifacts/alignment/a5_1_aggregate_eligibility_v1/result.json)。代表组的函数/范围准备失败不再提前删除候选；原生实现描述可等待选定子统计，最终程序、资格和内存描述必须在 CostContext 发布前完成校验。受控 hash/perfect × 三种子统计空间，在零/可选预算及开关剪枝四组合下与原生定价穷举一致，宽范围仍拒绝 perfect、两个窄范围可接纳；固定图执行两次。该纪元定向及相邻 44 项通过、0 跳过。此夹具的 1KB 是优化器估计限额，不能作为实际数据库内存或性能验收；SetOp 受控替代空间和其余资源/取消/spill 边界仍待关闭。
+
 现有 [Build 成本准备](../../src/optimizer/cbo/physical_candidate.cpp#L2119)读取 expression/group 统计，只有部分实现进入 [FinalizePlanCost/FinalizeSelectedRows](../../src/optimizer/cbo/physical_candidate.cpp#L2339)。完整 CostContext 统计已存在，不等于所有算子的成本输入已消费它。参考 `CExpressionHandle::DerivePlanStats` 与 `CCostContext::DeriveStats` 的固定子选择、成对派生及定价顺序。
 
 - [ ] 清点当前可接纳算子的冻结成本路径，逐族接入“固定子选择 → 完整 current/baseline 计划统计 → 原生成本输入/配方准备 → 定价”；保留各算子原生语义与资源模型。

@@ -1142,6 +1142,13 @@ struct NativePhysicalCandidateProvider::State {
 	                     NativeCandidateWork &work, CostInput &cost,
 	                     vector<shared_ptr<const BaseStatistics>> &group_statistics) {
 		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
+		cost.memory_check_deferred = false;
+		cost.fixed_memory_bytes = 0;
+		cost.aggregate_memory_bytes.reset();
+		cost.allocated_groups = 0;
+		cost.group_state_bytes = 0;
+		cost.can_spill = false;
+		cost.can_spill_while_scanning = false;
 		auto prepared = PrepareFunctionMetadata(expression, work, selected_input);
 		auto &aggregate = prepared->Cast<LogicalAggregate>();
 		idx_t prepared_expressions = 0;
@@ -1829,7 +1836,10 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				vector<shared_ptr<const BaseStatistics>> group_statistics;
 				shared_ptr<const NativeAggregateRecipe> aggregate_program;
-				if (recipe.aggregate_program) {
+				if (implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
+				    implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE ||
+				    implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
+				    implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
 					aggregate_program = PrepareAggregateCost(recipe.expression, implementation, environment,
 					                                         *owner.children[0], work, result.cost, group_statistics);
 					if (!aggregate_program) {
@@ -2338,7 +2348,9 @@ struct NativePhysicalCandidateProvider::State {
 			aggregate_program = PrepareAggregateCost(expression, implementation, environment, nullptr, work,
 			                                         result.cost, group_statistics);
 			if (!aggregate_program) {
-				return nullopt;
+				// Selected function and range metadata can differ from the group representative.
+				result.cost.memory_check_deferred = true;
+				group_statistics.clear();
 			}
 			break;
 		}

@@ -1,0 +1,258 @@
+{
+  "slice": "A5.1b selected-statistics aggregate eligibility",
+  "base_commit": "c984b0850f3b87b87edd6e05f6a94e3928306288",
+  "source_changes": [
+    "Retain structurally supported aggregate descriptors when representative function/range preparation fails; selected child statistics must determine final native eligibility.",
+    "Unresolved provisional aggregate metadata uses existing deferred-resource seed alternatives, not a fabricated executable aggregate program.",
+    "Finalize native aggregate implementations by implementation kind, rebuilding all selected metadata through the single existing service. Reset provisional aggregate-owned memory/layout fields before fixed preparation."
+  ],
+  "red": {
+    "passed": 0,
+    "failed": 1,
+    "generator_cases": 4,
+    "failed_checks": 20,
+    "cause": "All three child profiles remained available, but representative range0..1000000 rejected the perfect parent before either selected narrow range could be evaluated; only deferred hash remained.",
+    "no_fixture_exception_or_execution_failure": true
+  },
+  "green": {
+    "tests": {
+      "aggregate_cost": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_cost]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "aggregate_metadata": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_metadata]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "eligibility": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_eligibility]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "frontier": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_review_r1]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "local_metadata": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_aggregate_metadata_local]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "memory": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_aggregate_memory]"
+        ],
+        "passed": 4,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "partitioned": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_partitioned_aggregate]"
+        ],
+        "passed": 3,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "perfect": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_optimizer][cbo_perfect_aggregate]"
+        ],
+        "passed": 3,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "physical": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_physical_candidates]"
+        ],
+        "passed": 18,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "selection": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_plan_selection]"
+        ],
+        "passed": 10,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "small_memory": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/aggregate_small_memory.test"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      }
+    },
+    "total_passed": 44,
+    "skipped": 0,
+    "controlled_space": {
+      "pruning": [
+        false,
+        true
+      ],
+      "optional_work_limits": [
+        0,
+        100000
+      ],
+      "scan_profiles": [
+        {
+          "rows": 128,
+          "maximum": 1000000,
+          "distinct": 128
+        },
+        {
+          "rows": 8,
+          "maximum": 3,
+          "distinct": 4
+        },
+        {
+          "rows": 64,
+          "maximum": 3,
+          "distinct": 4
+        }
+      ],
+      "baseline_rows": 10000,
+      "reference_implementations": [
+        "HASH_AGGREGATE",
+        "PERFECT_HASH_AGGREGATE"
+      ],
+      "reference": "Enumerate native parent finalizers across all three selected child frontier records, using NativeCostModel without mocked costs. Wide perfect rejects, both narrow perfect choices admit; compare native winner under normal and disabled pruning.",
+      "winner": "Nondeferred native PERFECT_HASH_AGGREGATE using selected8/baseline10000 input",
+      "optimizer_memory_envelope_bytes": 1024,
+      "scope_note": "Controlled estimator/framework fixture. All supplied ranges contain actual0..3keys; estimates carry no semantic cardinality bound. 1KB is an optimizer estimate envelope, not a claim of 1KB database runtime memory or performance gains."
+    },
+    "execution": {
+      "actual_data": "Eight SQL-generated rows, keys0..3 each twice",
+      "cases": 4,
+      "repeats_per_case": 2,
+      "validation": "Fixed native physical root identity; full key/count map equals four literal groups with count2."
+    },
+    "build": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 40.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 49.0
+    },
+    "identity": {
+      "source_files": 69,
+      "runtime_files": 7,
+      "original_paths_preserved": 43,
+      "stable_during_final_verification": true
+    }
+  },
+  "remaining": [
+    "Task2 SetOp controlled alternative-statistics cross-product and remaining unknown/resource/spill/cancel boundaries remain open.",
+    "Task3 full-family/early-rejection audit and all later A5/A6 gates still required.",
+    "No full CBO/default/config/product/performance recertification."
+  ],
+  "raw_logs": "Ignored per-plan a51b_eligibility_* directories; only small evidence committed."
+}
