@@ -1,0 +1,290 @@
+#include <rocksdb/advanced_cache.h>
+#include "storage_common/workspace_reservation_builder.h"
+#include <rocksdb/table.h>
+#include <rocksdb/fixed_thread_pool_env.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+#include "bitmap_codec.h"
+#include "native_resources.h"
+
+namespace duckdb::rocks_storage::migration {
+namespace {
+constexpr std::uint64_t kMemtableBytes = 4ULL << 20;
+constexpr int kMemtableBuffers = 2;
+std::shared_ptr<rocksdb::TableFactory> MakeNativeTableFactory(
+    const std::shared_ptr<rocksdb::Cache>& cache) {
+    rocksdb::BlockBasedTableOptions table;
+    table.block_cache = cache;
+    for (const auto role : {rocksdb::CacheEntryRole::kBlockBasedTableReader,
+                           rocksdb::CacheEntryRole::kFileMetadata,
+                           rocksdb::CacheEntryRole::kFilterConstruction})
+        table.cache_usage_options.options_overrides[role].charged =
+            rocksdb::CacheEntryRoleOptions::Decision::kEnabled;
+    table.cache_index_and_filter_blocks = true;
+    table.pin_l0_filter_and_index_blocks_in_cache = false;
+    return std::shared_ptr<rocksdb::TableFactory>(rocksdb::NewBlockBasedTableFactory(table));
+}
+}  // namespace
+
+bool BudgetedMemtablesEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("YIHUDB_ROCKS_BUDGETED_MEMTABLES");
+        return value ? std::strcmp(value, "0") != 0 : true;
+    }();
+    return enabled;
+}
+
+bool CacheShardLendingEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("YIHUDB_ROCKS_CACHE_SHARD_LENDING");
+        return value ? std::strcmp(value, "0") != 0 : true;
+    }();
+    return enabled;
+}
+
+bool EarlyWritePreparationEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("YIHUDB_ROCKS_EARLY_WRITE_PREPARATION");
+        // Opt-in until the registered benefit/no-regression experiment passes.
+        return value ? std::strcmp(value, "0") != 0 : false;
+    }();
+    return enabled;
+}
+
+bool ConcurrentNativeWritesEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("YIHUDB_ROCKS_CONCURRENT_NATIVE_WRITES");
+        // Accepted bounded concurrent admission: higher mixed throughput at the
+        // existing provision. Exact zero retains the original mutex rollback.
+        return value ? std::strcmp(value, "0") != 0 : true;
+    }();
+    return enabled;
+}
+
+bool CleanReclaimEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("YIHUDB_ROCKS_CLEAN_RECLAIM");
+        // Accepted ABBA: fewer native rewrites and higher mixed throughput.
+        // Exact zero retains the original rewrite-all policy for rollback.
+        return value ? std::strcmp(value, "0") != 0 : true;
+    }();
+    return enabled;
+}
+
+std::uint64_t NativeResources::wal_bytes_limit() const {
+    // Preserve the old effective RocksDB auto limit in both policy arms.
+    // Otherwise changing CF slots also changes WAL retention/forced flushes.
+    return 4ULL * codec::kColumnFamilyCount * kMemtableBytes * kMemtableBuffers;
+}
+
+Result<std::shared_ptr<NativeResources>> NativeResources::Create(
+    std::shared_ptr<storage_common::WorkspaceMemoryAdmission> authority,
+    const NativeResourceOptions& options) {
+    if (!authority || !options.cache_bytes || !options.write_buffer_bytes ||
+        !options.write_headroom_bytes || !options.iterator_reserved_bytes ||
+        !options.max_iterators || !options.merge_lanes ||
+        !options.io_bytes_per_second ||
+        options.io_bytes_per_second > INT64_MAX ||
+        options.cache_bytes > std::numeric_limits<std::size_t>::max() ||
+        options.write_buffer_bytes > std::numeric_limits<std::size_t>::max())
+        return Error{ErrorCode::kInvalidArgument,
+                     "invalid native resource options"};
+    if (!options.background_flush_threads || !options.background_compaction_threads ||
+        options.background_flush_threads > 64 || options.background_compaction_threads > 64 ||
+        !options.max_background_flushes_per_db || !options.max_background_compactions_per_db ||
+        options.max_background_flushes_per_db > options.background_flush_threads ||
+        options.max_background_compactions_per_db > options.background_compaction_threads)
+        return Error{ErrorCode::kInvalidArgument,"invalid node background limits"};
+    std::uint64_t total = std::uint64_t(options.merge_lanes) * (1ULL << 30);
+    for (auto bytes :
+         {options.cache_bytes, options.write_buffer_bytes,
+          options.write_headroom_bytes, options.iterator_reserved_bytes}) {
+        if (bytes > UINT64_MAX - total)
+            return Error{ErrorCode::kInvalidArgument,
+                         "native provision overflow"};
+        total += bytes;
+    }
+    storage_common::WorkspaceMemoryReservationBuilder builder(std::move(authority),
+                                                       false);
+    builder.addBytes(total);
+    auto reservation = builder.reserve({});
+    if (!reservation.isOk())
+        return Error{ErrorCode::kCapacityExceeded,
+                     "node native resource provision unavailable"};
+    std::shared_ptr<storage_common::WorkspaceMemoryAdmission> write_admission;
+    if (ConcurrentNativeWritesEnabled()) {
+        // A sub-ledger of the provision above, not another parent reservation.
+        auto child = storage_common::createNodeMemoryAdmissionController(
+            1, options.write_headroom_bytes);
+        if (!child.isOk())
+            return Error{child.status().error() == storage_common::StorageError::kNoSpace
+                             ? ErrorCode::kCapacityExceeded : ErrorCode::kInvalidArgument,
+                         child.status().message()};
+        write_admission = std::move(child).value();
+    }
+    return std::shared_ptr<NativeResources>(new NativeResources(
+        std::move(reservation).value(), options, std::move(write_admission)));
+}
+NativeResources::NativeResources(
+    storage_common::WorkspaceMemoryReservation reservation,
+    const NativeResourceOptions& options,
+    std::shared_ptr<storage_common::WorkspaceMemoryAdmission> write_admission)
+    : reservation_(std::move(reservation)), options_(options),
+      write_admission_(std::move(write_admission)) {
+    rocksdb::LRUCacheOptions cache_options;
+    cache_options.capacity = options.cache_bytes;
+    cache_options.num_shard_bits = -1;
+    cache_options.strict_capacity_limit = true;
+    cache_options.enable_shard_capacity_lending = CacheShardLendingEnabled();
+    cache_ = rocksdb::NewLRUCache(cache_options);
+    table_factory_ = MakeNativeTableFactory(cache_);
+    // WBM flush/stall threshold is soft: active writes and arenas may
+    // overshoot.
+    wbm_ = std::make_shared<rocksdb::WriteBufferManager>(
+        options.write_buffer_bytes, std::shared_ptr<rocksdb::Cache>{}, true,
+        rocksdb::WriteBufferFlushPolicy::kFlushLargestAcrossDBs);
+    io_.reset(rocksdb::NewGenericRateLimiter(
+        static_cast<std::int64_t>(options.io_bytes_per_second), 100000, 10,
+        rocksdb::RateLimiter::Mode::kAllIo));
+}
+NativeResourceStats NativeResources::stats() const {
+    return {reservation_.bytes(), cache_->GetUsage(), wbm_->memory_usage(),
+            merges_.load(), iterators_.load(),
+            static_cast<std::uint64_t>(io_->GetTotalBytesThrough()),
+            static_cast<std::uint64_t>(io_->GetTotalRequests()),
+            write_gate_refusals_.load(std::memory_order_relaxed),
+            write_buffer_refusals_.load(std::memory_order_relaxed),
+            write_admission_ ? write_admission_->workspaceMemoryBytes() : 0,
+            write_admission_ ? write_admission_->peakWorkspaceMemoryBytes() : 0,
+            options_.write_headroom_bytes};
+}
+Result<void> NativeResources::SetEnvironmentBeforeOpen(
+    std::shared_ptr<rocksdb::Env> environment) {
+    if (!environment)
+        return Error{ErrorCode::kInvalidArgument, "missing runtime environment"};
+    const auto native = this;
+    {
+        std::lock_guard lock(native->environment_mutex_);
+        if (native->environment_frozen_)
+            return Error{ErrorCode::kInvalidArgument, "native environment is frozen"};
+        native->environment_owner_.swap(environment);
+    }
+    // Destruction of a replaced environment must run outside our mutex.
+    return {};
+}
+rocksdb::Env* NativeResources::environment() {
+    std::lock_guard lock(environment_mutex_);
+    if (!environment_frozen_ && kUseFixedNodeBackgroundEnv) {
+        auto source = environment_owner_ ? environment_owner_ :
+            std::shared_ptr<rocksdb::Env>(rocksdb::Env::Default(), [](rocksdb::Env*) {});
+        std::array<int,rocksdb::Env::TOTAL> limits{};
+        limits[rocksdb::Env::LOW] = static_cast<int>(options_.background_compaction_threads);
+        limits[rocksdb::Env::HIGH] = static_cast<int>(options_.background_flush_threads);
+        std::unique_ptr<rocksdb::Env> fixed;
+        auto status = rocksdb::NewFixedThreadPoolEnv(source,limits,&fixed);
+        if (!status.ok()) throw std::invalid_argument(status.ToString());
+        environment_owner_ = std::move(fixed);
+    }
+    environment_frozen_ = true;
+    return environment_owner_ ? environment_owner_.get() : rocksdb::Env::Default();
+}
+void NativeResources::ConfigureDatabase(rocksdb::DBOptions& db) {
+    db.write_buffer_manager = wbm_;
+    db.max_total_wal_size = wal_bytes_limit();
+    db.enforce_write_buffer_manager_during_recovery = true;
+    db.rate_limiter = io_;
+    db.env = environment();
+    db.max_background_flushes = static_cast<int>(options_.max_background_flushes_per_db);
+    db.max_background_compactions = static_cast<int>(options_.max_background_compactions_per_db);
+    db.max_background_jobs = db.max_background_flushes + db.max_background_compactions;
+    // Product storage does not spawn per-tablet subcompaction worker groups.
+    db.max_subcompactions = 1;
+}
+void NativeResources::ConfigureColumnFamily(
+    rocksdb::ColumnFamilyOptions& cf) const {
+    // Native Clone copies CF options while deliberately sharing the existing
+    // concurrent reader/metadata reservation managers and prefetch stats.
+    // Enabled roles share rounding within the node's cache; actual usage and
+    // strict capacity refusal remain accounted rather than disabled.
+    cf.table_factory = kShareNativeTableFactory ? table_factory_->Clone()
+                                              : MakeNativeTableFactory(cache_);
+    cf.write_buffer_size = kMemtableBytes;
+    cf.max_write_buffer_number = kMemtableBuffers;
+    if (BudgetedMemtablesEnabled()) {
+        // WBM tracks all resident mutable/immutable allocations across DBs.
+        // Let it govern aggregate pressure instead of stopping a hot CF at two
+        // slots while the node budget has room. Slots are allocated on demand.
+        const auto slots = options_.write_buffer_bytes / kMemtableBytes +
+                           (options_.write_buffer_bytes % kMemtableBytes != 0) + 2;
+        cf.max_write_buffer_number = static_cast<int>(std::min<std::uint64_t>(
+            slots, std::numeric_limits<int>::max()));
+    }
+}
+Result<NativeResources::WriteLease> NativeResources::TryAdmitWriteBatch(
+    const rocksdb::WriteBatch& batch) {
+    return TryAdmitWrite(batch.GetDataSize(), batch.Count());
+}
+Result<NativeResources::WriteLease> NativeResources::TryAdmitWrite(
+    std::uint64_t bytes, std::uint64_t count) {
+    // Keep the existing numerical capacity contract. Retained memtables are
+    // WBM-tracked/provisioned; this allowance covers per-CF arena transition
+    // slack for each admitted write, plus encoded/index expansion below. It
+    // is not a sum over every resident CF slot under the budgeted policy.
+    constexpr std::uint64_t arena = std::uint64_t(codec::kColumnFamilyCount) *
+                                    kMemtableBuffers * kMemtableBytes;
+    if (bytes > (UINT64_MAX - arena) / 16 ||
+        count > (UINT64_MAX - arena - bytes * 16) / 512 ||
+        arena + bytes * 16 + count * 512 > options_.write_headroom_bytes)
+        return Error{ErrorCode::kCapacityExceeded,
+                     "native write expansion exceeds headroom"};
+    std::unique_lock<std::mutex> lock;
+    std::optional<storage_common::WorkspaceMemoryReservation> charge;
+    bool admitted = false;
+    if (write_admission_) {
+        storage_common::WorkspaceMemoryReservationBuilder estimate(write_admission_, false);
+        estimate.addBytes(arena + bytes * 16 + count * 512);
+        auto reserved = estimate.reserve({});
+        if (reserved.isOk()) {
+            charge.emplace(std::move(reserved).value());
+            admitted = true;
+        } else if (reserved.status().error() != storage_common::StorageError::kNoSpace) {
+            return Error{ErrorCode::kCorruption, reserved.status().message()};
+        }
+    } else {
+        lock = std::unique_lock(write_mutex_, std::try_to_lock);
+        admitted = lock.owns_lock();
+    }
+    if (!admitted) {
+        write_gate_refusals_.fetch_add(1, std::memory_order_relaxed);
+        return Error{ErrorCode::kBackpressure,
+                     "native write gate busy; retry after active write"};
+    }
+    if (wbm_->memory_usage() >= options_.write_buffer_bytes) {
+        write_buffer_refusals_.fetch_add(1, std::memory_order_relaxed);
+        return Error{ErrorCode::kBackpressure,
+                     "native write buffer busy; retry after flush"};
+    }
+    return WriteLease(shared_from_this(), std::move(lock),
+                      charge ? std::move(*charge) : storage_common::WorkspaceMemoryReservation{});
+}
+Result<void> NativeResources::CheckWritePreparation() {
+    // Reuse both node gate and WBM checks, including the base expansion bound.
+    // This lease dies here; another writer can acquire the gate while the
+    // caller prepares. TryAdmitWriteBatch remains authoritative at Install.
+    auto probe = TryAdmitWrite(0, 0);
+    if (!probe.ok()) return probe.error();
+    return {};
+}
+bool NativeResources::TryAcquireIterator() {
+    auto current = iterators_.load();
+    while (current < options_.max_iterators)
+        if (iterators_.compare_exchange_weak(current, current + 1)) return true;
+    return false;
+}
+}  // namespace duckdb::rocks_storage::migration

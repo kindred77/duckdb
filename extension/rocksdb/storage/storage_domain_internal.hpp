@@ -2,6 +2,7 @@
 
 #include "../io/native_environment.hpp"
 #include "storage_reservation.hpp"
+#include "host_native_resources.hpp"
 
 #include "duckdb/rocksdb/storage_domain.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
@@ -284,13 +285,17 @@ struct DomainCore {
 		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
 		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
 		            options.max_record_bytes >= 40 && options.max_record_bytes <= idx_t(INT32_MAX) &&
-		            options.native_cache_bytes > 0 && options.native_write_buffer_bytes > 0 &&
 		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0 &&
 		            options.rowgroup_max_rows > 0 && options.rowgroup_max_rows < UINT64_MAX,
 		        "Invalid storage domain resource options");
-		const auto native_bytes = Add(Add(options.native_cache_bytes, options.native_write_buffer_bytes, UINT64_MAX),
-		                              options.native_headroom_bytes, UINT64_MAX);
-		native_reservation = make_uniq<Reservation>(manager, native_bytes);
+		native_resources =
+		    native_options.native_resources ? native_options.native_resources : CreateHostNativeResources(manager);
+		Require(!native_options.native_resources || !native_options.env,
+		        "Shared native environment must be configured before opening the owner");
+		if (native_options.env) {
+			const auto configured = native_resources->SetEnvironmentBeforeOpen(native_options.env);
+			Require(configured.ok(), "Native environment is frozen");
+		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
 		string identity("YHC1\0\4", 6);
 		UInt(identity, catalog);
@@ -323,22 +328,13 @@ struct DomainCore {
 			}
 			fresh = true;
 		}
-		env = DurableNativeEnvironment(fs, native_options.env);
-		cache = rocksdb::NewLRUCache(options.native_cache_bytes, -1, true);
-		write_buffers = std::make_shared<rocksdb::WriteBufferManager>(options.native_write_buffer_bytes,
-		                                                              std::shared_ptr<rocksdb::Cache> {}, true);
 		rocksdb::Options native;
 		native.create_if_missing = fresh;
 		native.compression = rocksdb::kLZ4Compression;
-		native.write_buffer_size = options.native_write_buffer_bytes;
-		native.max_write_buffer_number = 2;
-		native.write_buffer_manager = write_buffers;
-		rocksdb::BlockBasedTableOptions blocks;
-		blocks.block_cache = cache;
-		native.table_factory.reset(rocksdb::NewBlockBasedTableFactory(blocks));
-		if (env) {
-			native.env = env.get();
-		}
+		native_resources->ConfigureDatabase(native);
+		native_resources->ConfigureColumnFamily(native);
+		env = DurableNativeEnvironment(fs, std::shared_ptr<rocksdb::Env>(native_resources, native.env));
+		native.env = env.get();
 		const auto delta_path = fs.JoinPath(this->root, "delta");
 		if (options.read_only) {
 			const auto lock_path = fs.JoinPath(delta_path, "LOCK");
@@ -423,10 +419,8 @@ struct DomainCore {
 	string root;
 	CatalogId catalog;
 	StorageOptions options;
-	unique_ptr<Reservation> native_reservation;
+	std::shared_ptr<migration::NativeResources> native_resources;
 	std::shared_ptr<rocksdb::Env> env;
-	std::shared_ptr<rocksdb::Cache> cache;
-	std::shared_ptr<rocksdb::WriteBufferManager> write_buffers;
 	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
 	std::unique_ptr<rocksdb::DB> db;
 	mutable std::mutex gate;

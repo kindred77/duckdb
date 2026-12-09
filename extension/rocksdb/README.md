@@ -4,6 +4,8 @@ Enable `BUILD_YIHUDB_ROCKS_STORAGE=ON` in a native DuckDB build. The default is 
 
 The extension registers the `rocksdb` SQL storage type. Each attached catalog owns one RocksDB Delta database and references independent immutable columnar Base files. Persistent catalog metadata, primary-key state, deletes, manifests and commit receipts share the Delta atomic domain. DuckDB provides SQL binding, expressions, joins and aggregation; this backend supplies native DataChunks.
 
+Active Rocks catalogs in one DuckDB instance share the original native cache, write-buffer manager and IO limiter. The original native provision is charged once through DuckDB's BufferManager and released with the last owner, including retained write leases. Restoring the persistent delete bitmap's SQL consumers and completing write/iterator/foreground IO admission remain active work in the [migration tracker](../../dev_docs/yihudb_migration/主跟踪文档.md).
+
 ```sql
 LOAD '<build>/extension/rocksdb/rocksdb.duckdb_extension';
 ATTACH './analytics.rocks' AS analytics (TYPE rocksdb);

@@ -103,7 +103,7 @@ bool StorageDomain::IsFilePinned(ObjectId object) const {
 StorageDomainMetrics StorageDomain::Metrics() const {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);
-	return {core.db->GetLatestSequenceNumber(), core.write_attempts, core.native_reservation->bytes};
+	return {core.db->GetLatestSequenceNumber(), core.write_attempts, core.native_resources->stats().reserved_bytes};
 }
 void StorageDomain::Flush() {
 	auto &core = *state->core;

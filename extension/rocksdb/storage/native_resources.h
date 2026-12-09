@@ -1,0 +1,123 @@
+#pragma once
+#include <rocksdb/cache.h>
+#include <rocksdb/options.h>
+#include <rocksdb/rate_limiter.h>
+#include <rocksdb/write_batch.h>
+#include <rocksdb/write_buffer_manager.h>
+#include "storage_common/memory_reservation.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+
+#include "migration_result.hpp"
+#include "native_resource_options.h"
+
+namespace duckdb::rocks_storage::migration {
+bool BudgetedMemtablesEnabled();
+bool CacheShardLendingEnabled();
+bool EarlyWritePreparationEnabled();
+bool ConcurrentNativeWritesEnabled();
+bool CleanReclaimEnabled();
+// Exact false restores independently rounded reservations per factory.
+inline constexpr bool kShareNativeTableFactory = true;
+// Exact false restores the original borrowed/default Env and mutable pools.
+inline constexpr bool kUseFixedNodeBackgroundEnv = true;
+struct NativeResourceStats {
+    std::uint64_t reserved_bytes = 0, cache_usage_bytes = 0,
+                  memtable_usage_bytes = 0;
+    std::uint32_t active_merges = 0, active_iterators = 0;
+    // Native limiter counters, not total device I/O or wall-clock throughput.
+    std::uint64_t rate_limited_bytes = 0, rate_limited_requests = 0;
+    // Cumulative shared-owner refusals; never sum repeated tablet samples.
+    std::uint64_t write_gate_refusals = 0, write_buffer_refusals = 0;
+    // Child charges under the already-provisioned headroom; legacy mode is 0.
+    std::uint64_t write_headroom_in_use_bytes = 0, write_headroom_peak_bytes = 0,
+                  write_headroom_limit_bytes = 0;
+};
+// One node owns native facilities. Reservations are capacity provisioning,
+// not a bound on allocator overhead, memtable overshoot or process RSS.
+class NativeResources : public std::enable_shared_from_this<NativeResources> {
+   public:
+    static Result<std::shared_ptr<NativeResources>> Create(
+        std::shared_ptr<storage_common::WorkspaceMemoryAdmission>,
+        const NativeResourceOptions& = {});
+    std::shared_ptr<rocksdb::Cache> cache() const { return cache_; }
+    std::shared_ptr<rocksdb::WriteBufferManager> write_buffer_manager() const {
+        return wbm_;
+    }
+    std::shared_ptr<rocksdb::RateLimiter> rate_limiter() const { return io_; }
+    NativeResourceStats stats() const;
+    Result<void> SetEnvironmentBeforeOpen(std::shared_ptr<rocksdb::Env> environment);
+    // First use freezes the environment for the whole native owner lifetime.
+    rocksdb::Env* environment();
+    void ConfigureDatabase(rocksdb::DBOptions&);
+    void ConfigureColumnFamily(rocksdb::ColumnFamilyOptions&) const;
+    std::uint64_t wal_bytes_limit() const;
+    class MergeLease {
+       public:
+        explicit MergeLease(NativeResources& n) : owner_(n.shared_from_this()) {
+            std::unique_lock lock(n.merge_mutex_);
+            n.merge_available_.wait(lock, [&n] {
+                return n.merges_.load() < n.options_.merge_lanes;
+            });
+            ++n.merges_;
+        }
+        ~MergeLease() {
+            {
+                std::lock_guard lock(owner_->merge_mutex_);
+                --owner_->merges_;
+            }
+            owner_->merge_available_.notify_one();
+        }
+        MergeLease(const MergeLease&) = delete;
+
+       private:
+        std::shared_ptr<NativeResources> owner_;
+    };
+    MergeLease AcquireMerge() { return MergeLease(*this); }
+    class WriteLease {
+       public:
+        WriteLease(WriteLease&&) noexcept = default;
+        WriteLease(const WriteLease&) = delete;
+
+       private:
+        friend class NativeResources;
+        WriteLease(std::shared_ptr<NativeResources> owner,
+                   std::unique_lock<std::mutex> lock,
+                   storage_common::WorkspaceMemoryReservation charge = {})
+            : owner_(std::move(owner)), lock_(std::move(lock)), charge_(std::move(charge)) {}
+        std::shared_ptr<NativeResources> owner_;  // outlives lock and child charge
+        std::unique_lock<std::mutex> lock_;
+        storage_common::WorkspaceMemoryReservation charge_;
+    };
+    Result<WriteLease> TryAdmitWriteBatch(const rocksdb::WriteBatch&);
+    Result<WriteLease> TryAdmitWrite(std::uint64_t encoded_bytes,
+                                     std::uint64_t records);
+    // Advisory only: releases the temporary probe lease before returning.
+    // Every installation still needs exact batch admission; no capacity grant.
+    Result<void> CheckWritePreparation();
+    bool TryAcquireIterator();
+    void ReleaseIterator() { --iterators_; }
+
+   private:
+    explicit NativeResources(storage_common::WorkspaceMemoryReservation reservation,
+                             const NativeResourceOptions&,
+                             std::shared_ptr<storage_common::WorkspaceMemoryAdmission>);
+    storage_common::WorkspaceMemoryReservation reservation_;  // destroyed last
+    std::shared_ptr<rocksdb::Env> environment_owner_;
+    std::mutex environment_mutex_;
+    bool environment_frozen_ = false;
+    std::shared_ptr<rocksdb::Cache> cache_;
+    std::shared_ptr<rocksdb::TableFactory> table_factory_;
+    std::shared_ptr<rocksdb::WriteBufferManager> wbm_;
+    std::shared_ptr<rocksdb::RateLimiter> io_;
+    NativeResourceOptions options_;
+    std::shared_ptr<storage_common::WorkspaceMemoryAdmission> write_admission_;
+    std::mutex write_mutex_;
+    std::atomic<std::uint64_t> write_gate_refusals_{0}, write_buffer_refusals_{0};
+    std::mutex merge_mutex_;
+    std::condition_variable merge_available_;
+    std::atomic<std::uint32_t> merges_{0}, iterators_{0};
+};
+}  // namespace duckdb::rocks_storage::migration

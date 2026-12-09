@@ -64,6 +64,40 @@ void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, strin
 }
 } // namespace
 
+TEST_CASE("Rocks catalogs share original native provision within the DuckDB memory budget",
+          "[rocks_native_resources_migration]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("memory_limit", "1536MiB");
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	const auto first = TestCreatePath("shared-native-first");
+	const auto second = TestCreatePath("shared-native-second");
+	Execute(connection, "ATTACH " + SQLString::ToString(first) + " AS first_rocks (TYPE rocksdb)");
+	// Original provision includes one 1GiB merge lane, cache, WBM, write headroom and iterators.
+	constexpr idx_t original_provision = (1024ULL + 64 + 64 + 128 + 16) << 20;
+	const auto after_first = manager.GetUsedMemory();
+	REQUIRE(after_first >= baseline + original_provision);
+	Execute(connection, "ATTACH " + SQLString::ToString(second) + " AS second_rocks (TYPE rocksdb)");
+	REQUIRE(manager.GetUsedMemory() < after_first + (16ULL << 20));
+	Execute(connection, "CREATE TABLE first_rocks.main.t(id BIGINT PRIMARY KEY)");
+	Execute(connection, "CREATE TABLE second_rocks.main.t(id BIGINT PRIMARY KEY)");
+	Execute(connection, "INSERT INTO first_rocks.main.t VALUES (1)");
+	Execute(connection, "INSERT INTO second_rocks.main.t VALUES (2)");
+	auto result = RunQuery(connection, "SELECT sum(id) FROM (SELECT * FROM first_rocks.main.t UNION ALL "
+	                                   "SELECT * FROM second_rocks.main.t)");
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 3);
+	result.reset();
+	Execute(connection, "DETACH first_rocks");
+	REQUIRE(manager.GetUsedMemory() >= baseline + original_provision);
+	Execute(connection, "DETACH second_rocks");
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Native catalog decoder checks bounded input before requesting string payload",
           "[rocks_catalog][rocks_catalog_decode_bounds]") {
 	class ObservedStream : public MemoryStream {
@@ -645,10 +679,11 @@ TEST_CASE("Rocks SQL catalog admission and retained plan ownership remain bounde
 	failed.reset();
 	REQUIRE_FALSE(fs.DirectoryExists(root));
 	REQUIRE(manager.GetUsedMemory() == before);
-	Execute(connection, "SET memory_limit='64MB'");
+	Execute(connection, "SET memory_limit='1360MiB'");
 	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
 	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
 	const auto baseline = manager.GetUsedMemory();
+	manager.SetMemoryLimit(baseline + 44 * 1024 * 1024);
 	idx_t prepared = 0;
 	for (; prepared < 64; ++prepared) {
 		auto result =
@@ -712,7 +747,7 @@ TEST_CASE("Rocks SQL catalog admission and retained plan ownership remain bounde
 	Execute(connection, "DETACH rocks");
 	REQUIRE_FALSE(pinned_entry.expired());
 	REQUIRE(manager.GetUsedMemory() > before);
-	Execute(connection, "SET memory_limit='128MB'");
+	Execute(connection, "SET memory_limit='1536MiB'");
 	failed = connection.Query("ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
 	failed->Complete();
 	REQUIRE(failed->HasError());

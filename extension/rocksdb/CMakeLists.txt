@@ -11,6 +11,7 @@ target_compile_features(rocks_storage_contracts PUBLIC cxx_std_20)
 set_target_properties(rocks_storage_contracts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(rocks_storage_runtime STATIC storage/base_codec.cpp io/base_file.cpp io/native_environment.cpp storage/delta_store.cpp
   storage/position_set_codec.cpp storage/delete_bitmap.cpp
+  storage/memory_admission.cpp storage/native_resources.cpp storage/bitmap_codec.cpp storage/bitmap_merge.cpp
   storage/storage_domain.cpp storage/storage_data.cpp transaction/rocks_transaction.cpp transaction/rocks_transaction_manager.cpp
   catalog/rocks_catalog.cpp execution/rocks_scan.cpp execution/rocks_dml.cpp)
 target_include_directories(rocks_storage_runtime PUBLIC include PRIVATE

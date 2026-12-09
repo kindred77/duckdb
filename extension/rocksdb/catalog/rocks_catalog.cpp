@@ -2,6 +2,8 @@
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "../storage/storage_reservation.hpp"
+#include "../storage/host_native_resources.hpp"
+#include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -21,6 +23,21 @@
 namespace duckdb {
 namespace rocks_storage {
 namespace {
+struct RocksStorageInfo : StorageExtensionInfo {
+	std::mutex mutex;
+	std::weak_ptr<migration::NativeResources> native;
+
+	std::shared_ptr<migration::NativeResources> Native(BufferManager &manager) {
+		std::lock_guard<std::mutex> guard(mutex);
+		auto result = native.lock();
+		if (!result) {
+			result = domain_detail::CreateHostNativeResources(manager);
+			native = result;
+		}
+		return result;
+	}
+};
+
 [[noreturn]] void Unsupported(const char *operation) {
 	throw NotImplementedException("Rocks storage does not support %s", operation);
 }
@@ -452,16 +469,21 @@ virtual_column_map_t RocksTableEntry::GetVirtualColumns() const {
 
 shared_ptr<StorageExtension> CreateRocksStorageExtension() {
 	auto extension = make_shared_ptr<StorageExtension>();
-	extension->attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &db,
-	                       const string &, AttachInfo &info, AttachOptions &options) -> unique_ptr<Catalog> {
+	extension->storage_info = make_shared_ptr<RocksStorageInfo>();
+	extension->attach = [](optional_ptr<StorageExtensionInfo> storage_info, ClientContext &context,
+	                       AttachedDatabase &db, const string &, AttachInfo &info,
+	                       AttachOptions &options) -> unique_ptr<Catalog> {
 		if (info.path.empty() || info.path == ":memory:" || !options.options.empty()) {
 			Unsupported("in-memory attachment or extra ATTACH options");
 		}
 		auto &fs = FileSystem::GetFileSystem(*context.db);
 		StorageOptions storage_options;
 		storage_options.read_only = options.access_mode == AccessMode::READ_ONLY;
+		NativeDeltaOptions native_options;
+		native_options.native_resources =
+		    static_cast<RocksStorageInfo &>(*storage_info).Native(BufferManager::GetBufferManager(*context.db));
 		auto domain = make_shared_ptr<StorageDomain>(fs, BufferManager::GetBufferManager(*context.db), info.path, 1,
-		                                             storage_options);
+		                                             storage_options, native_options);
 		return make_uniq<RocksCatalog>(db, std::move(domain), info.path);
 	};
 	extension->create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
