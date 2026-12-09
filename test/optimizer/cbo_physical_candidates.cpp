@@ -1,6 +1,7 @@
 #include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/progress_data.hpp"
@@ -5109,6 +5110,139 @@ TEST_CASE("Native unary costs retain fractional selected plan statistics", "[cbo
 		REQUIRE(budget.GetConsumedWork() == 0);
 	}
 	con.Rollback();
+}
+
+TEST_CASE("Native UNNEST consumes source list totals through selected statistics", "[cbo][cbo_a5_unnest_source]") {
+	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5), idx_t(6), idx_t(7));
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(shape, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=false"));
+	const string lists = shape == 6 ? "CASE WHEN i=1 THEN [] WHEN i=2 THEN NULL "
+	                                  "WHEN i=4 THEN [i::INTEGER,NULL] ELSE [i::INTEGER,i::INTEGER+10] END"
+	                                : "[i::INTEGER,i::INTEGER+10]";
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE unnest_source_stats AS SELECT i::INTEGER i," + lists + " a FROM range(5) t(i)"));
+	if (shape == 7) {
+		REQUIRE_NO_FAIL(con.Query("UPDATE unnest_source_stats SET a=[99] WHERE i=0"));
+	}
+	if (shape == 2) {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE unnest_repeat AS SELECT j FROM range(2) t(j)"));
+	}
+	const string source = shape == 1
+	                          ? "(SELECT * FROM unnest_source_stats USING SAMPLE 50 PERCENT (bernoulli,42)) t"
+	                          : (shape == 2 ? "unnest_source_stats CROSS JOIN unnest_repeat" : "unnest_source_stats");
+	const string sql = string("SELECT unnest(") + (shape == 3 ? "list_sort(a)" : "a") + ") FROM " + source +
+	                   (shape == 5 ? " WHERE i<2" : "");
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	if (shape != 1) {
+		const idx_t counts[] = {10, 0, 20, 10, 10, 4, 6, 9};
+		REQUIRE(expected->Collection().Count() == counts[shape]);
+	}
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	if (shape == 4) {
+		vector<reference<LogicalOperator>> nodes {*planner.plan};
+		while (!nodes.empty()) {
+			auto &node = nodes.back().get();
+			nodes.pop_back();
+			if (node.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = node.Cast<LogicalGet>();
+				get.function.statistics_extended = nullptr;
+				get.function.statistics = nullptr;
+			}
+			for (auto &child : node.children) {
+				nodes.emplace_back(*child);
+			}
+		}
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	vector<shared_ptr<const CostContext>> pending {selected.best};
+	idx_t checked = 0;
+	while (!pending.empty()) {
+		auto plan = pending.back();
+		pending.pop_back();
+		const auto &recipe = provider.GetRecipe(plan->implementation);
+		if (recipe.implementation == NativePhysicalImplementation::UNNEST) {
+			checked++;
+			REQUIRE(plan->children.size() == 1);
+			const double rows = shape == 2 ? 20 : (shape == 4 ? 5 : (shape == 6 ? 6 : (shape == 7 ? 11 : 10)));
+			CHECK(plan->statistics->GetCardinalityForCost().GetDouble() == rows);
+			CHECK(plan->baseline_statistics->GetCardinalityForCost().GetDouble() == rows);
+			CHECK(plan->input.output.global_rows == rows);
+			CHECK(plan->input.output.local_rows == rows);
+			CHECK(recipe.estimated_cardinality == idx_t(rows));
+			auto input = plan->children[0]->statistics->CopyStatistics(budget);
+			idx_t lists_checked = 0;
+			for (idx_t col = 0; col < input.columns.size(); col++) {
+				if (input.columns[col].type.id() != LogicalTypeId::LIST) {
+					continue;
+				}
+				lists_checked++;
+				auto &list = input.relation.columns[col].list_stats;
+				if (shape == 4) {
+					CHECK_FALSE(list);
+				} else {
+					REQUIRE(list);
+					REQUIRE(ListStats::TotalListLength(*list).IsValid());
+					CHECK(ListStats::TotalListLength(*list).GetIndex() == idx_t(rows));
+				}
+			}
+			REQUIRE(lists_checked == 1);
+			if (shape == 1) {
+				CHECK(plan->input.inputs[0].global_rows == 2.5);
+			}
+		}
+		for (auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(checked == 1);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto tuples = [](QueryResult &result) {
+		vector<string> rows;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			rows.push_back(result.Collection().GetValue(0, row).ToString());
+		}
+		std::sort(rows.begin(), rows.end());
+		return rows;
+	};
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	const auto expected_rows = tuples(*expected);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(tuples(*actual) == expected_rows);
+	}
+	config.get_result_collector = nullptr;
 }
 
 TEST_CASE("Native Window costs and recipes consume the selected statistics pair", "[cbo][cbo_a5_window_cost]") {

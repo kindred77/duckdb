@@ -630,6 +630,9 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			scan_statistics.push_back(std::move(*column_statistics));
 			// kept so a projection above the scan can bound keys derived from this column
 			result.columns.back().base_stats = make_shared_ptr<BaseStatistics>(scan_statistics.back().Copy());
+			if (scan_statistics.back().GetStatsType() == StatisticsType::LIST_STATS) {
+				result.columns.back().list_stats = result.columns.back().base_stats;
+			}
 		} else {
 			scan_statistics.push_back(BaseStatistics::CreateUnknown(get.GetColumnType(column_id)));
 		}

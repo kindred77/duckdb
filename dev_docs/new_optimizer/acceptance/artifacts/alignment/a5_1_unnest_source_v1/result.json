@@ -1,0 +1,125 @@
+{
+  "slice": "A5.1c UNNEST native source list statistics",
+  "base_commit": "057f6b5a926cc4dc673473e80a54a13e8721a2c8",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_unnest_source]"
+    ],
+    "generated_cases": 16,
+    "failed_checks": 84,
+    "fixture_correction": "Initial74 includes72behavior checks and2 unsupported TABLE_IN_OUT range fixture exceptions. Replace only the two-row range input with an actual two-row table; correctedRED84 has no fixture exceptions.",
+    "log_sha256": "ea3ae2875682a310a062e52feb624a494bb4d4b7a6218df5dba8bcc103ce4f36"
+  },
+  "changes": "Native ExtractGetStats carries already-copied provider LIST_STATS in relation.list_stats. Existing DeriveListStats/ScaleListStats/ExtractUnnestStats consume it; no CBO multiplier or new hard resource bound.",
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_unnest_source]"
+    ],
+    "passed": 1,
+    "generated_cases": 16,
+    "skipped": 0,
+    "fixed_execution_repeats": 2,
+    "coverage": {
+      "source": "5rows with2elements, native total10 -> estimated10, actual10",
+      "sample": "input2.5; native removal policy retains source total10",
+      "duplication": "actual2row cross table; carried total20, estimated/actual20",
+      "list_sort": "Native list callback forwards source total10",
+      "unknown": "Query-local source column callbacks absent; known5rows retained, no assumed2x, actual10",
+      "filter": "Native conservative source total10 retained, actual4",
+      "null_empty": "Native total6 includes NULL element but excludes NULL/empty lists, actual6",
+      "overlap_update": "Current native source accumulated total11 vs actual9; propagate estimate without treating it as exact cardinality."
+    },
+    "execution": "Actual selected native root identity asserted; complete NULL-aware output multiset matches SQL oracle twice. Literal result counts asserted for all nonrandom shapes."
+  },
+  "regression": {
+    "cpp": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_statistics],[cbo_complete_statistics],[cbo_plan_statistics],[cbo_cost_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_review_r1],[cbo_a5_plan_cost],[cbo_a5_sample_hint],[cbo_review_r5],[cbo_review_r6],[cbo_extraction],Singleton regions forward statistics without graph preparation"
+      ],
+      "passed": 47,
+      "skipped": 0
+    },
+    "sql": [
+      {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/joins/unnest_list_aggregate_estimate.test"
+        ],
+        "passed": 1,
+        "skipped": 0
+      },
+      {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/joins/test_logical_get_with_unnest.test"
+        ],
+        "passed": 1,
+        "skipped": 0
+      },
+      {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/unnest.test"
+        ],
+        "passed": 1,
+        "skipped": 0
+      }
+    ],
+    "pre_run_scope": "Shared native source helper changes list metadata available to CBO/default/list aggregate/join consumers; verify complete snapshots/pairs/aliases/frontier/extraction, existing carried-list singleton metadata and3targeted SQL files. No unrelated full relation_statistics/full CBO/default/config/performance rerun.",
+    "total_passed_including_new": 51
+  },
+  "verification": {
+    "source_files": 79,
+    "runtime_files": 7,
+    "original_paths_preserved": 43,
+    "source_stable_build_through_tests": true,
+    "runtime_stable_during_tests": true,
+    "reference_files_match_a0": 2,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "thermal_abort": false,
+    "build_max_cpu_c": 68.0,
+    "no_sanitizers": true
+  },
+  "raw_logs": "Ignored per-plan a51c_unnest_source directory; initial/correctedRED and source probe retained.",
+  "remaining": "Task3 generic family/statement wrapper/early eligibility/failure publication audit; Tasks4-10/allA5/A6 remain open."
+}

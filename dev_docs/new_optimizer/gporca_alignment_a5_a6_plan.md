@@ -71,6 +71,8 @@ TopKey 切片已验证：[结果](acceptance/artifacts/alignment/a5_1_topkey_cos
 
 Sample 配方切片已验证：[结果](acceptance/artifacts/alignment/a5_1_sample_hint_v1/result.json)。十二组合完成输出快照计划基数、原生采样输入/采样率及固定图两次执行验证；新增及相邻 17 项通过、0 跳过。原生采样程序保留独立输入基数合同。继续 UNNEST 列表来源与全族审计，不关闭 Task 3。
 
+UNNEST 扫描来源切片已验证：[结果](acceptance/artifacts/alignment/a5_1_unnest_source_v1/result.json)。原生 LIST_STATS 接入现有关系统计，保留原生保守估计/复制策略和未知总长度降级，不增加倍数公式。十六组合固定图各执行两次，新增、相邻及三份原生 SQL 共 51 项通过、0 跳过。继续其余实现/入口与提前资格、失败发布审计，不关闭 Task 3。
+
 ## Task 4 — A5.2：有界变换与有效进展
 
 **Files:** rule_registry、native_rule_adapter、memo_search、native_join_rules 与现有规则测试。

@@ -9,7 +9,7 @@
 | TABLE_SCAN、DUMMY_SCAN、EMPTY_RESULT | `FinalizePlanCost`，叶节点使用完整输出快照 | 来源/未知统计、空关系与语义上界、无子选择的下界 |
 | FILTER、PROJECTION | `FinalizePlanCost`，固定子 current/baseline | 列映射、宽度、选择率和副作用相关的提前拒绝 |
 | STREAMING_LIMIT、TOP_N | Task 1 已验证小数输入和原生配方基数 | 全族审计中的下界/资源消费者 |
-| UNNEST | Task 1 保留原生派生服务 | 列表统计来源、total length 证据和原生倍数；不得凭实际结果臆造点估计 |
+| UNNEST | Task 1 保留原生派生服务；本切片补齐扫描 LIST_STATS 进入关系统计的通路 | 来源、保守保留/复制及未知总长度已验证；全族提前拒绝/失败发布和剩余原生类型行为继续核对 |
 | ORDER | `FinalizePlanCost`；排序布局来自原生服务 | 固定子统计与原生排序状态/资源拒绝一致性 |
 | CROSS_PRODUCT、HASH_JOIN、NESTED_LOOP_JOIN | `FinalizePlanCost`，固定全部子统计 | 方向、域/宽度、算法准备和提前拒绝依赖 |
 | HASH_AGGREGATE、PERFECT_HASH_AGGREGATE、PARTITIONED_AGGREGATE、UNGROUPED_AGGREGATE | Task 2 已验收完整统计、元数据/资格重准备及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
@@ -49,3 +49,13 @@
 最终配方改用完整输出快照的 `GetCardinalityForPlan`，移除无用成本行数局部变量。原生采样程序仍消费原始选定树的 `EstimateCardinality`，不以成本点估计替换：回归独立检查输入基数 5/2，System 行上限 1 与采样率 0.5。成本保留 2.5/1.25，配方使用原生整数 2/1；含 NULL 的固定 CBO 图每组合执行两次，与原生物理生成器的结果一致。
 
 新增及相邻共 **17 项通过、0 跳过**。Task 3 继续处理 UNNEST 列表来源、其余实现/入口及提前拒绝、失败发布审计。
+
+## UNNEST 扫描来源切片
+
+[结果](acceptance/artifacts/alignment/a5_1_unnest_source_v1/result.json)。原生扫描已返回 LIST 总长度，但 `ExtractGetStats` 只保存 base_stats/value_bounds，导致现有 UNNEST 服务读不到 list_stats。本切片仅把同一份已复制的 LIST_STATS 接入关系列统计，继续使用原生 `DeriveListStats`、`ScaleListStats` 和 `ExtractUnnestStats`。
+
+八形态 × 两预算覆盖已知总长度、Sample 保守保留、CROSS 行复制、list_sort、缺失列统计、过滤、NULL/空列表及更新后的累计统计。首次失败含两个未接纳的 table-in-out 夹具；改用实际两行表保留 CROSS 验证后，原代码有 **84 个行为失败检查、无入口异常**。修复后十六组合固定原生图各执行两次，完整结果与 SQL oracle 一致。
+
+原生点估计与实际行数保持分离：五行两元素来源估计 10；50% Sample 输入为 2.5，原生减少行数策略仍保留总长度 10；两行 CROSS 将总长度扩为 20；无列统计仍以五行降级，不假定两倍。当前存储更新后累计总长度为 11、实际元素为 9，仍按原生估计传递，不新授予语义行数上界或硬资源准入。
+
+新增、相邻 C++ 和三份相关 SQL 共 **51 项通过、0 跳过**。79 个源码、7 个运行文件身份在声明范围内稳定，原有 43 个路径保留。Task 3 的其余实现/入口、提前资格与失败发布审计继续有效。
