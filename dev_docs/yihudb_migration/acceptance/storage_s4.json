@@ -71,5 +71,30 @@
     "No precise arbitrary decoded-object RSS bound; S6 native resource acceptance remains active",
     "S5 SQL DML and S6 maintenance/crash recovery remain incomplete"
   ],
-  "format": "clang-format 19.1.5; all five changed C++ files produced identical output; git diff --check clean"
+  "format": "clang-format 19.1.5; all five changed C++ files produced identical output; git diff --check clean",
+  "post_merge": {
+    "head": "ba4a6b8f9423c849d2e829580a6dade166afdb32",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 75.61514790006913
+    },
+    "tests": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_catalog_decode_bounds]",
+        "[rocks_sql_scan]",
+        "[rocks_scan_budget]",
+        "test/sql/rocksdb/ddl.test"
+      ],
+      "exit_code": 0,
+      "passed": 4,
+      "skipped": 0
+    }
+  }
 }
