@@ -393,5 +393,45 @@
     "distributed",
     "real process crash/power loss",
     "performance"
-  ]
+  ],
+  "integration": {
+    "product_commit": "ce7c36f3eb5",
+    "remote": "4701403c983",
+    "remote_product": "9ab3462d89e",
+    "merge": "6819d3defabb0b4c24de541b1d2a93a904154356",
+    "review": "CBO scoped outer projection statistics header/source/tests/docs only; no storage or policy overlap",
+    "storage_diff_exit_code": 0,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 116.06852239998989
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "daff0c3ad1b0ff1f170a0863ab486311aab6b0691a4591e61cb20d982387449b",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "3f56b1354e9ca1b6c59750140aac849139d549e18ca878a952485b12b9a4d3ad",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "916f6cb235b41883f1f87079185ee8d24f545ddcca23989fe81246d77d9c40b2"
+    },
+    "controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_maintenance_abort]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "78094f1d413d96d322584181240413efb91170c9b32867487dd2b96a13fd9b62",
+      "result_lines": [
+        "all tests passed in 28s",
+        "ran tests: 12 passed, 0 skipped in 28s"
+      ]
+    }
+  }
 }
