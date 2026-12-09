@@ -19,6 +19,7 @@ struct ColumnPageView {
 	std::optional<uint32_t> null_count;
 	uint64_t decoded_length;
 	std::string_view bytes;
+	bool null_bitmap = false;
 };
 
 struct EncodedColumnPage {

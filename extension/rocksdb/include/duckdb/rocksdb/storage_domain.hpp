@@ -170,8 +170,6 @@ private:
 	unique_ptr<State> state;
 };
 
-enum class InsertStorage : uint8_t { DELTA, BASE };
-
 class StorageTransaction {
 public:
 	explicit StorageTransaction(StorageDomain &domain);
@@ -185,8 +183,7 @@ public:
 	ObjectId AllocateObjectId();
 	void SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object);
 	void Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
-	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {},
-	           InsertStorage storage = InsertStorage::DELTA);
+	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {});
 	void StageCompaction(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
 	                     std::span<const uint32_t> columns);
 	void FinishStatement();

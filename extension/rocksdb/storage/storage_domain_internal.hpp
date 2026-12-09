@@ -301,7 +301,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\10", 6);
+		string identity("YHC1\0\11", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -395,8 +395,12 @@ struct DomainCore {
 		auto value = Get({}, TaggedKey(KeyDomain::CATALOG, catalog, kind));
 		return value ? ReadNumber(*value) : 0;
 	}
-	BaseFileOptions BaseOptions() const {
+	BaseFileOptions BaseOptions(uint64_t original_page_limit = 0) const {
 		auto result = options.base;
+		if (original_page_limit) {
+			Require(original_page_limit > 64, "Original column page limit cannot fit values");
+			result.max_page_bytes = original_page_limit - 64;
+		}
 		result.rate_limiter =
 		    std::shared_ptr<rocksdb::RateLimiter>(native_resources, native_resources->rate_limiter().get());
 		return result;
@@ -704,7 +708,7 @@ struct MetadataChanges {
 			catalog_names.insert_or_assign(entry.first, entry.second);
 		}
 		for (auto &entry : other.deltas) {
-			Require(deltas.emplace(entry.first, std::move(entry.second)).second, "Duplicate private Delta piece");
+			deltas.insert_or_assign(entry.first, std::move(entry.second));
 		}
 		for (auto &entry : other.primary) {
 			primary.insert_or_assign(entry.first, std::move(entry.second));
@@ -817,11 +821,9 @@ struct TransactionCore {
 	MetadataChanges pending;
 	MetadataChanges finished;
 	uint64_t id = 0;
-	uint64_t creation_ordinal = 0;
 	uint32_t next_statement = 0;
 	uint32_t statement_ordinal = 0;
 	uint32_t next_piece = 0;
-	uint32_t next_operation = 0;
 	idx_t logical_bytes = 0;
 	idx_t private_base_bytes = 0;
 	StorageWriteMetrics write_metrics;
@@ -835,7 +837,7 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
                                        const MetadataChanges *pending, TableId table, TabletId tablet,
                                        std::string_view encoded_key);
 void StageData(TransactionCore &transaction, TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
-               std::span<const uint32_t> columns, std::span<const RowTarget> targets, InsertStorage storage);
+               std::span<const uint32_t> columns, std::span<const RowTarget> targets);
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,

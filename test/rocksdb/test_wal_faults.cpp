@@ -140,7 +140,7 @@ TEST_CASE("DROP WAL faults recover range tombstones and table retirement atomica
 				insert->BeginStatement();
 				DataChunk input;
 				Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
-				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 				insert->FinishStatement();
 				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			}
@@ -150,7 +150,7 @@ TEST_CASE("DROP WAL faults recover range tombstones and table retirement atomica
 			dropping->BeginStatement();
 			DataChunk extra;
 			Rows(extra, manager.GetBufferAllocator(), {{3, 30}});
-			dropping->Stage(table, 1, MutationKind::INSERT, extra, BOTH, {}, InsertStorage::BASE);
+			dropping->Stage(table, 1, MutationKind::INSERT, extra, BOTH);
 			dropping->FinishStatement();
 			private_file = dropping->BaseFiles(table, 1).back();
 			auto private_view = make_uniq<StorageSnapshot>(*dropping);
@@ -203,7 +203,7 @@ TEST_CASE("Dropped manifest queue conversion recovers from uncertain WAL cleanup
 				insert->BeginStatement();
 				DataChunk input;
 				Rows(input, manager.GetBufferAllocator(), {{1, 10}});
-				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 				insert->FinishStatement();
 				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			}
@@ -251,7 +251,7 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 			insert->BeginStatement();
 			DataChunk input;
 			Rows(input, allocator, {{1, 10}, {2, std::nullopt}});
-			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 			insert->FinishStatement();
 			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			old_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
@@ -324,7 +324,7 @@ TEST_CASE("Reclamation WAL cleanup failures replay without losing the live Base"
 				insert->BeginStatement();
 				DataChunk input;
 				Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
-				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 				insert->FinishStatement();
 				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			}
@@ -373,7 +373,7 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			transaction->BeginStatement();
 			DataChunk base;
 			Rows(base, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}});
-			transaction->Stage(table, 1, MutationKind::INSERT, base, BOTH, {}, InsertStorage::BASE);
+			transaction->Stage(table, 1, MutationKind::INSERT, base, BOTH);
 			DataChunk delta;
 			Rows(delta, manager.GetBufferAllocator(), {{3, 30}});
 			transaction->Stage(table, 2, MutationKind::INSERT, delta, BOTH);

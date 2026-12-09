@@ -29,6 +29,9 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	SECTION("previous range-relative Delta position marker") {
 		previous = string("YHC1\0\7\0\0\0\0\0\0\0\1", 14);
 	}
+	SECTION("previous lifecycle and identity carrier marker") {
+		previous = string("YHC1\0\10\0\0\0\0\0\0\0\1", 14);
+	}
 	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()) + "-" +
 	                                 std::to_string(uint8_t(previous[5])));
 	fs.CreateDirectory(root);
@@ -220,7 +223,7 @@ TEST_CASE("Storage rejects a Base manifest that would exceed the decoded snapsho
 		transaction->BeginStatement();
 		DataChunk input;
 		Rows(input, manager.GetBufferAllocator(), {{key, key * 10}});
-		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 		transaction->FinishStatement();
 	}
 	REQUIRE_THROWS(transaction->PrepareCommit());

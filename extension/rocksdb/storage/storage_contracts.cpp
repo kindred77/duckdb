@@ -96,8 +96,6 @@ void NameSpace(const KeyNamespace &value) {
 void IdentityFields(const RowIdentity &value) {
 	Id(value.catalog_id);
 	Id(value.table_id);
-	Id(value.incarnation.creation_transaction);
-	Version(value.incarnation.creation_ordinal);
 }
 void Identity(const RowIdentity &value) {
 	IdentityFields(value);
@@ -196,8 +194,6 @@ std::string EncodeRowIdentity(const RowIdentity &value) {
 	Put(result, value.table_id, 8);
 	Put(result, value.encoded_primary_key.size(), 4);
 	result += value.encoded_primary_key;
-	Put(result, value.incarnation.creation_transaction, 8);
-	Put(result, value.incarnation.creation_ordinal, 8);
 	return result;
 }
 RowIdentity DecodeRowIdentity(std::string_view encoded) {
@@ -208,7 +204,6 @@ RowIdentity DecodeRowIdentity(std::string_view encoded) {
 	value.table_id = input.Get(8);
 	const auto length = input.Get(4);
 	auto key = input.Take(size_t(length));
-	value.incarnation = {input.Get(8), input.Get(8)};
 	input.End();
 	IdentityFields(value);
 	PrimaryKey(key);
@@ -226,7 +221,7 @@ std::string EncodeRowLocation(const RowLocation &value) {
 std::string EncodeRowTarget(const RowTarget &value) {
 	Identity(value.identity);
 	Location(value.location);
-	Require(value.identity.encoded_primary_key.size() <= UINT32_MAX - 42, "row target exceeds v1 length");
+	Require(value.identity.encoded_primary_key.size() <= UINT32_MAX - 26, "row target exceeds v1 length");
 	const auto identity = EncodeRowIdentity(value.identity);
 	std::string result;
 	result.reserve(ROW_TARGET_FIXED_BYTES + value.identity.encoded_primary_key.size());

@@ -6,7 +6,9 @@
 
 ## 已确认，不再反复讨论
 
-- 2026-12-09用户确认沿用旧物理定位模型`tablet + rowgroup + ordinal`，不增加独立rowset层。group ID不复用、槽位不重新绑定；保持位置的列合并保留group，位置变化须分配新group并原子更新定位；manifest版本与逻辑RowIdentity继续保留。规则见[存储合同最新修订](storage_contracts.md)。当前Windows定位收敛切片已验证，见[证据](acceptance/storage_rowgroups_checkpoint.json)；S6维护/资源/恢复及P1仍活跃。
+2026-12-09纠正：用户最新要求是迁移原设计，禁止擅自重构，优先于下方实施者自行形成的设计。incarnation、每行operation及列0生命周期已从生产路径删除，INSERT恢复Base追加；RowIdentity/重复PK及额外Delta版本仍按主文档C7核对，不能将历史文档中的“继续保留”视作用户授权。已确认的外置Base、Delta RocksDB、共享catalog原子域及DuckDB事务接入保持不变。
+
+- 2026-12-09用户确认沿用旧物理定位模型`tablet + rowgroup + ordinal`，不增加独立rowset层。group ID不复用、槽位不重新绑定；保持位置的列合并保留group，位置变化须分配新group并原子更新定位；manifest用于已确认的原子发布，新增身份/版本合同依主文档C7按原实现纠正。规则见[存储合同最新修订](storage_contracts.md)。当前Windows定位收敛切片已验证，见[证据](acceptance/storage_rowgroups_checkpoint.json)；S6维护/资源/恢复及P1仍活跃。
 - 基于当前D盘DuckDB仓库二次开发；不迁旧GPORCA/Velox/执行桥，不改另一优化器主线的职责和状态。
 - 迁移重构MySQL dbclient/dbserver、replxx/indicators源码及许可、通用开发规范；旧数据集和测试工具不搬。
 - 原生存储保留，独立后端完整接入DDL/DML/事务和原生DataChunk；首批BIGINT/DOUBLE/BOOLEAN/VARCHAR，单列BIGINT/VARCHAR显式PK，Rocks CTAS暂拒绝，使用建表加INSERT SELECT。

@@ -75,8 +75,8 @@ inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {
 		const auto path = domain.fs.JoinPath(domain.root, retired.reference.relative_locator);
 		if (domain.fs.FileExists(path)) {
 			{
-				BaseSegmentReader verify(domain.fs, domain.manager, domain.root, retired.reference, retired.scope,
-				                         {{0, LogicalType::VARCHAR}}, domain.BaseOptions());
+				BaseSegmentReader verify(domain.fs, domain.manager, domain.root, retired.reference, retired.scope, {},
+				                         domain.BaseOptions());
 			}
 			domain.fs.RemoveFile(path);
 		}

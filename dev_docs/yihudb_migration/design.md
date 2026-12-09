@@ -4,7 +4,7 @@
 
 最终承载：Base为不可变列式文件；Delta仅RocksDB，无封存Delta文件层；单机每attached Rocks catalog一个Delta DB，表/tablet按namespace共享；提交必需的本地索引、版本、manifest与Delta共原子域。采用snapshot isolation、读己之写和默认持久提交。本轮不实现FE，只保留未来可拆分的职责、逻辑身份及版本边界。
 
-2026-12-09定位模型修订：沿用`tablet + rowgroup + ordinal`，不设置独立rowset层。RowGroupId持久分配、不复用；保持位置的列维护只更新manifest，位置变化须创建新group并原子切换定位，旧快照保留旧映射。以group身份固定行布局，不再额外依赖LayoutEpoch；schema/manifest/commit及逻辑行incarnation仍各自保留。完整规则与格式改造边界见[存储合同最新修订](storage_contracts.md)。当前Windows定位收敛切片已验证，见[证据](acceptance/storage_rowgroups_checkpoint.json)；未实现位置重排/split，不宣称这些运行能力已验收。
+2026-12-09定位模型修订：沿用`tablet + rowgroup + ordinal`，不设置独立rowset层。RowGroupId持久分配、不复用；保持位置的列维护只更新manifest，位置变化须创建新group并原子切换定位，旧快照保留旧映射。以group身份固定行布局，不再额外依赖LayoutEpoch。最新原设计纠正已删除incarnation、每行operation及列0生命周期，INSERT只追加Base，Delta恢复原列页载荷；RowIdentity/重复PK和额外版本继续按专项C7核对，不能认定历史设计已经用户批准。完整规则与格式改造边界见[存储合同最新修订](storage_contracts.md)。当前Windows定位收敛切片已验证，见[证据](acceptance/storage_rowgroups_checkpoint.json)；未实现位置重排/split，不宣称这些运行能力已验收。
 
 ## 1. 目标、选型与交付边界
 
