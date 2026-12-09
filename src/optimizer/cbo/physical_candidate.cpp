@@ -2880,23 +2880,31 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 	SearchCandidateBatch result;
 	try {
 		const auto &physical = state->memo.GetPhysicalExpression(physical_expression);
-		if (physical.enforcer || physical.implementation_version != state->GetVersion()) {
+		if (physical.implementation_version != state->GetVersion()) {
 			throw InternalException("Invalid native implementation template");
 		}
 		auto expression = physical.origin;
 		auto implementation = static_cast<NativePhysicalImplementation>(physical.implementation.index / 2);
-		auto alternatives = NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type);
-		if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
-			throw InternalException("Foreign native implementation template");
-		}
 		auto group = state->memo.ResolveGroup(state->memo.GetExpressionGroup(expression));
 		if (!state->SupportsRequest(group, required, environment, work)) {
 			return result;
 		}
-		auto candidate = state->Build(expression, implementation, required, environment, work,
-		                              physical.implementation.index % 2 != 0);
+		optional<SearchCandidate> candidate;
+		if (physical.enforcer) {
+			if (implementation != NativePhysicalImplementation::ORDER || !(physical.order == required.order)) {
+				throw InternalException("Foreign native enforcer template");
+			}
+			candidate = state->Sort(group, required, environment, work);
+		} else {
+			auto alternatives = NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type);
+			if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
+				throw InternalException("Foreign native implementation template");
+			}
+			candidate = state->Build(expression, implementation, required, environment, work,
+			                         physical.implementation.index % 2 != 0);
+		}
 		if (candidate) {
-			if (candidate->physical_operator != physical.implementation ||
+			if (candidate->enforcer != physical.enforcer || candidate->physical_operator != physical.implementation ||
 			    candidate->children != state->memo.GetChildGroups(physical_expression)) {
 				throw InternalException("Native recipe differs from its implementation template");
 			}
@@ -2909,9 +2917,13 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 	return result;
 }
 
-SearchCandidateBatch NativePhysicalCandidateProvider::GetEnforcers(GroupId group, const RequiredProperties &required,
-                                                                   const SearchEnvironment &environment,
-                                                                   SearchBudget &budget) {
+SearchCandidateBatch NativePhysicalCandidateProvider::GetEnforcers(const CostContext &selected, SearchBudget &budget) {
+	auto group = selected.key.group;
+	auto &required = selected.key.required;
+	auto &environment = selected.key.environment;
+	if (selected.properties.Satisfies(required, environment.topology)) {
+		return {};
+	}
 	NativeCandidateWork work {budget, false};
 	SearchCandidateBatch result;
 	try {

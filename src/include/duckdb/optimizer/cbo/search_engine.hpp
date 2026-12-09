@@ -122,6 +122,7 @@ struct OptimizationContext {
 	vector<shared_ptr<const CostContext>> cost_contexts;
 	shared_ptr<const CostContext> seed_plan;
 	vector<shared_ptr<const CostContext>> frontier;
+	vector<GroupExpressionId> enforcers;
 	bool seeded = false;
 	bool seed_active = false;
 };
@@ -202,8 +203,7 @@ public:
 	                                                               SearchBudget &budget) = 0;
 	virtual SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
 	                                              const SearchEnvironment &environment, SearchBudget &budget) = 0;
-	virtual SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) {
+	virtual SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) {
 		return {};
 	}
 };

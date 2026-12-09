@@ -1,0 +1,41 @@
+{
+  "review_finding": "R2",
+  "base_commit": "06d9e14e50eabcece5cbb6651d1ff7f5a7881fc0",
+  "red": {
+    "passed": 0,
+    "failed": 1,
+    "generator_cases": 4,
+    "failed_checks": 12,
+    "causes": [
+      "LOW enforcer factory called before fixed child combinations",
+      "HIGH enforcer scheduled after damping",
+      "Naturally satisfied order still generates Sort"
+    ]
+  },
+  "green": {
+    "implementation_build_steps": 18,
+    "native_fixture_build_steps": 2,
+    "focused_passed": 2,
+    "framework_generator_cases": 4,
+    "native_budgets": [
+      0,
+      100000
+    ],
+    "cbo_passed": 510,
+    "cbo_skipped": 0,
+    "cbo_seconds": 107,
+    "source_hashes_unchanged": 66,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "expression_requests_enforcers_after_selected_children_and_complete_statistics_pair": true,
+  "group_collects_new_physical_members_at_current_priority_before_damping": true,
+  "physical_enforcer_deduplication": true,
+  "naturally_satisfied_order_skips_optional_sort": true,
+  "native_existing_seed_template_activation_verified": true,
+  "zero_budget_incumbent_exception_preserved": true,
+  "old_group_enforcer_api_removed": true,
+  "original_dirty_preserved": true,
+  "remaining_review_findings": [],
+  "a4_complete": true
+}

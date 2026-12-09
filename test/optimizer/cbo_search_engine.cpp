@@ -138,7 +138,7 @@ public:
 		SearchCandidateBatch result;
 		auto &descriptor = memo.GetPhysicalExpression(physical);
 		for (auto candidate : candidates) {
-			if (candidate.enforcer || candidate.expression != descriptor.origin ||
+			if (candidate.enforcer != descriptor.enforcer || candidate.expression != descriptor.origin ||
 			    candidate.physical_operator != descriptor.implementation) {
 				continue;
 			}
@@ -151,8 +151,9 @@ public:
 		}
 		return result;
 	}
-	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required, const SearchEnvironment &,
-	                                  SearchBudget &budget) override {
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
+		auto group = selected.key.group;
+		auto &required = selected.key.required;
 		SearchCandidateBatch result;
 		for (auto &candidate : candidates) {
 			if (!candidate.enforcer || required.order.keys.empty() ||
@@ -3051,5 +3052,113 @@ TEST_CASE("CBO frontier preserves complete selected and baseline statistics for 
 	for (const auto &cost : frontier) {
 		REQUIRE(cost->implementation != ImplementationId(3));
 	}
+	con.Rollback();
+}
+
+namespace {
+class EnforcerTimingProvider : public FrameworkProvider {
+public:
+	EnforcerTimingProvider(const Memo &memo, GroupId group, idx_t &fixed)
+	    : FrameworkProvider(memo), group(group), fixed(fixed) {
+	}
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
+		if (selected.key.group == group && !selected.key.required.order.keys.empty()) {
+			CHECK(selected.state == CostContextState::COSTING);
+			REQUIRE(selected.statistics);
+			REQUIRE(selected.baseline_statistics);
+			REQUIRE(selected.children.size() == 1);
+			CHECK(selected.children[0]->IsExecutable());
+			requests++;
+			early |= fixed == 0;
+		}
+		return FrameworkProvider::GetEnforcers(selected, budget);
+	}
+	GroupId group;
+	idx_t &fixed;
+	idx_t requests = 0;
+	bool early = false;
+};
+} // namespace
+
+TEST_CASE("CBO fixed child combinations trigger enforcers before group priority damping", "[cbo][cbo_review_r2]") {
+	const auto natural = GENERATE(false, true);
+	const auto level = GENERATE(OptimizationLevel::LOW, OptimizationLevel::HIGH);
+	CAPTURE(natural, level);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto child_expression = memo.GetRepresentativeExpressionId(child);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	idx_t fixed = 0;
+	EnforcerTimingProvider provider(memo, root, fixed);
+	for (idx_t id = 1; id <= 2; id++) {
+		auto snapshot = FrameworkStatistics(statistics, child, id * 10, budget);
+		auto leaf = FrameworkLeaf(child_expression, id, double(id));
+		auto input = leaf.cost;
+		leaf.finalize = [=](const CostContext &, SearchBudget &, bool) {
+			FinalizedCandidate result;
+			result.implementation = ImplementationId(id);
+			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+			result.cost = input;
+			result.statistics = PlanStatistics {snapshot, snapshot};
+			return optional<FinalizedCandidate>(std::move(result));
+		};
+		provider.candidates.push_back(std::move(leaf));
+	}
+	auto parent = FrameworkParent(expression, 4, {child});
+	auto input = parent.cost;
+	parent.finalize = [&, input](const CostContext &plan, SearchBudget &, bool initial) {
+		REQUIRE(plan.children.size() == 1);
+		REQUIRE(plan.children[0]->IsExecutable());
+		if (!initial && !plan.key.required.order.keys.empty()) {
+			fixed++;
+		}
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(4);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest(natural);
+		result.cost = input;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates.push_back(std::move(parent));
+	provider.candidates.push_back(FrameworkSort(expression, root));
+	provider.seeds = {1, 4};
+	provider.levels[3] = level;
+	provider.levels[4] = level;
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	auto result = engine.Optimize(root, FrameworkRequest(true));
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	CHECK_FALSE(provider.early);
+	CHECK(fixed == 2);
+	CHECK(provider.requests == (natural ? 0 : 2));
+	CHECK(result.best->enforcer == !natural);
+	idx_t enforcers = 0;
+	for (auto id : memo.GetGroupExpressions(root)) {
+		if (!memo.IsLogicalExpression(id) && memo.GetPhysicalExpression(id).enforcer) {
+			enforcers++;
+			CHECK(memo.GetPhysicalExpression(id).optimization_level == level);
+		}
+	}
+	CHECK(enforcers == (natural ? 0 : 1));
+	idx_t created = 0;
+	bool damped = false;
+	for (const auto &event : engine.GetJobEvents()) {
+		if (event.key.type == SearchTaskType::OPTIMIZE && event.key.object == DConstants::INVALID_INDEX &&
+		    event.type == SearchEventType::STATE &&
+		    event.state == static_cast<idx_t>(GroupOptimizationState::DAMPING_LEVEL)) {
+			damped = true;
+		}
+		if (event.key.type == SearchTaskType::ENFORCE && event.key.object == result.best->context.index &&
+		    event.type == SearchEventType::CREATED) {
+			created++;
+			CHECK_FALSE(damped);
+		}
+	}
+	CHECK(created == (natural ? 0 : 1));
 	con.Rollback();
 }

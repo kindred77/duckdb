@@ -3734,9 +3734,8 @@ public:
 		Restrict(result.candidates);
 		return result;
 	}
-	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
-	                                  const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto result = NativePhysicalCandidateProvider::GetEnforcers(group, required, environment, budget);
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
+		auto result = NativePhysicalCandidateProvider::GetEnforcers(selected, budget);
 		Restrict(result.candidates);
 		return result;
 	}
@@ -4678,6 +4677,78 @@ TEST_CASE("Native scaled cross product statistics stay intact at finite cost bou
 	}
 	REQUIRE(saturated == scaled.size());
 	if (!limit) {
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}
+
+namespace {
+class SelectedEnforcerProvider : public NativePhysicalCandidateProvider {
+public:
+	SelectedEnforcerProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
+	    : NativePhysicalCandidateProvider(context, memo, statistics), memo(memo) {
+	}
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
+		requests++;
+		CHECK(selected.state == CostContextState::COSTING);
+		REQUIRE(selected.statistics);
+		REQUIRE(selected.baseline_statistics);
+		CHECK_FALSE(selected.properties.Satisfies(selected.key.required, selected.key.environment.topology));
+		for (const auto &child : selected.children) {
+			CHECK(child->IsExecutable());
+		}
+		for (auto id : memo.GetGroupExpressions(selected.key.group)) {
+			seed_metadata |= !memo.IsLogicalExpression(id) && memo.GetPhysicalExpression(id).enforcer;
+		}
+		return NativePhysicalCandidateProvider::GetEnforcers(selected, budget);
+	}
+	SearchCandidateBatch PrepareCandidate(GroupExpressionId expression, const RequiredProperties &required,
+	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
+		prepared += memo.GetPhysicalExpression(expression).enforcer;
+		return NativePhysicalCandidateProvider::PrepareCandidate(expression, required, environment, budget);
+	}
+	const Memo &memo;
+	idx_t requests = 0;
+	idx_t prepared = 0;
+	bool seed_metadata = false;
+};
+} // namespace
+
+TEST_CASE("Native enforcer jobs activate existing seed templates only after selected property checks",
+          "[cbo][cbo_review_r2]") {
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE native_enforcer_source(i INTEGER); "
+	                          "INSERT INTO native_enforcer_source VALUES (3),(1),(2)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, "SELECT i FROM native_enforcer_source");
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	SelectedEnforcerProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
+	required.order.scope = PropertyScope::GLOBAL;
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	REQUIRE(result.best->properties.Satisfies(required, LocalTopology()));
+	REQUIRE(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
+	idx_t enforcers = 0;
+	for (const auto &event : engine.GetJobEvents()) {
+		enforcers += event.key.type == SearchTaskType::ENFORCE && event.type == SearchEventType::COMPLETED;
+	}
+	if (limit) {
+		REQUIRE(provider.requests > 0);
+		REQUIRE(provider.prepared > 0);
+		REQUIRE(provider.seed_metadata);
+		REQUIRE(enforcers > 0);
+	} else {
+		REQUIRE(provider.requests == 0);
+		REQUIRE(provider.prepared == 0);
+		REQUIRE(enforcers == 0);
 		REQUIRE(budget.GetConsumedWork() == 0);
 	}
 	con.Rollback();

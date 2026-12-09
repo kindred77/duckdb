@@ -756,9 +756,6 @@ struct SearchEngine::State {
 				throw InternalException("CBO implementation derived an invalid output schema");
 			}
 		}
-		if (!properties.Satisfies(context.key.required, context.key.environment.topology)) {
-			return nullptr;
-		}
 		plan->input = CostForContext(std::move(finalized.cost), context.key);
 		return plan;
 	}
@@ -834,7 +831,7 @@ struct SearchEngine::State {
 	void Submit(OptimizationContext &context, OptimizationContextId id, const SearchCandidate &candidate,
 	            const vector<shared_ptr<const CostContext>> &children, bool initial = false) {
 		auto plan = PrepareCost(context, id, candidate, children, initial);
-		if (plan) {
+		if (plan && plan->properties.Satisfies(context.key.required, context.key.environment.topology)) {
 			PriceCost(context, std::move(plan), initial);
 		}
 	}
@@ -982,6 +979,28 @@ struct SearchEngine::State {
 				if (!pending) {
 					return NextCombination();
 				}
+				if (!pending->properties.Satisfies(owner.key.required, owner.key.environment.topology)) {
+					auto enforcers = search.implementations.GetEnforcers(*pending, search.budget);
+					search.CheckStable();
+					if (!enforcers.complete && !search.budget.IsExhausted()) {
+						throw InternalException("Incomplete CBO enforcer enumeration without exhausted budget");
+					}
+					for (auto &enforcer : enforcers.candidates) {
+						if (!enforcer.enforcer) {
+							throw InternalException("CBO enforcer factory returned a regular implementation");
+						}
+						if (!search.RegisterPhysicalExpression(owner, enforcer, false)) {
+							return SearchJobResult::YIELD;
+						}
+						auto id = enforcer.physical_expression;
+						if (std::find(owner.enforcers.begin(), owner.enforcers.end(), id) == owner.enforcers.end()) {
+							owner.enforcers.push_back(id);
+						}
+					}
+					search.CheckStable();
+					pending.reset();
+					return NextCombination();
+				}
 				SetPhase(ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED);
 				return SearchJobResult::YIELD;
 			}
@@ -1061,111 +1080,85 @@ struct SearchEngine::State {
 					return Complete();
 				}
 				owner.state = OptimizationContextState::OPTIMIZING;
-				for (auto id : search.memo.GetGroupExpressions(owner.key.group)) {
-					if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
-						return SearchJobResult::YIELD;
-					}
-					if (search.memo.IsLogicalExpression(id)) {
-						continue;
-					}
-					auto &physical = search.memo.GetPhysicalExpression(id);
-					if (physical.enforcer || physical.implementation_version != owner.key.implementations) {
-						continue;
-					}
-					expressions.push_back(id);
-					if (physical.optimization_level > level) {
-						level = physical.optimization_level;
-					}
+				if (!CollectExpressions()) {
+					return SearchJobResult::YIELD;
 				}
 				SetPhase(GroupOptimizationState::OPTIMIZING_CHILDREN);
 			}
 			search.CheckStable();
 			if (phase == GroupOptimizationState::OPTIMIZING_CHILDREN) {
-				if (!scheduled) {
-					auto &owner = *search.contexts[context.index];
-					SearchCandidateBatch batch;
-					for (auto physical : expressions) {
-						if (search.memo.GetPhysicalExpression(physical).optimization_level != level) {
-							continue;
-						}
-						auto prepared = search.implementations.PrepareCandidate(physical, owner.key.required,
-						                                                        owner.key.environment, search.budget);
-						search.CheckStable();
-						for (auto &candidate : prepared.candidates) {
-							auto &descriptor = search.memo.GetPhysicalExpression(physical);
-							if (candidate.physical_expression != physical ||
-							    candidate.expression != descriptor.origin ||
-							    candidate.physical_operator != descriptor.implementation ||
-							    candidate.children != search.memo.GetChildGroups(physical)) {
-								throw InternalException(
-								    "Prepared CBO candidate differs from its implementation template");
-							}
-							batch.candidates.push_back(std::move(candidate));
-						}
-						if (!prepared.complete) {
-							batch.complete = false;
-							break;
-						}
-					}
-					if (batch.complete && level == OptimizationLevel::LOW) {
-						auto enforcers = search.implementations.GetEnforcers(owner.key.group, owner.key.required,
-						                                                     owner.key.environment, search.budget);
-						for (auto &candidate : enforcers.candidates) {
-							if (!candidate.enforcer) {
-								throw InternalException("CBO enforcer factory returned a regular implementation");
-							}
-							batch.candidates.push_back(std::move(candidate));
-						}
-						batch.complete = enforcers.complete;
-					}
-					search.CheckStable();
-					if (!batch.complete && !search.budget.IsExhausted()) {
-						throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
-					}
-					if (batch.candidates.size() > 100000) {
-						throw InvalidInputException("CBO implementation candidate limit exceeded");
-					}
-					std::sort(batch.candidates.begin(), batch.candidates.end(),
-					          [](const SearchCandidate &left, const SearchCandidate &right) {
-						          if (left.implementation != right.implementation) {
-							          return left.implementation.index < right.implementation.index;
-						          }
-						          return left.expression != right.expression
-						                     ? left.expression.index < right.expression.index
-						                     : left.optimization_request < right.optimization_request;
-					          });
-					for (idx_t i = 0; i < batch.candidates.size(); i++) {
-						auto &candidate = batch.candidates[i];
-						search.budget.RecordMandatoryWork();
-						if (i) {
-							auto &last = batch.candidates[i - 1];
-							if (last.implementation == candidate.implementation &&
-							    last.expression == candidate.expression &&
-							    last.optimization_request == candidate.optimization_request) {
-								throw InternalException("Duplicate CBO implementation candidate");
-							}
-						}
-						if (candidate.enforcer && !search.RegisterPhysicalExpression(owner, candidate, false)) {
-							return SearchJobResult::YIELD;
-						}
-						auto task = search.scheduler->ScheduleJob(
-						    {candidate.enforcer ? SearchTaskType::ENFORCE : SearchTaskType::OPTIMIZE_EXPRESSION,
-						     context.index, next_expression++, search.run},
-						    make_uniq<ExpressionOptimizationJob>(search, context, std::move(candidate)));
-						if (!search.scheduler->AddDependency(GetTaskId(), task)) {
-							return SearchJobResult::YIELD;
-						}
-					}
-					scheduled = true;
+				if (!CollectExpressions()) {
 					return SearchJobResult::YIELD;
 				}
-				SetPhase(GroupOptimizationState::DAMPING_LEVEL);
+				auto &owner = *search.contexts[context.index];
+				SearchCandidateBatch batch;
+				for (auto physical : expressions) {
+					if (scheduled_expressions.count(physical.index) ||
+					    search.memo.GetPhysicalExpression(physical).optimization_level != level) {
+						continue;
+					}
+					scheduled_expressions.insert(physical.index);
+					auto prepared = search.implementations.PrepareCandidate(physical, owner.key.required,
+					                                                        owner.key.environment, search.budget);
+					search.CheckStable();
+					for (auto &candidate : prepared.candidates) {
+						auto &descriptor = search.memo.GetPhysicalExpression(physical);
+						if (candidate.physical_expression != physical || candidate.expression != descriptor.origin ||
+						    candidate.physical_operator != descriptor.implementation ||
+						    candidate.enforcer != descriptor.enforcer ||
+						    candidate.children != search.memo.GetChildGroups(physical)) {
+							throw InternalException("Prepared CBO candidate differs from its implementation template");
+						}
+						batch.candidates.push_back(std::move(candidate));
+					}
+					if (!prepared.complete) {
+						batch.complete = false;
+						break;
+					}
+				}
+				search.CheckStable();
+				if (!batch.complete && !search.budget.IsExhausted()) {
+					throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
+				}
+				if (batch.candidates.size() > 100000) {
+					throw InvalidInputException("CBO implementation candidate limit exceeded");
+				}
+				std::sort(batch.candidates.begin(), batch.candidates.end(),
+				          [](const SearchCandidate &left, const SearchCandidate &right) {
+					          if (left.implementation != right.implementation) {
+						          return left.implementation.index < right.implementation.index;
+					          }
+					          return left.expression != right.expression
+					                     ? left.expression.index < right.expression.index
+					                     : left.optimization_request < right.optimization_request;
+				          });
+				for (idx_t i = 0; i < batch.candidates.size(); i++) {
+					auto &candidate = batch.candidates[i];
+					search.budget.RecordMandatoryWork();
+					if (i) {
+						auto &last = batch.candidates[i - 1];
+						if (last.implementation == candidate.implementation &&
+						    last.expression == candidate.expression &&
+						    last.optimization_request == candidate.optimization_request) {
+							throw InternalException("Duplicate CBO implementation candidate");
+						}
+					}
+					auto task = search.scheduler->ScheduleJob(
+					    {candidate.enforcer ? SearchTaskType::ENFORCE : SearchTaskType::OPTIMIZE_EXPRESSION,
+					     context.index, next_expression++, search.run},
+					    make_uniq<ExpressionOptimizationJob>(search, context, std::move(candidate)));
+					if (!search.scheduler->AddDependency(GetTaskId(), task)) {
+						return SearchJobResult::YIELD;
+					}
+				}
+				if (batch.candidates.empty() && batch.complete) {
+					SetPhase(GroupOptimizationState::DAMPING_LEVEL);
+				}
 				return SearchJobResult::YIELD;
 			}
 			if (phase == GroupOptimizationState::DAMPING_LEVEL) {
 				if (level == OptimizationLevel::HIGH) {
 					level = OptimizationLevel::LOW;
-					scheduled = false;
 					SetPhase(GroupOptimizationState::OPTIMIZING_CHILDREN);
 					return SearchJobResult::YIELD;
 				}
@@ -1175,6 +1168,41 @@ struct SearchEngine::State {
 		}
 
 	private:
+		bool CollectExpressions() {
+			auto &owner = *search.contexts[context.index];
+			auto add = [&](GroupExpressionId id) {
+				if (!known_expressions.insert(id.index).second) {
+					return;
+				}
+				expressions.push_back(id);
+				auto priority = search.memo.GetPhysicalExpression(id).optimization_level;
+				if (phase == GroupOptimizationState::INITIALIZED && priority > level) {
+					level = priority;
+				}
+			};
+			auto members = search.memo.GetGroupExpressions(owner.key.group);
+			for (; next_member < members.size(); next_member++) {
+				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				auto id = members[next_member];
+				if (search.memo.IsLogicalExpression(id)) {
+					continue;
+				}
+				auto &physical = search.memo.GetPhysicalExpression(id);
+				if (!physical.enforcer && physical.implementation_version == owner.key.implementations) {
+					add(id);
+				}
+			}
+			for (; next_enforcer < owner.enforcers.size(); next_enforcer++) {
+				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				add(owner.enforcers[next_enforcer]);
+			}
+			return true;
+		}
+
 		void Trace() {
 			search.scheduler->RecordState(GetTaskId(), static_cast<idx_t>(phase));
 		}
@@ -1195,7 +1223,10 @@ struct SearchEngine::State {
 		GroupOptimizationState phase = GroupOptimizationState::INITIALIZED;
 		OptimizationLevel level = OptimizationLevel::LOW;
 		vector<GroupExpressionId> expressions;
-		bool scheduled = false;
+		idx_t next_member = 0;
+		idx_t next_enforcer = 0;
+		unordered_set<idx_t> known_expressions;
+		unordered_set<idx_t> scheduled_expressions;
 		idx_t next_expression = 0;
 	};
 

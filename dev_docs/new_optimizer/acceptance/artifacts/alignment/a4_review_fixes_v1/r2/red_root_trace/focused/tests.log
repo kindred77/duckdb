@@ -1,0 +1,152 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_review_r2]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO fixed child combinations trigger enforcers before group priority damping
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3131
+    [90m3128[0m  auto result = engine.Optimize(root, FrameworkRequest(true));
+    [90m3129[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3130[0m  REQUIRE(result.best);
+  [31m>[0m [90m3131[0m  CHECK_FALSE(provider.early);
+    [90m3132[0m  CHECK(fixed == 2);
+    [90m3133[0m  CHECK(provider.requests == (natural ? 0 : 2));
+    [90m3134[0m  CHECK(result.best->enforcer == !natural);
+!true
+natural := false
+level := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3133
+    [90m3130[0m  REQUIRE(result.best);
+    [90m3131[0m  CHECK_FALSE(provider.early);
+    [90m3132[0m  CHECK(fixed == 2);
+  [31m>[0m [90m3133[0m  CHECK(provider.requests == (natural ? 0 : 2));
+    [90m3134[0m  CHECK(result.best->enforcer == !natural);
+    [90m3135[0m  idx_t enforcers = 0;
+    [90m3136[0m  for (auto id : memo.GetGroupExpressions(root)) {
+1 == 2
+natural := false
+level := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3133
+    [90m3130[0m  REQUIRE(result.best);
+    [90m3131[0m  CHECK_FALSE(provider.early);
+    [90m3132[0m  CHECK(fixed == 2);
+  [31m>[0m [90m3133[0m  CHECK(provider.requests == (natural ? 0 : 2));
+    [90m3134[0m  CHECK(result.best->enforcer == !natural);
+    [90m3135[0m  idx_t enforcers = 0;
+    [90m3136[0m  for (auto id : memo.GetGroupExpressions(root)) {
+1 == 2
+natural := false
+level := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3154
+    [90m3151[0m      if (event.key.type == SearchTaskType::ENFORCE && event.key.object == result.best->context.index &&
+    [90m3152[0m          event.type == SearchEventType::CREATED) {
+    [90m3153[0m          created++;
+  [31m>[0m [90m3154[0m          CHECK_FALSE(damped);
+    [90m3155[0m      }
+    [90m3156[0m  }
+    [90m3157[0m  CHECK(created == (natural ? 0 : 1));
+!true
+natural := false
+level := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3131
+    [90m3128[0m  auto result = engine.Optimize(root, FrameworkRequest(true));
+    [90m3129[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3130[0m  REQUIRE(result.best);
+  [31m>[0m [90m3131[0m  CHECK_FALSE(provider.early);
+    [90m3132[0m  CHECK(fixed == 2);
+    [90m3133[0m  CHECK(provider.requests == (natural ? 0 : 2));
+    [90m3134[0m  CHECK(result.best->enforcer == !natural);
+!true
+natural := true
+level := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3133
+    [90m3130[0m  REQUIRE(result.best);
+    [90m3131[0m  CHECK_FALSE(provider.early);
+    [90m3132[0m  CHECK(fixed == 2);
+  [31m>[0m [90m3133[0m  CHECK(provider.requests == (natural ? 0 : 2));
+    [90m3134[0m  CHECK(result.best->enforcer == !natural);
+    [90m3135[0m  idx_t enforcers = 0;
+    [90m3136[0m  for (auto id : memo.GetGroupExpressions(root)) {
+1 == 0
+natural := true
+level := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3142
+    [90m3139[0m          CHECK(memo.GetPhysicalExpression(id).optimization_level == level);
+    [90m3140[0m      }
+    [90m3141[0m  }
+  [31m>[0m [90m3142[0m  CHECK(enforcers == (natural ? 0 : 1));
+    [90m3143[0m  idx_t created = 0;
+    [90m3144[0m  bool damped = false;
+    [90m3145[0m  for (const auto &event : engine.GetJobEvents()) {
+1 == 0
+natural := true
+level := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3157
+    [90m3154[0m              CHECK_FALSE(damped);
+    [90m3155[0m          }
+    [90m3156[0m      }
+  [31m>[0m [90m3157[0m      CHECK(created == (natural ? 0 : 1));
+    [90m3158[0m      con.Rollback();
+    [90m3159[0m  }
+1 == 0
+natural := true
+level := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3133
+    [90m3130[0m  REQUIRE(result.best);
+    [90m3131[0m  CHECK_FALSE(provider.early);
+    [90m3132[0m  CHECK(fixed == 2);
+  [31m>[0m [90m3133[0m  CHECK(provider.requests == (natural ? 0 : 2));
+    [90m3134[0m  CHECK(result.best->enforcer == !natural);
+    [90m3135[0m  idx_t enforcers = 0;
+    [90m3136[0m  for (auto id : memo.GetGroupExpressions(root)) {
+1 == 0
+natural := true
+level := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3142
+    [90m3139[0m          CHECK(memo.GetPhysicalExpression(id).optimization_level == level);
+    [90m3140[0m      }
+    [90m3141[0m  }
+  [31m>[0m [90m3142[0m  CHECK(enforcers == (natural ? 0 : 1));
+    [90m3143[0m  idx_t created = 0;
+    [90m3144[0m  bool damped = false;
+    [90m3145[0m  for (const auto &event : engine.GetJobEvents()) {
+1 == 0
+natural := true
+level := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3154
+    [90m3151[0m      if (event.key.type == SearchTaskType::ENFORCE && event.key.object == result.best->context.index &&
+    [90m3152[0m          event.type == SearchEventType::CREATED) {
+    [90m3153[0m          created++;
+  [31m>[0m [90m3154[0m          CHECK_FALSE(damped);
+    [90m3155[0m      }
+    [90m3156[0m  }
+    [90m3157[0m  CHECK(created == (natural ? 0 : 1));
+!true
+natural := true
+level := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3157
+    [90m3154[0m              CHECK_FALSE(damped);
+    [90m3155[0m          }
+    [90m3156[0m      }
+  [31m>[0m [90m3157[0m      CHECK(created == (natural ? 0 : 1));
+    [90m3158[0m      con.Rollback();
+    [90m3159[0m  }
+1 == 0
+natural := true
+level := 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 12):
+
+[0/1] (0%): CBO fixed child combinations trigger enforcers before group priority damping
+[1/1] (100%): CBO fixed child combinations trigger enforcers before group priority damping took 0.326s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO fixed child combinations trigger enforcers before group priority damping"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO fixed child combinations trigger enforcers before group priority damping"'

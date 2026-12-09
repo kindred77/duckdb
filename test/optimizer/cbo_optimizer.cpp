@@ -105,9 +105,8 @@ public:
 		return batch;
 	}
 
-	SearchCandidateBatch GetEnforcers(GroupId group, const RequiredProperties &required,
-	                                  const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto batch = NativePhysicalCandidateProvider::GetEnforcers(group, required, environment, budget);
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
+		auto batch = NativePhysicalCandidateProvider::GetEnforcers(selected, budget);
 		for (auto &candidate : batch.candidates) {
 			Wrap(candidate);
 		}

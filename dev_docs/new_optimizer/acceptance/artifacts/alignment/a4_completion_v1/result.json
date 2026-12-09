@@ -1,0 +1,87 @@
+{
+  "scope": "User five deliverables/A0-A4 first native path; A5-A7 remain separate",
+  "review": {
+    "base": "4a5ede4633d3ffc41012b1c4238ec52d9ae04ad6",
+    "head": "60a56c33a3a05ff892dcdf86224c167ee0a3461d",
+    "fresh_whole_branch_reviews": 1,
+    "important_found": 7,
+    "important_fixed": 7,
+    "critical": 0,
+    "deferred_minors": 0
+  },
+  "requirements": [
+    {
+      "id": 1,
+      "requirement": "Complete selected/current and baseline native snapshots, native pricing, child statistics requests",
+      "evidence": [
+        "gporca_alignment_a4_audit.md",
+        "a4_review_fixes_v1/r1/result.json",
+        "a4_review_fixes_v1/r5/result.json",
+        "a4_review_fixes_v1/r6/result.json"
+      ],
+      "passed": true
+    },
+    {
+      "id": 2,
+      "requirement": "Actual GPORCA-aligned Group/Expression FSMs and typed Jobs",
+      "evidence": [
+        "a4_review_fixes_v1/r2/result.json",
+        "a4_review_fixes_v1/r3/result.json",
+        "a4_review_fixes_v1/r4/result.json"
+      ],
+      "passed": true
+    },
+    {
+      "id": 3,
+      "requirement": "Native Scan/Filter/Project/Join plus Sort via Engine/Jobs/fixed extraction/execution",
+      "evidence": [
+        "a4_first_native_path_v1/result.json",
+        "a4_review_fixes_v1/r2/green_native/focused/tests.log"
+      ],
+      "passed": true
+    },
+    {
+      "id": 4,
+      "requirement": "Wait/resume, priority levels, stages, budget, cancel, replaced controls removed",
+      "evidence": [
+        "a4_stage_sequence_v1/result.json",
+        "a4_stage_boundaries_v1/result.json",
+        "a4_lifecycle_audit_v1/result.json",
+        "a4_review_fixes_v1/r2/result.json"
+      ],
+      "passed": true
+    },
+    {
+      "id": 5,
+      "requirement": "Requirement audit, one fresh whole-branch review, Important fixes verified, isolated commits and push",
+      "evidence": [
+        "gporca_alignment_a4_review.md",
+        "a4_review_fixes_v1/r2/green_native/cbo/tests.log"
+      ],
+      "passed": true
+    }
+  ],
+  "final_verification": {
+    "cbo_passed": 510,
+    "cbo_failed": 0,
+    "cbo_skipped": 0,
+    "seconds": 107,
+    "focused_r2_passed": 2,
+    "stable_source_inputs": 66,
+    "stable_runtime_files": 7,
+    "frozen_reference_files_matching": 73,
+    "original_preserved_paths": 41,
+    "r7_clang_validated_memo_source_unchanged": true,
+    "removed_production_symbol_pattern": "ScheduleTask|CallbackJob|StepContext|StepEvaluation|SetImplementations|GetCandidates\\(",
+    "removed_production_symbol_matches": 0
+  },
+  "rulings": 15,
+  "remaining_important": [],
+  "a4_complete": true,
+  "excluded_gates": [
+    "A5-A7 full operator/related-CTE estimator/product/performance/platform gates",
+    "Independent Rocks/filesystem behavior",
+    "Original bounded partition metadata failures"
+  ],
+  "integration": "Commit and push current cbo_20261204 branch per persistent user authorization; preserve checkout and original dirty work"
+}
