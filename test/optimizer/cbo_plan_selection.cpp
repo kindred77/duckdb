@@ -2108,3 +2108,86 @@ TEST_CASE("CBO fixed CTE modes close during producer execution and reuse the sam
 	plan.prepared.reset();
 	CHECK(buffers.GetUsedMemory() == baseline);
 }
+
+TEST_CASE("CBO adaptive CTE search retains a streamable fixed graph under its native memory limit",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_admission]") {
+	const auto quota = GENERATE(0, 200000);
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(quota, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE cs_cte_admission AS SELECT i::BIGINT k FROM range(1000000) t(i); "
+	              "SET memory_limit='4MB'"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_admission) SELECT sum(k) s FROM q";
+	auto expected = con.Query("SELECT 499999500000::HUGEINT s");
+	REQUIRE_NO_FAIL(*expected);
+	for (bool constrained : {false, true}) {
+		CAPTURE(constrained);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		optional_ptr<PhysicalOperator> fixed;
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			SearchBudget budget(*con.context, quota);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider, pruning);
+			SearchEnvironment environment;
+			if (constrained) {
+				environment.resources.memory_limit_bytes = 4000000;
+			}
+			auto selected = engine.Optimize(root, required, environment);
+			REQUIRE(selected.best);
+			CHECK(selected.best->cost.peak_memory_bytes > 4000000);
+			CHECK(selected.best->cost.memory_check_deferred);
+			CHECK(selected.best->cost.reclaimable_memory_bytes == 0);
+			CHECK(selected.best->cost.spill_bytes == 0);
+			if (constrained) {
+				auto strict = environment;
+				strict.resources.require_known_memory = true;
+				CHECK_FALSE(engine.Optimize(root, required, strict).best);
+				auto zero = environment;
+				zero.resources.memory_limit_bytes = 0;
+				CHECK_FALSE(engine.Optimize(root, required, zero).best);
+			}
+			auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan =
+			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+			fixed = owner.physical_plan->Root();
+			REQUIRE(fixed->type == PhysicalOperatorType::CTE);
+		}
+		con.Commit();
+		auto &config = ClientConfig::GetConfig(*con.context);
+		idx_t collections = 0;
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			collections++;
+			REQUIRE(&data.physical_plan->Root() == fixed.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 3; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			CHECK(result->GetTypes() == expected->GetTypes());
+			REQUIRE(result->Collection().Count() == 1);
+			CHECK(Value::NotDistinctFrom(result->Collection().GetValue(0, 0), expected->Collection().GetValue(0, 0)));
+			auto &cte = fixed->Cast<PhysicalCTE>();
+			CHECK(cte.GetExecutionMode() == CTEExecutionMode::STREAMING_FANOUT);
+			CHECK(cte.working_table->Count() == 0);
+		}
+		config.get_result_collector = nullptr;
+		CHECK(collections == 3);
+	}
+}

@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-10。
-- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1–A5.3 已验收（A5.3 验收纪元完整 CBO 547/547、0 跳过）；A5.4 已接入 Projection/Filter/INNER Join 外部统计，以及固定 CTE 构造/执行与选定人口统计切片；并补齐最终提取身份、producer 列布局、内部原生 CTE 搜索、选定物理属性与顺序回推/重优化 Job；并接通选定构造参数校验，三种原生模式固定根重复执行通过；最新 CTE 联动 17 项通过，补上实际中断/异常、提前关闭和同图恢复验证，整项仍进行中，其余工作按 A5 → A6 → A7 推进。
+- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1–A5.3 已验收（A5.3 验收纪元完整 CBO 547/547、0 跳过）；A5.4 已接入 Projection/Filter/INNER Join 外部统计，以及固定 CTE 构造/执行与选定人口统计切片；并补齐最终提取身份、producer 列布局、内部原生 CTE 搜索、选定物理属性与顺序回推/重优化 Job；并接通选定构造参数校验，三种原生模式固定根重复执行通过；已补上实际中断/异常、提前关闭与同图恢复，并修复条件物化量造成的资源误拒绝；最新定向 7 项及完整当前 CBO 584/584 通过、0 跳过，整项仍进行中，其余工作按 A5 → A6 → A7 推进。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -121,7 +121,8 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 [选定物理上下文](gporca_alignment_a5_4_cte_properties.md)现区分相同人口下的不同 producer 方案，并将经过验证的排序/源属性映射到 consumer。
 [顺序回推与重优化 Job](gporca_alignment_a5_4_cte_reoptimization.md)已验证 producer 重新优化、query 新上下文和实际依赖等待/恢复；
 [选定构造参数](gporca_alignment_a5_4_cte_parameters.md)已贯穿配方/提取/原生构造，校验配置/schema/策略与已知源声明，并验证三种模式的重复固定执行；
-[基础生命周期](gporca_alignment_a5_4_cte_lifecycle.md)已验证实际中断/异常、单线程提前关闭与同图恢复。完整属性及独立多 consumer 要求组合、最终模式与重扫物化/成本资源、其他相关形态，以及阻塞/并发关闭等其余生命周期范围仍未完成，主入口拒绝保持。
+[基础生命周期](gporca_alignment_a5_4_cte_lifecycle.md)已验证实际中断/异常、单线程提前关闭与同图恢复。
+[条件物化与准入](gporca_alignment_a5_4_cte_admission.md)已区分必需峰值与条件估计，修复流式路径的硬额度误拒绝，保留运行时准入与严格已知请求拒绝；完整属性及独立多 consumer 要求组合、最终模式与重扫物化/成本资源、其他相关形态，以及阻塞/并发关闭等其余生命周期范围仍未完成，主入口拒绝保持。
 参考 `CStatsContext` 的统计对传播，以及 `FScheduleCTEOptimization` 与 `PrppCTEProducer` 的要求映射、重优化及等待流程。
 
 - [ ] 接入实际相关输入的 current/baseline 原生派生服务，验证深度、绑定、参数和发生身份，不以 canonical group 统计代替必要输入。

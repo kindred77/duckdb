@@ -145,6 +145,8 @@ CTE 选定参数与构造交接切片已验证：[说明](gporca_alignment_a5_4_
 
 CTE 基础生命周期切片已验证：[说明](gporca_alignment_a5_4_cte_lifecycle.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_lifecycle_v1/result.json)。测试既有原生实现，未修改生产逻辑：三模式、查询线程 1/2、零/正常预算与两种故障共 24 组合，48 次实际中断/异常；另 6 组合验证 12 次单线程执行中 Close。随后 60 次同图完整恢复执行，核对 NULL/非空字符串、源释放、consumer 注册及物化人口，销毁预备图后 buffer 回基线。最终 CTE 联动 17 项通过、0 跳过、8 秒。该项不代表阻塞 exchange、并发关闭、重绑定或严格资源准入全范围闭合；完整模式成本/资源及其余 Task 6 保持开放。
 
+CTE 条件物化与资源准入切片已验证：[说明](gporca_alignment_a5_4_cte_admission.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_admission_v1/result.json)。实际固定图在原生 4MB 流式执行成功，而四种预算/剪枝组合的 4MB 搜索原先全部误拒绝。现在独立记录必需/条件峰值，避免饱和相减丢失必需量；祖先硬额度与溢写只消费必需部分，保留条件估计及 deferred/estimate 标记，不给予虚假 spill credit。自身下界不强加可避免的完整 producer/物化开销，frontier 保留不同条件轮廓。严格已知及已知必需超限仍拒绝。定向 7 项、完整当前 CBO 584/584 通过、0 跳过、130 秒；139 源码、7 运行文件、17 参考及原有 43 文件保持。完整模式相关定价、运行时准入/拒绝组合和其余 Task 6–10 仍开放，主入口未开启。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

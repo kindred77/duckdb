@@ -106,6 +106,11 @@ struct CostInput {
 	double executions = 1;
 };
 
+struct CostDeferredMemory {
+	double required_peak_bytes = 0;
+	double conditional_peak_bytes = 0;
+};
+
 struct CostEstimate {
 	double executions = 1;
 	bool feasible = true;
@@ -131,6 +136,12 @@ struct CostEstimate {
 	bool statistics_unknown = false;
 	bool memory_is_estimate = false;
 	bool memory_check_deferred = false;
+	//! Keep both components explicitly: their saturated sum cannot recover the required peak.
+	optional<CostDeferredMemory> deferred_memory;
+
+	double GetRequiredPeakMemory() const {
+		return deferred_memory ? deferred_memory->required_peak_bytes : peak_memory_bytes;
+	}
 };
 
 //! Non-negative additive work. Changing overlap semantics requires a new pruning proof.

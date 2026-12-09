@@ -1,0 +1,186 @@
+{
+  "slice": "Task6 / A5.4 adaptive CTE conditional materialization estimate and required memory admission",
+  "base_commit": "a590a7308f15d6822665c249ea5f569e622dd89b",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_admission]"
+    ],
+    "before_cpu_c": 33.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 28.0,
+    "tests_log_sha256": "0e0a39b831ecef86f99f821d84c587ec2501b1f0e6c4b8fe8b91537cb0c043c9"
+  },
+  "red_failed_tests": 3,
+  "red_failed_checks": 6,
+  "red_reasons": [
+    "Own lower bound rejected a64byte budget using128bytes of optional materialization.",
+    "Full estimate rejected the same conditional allocation before it could be propagated to a parent.",
+    "Native fixed CTE graph executed three times under actual4MB, then CBO4MB constrained search returned no best in all four quota/pruning combinations."
+  ],
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 28.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 64.0,
+    "build_log_sha256": "fe4706705ac8cc4f63e52116ddbc014f9f93b52fd3742d9bb36a8348bc0530bd"
+  },
+  "implementation": [
+    "Retain separate required and conditional peaks in CostDeferredMemory. Report their saturated sum as peak_memory_bytes; never reconstruct the required component by subtraction.",
+    "Adaptive CTE materialization bytes are conditional, not required resident memory or spill credit. Preserve conditional estimates through ancestors, admit only required bytes using existing hard/spill semantics, validate profile flags/finite components/total/reclaimable invariants.",
+    "Native CTE always retains memory_check_deferred and memory_is_estimate; require_known_memory still rejects and known required memory over limit still rejects. Native allocation remains runtime-admitted.",
+    "Own CTE lower bound does not force full producer processing, materialization I/O/startup/state because native adaptive consumers can avoid materialization or stop an unconsumed producer early. Explicit fixed memory/extra work remain.",
+    "Frontier compares required peaks independently of saturated totals and conservatively retains different conditional profiles. Existing deferred pruning guards remain. No native mode forced or runtime operator behavior changed."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_admission]"
+    ],
+    "before_cpu_c": 54.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 45.0,
+    "tests_log_sha256": "7b57031678e3a7743fa31a00c351b328207ee1e9cef2593e9cd1b160583ea404"
+  },
+  "targeted_passed": 7,
+  "controls": {
+    "new_test_cases": 7,
+    "native_actual_memory_limit_bytes": 4000000,
+    "producer_table_rows": 1000000,
+    "native_optional_search_quotas": [
+      0,
+      200000
+    ],
+    "native_pruning": [
+      false,
+      true
+    ],
+    "native_search_budgets": [
+      "unconstrained model control",
+      "4MB model budget"
+    ],
+    "fixed_native_graphs_per_gate": 8,
+    "fixed_executions_per_graph": 3,
+    "fixed_executions_per_gate": 24,
+    "native_observed_mode": "STREAMING_FANOUT",
+    "native_working_table_rows": 0,
+    "native_reported_peak_estimate_above_budget": true,
+    "native_result": "one HUGEINT sum499999500000",
+    "same_physical_root_and_all_returned_types_values_checked": true,
+    "optimizer_and_binder_released_before_execution": true,
+    "strict_known_memory_request_rejected": true,
+    "parent_required_over_limit_rejected": true,
+    "conditional_estimate_not_clipped_or_granted_spill_credit": true,
+    "conditional_profile_components": [
+      0,
+      128
+    ],
+    "parent_components": [
+      16,
+      128
+    ],
+    "saturated_peak": "numeric_limits<double>::max",
+    "saturation_required_bytes": [
+      32,
+      48
+    ],
+    "saturation_parent_over_budget_rejected": true,
+    "spill_control": "Conditional CTE wrapper does not change required peak, reclaimable bytes or spill bytes compared with the same real reclaimable Sort child.",
+    "invalid_profiles": [
+      "negative conditional bytes",
+      "nonfinite required bytes",
+      "inconsistent total",
+      "reclaimable bytes exceed required peak",
+      "missing deferred flag",
+      "missing estimate flag"
+    ],
+    "framework_controls": {
+      "pruning": [
+        false,
+        true
+      ],
+      "enumeration_order": [
+        "ordinary",
+        "reversed"
+      ],
+      "combinations": 4,
+      "candidate_required_conditional": [
+        [
+          50,
+          50
+        ],
+        [
+          10,
+          100
+        ]
+      ],
+      "parent_required_bytes": 60,
+      "budget": 100,
+      "winner_required_conditional": [
+        70,
+        100
+      ],
+      "larger_reported_estimate_candidate_preserved": true,
+      "native_execution_claim": false
+    },
+    "zero_memory_search_limit_rejected": true
+  },
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 57.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 42.0,
+    "tests_log_sha256": "5b2b892ebbbd5134902b2f945dd06562a58cc9737dbe8836632f3f744c9f3fe9"
+  },
+  "full_cbo_passed": 584,
+  "skipped": 0,
+  "elapsed_seconds": 132,
+  "counts_overlap": true,
+  "verification_scope": "Global CostEstimate/resource composition and frontier changed, so run full current [cbo], including C++ and matching CBO SQL. This is not full default/config/product/performance acceptance.",
+  "verification": {
+    "source_files": 139,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "original_paths_preserved": 43,
+    "identity_stable_through_full_cbo": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Same17 scoped GPORCA snapshots; native cost adaptation only. No unified upstream or complete dependency-closure claim."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_admission.md",
+  "remaining": "Conditional feasible does not guarantee every final mode fits; actual native admission remains required. Complete mode-specific pricing/calibration, runtime admission/rejection combinations, independently differing consumer properties, rewind/materialization, unknown statistics, remaining lifecycle/rebind and main CTE entry admission remain Task6. Other correlated/recursive/special forms and Task7-10/full A5/A6 stay open."
+}
