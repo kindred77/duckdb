@@ -1,0 +1,234 @@
+{
+  "date": "2026-12-09",
+  "status": "S6 retired Base reference and bounded reclamation slice verified; S6 remains active",
+  "base_commit": "54ce9c0297cdbe4abc7e6feb4ccc8f811d601819",
+  "platform": "Windows native MSVC Release",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "f4efa691154d8af631e67b9acfad2d49ec966c2543a971214efda7b512df877f",
+    "extension/rocksdb/storage/storage_domain.cpp": "e1fe361f840e9e89b47217d987e1355966a89804cba75654d0fa86271928c53e",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "fe50a2c146683053540b23e5a8145b81edb1969909486d282b8889496fea3a47",
+    "extension/rocksdb/storage/prepared_batch.hpp": "7a6127a11a39a594896d1be7180f700c4b7b37ed6248cb07471aecd33e3f504d",
+    "extension/rocksdb/storage/manifest_retirement.hpp": "a9b19da7e1c871a09a8382b387365b19819c94ccf9398667a9c7b924e6f62a81",
+    "extension/rocksdb/storage/reclamation.hpp": "7ebf04e14296b819a07d08a9f12240e4f8be7857f0a9ea31906ccb6c7c97a24e",
+    "test/rocksdb/test_delta_transaction.cpp": "ee967e4790b43f760c5678dc381d8f828b22ef90e2736dd229429ee85ccbac07",
+    "test/rocksdb/test_wal_faults.cpp": "9d84b200c087f573be0f656ffb2ba1bfeead04cb863bd78a9e89ce2d47932b23"
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "2d7bb5404c61ddaa3284d33b775dd9ad807a3fa245cd62f3db3806a41b008de7",
+    "build/yihudb-migration-release/src/duckdb.dll": "0ee4dfbce6fa0762d1e915dff532e4f67c6b7ab80aa234ad426391a6d6451d1d",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "01f90750058cebbac1172bb50b1a6abf8f01e52113db6558687f6d611719e26e",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "54a099fb6aec9ee44a238b232802cd45bca49f58cfd6a5ee1b5c748dbb2b1b9b"
+  },
+  "runs": {
+    "s6-retirement-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 46.89421540009789
+    },
+    "s6-retirement-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]"
+      ],
+      "exit_code": 1
+    },
+    "s6-retirement-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.04787170002237
+    },
+    "s6-retirement-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]",
+        "[rocks_compaction]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 1
+    },
+    "s6-retirement-namespace-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.025466799968854
+    },
+    "s6-retirement-namespace-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]",
+        "[rocks_compaction]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 0
+    },
+    "s6-reclamation-guards-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.605421799933538
+    },
+    "s6-reclamation-guards": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]",
+        "[rocks_compaction]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 0
+    },
+    "s6-reclamation-protection-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.824676600052044
+    },
+    "s6-reclamation-protection-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]"
+      ],
+      "exit_code": 1
+    },
+    "s6-reclamation-protected-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.8328598998487
+    },
+    "s6-reclamation-protected-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]",
+        "[rocks_compaction]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 0
+    },
+    "s6-reclamation-identity-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 16.511880199890584
+    },
+    "s6-reclamation-identity-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]"
+      ],
+      "exit_code": 1
+    },
+    "s6-reclamation-identity-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.301212799968198
+    },
+    "s6-reclamation-identity-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]",
+        "[rocks_compaction]",
+        "[rocks_prepare]"
+      ],
+      "exit_code": 0
+    },
+    "s6-reclamation-final-merged-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 70.33757929992862
+    },
+    "s6-reclamation-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]",
+        "[rocks_compaction]",
+        "[rocks_column_base]",
+        "[rocks_catalog_format]",
+        "[rocks_zero_projection]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_contracts]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_catalog]",
+        "[rocks_catalog_names]",
+        "[rocks_readonly]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    }
+  },
+  "final_result": {
+    "passed": 68,
+    "failed": 0,
+    "skipped": 0,
+    "elapsed_seconds_reported": 40
+  },
+  "controls": [
+    "Partial range and partial column compaction preserve the original cross-range file.",
+    "Complete column/lifecycle coverage retires old references; strict newer publication prevents cyclic coverage.",
+    "Lazy old snapshots and independent pins each block deletion; bounded replay after reopening removes four retired files.",
+    "Current manifest reference, missing live file, read-only domain, future retirement version and physical table-identity mismatch reject reclamation.",
+    "Unmanaged canonical-name fixture remains byte-for-byte unchanged.",
+    "File deletion before retirement-record cleanup replays idempotently.",
+    "Compaction WAL faults recover manifest, absorbed Delta and retirement certificate atomically.",
+    "Reclamation WAL cleanup failures before append and after durable sync recover without deleting live data."
+  ],
+  "reverse_control": {
+    "change": "Temporarily omit snapshot-horizon and pin checks only in the private test build.",
+    "observed": "Both the lazy-snapshot fixture and the independent-pin fixture reclaimed 1 instead of expected 0.",
+    "restored_backup_sha256": "3c4849f42f9e704c2d29e47d2af5c2a3c9934904f67b88a9422f9d6104b8af96"
+  },
+  "identity_red": {
+    "observed": "A retirement record with a different table ID was not rejected and could remove a live fixture file.",
+    "repair": "Persist complete BaseReadScope and use the existing Base reader to verify physical identity/length/metadata checksum before deletion."
+  },
+  "limits": [
+    "Only objects with durable retirement certificates are reclaimed. DROP namespaces/files and unpublished/UNKNOWN orphan confirmation remain open.",
+    "No complete maintenance subquota/debt/backpressure/cancellation/shutdown acceptance or automatic scheduler.",
+    "WAL fault injection and normal reopen do not prove process-crash or hardware power-loss recovery.",
+    "S7 parallel/performance and Windows formal delivery/real terminal remain open.",
+    "No sanitizers, Linux validation, distributed or high-risk operations."
+  ]
+}

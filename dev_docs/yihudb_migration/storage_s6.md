@@ -19,7 +19,7 @@
 4. 复用既有WAL/文件故障点；真实进程恢复用本测试拥有的子进程和确定性退出边界，避免外部任意进程终止、巨量分配或系统级故障实验。错误注入、子进程退出、硬件断电证据分开记录。
 5. 按影响面选择定向、相邻及原生对照，归档Windows源码/二进制/结果身份；未满足必要门前不勾选S6，也不将未决资源/恢复转为独立遗留。
 
-当前列覆盖/输入水位读取及维护准备/原子发布切片已通过定向验证，见下文；物理GC、维护调度/完整资源治理及真实进程恢复未完成，不宣称S6验收。
+当前列覆盖/输入水位、维护原子发布及已退休Base回收切片已实现，见下文；DROP清理、未发布/UNKNOWN孤儿回收、维护调度/完整资源治理及真实进程恢复未完成，不宣称S6验收。
 
 ## S5收口后的实现裁决与首批切片
 
@@ -57,3 +57,16 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 最终相邻验证将在本次稳定源码上覆盖compaction、列覆盖、合同/旧格式、事务/快照/prepare、WAL、catalog/只读/实际扫描及DML/upsert。此次更改的是事务元数据合并、Prepare冲突栅栏、WriteBatch记录/stamp和ReadData公共输出；前切片57项早于这些机制，7项定向不足以检查全部直接消费方。仍使用精确tag/SQL文件，不运行全领域清单，不机械重复S5或性能ABBA。GC、维护子配额/队列/背压/取消/shutdown、真实进程退出恢复和S7尚未完成；错误注入+正常重开不是进程崩溃或硬件断电证据。
 
 最终验证：`s6-compaction-admission-build`退出0；`s6-compaction-final-controls`61项通过、0失败、0跳过，39秒。包含7个发布/竞争分支、跨批槽位、4个准入失败分支及2种真实WAL注入模式。证据和源码/二进制身份见[维护发布检查点](acceptance/storage_s6_compaction_checkpoint.json)。旧Base仍保留在manifest，新文件只替换读取时的有效列/生命周期；逻辑覆盖不等于已完成引用裁剪或物理回收。下一切片处理所有列/生命周期范围覆盖证明、manifest引用退休及snapshot/pin保护的GC，再接资源调度和真实进程恢复。
+
+## 引用退休与有界回收切片（2026-12-09）
+
+- Prepare在锁外证明旧文件整个生命周期范围及每个有效用户列，都由输入水位足够且发布次序更晚的引用覆盖。按区间并集检查，不因某一列或首个range已合并就退休跨范围文件；严格更晚发布使覆盖关系无环。引用移除与退休记录、manifest generation、已吸收Delta删除同WriteBatch发布。
+- 退休记录复用CATALOG namespace的未占用`R + ObjectId`，不是另开DB或把MANIFEST namespace当根目录（后者要求非零table/tablet，首轮实现已由实际失败纠正）。记录带退休commit、tablet、完整BaseReadScope及BaseFileRef；退休版本在既有prepared batch固定偏移盖章。Base引用复制、覆盖区间和退休序列化的scratch在构造前预留，包括列集合容量。
+- `StorageDomain::Reclaim(max_records)`有界扫描该队列，游标跨调用前进并在末尾回绕，阻塞项不永久挡住后续对象。当前manifest仍引用、活跃native snapshot水位早于退休版本、文件pin尚存均禁止删除。文件及目录持久删除后，才sync WAL移除退休记录；清理WAL状态未知时同domain恢复栅栏，不盲重试。文件已删但记录仍在可幂等重放；未知目录文件不参与扫描清理。
+- 两个独立保护反控：只临时移除快照/pin判断，惰性旧快照和独立pin各自复现提前回收1而非期望0；原始2失败保留。产品头恢复备份哈希3c4849f42f9e704c2d29e47d2af5c2a3c9934904f67b88a9422f9d6104b8af96后相关组合10项通过。
+- 审计新增物理身份反例：退休记录把正在使用文件的table ID改为另一ID时，原候选未拒绝回收。真实RED后，记录补齐完整物理scope，删除前复用Base reader验证文件身份/长度/元数据校验和；损坏当前引用、缺失当前Base、未来退休版本、只读、物理删除后重放及未知文件保留控制通过。这里只验证有退休证明的对象，不冒称完成DROP或所有孤儿GC。
+- WAL注入同时覆盖合并发布的退休记录原子性，以及GC文件删除后、退休记录清理前/后的两种IOStatus失败；正常重开保持当前Base可读。错误注入和正常重开仍不等于真实进程退出或硬件断电。
+
+最终相邻验证范围：reclamation、compaction、列覆盖、合同/旧格式、事务/快照/prepare、WAL、catalog名称、只读/实际扫描和DML/upsert。退休改变manifest列表/提交stamp并新增CATALOG键消费，scratch复制准入也影响普通Base准备；此前61项早于这些机制，10项定向不覆盖catalog名称及真实SQL直接消费者。因此在稳定格式化源码与合入远端CBO聚合成本修正54ce9c0297c后构建所用host/扩展/程序闭包，再跑上述精确组合；不做全领域清单或性能ABBA，不因文档收尾重复旧范围。
+
+最终结果：`s6-reclamation-final-merged-build`退出0，`s6-reclamation-final-controls`68项通过、0失败、0跳过，40秒。来源、二进制哈希、RED/恢复及WAL证据见[回收检查点](acceptance/storage_s6_reclamation_checkpoint.json)。下一步继续DROP的namespace/文件退休、未发布与UNKNOWN孤儿确认回收，再推进有界维护债务/子配额/背压/取消/shutdown及真实进程退出恢复；不据本切片勾选整个S6。

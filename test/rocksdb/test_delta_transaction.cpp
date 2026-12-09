@@ -1,12 +1,194 @@
 #include "storage_test_helpers.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "../../extension/rocksdb/storage/reclamation.hpp"
 
 #include <chrono>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Reclamation checks pins current references and replay after file removal", "[rocks_reclamation]") {
+	using namespace duckdb::rocks_storage::domain_detail;
+	uint32_t mode = 0;
+	SECTION("pin without an old snapshot") {
+	}
+	SECTION("retirement record still referenced by the current manifest") {
+		mode = 1;
+	}
+	SECTION("missing live Base fails before deletion") {
+		mode = 2;
+	}
+	SECTION("replay after physical deletion before record cleanup") {
+		mode = 3;
+	}
+	SECTION("read only domain") {
+		mode = 4;
+	}
+	SECTION("future retirement version") {
+		mode = 5;
+	}
+	SECTION("retirement record has a different table from the physical file") {
+		mode = 6;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("reclamation-guards-" + std::to_string(mode));
+	BaseFileRef old_file, live_file;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		old_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+		{
+			auto maintenance = domain.Begin();
+			maintenance->BeginStatement();
+			maintenance->StageCompaction(table, 1, 1, 0, 2, BOTH);
+			maintenance->FinishStatement();
+			REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+		}
+		live_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+	}
+	StorageOptions options;
+	options.read_only = mode == 4;
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	if (mode == 0) {
+		auto pin = make_shared_ptr<FilePin>();
+		core->pins[old_file.object_id] = pin;
+		REQUIRE(ReclaimFiles(core, 1) == 0);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+		pin.reset();
+		REQUIRE(ReclaimFiles(core, 1) == 1);
+	} else if (mode == 1 || mode == 5 || mode == 6) {
+		if (mode != 5) {
+			REQUIRE(ReclaimFiles(core, 1) == 1);
+		}
+		auto file = mode == 5 ? old_file : live_file;
+		if (mode == 6) {
+			file.table_id += 100;
+		}
+		rocksdb::WriteBatch batch;
+		Check(batch.Put(RetiredBaseKey(1, file.object_id),
+		                EncodeRetiredBase({file, 1, {1, 1, 2}, mode == 5 ? 4ULL : 3ULL})));
+		Check(core->Write(batch));
+		REQUIRE_THROWS(ReclaimFiles(core, 64));
+		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	} else if (mode == 2) {
+		fs.RemoveFile(fs.JoinPath(root, live_file.relative_locator));
+		REQUIRE_THROWS(ReclaimFiles(core, 64));
+		REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+	} else if (mode == 3) {
+		fs.RemoveFile(fs.JoinPath(root, old_file.relative_locator));
+		REQUIRE(ReclaimFiles(core, 64) == 1);
+		REQUIRE(ReclaimFiles(core, 64) == 0);
+	} else {
+		REQUIRE_THROWS(ReclaimFiles(core, 64));
+		REQUIRE(core->write_attempts == 0);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+	}
+	if (mode != 2) {
+		BaseSegmentReader reader(fs, manager, root, live_file, {1, 1, 2}, {{2, LogicalType::BIGINT}});
+		DataChunk data;
+		reader.ReadRange(0, 2, data);
+		REQUIRE(data.data[0].Values<int64_t>()[1].GetValue() == 20);
+	}
+}
+
+TEST_CASE("Base retirement requires every column and range and respects lazy snapshots", "[rocks_reclamation]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("retired-base-coverage");
+	TableId table;
+	vector<BaseFileRef> retired;
+	{
+		StorageOptions options;
+		options.delta_rows_per_range = 4;
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(),
+			     {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}, {6, 60}, {7, 70}, {8, 80}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		const auto original = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+		retired.push_back(original);
+		auto compact = [&](idx_t first, idx_t count, std::span<const uint32_t> columns) {
+			auto maintenance = domain.Begin();
+			maintenance->BeginStatement();
+			maintenance->StageCompaction(table, 1, 1, first, count, columns);
+			maintenance->FinishStatement();
+			REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+		};
+		compact(0, 4, VALUE_ONLY);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1).size() == 2);
+		compact(4, 4, VALUE_ONLY);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1).size() == 3);
+		auto middle = domain.CaptureSnapshot();
+		const std::array<uint32_t, 1> primary {1};
+		compact(0, 8, primary);
+		auto current = domain.CaptureSnapshot();
+		REQUIRE(current->BaseFiles(table, 1).size() == 3);
+		REQUIRE(domain.Reclaim() == 0);
+		REQUIRE(old->Read(table, 1, 1, 0, 8, BOTH).data.size() == 8);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, original.relative_locator)));
+		old.reset();
+		REQUIRE(domain.Reclaim() == 0);
+		current.reset();
+		compact(0, 8, BOTH);
+		current = domain.CaptureSnapshot();
+		REQUIRE(current->BaseFiles(table, 1).size() == 1);
+		for (const auto &file : middle->BaseFiles(table, 1)) {
+			if (file.object_id != original.object_id) {
+				retired.push_back(file);
+			}
+		}
+		REQUIRE(domain.Reclaim() == 0);
+		REQUIRE(middle->Read(table, 1, 1, 0, 8, BOTH).data.data[1].Values<int64_t>()[7].GetValue() == 80);
+		middle.reset();
+		string foreign = "unmanaged fixture bytes";
+		auto file = fs.OpenFile(fs.JoinPath(root, BaseObjectLocator(65535)),
+		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
+		fs.Write(*file, foreign.data(), foreign.size(), 0);
+		file->Sync();
+	}
+	StorageDomain reopened(fs, manager, root, 1);
+	REQUIRE(reopened.Reclaim(1) == 1);
+	idx_t reclaimed = 1;
+	for (idx_t attempt = 0; attempt < 8; ++attempt) {
+		reclaimed += reopened.Reclaim(1);
+	}
+	REQUIRE(reclaimed == 4);
+	for (const auto &file : retired) {
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	}
+	auto result = reopened.CaptureSnapshot()->Read(table, 1, 1, 0, 8, BOTH);
+	REQUIRE(result.data.size() == 8);
+	REQUIRE(result.data.data[1].Values<int64_t>()[7].GetValue() == 80);
+	REQUIRE(reopened.Reclaim() == 0);
+	auto foreign_file = fs.OpenFile(fs.JoinPath(root, BaseObjectLocator(65535)), FileFlags::FILE_FLAGS_READ);
+	string foreign(23, '\0');
+	REQUIRE(foreign_file->GetFileSize() == int64_t(foreign.size()));
+	foreign_file->Read(foreign.data(), foreign.size(), 0);
+	REQUIRE(foreign == "unmanaged fixture bytes");
+}
 
 TEST_CASE("Column compaction publishes atomically without overwriting newer writes", "[rocks_compaction]") {
 	uint32_t mode = 0;
