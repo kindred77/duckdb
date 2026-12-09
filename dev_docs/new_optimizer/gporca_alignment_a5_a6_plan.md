@@ -47,6 +47,8 @@
 
 受控空间验收见 [结果](acceptance/artifacts/alignment/a5_1_selected_space_v1/result.json)：六种 SetOp × 两种预算 × 开关剪枝共 24 组合，每组完整枚举两侧三种统计的九个组合，共 216 次原生定价对照，并各固定执行两次；共享夹具的聚合四组合也通过。纯列投影消去后验证的是直接原生 SetOp 子组，不要求零预算遍历任意 SQL 层的可选替代。既有成本/资格缺陷已由前述切片实际 RED→GREEN 证明，本次只补验收与共享测试夹具，不新增生产机制。受控空间条目关闭，未知统计及资源/spill/取消仍未完成。
 
+聚合边界验收见 [结果](acceptance/artifacts/alignment/a5_1_resource_contracts_v1/result.json)：四组合未知统计保留 `count(k)` 的 NULL 语义并在严格内存模式拒绝；四组合在第二个选定 SUM/AVG 元数据回调中制造原生异常/取消，父成本/seed/winner 均未发布，失败引擎拒绝重用，同一连接的新 CBO 查询恢复。另在持久源、64MB、单线程条件下执行固定的 500 万组 hash 图两次；Memo/Binder 已销毁，每次查询的实际 spill 计数均大于零，四个结果值正确。现有 256MB/64MB SQL 压力用例也通过，但它本身不证明 spill，二者证据分别记录。生产核心未改；继续 SetOp 未知统计和稳定核心的候选工厂集成验收后再关闭 Task。
+
 - [x] 用受控不同子估计、相同物理属性/资源与小空间穷举，先复现父层冻结 groups/rows/Window 物化成本的问题。
 - [ ] 在固定子组合后准备原生函数/布局及完整输入输出；覆盖 grouped/ungrouped/perfect/partitioned、DISTINCT/ALL bag 路径及未知统计。
 - [ ] 覆盖边界/NULL/字符串和嵌套类型、硬资源拒绝、spill/取消及固定执行；删除被替代的冻结成本路径，定向及必要相邻回归后提交/push。

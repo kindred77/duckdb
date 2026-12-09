@@ -100,6 +100,8 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 受控选定统计空间已验收：[结果](acceptance/artifacts/alignment/a5_1_selected_space_v1/result.json)。SetOp 六种变体在零/可选预算及开关剪枝的 24 组合中，与两侧完整子统计的 3×3 穷举一致；核对了行数、分组、bag Window 物化及完整结果，每组固定执行两次，共 216 次定价对照。共享的 hash/perfect 聚合四组合也通过。该验收只关闭 Task 2 的受控空间条目，未知统计和资源/spill/取消边界继续推进。
 
+聚合未知统计、元数据失败及实际 spill 已补证：[结果](acceptance/artifacts/alignment/a5_1_resource_contracts_v1/result.json)。未知统计保留 nullable count 参数，严格内存模式不授予计划；第二个选定元数据表达式中的原生异常/取消不发布父成本、seed 或 winner，新查询可恢复。固定 500 万组 hash 图在 64MB 下两次执行均观测到实际 spill、完整结果正确，且不依赖 Memo/Binder 存活。此为聚合切片验收，Task 2 的 SetOp 未知统计和稳定核心集成检查、后续 A6 完整资源/取消矩阵仍未完成。
+
 #### A5.2：规则 Promise、局部限额与有效进展
 
 当前 [ApplyRule](../../src/optimizer/cbo/rule_registry.cpp#L148)在完整 binding 后判断 legal，枚举未完成时不提交暂存结果；[Join 枚举](../../src/optimizer/cbo/native_join_rules.cpp#L93)先构建形状再发射候选。参考 `CGroupExpression::Transform` 的绑定前 Promise、规则 binding 限额与停止条件，以及 `CJobTransformation` 对正常截断结果的发布；具体阈值按本项目工作量制定。

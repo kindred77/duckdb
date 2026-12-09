@@ -1,0 +1,175 @@
+{
+  "slice": "A5.1b native aggregate unknown/error/cancel/spill contracts",
+  "base_commit": "f61a171d2eabaac8d0e7b7c492338050e3b0e15f",
+  "production_changes": false,
+  "production_core_commit": "6bb4ae582d1",
+  "green": {
+    "tests": {
+      "failure": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_failure]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "spill": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_spill]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "unknown": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_unknown]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      }
+    },
+    "test_cases_passed": 3,
+    "skipped": 0,
+    "unknown_statistics": {
+      "generator_cases": 4,
+      "optional_work_limits": [
+        0,
+        100000
+      ],
+      "strict_known_memory": [
+        false,
+        true
+      ],
+      "proof": "Clear native source row/column callbacks; ordinary admission retains count(k) argument and NULL group count0; strict known-memory mode returns no plan. Accepted fixed roots execute twice."
+    },
+    "native_metadata_failure": {
+      "generator_cases": 4,
+      "optional_work_limits": [
+        0,
+        100000
+      ],
+      "modes": [
+        "native error",
+        "native interrupt"
+      ],
+      "proof": "SUM/AVG statistics callbacks are reached with selected narrow input after wide representative preparation. Second selected callback fails after first completed; parent context has no published cost, seed or winner. Failed engine refuses reuse; fresh CBO query on same connection produces complete expected results."
+    },
+    "actual_spill": {
+      "generator_cases": 1,
+      "source": "Checkpointed/reopened persistent table,5000000SQL-generated rows",
+      "memory_limit": "64MB",
+      "threads": 1,
+      "execution_deadline_ms": 30000,
+      "optional_work": 0,
+      "physical_hash_operators": 1,
+      "execution_repeats": 2,
+      "proof": "Original searched physical root remains installed after Memo/Binder destruction. All4count/sum cells match literals. QueryProfiler per-query GetBytesSpilled()>0 on both runs. Persistent source and scalar result eliminate in-memory base-table and large result-collector spill as explanations.",
+      "exact_spill_bytes": "Not logged; positive inequality is asserted on both actual per-query counters, no fabricated byte totals."
+    },
+    "build": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 30.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 44.0
+    },
+    "identity": {
+      "source_files": 73,
+      "runtime_files": 7,
+      "original_paths_preserved": 43,
+      "stable_during_verification": true
+    }
+  },
+  "existing_pressure_gate": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "test/optimizer/cbo/aggregate_memory.test_slow"
+    ],
+    "passed": 1,
+    "skipped": 0,
+    "data_rows": 5000000,
+    "limits": [
+      "256MB",
+      "64MB"
+    ],
+    "proof": "Existing SQL test passed all three full result queries. It does not itself assert actual spill; the separate fixed native case supplies that witness.",
+    "reuse_reason": "Source/runtime frozen during this run. Native core/shell/SQL test extension and runner hashes equal current; only C++ unit bundle differs because these acceptance tests were added. No production change or second pressure run.",
+    "changed_runtime_files": [
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ],
+    "runtime_identity": [
+      {
+        "path": "build/reldebug/duckdb",
+        "sha256": "b8b6c8ad4812f44f12b8826194a1b21e5b379266733f495f291d92a6ec49b3c9"
+      },
+      {
+        "path": "build/reldebug/src/libduckdb.so",
+        "sha256": "d49d9395d552649111a2dae77b67aedae7f9a9365c51b2a2bbdd4caf9236f98c"
+      },
+      {
+        "path": "build/reldebug/test/extension/duckdb_tests.duckdb_extension",
+        "sha256": "0d7c464a0f5fd091bd75277c46074b18e22a170edf6abed0c6d1507443dbee83"
+      },
+      {
+        "path": "build/reldebug/extension/test/test.duckdb_extension",
+        "sha256": "f21471c04c073d1b5092f76c4d93864bc03aba0564d8cb88099cb9746b688ab1"
+      },
+      {
+        "path": "build/reldebug/test/unittest",
+        "sha256": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6"
+      },
+      {
+        "path": "scripts/ci/run_tests.py",
+        "sha256": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b"
+      },
+      {
+        "path": "scripts/ci/test_runner_wrapper.py",
+        "sha256": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+      }
+    ]
+  },
+  "scope": "Acceptance tests for existing production core; current native behavior passes, so no invented production change/RED. Original43paths remain unchanged. Not a complete A6 resource/cancel matrix or performance calibration claim.",
+  "remaining": [
+    "Task2 SetOp unknown-statistics acceptance and stable candidate-provider integration checkpoint.",
+    "Task3 remaining-family/early-refusal audit and later A5/A6 full product/calibration gates."
+  ],
+  "raw_logs": "Ignored per-plan a51b_resource_gate and a51b_resource_contracts directories; small evidence only."
+}
