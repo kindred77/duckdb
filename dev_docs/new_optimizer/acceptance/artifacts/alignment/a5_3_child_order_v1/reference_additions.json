@@ -1,0 +1,15 @@
+{
+  "reference_root": "/home/kindred/mywork/projects/cpp/yihudb/optimizer",
+  "files": [
+    {
+      "path": "libgpopt/src/operators/CPhysical.cpp",
+      "sha256": "c3ef5376a34b258752da1e06128a0bab77b0fdcd1ee3b935d6bc4bd70d5bbb64",
+      "baseline": "new A5.3 read snapshot; not in A0 frozen73"
+    },
+    {
+      "path": "libgpopt/include/gpopt/operators/CPhysicalHashJoin.h",
+      "sha256": "bbf28a7c8d305043e4d7fed07c77c3be0f214a94306be1664898e038307a31b7",
+      "baseline": "new A5.3 read snapshot; not in A0 frozen73"
+    }
+  ]
+}

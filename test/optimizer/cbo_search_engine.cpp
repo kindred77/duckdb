@@ -2191,7 +2191,9 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	                           const vector<shared_ptr<const CostContext>> &prefix) {
 		ChildOptimizationRequest request(FrameworkRequest());
 		if (child == 1) {
-			REQUIRE(prefix.size() == 1);
+			REQUIRE(prefix.size() == 2);
+			REQUIRE(prefix[0]);
+			REQUIRE_FALSE(prefix[1]);
 			OptimizationInputs inputs = key.inputs;
 			inputs.outer_statistics.push_back(
 			    {FrameworkStatistics(statistics, groups[0], idx_t(prefix[0]->input.output.global_rows), budget),
@@ -3160,5 +3162,147 @@ TEST_CASE("CBO fixed child combinations trigger enforcers before group priority 
 		}
 	}
 	CHECK(created == (natural ? 0 : 1));
+	con.Rollback();
+}
+
+TEST_CASE("CBO explicit child order preserves physical slots and recomputes dependent suffix requests",
+          "[cbo][cbo_search_engine][cbo_a53_child_order]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const auto reverse = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(10000));
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(reverse, limit, pruning);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(make_uniq<LogicalDummyScan>(TableIndex(0)),
+	                                                                  make_uniq<LogicalDummyScan>(TableIndex(1))));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(expression);
+	const idx_t first = reverse ? 1 : 0;
+	const idx_t last = 1 - first;
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto parent = FrameworkLeaf(expression, 5, 1);
+	parent.children = groups;
+	parent.child_optimization_order = {first, last};
+	parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
+	parent.cost.inputs = {CostRelation(), CostRelation()};
+	vector<idx_t> requests;
+	vector<bool> suffix_ordered;
+	parent.child_request = [&](idx_t child, const OptimizationContextKey &,
+	                           const vector<shared_ptr<const CostContext>> &selected) {
+		requests.push_back(child);
+		CHECK(selected.size() == groups.size());
+		if (selected.size() != groups.size()) {
+			return FrameworkRequest();
+		}
+		CHECK_FALSE(selected[child]);
+		if (child == first) {
+			CHECK_FALSE(selected[last]);
+			return FrameworkRequest();
+		}
+		CHECK(child == last);
+		REQUIRE(selected[first]);
+		CHECK(selected[first]->key.group == groups[first]);
+		CHECK(selected[first]->statistics);
+		CHECK(selected[first]->baseline_statistics);
+		auto ordered = selected[first]->properties.order.keys.empty();
+		suffix_ordered.push_back(ordered);
+		return FrameworkRequest(ordered);
+	};
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[0]), 1, 1),
+	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[0]), 2, reverse ? 20 : 4, true),
+	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[1]), 3, 1),
+	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[1]), 4, reverse ? 4 : 20, true),
+	                       parent};
+	provider.seeds = {1, 2, 3, 4, 5};
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto incumbent = engine.CreateIncumbent(root, FrameworkRequest());
+	REQUIRE(incumbent);
+	CHECK(requests == vector<idx_t> {first, last});
+	CHECK(incumbent->cost.total == 22);
+	REQUIRE(incumbent->children.size() == 2);
+	CHECK(incumbent->children[0]->key.group == groups[0]);
+	CHECK(incumbent->children[1]->key.group == groups[1]);
+	CHECK(incumbent->children[first]->implementation == ImplementationId(first ? 3 : 1));
+	CHECK(incumbent->children[last]->implementation == ImplementationId(last ? 4 : 2));
+	requests.clear();
+	suffix_ordered.clear();
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.best);
+	CHECK(result.best->children[0]->key.group == groups[0]);
+	CHECK(result.best->children[1]->key.group == groups[1]);
+	if (limit) {
+		CHECK(result.outcome == SearchOutcome::COMPLETED);
+		CHECK(result.best->cost.total == 6);
+		CHECK(result.best->children[first]->implementation == ImplementationId(first ? 4 : 2));
+		CHECK(result.best->children[last]->implementation == ImplementationId(last ? 3 : 1));
+		REQUIRE_FALSE(requests.empty());
+		CHECK(requests[0] == first);
+		CHECK(std::find(suffix_ordered.begin(), suffix_ordered.end(), true) != suffix_ordered.end());
+		CHECK(std::find(suffix_ordered.begin(), suffix_ordered.end(), false) != suffix_ordered.end());
+	} else {
+		CHECK(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+		CHECK(result.best->cost.total == 22);
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	CHECK(incumbent->cost.total == 22);
+	CHECK(incumbent->children[first]->implementation == ImplementationId(first ? 3 : 1));
+	CHECK(incumbent->children[last]->implementation == ImplementationId(last ? 4 : 2));
+	con.Rollback();
+}
+
+TEST_CASE("CBO invalid child optimization permutations fail before issuing requests",
+          "[cbo][cbo_search_engine][cbo_a53_child_order]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const auto invalid = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3));
+	const auto seed = GENERATE(false, true);
+	CAPTURE(invalid, seed);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(make_uniq<LogicalDummyScan>(TableIndex(0)),
+	                                                                  make_uniq<LogicalDummyScan>(TableIndex(1))));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto parent = FrameworkLeaf(expression, 5, 1);
+	parent.children = groups;
+	parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
+	parent.cost.inputs = {CostRelation(), CostRelation()};
+	switch (invalid) {
+	case 0:
+		parent.child_optimization_order = {0};
+		break;
+	case 1:
+		parent.child_optimization_order = {0, 0};
+		break;
+	case 2:
+		parent.child_optimization_order = {0, 2};
+		break;
+	default:
+		parent.child_optimization_order = {1, 0, 0};
+		break;
+	}
+	bool requested = false;
+	parent.child_request = [&](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		requested = true;
+		return FrameworkRequest();
+	};
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[0]), 1, 1),
+	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[1]), 3, 1), parent};
+	provider.seeds = {1, 3};
+	if (seed) {
+		provider.seeds.push_back(5);
+	}
+	SearchEngine engine(memo, statistics, budget, provider);
+	CHECK_THROWS_WITH(engine.Optimize(root, FrameworkRequest()),
+	                  Catch::Contains("Invalid CBO child optimization order"));
+	CHECK_FALSE(requested);
+	CHECK_THROWS_WITH(engine.Optimize(root, FrameworkRequest()), Catch::Contains("failed CBO search"));
 	con.Rollback();
 }

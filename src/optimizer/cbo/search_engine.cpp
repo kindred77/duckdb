@@ -9,6 +9,26 @@
 
 namespace duckdb {
 
+vector<idx_t> SearchCandidate::GetChildOptimizationOrder() const {
+	auto order = child_optimization_order;
+	if (order.empty()) {
+		for (idx_t i = 0; i < children.size(); i++) {
+			order.push_back(i);
+		}
+	}
+	if (order.size() != children.size()) {
+		throw InternalException("Invalid CBO child optimization order");
+	}
+	vector<bool> seen(children.size(), false);
+	for (auto child : order) {
+		if (child >= children.size() || seen[child]) {
+			throw InternalException("Invalid CBO child optimization order");
+		}
+		seen[child] = true;
+	}
+	return order;
+}
+
 bool CostContext::OwnsStatistics() const {
 	return statistics && (statistics != group_statistics || baseline_statistics != group_statistics);
 }
@@ -578,6 +598,7 @@ struct SearchEngine::State {
 		if (!candidate.finalize && candidate.children.size() != candidate.cost.inputs.size()) {
 			throw InternalException("CBO implementation child arity mismatch");
 		}
+		candidate.GetChildOptimizationOrder();
 	}
 
 	bool RegisterPhysicalExpression(OptimizationContext &context, SearchCandidate &candidate, bool mandatory) {
@@ -863,9 +884,10 @@ struct SearchEngine::State {
 				break;
 			}
 			const auto &physical_children = memo.GetChildGroups(candidate.physical_expression);
-			vector<shared_ptr<const CostContext>> children;
+			auto order = candidate.GetChildOptimizationOrder();
+			vector<shared_ptr<const CostContext>> children(physical_children.size());
 			bool feasible = true;
-			for (idx_t i = 0; i < physical_children.size(); i++) {
+			for (auto i : order) {
 				auto request = candidate.child_request(i, context.key, children);
 				CheckStable();
 				auto child =
@@ -884,7 +906,7 @@ struct SearchEngine::State {
 					feasible = false;
 					break;
 				}
-				children.push_back(std::move(child_plan));
+				children[i] = std::move(child_plan);
 			}
 			if (feasible) {
 				Submit(context, id, candidate, children, true);
@@ -912,6 +934,11 @@ struct SearchEngine::State {
 					return Complete();
 				}
 				search.ValidateCandidate(owner, candidate);
+				order = candidate.GetChildOptimizationOrder();
+				if (order.size() != search.memo.GetChildGroups(candidate.physical_expression).size()) {
+					throw InternalException("CBO implementation child arity mismatch");
+				}
+				children.resize(order.size());
 				if (!candidate.finalize) {
 					auto input = search.CostForContext(candidate.cost, owner.key);
 					auto lower = search.costs.GetLowerBound(input, owner.key.environment.resources);
@@ -931,16 +958,16 @@ struct SearchEngine::State {
 					if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
 						return SearchJobResult::YIELD;
 					}
-					auto depth = children.size();
-					if (depth == inputs.size()) {
+					if (depth == order.size()) {
 						SetPhase(ExpressionOptimizationState::CHILDREN_OPTIMIZED);
 						break;
 					}
+					auto child_index = order[depth];
 					if (choices.size() == depth) {
-						auto request = candidate.child_request(depth, owner.key, children);
+						auto request = candidate.child_request(child_index, owner.key, children);
 						search.CheckStable();
 						auto child = search.GetContext(
-						    search.MakeKey(inputs[depth], std::move(request.required),
+						    search.MakeKey(inputs[child_index], std::move(request.required),
 						                   request.environment ? *request.environment : owner.key.environment,
 						                   owner.key.stage, search.ChildInputs(owner.key, request, candidate.enforcer)),
 						    false);
@@ -967,11 +994,13 @@ struct SearchEngine::State {
 						if (!depth) {
 							return Complete();
 						}
-						children.pop_back();
+						depth--;
+						children[order[depth]].reset();
 						choices.back().position++;
 						continue;
 					}
-					children.push_back(child.frontier[choice.position]);
+					children[child_index] = child.frontier[choice.position];
+					depth++;
 				}
 			}
 			if (phase == ExpressionOptimizationState::CHILDREN_OPTIMIZED) {
@@ -1029,10 +1058,11 @@ struct SearchEngine::State {
 			Trace();
 		}
 		SearchJobResult NextCombination() {
-			if (children.empty()) {
+			if (!depth) {
 				return Complete();
 			}
-			children.pop_back();
+			depth--;
+			children[order[depth]].reset();
 			choices.back().position++;
 			SetPhase(ExpressionOptimizationState::OPTIMIZING_CHILDREN);
 			return SearchJobResult::YIELD;
@@ -1045,6 +1075,8 @@ struct SearchEngine::State {
 		OptimizationContextId context;
 		SearchCandidate candidate;
 		ExpressionOptimizationState phase = ExpressionOptimizationState::INITIALIZED;
+		vector<idx_t> order;
+		idx_t depth = 0;
 		vector<Choice> choices;
 		vector<shared_ptr<const CostContext>> children;
 		shared_ptr<CostContext> pending;

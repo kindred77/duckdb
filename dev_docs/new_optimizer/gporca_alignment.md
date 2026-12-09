@@ -109,7 +109,7 @@ Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证�
 
 #### A5.3：子优化顺序与前序选择
 
-当前 [ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp#L934)与 seed 路径按物理孩子序号依次选择，通用原生 `child_request` 尚未消费前序固定选择。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置；此项不把当前普通 Join 路径判为错误。
+[ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp)与 seed 已接入显式子优化排列，子请求接收按物理槽位保存的已选前序属性和统计对；原生工厂目前仍使用自然默认次序。框架切片 [90 项定向及相邻检查](acceptance/artifacts/alignment/a5_3_child_order_v1/result.json)通过；实际原生次序/请求服务、共享/取消、进一步统计传播与显式次序固定执行仍待完成。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置。
 
 - [ ] 为候选建立显式、可验证的子优化顺序，seed 与可选 Job 共用同一合同；支持前序派生属性和 current/baseline 统计影响后续请求。
 - [ ] 优化次序改变不改变 CostContext.children/抽取的物理位置；固定前缀变化时重算后缀请求与统计，不改写已冻结子选择。
