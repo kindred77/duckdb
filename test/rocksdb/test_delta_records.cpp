@@ -4,6 +4,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/rocksdb/delta_store.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
+#include "../../extension/rocksdb/storage/position_set_codec.h"
 
 #include <array>
 #include <cstring>
@@ -20,6 +21,44 @@ DeltaKey Key(uint32_t column = 1) {
 	return {{KeyDomain::DELTA, 1, 2, 3}, 1, column, 1, 4, 0, 0};
 }
 } // namespace
+
+TEST_CASE("Delta portable positions preserve absolute rowgroup ordinals", "[rocks_original_delta_positions]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	auto key = Key(0);
+	DeltaRangeContext range {8, 16};
+	std::array<DeltaPosition, 2> positions {{{8, {9, 0}, 0}, {15, {9, 1}, 1}}};
+	SECTION("nonzero range") {
+	}
+	SECTION("partial range in the next Roaring container") {
+		key.row_range = 16;
+		range = {4096, 65538};
+		positions[0].ordinal = 65536;
+		positions[1].ordinal = 65537;
+	}
+	SECTION("original uint32 row boundary") {
+		key.row_range = (UINT32_MAX - 1ULL) / 4096;
+		range = {4096, UINT32_MAX};
+		positions[0].ordinal = UINT32_MAX - 2;
+		positions[1].ordinal = UINT32_MAX - 1;
+	}
+	auto encoded =
+	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, range, allocator, RECORD_LIMIT);
+	const auto size =
+	    LoadStorageUInt<StorageByteOrder::BIG>(reinterpret_cast<const uint8_t *>(encoded.View().data()) + 12, 4);
+	auto decoded = migration::DecodePositionSet(encoded.View().substr(40, size), uint32_t(range.row_group_rows));
+	REQUIRE(decoded.ok());
+	REQUIRE(decoded.value().contains(positions[0].ordinal));
+	REQUIRE(decoded.value().contains(positions[1].ordinal));
+	REQUIRE_FALSE(decoded.value().contains(0));
+	REQUIRE(DecodeDeltaRecord(key, encoded.View(), range, RECORD_LIMIT).Position(0) == positions[0]);
+	auto old = string(encoded.View());
+	old[5] = 3;
+	REQUIRE_THROWS(DecodeDeltaRecord(key, old, range, RECORD_LIMIT));
+	positions[0].ordinal = uint32_t(key.row_range * range.rows_per_range - 1);
+	REQUIRE_THROWS(
+	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, range, allocator, RECORD_LIMIT));
+}
 
 TEST_CASE("Migrated Delta positions retain compact portable Roaring encoding", "[rocks_position_migration]") {
 	DuckDB db(nullptr);
@@ -65,7 +104,7 @@ TEST_CASE("Delta insert identities have fixed canonical bytes and bounded row in
 	auto &allocator = BufferAllocator::Get(*db.instance);
 	auto key = Key(0);
 	key.name_space.domain = KeyDomain::DELTA;
-	const std::array<DeltaPosition, 1> positions {{{2, {9, 0}, 3}}};
+	const std::array<DeltaPosition, 1> positions {{{10, {9, 0}, 3}}};
 	auto encoded =
 	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, {8, 16}, allocator, RECORD_LIMIT);
 	std::array<uint8_t, 78> golden {};
@@ -79,7 +118,7 @@ TEST_CASE("Delta insert identities have fixed canonical bytes and bounded row in
 	golden[41] = 0x30;
 	golden[44] = 1;
 	golden[52] = 16;
-	golden[56] = 2;
+	golden[56] = 10;
 	golden[65] = 9;
 	golden[77] = 3;
 	REQUIRE(encoded.View() == std::string_view(reinterpret_cast<const char *>(golden.data()), golden.size()));
@@ -98,7 +137,7 @@ TEST_CASE("Delta user columns reuse native nullable column pages including compr
           "[rocks_transaction]") {
 	DuckDB db(nullptr);
 	auto &allocator = BufferAllocator::Get(*db.instance);
-	const std::array<DeltaPosition, 2> positions {{{0, {20, 4}, 1}, {7, {21, 9}, 2}}};
+	const std::array<DeltaPosition, 2> positions {{{8, {20, 4}, 1}, {15, {21, 9}, 2}}};
 	Vector input(LogicalType::BIGINT);
 	{
 		auto writer = FlatVector::Writer<int64_t>(input, 2);
@@ -137,20 +176,20 @@ TEST_CASE("Delta records reject unordered out of range identities and operation 
 	DuckDB db(nullptr);
 	auto &allocator = BufferAllocator::Get(*db.instance);
 	auto key = Key(0);
-	std::array<DeltaPosition, 2> positions {{{1, {9, 0}, 0}, {4, {9, 1}, 1}}};
+	std::array<DeltaPosition, 2> positions {{{9, {9, 0}, 0}, {12, {9, 1}, 1}}};
 	auto valid =
 	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, {8, 13}, allocator, RECORD_LIMIT);
 	REQUIRE(DecodeDeltaRecord(key, valid.View(), {8, 13}, RECORD_LIMIT).Count() == 2);
-	positions[1].offset = 5;
+	positions[1].ordinal = 13;
 	REQUIRE_THROWS(
 	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, {8, 13}, allocator, RECORD_LIMIT));
-	positions[1].offset = 1;
+	positions[1].ordinal = 9;
 	REQUIRE_THROWS(
 	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, {8, 13}, allocator, RECORD_LIMIT));
-	positions[1].offset = 0;
+	positions[1].ordinal = 8;
 	REQUIRE_THROWS(
 	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, {8, 13}, allocator, RECORD_LIMIT));
-	positions[1].offset = 4;
+	positions[1].ordinal = 12;
 	positions[0].incarnation.creation_transaction = 0;
 	REQUIRE_THROWS(
 	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, {8, 13}, allocator, RECORD_LIMIT));
@@ -172,7 +211,7 @@ TEST_CASE("Delta malformed envelopes fail closed on extra bytes lengths versions
           "[rocks_transaction]") {
 	DuckDB db(nullptr);
 	auto &allocator = BufferAllocator::Get(*db.instance);
-	const std::array<DeltaPosition, 1> positions {{{0, {9, 0}, 0}}};
+	const std::array<DeltaPosition, 1> positions {{{8, {9, 0}, 0}}};
 	auto encoded =
 	    EncodeDeltaRecord(Key(0), MutationKind::INSERT, positions, std::nullopt, {8, 16}, allocator, RECORD_LIMIT);
 	for (auto offset : {0, 5, 6, 7, 11, 15, 19, 27, 29, 30, 31, 39, 65}) {

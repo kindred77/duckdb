@@ -250,6 +250,63 @@ TEST_CASE("Update page admission follows target ranges rather than the entire in
 	}
 }
 
+TEST_CASE("Later Delta ranges persist absolute ordinals across updates snapshots and reopen",
+          "[rocks_original_delta_positions]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("absolute-delta-consumer");
+	StorageOptions options;
+	options.delta_rows_per_range = 2;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		auto before = domain.CaptureSnapshot();
+		const auto target = *before->Lookup(table, 1, EncodePrimaryKey(int64_t(5)));
+		REQUIRE(target.location.ordinal == 4);
+		auto update = domain.Begin();
+		update->BeginStatement();
+		DataChunk changed;
+		Rows(changed, manager.GetBufferAllocator(), {{5, 99}});
+		update->Stage(table, 1, MutationKind::UPDATE, changed, BOTH, std::span<const RowTarget>(&target, 1));
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+		REQUIRE(before->Read(table, 1, 1, 4, 1, VALUE_ONLY).data.data[0].Values<int64_t>()[0].GetValue() == 50);
+	}
+	{
+		StorageDomain reopened(fs, manager, root, 1);
+		auto snapshot = reopened.CaptureSnapshot();
+		REQUIRE(snapshot->RowGroup(table, 1).delta_rows_per_range == 2);
+		REQUIRE(snapshot->Read(table, 1, 1, 4, 1, VALUE_ONLY).data.data[0].Values<int64_t>()[0].GetValue() == 99);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto bounds = DeltaRange({KeyDomain::DELTA, 1, table, 1}, 1, 2, 2);
+	auto iterator = core->NewIterator(migration::ForegroundReadOptions());
+	idx_t records = 0;
+	for (iterator->Seek(bounds.lower); iterator->Valid() && iterator->key().ToStringView() < bounds.upper;
+	     iterator->Next()) {
+		const auto bytes = iterator->value().ToStringView();
+		const auto size = detail::LoadStorageUInt<detail::StorageByteOrder::BIG>(
+		    reinterpret_cast<const uint8_t *>(bytes.data()) + 12, 4);
+		auto positions = migration::DecodePositionSet(bytes.substr(40, size), 5);
+		REQUIRE(positions.ok());
+		REQUIRE(positions.value().cardinality() == 1);
+		REQUIRE(positions.value().contains(4));
+		++records;
+	}
+	REQUIRE(iterator->status().ok());
+	REQUIRE(records == 2);
+}
+
 TEST_CASE("Append persists the original canonical column page directory", "[rocks_original_group_directory]") {
 	using namespace domain_detail;
 	InsertStorage storage = InsertStorage::DELTA;

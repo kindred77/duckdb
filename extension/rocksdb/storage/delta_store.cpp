@@ -16,17 +16,18 @@ void Require(bool condition, const char *message) {
 	}
 }
 
-uint64_t RangeRows(const DeltaKey &key, DeltaRangeContext range) {
+uint64_t RangeEnd(const DeltaKey &key, DeltaRangeContext range) {
 	ValidateDeltaKey(key);
-	Require(range.rows_per_range > 0 && range.row_group_rows > 0 && range.row_group_rows != UINT64_MAX,
+	Require(range.rows_per_range > 0 && range.row_group_rows > 0 && range.row_group_rows <= UINT32_MAX &&
+	            key.row_group_id < UINT32_MAX,
 	        "Invalid Delta row_group/range dimensions");
 	Require(key.row_range <= (range.row_group_rows - 1) / range.rows_per_range, "Delta range is outside its row_group");
 	const auto start = key.row_range * range.rows_per_range;
-	return MinValue<uint64_t>(range.rows_per_range, range.row_group_rows - start);
+	return start + MinValue<uint64_t>(range.rows_per_range, range.row_group_rows - start);
 }
 
-void PositionValid(const DeltaPosition &position, uint64_t range_rows) {
-	Require(position.offset < range_rows && position.incarnation.creation_transaction > 0 &&
+void PositionValid(const DeltaPosition &position, uint64_t first, uint64_t end) {
+	Require(position.ordinal >= first && position.ordinal < end && position.incarnation.creation_transaction > 0 &&
 	            position.incarnation.creation_transaction != UINT64_MAX &&
 	            position.incarnation.creation_ordinal != UINT64_MAX && position.operation_ordinal != UINT32_MAX,
 	        "Invalid Delta position or row incarnation");
@@ -79,7 +80,8 @@ const std::optional<ColumnPageView> &DeltaRecordView::Values() const {
 EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, MutationKind kind, std::span<const DeltaPosition> positions,
                                      std::optional<ColumnPageView> values, DeltaRangeContext range,
                                      Allocator &allocator, idx_t limit) {
-	const auto range_rows = RangeRows(key, range);
+	const auto end = RangeEnd(key, range);
+	const auto first = key.row_range * range.rows_per_range;
 	Require(limit >= 40 && limit <= idx_t(INT32_MAX) && !positions.empty() && positions.size() <= UINT32_MAX / 20 &&
 	            positions.size() <= (limit - 40) / 24,
 	        "Delta record exceeds its byte/count budget");
@@ -87,9 +89,10 @@ EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, MutationKind kind, std
 	const auto value_size = values ? values->bytes.size() : 0;
 	roaring::Roaring presence;
 	for (idx_t i = 0; i < positions.size(); ++i) {
-		PositionValid(positions[i], range_rows);
-		Require(i == 0 || positions[i - 1].offset < positions[i].offset, "Delta positions must be strictly increasing");
-		presence.add(positions[i].offset);
+		PositionValid(positions[i], first, end);
+		Require(i == 0 || positions[i - 1].ordinal < positions[i].ordinal,
+		        "Delta positions must be strictly increasing");
+		presence.add(positions[i].ordinal);
 	}
 	const auto encoded_positions = migration::EncodePositionSet(presence);
 	const auto identity_size = positions.size() * 20;
@@ -129,7 +132,8 @@ EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, MutationKind kind, std
 	return result;
 }
 DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, DeltaRangeContext range, idx_t limit) {
-	const auto range_rows = RangeRows(key, range);
+	const auto end = RangeEnd(key, range);
+	const auto first = key.row_range * range.rows_per_range;
 	Require(limit >= 40 && limit <= idx_t(INT32_MAX) && bytes.size() >= 40 && bytes.size() <= limit,
 	        "Delta record exceeds its byte budget");
 	detail::StorageRecordReader<StorageByteOrder::BIG> reader(bytes);
@@ -153,7 +157,7 @@ DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, D
 	const auto position_payload = reader.Take(position_bytes);
 	migration::PositionSetResourceLimits position_limits;
 	position_limits.max_input_bytes = limit;
-	auto decoded_positions = migration::DecodePositionSet(position_payload, uint32_t(range_rows), position_limits);
+	auto decoded_positions = migration::DecodePositionSet(position_payload, uint32_t(end), position_limits);
 	Require(decoded_positions.ok(), decoded_positions.ok() ? "" : decoded_positions.error().message.c_str());
 	result.positions = std::move(decoded_positions.value());
 	Require(result.positions.cardinality() == result.count, "Delta position cardinality mismatch");
@@ -170,8 +174,8 @@ DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, D
 	ValueContract(key, result.kind, result.count, result.values, limit);
 	for (idx_t i = 0; i < result.count; ++i) {
 		const auto position = result.Position(i);
-		PositionValid(position, range_rows);
-		Require(i == 0 || result.Position(i - 1).offset < position.offset,
+		PositionValid(position, first, end);
+		Require(i == 0 || result.Position(i - 1).ordinal < position.ordinal,
 		        "Delta positions must be strictly increasing");
 	}
 	return result;

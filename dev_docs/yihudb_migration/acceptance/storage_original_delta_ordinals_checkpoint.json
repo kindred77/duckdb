@@ -1,0 +1,127 @@
+{
+  "date": "2026-12-09",
+  "status": "Absolute Delta position semantics corrected on Windows; original complete Delta page encoding and C2/C7 dependencies remain active",
+  "base_commit": "33dd5464a3f12b75170d0ef9e047dfa5fb6f55f0",
+  "original_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "platform": "Windows native MSVC Release; no sanitizer/Linux/distributed work",
+  "original_reference": "storage/src/column_delta.cpp: SetCell keys by location.row_ordinal; AppendTo adds absolute cell row to Roaring; Load checks minimum >= chunk * page_rows and maximum < end_row",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/delta_store.hpp": "dfea07de39a7489e0613616ff506f9bac908cb15f98de8c9924cd8b1fe541108",
+    "extension/rocksdb/storage/delta_store.cpp": "bbf3824c2b66b76096aebf4218460bf6f729a3dab7990433d7528762b1bf3783",
+    "extension/rocksdb/storage/storage_data.cpp": "127a504902144f074f9d7582bc40274b3830074d1b7be93801433b9cea24dd0f",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "b405fd59dc3110d5b70286b2b704c555c5d9c3d3733999d50c40a72b6e42863b",
+    "test/rocksdb/test_delta_records.cpp": "fb102ba046b34a4c82117db178947f67313539af9d53bd88697ad063a9abf76a",
+    "test/rocksdb/test_delta_transaction.cpp": "5d26df0b022df962d68e0eaf3462b0f37498efcdd6985a045cf13eb8402477dd",
+    "test/rocksdb/test_domain_metadata.cpp": "28340bd48cb24a95af33aee337bcf6f1204a492150d6885bfa7274ef630d243a"
+  },
+  "binary_sha256": {
+    "duckdb.exe": "aed74e457832cbdf462404548b87862819fe7bc8bd68926890243e63b49d405c",
+    "src/duckdb.dll": "a13628e85391bfa49bb5a36bd89a8957408b94bcad4152ef30eaf779497ffcb8",
+    "extension/rocksdb/rocksdb.duckdb_extension": "ee09858ab4bb6cf76bd2f7007b5a050b189430418e4d9ad71039fb6b46d2117c",
+    "extension/test/test.duckdb_extension": "5efe8eaa6fb6834e544225ba197ce8fefca7f7d4571cc38c3435090c7aa1d360",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "c965c1220225b97893a009c98c871db80ebb980782b5b16aedc7739704dcf737"
+  },
+  "runs": {
+    "c2-absolute-delta-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_positions]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "497adb1c9c1f884f176cd1683d9391b24de56997f908228640ca7d6b3d81985d"
+    },
+    "c2-absolute-delta-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_positions]",
+        "[rocks_transaction]",
+        "[rocks_position_migration]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "86f91da34a0db210b09794f1f36520e1ec1ed4c7fd63f8ac8358a10d113972ec"
+    },
+    "c2-absolute-delta-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_positions]",
+        "[rocks_position_migration]",
+        "[rocks_original_group_directory]",
+        "[rocks_original_tablet_policy]",
+        "[rocks_rowgroups]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_catalog_format]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_namespace]",
+        "[rocks_wal_fault]",
+        "[rocks_base]",
+        "[rocks_base_admission]",
+        "[rocks_column_base]",
+        "[rocks_compaction]",
+        "[rocks_zero_projection]",
+        "[rocks_durability]",
+        "[rocks_drop_reclamation]",
+        "[rocks_reclamation]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "ac2c8cdf6c2d325c9d8e84ce6fb05b5de8010b327265ff19a06dc6a05ab3fe9e"
+    },
+    "c2-absolute-delta-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 12.981466799974442
+    },
+    "c2-absolute-delta-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 39.95467020012438
+    },
+    "c2-absolute-delta-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.80086089996621
+    }
+  },
+  "results": {
+    "red": "1 failed: original valid absolute ordinals 8 and 15 rejected by relative-offset encoder for the second 8-row range",
+    "green": "26 passed, 0 skipped before final expanded boundary and production consumer tests",
+    "final": "82 passed, 0 skipped, 16 seconds; exact declared tags/files including transaction, snapshot, WAL, Base/maintenance/reclamation and real dml/upsert/rowgroups SQL"
+  },
+  "changes": [
+    "DeltaPosition.ordinal is group-absolute at staging, sorting, portable encoding, decoding and scan consumption",
+    "Remove write-side modulo and read-side addition of range start; validate both lower and upper bounds of the target range",
+    "Check original uint32 group/row bounds before truncation or portable decoding",
+    "Delta format v4 and catalog marker v8 reject previous relative-offset encodings; no dual reader",
+    "Update old relative-position goldens while retaining existing malformed/order/null/string/identity checks"
+  ],
+  "boundaries": [
+    "Nonzero range, partial final range crossing Roaring container boundary, original uint32 row maximum",
+    "Persistent user-column INSERT and UPDATE in later range; old snapshot and reopened reads; actual stored portable set contains ordinal 4, not 0",
+    "Previous Delta v3 rejected and old catalog marker rejected without modifying files"
+  ],
+  "remaining": [
+    "Original 32-byte Delta header plus portable position set plus original column page header/payload cap",
+    "Extra identity/incarnation, per-row operation ordinal and column-zero lifecycle carriers require C7 correction",
+    "Original SetCell/AppendTo accumulates fixed group/column/chunk pages; extra per-commit keys and default INSERT-to-Delta differ from original Base append and require correction",
+    "Maintenance page directory and byte recomputation; C3-C8 and pending isolated GC ownership proof remain active"
+  ]
+}

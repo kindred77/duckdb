@@ -384,8 +384,8 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			continue;
 		}
 		auto &group = groups[target.location.ordinal / row_group.delta_rows_per_range];
-		group.positions.push_back({uint32_t(target.location.ordinal % row_group.delta_rows_per_range),
-		                           target.identity.incarnation, transaction.next_operation + uint32_t(index)});
+		group.positions.push_back({uint32_t(target.location.ordinal), target.identity.incarnation,
+		                           transaction.next_operation + uint32_t(index)});
 		group.selection.push_back(sel_t(index));
 	}
 	const auto piece = transaction.next_piece;
@@ -458,7 +458,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			order.push_back(index);
 		}
 		std::sort(order.begin(), order.end(), [&](idx_t left, idx_t right) {
-			return group.positions[left].offset < group.positions[right].offset;
+			return group.positions[left].ordinal < group.positions[right].ordinal;
 		});
 		vector<DeltaPosition> positions;
 		SelectionVector selection(group.positions.size());
@@ -706,7 +706,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			           [&](const DeltaKey &key, const DeltaRecordView &record, bool private_record) {
 				           for (idx_t index = 0; index < record.Count(); ++index) {
 					           const auto position = record.Position(index);
-					           const auto ordinal = range * row_group.delta_rows_per_range + position.offset;
+					           const auto ordinal = position.ordinal;
 					           if (ordinal < first || ordinal - first >= count) {
 						           continue;
 					           }
@@ -737,7 +737,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				           vector<ColumnScatterPosition> overwrites;
 				           for (idx_t index = 0; index < record.Count(); ++index) {
 					           const auto position = record.Position(index);
-					           const auto ordinal = range * row_group.delta_rows_per_range + position.offset;
+					           const auto ordinal = position.ordinal;
 					           if (ordinal < first || ordinal - first >= count) {
 						           continue;
 					           }

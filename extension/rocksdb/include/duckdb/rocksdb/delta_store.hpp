@@ -12,10 +12,10 @@ namespace rocks_storage {
 
 enum class MutationKind : uint8_t { INSERT = 1, UPDATE = 2, DELETE = 3 };
 
-constexpr uint16_t DELTA_FORMAT_VERSION = 3;
+constexpr uint16_t DELTA_FORMAT_VERSION = 4;
 
 struct DeltaPosition {
-	uint32_t offset;
+	uint32_t ordinal;
 	RowIncarnation incarnation;
 	uint32_t operation_ordinal;
 	bool operator==(const DeltaPosition &) const = default;
