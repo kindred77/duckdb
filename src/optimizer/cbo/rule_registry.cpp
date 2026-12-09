@@ -69,6 +69,10 @@ RuleId NativeRuleRegistry::RegisterRule(NativeRuleDefinition rule) {
 	return id;
 }
 
+idx_t NativeRuleRegistry::GetRuleCount() const {
+	return rules.size();
+}
+
 void NativeRuleRegistry::Freeze() {
 	frozen = true;
 }

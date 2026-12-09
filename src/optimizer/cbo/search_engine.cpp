@@ -9,6 +9,31 @@
 
 namespace duckdb {
 
+void SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget) {
+	if (stages.empty()) {
+		throw InvalidInputException("CBO search requires at least one stage");
+	}
+	unordered_set<idx_t> identities;
+	for (const auto &stage : stages) {
+		budget.RecordMandatoryWork();
+		if (!stage.id.IsValid() || !identities.insert(stage.id.index).second) {
+			throw InvalidInputException("CBO search stages require valid unique identities");
+		}
+		if (stage.cost_threshold && (!std::isfinite(*stage.cost_threshold) || *stage.cost_threshold < 0)) {
+			throw InvalidInputException("CBO stage cost threshold must be finite and nonnegative");
+		}
+		if (stage.exploration_rules) {
+			unordered_set<idx_t> rules;
+			for (auto rule : *stage.exploration_rules) {
+				budget.RecordMandatoryWork();
+				if (!rule.IsValid() || rule.index >= rule_count || !rules.insert(rule.index).second) {
+					throw InvalidInputException("CBO stage requires valid unique exploration rule IDs");
+				}
+			}
+		}
+	}
+}
+
 vector<idx_t> SearchCandidate::GetChildOptimizationOrder() const {
 	auto order = child_optimization_order;
 	if (order.empty()) {
@@ -1480,16 +1505,9 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 	}
 	try {
 		auto sequence = stages;
-		if (sequence.empty()) {
-			throw InvalidInputException("CBO search requires at least one stage");
-		}
-		unordered_set<idx_t> identities;
+		SearchStage::Validate(sequence, state->jobs.SelectExplorationRules(nullopt).size(), state->budget);
 		vector<vector<bool>> exploration_rules;
 		for (const auto &stage : sequence) {
-			state->budget.RecordMandatoryWork();
-			if (!stage.id.IsValid() || !identities.insert(stage.id.index).second) {
-				throw InvalidInputException("CBO search stages require valid unique identities");
-			}
 			auto enabled = state->jobs.SelectExplorationRules(stage.exploration_rules);
 			auto previous = state->stage_rules.find(stage.id.index);
 			if (previous != state->stage_rules.end() && previous->second != enabled) {
@@ -1534,6 +1552,10 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			    result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
 				state->staging = false;
 				return {best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN, std::move(best)};
+			}
+			if (stage.cost_threshold && best && best->cost.total <= *stage.cost_threshold) {
+				state->staging = false;
+				return {SearchOutcome::COST_THRESHOLD_WITH_PLAN, std::move(best)};
 			}
 		}
 		state->staging = false;

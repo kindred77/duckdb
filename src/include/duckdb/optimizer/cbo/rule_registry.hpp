@@ -74,6 +74,7 @@ public:
 	NativeRuleRegistry(NativeRuleRegistry &&) = delete;
 	NativeRuleRegistry &operator=(NativeRuleRegistry &&) = delete;
 	RuleId RegisterRule(NativeRuleDefinition rule);
+	idx_t GetRuleCount() const;
 	void Freeze();
 
 private:

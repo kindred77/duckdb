@@ -4057,3 +4057,98 @@ TEST_CASE("CBO stage work scopes release their limit after cancellation or reent
 	CHECK(engine.GetOptimizationContext(incumbent->context).best == incumbent);
 	con.Rollback();
 }
+
+TEST_CASE("CBO stage cost targets cannot stop without a current complete selection",
+          "[cbo][cbo_stage_sequence][cbo_a55_cost_threshold]") {
+	const auto seed = GENERATE(false, true);
+	const auto quota = GENERATE(0, 10000);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	SearchBudget budget(*con.context, quota);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	if (seed) {
+		provider.seeds = {1};
+	}
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.OptimizeStages(
+	    root, FrameworkRequest(),
+	    {{SearchStageId(10), nullopt, idx_t(0), std::numeric_limits<double>::max()}, {SearchStageId(20)}});
+	CHECK((result.best != nullptr) == (seed || quota));
+	const auto &stages = engine.GetStageResults();
+	REQUIRE(stages.size() == (seed || !quota ? 1 : 2));
+	CHECK((stages[0].result.best != nullptr) == seed);
+	CHECK(stages[0].optional_work == 0);
+	if (!quota) {
+		CHECK(result.outcome == (seed ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN));
+		CHECK(budget.GetConsumedWork() == 0);
+	} else if (seed) {
+		CHECK(result.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN);
+		CHECK(budget.GetConsumedWork() == 0);
+	} else {
+		CHECK(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		CHECK(stages[0].result.outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN);
+		CHECK(stages[1].result.outcome == SearchOutcome::COMPLETED);
+		CHECK(budget.GetConsumedWork() > 0);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO rejects nonfinite or negative cost targets before any stage callbacks",
+          "[cbo][cbo_stage_sequence][cbo_a55_cost_threshold]") {
+	const auto threshold =
+	    GENERATE(-1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity());
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	idx_t callbacks = 0;
+	provider.on_templates = [&]() {
+		callbacks++;
+	};
+	SearchEngine engine(memo, statistics, budget, provider);
+	CHECK_THROWS_MATCHES(engine.OptimizeStages(root, FrameworkRequest(),
+	                                           {{SearchStageId(10)}, {SearchStageId(20), nullopt, nullopt, threshold}}),
+	                     std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("cost")));
+	CHECK(callbacks == 0);
+	CHECK(budget.GetConsumedWork() == 0);
+	CHECK(engine.GetContextCount() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO freezes cost targets before callbacks and accepts a cost equal to the target",
+          "[cbo][cbo_stage_sequence][cbo_a55_cost_threshold]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	vector<SearchStage> stages {{SearchStageId(10), nullopt, nullopt, 2.0}, {SearchStageId(20)}};
+	bool called = false;
+	provider.on_templates = [&]() {
+		called = true;
+		stages[0].cost_threshold = 0;
+	};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.OptimizeStages(root, FrameworkRequest(), stages);
+	REQUIRE(called);
+	REQUIRE(result.best);
+	CHECK(result.best->cost.total == 2);
+	CHECK(result.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN);
+	CHECK(engine.GetStageResults().size() == 1);
+	CHECK(budget.GetConsumedWork() > 0);
+	CHECK_FALSE(budget.IsExhausted());
+	con.Rollback();
+}

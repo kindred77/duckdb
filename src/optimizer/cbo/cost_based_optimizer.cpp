@@ -323,6 +323,21 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	};
 	CheckCurrent();
 	SearchBudget budget(context, options.optional_work_limit);
+	NativeRuleRegistry registry;
+	RegisterNativeRowNumberRules(registry);
+	RegisterNativeAggregateRules(registry);
+	RegisterNativeSetOperationRules(registry);
+	RegisterNativeJoinRules(registry);
+	RegisterNativeTopNRules(registry);
+	RegisterNativeScanRules(registry);
+	RegisterNativeFilterRules(registry);
+	RegisterNativeCompressionRules(registry);
+	RegisterNativePartitionedExecutionRules(registry);
+	auto stages = options.stages ? *options.stages
+	                             : vector<SearchStage> {{SearchStageId(0), vector<RuleId> {},
+	                                                     MinValue<idx_t>(4096, options.optional_work_limit / 8)},
+	                                                    {SearchStageId(1)}};
+	SearchStage::Validate(stages, registry.GetRuleCount(), budget);
 	Optimizer native(binder, context);
 	plan = native.LowerMandatoryAggregateRewrites(std::move(plan));
 	CTEFilterDependency::Clear(*plan);
@@ -344,24 +359,14 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	environment.resources.memory_limit_bytes =
 	    MinValue(environment.resources.memory_limit_bytes, double(native_memory_limit));
 	environment.resources.max_threads = MinValue(environment.resources.max_threads, native_threads);
-	NativeRuleRegistry registry;
-	RegisterNativeRowNumberRules(registry);
-	RegisterNativeAggregateRules(registry);
-	RegisterNativeSetOperationRules(registry);
-	RegisterNativeJoinRules(registry);
-	RegisterNativeTopNRules(registry);
-	RegisterNativeScanRules(registry);
-	RegisterNativeFilterRules(registry);
-	RegisterNativeCompressionRules(registry);
-	RegisterNativePartitionedExecutionRules(registry);
 	NativeRuleSearch rules(native, memo, budget, registry, policy);
 	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning, 100000, &rules);
-	auto incumbent = engine.CreateIncumbent(root, required, environment);
+	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
 	info.had_incumbent = incumbent != nullptr;
 	info.incumbent_cost = incumbent ? incumbent->cost.total : 0;
 	info.initial_contexts = engine.GetContextCount();
 	CheckCurrent();
-	auto result = engine.Optimize(root, required, environment);
+	auto result = engine.OptimizeStages(root, required, stages, environment);
 	CheckCurrent();
 	const auto &records = rules.GetCandidateRecords();
 	unordered_map<idx_t, LogicalOperatorType> alternatives;
@@ -379,6 +384,11 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 
 	info.search_finished = true;
 	info.outcome = result.outcome;
+	for (const auto &stage : engine.GetStageResults()) {
+		budget.RecordMandatoryWork();
+		info.stages.push_back({stage.stage, stage.result.outcome, stage.optional_work, stage.result.best != nullptr,
+		                       stage.result.best ? stage.result.best->cost.total : 0, stage.exploration_rules});
+	}
 	info.groups = memo.GetGroupCount();
 	info.expressions = memo.GetExpressionCount();
 	info.contexts = engine.GetContextCount();
@@ -388,6 +398,9 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	if (!result.best) {
 		if (result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
 			throw InvalidInputException("CBO budget exhausted without a feasible physical plan");
+		}
+		if (result.outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN) {
+			throw InvalidInputException("CBO stage work limit reached without a feasible physical plan");
 		}
 		throw InvalidInputException("CBO found no feasible physical plan");
 	}
