@@ -122,6 +122,25 @@
         "all tests passed in 26s",
         "ran tests: 6 passed, 0 skipped in 26s"
       ]
+    },
+    "c7-primary-locator-memo-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_filters]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "74f4e35c08a965bfc21722f3001a633bdabb9f7ed944a95ca507797b50c0d6fc",
+      "result_lines": [
+        "all tests passed in 25s",
+        "ran tests: 2 passed, 0 skipped in 25s"
+      ]
     }
   },
   "build": {
@@ -159,5 +178,27 @@
       "elapsed_seconds": 69.47930440003984
     },
     "verification": "6 passed, 0 skipped, 26s; counts overlap prior 54 and are not summed"
+  },
+  "second_remote_integration": {
+    "reason": "First push rejected: remote advanced",
+    "remote": "d8972537af8",
+    "merge": "dd4adfcea58401e946a40731e3c68f4a6b07f5ac",
+    "review": "CBO local-stop Memo invariant guard, optimizer tests/documents only; no storage or policy overlap",
+    "storage_unchanged_from": "678a95a8016",
+    "identity": {
+      "head": "dd4adfcea58401e946a40731e3c68f4a6b07f5ac",
+      "binary_sha256": {
+        "duckdb.exe": "4fbefdd00288bd8f30f5b8fdae88b953afa798eb3106ccb8998f7623a71f498b",
+        "src/duckdb.dll": "9c143442437c46f62b41f74d94be2d6bd1c4a39075757269587dcd809dc2231c",
+        "extension/rocksdb/rocksdb.duckdb_extension": "5ce31832b6f8e4579a2f1de400664f69193519dfafa7643fc06e3627c101ecf6",
+        "extension/test/test.duckdb_extension": "9f664ec638767ec1313b482985865aab3aabe21e92216249a57f4cba2fb656e7",
+        "test/extension/yihudb_rocks_tests.duckdb_extension": "81f546db8ad7cb0ed88988113e84106b464631dd70e3fdb1da80bdf59124ae76"
+      }
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 68.86503549991176
+    },
+    "verification": "2 passed, 0 skipped, 25s: default/CBO nonempty filters and real scan SQL with three-way Join"
   }
 }
