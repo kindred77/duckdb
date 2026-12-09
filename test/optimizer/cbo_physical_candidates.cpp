@@ -28,6 +28,7 @@
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -169,6 +170,31 @@ private:
 			}
 		}
 		return result;
+	}
+};
+
+struct NativeAggregateMetadataFailure : ClientContextState {
+	bool interrupt = false;
+	idx_t selected_callbacks = 0;
+
+	static unique_ptr<BaseStatistics> Statistics(ClientContext &context, BoundAggregateExpression &,
+	                                             AggregateStatisticsInput &input) {
+		if (input.child_stats.size() != 1 || !NumericStats::HasMinMax(input.child_stats[0]) ||
+		    NumericStats::Max(input.child_stats[0]) != Value::INTEGER(3)) {
+			return nullptr;
+		}
+		auto state = context.GetContext().GetRegisteredState().Get<NativeAggregateMetadataFailure>(
+		    "cbo-aggregate-selected-failure");
+		REQUIRE(state);
+		state->selected_callbacks++;
+		if (state->selected_callbacks == 2) {
+			if (state->interrupt) {
+				context.Interrupt();
+				context.InterruptCheck();
+			}
+			throw InvalidInputException("native aggregate selected metadata failure");
+		}
+		return nullptr;
 	}
 };
 } // namespace
@@ -5495,4 +5521,231 @@ TEST_CASE("Native set operation search matches the selected statistics cross pro
 		CHECK(frequencies(*actual) == expected_values);
 	}
 	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("Native aggregate unknown statistics retain nullable functions and strict resource rejection",
+          "[cbo][cbo_a5_aggregate_unknown]") {
+	const auto strict = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(strict, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE aggregate_unknown(k INTEGER); "
+	                          "INSERT INTO aggregate_unknown VALUES (0),(0),(1),(NULL)"));
+	const string sql = "SELECT k,count(k) FROM aggregate_unknown GROUP BY k";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(planner.plan->children.size() == 1);
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	vector<reference<LogicalOperator>> nodes {*planner.plan};
+	while (!nodes.empty()) {
+		auto &node = nodes.back().get();
+		nodes.pop_back();
+		if (node.type == LogicalOperatorType::LOGICAL_GET) {
+			auto &get = node.Cast<LogicalGet>();
+			get.function.statistics = nullptr;
+			get.function.statistics_extended = nullptr;
+			get.function.cardinality = [](ClientContext &, const FunctionData *) {
+				return make_uniq<NodeStatistics>();
+			};
+		}
+		for (auto &child : node.children) {
+			nodes.push_back(*child);
+		}
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEnvironment environment;
+	environment.resources.require_known_memory = strict;
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required, environment);
+	if (strict) {
+		CHECK_FALSE(result.best);
+		CHECK(result.outcome == (limit ? SearchOutcome::NO_FEASIBLE_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN));
+		con.Rollback();
+		return;
+	}
+	REQUIRE(result.best);
+	CHECK(result.best->cost.statistics_unknown);
+	CHECK(result.best->cost.memory_is_estimate);
+	CHECK(result.best->input.inputs[0].has_unknown_rows);
+	CHECK_FALSE(result.best->children[0]->statistics->rows.IsValid());
+	const auto &recipe = provider.GetRecipe(result.best->implementation);
+	CHECK(recipe.implementation == NativePhysicalImplementation::HASH_AGGREGATE);
+	REQUIRE(recipe.aggregate_program);
+	auto program = recipe.aggregate_program->Copy();
+	REQUIRE(program.size() == 1);
+	CHECK(program[0]->Cast<BoundAggregateExpression>().GetChildren().size() == 1);
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->Collection().Count() == 3);
+		std::map<string, string> rows;
+		for (idx_t row = 0; row < actual->Collection().Count(); row++) {
+			rows.emplace(actual->Collection().GetValue(0, row).ToString(),
+			             actual->Collection().GetValue(1, row).ToString());
+		}
+		CHECK(rows == std::map<string, string> {{"0", "2"}, {"1", "1"}, {"NULL", "0"}});
+	}
+	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("Native selected aggregate metadata failures publish no executable parent",
+          "[cbo][cbo_a5_aggregate_failure]") {
+	const auto interrupt = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(interrupt, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE aggregate_failure AS SELECT (i%4)::INTEGER k FROM range(8) t(i)"));
+	auto state = make_shared_ptr<NativeAggregateMetadataFailure>();
+	state->interrupt = interrupt;
+	con.context->GetContext().GetRegisteredState().Insert("cbo-aggregate-selected-failure", state);
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT k,sum(k),avg(k) FROM aggregate_failure GROUP BY k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			REQUIRE(planner.plan->children.size() == 1);
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		REQUIRE(planner.plan->expressions.size() == 2);
+		for (auto &expression : planner.plan->expressions) {
+			expression->Cast<BoundAggregateExpression>().FunctionMutable().SetStatisticsCallback(
+			    NativeAggregateMetadataFailure::Statistics);
+		}
+		NativeInputAlternatives::UseWideSourceStatistics(*planner.plan);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, limit);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativeInputAlternatives provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		REQUIRE_THROWS_WITH(engine.Optimize(root, required),
+		                    Catch::Contains(interrupt ? "Interrupted!" : "native aggregate selected metadata failure"));
+		CHECK(state->selected_callbacks == 2);
+		const auto &context = engine.GetOptimizationContext(OptimizationContextId(0));
+		CHECK(context.key.group == root);
+		CHECK(context.cost_contexts.empty());
+		CHECK_FALSE(context.best);
+		CHECK_FALSE(context.seed_plan);
+		CHECK_THROWS_WITH(engine.Optimize(root, required), Catch::Contains("failed CBO search"));
+	}
+	con.context->GetContext().GetRegisteredState().Remove("cbo-aggregate-selected-failure");
+	con.Rollback();
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto recovered = con.Query("SELECT k,sum(k),avg(k) FROM aggregate_failure GROUP BY k ORDER BY k");
+	REQUIRE_NO_FAIL(*recovered);
+	REQUIRE(recovered->Collection().Count() == 4);
+	for (idx_t row = 0; row < 4; row++) {
+		CHECK(recovered->Collection().GetValue(0, row).GetValue<int32_t>() == int32_t(row));
+		CHECK(recovered->Collection().GetValue(1, row).ToString() == std::to_string(row * 2));
+		CHECK(recovered->Collection().GetValue(2, row).GetValue<double>() == double(row));
+	}
+}
+
+TEST_CASE("Native fixed hash aggregation spills and reuses its selected plan", "[cbo][cbo_a5_aggregate_spill]") {
+	auto path = TestCreatePath("cbo_a5_aggregate_spill.duckdb");
+	TestDeleteFile(path);
+	{
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_spill AS "
+		                          "SELECT i::INTEGER i,(i%10)::TINYINT r FROM range(5000000) t(i); CHECKPOINT"));
+	}
+	{
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='64MB'; SET max_execution_time=30000"));
+		const string sql = "SELECT count(*),sum(i),sum(r),sum(n) FROM "
+		                   "(SELECT i,r,count(*) n FROM aggregate_spill GROUP BY i,r) t";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			SearchBudget budget(*con.context, 0);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEnvironment environment;
+			environment.resources.memory_limit_bytes =
+			    double(BufferManager::GetBufferManager(*con.context).GetMaxMemory());
+			SearchEngine engine(memo, statistics, budget, provider);
+			auto result = engine.Optimize(root, required, environment);
+			REQUIRE(result.best);
+			CHECK(budget.GetConsumedWork() == 0);
+			auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan =
+			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+			owner.properties.always_require_rebind = false;
+		}
+		con.Commit();
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+		vector<const_reference<PhysicalOperator>> nodes {*physical_root};
+		idx_t hashes = 0;
+		while (!nodes.empty()) {
+			auto &node = nodes.back().get();
+			nodes.pop_back();
+			hashes += node.type == PhysicalOperatorType::HASH_GROUP_BY;
+			for (auto &child : node.GetChildren()) {
+				nodes.push_back(child);
+			}
+		}
+		REQUIRE(hashes == 1);
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == physical_root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto actual = prepared->Execute();
+			REQUIRE_NO_FAIL(*actual);
+			REQUIRE(actual->Collection().Count() == 1);
+			CHECK(actual->Collection().GetValue(0, 0).ToString() == "5000000");
+			CHECK(actual->Collection().GetValue(1, 0).ToString() == "12499997500000");
+			CHECK(actual->Collection().GetValue(2, 0).ToString() == "22500000");
+			CHECK(actual->Collection().GetValue(3, 0).ToString() == "5000000");
+			CHECK(QueryProfiler::Get(*con.context).GetQueryMetrics().GetBytesSpilled() > 0);
+		}
+		config.get_result_collector = nullptr;
+	}
+	TestDeleteFile(path);
 }
