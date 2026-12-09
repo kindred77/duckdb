@@ -1,0 +1,112 @@
+{
+  "slice": "Task6 / A5.4 native fixed materialized CTE construction and execution",
+  "base_commit": "58cff28b61e3c2371d445dd7dd1e9c65742eee7f",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_fixed]"
+    ],
+    "before_cpu_c": 53.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 43.0,
+    "tests_log_sha256": "3bb3bfdae2e62a2a08c3b36f11cb4f5db191a08b6d9950ebaa38aff25714de24"
+  },
+  "red_failed_tests": 3,
+  "red_failure_events": 9,
+  "red_missing_recipe_checks": 2,
+  "red_missing_scope_diagnostic_checks": 5,
+  "red_unhandled_missing_service_failures": 2,
+  "red_fixture_failures": 0,
+  "fixture_discovery": "Two earlier attempts expected Delim nodes and failed before exercising construction. Current Planner default delim_join_as_cte=true rewrites these nodes to materialized CTEs. Those failures are fixture errors, not behavioral RED. The non-default configured Delim path remains in full migration scope.",
+  "implementation": [
+    "Add MATERIALIZED_CTE recipe and map non-recurring CTE references to the existing native COLUMN_DATA_SCAN implementation. Reuse native producer/consumer creation, work table, exchange registration, runtime pipeline mode and restart ownership. All relational children still consume fixed recipes.",
+    "Preflight lexical producer visibility and unique identities, column count and collation-aware types before dependency callbacks. Nonrecursive definitions can reference ancestors, but not themselves. Recurring references remain rejected.",
+    "Permit inactive mark_types on non-MARK ordinary joins left by CTE decorrelation. Native Hash only consumes this metadata for MARK; NL does not consume it. Actual delim state and active unsupported MARK state remain rejected."
+  ],
+  "first_implementation": {
+    "result": "Scope rejection passed. Both real correlated graph cases still failed the existing ordinary Join metadata gate; source trace identified retained inactive mark_types.",
+    "join_gate_failures": 2,
+    "removed_invalid_internal_assertions": 2,
+    "internal_assertion_note": "nextval is volatile; native cte_body_has_side_effects marks DML/COPY operator effects only. Remove this invalid internal flag expectation while preserving all observable value/evaluation-count and repeated-root checks, which already passed."
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_fixed]"
+    ],
+    "before_cpu_c": 49.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 49.0,
+    "tests_log_sha256": "46f094e55dd94f850523a3351a036ab037b65a00369d389a09178308152ac39a"
+  },
+  "targeted_passed": 3,
+  "controls": {
+    "join_kernels": [
+      "HASH_JOIN",
+      "NESTED_LOOP_JOIN"
+    ],
+    "correlated_rows": 8,
+    "correlated_fixed_executions_per_kernel": 3,
+    "volatile_producer_rows": 4,
+    "volatile_fixed_executions_per_kernel": 3,
+    "volatile_sequence_values_per_kernel": [
+      1,
+      12
+    ],
+    "invalid_scope_sections": 5,
+    "same_physical_root_after_binder_destruction": true
+  },
+  "independent_expectations": [
+    "Explicit VALUES oracle contains all8 correlated result tuples, including duplicate outer keys, NULL, empty lists and list NULL entries. Each chosen kernel produces the same full tuples three times without root replacement or introduction of the unchosen join kernel.",
+    "Each shared sequence producer generates exactly4 values per execution, both consumers see the same values, and three executions give1..4,5..8,9..12. Source evaluation is not doubled per consumer.",
+    "Foreign producer IDs, changed type, changed width, recurring reference without recursion and self-reference of a nonrecursive producer reject before the source dependency callback."
+  ],
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_physical_builder],[cbo_physical_candidates],[cbo_plan_selection],[cbo_extraction],[cbo_client],[cbo_a52_join_fixed],[cbo_a5_plan_cost]"
+    ],
+    "before_cpu_c": 56.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "7d75a38cd04b9cf819db4328cef2a7065ce6e604db31c92b5497e8f822a9c8dd"
+  },
+  "regression_passed": 55,
+  "skipped": 0,
+  "elapsed_seconds": 12,
+  "regression_scope": "Shared native physical builder, candidate eligibility, plan selection/extraction/client entry, existing fixed Join roots and A5 fixed plan cost consumers. Targeted3 included in55. No mechanical full CBO or native CTE SQL-domain rerun.",
+  "verification": {
+    "source_files": 123,
+    "runtime_files": 7,
+    "reference_files": 13,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Previous11 references plus two separately fingerprinted actual reads of physical CTE producer/consumer; neither new file is an A0 equivalence claim. Scoped source manifest is not a full dependency closure."
+  },
+  "build_notes": "Enum scaffold rebuilt22 targets. One test compile used a capturing callback where the API requires a function pointer; corrected before behavior RED. Native ownership, pipeline and sequence services were reused without modifying them.",
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_execution.md",
+  "remaining": "Task6 remains open for CTE selected/current/baseline statistics, multiple consumer requirements propagation/backprop, producer reoptimization and search dependency wait/resume, integrated properties/cost/resource admission, cancellation/close, remaining correlated operator semantics and configured paths. CBO admission still rejects CTE graphs absent Memo/search integration. Native runtime materialized/streaming/hybrid mode selection has not been claimed as a frozen CBO-priced alternative. Tasks7-10/full A5/A6 remain incomplete."
+}

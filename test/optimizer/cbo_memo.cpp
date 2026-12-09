@@ -40,6 +40,8 @@
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -1895,4 +1897,63 @@ TEST_CASE("Shared native sampling executes empty sources without optimizing the 
 			}
 		}
 	}
+}
+
+TEST_CASE("CBO Memo retains materialized CTE policy and consumer producer identities",
+          "[cbo][cbo_memo][cbo_a54_cte_statistics]") {
+	Memo memo;
+	vector<unique_ptr<Expression>> values;
+	values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	auto source = make_uniq<LogicalProjection>(TableIndex(1), std::move(values));
+	source->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto consumer = make_uniq<LogicalCTERef>(TableIndex(2), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER},
+	                                         vector<Identifier> {"k"});
+	auto plan = make_uniq<LogicalMaterializedCTE>("ct", TableIndex(77), 1, std::move(source), std::move(consumer),
+	                                              CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	GroupId root;
+	CHECK_NOTHROW(root = memo.InsertLogicalPlan(std::move(plan)));
+	if (!root.IsValid()) {
+		return;
+	}
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto &snapshot = memo.GetOperatorSnapshot(expression);
+	auto copy = memo.CopyRepresentativePlan(root);
+	auto &cte = copy->Cast<LogicalMaterializedCTE>();
+	CHECK(cte.table_index == TableIndex(77));
+	CHECK(cte.ctename == Identifier("ct"));
+	CHECK(cte.column_count == 1);
+	CHECK(cte.materialize == CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	CHECK(cte.children[1]->Cast<LogicalCTERef>().cte_index == TableIndex(77));
+	CHECK(copy->GetColumnBindings() == vector<ColumnBinding> {ColumnBinding(TableIndex(2), ProjectionIndex(0))});
+	auto policy = snapshot.CopyOperatorWithoutChildren();
+	policy->Cast<LogicalMaterializedCTE>().materialize = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
+	for (idx_t i = 0; i < 2; i++) {
+		policy->children.push_back(
+		    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], snapshot.GetChildOutputBindings()[i]));
+	}
+	policy->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(policy));
+	auto alternative = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression));
+	CHECK(memo.ResolveGroup(alternative.group) != memo.ResolveGroup(root));
+	auto consumer_group = memo.GetChildGroups(expression)[1];
+	auto consumer_expression = memo.GetRepresentativeExpressionId(consumer_group);
+	auto &consumer_snapshot = memo.GetOperatorSnapshot(consumer_expression);
+	for (idx_t field = 0; field < 4; field++) {
+		auto changed = consumer_snapshot.CopyOperatorWithoutChildren();
+		auto &ref = changed->Cast<LogicalCTERef>();
+		if (field == 0) {
+			ref.cte_index = TableIndex(78);
+		} else if (field == 1) {
+			ref.table_index = TableIndex(3);
+		} else if (field == 2) {
+			ref.correlated_columns = 1;
+		} else {
+			ref.bound_columns = {"renamed"};
+		}
+		auto definition = NativeOperatorSnapshot::CaptureOperator(std::move(changed));
+		auto inserted = memo.InsertGroupExpression(std::move(definition.snapshot), {});
+		CHECK(memo.ResolveGroup(inserted.group) != memo.ResolveGroup(consumer_group));
+	}
+	CHECK(consumer_snapshot.GetOperator().Cast<LogicalCTERef>().cte_index == TableIndex(77));
+	CHECK(consumer_snapshot.GetOperator().Cast<LogicalCTERef>().correlated_columns == 0);
 }

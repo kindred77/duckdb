@@ -17,6 +17,8 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 
@@ -120,6 +122,19 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 		return;
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		if (node.children.size() != 2) {
+			throw NotImplementedException("Memo CTE requires a producer and query child");
+		}
+		return;
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &ref = node.Cast<LogicalCTERef>();
+		if (!node.children.empty() || ref.is_recurring || ref.chunk_types.empty() ||
+		    ref.correlated_columns > ref.chunk_types.size()) {
+			throw NotImplementedException("Memo CTE requires a non-recurring consumer with a valid layout");
+		}
+		return;
+	}
 	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER: {
 		auto &filter = node.Cast<LogicalTopKeyFilter>();
 		if (filter.orders.empty() || !filter.limit) {
@@ -212,6 +227,27 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(
 		setop->comparison_types = source.comparison_types;
 		setop->correlated_column_count = source.correlated_column_count;
 		result = std::move(setop);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
+		auto &source = node->Cast<LogicalMaterializedCTE>();
+		auto cte = make_uniq<LogicalMaterializedCTE>(source.ctename, source.table_index, source.column_count, nullptr,
+		                                             nullptr, source.materialize);
+		cte->children.clear();
+		cte->correlated_columns = source.correlated_columns;
+		if (source.filter_dependency) {
+			cte->filter_dependency = make_uniq<CTEFilterDependency>(source.filter_dependency->row_scan,
+			                                                        source.filter_dependency->domain_scan);
+		}
+		result = std::move(cte);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &source = node->Cast<LogicalCTERef>();
+		auto ref = make_uniq<LogicalCTERef>(source.table_index, source.cte_index, source.chunk_types,
+		                                    source.bound_columns, source.is_recurring);
+		ref->correlated_columns = source.correlated_columns;
+		result = std::move(ref);
 		break;
 	}
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:

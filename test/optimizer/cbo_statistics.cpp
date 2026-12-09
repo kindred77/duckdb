@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -16,6 +17,9 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -1774,5 +1778,195 @@ TEST_CASE("CBO scoped Join statistics preserve unsupported join semantics at adm
 	CHECK_THROWS_MATCHES(provider.GetPlanStatisticsSnapshot(expression, root, children, {{children[0], 1}}),
 	                     std::exception,
 	                     ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("outer statistics")));
+	con.Rollback();
+}
+
+TEST_CASE("CBO CTE consumers rebind complete producer populations and costing statistics pairs",
+          "[cbo][cbo_statistics][cbo_a54_cte_statistics]") {
+	const auto unknown_rows = GENERATE(false, true);
+	CAPTURE(unknown_rows);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto reference = [](idx_t alias) -> unique_ptr<LogicalOperator> {
+		return make_uniq<LogicalCTERef>(TableIndex(alias), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER},
+		                                vector<Identifier> {"k"});
+	};
+	auto consumers = make_uniq<LogicalCrossProduct>(reference(2), reference(3));
+	auto plan = make_uniq<LogicalMaterializedCTE>("stats_cte", TableIndex(77), 1,
+	                                              StatisticsScan(make_shared_ptr<idx_t>(0), true), std::move(consumers),
+	                                              CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto root_expression = memo.GetRepresentativeExpressionId(root);
+	auto source = memo.GetChildGroups(root_expression)[0];
+	auto query = memo.GetChildGroups(root_expression)[1];
+	auto aliases = memo.GetChildGroups(memo.GetRepresentativeExpressionId(query));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto producer = provider.GetGroupStatistics(source);
+	auto population = [&](idx_t rows, bool known) {
+		auto view = producer;
+		RelationStatisticsHelper::ApplyCardinality(view.relation, rows);
+		view.rows = known ? optional_idx(rows) : optional_idx();
+		view.source = known ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
+		view.relation.max_cardinality = optional_idx(rows == 0 ? 0 : 12);
+		view.relation.unique_keys = {{0}};
+		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
+		metadata->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+		NumericStats::SetMin(*metadata, Value::INTEGER(0));
+		NumericStats::SetMax(*metadata, Value::INTEGER(rows == 0 ? 0 : rows - 1));
+		view.columns[0].statistics = metadata;
+		view.columns[0].distinct_count = optional_idx(rows);
+		auto &column = view.relation.columns[0];
+		column.total_domain = DistinctCount(12, DistinctCountSource::EXACT);
+		column.current_domain = DistinctCount(rows, DistinctCountSource::EXACT);
+		column.semi_anti_join_domain_evidence.MarkUnique();
+		column.semi_anti_join_domain_evidence.TightenDomainBound(12);
+		column.base_stats = metadata;
+		column.value_bounds = metadata;
+		return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), source, view, budget);
+	};
+	auto current = population(3, !unknown_rows);
+	auto baseline = population(12, true);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> outputs;
+	for (auto alias : aliases) {
+		auto expression = memo.GetRepresentativeExpressionId(alias);
+		shared_ptr<const NativeStatisticsSnapshot> result;
+		CHECK_NOTHROW(result =
+		                  provider.GetPlanStatisticsSnapshot(expression, alias, {}, {}, {{TableIndex(77), current}}));
+		outputs.push_back(result);
+		if (result) {
+			CHECK(result->estimated_rows == 3);
+			CHECK(result->rows.IsValid() == !unknown_rows);
+			CHECK(result->max_cardinality == optional_idx(12));
+			CHECK(result->bindings == memo.GetOriginalOutputBindings(alias));
+			REQUIRE(result->columns.size() == 1);
+			CHECK(result->columns[0].distinct_count == optional_idx(3));
+			REQUIRE(result->columns[0].statistics);
+			CHECK(NumericStats::Max(*result->columns[0].statistics) == Value::INTEGER(2));
+			auto view = result->CopyStatistics(budget);
+			CHECK(view.relation.columns[0].total_domain.distinct_count == 12);
+			CHECK(view.relation.columns[0].current_domain.distinct_count == 3);
+			CHECK(view.relation.unique_keys == vector<vector<idx_t>> {{0}});
+			CHECK(view.relation.columns[0].semi_anti_join_domain_evidence ==
+			      current->CopyStatistics(budget).relation.columns[0].semi_anti_join_domain_evidence);
+		}
+	}
+	if (!outputs[0] || !outputs[1]) {
+		con.Rollback();
+		return;
+	}
+	auto query_statistics = provider.GetPlanStatisticsSnapshot(memo.GetRepresentativeExpressionId(query), query,
+	                                                           outputs, {}, {{TableIndex(77), current}});
+	auto selected_root = provider.GetPlanStatisticsSnapshot(root_expression, root, {current, query_statistics}, {},
+	                                                        {{TableIndex(77), current}});
+	CHECK(query_statistics->estimated_rows == 9);
+	CHECK(selected_root->estimated_rows == 9);
+	CHECK(selected_root->rows.IsValid() == !unknown_rows);
+	CHECK(selected_root->bindings == memo.GetOriginalOutputBindings(root));
+	auto expression = memo.GetRepresentativeExpressionId(aliases[0]);
+	CHECK(provider.GetGroupStatisticsSnapshot(aliases[0])->estimated_rows == 12);
+	CHECK_THROWS_MATCHES(provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}), std::exception,
+	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	CHECK_THROWS_MATCHES(
+	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {}, {{TableIndex(78), current}}), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	CostContext cost;
+	cost.state = CostContextState::COSTING;
+	cost.expression = expression;
+	cost.key.group = aliases[0];
+	cost.key.statistics = provider.GetVersion();
+	cost.key.inputs.cte_statistics = {{TableIndex(77), current, baseline}};
+	CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+	if (cost.statistics && cost.baseline_statistics) {
+		CHECK(cost.statistics->estimated_rows == 3);
+		CHECK(cost.baseline_statistics->estimated_rows == 12);
+		CHECK(cost.statistics->rows.IsValid() == !unknown_rows);
+		CHECK(cost.statistics->columns[0].distinct_count == optional_idx(3));
+		CHECK(cost.baseline_statistics->columns[0].distinct_count == optional_idx(12));
+		CHECK(cost.OwnsStatistics());
+	}
+	auto empty =
+	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {}, {{TableIndex(77), population(0, true)}});
+	CHECK(empty->estimated_rows == 0);
+	CHECK(empty->max_cardinality == optional_idx(0));
+	CHECK_THROWS_MATCHES(
+	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {}, {{TableIndex(77), nullptr}}), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	CHECK_THROWS_MATCHES(provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {},
+	                                                        {{TableIndex(77), current}, {TableIndex(77), current}}),
+	                     std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	CHECK_THROWS_MATCHES(
+	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {}, {{TableIndex(77), outputs[0]}}),
+	    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	NativeStatisticsProvider foreign(*con.context, memo, budget, 1);
+	CHECK_THROWS_MATCHES(
+	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {},
+	                                       {{TableIndex(77), foreign.GetGroupStatisticsSnapshot(source)}}),
+	    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	CostContext missing_baseline;
+	missing_baseline.state = CostContextState::COSTING;
+	missing_baseline.expression = expression;
+	missing_baseline.key = cost.key;
+	missing_baseline.key.inputs.cte_statistics[0].baseline = nullptr;
+	CHECK_THROWS_MATCHES(missing_baseline.DeriveStatistics(memo, provider, budget), std::exception,
+	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	CHECK(current->estimated_rows == 3);
+	CHECK(current->bindings == memo.GetOriginalOutputBindings(source));
+	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(88)));
+	CHECK_THROWS_MATCHES(
+	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {}, {{TableIndex(77), current}}), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	con.Rollback();
+}
+
+TEST_CASE("CBO CTE population inputs preserve producer slot permutations",
+          "[cbo][cbo_statistics][cbo_a54_cte_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<unique_ptr<Expression>> values;
+	values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
+	auto producer = make_uniq<LogicalProjection>(TableIndex(1), std::move(values));
+	producer->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto consumer = make_uniq<LogicalCTERef>(TableIndex(2), TableIndex(77),
+	                                         vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
+	                                         vector<Identifier> {"x", "y"});
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalMaterializedCTE>("permuted", TableIndex(77), 2,
+	                                                                     std::move(producer), std::move(consumer),
+	                                                                     CTEMaterialize::CTE_MATERIALIZE_ALWAYS));
+	auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	auto source = children[0];
+	auto source_expression = memo.GetRepresentativeExpressionId(source);
+	auto &snapshot = memo.GetOperatorSnapshot(source_expression);
+	auto swapped = snapshot.CopyOperatorWithoutChildren();
+	std::swap(swapped->expressions[0], swapped->expressions[1]);
+	swapped->children.push_back(
+	    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0], snapshot.GetChildOutputBindings()[0]));
+	swapped->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(swapped));
+	auto alias = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(source_expression)).group;
+	memo.MergeGroups(alias, source, {1, 0});
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto input = provider.GetGroupStatisticsSnapshot(alias);
+	REQUIRE(input->columns.size() == 2);
+	REQUIRE(input->columns[0].statistics);
+	REQUIRE(input->columns[1].statistics);
+	CHECK(NumericStats::Min(*input->columns[0].statistics) == Value::INTEGER(9));
+	CHECK(NumericStats::Min(*input->columns[1].statistics) == Value::INTEGER(7));
+	auto result = provider.GetPlanStatisticsSnapshot(memo.GetRepresentativeExpressionId(children[1]), children[1], {},
+	                                                 {}, {{TableIndex(77), input}});
+	REQUIRE(result->columns.size() == 2);
+	REQUIRE(result->columns[0].statistics);
+	REQUIRE(result->columns[1].statistics);
+	CHECK(NumericStats::Min(*result->columns[0].statistics) == Value::INTEGER(7));
+	CHECK(NumericStats::Min(*result->columns[1].statistics) == Value::INTEGER(9));
+	CHECK(result->bindings == vector<ColumnBinding> {ColumnBinding(TableIndex(2), ProjectionIndex(0)),
+	                                                 ColumnBinding(TableIndex(2), ProjectionIndex(1))});
+	CHECK(NumericStats::Min(*input->columns[0].statistics) == Value::INTEGER(9));
 	con.Rollback();
 }

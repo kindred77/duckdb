@@ -1,0 +1,15 @@
+{
+  "reference_root": "/home/kindred/mywork/projects/cpp/yihudb/optimizer",
+  "files": [
+    {
+      "path": "libgpopt/src/operators/CPhysicalCTEProducer.cpp",
+      "sha256": "73963e37caaa0d72d004217f8a5a9dea88a7884cfb81377a0d52998d4f9c9b95",
+      "baseline": "new Task6 CTE actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/operators/CPhysicalCTEConsumer.cpp",
+      "sha256": "510f40967878019df9dd599045d24bb0d9569be55b35fada9354737163b13927",
+      "baseline": "new Task6 CTE actual-read snapshot; not an A0 equivalence claim"
+    }
+  ]
+}

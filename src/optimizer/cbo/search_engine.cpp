@@ -75,7 +75,9 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	auto canonical = provider.GetGroupStatisticsSnapshot(key.group);
 	vector<shared_ptr<const NativeStatisticsSnapshot>> current_children;
 	vector<shared_ptr<const NativeStatisticsSnapshot>> baseline_children;
-	bool needs_new = derive_plan_statistics || correlated;
+	const bool cte_consumer =
+	    !enforcer && memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
+	bool needs_new = derive_plan_statistics || correlated || cte_consumer;
 	bool child_delta = false;
 	vector<NativeStatisticsScope> current_outer;
 	vector<NativeStatisticsScope> baseline_outer;
@@ -84,6 +86,16 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		current_outer.push_back({input.selected, input.depth});
 		if (input.baseline) {
 			baseline_outer.push_back({input.baseline, input.depth});
+			child_delta = child_delta || !(*input.selected == *input.baseline);
+		}
+	}
+	vector<NativeCTEStatistics> current_ctes;
+	vector<NativeCTEStatistics> baseline_ctes;
+	for (auto &input : key.inputs.cte_statistics) {
+		budget.RecordMandatoryWork();
+		current_ctes.push_back({input.cte, input.selected});
+		if (input.baseline) {
+			baseline_ctes.push_back({input.cte, input.baseline});
 			child_delta = child_delta || !(*input.selected == *input.baseline);
 		}
 	}
@@ -119,10 +131,11 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		current = current_children[0];
 		baseline = baseline_children[0];
 	} else if (needs_new) {
-		baseline = provider.GetPlanStatisticsSnapshot(expression, key.group, baseline_children, baseline_outer);
-		current = child_delta
-		              ? provider.GetPlanStatisticsSnapshot(expression, key.group, current_children, current_outer)
-		              : baseline;
+		baseline =
+		    provider.GetPlanStatisticsSnapshot(expression, key.group, baseline_children, baseline_outer, baseline_ctes);
+		current = child_delta ? provider.GetPlanStatisticsSnapshot(expression, key.group, current_children,
+		                                                           current_outer, current_ctes)
+		                      : baseline;
 		if (*current == *canonical) {
 			current = canonical;
 		}
