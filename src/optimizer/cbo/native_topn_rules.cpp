@@ -12,7 +12,7 @@ namespace duckdb {
 void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "limit_order_to_top_n";
-	rule.category = NativeRuleClass::EXPLORE;
+
 	rule.option = OptimizerType::TOP_N;
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_LIMIT,
 	                                                  {MemoPattern::CreateProjectionOrderPattern()});
@@ -92,7 +92,7 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 	for (auto type : {LogicalOperatorType::LOGICAL_TOP_N, LogicalOperatorType::LOGICAL_LIMIT}) {
 		NativeRuleDefinition top_key;
 		top_key.name = type == LogicalOperatorType::LOGICAL_TOP_N ? "group_by_top_key" : "grouped_limit_to_top_key";
-		top_key.category = NativeRuleClass::EXPLORE;
+
 		top_key.dependency = NativeRuleDependency::BINDING_REGION;
 		top_key.option = OptimizerType::GROUP_BY_TOP_KEY;
 		top_key.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateProjectionAggregatePattern()});

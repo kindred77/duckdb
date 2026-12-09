@@ -67,7 +67,7 @@ unique_ptr<LogicalOperator> RuleScan(idx_t table, shared_ptr<idx_t> copies) {
 NativeRuleDefinition RegistryConstantRule(string name, idx_t table = 2) {
 	NativeRuleDefinition rule;
 	rule.name = std::move(name);
-	rule.category = NativeRuleClass::EXPLORE;
+
 	rule.option = OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN;
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                  {MemoPattern::CreateGroupPattern()});
@@ -395,6 +395,19 @@ TEST_CASE("CBO rule registry validates unique names and freezes before search", 
 	REQUIRE_THROWS_WITH(registry.RegisterRule(RegistryConstantRule("")), Catch::Contains("requires a name"));
 	registry.Freeze();
 	REQUIRE_THROWS_WITH(registry.RegisterRule(RegistryConstantRule("another_alternative")), Catch::Contains("frozen"));
+}
+
+TEST_CASE("CBO relative work limits reject invalid reserve divisors", "[cbo][cbo_rules][cbo_a52_policy_validation]") {
+	const auto divisor = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(4));
+	CAPTURE(divisor);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("relative_work");
+	rule.remaining_work_divisor = divisor;
+	if (divisor < 2) {
+		REQUIRE_THROWS_WITH(registry.RegisterRule(std::move(rule)), Catch::Contains("divisor of at least two"));
+	} else {
+		REQUIRE(registry.RegisterRule(std::move(rule)) == RuleId(0));
+	}
 }
 
 TEST_CASE("CBO registered exploration converges without replacing the original", "[cbo][cbo_rules]") {

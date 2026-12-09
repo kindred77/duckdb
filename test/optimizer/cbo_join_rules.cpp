@@ -8,6 +8,7 @@
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
@@ -413,4 +414,112 @@ TEST_CASE("CBO bounded growing Joins execute the fixed priced native root repeat
 		CHECK(tuples(*result) == expected_tuples);
 	}
 	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("CBO frozen binding policy bounds actual Join alternative products",
+          "[cbo][cbo_join_rules][cbo_a52_binding_policy]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_growth(k INTEGER,v VARCHAR); "
+	                          "INSERT INTO cbo_growth VALUES (1,'a'),(1,'b'),(2,'x'),(NULL,'n')"));
+	const auto limit = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3));
+	CAPTURE(limit);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto input = JoinRuleInput(planner, con, GrowingJoinSQL(3));
+	map<TableIndex, string> names;
+	CollectJoinNames(*input, names);
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	auto expression = memo.GetLogicalGroupExpressions(root)[0];
+	auto child = memo.GetChildGroups(expression)[0];
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	SearchBudget budget(*con.context, 300000);
+	{
+		NativeRuleSearch seed(optimizer, memo, budget, registry);
+		REQUIRE(seed.ApplyRule(memo.GetLogicalGroupExpressions(child)[0], RuleId(0)) == NativeRuleResult::COMPLETED);
+	}
+	REQUIRE(memo.GetLogicalGroupExpressions(child).size() == 2);
+	NativeRulePolicy policy;
+	policy.binding_limit = limit;
+	policy.work_limit = 65536;
+	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+	policy.binding_limit = 1000;
+	policy.work_limit = 0;
+	auto consumed = budget.GetConsumedWork();
+	auto result = search.ApplyRule(expression, RuleId(0));
+	CHECK(result == (limit <= 2 ? NativeRuleResult::BINDING_LIMIT : NativeRuleResult::COMPLETED));
+	const auto bindings = MinValue<idx_t>(limit, 2);
+	CHECK(search.GetRuleTriggers().size() == bindings);
+	CHECK(search.GetCandidateRecords().size() == 8 * bindings);
+	for (auto &trigger : search.GetRuleTriggers()) {
+		CHECK(trigger.completed);
+		CHECK(trigger.candidates == 8);
+	}
+	for (auto &record : search.GetCandidateRecords()) {
+		CHECK(record.rule == RuleId(0));
+		CHECK(record.source == expression);
+		CHECK(record.target == memo.ResolveGroup(root));
+		CHECK(record.output_mapping.size() == 6);
+	}
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == consumed);
+	} else {
+		CHECK(MemoJoinShapes(memo, root, names) == ExhaustiveChainShapes(7, 3));
+	}
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(budget.TryConsumeWork(SearchWork::CONTEXT));
+	con.Rollback();
+}
+
+TEST_CASE("CBO native implementation jobs remain available with exploration locally stopped",
+          "[cbo][cbo_join_rules][cbo_a52_implementation_policy]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_growth(k INTEGER,v VARCHAR); "
+	                          "INSERT INTO cbo_growth VALUES (1,'a'),(1,'b'),(2,'x'),(NULL,'n')"));
+	const auto enabled = GENERATE(false, true);
+	CAPTURE(enabled);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto input = JoinRuleInput(planner, con, GrowingJoinSQL(2));
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	NativeRulePolicy policy;
+	policy.enabled = enabled;
+	policy.binding_limit = 0;
+	policy.work_limit = 0;
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	CHECK(result.best->IsExecutable());
+	CHECK(rules.GetCandidateRecords().empty());
+	CHECK_FALSE(budget.IsExhausted());
+	bool implemented = false;
+	for (auto &event : engine.GetJobEvents()) {
+		implemented |=
+		    event.key.type == SearchTaskType::IMPLEMENT_TRANSFORM && event.type == SearchEventType::COMPLETED;
+	}
+	CHECK(implemented);
+	set<NativePhysicalImplementation> priced;
+	for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+		if (!cost->enforcer) {
+			priced.insert(provider.GetRecipe(cost->implementation).implementation);
+		}
+	}
+	CHECK(priced.count(NativePhysicalImplementation::HASH_JOIN) == 1);
+	CHECK(priced.count(NativePhysicalImplementation::NESTED_LOOP_JOIN) == 1);
+	con.Rollback();
 }
