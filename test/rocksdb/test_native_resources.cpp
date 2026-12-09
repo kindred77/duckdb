@@ -4,11 +4,216 @@
 #include "../../extension/rocksdb/storage/bitmap_codec.h"
 #include "../../extension/rocksdb/storage/bitmap_merge.h"
 #include "../../extension/rocksdb/storage/bitmap_namespace.hpp"
+#include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "duckdb/main/config.hpp"
+#include "rocksdb/advanced_cache.h"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::migration;
+
+TEST_CASE("External Base IO retains the original shared foreground byte limiter", "[rocks_native_base_io]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	const auto root = TestCreatePath("native-base-io");
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, backend);
+	struct RestoreRate {
+		std::shared_ptr<rocksdb::RateLimiter> limiter;
+		int64_t original;
+		~RestoreRate() {
+			limiter->SetBytesPerSecond(original);
+		}
+	} restore {native->rate_limiter(), native->rate_limiter()->GetBytesPerSecond()};
+	native->rate_limiter()->SetBytesPerSecond(640);
+	REQUIRE(native->rate_limiter()->GetSingleBurstBytes() == 64);
+	const auto before = native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER);
+	BaseSegmentWriter writer(fs, manager, root, {1, 42, 123, 1, 1}, {{1, LogicalType::BIGINT}}, core->BaseOptions());
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 4);
+	{
+		auto values = FlatVector::Writer<int64_t>(input.data[0], 4);
+		for (int64_t value = 0; value < 4; ++value) {
+			values.WriteValue(value);
+		}
+	}
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	SECTION("writes charge the exact encoded file bytes") {
+		REQUIRE(native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER) - before ==
+		        int64_t(prepared.Reference().file_size));
+	}
+	SECTION("metadata and payload reads charge their exact bytes") {
+		const auto before_read = native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER);
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {1, 4}, {{1, LogicalType::BIGINT}},
+		                         core->BaseOptions());
+		DataChunk output;
+		reader.ReadRange(0, 4, output);
+		REQUIRE(output.GetValue(0, 3).GetValue<int64_t>() == 3);
+		REQUIRE(native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER) - before_read ==
+		        int64_t(reader.Metrics().metadata_bytes + reader.Metrics().payload_bytes));
+	}
+}
+
+TEST_CASE("Production commit refuses exhausted native write headroom before consuming prepared Base ownership",
+          "[rocks_native_consumers]") {
+	using namespace test_support;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	const auto root = TestCreatePath("native-commit-admission");
+	StorageDomain domain(fs, manager, root, 1, {}, backend);
+	const auto table = Seed(domain);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+	transaction->FinishStatement();
+	const auto file = transaction->BaseFiles(table, 1).at(0);
+	const auto path = fs.JoinPath(root, file.relative_locator);
+	auto prepared = transaction->PrepareCommit();
+	const auto attempts = domain.Metrics().write_attempts;
+	std::vector<NativeResources::WriteLease> held;
+	for (idx_t index = 0; index < 3; ++index) {
+		auto lease = native->TryAdmitWrite(0, 0);
+		REQUIRE(lease.ok());
+		held.emplace_back(std::move(lease.value()));
+	}
+	REQUIRE_THROWS_MATCHES(transaction->Commit(*prepared), std::exception,
+	                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	REQUIRE(fs.FileExists(path));
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
+	held.clear();
+	SECTION("retry the same prepared commit after capacity returns") {
+		REQUIRE(transaction->Commit(*prepared).state == CommitState::COMMITTED);
+		REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 1);
+		REQUIRE(fs.FileExists(path));
+	}
+	SECTION("rollback releases the unpublished Base file") {
+		transaction->Rollback();
+		REQUIRE_FALSE(fs.FileExists(path));
+	}
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}
+
+TEST_CASE("Production metadata and data iterators honor the shared native iterator gate", "[rocks_native_consumers]") {
+	using namespace test_support;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	NativeResourceOptions options;
+	options.max_iterators = 1;
+	auto native = domain_detail::CreateHostNativeResources(manager, options);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("native-iterator-admission"),
+	                     1, {}, backend);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(native->TryAcquireIterator());
+	struct HeldSlot {
+		NativeResources &owner;
+		~HeldSlot() {
+			owner.ReleaseIterator();
+		}
+	} held {*native};
+	SECTION("table enumeration") {
+		REQUIRE_THROWS_MATCHES(snapshot->Tables(), std::exception,
+		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
+	}
+	SECTION("rowgroup enumeration") {
+		REQUIRE_THROWS_MATCHES(snapshot->RowGroups(table, 1), std::exception,
+		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
+	}
+	SECTION("Delta range read") {
+		REQUIRE_THROWS_MATCHES(snapshot->Read(table, 1, 1, 0, 1, test_support::BOTH), std::exception,
+		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
+	}
+	REQUIRE(native->stats().active_iterators == 1);
+}
+
+TEST_CASE("Native iterator cleanup returns its shared permit after destruction", "[rocks_native_consumers]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	NativeResourceOptions options;
+	options.max_iterators = 1;
+	auto native = CreateHostNativeResources(manager, options);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	auto core = make_shared_ptr<DomainCore>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                        TestCreatePath("native-iterator-cleanup"), 1, StorageOptions {}, backend);
+	{
+		std::unique_ptr<rocksdb::Iterator> first(core->NewIterator({}));
+		REQUIRE(first->status().ok());
+		REQUIRE(native->stats().active_iterators == 1);
+		std::unique_ptr<rocksdb::Iterator> refused(core->NewIterator({}));
+		REQUIRE(refused->status().IsBusy());
+		REQUIRE(native->stats().active_iterators == 1);
+	}
+	REQUIRE(native->stats().active_iterators == 0);
+	{
+		std::unique_ptr<rocksdb::Iterator> next(core->NewIterator({}));
+		REQUIRE(next->status().ok());
+		REQUIRE(native->stats().active_iterators == 1);
+	}
+	REQUIRE(native->stats().active_iterators == 0);
+}
+
+TEST_CASE("Production native IO charges the original shared limiter at foreground priority",
+          "[rocks_native_consumers]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	auto core = make_shared_ptr<DomainCore>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                        TestCreatePath("native-foreground-io"), 1, StorageOptions {}, backend);
+	const auto key = Key(KeyDomain::TABLE_METADATA, 1, 99);
+	rocksdb::WriteBatch batch;
+	REQUIRE(batch.Put(key, std::string(1024, 'x')).ok());
+	SECTION("WAL write") {
+		const auto before = native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER);
+		REQUIRE(core->Write(batch).ok());
+		REQUIRE(native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER) > before);
+	}
+	SECTION("uncached point read") {
+		REQUIRE(core->Write(batch).ok());
+		REQUIRE(core->db->Flush(rocksdb::FlushOptions {}).ok());
+		native->cache()->EraseUnRefEntries();
+		const auto before = native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER);
+		REQUIRE(core->Get({}, key).has_value());
+		REQUIRE(native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER) > before);
+	}
+	SECTION("uncached metadata enumeration") {
+		REQUIRE(core->Write(batch).ok());
+		REQUIRE(core->db->Flush(rocksdb::FlushOptions {}).ok());
+		SnapshotCore snapshot(core);
+		native->cache()->EraseUnRefEntries();
+		const auto before = native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER);
+		REQUIRE(snapshot.Tables() == vector<TableId> {99});
+		REQUIRE(native->rate_limiter()->GetTotalBytesThrough(rocksdb::Env::IO_USER) > before);
+	}
+}
 
 TEST_CASE("Catalog bitmap merge adapts only valid owned namespaces and preserves original values",
           "[rocks_bitmap_namespace]") {

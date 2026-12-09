@@ -61,7 +61,7 @@ inline bool CatalogRecordExists(const TransactionCore &core, ObjectId object) {
 	if (status.IsNotFound()) {
 		return false;
 	}
-	Check(status);
+	CheckRead(status);
 	Require(value.size() <= domain.options.max_metadata_bytes, "Catalog object record exceeds metadata budget");
 	return true;
 }
@@ -77,7 +77,7 @@ inline vector<ObjectId> ListCatalogObjects(const SnapshotCore &snapshot, const M
 	auto reads = snapshot.Reads();
 	reads.iterate_lower_bound = &lower;
 	reads.iterate_upper_bound = &upper;
-	std::unique_ptr<rocksdb::Iterator> iterator(domain.db->NewIterator(reads));
+	std::unique_ptr<rocksdb::Iterator> iterator(domain.NewIterator(reads));
 	iterator->SeekToFirst();
 	const std::map<string, std::optional<ObjectId>> empty;
 	const auto &changes = overlay ? overlay->catalog_names : empty;
@@ -108,7 +108,7 @@ inline vector<ObjectId> ListCatalogObjects(const SnapshotCore &snapshot, const M
 			iterator->Next();
 		}
 	}
-	Check(iterator->status());
+	CheckRead(iterator->status());
 	return result;
 }
 

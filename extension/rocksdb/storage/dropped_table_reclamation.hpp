@@ -20,7 +20,7 @@ inline void QueueDroppedTableFiles(const shared_ptr<DomainCore> &owner, idx_t ma
 	auto reads = snapshot->Reads();
 	reads.iterate_lower_bound = &lower;
 	reads.iterate_upper_bound = &upper;
-	std::unique_ptr<rocksdb::Iterator> tables(domain.db->NewIterator(reads));
+	std::unique_ptr<rocksdb::Iterator> tables(domain.NewIterator(reads));
 	const auto start = domain.next_dropped_table ? prefix + Number(domain.next_dropped_table) : prefix;
 	idx_t remaining = max_records;
 	auto next_table = domain.next_dropped_table;
@@ -37,7 +37,7 @@ inline void QueueDroppedTableFiles(const shared_ptr<DomainCore> &owner, idx_t ma
 		auto manifest_reads = snapshot->Reads();
 		manifest_reads.iterate_lower_bound = &manifest_lower;
 		manifest_reads.iterate_upper_bound = &manifest_upper;
-		std::unique_ptr<rocksdb::Iterator> manifests(domain.db->NewIterator(manifest_reads));
+		std::unique_ptr<rocksdb::Iterator> manifests(domain.NewIterator(manifest_reads));
 		const auto namespace_bytes = Key(KeyDomain::MANIFEST, domain.catalog, table, 1).size();
 		const auto before = remaining;
 		bool partial = false;
@@ -83,7 +83,7 @@ inline void QueueDroppedTableFiles(const shared_ptr<DomainCore> &owner, idx_t ma
 				break;
 			}
 		}
-		Check(manifests->status());
+		CheckRead(manifests->status());
 		if (!partial && !manifests->Valid()) {
 			batch.DeleteRecord(DroppedTableKey(domain.catalog, table));
 			if (before == remaining) {
@@ -92,7 +92,7 @@ inline void QueueDroppedTableFiles(const shared_ptr<DomainCore> &owner, idx_t ma
 		}
 		next_table = table + 1;
 	}
-	Check(tables->status());
+	CheckRead(tables->status());
 	if (!tables->Valid()) {
 		next_table = 0;
 	}
