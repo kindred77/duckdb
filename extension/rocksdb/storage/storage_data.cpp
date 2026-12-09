@@ -324,7 +324,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	Require(domain.options.max_metadata_bytes >= ROW_TARGET_FIXED_BYTES, "Invalid primary target budget");
 	const auto key_limit = domain.options.max_metadata_bytes - ROW_TARGET_FIXED_BYTES;
 	if (primary_index < columns.size()) {
-		primary_bytes = PrimaryKeyBytes(input.data[primary_index], domain.options.max_record_bytes, key_limit);
+		primary_bytes = PrimaryKeyBytes(input.data[primary_index], limit, key_limit);
 	}
 	for (const auto &target : targets) {
 		Require(target.identity.encoded_primary_key.size() <= key_limit,
@@ -338,7 +338,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	transaction.Charge(Add(Add(512, count * 256, limit), primary_bytes * 16, limit));
 	vector<string> keys;
 	if (primary_index < columns.size()) {
-		keys = PrimaryKeys(input.data[primary_index], domain.options.max_record_bytes, transaction.write_metrics);
+		keys = PrimaryKeys(input.data[primary_index], limit, transaction.write_metrics);
 	}
 	struct Group {
 		vector<DeltaPosition> positions;

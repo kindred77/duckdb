@@ -4,13 +4,15 @@
 
 按[专项主文档](主跟踪文档.md)迁移冻结原实现，禁止擅自更改设计。INSERT只追加Base，删除InsertStorage双路线；Delta只保存用户列更新，不再存列0生命周期。group/ordinal不复用，行可见性由原DeleteBitmap及同一snapshot/private overlay决定；删除后重插使用新位置，已删除位置不重新绑定。
 
-已删除RowIncarnation、creation transaction/ordinal、每行operation序号及其Base/Delta/扫描/维护载荷。持久PK值及私有PK索引恢复原8字节LE32 group/ordinal定位，删除重复catalog/table/tablet/PK载荷；普通列UPDATE不重写PK索引。读取时从索引key所属查询命名空间重建临时目标，并验证group范围及原bitmap。当前SQL目标适配仍暂存catalog/table/PK和定位，primitive合同为v3；RowIdentity及SQL临时重复PK目标继续按C3/C7纠正，不将其当作用户批准的原设计。下方S1逻辑incarnation合同及列0载荷格式已失效。
+已删除RowIncarnation、creation transaction/ordinal、每行operation序号及其Base/Delta/扫描/维护载荷。持久PK值及私有PK索引恢复原8字节LE32 group/ordinal定位，删除重复catalog/table/tablet/PK载荷；普通列UPDATE不重写PK索引。读取时从索引key所属查询命名空间重建临时目标，并验证group范围及原bitmap。当前SQL目标适配仍暂存catalog/table/PK和定位，primitive合同为v4；RowIdentity及SQL临时重复PK目标继续按C3/C7纠正，不将其当作用户批准的原设计。下方S1逻辑incarnation合同及列0载荷格式已失效。
+
+BIGINT PK恢复原符号位翻转的8字节BE，字符串PK为原字节（含空串/NUL），最多1024字节；类型由schema决定，删除类型tag、转义及终止符。键准备先检查原长度及现有事务/元数据预算，再编码/复制；删除失去Delta消费者的max_record_bytes配置，不引入替代外层限额。原二进制SQL列/键映射及物理PK列序号仍待纠正。
 
 Delta值恢复原格式6：32字节LE头（magic 0x59484433、format、group、schema列序号、chunk、位置字节数、列页字节数、delta_page_rows），随后原portable位置集和64字节原列页头/未压缩载荷。位置是group内绝对ordinal；NULL位图为1表示NULL，列类型/offset布局复用原规则，经现有Vector注册表适配。完整记录必须满足tablet持久page_max_bytes；private同一group/column/chunk累计合并为一页，冻结视图保留旧不可变页。跨提交的持久累计页/固定chunk键仍待替换现有按commit增生键，不能宣称整个原Delta机制完成。
 
 Base保留已批准的外置文件容器，移除生命周期列；零用户列投影仍验证文件身份/元数据，行数从group范围及bitmap得到。实际Base writer/reader和维护使用tablet持久页参数，为原64字节逻辑页头预留空间，重开时运行参数不能覆盖创建时持久值。原group目录格式6及行数/字节双阈值继续使用；维护目录/字节重算仍属C2/C6活跃项。
 
-catalog标记v10在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
+catalog标记v11在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
 
 2026-12-09补充：原DeleteBitmap持久删除、命名空间合并、链债务、每tablet持久策略及snapshot/private overlay消费者已接回，旧Delta tombstone生产路径删除，catalog v5拒绝旧v4并保留文件。生产write/iterator/前台IO准入已接回；C2—C8仍按主跟踪文档推进；不将本切片记作整个C1/C5或专项完成。
 

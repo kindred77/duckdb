@@ -288,7 +288,6 @@ struct DomainCore {
 		EncodeSnapshot({catalog, 1, 0, 0});
 		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
 		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
-		            options.max_record_bytes >= 40 && options.max_record_bytes <= idx_t(INT32_MAX) &&
 		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0 &&
 		            options.rowgroup_max_rows > 0 && options.rowgroup_max_rows <= UINT32_MAX &&
 		            options.rowgroup_max_bytes > 0 && options.base.max_page_bytes > 0,
@@ -302,7 +301,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\12", 6);
+		string identity("YHC1\0\13", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;

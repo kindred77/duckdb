@@ -7,6 +7,29 @@
 
 using namespace duckdb::rocks_storage;
 
+TEST_CASE("Primary keys retain the original untagged bytes and 1024 byte string limit",
+          "[rocks_original_primary_key]") {
+	SECTION("integer golden") {
+		REQUIRE(bool(EncodePrimaryKey(int64_t(0)) == std::string("\x80\0\0\0\0\0\0\0", 8)));
+		REQUIRE(EncodedPrimaryKeySize(int64_t(0)) == 8);
+	}
+	SECTION("binary strings") {
+		const std::string binary("\1\2\0\xff\0", 5);
+		REQUIRE(bool(EncodePrimaryKey(binary) == binary));
+		REQUIRE(EncodedPrimaryKeySize(binary) == binary.size());
+		REQUIRE(EncodePrimaryKey("").empty());
+	}
+	SECTION("limit") {
+		const std::string key(1024, '\0');
+		REQUIRE(EncodePrimaryKey(key) == key);
+	}
+	SECTION("oversized") {
+		const std::string key(1025, 'x');
+		REQUIRE_THROWS(EncodedPrimaryKeySize(key));
+		REQUIRE_THROWS(EncodePrimaryKey(key));
+	}
+}
+
 TEST_CASE("Table key ranges cover all tablets without crossing table or catalog boundaries", "[rocks_contracts]") {
 	for (auto kind : {KeyDomain::TABLE_METADATA, KeyDomain::PRIMARY_KEY, KeyDomain::DELTA, KeyDomain::MANIFEST}) {
 		const auto range = TableDomainRange(kind, 1, 7);
@@ -41,7 +64,7 @@ TEST_CASE("Rocks primary keys preserve numeric and binary order", "[rocks_contra
 		if (i)
 			REQUIRE(EncodePrimaryKey(strings[i - 1]) < key);
 	}
-	REQUIRE_THROWS_AS(DecodeStringPrimaryKey(EncodePrimaryKey(int64_t(1))), std::invalid_argument);
+	REQUIRE(DecodeStringPrimaryKey(EncodePrimaryKey(int64_t(1))) == EncodePrimaryKey(int64_t(1)));
 	REQUIRE_THROWS_AS(DecodeBigIntPrimaryKey(EncodePrimaryKey("a")), std::invalid_argument);
 }
 
@@ -59,7 +82,7 @@ TEST_CASE("Rocks row targets preserve identity and location in one bounded versi
           "[rocks_contracts][rocks_row_target]") {
 	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3))}, {3, 4, 6}};
 	const auto encoded = EncodeRowTarget(target);
-	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\3", 6));
+	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\4", 6));
 	REQUIRE(encoded.size() == ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
 	REQUIRE(DecodeRowTarget(encoded) == target);
 	auto relocated = target;
@@ -71,7 +94,7 @@ TEST_CASE("Rocks row targets preserve identity and location in one bounded versi
 	}
 	REQUIRE_THROWS_AS(DecodeRowTarget(encoded + "tail"), std::invalid_argument);
 	auto unknown = encoded;
-	unknown[5] = 4;
+	unknown[5] = 5;
 	REQUIRE_THROWS_AS(DecodeRowTarget(unknown), std::invalid_argument);
 	auto oversized = encoded;
 	for (size_t offset = 6; offset < 10; ++offset) {
@@ -159,14 +182,13 @@ TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing 
 		REQUIRE_THROWS_AS(DecodeRowIdentity(std::string_view(encoded).substr(0, length)), std::invalid_argument);
 	REQUIRE_THROWS_AS(DecodeRowIdentity(encoded + "tail"), std::invalid_argument);
 	auto unknown = encoded;
-	unknown[5] = 4;
+	unknown[5] = 5;
 	REQUIRE_THROWS_AS(DecodeRowIdentity(unknown), std::invalid_argument);
 	auto overflow = encoded;
 	for (size_t i = 22; i < 26; ++i)
 		overflow[i] = char(0xff); // PK byte length, before any allocation
 	REQUIRE_THROWS_AS(DecodeRowIdentity(overflow), std::invalid_argument);
-	for (auto malformed : {std::string("\2\0", 2), std::string("\2\0\1\0\0", 5), std::string("\2a\0\0x", 5)})
-		REQUIRE_THROWS_AS(DecodeStringPrimaryKey(malformed), std::invalid_argument);
+	REQUIRE_THROWS_AS(DecodeStringPrimaryKey(std::string(1025, 'x')), std::invalid_argument);
 	REQUIRE(NextVersion(0) == 1);
 	REQUIRE(NextVersion(UINT64_MAX - 2) == UINT64_MAX - 1);
 	REQUIRE_THROWS_AS(NextVersion(UINT64_MAX - 1), std::invalid_argument);
@@ -178,7 +200,7 @@ TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing 
 }
 
 TEST_CASE("Rocks serialized descriptors have a fixed portable byte contract", "[rocks_contracts]") {
-	const std::string golden("YRS1\0\3"
+	const std::string golden("YRS1\0\4"
 	                         "\0\0\0\0\0\0\0\1"
 	                         "\0\0\0\0\0\0\0\2"
 	                         "\0\0\0\0\0\0\0\3"

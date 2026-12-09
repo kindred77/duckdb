@@ -1,0 +1,281 @@
+{
+  "scope": "C7 original BIGINT/VARCHAR key bytes and maximum length, no whole migration closure",
+  "original": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "source": "storage/src/column_page_codec.cpp: EncodePrimaryKey",
+    "sha256": "af8e5eaf2c8e96cb685ed8806acc8cda7111273f08a86fb139777bf314e88a2c",
+    "mapping": "Original INT64 sign-flip/BE and raw string <=1024 branches adapted to existing DuckDB overloads, ordered integer helper and string_view; schema supplies type. No variant-based row executor added."
+  },
+  "changes": [
+    "Remove key type tags, NUL escapes and terminators; empty strings and binary bytes retained",
+    "Remove unused max_record_bytes option and its 40-byte minimum; existing transaction/metadata admission plus original key maximum",
+    "Primitive version 4 and catalog marker 11 fail closed on old development data",
+    "Preserve primary preparation admission and real SQL volume using legal original keys"
+  ],
+  "predeclared_scope": "See main tracker C7 original key validation paragraph",
+  "runs": {
+    "c7-primary-key-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_key]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "86f0abf2f0150dbb514dc3200fbb58cb551a2f737cc44e7b93e60fc54f3fd581",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 0 failed, 0 skipped, 2 not run in 0s"
+      ]
+    },
+    "c7-primary-key-red-confirmed": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_key]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "95d7129da9bc8a72cfda28debc434aa0dc3d4ad5c3e7357af74883c12e27c328",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 2 failed, 0 skipped in 0s"
+      ]
+    },
+    "c7-primary-key-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_key]",
+        "[rocks_contracts]",
+        "[rocks_primary_admission]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "f9f6b09cbad8daded375f45d79232bfec2c51ad88ee19b10f417789b365c4271",
+      "result_lines": [
+        "\\u274c ran tests: 16 passed, 1 failed, 0 skipped in 12s"
+      ]
+    },
+    "c7-primary-key-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_key]",
+        "[rocks_contracts]",
+        "[rocks_primary_admission]",
+        "[rocks_original_primary_locator]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_durability]",
+        "[rocks_catalog_format]",
+        "[rocks_shared_read_view]",
+        "[rocks_row_target]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_sql_scan]",
+        "[rocks_dml_identity]",
+        "[rocks_filters]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 1,
+      "log_sha256": "d27b9f42088ba9063f5c11fb65925a17dc8aa022b93644e6e1bd9fa36e044c83",
+      "result_lines": [
+        "\\u274c ran tests: 69 passed, 1 failed, 0 skipped in 46s"
+      ]
+    },
+    "c7-primary-key-final-fixtures": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_key]",
+        "[rocks_primary_admission]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "6d9d250fb54fd4e76ba63e1c6b55e18fd178844769821347c6cbd0018594fd2f",
+      "result_lines": [
+        "\\u274c ran tests: 5 passed, 1 failed, 0 skipped in 12s"
+      ]
+    },
+    "c7-primary-key-read-budget-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_key]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "42da773a13318830cbeba168571b43621cae2456907c93ca34a67469536c31d5",
+      "result_lines": [
+        "\\u274c ran tests: 2 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "c7-primary-key-budget-diagnostic": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "cpp:yihudb_rocks_tests:Original maximum primary key remains readable with bounded snapshot metadata"
+      ],
+      "exit_code": 1,
+      "log_sha256": "3ae972b7ace769540602bb58ca4b77007a65c274be69ebba469f5a23c46740bd",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c7-primary-key-bounded-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_key]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "1b93c29169a6779bfcaaab5a1dece894e99256d43d7e0ac79135fac54d8c7c62",
+      "result_lines": [
+        "all tests passed in 1s",
+        "ran tests: 3 passed, 0 skipped in 1s"
+      ]
+    },
+    "c7-primary-key-empty-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_key]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "1b93c29169a6779bfcaaab5a1dece894e99256d43d7e0ac79135fac54d8c7c62",
+      "result_lines": [
+        "all tests passed in 1s",
+        "ran tests: 3 passed, 0 skipped in 1s"
+      ]
+    }
+  },
+  "identity_for_69_pass_1_failed": {
+    "head": "7d30c921a11ef98eabeb8d4106878ea1a2936cee",
+    "sources": {
+      "dev_docs/yihudb_migration/主跟踪文档.md": "758dcdfd3c8e9ff7ac0231f4f0051cebd825e79695d26e8ff5d8ac2839c7c205",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "f180e2a5b31588415750de5601c12bbca9704f143014c44a79e1c37aa56d9724",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "97569b9d3115c003288296c6416161374338fa6b6bc3e7840b944704c706b997",
+      "extension/rocksdb/storage/storage_contracts.cpp": "79a9e76905226844500b41d5680b653400e09b6681d9c60b760f0a3216048f5c",
+      "extension/rocksdb/storage/storage_data.cpp": "7b5ec7809b283bae8a81b989628d9eacf774e70fba11f0f75b0d289bc7064b0f",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "b2e73be97e8c89345db43c720b592a3874fbaf2f32ffce346c166c902295a6b5",
+      "test/rocksdb/test_catalog_scan.cpp": "06d6e922bb3736cadaaa7b88e2a5b2c1540a9d39c621ec4861096ad438384f40",
+      "test/rocksdb/test_delta_transaction.cpp": "2ce40d6bb0100f4542d2f7cfedf3306610214573115e707178a593ea89015a1d",
+      "test/rocksdb/test_domain_metadata.cpp": "6d4b02da72ead4995da24233c4383c097a7fd6d653d74b970bc908da25c61f92",
+      "test/rocksdb/test_storage_contracts.cpp": "f443da3a8bdedc87704fece03daa712576543dbe78466d186d0d2b025f1356ff"
+    },
+    "binaries": {
+      "duckdb.exe": "4fbefdd00288bd8f30f5b8fdae88b953afa798eb3106ccb8998f7623a71f498b",
+      "src/duckdb.dll": "9c143442437c46f62b41f74d94be2d6bd1c4a39075757269587dcd809dc2231c",
+      "extension/rocksdb/rocksdb.duckdb_extension": "ca8a0ab2cf7fd494632163146b32f966bae9d9930c98e9b20f4074ca249a1f5e",
+      "extension/test/test.duckdb_extension": "9f664ec638767ec1313b482985865aab3aabe21e92216249a57f4cba2fb656e7",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "f31b64fe2374b4af9a78ee62418dbdd4078699de8f974f075bce8bfd58fcee42"
+    }
+  },
+  "final_followup_identity": {
+    "head": "7d30c921a11ef98eabeb8d4106878ea1a2936cee",
+    "source_sha256": {
+      "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "f180e2a5b31588415750de5601c12bbca9704f143014c44a79e1c37aa56d9724",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "97569b9d3115c003288296c6416161374338fa6b6bc3e7840b944704c706b997",
+      "extension/rocksdb/storage/storage_contracts.cpp": "79a9e76905226844500b41d5680b653400e09b6681d9c60b760f0a3216048f5c",
+      "extension/rocksdb/storage/storage_data.cpp": "7b5ec7809b283bae8a81b989628d9eacf774e70fba11f0f75b0d289bc7064b0f",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "b2e73be97e8c89345db43c720b592a3874fbaf2f32ffce346c166c902295a6b5",
+      "test/rocksdb/test_catalog_scan.cpp": "06d6e922bb3736cadaaa7b88e2a5b2c1540a9d39c621ec4861096ad438384f40",
+      "test/rocksdb/test_delta_transaction.cpp": "ae0962bb39afa33fc9985c6bbee8a40e4534dd318ca2dcbd42bcb4b24c9989f4",
+      "test/rocksdb/test_domain_metadata.cpp": "6d4b02da72ead4995da24233c4383c097a7fd6d653d74b970bc908da25c61f92",
+      "test/rocksdb/test_storage_contracts.cpp": "f443da3a8bdedc87704fece03daa712576543dbe78466d186d0d2b025f1356ff"
+    },
+    "binary_sha256": {
+      "duckdb.exe": "4fbefdd00288bd8f30f5b8fdae88b953afa798eb3106ccb8998f7623a71f498b",
+      "src/duckdb.dll": "9c143442437c46f62b41f74d94be2d6bd1c4a39075757269587dcd809dc2231c",
+      "extension/rocksdb/rocksdb.duckdb_extension": "ca8a0ab2cf7fd494632163146b32f966bae9d9930c98e9b20f4074ca249a1f5e",
+      "extension/test/test.duckdb_extension": "9f664ec638767ec1313b482985865aab3aabe21e92216249a57f4cba2fb656e7",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "6eca04071702bd88e58a8506d74da6d4b41767ba1faa1e1849a44881990e5d82"
+    }
+  },
+  "production_unchanged_after_69": true,
+  "builds": {
+    "c7-primary-key-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 46.23707029991783
+    },
+    "c7-primary-key-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 20.928339400095865
+    },
+    "c7-primary-key-bounded-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.899730399949476
+    },
+    "c7-primary-key-empty-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.88016299996525
+    }
+  },
+  "failures_accounting": [
+    "Initial RED runner failed while formatting invalid Unicode; no executed test failure credited. Corrected diagnostic output yielded real 0 passed / 2 failed.",
+    "First green: 16 pass/1 fail, test counted durable ID reservation as a data write. Corrected baseline without production changes.",
+    "Combination: 69 pass/1 fail, old full-target metadata fixture no longer described compact indexes and original key limits.",
+    "Isolated fixture experiments: 1024 bytes insufficient for schema; 2048 insufficient for commit/group manifest. Lookup diagnostic and final negative RowGroup assertion prove rejection beyond PK payload.",
+    "Final test keeps default write admission, 2048-byte reopened metadata rejection, 4096-byte reopened lookup/Base read success; no production budget relaxed.",
+    "Final 3 tests pass after empty-string native roundtrip strengthening. Counts overlap prior combination; no single all-green 70/72 claim."
+  ],
+  "remaining": [
+    "Original binary SQL column/key type mapping",
+    "Physical primary column order",
+    "SQL transient RowIdentity/PK target carrier",
+    "MultiGet/grouped selected read",
+    "Fixed accumulated committed Delta chunks and C2-C8 tracker items"
+  ],
+  "limits": [
+    "Windows native Release only; no sanitizer, Linux or distributed execution",
+    "No performance claim or full domain rerun"
+  ]
+}

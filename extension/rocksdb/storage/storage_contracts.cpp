@@ -1,7 +1,6 @@
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 
-#include <algorithm>
 #include <bit>
 #include <limits>
 #include <stdexcept>
@@ -33,34 +32,8 @@ void Header(std::string &output, std::string_view magic) {
 }
 using Reader = detail::StorageRecordReader<detail::StorageByteOrder::BIG>;
 
-std::string StringKey(std::string_view input, bool materialize) {
-	Require(input.size() >= 3 && input[0] == 2, "not a VARCHAR primary key");
-	std::string result;
-	if (materialize)
-		result.reserve(input.size() - 3);
-	for (size_t offset = 1; offset < input.size();) {
-		auto byte = static_cast<unsigned char>(input[offset++]);
-		if (!byte) {
-			Require(offset < input.size(), "truncated primary key escape");
-			auto escape = static_cast<unsigned char>(input[offset++]);
-			if (!escape) {
-				Require(offset == input.size(), "trailing primary key bytes");
-				return result;
-			}
-			Require(escape == 255, "noncanonical primary key escape");
-		}
-		if (materialize)
-			result.push_back(char(byte));
-	}
-	throw std::invalid_argument("unterminated primary key");
-}
 void PrimaryKey(std::string_view encoded) {
-	Require(encoded.size() <= UINT32_MAX, "primary key exceeds v1 length");
-	if (!encoded.empty() && encoded[0] == 1) {
-		Require(encoded.size() == 9, "invalid BIGINT primary key length");
-	} else {
-		StringKey(encoded, false);
-	}
+	Require(encoded.size() <= 1024, "column-page primary key exceeds 1024 bytes");
 }
 uint8_t DomainScope(KeyDomain domain) {
 	switch (domain) {
@@ -154,37 +127,29 @@ void Base(const BaseFileRef &value) {
 } // namespace
 
 size_t EncodedPrimaryKeySize(int64_t) {
-	return 9;
+	return 8;
 }
 size_t EncodedPrimaryKeySize(std::string_view value) {
-	const auto zeros = size_t(std::count(value.begin(), value.end(), '\0'));
-	Require(zeros <= UINT32_MAX - 3 && value.size() <= UINT32_MAX - 3 - zeros, "primary key exceeds v1 length");
-	return value.size() + zeros + 3;
+	PrimaryKey(value);
+	return value.size();
 }
 std::string EncodePrimaryKey(int64_t value) {
-	std::string result(1, char(1));
+	std::string result;
 	Put(result, std::bit_cast<uint64_t>(value) ^ (uint64_t(1) << 63), 8);
 	return result;
 }
 int64_t DecodeBigIntPrimaryKey(std::string_view encoded) {
-	Require(encoded.size() == 9 && encoded[0] == 1, "not a BIGINT primary key");
-	Reader input(encoded.substr(1));
+	Require(encoded.size() == 8, "not a BIGINT primary key");
+	Reader input(encoded);
 	return std::bit_cast<int64_t>(input.Get(8) ^ (uint64_t(1) << 63));
 }
 std::string EncodePrimaryKey(std::string_view value) {
-	const auto size = EncodedPrimaryKeySize(value);
-	std::string result(1, char(2));
-	result.reserve(size);
-	for (char byte : value) {
-		result.push_back(byte);
-		if (!byte)
-			result.push_back(char(255));
-	}
-	result.append(2, '\0');
-	return result;
+	PrimaryKey(value);
+	return std::string(value);
 }
 std::string DecodeStringPrimaryKey(std::string_view encoded) {
-	return StringKey(encoded, true);
+	PrimaryKey(encoded);
+	return std::string(encoded);
 }
 std::string EncodeRowIdentity(const RowIdentity &value) {
 	Identity(value);
