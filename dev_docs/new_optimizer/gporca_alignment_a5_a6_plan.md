@@ -26,10 +26,12 @@
 
 **Interfaces:** 消费 `CostContext.statistics/baseline_statistics/children` 与 `CostRelation::FromSingleHostStatistics`；扩展现有 `FinalizePlanCost(SearchCandidate &, NativePhysicalImplementation, double, NativeCandidateWork &)` 的实际调用，保持原生配方 `GetCardinalityForPlan` 与成本精度的区别。提供这三个算子的固定输入/输出成本及当前配方。
 
-- [ ] 写原生六组合测试：5 行、50% BERNOULLI，三种父算子，预算 0/100000；输入成本精确 2.5，LIMIT/TopN 输出 2.5、配方基数 2，UNNEST 两元素列表输出 5、配方基数 5。不得用生产算法计算上述期望值。
-- [ ] 构建并运行 `[cbo_a5_plan_cost]`，观察旧冻结输入 2 与期望 2.5 的行为失败；夹具或能力错误不算 RED。
-- [ ] 复用计划定价服务接入三种算子，保持列坐标、原生算法/物化描述及选定完整统计对，不增加并行定价核心。
-- [ ] 运行新回归与相邻 SAMPLE/TopN/UNNEST/计划抽取测试，核对源码/运行身份及原有工作保留，格式检查后提交并 push。
+- [x] 写原生六组合测试：5 行、50% BERNOULLI，三种父算子，预算 0/100000；输入成本精确 2.5，LIMIT/TopN 输出 2.5、配方基数 2，UNNEST 的成本输出与独立原生统计服务的完整快照一致、配方沿用原生计划基数。表列没有 list total 证据时不假定估计等于实际两倍；LIMIT/TopN 的数值期望独立给定。
+- [x] 构建并运行 `[cbo_a5_plan_cost]`，观察旧冻结输入 2 与期望 2.5 的行为失败；夹具或能力错误不算 RED。
+- [x] 复用计划定价服务接入三种算子，保持列坐标、原生算法/物化描述及选定完整统计对，不增加并行定价核心。
+- [x] 运行新回归与相邻 SAMPLE/TopN/UNNEST/计划抽取测试，核对源码/运行身份及原有工作保留，格式检查后提交并 push。
+
+已验证切片：[A5.1a 结果](acceptance/artifacts/alignment/a5_1_unary_cost_v1/result.json)，六组合 RED→GREEN，定向及相邻共 31 项通过、0 跳过。整项 A5.1 与 A5/A6 仍未完成。
 
 ## Task 2 — A5.1b：Aggregate 与去重/集合操作
 
@@ -45,7 +47,7 @@
 
 **Interfaces:** 消费前两项的计划统计定价，提供所有已接纳实现的“来源/固定输入/配方/定价/下界”覆盖表。
 
-- [ ] 检查 Window、Sample、TopKey、全部通用原生实现和特殊入口，不把已有 finalize 当作完整精度/版本一致的证明。
+- [ ] 检查 Window、Sample、TopKey、UNNEST 的列表来源/倍数、全部通用原生实现和特殊入口，不把已有 finalize 当作完整精度/版本一致的证明。
 - [ ] 对缺少固定子选择/可信下界的路径先写失败回归，移除不安全的提前拒绝；保留已证明的硬资源和相同完整统计下的有效剪枝。
 - [ ] 验证真实固定图执行、取消/异常不发布半对，完成全部已接纳实现的 A5.1 覆盖后提交/push。
 

@@ -58,6 +58,7 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -4749,6 +4750,84 @@ TEST_CASE("Native enforcer jobs activate existing seed templates only after sele
 		REQUIRE(provider.requests == 0);
 		REQUIRE(provider.prepared == 0);
 		REQUIRE(enforcers == 0);
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Native unary costs retain fractional selected plan statistics", "[cbo][cbo_a5_plan_cost]") {
+	const auto implementation = GENERATE(NativePhysicalImplementation::STREAMING_LIMIT,
+	                                     NativePhysicalImplementation::TOP_N, NativePhysicalImplementation::UNNEST);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(implementation, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE unary_plan_stats(i INTEGER,a INTEGER[]); "
+	                          "INSERT INTO unary_plan_stats VALUES "
+	                          "(1,[1,11]),(2,[2,12]),(3,[3,13]),(4,[4,14]),(5,[5,15])"));
+	con.BeginTransaction();
+	const bool unnest = implementation == NativePhysicalImplementation::UNNEST;
+	string sql = unnest ? "SELECT unnest(a) FROM " : "SELECT i FROM ";
+	sql += "(SELECT * FROM unary_plan_stats USING SAMPLE 50 PERCENT (bernoulli,42)) t";
+	if (implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+		sql += " LIMIT 10";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	if (implementation == NativePhysicalImplementation::TOP_N) {
+		auto bindings = planner.plan->GetColumnBindings();
+		REQUIRE(bindings.size() == 1);
+		vector<BoundOrderByNode> orders;
+		orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		                    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
+		auto topn = make_uniq<LogicalTopN>(std::move(orders), 10, 0);
+		topn->children.push_back(std::move(planner.plan));
+		planner.plan = std::move(topn);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	REQUIRE(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
+	vector<shared_ptr<const CostContext>> pending {result.best};
+	idx_t checked = 0;
+	while (!pending.empty()) {
+		auto plan = std::move(pending.back());
+		pending.pop_back();
+		auto &recipe = provider.GetRecipe(plan->implementation);
+		if (recipe.implementation == implementation) {
+			checked++;
+			REQUIRE(plan->children.size() == 1);
+			REQUIRE(plan->input.inputs.size() == 1);
+			CHECK(plan->children[0]->statistics->GetCardinalityForCost().GetDouble() == 2.5);
+			CHECK(plan->children[0]->baseline_statistics->GetCardinalityForCost().GetDouble() == 2.5);
+			CHECK(plan->input.inputs[0].global_rows == 2.5);
+			CHECK(plan->input.inputs[0].local_rows == 2.5);
+			const double expected_output = unnest ? plan->statistics->GetCardinalityForCost().GetDouble() : 2.5;
+			if (!unnest) {
+				CHECK(plan->statistics->GetCardinalityForCost().GetDouble() == 2.5);
+			}
+			CHECK(plan->baseline_statistics->GetCardinalityForCost().GetDouble() == expected_output);
+			CHECK(plan->input.output.global_rows == expected_output);
+			CHECK(plan->input.output.local_rows == expected_output);
+			CHECK(plan->cost.global_rows == expected_output);
+			CHECK(plan->cost.local_rows == expected_output);
+			CHECK(recipe.estimated_cardinality == (unnest ? plan->statistics->GetCardinalityForPlan() : 2));
+		}
+		for (const auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(checked == 1);
+	if (!limit) {
 		REQUIRE(budget.GetConsumedWork() == 0);
 	}
 	con.Rollback();

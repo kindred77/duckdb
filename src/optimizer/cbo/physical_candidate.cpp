@@ -2344,7 +2344,10 @@ struct NativePhysicalCandidateProvider::State {
 		    implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
 		    implementation == NativePhysicalImplementation::HASH_JOIN ||
 		    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN ||
-		    implementation == NativePhysicalImplementation::ORDER) {
+		    implementation == NativePhysicalImplementation::ORDER ||
+		    implementation == NativePhysicalImplementation::STREAMING_LIMIT ||
+		    implementation == NativePhysicalImplementation::TOP_N ||
+		    implementation == NativePhysicalImplementation::UNNEST) {
 			auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
 			                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
 			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())

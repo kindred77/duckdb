@@ -1,0 +1,117 @@
+{
+  "slice": "A5.1a unary plan-statistics pricing",
+  "base_commit": "ebfefa3379d77f1d1777067e010827c591f36102",
+  "source_changes": [
+    "Existing FinalizePlanCost now called by STREAMING_LIMIT/TOP_N/UNNEST; native statistics formulas unchanged"
+  ],
+  "red": {
+    "test": "Native unary costs retain fractional selected plan statistics",
+    "passed": 0,
+    "failed": 1,
+    "generator_cases": 6,
+    "failed_checks": 36,
+    "cause": "2.5 selected child and plan statistics were costed as integer2 in zero and optional budget paths",
+    "initial_fixture_note": "Initial run also assumed two-element source lists guarantee estimated UNNEST output5. Native scan relation supplies no list total, so that expectation was removed before corrected RED; cost output must consume authoritative native snapshot. Initial raw logs retained separately."
+  },
+  "green": {
+    "tests": {
+      "focused": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_plan_cost]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "physical": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_physical_candidates]"
+        ],
+        "passed": 18,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "selection": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_plan_selection]"
+        ],
+        "passed": 10,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "sample": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_review_r5]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "scaled": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_review_r6]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      }
+    },
+    "total_passed": 31,
+    "total_skipped": 0,
+    "source_identity_stable": 66,
+    "runtime_identity_stable": 7,
+    "original_worktree_paths_preserved": 43,
+    "red_build_steps": 117,
+    "corrected_red_build_steps": 2,
+    "green_build_steps": 6
+  },
+  "raw_runs": ".superpowers/sdd/gporca_alignment_a5_a6_plan/a51a_{red,red_native_contract,green}/",
+  "guarded_build_driver": "dev_docs/new_optimizer/acceptance/artifacts/alignment/a1_job_lifecycle_v1/guarded_build.py",
+  "guarded_test_driver": "dev_docs/new_optimizer/acceptance/artifacts/alignment/a1_job_lifecycle_v1/guarded_tests.py",
+  "full_cbo_rerun": false,
+  "scope_reason": "Only three unary dispatches changed; shared finalizer implementation unchanged. Scoped native candidate/selection/SAMPLE/scaled controls cover impact; full A5/A6 gates remain scheduled for stable broad cutover.",
+  "remaining": [
+    "A5.1 Aggregate and SetOp fixed layout/groups/memory/cost",
+    "A5.1 all-family/source LIST provenance and lower-bound audit",
+    "A5.2-A5.5",
+    "A5 all-rule/operator/entry migration",
+    "All A6 final acceptance and calibration gates"
+  ],
+  "a5_complete": false,
+  "a6_complete": false
+}

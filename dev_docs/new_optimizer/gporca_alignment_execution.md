@@ -317,3 +317,12 @@ ExpressionOptimizationJob 现在先准备固定子 CostContext、完整 current/
 mandatory seed 的 Sort 元数据不自动激活可选工作；Submit 仍只接纳满足属性的完整计划。新增原生 provider 集成实际检查 COSTING、完整统计对、固定可执行子图，以及已有 seed Sort 模板的激活、PrepareCandidate 和 ENFORCE Job 完成；0 预算只返回有效有序 incumbent，可选工作为 0。
 
 [18 步生产/测试构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green/build_result.json)与[原生夹具两步增量构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green_native/build_result.json)均成功，最终 [R2 专项 2/2](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green_native/focused/tests.log)、[完整 CBO 510/510](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green_native/cbo/tests.log)，0 失败、0 跳过，107 秒。66 个源码输入与 7 个运行文件前后一致，原有 41 路径保留，73 个冻结参考指纹全部一致。没有新增第二次 reviewer。见 [R2 结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/result.json)、[五项最终审计](acceptance/artifacts/alignment/a4_completion_v1/result.json)和[全部实施决定](gporca_alignment_decisions.md)。当前授权的五项任务与 A4 关闭；A5–A7、默认切换及独立产品任务不据此完成。
+
+
+## A5.1a：一元算子消费完整计划统计（切片已验证）
+
+用户授权完成 A5/A6 后，按 [实施计划](gporca_alignment_a5_a6_plan.md)启动首个切片。真实五行表、50% BERNOULLI、LIMIT/TopN/UNNEST 与 0/100000 预算六组合，在旧代码观察到 36 个成本精度失败：完整选定统计为 2.5，实际成本输入/输出被整数化为 2。三种实现现复用已有 FinalizePlanCost，保留原生配方计划基数和独立硬资源证明，没有新增统计代数或并行定价路径。
+
+初版另把两元素列表的实际输出倍数当作原生估计承诺；原生 scan relation 当前未提供 list total，该部分夹具期望不成立。修正为跨原生统计服务/成本边界的一致性要求后重新观察有效 RED，再修改生产代码；原始失败均保存在本计划忽略目录。UNNEST 的列表来源/倍数审计继续保持待办，不以局部定价通过关闭其完整能力。
+
+公共序列化头变更触发首次 117 目标构建；校正 RED 夹具两步、修复后六步构建成功。新测试 1 项/六组合、原生候选 18、固定计划选择/执行 10、SAMPLE 及缩放基数各 1，共 31 项通过、0 跳过；66 个源码与 7 个运行文件测试前后一致，原有 41 路径未变，格式检查通过。未机械重复完整 CBO，当前切片仅扩展三个调用点，公共定价服务体未变；A5/A6 的完整门仍按实施计划进行。小型证据见 [结果](acceptance/artifacts/alignment/a5_1_unary_cost_v1/result.json)和[身份清单](acceptance/artifacts/alignment/a5_1_unary_cost_v1/identity.json)。
