@@ -638,7 +638,8 @@ struct NativePhysicalCandidateProvider::State {
 	                          const OrderSpec &order, idx_t estimated_cardinality, NativeCandidateWork &work,
 	                          vector<BoundOrderByNode> enforced_keys = {},
 	                          vector<shared_ptr<const BaseStatistics>> group_statistics = {},
-	                          shared_ptr<const NativeAggregateRecipe> aggregate_program = nullptr) {
+	                          shared_ptr<const NativeAggregateRecipe> aggregate_program = nullptr,
+	                          shared_ptr<const NativeCTEParameters> cte_parameters = nullptr) {
 		auto hash = CombineHash(Hash(expression.index), Hash(memo.GetVersion()));
 		hash = CombineHash(hash, Hash(estimated_cardinality));
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
@@ -650,8 +651,8 @@ struct NativePhysicalCandidateProvider::State {
 			hash = CombineHash(hash, Hash(key.collation.c_str(), key.collation.size()));
 		}
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(order.keys.empty() ? PropertyScope::LOCAL : order.scope)));
-		// Aggregate metadata varies with selected column facts even at equal cardinality.
-		const bool reusable = !aggregate_program && group_statistics.empty();
+		// Selected metadata can differ even at equal cardinality.
+		const bool reusable = !aggregate_program && group_statistics.empty() && !cte_parameters;
 		auto found = recipe_index.find(hash);
 		if (reusable && found != recipe_index.end()) {
 			for (auto id : found->second) {
@@ -675,7 +676,10 @@ struct NativePhysicalCandidateProvider::State {
 		                                                                            std::move(enforced_keys),
 		                                                                            std::move(group_statistics),
 		                                                                            {},
-		                                                                            std::move(aggregate_program)}));
+		                                                                            std::move(aggregate_program),
+		                                                                            {},
+		                                                                            {},
+		                                                                            std::move(cte_parameters)}));
 		if (reusable) {
 			recipe_index[hash].push_back(id);
 		}
@@ -2072,6 +2076,23 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				vector<shared_ptr<const BaseStatistics>> group_statistics;
 				shared_ptr<const NativeAggregateRecipe> aggregate_program;
+				shared_ptr<const NativeCTEParameters> cte_parameters;
+				if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
+					auto &snapshot = memo.GetOperatorSnapshot(recipe.expression);
+					auto &op = snapshot.GetOperator().Cast<LogicalMaterializedCTE>();
+					auto &producer = owner.children[0]->properties;
+					auto batch_index = producer.native_source_batch_index;
+					if (!batch_index && producer.source_batch_index) {
+						batch_index = true;
+					}
+					vector<LogicalType> producer_types;
+					for (auto &type : snapshot.GetChildOutputTypes()[0]) {
+						work.Step();
+						producer_types.push_back(type);
+					}
+					cte_parameters = NativeCTEParameters::Freeze(context, std::move(producer_types), op.materialize,
+					                                             producer.native_source_order, batch_index);
+				}
 				if (implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
 				    implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE ||
 				    implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
@@ -2094,9 +2115,10 @@ struct NativePhysicalCandidateProvider::State {
 				default:
 					break;
 				}
-				result.implementation = Register(recipe.expression, implementation, recipe.enforced_order,
-				                                 owner.statistics->GetCardinalityForPlan(), work, std::move(keys),
-				                                 std::move(group_statistics), std::move(aggregate_program));
+				result.implementation =
+				    Register(recipe.expression, implementation, recipe.enforced_order,
+				             owner.statistics->GetCardinalityForPlan(), work, std::move(keys),
+				             std::move(group_statistics), std::move(aggregate_program), std::move(cte_parameters));
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;

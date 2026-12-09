@@ -1,0 +1,638 @@
+{
+  "source": [
+    {
+      "path": "src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp",
+      "sha256": "4d59e96c7877e276a9edd83a08fb66d527634b5c72d622f73902b6ec939fb7f2"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/cost_model.hpp",
+      "sha256": "24fdfe472299457ce7dd371fbd7287f800d054fde595ed8190389d6ff5166b04"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/memo.hpp",
+      "sha256": "797cb2f30d06c81685bf80f332a05492ad57441db5cb5a30f07a5cdc84d190ef"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_candidate_plan.hpp",
+      "sha256": "77c0e1e1046236ed7b0eb87daf98c9928aae1b96bba774b026c65b452c7a178a"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_operator_view.hpp",
+      "sha256": "212785c5f591391ba501ff6ee1c967374b50e84fb8719c5fb0ef5e8efb6679e0"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_plan_selection.hpp",
+      "sha256": "ddc91e24b5bca03f726290fd6b75152f1b64616bf9e9bf923fdafbbe2e9c2ded"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp",
+      "sha256": "f90799abe17598dcd5a87d725258725f533dab54491714a9b252f3f701763fe5"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp",
+      "sha256": "554c4ed50a12004f6b8e313fca3cc195ba128ecd917f8cc54baf440b83dd9e03"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_rules.hpp",
+      "sha256": "018e86092673f4c12f7914cc72f550e7d478839f4650acdc666307432de77918"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/physical_candidate.hpp",
+      "sha256": "d501fa3456617651ba99a76e308c5fb5739e8365cfb9b0ee68350f0a21198cbd"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/properties.hpp",
+      "sha256": "3cb41f03987dfbbb525ef8439152121c4ef3a32c127c92b707285710e7ec669a"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+      "sha256": "ea44967bc7459b2f177da64f11ecdc851e67daf2efb5838afb957b7136792aff"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/search_engine.hpp",
+      "sha256": "7a4486d25bf1ce83514760b1d71225322b26b9775b7a22ec22d57b7b29790177"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/search_scheduler.hpp",
+      "sha256": "39ca9581cfd17ed01f8df5dfa313372b3a8ac8ce4901263333b7000831e2213b"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/statistics_provider.hpp",
+      "sha256": "de4cdabb0b3614ef33643426acf1c292a997b336563cc7e7ce521198f4295a75"
+    },
+    {
+      "path": "src/optimizer/cbo/cost_based_optimizer.cpp",
+      "sha256": "7058518ca3ba115ec2eb99dd94f2b8c9a4821b12ca9df580b73352153e6eeec0"
+    },
+    {
+      "path": "src/optimizer/cbo/cost_model.cpp",
+      "sha256": "9153314f5600cf58434ec669b5f1fcb62d163d4d610b08201f39aec4b249d5de"
+    },
+    {
+      "path": "src/optimizer/cbo/memo.cpp",
+      "sha256": "09ffa5e152783e9e950de811da4326d2f761ae308051222afa05c8cbacf95820"
+    },
+    {
+      "path": "src/optimizer/cbo/native_candidate_plan.cpp",
+      "sha256": "422531f9940bdec6b78933a1c3a2aa66126421fba460f17f27a8ce990ccdd3cf"
+    },
+    {
+      "path": "src/optimizer/cbo/native_compression_rules.cpp",
+      "sha256": "d0f338468fadffaadd34bc0ad33b8c5b96c6b179e04e2b7cdad2552d8f6960ec"
+    },
+    {
+      "path": "src/optimizer/cbo/native_filter_rules.cpp",
+      "sha256": "207ce01839aab4f2cab51911f5bb313e5c3c328bb69119443de9df97727e9e8e"
+    },
+    {
+      "path": "src/optimizer/cbo/native_join_rules.cpp",
+      "sha256": "e0bf53ef9904ca8e713dea4ea1c65bf7ea8254033b292f9a93c293f2c669ba7c"
+    },
+    {
+      "path": "src/optimizer/cbo/native_operator_view.cpp",
+      "sha256": "88d737dffca6761d752681a98c69e0a4e52070e833eb7d797970e54251e5614c"
+    },
+    {
+      "path": "src/optimizer/cbo/native_partition_rules.cpp",
+      "sha256": "103a484ec374c2694d558fb01ec2c81745f4c083d41da6fe5747562bebc4abe7"
+    },
+    {
+      "path": "src/optimizer/cbo/native_plan_selection.cpp",
+      "sha256": "b912a1a6ed702150e3d22651088c5977e394ce7f0ed3da6133ccbb3e0ff10dce"
+    },
+    {
+      "path": "src/optimizer/cbo/native_rule_adapter.cpp",
+      "sha256": "4cba750ff39d745d8d207260b2ec0a34d4dde725fd4c078644f5133dbc7d56f0"
+    },
+    {
+      "path": "src/optimizer/cbo/native_rule_fragment.cpp",
+      "sha256": "a5e60731d00ab9b72939bd01eaa545e54fece52e53965a7d110ae7092b9ec35b"
+    },
+    {
+      "path": "src/optimizer/cbo/native_rules.cpp",
+      "sha256": "65ce66077e07af6ac4f63036e33597c5ddd008893ee1ca0431390e3622938778"
+    },
+    {
+      "path": "src/optimizer/cbo/native_scan_rules.cpp",
+      "sha256": "78dad3912716e7ed7abe9d9bb8391182a5714988d7e0efb9626fa34be0a198ea"
+    },
+    {
+      "path": "src/optimizer/cbo/native_topn_rules.cpp",
+      "sha256": "01885ed513e2c4465df7445192fab38dea0ae27c008665d93bb07985de1b65c8"
+    },
+    {
+      "path": "src/optimizer/cbo/physical_candidate.cpp",
+      "sha256": "6919680f7b32797733da3d360c7520216d72f7232c81c50de0cc1ef538635e35"
+    },
+    {
+      "path": "src/optimizer/cbo/properties.cpp",
+      "sha256": "8ac785030ce23c440bcc8175e763ec491fe2878f5d608d6a4f8c58854b98da33"
+    },
+    {
+      "path": "src/optimizer/cbo/rule_registry.cpp",
+      "sha256": "bf18eccf6f0d07c6834bdc0d9bfd674546aa7b600a6879b84d46eeaaba63258e"
+    },
+    {
+      "path": "src/optimizer/cbo/search_engine.cpp",
+      "sha256": "2816c39f0f4fe81bb3225e0873a5809fbec5183e4af7f5a7a619fae0acc7a1f5"
+    },
+    {
+      "path": "src/optimizer/cbo/search_scheduler.cpp",
+      "sha256": "dfd36f481b7a13a2015c095a3924920e6ece0e75aac1687601ff29ecbdcec587"
+    },
+    {
+      "path": "src/optimizer/cbo/statistics_provider.cpp",
+      "sha256": "03a4dc6eb27809294849866707d75f7ed4e532b5d3683347adbeed078c2e0955"
+    },
+    {
+      "path": "test/optimizer/cbo_aggregate.cpp",
+      "sha256": "d66f62fbe02b055c6cdd68eb818377072048d26fa4eb8b1083f51d06d846d5ee"
+    },
+    {
+      "path": "test/optimizer/cbo_candidate_plan.cpp",
+      "sha256": "6ce47721ede24f6313f3590e72d8577252093b832bf9c1808e01472c83fb563e"
+    },
+    {
+      "path": "test/optimizer/cbo_client.cpp",
+      "sha256": "d21cc001c5550042d26fdbc46f2f30b23108521877ea8154616875ed312e4447"
+    },
+    {
+      "path": "test/optimizer/cbo_cost_search.cpp",
+      "sha256": "65135b88b2bc1c918e161eea4b405f03e08cdb6c31a454b5b0a6a758aee397d7"
+    },
+    {
+      "path": "test/optimizer/cbo_extraction.cpp",
+      "sha256": "8f95552074fa5d619caf4cd7943a5e604d068c0c7da13c129cfd40adb96d8ac7"
+    },
+    {
+      "path": "test/optimizer/cbo_fragments.cpp",
+      "sha256": "709a31a46a98efe171a988767b96c493df0ee43ae74d6c9fc5fb39b4744a46b7"
+    },
+    {
+      "path": "test/optimizer/cbo_join_rules.cpp",
+      "sha256": "37029247c9273b2535ca40442bc401b888a5b190d1bbd58e80dfe9d4d3c1b402"
+    },
+    {
+      "path": "test/optimizer/cbo_memo.cpp",
+      "sha256": "42aad651a4bfeae84b3737a40f6109f4b669b0a9e5c01e3dff902b87216290f4"
+    },
+    {
+      "path": "test/optimizer/cbo_native_rules.cpp",
+      "sha256": "7849235299893ea475ed689f465b183c53f3b2564ec5f7a517ba2d2fc28820fc"
+    },
+    {
+      "path": "test/optimizer/cbo_optimizer.cpp",
+      "sha256": "4b1f74782455545a91dbed3c834c3a8a5bf5b6fae78cf2d49f38bef4843ac2d1"
+    },
+    {
+      "path": "test/optimizer/cbo_physical_builder.cpp",
+      "sha256": "ebe7134ea7aa92929e5877c3656508bf9283a5f868194950941c71acfa62530b"
+    },
+    {
+      "path": "test/optimizer/cbo_physical_candidates.cpp",
+      "sha256": "963873f96a432f76b2d95e5cb2b97c24db5ff99886e014ffe66f147e5b3e00b5"
+    },
+    {
+      "path": "test/optimizer/cbo_plan_selection.cpp",
+      "sha256": "08030c279363642f8fc116e25ebc147bc2063c9ab97ab12b1f29473b80503977"
+    },
+    {
+      "path": "test/optimizer/cbo_properties.cpp",
+      "sha256": "bc9baadd4b5c1096a42c270b601e75f68ec2fed3db38d28377d980a20ba9def0"
+    },
+    {
+      "path": "test/optimizer/cbo_rules.cpp",
+      "sha256": "266f85aa3798b7a2b8a2e488c87d652cfb764f0187bdc17b76ec792a7989fa24"
+    },
+    {
+      "path": "test/optimizer/cbo_scheduler.cpp",
+      "sha256": "dd264b6072724cff4c51998b9895dc3c5388e27298f624eacecd0f087ad98e76"
+    },
+    {
+      "path": "test/optimizer/cbo_search_engine.cpp",
+      "sha256": "32bb75305f544408cc00f551af0a473d5a65686e5451639e545a4cd32072ba9b"
+    },
+    {
+      "path": "test/optimizer/cbo_sql_driver.cpp",
+      "sha256": "9f926349089a5f3511255f372a397b39593163a26ab19e05de8685e428ffccdc"
+    },
+    {
+      "path": "test/optimizer/cbo_statistics.cpp",
+      "sha256": "e9e220109b8417a1f43c660b68952bf592362e4b9de00d30955fadc7cb2df35d"
+    },
+    {
+      "path": "test/optimizer/cbo_top_key_filter.cpp",
+      "sha256": "777ba17d8f16b3d3b5bc1e8f2b964d6aa19ef1110749b590d4ddd1a1ea81af61"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/relation_statistics/relation_statistics.hpp",
+      "sha256": "38748ff5e01ebd89506df563083b10345191a0ec2fff9e000f3d5b4f66c88ece"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics.cpp",
+      "sha256": "52051a6ba74c42238921ed19e32f0a731548934679f3b5f36b3f9c4195315b91"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp",
+      "sha256": "3b86eed9aa79e2cfd5c5955970ec6c3eaadad957047b03f84a33af9ee7102012"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics_operator.cpp",
+      "sha256": "10ad57e68a6390b973ba1723c680c909af8b62aee464c393d5d32ddf36c4e7b5"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/memo_search.hpp",
+      "sha256": "ad5df21f38cc05c38726f1c32cdd30b8c680b6a0d61db707c12ff40599d3dfea"
+    },
+    {
+      "path": "src/optimizer/cbo/memo_search.cpp",
+      "sha256": "04dd0ffc7284ee93bd499edad184a155e3f8cebe815afe619cd976df5e818d37"
+    },
+    {
+      "path": "src/optimizer/cbo/CMakeLists.txt",
+      "sha256": "5f02457b6e449faf1b0ad0bca6fde44d21b40719325fba61a7ba3e43ce0bda7d"
+    },
+    {
+      "path": "test/optimizer/cbo_test_helpers.hpp",
+      "sha256": "99bac12552849a8a6ffbb7b0909fed9d194316ac0a27bde19b875d17e9c28026"
+    },
+    {
+      "path": "src/include/duckdb/function/table_function.hpp",
+      "sha256": "a83ad98f3c827f22c85191979e1a4cfcd1e9b19da053cd8bda1e10bb85cf19ed"
+    },
+    {
+      "path": "src/function/table_function.cpp",
+      "sha256": "23122eb700b4be37599c4769c7bfb10233628ff2b881476cf788447ffe365589"
+    },
+    {
+      "path": "src/include/duckdb/execution/set_operation_plan.hpp",
+      "sha256": "5f73e312083dc1836d82e00407e1821cbb2aa5fd670daa5966d93a49f31aea3c"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_set_operation.cpp",
+      "sha256": "1daf90cebe65e279bd2d3f4fbc4994583728aecf8acca9955c16e8f86a13f9d7"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/relation_statistics/cardinality_value.hpp",
+      "sha256": "1454071e5b5498b6f53768bdf268e7f2b830805beef5cef34170cd16e645b6dc"
+    },
+    {
+      "path": "src/main/query_profiler.cpp",
+      "sha256": "8ff0a92a3ea6dbc05a0fcab29e4b4b4d65a63af5e52cbdd870d408c1ab9439c5"
+    },
+    {
+      "path": "src/include/duckdb/main/query_profiler.hpp",
+      "sha256": "32903932b56c219d8da514b9988562130f70976bc5a3fc5e7894b5ceb2413a86"
+    },
+    {
+      "path": "src/include/duckdb/main/profiler/profiling_utils.hpp",
+      "sha256": "5959d231b37a90e5ebd9ee1b8f6a7b35d9e27a6335148989628737914656f074"
+    },
+    {
+      "path": "src/storage/standard_buffer_manager.cpp",
+      "sha256": "8b45e764099df76d9a8e292709fe34cf30e8bcf8631f02fa80c8d49e32664d35"
+    },
+    {
+      "path": "src/include/duckdb/storage/statistics/node_statistics.hpp",
+      "sha256": "6c761d5e03797f9a1b0fcf9c34ef714800aaa18b32c360389e5764dd78f3bbe4"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics_scan.cpp",
+      "sha256": "c6e5643d334b4c2b769eb5b1cadeb7786f700d7cb919cfe9f002688c74c13953"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics_helper.cpp",
+      "sha256": "aeb104ed8d669ddb5046239697e9bc6b21127a3f4645709d842d1cb9180534c6"
+    },
+    {
+      "path": "src/storage/statistics/list_stats.cpp",
+      "sha256": "d690f253309dfe97a6450c91ee5a5ea58a0ee6ba703266650214d505eef5b050"
+    },
+    {
+      "path": "src/include/duckdb/storage/statistics/list_stats.hpp",
+      "sha256": "352bfbeecff75d294033cd95cdb913d40d72b2d4a1b6a351b68fce22e2a1f5f6"
+    },
+    {
+      "path": "src/storage/table/list_column_data.cpp",
+      "sha256": "c9f233211a071b2a3ab973db25c5bbc5246b641c94fd8362399b506ad10422bb"
+    },
+    {
+      "path": "src/function/aggregate/distributive/count.cpp",
+      "sha256": "ec1c34b664c7c8564b1cd65ad5ab73a526addc3e96e90f084d8126d5013b85fb"
+    },
+    {
+      "path": "src/include/duckdb/function/aggregate_function.hpp",
+      "sha256": "890c8b14d2f104367ad545b3f95a82963e5e410b5aac1ebc37f09b5f45c27b42"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_aggregate.cpp",
+      "sha256": "fd2bfc1a0a722518074e8fba190e393dddde5ae2d51e1c169b3d434a00e947a7"
+    },
+    {
+      "path": "src/function/aggregate/sorted_aggregate_function.cpp",
+      "sha256": "d9e813d338ccd5580fbd3312b92eaa55c597c72bbbb347d3c025f435611bce6d"
+    },
+    {
+      "path": "src/execution/physical_plan/native_physical_plan_builder.cpp",
+      "sha256": "6395b47daa7236058fb367a77d88294101374577fd3ddc44b8479ff78303ecb0"
+    },
+    {
+      "path": "src/include/duckdb/planner/column_binding_map.hpp",
+      "sha256": "3e716388fc0a1f6eb4f523f3b92e3ff2ff0058a1a1be2001dc8dcb1b09acdeef"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression/bound_columnref_expression.hpp",
+      "sha256": "631f2cc8b7ecb215b05bcc5cdb529adae62d7c84b7e37597894ceb2b60895b68"
+    },
+    {
+      "path": "src/planner/expression/bound_columnref_expression.cpp",
+      "sha256": "38881261d500ed43a34de70fdbab38e27a8105291022c0a0b6bb663e4b230621"
+    },
+    {
+      "path": "src/include/duckdb/planner/logical_operator_visitor.hpp",
+      "sha256": "003a7daa2769226d4980eb8cd34537906f526f9710c9f94fb98f15218f84da8a"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression_iterator.hpp",
+      "sha256": "8d565ab24967628edf4f28854a92e1269f749e405f0d1d7966e81c09f061f95c"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/statistics_propagator.hpp",
+      "sha256": "a2a5c9c3fa1fcc1c85a8aacf175f420b590fedddc27e278c36fa104841b59c3a"
+    },
+    {
+      "path": "test/optimizer/relation_statistics.cpp",
+      "sha256": "66ca00adfde16cfa73c580c1187411cdece3ff5f772492b0075caed86eb1d3b5"
+    },
+    {
+      "path": "src/planner/filter/expression_filter.cpp",
+      "sha256": "42073782d2bbb56af3328eb7cdc375833e6a86cc57f3a9c84ce09ed25a475dea"
+    },
+    {
+      "path": "src/include/duckdb/planner/filter/expression_filter.hpp",
+      "sha256": "47cb5c535ed72a3aecb3c8ed38610c969a8ca53948916d4ae071b889d97506c2"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_comparison.cpp",
+      "sha256": "b12f70aea286599e9b770f54a02d6a49a8c84247d801281a343f0f1968ac318a"
+    },
+    {
+      "path": "src/planner/expression/bound_reference_expression.cpp",
+      "sha256": "e66314709572ec8a59df47c51f3fa2357b3a015c38c55732c838aa6064a03d3a"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression/bound_reference_expression.hpp",
+      "sha256": "4a663064601a627f54180bccd73a8b2a29895ff25e3ca9b0f09cf1e7657c8592"
+    },
+    {
+      "path": "src/include/duckdb/planner/joinside.hpp",
+      "sha256": "3a949bc894b5487ab579b74667ef5549badf78addea6f9d4debc2386a325fe15"
+    },
+    {
+      "path": "src/planner/joinside.cpp",
+      "sha256": "e848d930c32761f32e1b6f32e4bec4125f93abbe08d0d2741e4cab9da844b1fb"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_cross_product.hpp",
+      "sha256": "5b20bd7741d53a893ece812fdd38519b82f7f04a7c987b80f3f02e800d6e14bd"
+    },
+    {
+      "path": "src/planner/operator/logical_cross_product.cpp",
+      "sha256": "8fa8593cccd73fa2ceb7f1d05b2ddc783ec447536423ea11126248d9ab65ff00"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_comparison_join.hpp",
+      "sha256": "defb5d3eaf589536eaf8cb292789558774831a6bfeec2ca837499d35b1d55d8a"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_join.hpp",
+      "sha256": "7dc790f636798dcfee0f312f7b0b30ecbbd681c1c9a1d346e97e9433f1a31bf8"
+    },
+    {
+      "path": "src/planner/operator/logical_join.cpp",
+      "sha256": "794cb2899e317672fe87c21303852c0b186695889f0459583c424382d4227267"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_filter.hpp",
+      "sha256": "1e5aa657b5e84dd24613333a36773ba5bfab24fa9fb331a4d4836ae6a3b336d9"
+    },
+    {
+      "path": "src/planner/logical_operator.cpp",
+      "sha256": "89522003d03510a64619ccec6937b7254bc163e812a3567f4aee076e5eefa3dc"
+    },
+    {
+      "path": "src/function/scalar/sequence/nextval.cpp",
+      "sha256": "24ee490d8decc9162bca00fc528aca503f43e66a6faff24e70d0c9e9eea5af30"
+    },
+    {
+      "path": "src/execution/operator/join/physical_hash_join.cpp",
+      "sha256": "b5fce5fbd88a39f2852b3168357c6be71c241ba6bde38cd5220c61bd8978b742"
+    },
+    {
+      "path": "src/include/duckdb/execution/native_physical_plan_builder.hpp",
+      "sha256": "51ea492257e4a495a162dd24d1cdfbc8aad61c27779662f1b81f47922ec1ce8e"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_cte.cpp",
+      "sha256": "4f3668cd9cc96b212d51040d3aedd5039662da431052a13959ab6a57bbe85035"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_recursive_cte.cpp",
+      "sha256": "e46d195e074b108583027d14e8ec76165f495ac4d55ff1bd366f136d9c548f3e"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_cteref.hpp",
+      "sha256": "19ab982f707f82a32e0d2ce4c6481efb4823dce2cd57ba18a18bf7f534b0707e"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_materialized_cte.hpp",
+      "sha256": "34569d80e52a4c049389ef63092494efce8b691497fcad426394566a2a561f4d"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_cte.hpp",
+      "sha256": "d9ff0547adbabb08696f6f57f2dce1488f42d9e015dae12659cd5447d4fdda59"
+    },
+    {
+      "path": "src/execution/operator/set/physical_cte.cpp",
+      "sha256": "92cabf2abf35cbf68c19181f26dd95d6f3c3b95b9d4068cd1939badc0079effa"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/set/physical_cte.hpp",
+      "sha256": "4cf6fe7b864ab05a5e0de185386a2277973058581cb11851f2f9a1993a9124bd"
+    },
+    {
+      "path": "src/parallel/pipeline_broadcast_exchange.cpp",
+      "sha256": "764a201ecf693a1ca58d6f3fa48e3e80cac1a32081914dc6c0e5b8db806ab145"
+    },
+    {
+      "path": "src/include/duckdb/parallel/pipeline_broadcast_exchange.hpp",
+      "sha256": "0ffd4854f12810e8c7439b004f9fbe9279fbde755625ea35adb2223aaadaab6e"
+    },
+    {
+      "path": "src/planner/subquery/flatten_dependent_join.cpp",
+      "sha256": "16bdf05518c41c74d1c777ce97952b9aa1ee6d6df91fb6b46e9921a22a4d7226"
+    },
+    {
+      "path": "src/planner/subquery/delim_join_cte_rewriter.cpp",
+      "sha256": "c583913ea8e799ad3296c8bb2a8254cd7cd5328fd9f2494884cf1bcd0c5bca37"
+    },
+    {
+      "path": "src/planner/planner.cpp",
+      "sha256": "2ae240f2d36f291cf61cf08a2e3474dbdc51ab42d13bfdea4e7acb377f952506"
+    },
+    {
+      "path": "src/execution/physical_plan_generator.cpp",
+      "sha256": "b6aa0c27b8ae2f82b9aca255948c26ea727a9b5c5bcdb7ace657376cda97dc96"
+    },
+    {
+      "path": "src/include/duckdb/execution/physical_plan_generator.hpp",
+      "sha256": "a35357d7352facfed97e21079b5a9d4684463d67b014d64036e2b15764453204"
+    },
+    {
+      "path": "src/execution/column_binding_resolver.cpp",
+      "sha256": "48b15d34191267a5fd7ba9177b66387b4b5d1427a12e0181d473cdc79e96ad0c"
+    },
+    {
+      "path": "src/include/duckdb/planner/binder.hpp",
+      "sha256": "52c1d7fbf6732e2b7209ef25ebcb68965fc767c2bf6f47a8627b54d30de75d74"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics_extractor.cpp",
+      "sha256": "f2cfa6aff9e7035b9b031c2b610dfe651718407cfc9e2d3a25d0f83c06295147"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_insert.cpp",
+      "sha256": "f339b010965b4da4cec049dbb8f15ccf6b0846054746342f519185b5abd7d085"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/scan/physical_column_data_scan.hpp",
+      "sha256": "77c6881cfbc94ed658ffa1a58986ec87b80ae254dc9b5baa881ba987490bc4e7"
+    },
+    {
+      "path": "src/execution/operator/scan/physical_column_data_scan.cpp",
+      "sha256": "e292a1e6ae08379f213bd8e09f2f9e742d100df41398f5eecf8519dcc20b2949"
+    },
+    {
+      "path": "src/parallel/pipeline.cpp",
+      "sha256": "21bcf16dd80bb85132e80607a27809f1f3095862306416065c73efefd8399235"
+    },
+    {
+      "path": "src/main/prepared_statement_data.cpp",
+      "sha256": "d739511420f44601dbd21b3e577ebdb2f463dfaf1a130d3640a51c82eeedf58b"
+    },
+    {
+      "path": "src/common/types.cpp",
+      "sha256": "2676bb0d7c5c7f917085f843b14fb918ebafa74c7316074440a3ee8f9fae4747"
+    }
+  ],
+  "runtime": [
+    {
+      "path": "build/reldebug/duckdb",
+      "sha256": "f1897e9dbab271b1f502d79af9de611d8ee9b436403868bbcc74a968b6b4ea95"
+    },
+    {
+      "path": "build/reldebug/src/libduckdb.so",
+      "sha256": "002726767468977931af845696d7d698f220dec19bd1cce1fbcd35d291bbf6dd"
+    },
+    {
+      "path": "build/reldebug/test/extension/duckdb_tests.duckdb_extension",
+      "sha256": "7333b8376a95a7c60da8fe10f43241a59d13ab4a3bd02963583b903ebd5159b9"
+    },
+    {
+      "path": "build/reldebug/extension/test/test.duckdb_extension",
+      "sha256": "61c3545d54e3ef8806f976ff4c723fbb4f5c29c9b0d0572cc286e710939505d5"
+    },
+    {
+      "path": "build/reldebug/test/unittest",
+      "sha256": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6"
+    },
+    {
+      "path": "scripts/ci/run_tests.py",
+      "sha256": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b"
+    },
+    {
+      "path": "scripts/ci/test_runner_wrapper.py",
+      "sha256": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+    }
+  ],
+  "original_paths_preserved": 43,
+  "reference": [
+    {
+      "path": "libgpopt/src/base/CCostContext.cpp",
+      "sha256": "42d25f887ef2934192713cccf7a044aea74fb6a4e1686bada119c007042c3c49"
+    },
+    {
+      "path": "libgpopt/src/operators/CExpressionHandle.cpp",
+      "sha256": "0514a24a9cb08bcb5ddffd730e3782b78d278830a2bac869491022f7ab16b585"
+    },
+    {
+      "path": "libgpopt/src/search/CGroupExpression.cpp",
+      "sha256": "8acb20c361421489b29eabbca4a689eef08653a3cd346fa9f17e0b9ca03c345a"
+    },
+    {
+      "path": "libgpopt/src/search/CJobTransformation.cpp",
+      "sha256": "8d8b08787cca692e5bf99eb68d84d8d687a8892b8a0ce942f4521dcfce486319"
+    },
+    {
+      "path": "libgpopt/src/operators/CPhysical.cpp",
+      "sha256": "c3ef5376a34b258752da1e06128a0bab77b0fdcd1ee3b935d6bc4bd70d5bbb64",
+      "baseline": "new A5.3 read snapshot; not in A0 frozen73"
+    },
+    {
+      "path": "libgpopt/include/gpopt/operators/CPhysicalHashJoin.h",
+      "sha256": "bbf28a7c8d305043e4d7fed07c77c3be0f214a94306be1664898e038307a31b7",
+      "baseline": "new A5.3 read snapshot; not in A0 frozen73"
+    },
+    {
+      "path": "libgpopt/include/gpopt/operators/CPhysical.h",
+      "sha256": "ae969c3bc3e25156f5f936b02a504fed8428312a88f6ee0d18f277cec84f72a6",
+      "baseline": "new A5.3 closure read snapshot; not in A0 frozen73"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalProject.cpp",
+      "sha256": "64184e92b9336283562287d252c65cc9005f10fa46195fef274d0e2d5cd76741",
+      "baseline": "new A5.4 actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalSelect.cpp",
+      "sha256": "7a9a6b87f2eaac3ba60e5f27d35422783713c861f94183a06b3461f95f2e92ba",
+      "baseline": "new A5.4 actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libnaucrates/src/statistics/CFilterStatsProcessor.cpp",
+      "sha256": "071494f9cc29a34401d1fc99a66b271cfa922bd62ce01e9c32c7fad5d98fc481",
+      "baseline": "new A5.4 Filter actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libnaucrates/src/statistics/CJoinStatsProcessor.cpp",
+      "sha256": "493b28a7a961d2fe5c5cb7ab7e770c8f8ebab3e6ad77620ca452e1d2eb35e4b1",
+      "baseline": "new A5.4 Filter actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/operators/CPhysicalCTEProducer.cpp",
+      "sha256": "73963e37caaa0d72d004217f8a5a9dea88a7884cfb81377a0d52998d4f9c9b95",
+      "baseline": "new Task6 CTE actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/operators/CPhysicalCTEConsumer.cpp",
+      "sha256": "510f40967878019df9dd599045d24bb0d9569be55b35fada9354737163b13927",
+      "baseline": "new Task6 CTE actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExpressionOptimization.cpp",
+      "sha256": "ffe9932eafe6754bdf7150cdafc56dccdb9d99f9d9f390df2209736d3b6ed030"
+    },
+    {
+      "path": "libgpopt/src/base/COptimizationContext.cpp",
+      "sha256": "8009e672e47457396d1c8c903b917c8becc8434f1fab8498b0eb73b77c0ca40c"
+    },
+    {
+      "path": "libgpopt/src/base/CReqdPropPlan.cpp",
+      "sha256": "25f405235eca67ce0a4c525a96aedd6eb2a09c54fc0fe584203f53c8dc3d563c"
+    },
+    {
+      "path": "libgpopt/src/engine/CEngine.cpp",
+      "sha256": "e5914f3a5499931b280008d8f4cab9def0f9f8abd6b4c5a5d27c7e666ca2bcba"
+    }
+  ]
+}

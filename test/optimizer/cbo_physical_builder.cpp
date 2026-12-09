@@ -31,7 +31,7 @@ unique_ptr<LogicalOperator> BindPhysicalQuery(Connection &con, const string &sql
 	return std::move(planner.plan);
 }
 
-void CollectPhysicalRecipes(LogicalOperator &op, vector<NativePhysicalPlanRecipe> &recipes,
+void CollectPhysicalRecipes(ClientContext &context, LogicalOperator &op, vector<NativePhysicalPlanRecipe> &recipes,
                             NativePhysicalImplementation join, vector<idx_t> path = {}) {
 	NativePhysicalImplementation implementation;
 	switch (op.type) {
@@ -73,10 +73,15 @@ void CollectPhysicalRecipes(LogicalOperator &op, vector<NativePhysicalPlanRecipe
 		throw InternalException("Unexpected physical builder test operator");
 	}
 	recipes.push_back({path, implementation});
+	if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
+		op.ResolveOperatorTypes();
+		recipes.back().cte_parameters =
+		    NativeCTEParameters::Freeze(context, op.children[0]->types, op.Cast<LogicalMaterializedCTE>().materialize);
+	}
 	for (idx_t i = 0; i < op.children.size(); i++) {
 		auto child_path = path;
 		child_path.push_back(i);
-		CollectPhysicalRecipes(*op.children[i], recipes, join, std::move(child_path));
+		CollectPhysicalRecipes(context, *op.children[i], recipes, join, std::move(child_path));
 	}
 }
 
@@ -127,7 +132,7 @@ TEST_CASE("CBO builder constructs the fixed join algorithm without legacy resele
 		REQUIRE(join);
 		join->Cast<LogicalComparisonJoin>().left_projection_map = {ProjectionIndex(1)};
 		vector<NativePhysicalPlanRecipe> recipes;
-		CollectPhysicalRecipes(*logical, recipes, implementation);
+		CollectPhysicalRecipes(*con.context, *logical, recipes, implementation);
 		LogicalDependencyList dependencies;
 		auto plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes, dependencies);
 		REQUIRE(dependencies.Set().size() == 2);
@@ -155,7 +160,7 @@ TEST_CASE("CBO builder rejects incomplete or mismatched recipes before construct
 	                    Catch::Contains("recipe"));
 	logical = BindPhysicalQuery(con, "SELECT 42");
 	vector<NativePhysicalPlanRecipe> recipes;
-	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
 	recipes[0].implementation = NativePhysicalImplementation::HASH_JOIN;
 	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
 	                    Catch::Contains("implementation"));
@@ -190,7 +195,7 @@ TEST_CASE("CBO fixed native graphs execute and reuse after binder destruction", 
 				Planner planner(*con.context);
 				planner.CreatePlan(std::move(parser.statements[0]));
 				vector<NativePhysicalPlanRecipe> recipes;
-				CollectPhysicalRecipes(*planner.plan, recipes, implementation);
+				CollectPhysicalRecipes(*con.context, *planner.plan, recipes, implementation);
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(planner.plan), recipes);
 				owner.names = planner.names;
@@ -233,12 +238,12 @@ TEST_CASE("CBO fixed native builder rejects illegal join algorithms and paths", 
 	con.BeginTransaction();
 	auto logical = BindPhysicalQuery(con, "SELECT * FROM cb_illegal_left a JOIN cb_illegal_right b ON a.k<b.k");
 	vector<NativePhysicalPlanRecipe> recipes;
-	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
 	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
 	                    Catch::Contains("requires equality"));
 	logical = BindPhysicalQuery(con, "SELECT 42");
 	recipes.clear();
-	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
 	recipes.push_back(recipes[0]);
 	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
 	                    Catch::Contains("Duplicate"));
@@ -262,13 +267,13 @@ TEST_CASE("CBO native builder validates all recipes before dependency callbacks"
 		throw InvalidInputException("dependency callback must not run before validation");
 	};
 	vector<NativePhysicalPlanRecipe> recipes;
-	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
 	recipes.pop_back();
 	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
 	                    Catch::Contains("Missing native physical recipe"));
 	logical = BindPhysicalQuery(con, "SELECT 42");
 	recipes.clear();
-	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
 	con.Interrupt();
 	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
 	                    Catch::Contains("Interrupted!"));
@@ -282,7 +287,7 @@ TEST_CASE("CBO native builder retains the native debug vector wrapper", "[cbo][c
 	con.BeginTransaction();
 	auto logical = BindPhysicalQuery(con, "SELECT 42");
 	vector<NativePhysicalPlanRecipe> recipes;
-	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
 	auto plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes);
 	REQUIRE(plan->Root().type == PhysicalOperatorType::VERIFY_VECTOR);
 	REQUIRE(plan->Root().GetTypes() == vector<LogicalType> {LogicalType::INTEGER});
@@ -320,7 +325,7 @@ TEST_CASE("CBO fixed CTE graphs retain selected join kernels and execute complet
 		INFO(planner.plan->ToString());
 		REQUIRE(FindLogicalType(*planner.plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE));
 		vector<NativePhysicalPlanRecipe> recipes;
-		CollectPhysicalRecipes(*planner.plan, recipes, implementation);
+		CollectPhysicalRecipes(*con.context, *planner.plan, recipes, implementation);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		owner.physical_plan.reset();
 		CHECK_NOTHROW(owner.physical_plan =
@@ -411,7 +416,7 @@ TEST_CASE("CBO fixed CTE scopes reject invalid consumers before dependency callb
 		owner.children[0] = std::move(self);
 	}
 	vector<NativePhysicalPlanRecipe> recipes;
-	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
 	CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
 	                  Catch::Contains("CTE"));
 	con.Rollback();
@@ -437,7 +442,7 @@ TEST_CASE("CBO fixed CTE producers evaluate side effects once per row and per ex
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		vector<NativePhysicalPlanRecipe> recipes;
-		CollectPhysicalRecipes(*planner.plan, recipes, implementation);
+		CollectPhysicalRecipes(*con.context, *planner.plan, recipes, implementation);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(planner.plan), recipes);
 		auto cte = FindPhysicalType(owner.physical_plan->Root(), PhysicalOperatorType::CTE);
@@ -558,7 +563,7 @@ TEST_CASE("CBO CTE extraction isolates producer and consumer identities across f
 				CHECK(budget.GetConsumedWork() == 0);
 				if (copy == 1) {
 					vector<NativePhysicalPlanRecipe> recipes;
-					CollectPhysicalRecipes(*logical, recipes, implementation);
+					CollectPhysicalRecipes(*con.context, *logical, recipes, implementation);
 					auto &owner =
 					    *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 					owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes);
@@ -626,8 +631,93 @@ TEST_CASE("CBO CTE extraction restores a selected producer permutation before co
 	REQUIRE(cte);
 	CHECK(cte->children[0]->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::VARCHAR});
 	vector<NativePhysicalPlanRecipe> recipes;
-	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
 	REQUIRE_NOTHROW(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes));
 	REQUIRE_THROWS(memo.ExtractLogicalPlan(consumer, *planner.binder, budget));
+	con.Rollback();
+}
+
+TEST_CASE("CBO frozen CTE parameters reject missing or changed logical contracts before dependencies",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_parameters]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cb_cte_parameters(k INTEGER)"));
+	con.BeginTransaction();
+	auto logical = BindPhysicalQuery(con, "WITH q AS MATERIALIZED (SELECT k FROM cb_cte_parameters) SELECT k FROM q");
+	vector<NativePhysicalPlanRecipe> recipes;
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	auto source = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_GET);
+	REQUIRE(source);
+	source->Cast<LogicalGet>().function.dependency = [](LogicalDependencyList &, const FunctionData *) {
+		throw InvalidInputException("Unexpected dependency callback");
+	};
+	auto owner = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	REQUIRE(owner);
+	REQUIRE(recipes[0].cte_parameters);
+	auto parameters = recipes[0].cte_parameters;
+	SECTION("missing parameters") {
+		recipes[0].cte_parameters = nullptr;
+	}
+	SECTION("different producer type") {
+		recipes[0].cte_parameters =
+		    NativeCTEParameters::Freeze(*con.context, {LogicalType::VARCHAR}, parameters->materialize);
+	}
+	SECTION("different producer arity") {
+		recipes[0].cte_parameters = NativeCTEParameters::Freeze(*con.context, {}, parameters->materialize);
+	}
+	SECTION("different materialization policy") {
+		owner->Cast<LogicalMaterializedCTE>().materialize = CTEMaterialize::CTE_MATERIALIZE_NEVER;
+	}
+	SECTION("parameters attached to a consumer") {
+		recipes.back().cte_parameters = parameters;
+	}
+	CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
+	                  Catch::Contains("CTE"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO frozen CTE parameters verify selected source declarations against native construction",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_parameters]") {
+	const auto batch = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cb_cte_source(k INTEGER)"));
+	con.BeginTransaction();
+	auto logical = BindPhysicalQuery(con, "WITH q AS MATERIALIZED (SELECT k FROM cb_cte_source) SELECT k FROM q");
+	vector<NativePhysicalPlanRecipe> recipes;
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	auto parameters = recipes[0].cte_parameters;
+	REQUIRE(parameters);
+	recipes[0].cte_parameters =
+	    NativeCTEParameters::Freeze(*con.context, parameters->producer_types, parameters->materialize,
+	                                batch ? optional<OrderPreservationType>() : OrderPreservationType::FIXED_ORDER,
+	                                batch ? optional<bool>(false) : optional<bool>());
+	CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
+	                  Catch::Contains("CTE producer source declarations"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO frozen CTE producer types preserve collation in constructor validation",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_parameters]") {
+	const auto changed = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cb_cte_collation(k VARCHAR COLLATE nocase)"));
+	con.BeginTransaction();
+	auto logical = BindPhysicalQuery(con, "WITH q AS MATERIALIZED (SELECT k FROM cb_cte_collation) SELECT k FROM q");
+	vector<NativePhysicalPlanRecipe> recipes;
+	CollectPhysicalRecipes(*con.context, *logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	auto parameters = recipes[0].cte_parameters;
+	REQUIRE(parameters);
+	REQUIRE(parameters->producer_types.size() == 1);
+	REQUIRE(parameters->producer_types[0].EqualsIncludingCollation(LogicalType::VARCHAR_COLLATION("nocase")));
+	if (changed) {
+		recipes[0].cte_parameters =
+		    NativeCTEParameters::Freeze(*con.context, {LogicalType::VARCHAR}, parameters->materialize);
+		CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes),
+		                  Catch::Contains("CTE producer type changed"));
+	} else {
+		CHECK_NOTHROW(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes));
+	}
 	con.Rollback();
 }

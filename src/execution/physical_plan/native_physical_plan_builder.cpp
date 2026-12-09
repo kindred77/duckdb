@@ -13,12 +13,54 @@
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
 #include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
 #include <limits>
 
 namespace duckdb {
+
+shared_ptr<const NativeCTEParameters> NativeCTEParameters::Freeze(ClientContext &context,
+                                                                  vector<LogicalType> producer_types,
+                                                                  CTEMaterialize materialize,
+                                                                  optional<OrderPreservationType> producer_source_order,
+                                                                  optional<bool> producer_batch_index) {
+	auto parameters = make_shared_ptr<NativeCTEParameters>();
+	parameters->threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+	parameters->preserve_insertion_order = Settings::Get<PreserveInsertionOrderSetting>(context);
+	parameters->producer_types = std::move(producer_types);
+	parameters->materialize = materialize;
+	parameters->producer_source_order = producer_source_order;
+	parameters->producer_batch_index = producer_batch_index;
+	return parameters;
+}
+
+void NativeCTEParameters::Validate(ClientContext &context, const LogicalMaterializedCTE &op) const {
+	if (threads != TaskScheduler::GetScheduler(context).NumberOfThreads() ||
+	    preserve_insertion_order != Settings::Get<PreserveInsertionOrderSetting>(context)) {
+		throw InvalidInputException("Native CTE planning policy changed after selection");
+	}
+	if (op.materialize != materialize || op.children.size() != 2 ||
+	    op.children[0]->types.size() != producer_types.size()) {
+		throw InvalidInputException("Native CTE producer schema or materialization policy changed after selection");
+	}
+	for (idx_t i = 0; i < producer_types.size(); i++) {
+		context.InterruptCheck();
+		if (!producer_types[i].EqualsIncludingCollation(op.children[0]->types[i])) {
+			throw InvalidInputException("Native CTE producer type changed after selection");
+		}
+	}
+}
+
+void NativeCTEParameters::ValidateProducer(PhysicalOperator &producer) const {
+	if ((producer_source_order &&
+	     *producer_source_order != PhysicalPlanGenerator::OrderPreservationRecursive(producer)) ||
+	    (producer_batch_index && *producer_batch_index != producer.AllSourcesSupportBatchIndex())) {
+		throw InvalidInputException("Native CTE producer source declarations differ from the selected plan");
+	}
+}
 
 static bool IsColumnJoinCondition(const JoinCondition &condition) {
 	return condition.IsComparison() && condition.GetLHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
@@ -353,6 +395,14 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 		if (recipe.single_source) {
 			single_sources.insert(current);
 		}
+		if (recipe.implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
+			if (!recipe.cte_parameters) {
+				throw InternalException("Missing frozen native CTE parameters");
+			}
+			cte_parameters.emplace(current, recipe.cte_parameters);
+		} else if (recipe.cte_parameters) {
+			throw InternalException("Unexpected frozen CTE parameters on another implementation");
+		}
 	}
 	vector<reference<LogicalOperator>> pending {logical};
 	bool has_cte = false;
@@ -372,6 +422,9 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 	if (has_cte) {
 		logical.ResolveOperatorTypes();
 		ValidateNativeCTEScopes(context, logical);
+		for (auto &entry : cte_parameters) {
+			entry.second->Validate(context, entry.first.get().Cast<LogicalMaterializedCTE>());
+		}
 	}
 }
 
@@ -479,8 +532,11 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 			return generator.CreatePlan(op.Cast<LogicalCTERef>());
 		}
 		return generator.CreatePlan(op.Cast<LogicalColumnDataGet>());
-	case NativePhysicalImplementation::MATERIALIZED_CTE:
-		return generator.CreatePlan(op.Cast<LogicalMaterializedCTE>());
+	case NativePhysicalImplementation::MATERIALIZED_CTE: {
+		auto &result = generator.CreatePlan(op.Cast<LogicalMaterializedCTE>());
+		cte_parameters.at(op)->ValidateProducer(result.children[0]);
+		return result;
+	}
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
 		auto &join = op.Cast<LogicalComparisonJoin>();

@@ -1,0 +1,157 @@
+{
+  "slice": "Task6 / A5.4 CTE selected constructor parameters and native adaptive mode execution",
+  "base_commit": "85aa17552b1ddc825e895654c622fb8d655eef9a",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_parameters]"
+    ],
+    "before_cpu_c": 40.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "2f67f5d35e300c0d2304eb96eefe4f39ceebb762b23a7e8535ed43ac7cd07f17"
+  },
+  "red_failed_tests": 1,
+  "red_failed_checks": 2,
+  "red_reasons": [
+    "Changed thread count and insertion-order policy after Extract were both accepted by native construction."
+  ],
+  "fixture_corrections": [
+    "A capturing lambda cannot implement the native function-pointer dependency callback; use a reset static counter and a noncapturing callback. This compile failure is not functional RED.",
+    "Use the matching unoptimized Planner statement properties when installing the selected physical graph, preventing optimized prepared-statement properties from causing rebind. Native modes then passed on the RED production revision."
+  ],
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 43.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 51.0,
+    "build_log_sha256": "640606dc727eefbcb2d4b35f121e39ef0cae9ff8d93fdb72818c969b5eda8e27"
+  },
+  "implementation": [
+    "Freeze selected CTE constructor assumptions after final pricing: threads, insertion-order policy, producer declaration-layout types, materialization policy, and known producer source order/batch-index declarations. Charge each copied type to the existing search budget.",
+    "Carry shared const parameters through final candidate recipe, extraction and native physical recipe. Parameter-bearing finalized recipes do not reuse a recipe indexed only by cardinality and other generic fields.",
+    "Require parameters on CTE recipes and reject them on other implementations. Check configuration, schema including collation and logical materialization policy before native dependency callbacks; verify known source declarations against the constructed producer.",
+    "Keep native adaptive pipeline mode selection, exchange setup, working-table ownership and execution-state resets. No always-materialized replacement or local-statistics-derived fake mode."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_parameters],[cbo_a54_cte_properties],[cbo_a54_cte_reoptimization],[cbo_a54_cte_fixed],[cbo_a54_cte_extraction]"
+    ],
+    "before_cpu_c": 59.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 47.0,
+    "tests_log_sha256": "1ea37b92036ab8d0b873792afca8dbe7aeac904470b5e51b17fa644d4168a7f0"
+  },
+  "targeted_passed": 15,
+  "controls": {
+    "new_test_cases": 5,
+    "policy_changes_rejected_before_dependencies": [
+      "threads 2 to 1",
+      "preserve_insertion_order true to false"
+    ],
+    "logical_negative_controls": [
+      "missing parameters",
+      "wrong producer type",
+      "wrong producer arity",
+      "changed logical materialization policy",
+      "parameters attached to another implementation"
+    ],
+    "source_negative_controls": [
+      "wrong known source order",
+      "wrong known batch-index declaration"
+    ],
+    "collation_controls": [
+      "nocase schema accepted",
+      "same VARCHAR without nocase rejected"
+    ],
+    "immutable_parameter_identity_preserved_through_extraction": true,
+    "native_modes": [
+      "STREAMING_FANOUT",
+      "MATERIALIZED",
+      "HYBRID_FANOUT"
+    ],
+    "fixed_executions_per_mode": 3,
+    "fixed_executions": 9,
+    "all_tuples_and_types_match_independent_oracle": true,
+    "optimizer_and_binder_released_before_execution": true,
+    "same_physical_root_on_every_execution": true,
+    "working_table_counts": {
+      "STREAMING_FANOUT": 0,
+      "MATERIALIZED": 3,
+      "HYBRID_FANOUT": 3
+    },
+    "result_shapes": {
+      "STREAMING_FANOUT": [
+        1,
+        1
+      ],
+      "MATERIALIZED": [
+        9,
+        4
+      ],
+      "HYBRID_FANOUT": [
+        3,
+        3
+      ]
+    }
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "CBO Memo*,[cbo_scheduler],[cbo_traits],[cbo_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_physical_candidates],[cbo_plan_selection],[cbo_physical_builder],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed],[cbo_a5_plan_cost],[cbo_cost_search],[cbo_topn],[cbo_properties],[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 48.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 43.0,
+    "tests_log_sha256": "c35c27d6df02d294e0a63fb9c2f7b107b4d41b07ef55fcb636ed2bafbc6864f8"
+  },
+  "regression_passed": 218,
+  "skipped": 0,
+  "elapsed_seconds": 32,
+  "counts_overlap": true,
+  "regression_scope": "Memo, scheduler, traits/statistics/child/input contexts, search/optimization/implementation Jobs, candidates, selection/builder/extraction/client/lifecycle, fixed Join/A5 plan cost/model/TopN/properties and CTE statistics. No mechanical full CBO/default/config/performance rerun.",
+  "verification": {
+    "source_files": 131,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Same17 scoped GPORCA snapshots as prior selected physical context/reoptimization slice, not one unified upstream version or a full dependency closure."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_parameters.md",
+  "remaining": "Full property and independently differing consumer requirements; native whole-pipeline mode pricing/resource admission, rewind/materialization ownership, unknown statistics, actual cancellation/close and main CTE entry admission remain Task6. Other correlated/recursive/special forms, Task7-10 and full A5/A6 are still open."
+}
