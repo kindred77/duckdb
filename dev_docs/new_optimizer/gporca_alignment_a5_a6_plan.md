@@ -111,6 +111,8 @@ UNNEST 扫描来源切片已验证：[结果](acceptance/artifacts/alignment/a5_
 - [ ] 接入显式排列、次序合法性及后缀失效，原生算子提供次序/请求服务；固定物理方向和原输出坐标不变。
 - [ ] 框架轨迹、实际固定执行、预算/取消/重复请求验证后提交/push。
 
+显式次序框架切片已验证：[结果](acceptance/artifacts/alignment/a5_3_child_order_v1/result.json)。seed 与 Expression Job 共用排列校验，子请求接收按物理槽位排列的前序选择，未选槽位为空；回溯清除受影响的后缀并重新计算请求，最终 CostContext/抽取保持物理槽位。16 个控制组合覆盖左右次序、零预算、剪枝、非法排列、后缀变化及 seed 不变性，110 处 RED 行为失败修复后通过；新增及相邻共 90 项通过、0 跳过。参考新增两份实际读取文件指纹，不把它们冒充 A0 原冻结文件。当前原生工厂仍采用自然默认次序，实际原生次序/请求服务、共享/取消、统计依赖和显式次序固定执行继续推进，Task 5 不关闭。
+
 ## Task 6 — A5.4：相关输入、CTE 与重扫/物化
 
 **Interfaces:** 消费 Task 2/3 的完整统计与 Task 5 的次序；同一请求键及 Memo 拥有 producer/consumer 身份，实际派生服务消费 current/baseline 输入。原生物化能力继续作为权威。

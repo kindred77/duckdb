@@ -153,14 +153,18 @@ struct SearchCandidate {
 	bool executable = false;
 	bool enforcer = false;
 	vector<GroupId> children;
+	//! Physical child slots in optimization order; empty means increasing slot order.
+	vector<idx_t> child_optimization_order;
 	CostInput cost;
 	//! Freeze the selected child-dependent recipe before validating properties or comparing costs.
 	std::function<optional<FinalizedCandidate>(const CostContext &, SearchBudget &, bool)> finalize;
+	//! Selected children occupy physical slots; children not yet selected are null.
 	std::function<ChildOptimizationRequest(idx_t, const OptimizationContextKey &,
 	                                       const vector<shared_ptr<const CostContext>> &)>
 	    child_request;
 	std::function<DerivedProperties(const RequiredProperties &, const vector<reference<const DerivedProperties>> &)>
 	    derive;
+	vector<idx_t> GetChildOptimizationOrder() const;
 };
 
 struct SearchCandidateBatch {

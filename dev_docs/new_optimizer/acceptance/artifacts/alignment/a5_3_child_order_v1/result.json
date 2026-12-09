@@ -1,0 +1,85 @@
+{
+  "slice": "A5.3 shared child optimization order for seed and expression Jobs",
+  "task_base_commit": "d8972537af8691acff6383f38310ba47b7c58688",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a53_child_order]"
+    ],
+    "before_cpu_c": 65.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 47.0,
+    "tests_log_sha256": "69f4fa444e7c4802b12bc782a39c15236cc2ae26cba8e22d56f8424cff54a64b"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 110,
+  "red_fixture_exceptions": 0,
+  "changes": [
+    "SearchCandidate declares an explicit permutation of physical child slots; empty uses increasing physical slots. Shared validation rejects bad arity, duplicates or out-of-range slots before issuing child requests.",
+    "Seed and ExpressionOptimizationJob traverse that permutation but retain selected CostContext children in physical slots; child_request receives full slot-indexed predecessor selections, unselected entries null.",
+    "Job choice stack and depth follow optimization order. Backtracking clears affected selected slots and recomputes suffix requests for changed prefix choices. Final cost/derive callbacks and extracted child graph remain physically ordered.",
+    "Existing dependency-statistics propagation test migrated from append-prefix length1 to two physical slots with selected0/null1, preserving original row10/20 and baseline propagation checks. No dual callback API retained."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a53_child_order]"
+    ],
+    "before_cpu_c": 54.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 39.0,
+    "tests_log_sha256": "822b54509b31af8cc86042ae67b9250e0e14306c9acc1b8f072848cbaf99cead"
+  },
+  "targeted_passed": 2,
+  "generated_cases": {
+    "left_or_right_budget_pruning": 8,
+    "invalid_permutations_seed_or_optional": 8
+  },
+  "control_proof": "Literal seed cost22 and optimized6 for either traversal direction; ordered first-child alternative changes the dependent last request. Zero optional budget retains cost22, physical group slots and frozen seed selections. Invalid permutations fail before callback side effects and leave the search session failed. These are framework feasibility tests, not new native reverse-order execution proof.",
+  "statistics_assertion_note": "Initial test used OwnsStatistics for completeness, but that API means distinct plan-vs-group snapshots; the new check was unreachable on RED due the old vector-shape guard. Corrected to require both current/baseline pointers, allowing valid group sharing; no production statistics change or distinct-ownership claim.",
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_statistics],[cbo_physical_candidates],[cbo_plan_selection],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed]"
+    ],
+    "before_cpu_c": 43.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 35.0,
+    "tests_log_sha256": "69256220de4938010295484d12f06634db0bb6950d212e399113eab27fa8b453"
+  },
+  "regression_passed": 90,
+  "skipped": 0,
+  "regression_scope": "Framework/search Jobs, statistics propagation, native physical candidates/selection/extraction/client/lifecycle and existing native fixed Join roots under unchanged natural default. Does not prove newly enabled native right-first execution.",
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 6,
+    "reference_note": "4 entries match A0; CPhysical.cpp and CPhysicalHashJoin.h are2 newly frozen actual reads, not in A0. Their byte fingerprints remained stable through both test groups.",
+    "original_paths_preserved": 43,
+    "identity_stable_targeted_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "remaining": "Task5/A5.3 remains open: native operators must declare actual order/request services; reverse selected current/baseline dependency, shared requests/wait-resume/cancellation, direct callback-inspection migration, actual explicit-order fixed native execution and full task audit remain. Task6-10/allA5A6 goal active. No full CBO/A6 default/config/allSQL/performance claim."
+}
