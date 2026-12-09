@@ -1,0 +1,448 @@
+{
+  "date": "2026-12-10",
+  "scope": "Restore the original full early logical-page cache and one bitmap per group, including packed visible-row slices; retained late overlays remain pending.",
+  "base_head": "3f1a72ca4a427597aecc654f79e9a447568da1ff",
+  "source_sha256": {
+    "extension/rocksdb/storage/bitmap_store.cpp": "59788db7c088888c304a6059bf8f0a35f43a0d535c43b05f16800fc676a1c8aa",
+    "extension/rocksdb/storage/storage_data.cpp": "592b061e1af64c6be1ea34e0e0d214174097e433df4f787dc4637320858f8cff",
+    "extension/rocksdb/storage/storage_domain.cpp": "990eaf4c8d092326f04e650a3a54b4f239784d27a62347917b302cbed457bab6",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "d129eda38782d1c57e33a1c5ea61bde2bb1cd3d5888318a49a070c013d7f5967",
+    "test/rocksdb/test_scan_cursor.cpp": "ccfad467fc6624f5a7eece226c0f54c7034e82fc00b90467e63bc7e044abc209"
+  },
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "original_source": {
+    "path": "storage/src/column_page_tablet.cpp",
+    "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+    "working_tree_matches_after_line_end_normalization": true,
+    "algorithms": [
+      "AdmitReadGroup",
+      "AddScanOutputBound",
+      "ReadVisiblePage",
+      "ColumnScanCursor::Impl::Next"
+    ]
+  },
+  "restored": [
+    "Read and union a group bitmap once under the captured native/private publication.",
+    "Admit 64 KiB plus original descriptor bytes * 16, group rows * 64 and bitmap encoded bytes * 16; empty input does not grow a lease by zero.",
+    "Load one complete original early logical page through the shared Base/Delta reader and retain it while slicing packed visible rows.",
+    "Use original slice estimate: 64 KiB + (rows + 1) * (non-PK projected columns + 1) * 16, plus native row-target copy accounting.",
+    "Native vector slices retain page and output leases independently of cursor destruction; zero-column ordinal candidates copy their slice under its owner.",
+    "Cardinality-only pages verify existing Base metadata without materializing a hidden PK payload."
+  ],
+  "native_adaptations": [
+    "The page reader may use the already admitted full page workspace as metadata capacity; individual returned SQL target batches still obey the existing max_metadata_bytes limit.",
+    "Native DataChunk/Vector slices replace original ColumnBatch slices; no persistent format or model changes.",
+    "ReadDeleted accepts an optional input admission callback; unchanged consumers keep the existing default behavior."
+  ],
+  "removed": [
+    "Cursor per-output ReadData range loop and capacity retry.",
+    "Unused internal ReadData ordinal-output parameter and copy loop."
+  ],
+  "batches": {
+    "c4-page-cache-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_page_cache]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "76b02fb7b233e33e0868d079df78bc3ab21a2f3653503cb5e89c81fcf01bd15f",
+      "summary": "ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+      "source_stage": "earlier source/test stage; not added to the final run"
+    },
+    "c4-early-page-focused": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_retention]",
+        "[rocks_scan_cursor_late]",
+        "[rocks_scan_cursor_private]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_sql_scan]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "d64d4efb5581e8827c8cbf2c80555dbef379c600a3d03f1ea31c72fed86653e1",
+      "summary": "ran tests: 0 passed, 10 failed, 0 skipped in 2s",
+      "source_stage": "earlier source/test stage; not added to the final run"
+    },
+    "c4-early-page-focused-fixed": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_retention]",
+        "[rocks_scan_cursor_late]",
+        "[rocks_scan_cursor_private]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_sql_scan]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "c9e4fd0dc5574c10059417d7dd309a037928077a187375898930e258c2a1089b",
+      "summary": "ran tests: 10 passed, 0 skipped in 12s",
+      "source_stage": "earlier source/test stage; not added to the final run"
+    },
+    "c4-early-page-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_retention]",
+        "[rocks_scan_cursor_late]",
+        "[rocks_scan_cursor_private]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_sql_scan]",
+        "[rocks_filters]",
+        "[rocks_lookup_columns]",
+        "[rocks_lookup_columns_large]",
+        "[rocks_lookup_bitmap_once]",
+        "[rocks_lookup_cancel]",
+        "[rocks_base]",
+        "[rocks_base_admission]",
+        "[rocks_base_directory_proof]",
+        "[rocks_original_primary_schema]",
+        "[rocks_original_primary_locator]",
+        "[rocks_delta_partial]",
+        "[rocks_delta_read_resources]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_original_maintenance_abort]",
+        "[rocks_reclamation]",
+        "[rocks_drop]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 1,
+      "log_sha256": "d54205cfd3fee26e1f7ce5128c4532cd593b54d3bfcaf3e62acc940c1cd34a8c",
+      "summary": "ran tests: 80 passed, 3 failed, 0 skipped in 50s",
+      "source_stage": "earlier source/test stage; not added to the final run"
+    },
+    "c4-early-page-target-fix": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_projection_sql]",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "54c64e82772f965941bcc23f1abf5727fda579a0e06d7294def4d3f52ba43492",
+      "summary": "ran tests: 7 passed, 0 skipped in 13s",
+      "source_stage": "earlier source/test stage; not added to the final run"
+    },
+    "c4-early-page-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_retention]",
+        "[rocks_scan_cursor_late]",
+        "[rocks_scan_cursor_private]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_sql_scan]",
+        "[rocks_maintenance_abort]",
+        "[rocks_drop_reclamation]",
+        "[rocks_reclamation_tablet_proof]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "fcfbb9b984a0bbaa1c466a2102ad2eed704e2cdc0b09b62a3fdc0c1800786527",
+      "summary": "ran tests: 25 passed, 0 skipped in 16s",
+      "source_stage": "final source"
+    }
+  },
+  "red_details": {
+    "c4-page-cache-red": "Ordinary 256 != 1 decoded Delta pages; staged late 32 != 1. The final added test covers ordinary and staged EARLY caches; it does not claim the late reproduction is fixed.",
+    "c4-early-page-focused": "Empty bitmap called tryGrow(0), which the original reservation rejects; fixed without changing the original reservation primitive.",
+    "c4-early-page-adjacent": "80 passed / 3 failed: pruned SQL scan plus dml and rowgroups UPDATE/DELETE rejected target metadata. Whole-page native metadata capacity was incorrectly half the admitted page workspace. Fixed in the full-page branch, retaining per-output target limits."
+  },
+  "verification": [
+    "Final source: 25 passed, 0 skipped, 16 seconds, including packed deletion slicing and native get_read_bytes == 0 on the next early candidate from the same page.",
+    "Ordinary 256 output batches and staged early 32 candidates each decode the immutable Delta once; late reads are zero when the output column was early.",
+    "Existing 65536-row / 4096 default batch and 8 MiB zero-column controls retained at actual scale.",
+    "Existing token, owner, private view, retained-output backpressure, bad late page, native SQL and wide/variable row-target budgets retained.",
+    "The earlier 80/3 adjacent run covers the other shared Base/Delta/lookup/bitmap/transaction/maintenance consumers; its stage is explicitly distinct. The final targeted run checks the changed full-page metadata branch and previously omitted exact maintenance-abort/DROP/reclamation tags."
+  ],
+  "builds": {
+    "c4-page-cache-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 17.221071500098333,
+      "log_sha256": "b961f735327b2b8e967ac6327976f7eda627b5c25e108a50a3ae61a2e1c773df"
+    },
+    "c4-early-page-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 30.24731280002743,
+      "log_sha256": "5fc38f71f2787cd4136941826ba9c6e4f6118008cca44203890cd4dbbcf782ec"
+    },
+    "c4-early-page-empty-bitmap-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 16.954279999947175,
+      "log_sha256": "b3419488a6d8dea54b858f46b1e9f0b0097deaac0360c52332d51e2b87af92d7"
+    },
+    "c4-early-page-final-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 22.098704000003636,
+      "log_sha256": "cf8f518625613eef657acd35f2de5c8ed4cad394d5b9bbfb1561c0912b8a7fbb"
+    },
+    "c4-early-page-target-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 16.760823499877006,
+      "log_sha256": "b3419488a6d8dea54b858f46b1e9f0b0097deaac0360c52332d51e2b87af92d7"
+    },
+    "c4-early-page-counter-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 16.57251579989679,
+      "log_sha256": "b961f735327b2b8e967ac6327976f7eda627b5c25e108a50a3ae61a2e1c773df"
+    }
+  },
+  "binaries_sha256": {
+    "duckdb.exe": "196cb53f0d391ab10a65e6db6efdc1f40289f94d8223c167b4bae0d981439a41",
+    "extension/rocksdb/rocksdb.duckdb_extension": "feb7da7403bc1da5fe80fd7c86aa8a38550030ca424676597f75533af0d508ab",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "1c4a167320d5e542b7d300d4b42c10a7d69dc78cd9dbe0bd4144ce904a997977"
+  },
+  "dependencies": {
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "internal_header_dependency_present": true,
+      "object_sha256": "bb7a7d3b34ec4c7653b750cce5e07a46e9aec0c949c64a084cfca86f87de0274",
+      "mtime_utc": "2026-12-09T17:17:31.793555+00:00"
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_data.cpp.obj": {
+      "internal_header_dependency_present": true,
+      "object_sha256": "373dc53d516af4d379b614774dbd33050a1fc4a38739da048f3f0fe5025841c9",
+      "mtime_utc": "2026-12-09T17:15:13.632051+00:00"
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/bitmap_store.cpp.obj": {
+      "internal_header_dependency_present": true,
+      "object_sha256": "e554f9c8f9df53a71976c2cf0eded3fb043031ab1778891e3d461fbb02f80b43",
+      "mtime_utc": "2026-12-09T17:12:00.515224+00:00"
+    }
+  },
+  "pending": [
+    "Retained late Base/Delta source overlay, lazy decoding, and original one-time eviction/retry under slice pressure. The observed late 32-decode reproduction is still open.",
+    "Original predicate/allow_pruning/collect_metrics, synopsis and scanning mode cost selection.",
+    "Complete C5/C6 tasks, snapshot accumulated metadata cache boundary and remaining C1-C8 audit; no stage/goal completion claim."
+  ],
+  "integration": {
+    "product_commit": "337c456fef4d8bc6104cde14f03070138e8fc6a1",
+    "reviewed_remote": [
+      "4edb0bcc9dbe41a122fb6288fe1d33a01e06db32",
+      "85aa17552b1"
+    ],
+    "merge_commit": "213ebc5a1db0b18bf4ec626f4d5786bfc839a355",
+    "review": "CTE producer order requirement reoptimization and selected-producer identity checks, three public CBO headers, optimizer tests and docs. No storage/policy overlap. No claim that remote optimizer C++ tests ran in this minimal storage build.",
+    "storage_and_test_tree_unchanged": true,
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 75.99472269997932,
+      "log_sha256": "cb58cc791bb7ce171509b8c82ece661d31b9c122616afa458fa10bff40e0e90f"
+    },
+    "test": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "summary": "11 passed, 0 skipped, 14 seconds",
+      "log_sha256": "2fa4f620e67c7f2eb7a961a4f3a90f4157583975b5d610f5a1b0f1e6de84c98e"
+    },
+    "binaries_sha256": {
+      "duckdb.exe": "a3cd56ce27874015f4e2d183a3b5650c6f3b0e7b195dfcb7a25a7d93a15b0ee3",
+      "extension/rocksdb/rocksdb.duckdb_extension": "69b7ef9a64422deb18ec804b43deacad1fb0a64b99606385874bec0ed1c594f5",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "8089ec6e5313c6fc458571e26b12ef8deffbcfe4e5d64586a3251e8094d5f454"
+    },
+    "counts": "Final pre-merge 25 and post-merge 11 are separate overlapping runs, never summed."
+  }
+}

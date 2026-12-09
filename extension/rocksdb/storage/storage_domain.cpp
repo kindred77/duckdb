@@ -441,6 +441,12 @@ CursorCharge ReserveCursor(const std::shared_ptr<migration::WorkspaceLimit> &wor
 } // namespace
 
 struct ColumnScanCursor::State {
+	struct Page {
+		StorageReadBatch batch;
+		vector<uint32_t> ordinals;
+		idx_t first, count, offset = 0;
+		uint32_t ordinal;
+	};
 	enum class Mode { UNSET, ORDINARY, STAGED };
 	struct Candidate {
 		StorageReadBatch batch;
@@ -465,6 +471,11 @@ struct ColumnScanCursor::State {
 	void Fail() {
 		failure = std::current_exception();
 		pending.reset();
+		page.reset();
+		page_ordinals_charge.reset();
+		deleted.reset();
+		group_metadata.reset();
+		group_charge.reset();
 		group.reset();
 	}
 	std::optional<RowGroupId> NextGroup() {
@@ -517,6 +528,9 @@ struct ColumnScanCursor::State {
 		}
 		while (!group || first == group->row_count) {
 			Check();
+			deleted.reset();
+			group_metadata.reset();
+			group_charge.reset();
 			group.reset();
 			auto id = NextGroup();
 			if (!id) {
@@ -526,12 +540,25 @@ struct ColumnScanCursor::State {
 			group = snapshot.RowGroup(table, tablet, *id);
 			after_group = *id;
 			first = 0;
+			const auto limit = options.max_workspace_bytes;
+			const auto descriptor_bytes = Add(40, group->pages.size() * 20, limit);
+			Require(descriptor_bytes <= limit / 16 && group->row_count <= limit / 64, "Scan group exceeds workspace");
+			const auto bound = Add(Add(65536, descriptor_bytes * 16, limit), group->row_count * 64, limit);
+			group_charge = ReserveCursor(workspace, bound);
+			auto &core = *snapshot.state->core;
+			group_metadata = make_uniq<Reservation>(core.domain->manager, core.domain->options.max_metadata_bytes);
+			deleted.emplace(ReadDeleted(core, snapshot.state->overlay.get(), table, tablet, *group, *group_metadata,
+			                            true, nullptr, [&](idx_t bytes) {
+				                            Require(bytes <= limit / 16 &&
+				                                        (!bytes || group_charge->tryGrow(bytes * 16, {}).isOk()),
+				                                    "Scan bitmap exceeds workspace");
+			                            }));
 		}
 		return true;
 	}
 	StorageReadBatch Read(const StorageRowGroupInfo &source, idx_t begin, idx_t count, const vector<uint32_t> &columns,
 	                      bool targets, std::optional<std::span<const uint32_t>> selection = std::nullopt,
-	                      optional_ptr<vector<uint32_t>> ordinals = nullptr) {
+	                      bool full_page = false) {
 		Check();
 		auto &core = *snapshot.state->core;
 		const auto schema = snapshot.Table(table);
@@ -547,11 +574,9 @@ struct ColumnScanCursor::State {
 		StorageReadBatch result;
 		result.state = std::make_shared<StorageReadBatch::State>();
 		result.state->metadata = make_uniq<Reservation>(
-		    core.domain->manager, MinValue<idx_t>(core.domain->options.max_metadata_bytes, work / 2));
+		    core.domain->manager,
+		    full_page ? work : MinValue<idx_t>(core.domain->options.max_metadata_bytes, work / 2));
 		auto &metadata = *result.state->metadata;
-		if (ordinals) {
-			metadata.Take(count * sizeof(uint32_t) * 2);
-		}
 		auto delta = [&](idx_t bytes, idx_t rows) {
 			Check();
 			const auto growth = Add(rows * 512, bytes * 20, options.max_workspace_bytes);
@@ -561,7 +586,7 @@ struct ColumnScanCursor::State {
 			}
 		};
 		ReadData(core, snapshot.state->overlay.get(), schema, tablet, source, begin, count, columns, targets, result,
-		         metadata, false, selection, delta, selection.has_value(), ordinals, true);
+		         metadata, false, selection, delta, selection.has_value(), true);
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
@@ -586,51 +611,117 @@ struct ColumnScanCursor::State {
 	}
 	std::optional<StorageReadBatch> Step(const vector<uint32_t> &columns, bool targets,
 	                                     optional_ptr<vector<uint32_t>> ordinals) {
-		while (Advance()) {
-			const auto page = std::find_if(group->pages.begin(), group->pages.end(), [&](const StoragePageEntry &page) {
-				return page.column_id == 0 && first >= page.first_row_ordinal &&
-				       first - page.first_row_ordinal < page.row_count;
-			});
-			Require(page != group->pages.end(), "Scan range has no original primary page");
+		for (;;) {
+			Check();
+			if (page && page->offset == page->batch.data.size()) {
+				first = page->first + page->count;
+				page.reset();
+				page_ordinals_charge.reset();
+			}
+			if (!page) {
+				if (!Advance()) {
+					return std::nullopt;
+				}
+				const auto entry =
+				    std::find_if(group->pages.begin(), group->pages.end(), [&](const StoragePageEntry &p) {
+					    return p.column_id == 0 && p.first_row_ordinal == first;
+				    });
+				Require(entry != group->pages.end(), "Scan range has no original primary page");
+				auto loaded = make_uniq<Page>();
+				loaded->first = entry->first_row_ordinal;
+				loaded->count = entry->row_count;
+				loaded->ordinal = entry->page_ordinal;
+				auto ordinal_charge = ReserveCursor(workspace, (entry->row_count + 1ull) * sizeof(uint32_t) * 2);
+				auto visible = deleted->SelectVisible(entry->first_row_ordinal, entry->row_count);
+				Require(visible.ok(), "Invalid scan page visibility");
+				loaded->ordinals.assign(visible.value().begin(), visible.value().end());
+				for (auto &row : loaded->ordinals) {
+					row += entry->first_row_ordinal;
+				}
+				// A cardinality-only page still verifies Base coverage without reading a hidden PK payload.
+				const std::span<const uint32_t> selected = columns.empty() && !targets
+				                                               ? std::span<const uint32_t> {}
+				                                               : std::span<const uint32_t>(loaded->ordinals);
+				loaded->batch = Read(*group, loaded->first, loaded->count, columns, targets, selected, true);
+				if (columns.empty() && !targets) {
+					loaded->batch.data.SetChildCardinality(loaded->ordinals.size());
+				}
+				// Ordinals belong to the cursor page; returned candidates copy their admitted slice.
+				page_ordinals_charge = std::move(ordinal_charge);
+				page = std::move(loaded);
+				if (!page->batch.data.size()) {
+					continue;
+				}
+			}
 			const auto &domain_options = snapshot.state->core->domain->options;
 			const auto schema = snapshot.Table(table);
 			const auto width = ReadMetadataBytesPerRow(domain_options, schema.definition, columns, targets) +
 			                   (ordinals ? sizeof(uint32_t) * 2 : 0);
 			const auto capacity = domain_options.max_metadata_bytes / width;
 			Require(capacity > 0, "Scan has no native metadata row capacity");
-			auto count = MinValue<idx_t>(batch_rows,
-			                             MinValue<idx_t>(capacity, page->first_row_ordinal + page->row_count - first));
-			StorageReadBatch batch;
-			while (true) {
-				try {
-					batch = Read(*group, first, count, columns, targets, std::nullopt, ordinals);
-					break;
-				} catch (const StorageReadCapacityException &capacity) {
-					if (!capacity.rows || capacity.rows >= count) {
-						throw;
+			auto count = MinValue<idx_t>(batch_rows, MinValue<idx_t>(capacity, page->batch.data.size() - page->offset));
+			idx_t target_bytes = 0;
+			if (targets) {
+				idx_t safe = 0;
+				for (; safe < count; ++safe) {
+					const auto bytes =
+					    Add(width,
+					        Add(sizeof(string),
+					            page->batch.targets[page->offset + safe].identity.encoded_primary_key.size(),
+					            domain_options.max_metadata_bytes),
+					        domain_options.max_metadata_bytes);
+					if (bytes > domain_options.max_metadata_bytes - target_bytes) {
+						break;
 					}
-					count = capacity.rows;
+					target_bytes += bytes;
 				}
+				Require(safe > 0, "Scan target has no native metadata row capacity");
+				count = safe;
 			}
-			last_first = first;
-			last_count = count;
-			last_page = page->page_ordinal;
-			first += count;
-			if (batch.data.size()) {
-				return batch;
+			const auto projected =
+			    columns.size() -
+			    idx_t(std::find(columns.begin(), columns.end(), schema.definition.primary_key_column) != columns.end());
+			const auto bound =
+			    Add(65536, Add((count + 1) * (projected + 1) * 16, target_bytes, options.max_workspace_bytes),
+			        options.max_workspace_bytes);
+			StorageReadBatch result;
+			result.state = std::make_shared<StorageReadBatch::State>();
+			result.state->owner = ReserveCursor(workspace, bound);
+			result.state->parent = page->batch.state;
+			result.data.InitializeEmpty(page->batch.data.GetTypes());
+			result.data.Reference(page->batch.data);
+			result.data.Slice(page->offset, count);
+			if (targets) {
+				result.state->metadata = make_uniq<Reservation>(snapshot.state->core->domain->manager, target_bytes);
+				result.targets.insert(result.targets.end(), page->batch.targets.begin() + page->offset,
+				                      page->batch.targets.begin() + page->offset + count);
 			}
 			if (ordinals) {
-				ordinals->clear();
+				ordinals->assign(page->ordinals.begin() + page->offset, page->ordinals.begin() + page->offset + count);
 			}
+			if (!page->offset) {
+				result.metrics = page->batch.metrics;
+			}
+			for (auto &column : result.data.data) {
+				result.Pin(column);
+			}
+			last_first = page->first;
+			last_count = page->count;
+			last_page = page->ordinal;
+			Check();
+			page->offset += count;
+			return result;
 		}
-		return std::nullopt;
 	}
 	StorageSnapshot snapshot;
 	TableId table;
 	TabletId tablet;
 	ReadRequestOptions options;
 	std::shared_ptr<migration::WorkspaceLimit> workspace;
-	CursorCharge control;
+	CursorCharge control, group_charge, page_ordinals_charge;
+	unique_ptr<Reservation> group_metadata;
+	std::optional<migration::DeleteBitmap> deleted;
+	unique_ptr<Page> page;
 	vector<uint32_t> output_columns, early_columns, projection;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
 	uint32_t last_page = 0;
