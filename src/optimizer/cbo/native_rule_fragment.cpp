@@ -1,6 +1,8 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -33,6 +35,9 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		rebind(op.Cast<LogicalProjection>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_CTE_REF:
+		rebind(op.Cast<LogicalCTERef>().table_index);
 		break;
 	case LogicalOperatorType::LOGICAL_GET:
 		rebind(op.Cast<LogicalGet>().table_index);
@@ -78,7 +83,7 @@ bool OwnsFragmentOutputs(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
 	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	       type == LogicalOperatorType::LOGICAL_INTERSECT || type == LogicalOperatorType::LOGICAL_GET ||
-	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 } // namespace
 
@@ -250,6 +255,20 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	}
 	auto node = snapshot.CopyOperatorWithoutChildren();
 	CheckCurrent();
+	TableIndex original_cte;
+	if (mandatory && node->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		auto &cte = node->Cast<LogicalMaterializedCTE>();
+		original_cte = cte.table_index;
+		cte.table_index = binder.GenerateTableIndex();
+		cte.filter_dependency.reset();
+	} else if (mandatory && node->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto &ref = node->Cast<LogicalCTERef>();
+		auto producer = cte_instances.find(ref.cte_index);
+		if (producer == cte_instances.end()) {
+			throw InternalException("Native fragment CTE consumer has no visible producer");
+		}
+		ref.cte_index = producer->second;
+	}
 	const bool positional_inputs = node->type == LogicalOperatorType::LOGICAL_UNION ||
 	                               node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	                               node->type == LogicalOperatorType::LOGICAL_INTERSECT;
@@ -262,7 +281,16 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (binding.children[i].group != child_groups[i]) {
 			throw InternalException("Native fragment child group does not match its expression");
 		}
+		if (original_cte.IsValid() && i == 1) {
+			auto inserted = cte_instances.emplace(original_cte, node->Cast<LogicalMaterializedCTE>().table_index);
+			if (!inserted.second) {
+				throw InternalException("Native fragment has ambiguous CTE producer identity");
+			}
+		}
 		auto child = CopyNode(binding.children[i], depth + 1, nodes);
+		if (original_cte.IsValid() && i == 1) {
+			cte_instances.erase(original_cte);
+		}
 		auto actual = child.plan->GetColumnBindings();
 		auto &original = snapshot.GetChildOutputBindings()[i];
 		if (original.size() != child.output_positions.size()) {
@@ -278,7 +306,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 				throw InternalException("Native fragment child output type or position changed");
 			}
 		}
-		if (restore_input_layout && (!preserves_order || actual.size() != original.size())) {
+		if ((restore_input_layout || (original_cte.IsValid() && i == 0)) &&
+		    (!preserves_order || actual.size() != original.size())) {
 			if (++nodes > maximum_nodes) {
 				throw InvalidInputException("Native rule fragment layout node limit exceeded");
 			}

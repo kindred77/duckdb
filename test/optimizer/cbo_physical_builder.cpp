@@ -3,6 +3,9 @@
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/cbo/search_scheduler.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -465,4 +468,166 @@ TEST_CASE("CBO fixed CTE producers evaluate side effects once per row and per ex
 	}
 	config.get_result_collector = nullptr;
 	CHECK(collections == 3);
+}
+
+TEST_CASE("CBO CTE extraction isolates producer and consumer identities across fixed executions",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_extraction]") {
+	const auto implementation =
+	    GENERATE(NativePhysicalImplementation::HASH_JOIN, NativePhysicalImplementation::NESTED_LOOP_JOIN);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cb_extract_cte(k INTEGER,v INTEGER); "
+	                          "INSERT INTO cb_extract_cte VALUES(1,10),(1,20),(2,NULL),(NULL,40)"));
+	const string sql = "WITH a AS MATERIALIZED (SELECT k,v FROM cb_extract_cte), "
+	                   "b AS MATERIALIZED (SELECT k,v FROM a) "
+	                   "SELECT a.k,a.v,b.v FROM a JOIN b ON a.k=b.k ORDER BY a.k,a.v,b.v";
+	auto expected = con.Query("SELECT * FROM (VALUES (1,10,10),(1,10,20),(1,20,10),(1,20,20),"
+	                          "(2,NULL,NULL)) t(k,v,w) ORDER BY k,v,w");
+	REQUIRE_NO_FAIL(*expected);
+	for (idx_t extraction = 0; extraction < 2; extraction++) {
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		optional_ptr<PhysicalOperator> selected;
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			vector<TableIndex> original_ids;
+			std::function<void(LogicalOperator &)> original = [&](LogicalOperator &op) {
+				if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+					original_ids.push_back(op.Cast<LogicalMaterializedCTE>().table_index);
+				} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+					original_ids.push_back(op.Cast<LogicalCTERef>().table_index);
+				}
+				for (auto &child : op.children) {
+					original(*child);
+				}
+			};
+			original(*planner.plan);
+			REQUIRE(original_ids.size() == 5);
+			auto source_cte = FindLogicalType(*planner.plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+			REQUIRE(source_cte);
+			source_cte->Cast<LogicalMaterializedCTE>().filter_dependency =
+			    make_uniq<CTEFilterDependency>(original_ids[2], original_ids[3]);
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			auto version = memo.GetVersion();
+			SearchBudget budget(*con.context, 0);
+			vector<TableIndex> exported_ids;
+			for (idx_t copy = 0; copy < 2; copy++) {
+				auto logical = memo.ExtractLogicalPlan(root, *planner.binder, budget);
+				vector<TableIndex> visible;
+				std::function<void(LogicalOperator &)> inspect = [&](LogicalOperator &op) {
+					if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+						auto &cte = op.Cast<LogicalMaterializedCTE>();
+						exported_ids.push_back(cte.table_index);
+						CHECK_FALSE(cte.filter_dependency);
+						inspect(*op.children[0]);
+						visible.push_back(cte.table_index);
+						inspect(*op.children[1]);
+						visible.pop_back();
+						return;
+					}
+					if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+						auto &ref = op.Cast<LogicalCTERef>();
+						exported_ids.push_back(ref.table_index);
+						CHECK(std::find(visible.begin(), visible.end(), ref.cte_index) != visible.end());
+					}
+					for (auto &child : op.children) {
+						inspect(*child);
+					}
+				};
+				inspect(*logical);
+				for (auto id : exported_ids) {
+					CHECK(std::find(original_ids.begin(), original_ids.end(), id) == original_ids.end());
+					CHECK(std::count(exported_ids.begin(), exported_ids.end(), id) == 1);
+				}
+				auto retained = memo.CopyRepresentativePlan(root);
+				auto retained_cte = FindLogicalType(*retained, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+				auto &dependency = retained_cte->Cast<LogicalMaterializedCTE>().filter_dependency;
+				REQUIRE(dependency);
+				CHECK(dependency->row_scan == original_ids[2]);
+				CHECK(dependency->domain_scan == original_ids[3]);
+				auto expected_ids = original_ids;
+				original_ids.clear();
+				original(*retained);
+				CHECK(original_ids == expected_ids);
+				CHECK(memo.GetVersion() == version);
+				CHECK(budget.GetConsumedWork() == 0);
+				if (copy == 1) {
+					vector<NativePhysicalPlanRecipe> recipes;
+					CollectPhysicalRecipes(*logical, recipes, implementation);
+					auto &owner =
+					    *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+					owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes);
+					owner.names = planner.names;
+					owner.types = planner.types;
+					owner.properties = planner.properties;
+					selected = owner.physical_plan->Root();
+				}
+			}
+		}
+		con.Commit();
+		idx_t collections = 0;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			collections++;
+			REQUIRE(&data.physical_plan->Root() == selected.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 3; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == 5);
+			CHECK(result->GetTypes() == expected->GetTypes());
+			for (idx_t row = 0; row < 5; row++) {
+				for (idx_t col = 0; col < 3; col++) {
+					CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+					                             expected->Collection().GetValue(col, row)));
+				}
+			}
+		}
+		config.get_result_collector = nullptr;
+		CHECK(collections == 3);
+	}
+}
+
+TEST_CASE("CBO CTE extraction restores a selected producer permutation before consumer binding",
+          "[cbo][cbo_physical_builder][cbo_a54_cte_extraction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("WITH a AS MATERIALIZED (SELECT 7::INTEGER k,'z'::VARCHAR v) SELECT k,v FROM a");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto cte_expression = memo.GetRepresentativeExpressionId(root);
+	REQUIRE(memo.GetOperatorSnapshot(cte_expression).GetOperator().type ==
+	        LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	auto producer = memo.GetChildGroups(cte_expression)[0];
+	auto consumer = memo.GetChildGroups(cte_expression)[1];
+	Parser reverse_parser(*con.context);
+	reverse_parser.ParseQuery("SELECT 'z'::VARCHAR v,7::INTEGER k");
+	Planner reverse_planner(*con.context);
+	reverse_planner.CreatePlan(std::move(reverse_parser.statements[0]));
+	auto reverse = memo.InsertLogicalPlan(std::move(reverse_planner.plan));
+	auto reverse_expression = memo.GetRepresentativeExpressionId(reverse);
+	memo.MergeGroups(producer, reverse, {1, 0});
+	SearchBudget budget(*con.context, 0);
+	auto logical = NativeRuleFragment::ExtractLogicalPlan(
+	    memo, root,
+	    [&](GroupId group) { return group == memo.ResolveGroup(producer) ? reverse_expression : GroupExpressionId(); },
+	    budget, *planner.binder);
+	auto cte = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	REQUIRE(cte);
+	CHECK(cte->children[0]->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::VARCHAR});
+	vector<NativePhysicalPlanRecipe> recipes;
+	CollectPhysicalRecipes(*logical, recipes, NativePhysicalImplementation::HASH_JOIN);
+	REQUIRE_NOTHROW(NativePhysicalPlanBuilder::Plan(*con.context, std::move(logical), recipes));
+	REQUIRE_THROWS(memo.ExtractLogicalPlan(consumer, *planner.binder, budget));
+	con.Rollback();
 }
