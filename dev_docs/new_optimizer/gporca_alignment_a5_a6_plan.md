@@ -143,6 +143,8 @@ CTE 顺序回推与实际重优化 Job 切片已验证：[说明](gporca_alignme
 
 CTE 选定参数与构造交接切片已验证：[说明](gporca_alignment_a5_4_cte_parameters.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_parameters_v1/result.json)。最终定价配方携不可变线程/保序/schema/物化策略及已知 producer 源声明，提取后构造按原生服务核对；缺少或夹带参数拒绝，配置/schema/策略变化在依赖回调前拒绝。保持原生自适应三种模式，各固定根重复三次、完整结果及 working table 行数一致；覆盖 nocase 与源声明变化。定向 15 项、相邻 218 项通过，0 跳过、29 秒（计数重叠）。模式对应的成本/资源准入、重扫/物化所有权、未知统计和实际取消/关闭仍未完成，主入口继续关闭，Task 6 开放。
 
+CTE 基础生命周期切片已验证：[说明](gporca_alignment_a5_4_cte_lifecycle.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_lifecycle_v1/result.json)。测试既有原生实现，未修改生产逻辑：三模式、查询线程 1/2、零/正常预算与两种故障共 24 组合，48 次实际中断/异常；另 6 组合验证 12 次单线程执行中 Close。随后 60 次同图完整恢复执行，核对 NULL/非空字符串、源释放、consumer 注册及物化人口，销毁预备图后 buffer 回基线。最终 CTE 联动 17 项通过、0 跳过、8 秒。该项不代表阻塞 exchange、并发关闭、重绑定或严格资源准入全范围闭合；完整模式成本/资源及其余 Task 6 保持开放。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

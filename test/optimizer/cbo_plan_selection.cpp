@@ -1,3 +1,10 @@
+#include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -1793,4 +1800,311 @@ TEST_CASE("CBO fixed CTE graphs preserve all native adaptive fanout modes across
 	}
 	config.get_result_collector = nullptr;
 	CHECK(collections == 3);
+}
+
+namespace {
+struct CTELifecycleSource {
+	static constexpr idx_t ROWS = 200000;
+	enum class Fault : uint8_t { NONE, INTERRUPT, CONVERSION };
+	struct Control {
+		atomic<idx_t> active {0};
+		atomic<idx_t> initialized {0};
+		atomic<idx_t> emitted {0};
+		atomic<idx_t> memory_at_fault {0};
+		atomic<Fault> fault {Fault::NONE};
+	};
+	struct Info : TableFunctionInfo {
+		explicit Info(shared_ptr<Control> control_p) : control(std::move(control_p)) {
+		}
+		shared_ptr<Control> control;
+	};
+	struct Data : TableFunctionData {
+		explicit Data(shared_ptr<Control> control_p) : control(std::move(control_p)) {
+		}
+		shared_ptr<Control> control;
+		unique_ptr<FunctionData> Copy() const override {
+			return make_uniq<Data>(control);
+		}
+		bool Equals(const FunctionData &other) const override {
+			return control == other.Cast<Data>().control;
+		}
+	};
+	struct State : GlobalTableFunctionState {
+		explicit State(shared_ptr<Control> control_p) : control(std::move(control_p)) {
+			control->active++;
+			control->initialized++;
+			control->emitted = 0;
+			control->memory_at_fault = 0;
+		}
+		~State() override {
+			control->active--;
+		}
+		shared_ptr<Control> control;
+		idx_t offset = 0;
+	};
+	static unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &types,
+	                                     vector<Identifier> &names) {
+		types = {LogicalType::BIGINT, LogicalType::VARCHAR};
+		names = {"i", "s"};
+		return make_uniq<Data>(input.info->Cast<Info>().control);
+	}
+	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &, TableFunctionInitInput &input) {
+		return make_uniq<State>(input.bind_data->Cast<Data>().control);
+	}
+	static void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+		auto &state = input.global_state->Cast<State>();
+		if (state.offset >= 3 * STANDARD_VECTOR_SIZE) {
+			auto fault = state.control->fault.load();
+			if (fault != Fault::NONE) {
+				state.control->memory_at_fault = BufferManager::GetBufferManager(context).GetUsedMemory();
+				if (fault == Fault::INTERRUPT) {
+					context.Interrupt();
+					context.InterruptCheck();
+				}
+				throw ConversionException("CTE lifecycle source failure");
+			}
+		}
+		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, ROWS - state.offset);
+		{
+			auto integers = FlatVector::Writer<int64_t>(output.data[0], count);
+			auto strings = FlatVector::Writer<string_t>(output.data[1], count);
+			for (idx_t row = 0; row < count; row++) {
+				auto i = state.offset + row;
+				integers.WriteValue(int64_t(i));
+				if (i % 17 == 0) {
+					strings.WriteNull();
+				} else {
+					strings.WriteValue(string_t(string(64, char('a' + i % 26))));
+				}
+			}
+		}
+		state.offset += count;
+		state.control->emitted = state.offset;
+		output.SetChildCardinality(count);
+	}
+	static shared_ptr<Control> Register(Connection &con) {
+		auto control = make_shared_ptr<Control>();
+		con.BeginTransaction();
+		TableFunction function("cbo_cte_lifecycle_source", {}, Scan, Bind);
+		function.init_global = Init;
+		function.function_info = make_shared_ptr<Info>(control);
+		function.cardinality = [](ClientContext &, const FunctionData *) {
+			return make_uniq<NodeStatistics>(ROWS);
+		};
+		CreateTableFunctionInfo info(function);
+		Catalog::GetSystemCatalog(*con.context).CreateTableFunction(*con.context, info);
+		con.Commit();
+		return control;
+	}
+};
+
+struct CTELifecyclePlan {
+	unique_ptr<PreparedStatement> prepared;
+	optional_ptr<PhysicalOperator> root;
+};
+
+string CTELifecycleQuery(CTEExecutionMode mode) {
+	const string body = "WITH q AS MATERIALIZED (SELECT i,s FROM cbo_cte_lifecycle_source()) ";
+	if (mode == CTEExecutionMode::STREAMING_FANOUT) {
+		return body + "SELECT sum(i) n,sum(length(s)) bytes FROM q";
+	}
+	const string sorted = "(SELECT i,s FROM q ORDER BY i LIMIT 2)";
+	if (mode == CTEExecutionMode::MATERIALIZED) {
+		return body + "SELECT a.i,a.s,b.i,b.s FROM " + sorted + " a," + sorted + " b ORDER BY a.i,b.i";
+	}
+	return body + "SELECT a.n,b.i,b.s FROM (SELECT sum(i) n FROM q) a," + sorted + " b ORDER BY b.i";
+}
+
+unique_ptr<QueryResult> CTELifecycleExpected(Connection &con, CTEExecutionMode mode) {
+	const auto rows = CTELifecycleSource::ROWS;
+	const auto sum = std::to_string(rows * (rows - 1) / 2) + "::HUGEINT";
+	if (mode == CTEExecutionMode::STREAMING_FANOUT) {
+		const auto bytes = std::to_string(64 * (rows - (rows + 16) / 17)) + "::HUGEINT";
+		return con.Query("SELECT " + sum + " n," + bytes + " bytes");
+	}
+	if (mode == CTEExecutionMode::MATERIALIZED) {
+		return con.Query("SELECT a.i,a.s,b.i,b.s FROM (VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) a(i,s),"
+		                 "(VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) b(i,s) ORDER BY a.i,b.i");
+	}
+	return con.Query("SELECT " + sum +
+	                 " n,i,s FROM (VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) t(i,s) ORDER BY i");
+}
+
+CTELifecyclePlan PrepareCTELifecyclePlan(Connection &con, CTEExecutionMode mode, idx_t quota) {
+	const auto sql = CTELifecycleQuery(mode);
+	CTELifecyclePlan result;
+	result.prepared = con.Prepare(sql);
+	REQUIRE_FALSE(result.prepared->HasError());
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, quota);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto selected = engine.Optimize(root, required);
+		REQUIRE(selected.best);
+		auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(result.prepared->GetName()));
+		owner.physical_plan =
+		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		result.root = owner.physical_plan->Root();
+		REQUIRE(result.root->type == PhysicalOperatorType::CTE);
+		if (!quota) {
+			CHECK(budget.GetConsumedWork() == 0);
+		}
+	}
+	con.Commit();
+	return result;
+}
+
+void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, PhysicalOperator &root,
+                             CTEExecutionMode mode) {
+	REQUIRE_NO_FAIL(result);
+	CHECK(result.GetTypes() == expected.GetTypes());
+	REQUIRE(result.Collection().Count() == expected.Collection().Count());
+	for (idx_t row = 0; row < expected.Collection().Count(); row++) {
+		for (idx_t col = 0; col < expected.ColumnCount(); col++) {
+			CHECK(Value::NotDistinctFrom(result.Collection().GetValue(col, row),
+			                             expected.Collection().GetValue(col, row)));
+		}
+	}
+	auto &cte = root.Cast<PhysicalCTE>();
+	CHECK(cte.pipeline_selection_state == CTEPipelineSelectionState::RESOLVED);
+	CHECK(cte.GetExecutionMode() == mode);
+	REQUIRE(cte.exchange);
+	CHECK(cte.exchange->RegisteredConsumerCount() == (mode == CTEExecutionMode::STREAMING_FANOUT ? 1 : 2));
+	CHECK(cte.exchange->GetConsumerSummary().unresolved == 0);
+	REQUIRE(cte.working_table);
+	CHECK(cte.working_table->Count() == (mode == CTEExecutionMode::STREAMING_FANOUT ? 0 : CTELifecycleSource::ROWS));
+}
+} // namespace
+
+TEST_CASE("CBO fixed CTE modes release an interrupted or failed producer and execute again",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_lifecycle]") {
+	const auto mode =
+	    GENERATE(CTEExecutionMode::STREAMING_FANOUT, CTEExecutionMode::MATERIALIZED, CTEExecutionMode::HYBRID_FANOUT);
+	const auto threads = GENERATE(1, 2);
+	const auto quota = GENERATE(0, 200000);
+	const auto fault = GENERATE(CTELifecycleSource::Fault::INTERRUPT, CTELifecycleSource::Fault::CONVERSION);
+	CAPTURE(mode, threads, quota, fault);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	auto expected = CTELifecycleExpected(con, mode);
+	REQUIRE_NO_FAIL(*expected);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	auto plan = PrepareCTELifecyclePlan(con, mode, quota);
+	CHECK(control->initialized == 0);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == plan.root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		CAPTURE(repeat);
+		control->fault = fault;
+		{
+			auto failed = plan.prepared->Execute();
+			REQUIRE(failed->HasError());
+			CHECK(
+			    failed->GetErrorObject().Type() ==
+			    (fault == CTELifecycleSource::Fault::INTERRUPT ? ExceptionType::INTERRUPT : ExceptionType::CONVERSION));
+		}
+		CHECK(control->emitted == 3 * STANDARD_VECTOR_SIZE);
+		CHECK(control->active == 0);
+		if (mode != CTEExecutionMode::STREAMING_FANOUT) {
+			CHECK(control->memory_at_fault > baseline);
+		}
+		control->fault = CTELifecycleSource::Fault::NONE;
+		{
+			auto recovered = plan.prepared->Execute();
+			CheckCTELifecycleResult(*recovered, *expected, *plan.root, mode);
+		}
+		CHECK(control->emitted == CTELifecycleSource::ROWS);
+		CHECK(control->active == 0);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 4);
+	CHECK(control->initialized == 4);
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("CBO fixed CTE modes close during producer execution and reuse the same graph",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_lifecycle]") {
+	const auto mode =
+	    GENERATE(CTEExecutionMode::STREAMING_FANOUT, CTEExecutionMode::MATERIALIZED, CTEExecutionMode::HYBRID_FANOUT);
+	const auto quota = GENERATE(0, 200000);
+	CAPTURE(mode, quota);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto control = CTELifecycleSource::Register(con);
+	auto expected = CTELifecycleExpected(con, mode);
+	REQUIRE_NO_FAIL(*expected);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	auto plan = PrepareCTELifecyclePlan(con, mode, quota);
+	CHECK(control->initialized == 0);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == plan.root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		CAPTURE(repeat);
+		{
+			auto pending = plan.prepared->Submit();
+			REQUIRE_FALSE(pending->HasError());
+			pending->Materialize();
+			bool progressed = false;
+			for (idx_t step = 0; step < 1000; step++) {
+				auto state = pending->ExecuteTask();
+				if (IsTerminal(state)) {
+					break;
+				}
+				if (control->emitted > 0 && control->emitted < CTELifecycleSource::ROWS) {
+					progressed = true;
+					break;
+				}
+			}
+			REQUIRE(progressed);
+			REQUIRE(control->active == 1);
+			CHECK(plan.root->Cast<PhysicalCTE>().GetExecutionMode() == mode);
+			pending->Close();
+			CHECK_FALSE(pending->IsOpen());
+			pending->Close();
+			CHECK(control->emitted > 0);
+			CHECK(control->emitted < CTELifecycleSource::ROWS);
+		}
+		CHECK(control->active == 0);
+		{
+			auto recovered = plan.prepared->Execute();
+			CheckCTELifecycleResult(*recovered, *expected, *plan.root, mode);
+		}
+		CHECK(control->emitted == CTELifecycleSource::ROWS);
+		CHECK(control->active == 0);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 4);
+	CHECK(control->initialized == 4);
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedMemory() == baseline);
 }
