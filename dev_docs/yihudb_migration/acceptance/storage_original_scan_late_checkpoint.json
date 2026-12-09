@@ -479,5 +479,69 @@
   "eviction_control_restored": {
     "matches_pre_reverse_source_backup": true,
     "sha256": "dadc2ffa14f7e5da2376e590814f1c0d863730479921eca01888a6a4a16a55df"
+  },
+  "integration": {
+    "product_commit": "9f65cebbea948909dc4576b641b59855e921d71d",
+    "reviewed_remote": [
+      "0e9d76a3252d66db3cff0360d5e6925a81c3ca6b",
+      "5312707ab72"
+    ],
+    "merge_commit": "bbe202f33baf1ef145417fc35ba41488abdfa279",
+    "review": "Selected CTE constructor parameter freezing and validation, two public headers, optimizer C++ tests and docs. No storage or policy overlap. This minimal storage build does not run the remote optimizer C++ tests.",
+    "storage_and_test_tree_unchanged": true,
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 80.1496319998987,
+      "log_sha256": "96022c1faf00360e86794aa78571612fd222df0efc2a62d8141e160fa70a97a8"
+    },
+    "test": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_unselected_delta]",
+        "[rocks_scan_late_budget]",
+        "[rocks_scan_late_private]",
+        "[rocks_scan_late_pages]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "summary": "13 passed, 0 skipped, 14 seconds",
+      "log_sha256": "56a28854534d10e567599bc69d53f4e90ecc3277f85ffea4cac6eec5fb5b1418"
+    },
+    "binaries_sha256": {
+      "duckdb.exe": "96d16c154891df6b45445d9dc5c05f96bfecd06475c5930db4269eadc7189d81",
+      "extension/rocksdb/rocksdb.duckdb_extension": "fcc1670f35f912ed34d35b6c90f33c9977e1feb7c08cc2b8d993e410b69fe308",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "7aa07f4e1c43477c082e1457265ba04ca2d4885d05548294b9147b77e7f1a6d4"
+    },
+    "counts": "95 adjacent, final sparse-map 21, and post-merge 13 are independent overlapping runs with explicit source stages; never summed."
   }
 }
