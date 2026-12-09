@@ -445,18 +445,25 @@ TEST_CASE("Original cursor owns a frozen private publication through later write
 }
 
 TEST_CASE("Original scan pages decode one immutable Delta once across output batches", "[rocks_scan_page_cache]") {
-	bool staged = false;
+	bool staged = false, late = false;
 	SECTION("ordinary full page") {
 	}
 	SECTION("staged early page") {
 		staged = true;
+	}
+	SECTION("staged late overlay") {
+		staged = true;
+		late = true;
 	}
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	StorageOptions options;
 	options.base.page_rows = 16;
 	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
-	                     TestCreatePath(staged ? "late-page-reuse" : "full-page-reuse"), 1, options);
+	                     TestCreatePath(late     ? "late-overlay-reuse"
+	                                    : staged ? "early-page-reuse"
+	                                             : "full-page-reuse"),
+	                     1, options);
 	const auto table = Seed(domain);
 	auto insert = domain.Begin();
 	insert->BeginStatement();
@@ -493,25 +500,29 @@ TEST_CASE("Original scan pages decode one immutable Delta once across output bat
 	auto snapshot = domain.CaptureSnapshot();
 	ScanReadPlan plan;
 	plan.output_columns = {2};
-	plan.early_columns = {2};
+	plan.early_columns = {late ? 1u : 2u};
 	plan.batch_rows = staged ? 8 : 1;
 	auto cursor = snapshot->OpenColumnScan(table, 1, plan);
-	idx_t rows_seen = 0, decoded = 0, gets = 0;
+	idx_t rows_seen = 0, decoded = 0, gets = 0, base_decoded = 0;
 	if (staged) {
 		while (auto candidate = cursor->NextCandidates()) {
 			const std::array<uint32_t, 1> selected {candidate->row_ordinals[0]};
 			auto batch = cursor->ReadSelected(candidate->token, selected);
 			REQUIRE(batch.data.GetValue(0, 0).GetValue<int64_t>() == int64_t(selected[0] + 1) * 100);
-			decoded += candidate->early.metrics.delta_decoded_pages;
-			gets += candidate->early.metrics.delta_ranges;
-			REQUIRE(batch.metrics.delta_decoded_pages == 0);
-			REQUIRE(batch.metrics.delta_ranges == 0);
+			base_decoded += late ? batch.metrics.base_decoded_pages : candidate->early.metrics.base_decoded_pages;
+			decoded += candidate->early.metrics.delta_decoded_pages + batch.metrics.delta_decoded_pages;
+			gets += candidate->early.metrics.delta_ranges + batch.metrics.delta_ranges;
+			if (!late) {
+				REQUIRE(batch.metrics.delta_decoded_pages == 0);
+				REQUIRE(batch.metrics.delta_ranges == 0);
+			}
 			++rows_seen;
 		}
 		REQUIRE(rows_seen == 32);
 	} else {
 		while (auto batch = cursor->Next()) {
 			REQUIRE(batch->data.GetValue(0, 0).GetValue<int64_t>() == int64_t(++rows_seen) * 100);
+			base_decoded += batch->metrics.base_decoded_pages;
 			decoded += batch->metrics.delta_decoded_pages;
 			gets += batch->metrics.delta_ranges;
 		}
@@ -519,4 +530,321 @@ TEST_CASE("Original scan pages decode one immutable Delta once across output bat
 	}
 	REQUIRE(decoded == 1);
 	REQUIRE(gets == 1);
+	REQUIRE(base_decoded == 16);
+}
+
+TEST_CASE("Original selected pages expose corrupted unselected Delta values", "[rocks_scan_unselected_delta]") {
+	using namespace domain_detail;
+	bool lookup = false;
+	SECTION("staged cursor") {
+	}
+	SECTION("column lookup") {
+		lookup = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath(lookup ? "lookup-unselected-delta" : "scan-unselected-delta");
+	TableId table;
+	RowGroupId group;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		auto update = domain.Begin();
+		const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		group = target.location.row_group_id;
+		update->BeginStatement();
+		DataChunk changed;
+		changed.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(changed.data[0], 1).WriteNull();
+		update->Stage(table, 1, MutationKind::UPDATE, changed, VALUE_ONLY, {&target, 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = EncodeDeltaKey({{KeyDomain::DELTA, 1, table, 1}, group, 1, 0});
+		auto bytes = core->Get(migration::ForegroundReadOptions(), key);
+		REQUIRE(bytes);
+		bytes->back() = 1; // NULL payload must be zero even when the row is not selected.
+		Check(core->db->Put(migration::ForegroundWriteOptions(true), key, *bytes));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	auto view = domain.CaptureSnapshot();
+	if (lookup) {
+		Vector keys(LogicalType::BIGINT);
+		FlatVector::Writer<int64_t>(keys, 1).WriteValue(1);
+		REQUIRE_THROWS(view->LookupColumns(table, 1, keys));
+	} else {
+		ScanReadPlan plan;
+		plan.output_columns = {2};
+		plan.early_columns = {1};
+		plan.batch_rows = 1;
+		auto cursor = view->OpenColumnScan(table, 1, plan);
+		auto candidate = cursor->NextCandidates();
+		REQUIRE(candidate);
+		REQUIRE(candidate->row_ordinals[0] == 0);
+		const std::array<uint32_t, 1> selected {0};
+		REQUIRE_THROWS(cursor->ReadSelected(candidate->token, selected));
+		REQUIRE_THROWS(cursor->NextCandidates());
+	}
+}
+
+TEST_CASE("Original late cache remains optional and evicts once to admit the next slice", "[rocks_scan_late_budget]") {
+	idx_t quota = 8 * 1024 * 1024;
+	string scenario;
+	SECTION("retain prepared sources") {
+		scenario = "retained";
+	}
+	SECTION("optional retention cannot fit") {
+		scenario = "optional";
+		quota = 4 * 1024 * 1024;
+	}
+	SECTION("retain then evict for a held candidate") {
+		scenario = "evicted";
+		quota = 4 * 1024 * 1024 + 448 * 1024;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.page_rows = 16;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("late-budget-" + scenario), 1,
+	                     options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 4096);
+	{
+		auto keys = FlatVector::Writer<int64_t>(rows.data[0], 4096);
+		auto values = FlatVector::Writer<int64_t>(rows.data[1], 4096);
+		for (int64_t id = 1; id <= 4096; ++id) {
+			keys.WriteValue(id);
+			values.WriteValue(id * 10);
+		}
+	}
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	ScanReadPlan plan;
+	plan.output_columns = {2};
+	plan.early_columns = {1};
+	plan.batch_rows = 1;
+	ReadRequestOptions request;
+	request.max_workspace_bytes = quota;
+	std::stop_source stop;
+	request.stop_token = stop.get_token();
+	auto cursor = domain.CaptureSnapshot()->OpenColumnScan(table, 1, plan, request);
+	auto first = cursor->NextCandidates();
+	REQUIRE(first);
+	const std::array<uint32_t, 1> zero {0}, one {1};
+	auto first_value = cursor->ReadSelected(first->token, zero);
+	REQUIRE(first_value.metrics.base_decoded_pages == 1);
+	REQUIRE(first_value.metrics.delta_ranges == 1);
+	// Both the candidate and copied result remain live during the next admission.
+	auto second = cursor->NextCandidates();
+	REQUIRE(second);
+	auto second_value = cursor->ReadSelected(second->token, one);
+	REQUIRE(second_value.metrics.base_decoded_pages == (scenario == "retained" ? 0 : 1));
+	REQUIRE(second_value.metrics.delta_ranges == (scenario == "retained" ? 0 : 1));
+	stop.request_stop();
+	REQUIRE_THROWS_MATCHES(cursor->NextCandidates(), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+	cursor.reset();
+	REQUIRE(first->early.data.GetValue(0, 0).GetValue<int64_t>() == 1);
+	REQUIRE(second->early.data.GetValue(0, 0).GetValue<int64_t>() == 2);
+	REQUIRE(first_value.data.GetValue(0, 0).GetValue<int64_t>() == 10);
+	REQUIRE(second_value.data.GetValue(0, 0).GetValue<int64_t>() == 20);
+}
+
+TEST_CASE("Prepared late typed sources and copied results preserve a private frozen publication",
+          "[rocks_scan_late_private]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.page_rows = 8;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("late-private-typed"), 1,
+	                     options);
+	auto create = domain.Begin();
+	create->BeginStatement();
+	const auto table = create->CreateTable({{{1, LogicalType::BIGINT, false},
+	                                         {2, LogicalType::VARCHAR, true},
+	                                         {3, LogicalType::DOUBLE, true},
+	                                         {4, LogicalType::BOOLEAN, true}},
+	                                        1,
+	                                        {1}});
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	auto writer = domain.Begin();
+	writer->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(),
+	                 {LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::DOUBLE, LogicalType::BOOLEAN}, 64);
+	{
+		auto ids = FlatVector::Writer<int64_t>(input.data[0], 64);
+		auto texts = FlatVector::Writer<string_t>(input.data[1], 64);
+		auto numbers = FlatVector::Writer<double>(input.data[2], 64);
+		auto flags = FlatVector::Writer<bool>(input.data[3], 64);
+		for (int64_t id = 1; id <= 64; ++id) {
+			ids.WriteValue(id);
+			if (id % 5 == 0) {
+				texts.WriteNull();
+			} else {
+				texts.WriteValue(string_t(string(128, 'a') + std::to_string(id)));
+			}
+			if (id % 7 == 0) {
+				numbers.WriteNull();
+			} else {
+				numbers.WriteValue(double(id) + 0.5);
+			}
+			flags.WriteValue(id % 2 != 0);
+		}
+	}
+	const std::array<uint32_t, 4> all {1, 2, 3, 4};
+	writer->Stage(table, 1, MutationKind::INSERT, input, all);
+	writer->FinishStatement();
+	const auto target = *writer->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+	const string frozen_text = string(4096, 'p') + string("\0tail", 5);
+	const std::array<uint32_t, 1> text_column {2};
+	auto update = [&](const string &text) {
+		writer->BeginStatement();
+		DataChunk changed;
+		changed.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+		FlatVector::Writer<string_t>(changed.data[0], 1).WriteValue(string_t(text));
+		writer->Stage(table, 1, MutationKind::UPDATE, changed, text_column, {&target, 1});
+		writer->FinishStatement();
+	};
+	update(frozen_text);
+	auto frozen = make_uniq<StorageSnapshot>(*writer);
+	ScanReadPlan plan;
+	plan.output_columns = {2, 1, 3, 4};
+	plan.early_columns = {1};
+	plan.batch_rows = 1;
+	auto cursor = frozen->OpenColumnScan(table, 1, plan);
+	update("later");
+	writer->Rollback();
+	writer.reset();
+	frozen.reset();
+	input.Destroy();
+	vector<StorageReadBatch> held;
+	idx_t decoded = 0, base_decoded = 0, gets = 0;
+	while (auto candidate = cursor->NextCandidates()) {
+		const std::array<uint32_t, 1> selected {candidate->row_ordinals[0]};
+		auto batch = cursor->ReadSelected(candidate->token, selected);
+		decoded += batch.metrics.delta_decoded_pages;
+		base_decoded += batch.metrics.base_decoded_pages;
+		gets += batch.metrics.delta_ranges;
+		held.push_back(std::move(batch));
+	}
+	REQUIRE(held.size() == 64);
+	REQUIRE(decoded == 1);
+	REQUIRE(base_decoded == 24);
+	REQUIRE(gets == 3);
+	cursor.reset();
+	for (idx_t row = 0; row < held.size(); ++row) {
+		const auto id = int64_t(row + 1);
+		const auto &batch = held[row].data;
+		REQUIRE(batch.GetValue(1, 0).GetValue<int64_t>() == id);
+		if (id == 2) {
+			REQUIRE(batch.GetValue(0, 0).GetValue<string>() == frozen_text);
+		} else if (id % 5 == 0) {
+			REQUIRE(batch.GetValue(0, 0).IsNull());
+		} else {
+			REQUIRE(batch.GetValue(0, 0).GetValue<string>() == string(128, 'a') + std::to_string(id));
+		}
+		if (id % 7 == 0) {
+			REQUIRE(batch.GetValue(2, 0).IsNull());
+		} else {
+			REQUIRE(batch.GetValue(2, 0).GetValue<double>() == double(id) + 0.5);
+		}
+		REQUIRE(batch.GetValue(3, 0).GetValue<bool>() == (id % 2 != 0));
+	}
+	REQUIRE_FALSE(domain.CaptureSnapshot()->OpenColumnScan(table, 1)->Next());
+}
+
+TEST_CASE("Prepared late sources reset at original logical page boundaries within one group",
+          "[rocks_scan_late_pages]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.page_rows = 8;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("late-two-logical-pages"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	for (int64_t first : {1, 17}) {
+		DataChunk rows;
+		rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 16);
+		{
+			auto ids = FlatVector::Writer<int64_t>(rows.data[0], 16);
+			auto values = FlatVector::Writer<int64_t>(rows.data[1], 16);
+			for (int64_t id = first; id < first + 16; ++id) {
+				ids.WriteValue(id);
+				values.WriteValue(id * 10);
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	}
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto update = domain.Begin();
+	vector<RowTarget> targets;
+	for (int64_t id : {1, 17}) {
+		targets.push_back(*update->Lookup(table, 1, EncodePrimaryKey(id)));
+	}
+	REQUIRE(targets[0].location.row_group_id == targets[1].location.row_group_id);
+	update->BeginStatement();
+	DataChunk changed;
+	changed.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	{
+		auto values = FlatVector::Writer<int64_t>(changed.data[0], 2);
+		values.WriteValue(1001);
+		values.WriteValue(1017);
+	}
+	update->Stage(table, 1, MutationKind::UPDATE, changed, VALUE_ONLY, targets);
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	const auto groups = view->RowGroups(table, 1);
+	REQUIRE(groups.size() == 1);
+	REQUIRE(view->RowGroup(table, 1, groups[0]).page_set_count == 2);
+	ScanReadPlan plan;
+	plan.output_columns = {2, 1};
+	plan.early_columns = {1};
+	plan.batch_rows = 4;
+	auto cursor = view->OpenColumnScan(table, 1, plan);
+	idx_t batches = 0, decoded = 0, gets = 0, base_decoded = 0;
+	vector<StorageReadBatch> held;
+	while (auto candidate = cursor->NextCandidates()) {
+		REQUIRE(candidate->token.group_id == groups[0]);
+		REQUIRE(candidate->token.page_ordinal == batches / 4);
+		const std::array<uint32_t, 2> selected {candidate->row_ordinals.front(), candidate->row_ordinals.back()};
+		auto batch = cursor->ReadSelected(candidate->token, selected);
+		decoded += batch.metrics.delta_decoded_pages;
+		gets += batch.metrics.delta_ranges;
+		base_decoded += batch.metrics.base_decoded_pages;
+		for (idx_t row = 0; row < selected.size(); ++row) {
+			const auto id = int64_t(selected[row] + 1);
+			REQUIRE(batch.data.GetValue(1, row).GetValue<int64_t>() == id);
+			REQUIRE(batch.data.GetValue(0, row).GetValue<int64_t>() == (id == 1 || id == 17 ? id + 1000 : id * 10));
+		}
+		held.push_back(std::move(batch));
+		++batches;
+	}
+	REQUIRE(batches == 8);
+	REQUIRE(decoded == 2);
+	REQUIRE(gets == 2);
+	REQUIRE(base_decoded == 4);
+	cursor.reset();
+	view.reset();
+	REQUIRE(held.front().data.GetValue(0, 0).GetValue<int64_t>() == 1001);
+	REQUIRE(held[4].data.GetValue(0, 0).GetValue<int64_t>() == 1017);
 }
