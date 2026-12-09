@@ -1,0 +1,266 @@
+{
+  "slice": "A5.1b aggregate fixed-plan statistics and native recipe preparation",
+  "base_commit": "796d30ce8b8a69a883865d5e40d6da228b8a0daf",
+  "source_changes": [
+    "Extend existing FinalizePlanCost to native aggregate implementations and reuse the single PrepareAggregateCost service for selected input metadata/groups/layout/memory.",
+    "Map full selected child statistics to original function input bindings; preserve current/baseline pair ownership.",
+    "Aggregate native program/range recipes are not deduplicated by cardinality alone. Native memory formulas and statistics estimators unchanged."
+  ],
+  "red": {
+    "fractional_selected_input": {
+      "passed": 0,
+      "failed": 1,
+      "generator_cases": 6,
+      "failed_checks": 20,
+      "cause": "Frozen integer input/group/output cost2 versus selected statistics2.5"
+    },
+    "equal_cardinality_metadata": {
+      "passed": 0,
+      "failed": 1,
+      "failed_checks": 10,
+      "cause": "Restoring old Register reuse condition alone reuses count_star and perfect hash range at equal row counts despite changed NULL/range facts.",
+      "scope": "Controlled native metadata service test, not execution with fabricated bounds."
+    }
+  },
+  "green": {
+    "tests": {
+      "aggregate_memory": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_aggregate_memory]"
+        ],
+        "passed": 4,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "fractional": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_cost]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "local_metadata": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_aggregate_metadata_local]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "metadata": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_metadata]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "partitioned_execution": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_partitioned_aggregate]"
+        ],
+        "passed": 3,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "perfect_execution": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_optimizer][cbo_perfect_aggregate]"
+        ],
+        "passed": 3,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "physical": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_physical_candidates]"
+        ],
+        "passed": 18,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "selection": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_plan_selection]"
+        ],
+        "passed": 10,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "small_memory": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/aggregate_small_memory.test"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "unary": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_plan_cost]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "window_fixed": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_window_partition_fixed]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "window_source": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_window_partition_source]"
+        ],
+        "passed": 4,
+        "skipped": 0,
+        "thermal_abort": false
+      }
+    },
+    "total_passed": 48,
+    "skipped": 0,
+    "fractional_fixed_execution": {
+      "generator_cases": 12,
+      "repeats_per_case": 2,
+      "shapes": [
+        "ungrouped",
+        "grouped",
+        "DISTINCT",
+        "VARCHAR/NULL key",
+        "nested LIST key",
+        "ordered aggregate"
+      ],
+      "optional_work_limits": [
+        0,
+        100000
+      ],
+      "oracle": "All result cells encoded and sorted; selected physical root identity asserted to prevent replanning."
+    },
+    "equal_cardinality_metadata": {
+      "implementations": [
+        "HASH_AGGREGATE",
+        "PERFECT_HASH_AGGREGATE"
+      ],
+      "selected_inputs_per_implementation": 2,
+      "checks": "NULL-dependent count/count_star program and perfect-hash min/max remain selection-specific; earlier recipe remains unchanged."
+    },
+    "build": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 46.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 54.0
+    },
+    "identity": {
+      "source_files": 66,
+      "runtime_files": 7,
+      "original_paths_preserved": 43,
+      "stable_during_final_verification": true,
+      "cpp_standard": "C++17",
+      "compile_commands_contain_fsanitize": false
+    }
+  },
+  "remaining": [
+    "Task2 SetOp DISTINCT/ALL/window materializations still pending.",
+    "Controlled differing child estimates and exhaustive candidate coverage, stats-dependent eligibility/early refusal and remaining resource/spill/cancel boundaries are not closed by this slice.",
+    "Task3 full-family/statistics audit and all later A5/A6 gates remain active; no full CBO/default/product/performance recertification."
+  ],
+  "raw_logs": "Ignored .superpowers/sdd/gporca_alignment_a5_a6_plan/a51b_* directories; no large logs committed."
+}

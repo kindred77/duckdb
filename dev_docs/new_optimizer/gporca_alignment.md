@@ -85,6 +85,8 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 已完成切片：[A5.1a](acceptance/artifacts/alignment/a5_1_unary_cost_v1/result.json)。LIMIT/TopN/UNNEST 复用现有计划定价服务，六种预算/算子组合观察到 2 与 2.5 的 RED→GREEN，定向及相邻 31 项通过。未改变原生 UNNEST 点估计，列表统计来源/倍数仍归全族审计；本结果不关闭整个 A5.1 或 A6。
 
+聚合定价切片已验证：[结果](acceptance/artifacts/alignment/a5_1_aggregate_cost_v1/result.json)。聚合复用计划定价服务，按选定 current/baseline 派生输出，按选定输入重新准备原生函数、分组数、perfect hash 范围与 hash 内存描述；相同行数下不同列统计的聚合配方不再错误复用。十二种形态/预算组合完成固定原生图的两次完整结果校验，连同元数据、资源及相邻检查共 48 项通过。集合操作、统计变化下的候选覆盖/提前拒绝及 Task 2 其余验收仍未关闭，不据此宣称整个 Aggregate 族或 A5/A6 已完成。
+
 现有 [Build 成本准备](../../src/optimizer/cbo/physical_candidate.cpp#L2119)读取 expression/group 统计，只有部分实现进入 [FinalizePlanCost/FinalizeSelectedRows](../../src/optimizer/cbo/physical_candidate.cpp#L2339)。完整 CostContext 统计已存在，不等于所有算子的成本输入已消费它。参考 `CExpressionHandle::DerivePlanStats` 与 `CCostContext::DeriveStats` 的固定子选择、成对派生及定价顺序。
 
 - [ ] 清点当前可接纳算子的冻结成本路径，逐族接入“固定子选择 → 完整 current/baseline 计划统计 → 原生成本输入/配方准备 → 定价”；保留各算子原生语义与资源模型。

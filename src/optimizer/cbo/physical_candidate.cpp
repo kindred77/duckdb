@@ -638,8 +638,10 @@ struct NativePhysicalCandidateProvider::State {
 			hash = CombineHash(hash, Hash(key.collation.c_str(), key.collation.size()));
 		}
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(order.keys.empty() ? PropertyScope::LOCAL : order.scope)));
+		// Aggregate metadata varies with selected column facts even at equal cardinality.
+		const bool reusable = !aggregate_program && group_statistics.empty();
 		auto found = recipe_index.find(hash);
-		if (found != recipe_index.end()) {
+		if (reusable && found != recipe_index.end()) {
 			for (auto id : found->second) {
 				work.Step();
 				auto &recipe = *recipes[id.index];
@@ -662,7 +664,9 @@ struct NativePhysicalCandidateProvider::State {
 		                                                                            std::move(group_statistics),
 		                                                                            {},
 		                                                                            std::move(aggregate_program)}));
-		recipe_index[hash].push_back(id);
+		if (reusable) {
+			recipe_index[hash].push_back(id);
+		}
 		return id;
 	}
 
@@ -896,12 +900,29 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	bool PreparePerfectHashAggregate(const NativeOperatorSnapshot &snapshot, LogicalAggregate &aggregate, GroupId child,
-	                                 NativeCandidateWork &work, CostInput &cost,
-	                                 vector<shared_ptr<const BaseStatistics>> &group_statistics) {
+	NativeStatisticsView FunctionInputStatistics(GroupExpressionId expression, NativeCandidateWork &work,
+	                                             optional_ptr<const CostContext> selected_input) {
+		const auto child = memo.GetChildGroups(expression)[0];
+		if (!selected_input) {
+			return statistics.GetGroupStatistics(child);
+		}
+		if (!selected_input->statistics || !selected_input->baseline_statistics ||
+		    !(selected_input->statistics->version == statistics.GetVersion()) ||
+		    memo.ResolveGroup(selected_input->statistics->group) != memo.ResolveGroup(child)) {
+			throw InternalException("Native function metadata requires current selected child statistics");
+		}
+		auto input = selected_input->statistics->CopyStatistics(work.budget);
+		auto mapping = memo.GetGroupSlotMapping(child, selected_input->statistics->group, [&]() { work.Step(); });
+		return NativeStatisticsView::Remap(
+		    std::move(input), mapping, memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0], work.budget);
+	}
+
+	bool PreparePerfectHashAggregate(GroupExpressionId expression, LogicalAggregate &aggregate,
+	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
+	                                 CostInput &cost, vector<shared_ptr<const BaseStatistics>> &group_statistics) {
 		aggregate.group_stats.resize(aggregate.groups.size());
-		auto child_view = statistics.GetGroupStatistics(child);
-		const auto &bindings = snapshot.GetChildOutputBindings()[0];
+		auto child_view = FunctionInputStatistics(expression, work, selected_input);
+		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 			work.Step();
 			auto &key = *aggregate.groups[group_idx];
@@ -1018,7 +1039,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (!statistics_enabled) {
 			return node;
 		}
-		auto input = statistics.GetGroupStatistics(children[0]);
+		auto input = FunctionInputStatistics(expression, work, selected_input);
 		if (input.columns.size() != bindings.size()) {
 			throw InternalException("Native function metadata has a different input column count");
 		}
@@ -1061,6 +1082,60 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		return node;
+	}
+
+	shared_ptr<const NativeAggregateRecipe>
+	PrepareAggregateCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
+	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
+	                     NativeCandidateWork &work, CostInput &cost,
+	                     vector<shared_ptr<const BaseStatistics>> &group_statistics) {
+		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
+		auto prepared = PrepareFunctionMetadata(expression, work, selected_input);
+		auto &aggregate = prepared->Cast<LogicalAggregate>();
+		idx_t prepared_expressions = 0;
+		bool can_push = true;
+		if (!InspectExpressions(aggregate, work, prepared_expressions, can_push) ||
+		    !NativePhysicalPlanBuilder::IsSupported(aggregate, implementation,
+		                                            memo.GetChildGroups(expression).size()) ||
+		    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
+			return nullptr;
+		}
+		cost.extra_cpu_work =
+		    MinValue(std::numeric_limits<double>::max(), double(prepared_expressions) * cost.inputs[0].local_rows);
+		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
+		if (perfect &&
+		    !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, group_statistics)) {
+			return nullptr;
+		}
+		cost.operation = perfect ? CostOperation::PERFECT_HASH_AGGREGATE
+		                         : (partitioned ? CostOperation::PARTITIONED_AGGREGATE : CostOperation::HASH_AGGREGATE);
+		cost.groups = cost.output.local_rows;
+		if (!perfect) {
+			cost.group_state_bytes = NativeCandidateAdd(64, cost.output.width_bytes);
+			cost.extra_cpu_work = NativeCandidateAdd(
+			    cost.extra_cpu_work,
+			    double(aggregate.groups.size()) *
+			        (partitioned ? std::ceil(cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE))
+			                     : cost.inputs[0].local_rows));
+		}
+		cost.variable_state = true;
+		for (auto &item : aggregate.expressions) {
+			work.Step();
+			auto &aggregate = item->Cast<BoundAggregateExpression>();
+			if (!aggregate.Function().HasStateSizeCallback()) {
+				return nullptr;
+			}
+			AggregateStateInput input(aggregate.Function(), aggregate.BindInfo().get());
+			if (!perfect) {
+				cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes,
+				                                            double(aggregate.Function().GetStateSizeCallback()(input)));
+			}
+			work.budget.CheckInterrupt();
+		}
+		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE) {
+			PrepareHashAggregateMemory(aggregate, environment, work, cost);
+		}
+		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}
 
 	NativeWindowPlan DescribeWindow(GroupExpressionId expression, optional_ptr<const CostContext> input,
@@ -1645,14 +1720,14 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
-	                      double expression_work, NativeCandidateWork &work) {
+	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work) {
 		work.Step();
 		candidate.derive_plan_statistics = true;
 		const auto version = memo.GetVersion();
 		auto base = candidate.implementation;
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
-		candidate.finalize = [this, version, base, cost, derive, implementation,
+		candidate.finalize = [this, version, base, cost, derive, implementation, environment,
 		                      expression_work](const CostContext &owner, SearchBudget &budget,
 		                                       bool initial) -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
@@ -1696,8 +1771,18 @@ struct NativePhysicalCandidateProvider::State {
 					work.Step();
 					keys.push_back(key.Copy());
 				}
+				vector<shared_ptr<const BaseStatistics>> group_statistics;
+				shared_ptr<const NativeAggregateRecipe> aggregate_program;
+				if (recipe.aggregate_program) {
+					aggregate_program = PrepareAggregateCost(recipe.expression, implementation, environment,
+					                                         *owner.children[0], work, result.cost, group_statistics);
+					if (!aggregate_program) {
+						return nullopt;
+					}
+				}
 				result.implementation = Register(recipe.expression, implementation, recipe.enforced_order,
-				                                 owner.statistics->GetCardinalityForPlan(), work, std::move(keys));
+				                                 owner.statistics->GetCardinalityForPlan(), work, std::move(keys),
+				                                 std::move(group_statistics), std::move(aggregate_program));
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
@@ -2230,52 +2315,11 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 		case NativePhysicalImplementation::HASH_AGGREGATE:
 		case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
-			auto prepared = PrepareFunctionMetadata(expression, work);
-			auto &aggregate = prepared->Cast<LogicalAggregate>();
-			idx_t prepared_expressions = 0;
-			bool can_push = true;
-			if (!InspectExpressions(aggregate, work, prepared_expressions, can_push) ||
-			    !NativePhysicalPlanBuilder::IsSupported(aggregate, implementation, children.size()) ||
-			    (partitioned && !PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate))) {
+			aggregate_program = PrepareAggregateCost(expression, implementation, environment, nullptr, work,
+			                                         result.cost, group_statistics);
+			if (!aggregate_program) {
 				return nullopt;
 			}
-			result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(),
-			                                      double(prepared_expressions) * result.cost.inputs[0].local_rows);
-			const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
-			if (perfect &&
-			    !PreparePerfectHashAggregate(snapshot, aggregate, children[0], work, result.cost, group_statistics)) {
-				return nullopt;
-			}
-			result.cost.operation =
-			    perfect ? CostOperation::PERFECT_HASH_AGGREGATE
-			            : (partitioned ? CostOperation::PARTITIONED_AGGREGATE : CostOperation::HASH_AGGREGATE);
-			result.cost.groups = result.cost.output.local_rows;
-			if (!perfect) {
-				result.cost.group_state_bytes = NativeCandidateAdd(64, view.width_bytes);
-				result.cost.extra_cpu_work = NativeCandidateAdd(
-				    result.cost.extra_cpu_work,
-				    double(op.Cast<LogicalAggregate>().groups.size()) *
-				        (partitioned ? std::ceil(result.cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE))
-				                     : result.cost.inputs[0].local_rows));
-			}
-			result.cost.variable_state = true;
-			for (auto &item : aggregate.expressions) {
-				work.Step();
-				auto &aggregate = item->Cast<BoundAggregateExpression>();
-				if (!aggregate.Function().HasStateSizeCallback()) {
-					return nullopt;
-				}
-				AggregateStateInput input(aggregate.Function(), aggregate.BindInfo().get());
-				if (!perfect) {
-					result.cost.group_state_bytes = NativeCandidateAdd(
-					    result.cost.group_state_bytes, double(aggregate.Function().GetStateSizeCallback()(input)));
-				}
-				work.budget.CheckInterrupt();
-			}
-			if (implementation == NativePhysicalImplementation::HASH_AGGREGATE) {
-				PrepareHashAggregateMemory(aggregate, environment, work, result.cost);
-			}
-			aggregate_program = make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 			break;
 		}
 		case NativePhysicalImplementation::ORDER: {
@@ -2347,12 +2391,16 @@ struct NativePhysicalCandidateProvider::State {
 		    implementation == NativePhysicalImplementation::ORDER ||
 		    implementation == NativePhysicalImplementation::STREAMING_LIMIT ||
 		    implementation == NativePhysicalImplementation::TOP_N ||
-		    implementation == NativePhysicalImplementation::UNNEST) {
+		    implementation == NativePhysicalImplementation::UNNEST ||
+		    implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
+		    implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE ||
+		    implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
+		    implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
 			auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
 			                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
 			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 			                 : double(expression_count);
-			FinalizePlanCost(result, implementation, units, work);
+			FinalizePlanCost(result, implementation, units, environment, work);
 		} else if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
 		           implementation == NativePhysicalImplementation::UNION_ALL) {
 			FinalizeSelectedRows(result, implementation, double(expression_count), work);
@@ -2713,7 +2761,7 @@ struct NativePhysicalCandidateProvider::State {
 		result.cost.topology = environment.topology;
 		result.implementation = Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
 		                                 view.GetEstimatedRows(), work, std::move(enforced_keys));
-		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, work);
+		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, environment, work);
 		PrepareStatisticsRequests(result, work);
 		result.executable = true;
 		return result;

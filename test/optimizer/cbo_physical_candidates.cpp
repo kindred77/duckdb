@@ -4832,3 +4832,194 @@ TEST_CASE("Native unary costs retain fractional selected plan statistics", "[cbo
 	}
 	con.Rollback();
 }
+
+TEST_CASE("Native aggregate costs consume fractional selected inputs", "[cbo][cbo_a5_aggregate_cost]") {
+	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5));
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(shape, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0; "
+	                          "CREATE TABLE aggregate_plan_stats AS "
+	                          "SELECT i::INTEGER i,CASE WHEN i=3 THEN NULL ELSE i::VARCHAR END s,"
+	                          "[i::INTEGER,NULL] a FROM range(1,6) t(i)"));
+	string sql = shape == 0 ? "SELECT count(*) FROM " : "SELECT i,count(*) FROM ";
+	if (shape == 2) {
+		sql = "SELECT i,count(DISTINCT i) FROM ";
+	}
+	if (shape == 3) {
+		sql = "SELECT s,count(*) FROM ";
+	} else if (shape == 4) {
+		sql = "SELECT a,count(*) FROM ";
+	} else if (shape == 5) {
+		sql = "SELECT i,string_agg(s,',' ORDER BY s) FROM ";
+	}
+	sql += "(SELECT * FROM aggregate_plan_stats USING SAMPLE 50 PERCENT (bernoulli,42)) t";
+	if (shape) {
+		sql += shape == 3 ? " GROUP BY s" : (shape == 4 ? " GROUP BY a" : " GROUP BY i");
+	}
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	vector<shared_ptr<const CostContext>> pending {result.best};
+	idx_t checked = 0;
+	while (!pending.empty()) {
+		auto plan = pending.back();
+		pending.pop_back();
+		auto &recipe = provider.GetRecipe(plan->implementation);
+		if (recipe.implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
+		    recipe.implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE) {
+			checked++;
+			REQUIRE(plan->children.size() == 1);
+			REQUIRE(plan->input.inputs.size() == 1);
+			CHECK(plan->children[0]->statistics->GetCardinalityForCost().GetDouble() == 2.5);
+			CHECK(plan->input.inputs[0].global_rows == 2.5);
+			CHECK(plan->input.inputs[0].local_rows == 2.5);
+			const auto rows = plan->statistics->GetCardinalityForCost().GetDouble();
+			CHECK(plan->input.output.local_rows == rows);
+			CHECK(plan->input.groups == rows);
+			CHECK(recipe.estimated_cardinality == plan->statistics->GetCardinalityForPlan());
+			REQUIRE(recipe.aggregate_program);
+			CHECK(recipe.aggregate_program->Copy().size() == 1);
+			if (shape) {
+				REQUIRE(plan->input.aggregate_memory_bytes);
+				CHECK(plan->input.group_state_bytes > 0);
+			}
+		}
+		for (auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(checked == 1);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto tuples = [](QueryResult &result) {
+		vector<string> values;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			string tuple;
+			for (idx_t col = 0; col < result.ColumnCount(); col++) {
+				auto value = result.Collection().GetValue(col, row).ToString();
+				tuple += std::to_string(value.size()) + ":" + value;
+			}
+			values.push_back(std::move(tuple));
+		}
+		std::sort(values.begin(), values.end());
+		return values;
+	};
+	auto expected_tuples = tuples(*expected);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(tuples(*actual) == expected_tuples);
+	}
+	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("Native aggregate recipes retain selected column metadata at equal cardinality",
+          "[cbo][cbo_a5_aggregate_metadata]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE aggregate_column_stats(i INTEGER); "
+	                          "INSERT INTO aggregate_column_stats VALUES (1),(2),(3),(4),(5)"));
+	con.BeginTransaction();
+	Memo memo;
+	BindCandidateQuery(con, memo, "SELECT i,count(i) FROM aggregate_column_stats GROUP BY i");
+	GroupExpressionId expression;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto id = GroupExpressionId(i);
+		if (memo.IsLogicalExpression(id) &&
+		    memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			expression = id;
+		}
+	}
+	REQUIRE(expression.IsValid());
+	auto group = memo.GetExpressionGroup(expression);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	auto candidates = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto selected = engine.Optimize(group, required);
+	REQUIRE(selected.best);
+	idx_t checked = 0;
+	for (auto &candidate : candidates.candidates) {
+		auto kind = provider.GetRecipe(candidate.implementation).implementation;
+		if (kind != NativePhysicalImplementation::HASH_AGGREGATE &&
+		    kind != NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
+			continue;
+		}
+		REQUIRE(candidate.finalize);
+		vector<ImplementationId> recipes;
+		for (auto nullable : {false, true}) {
+			auto child = make_shared_ptr<CostContext>(*selected.best->children[0]);
+			auto view = child->statistics->CopyStatistics(budget);
+			REQUIRE(view.columns.size() == 1);
+			// Controlled column facts distinguish equal-row requests to the native metadata service.
+			auto column = make_shared_ptr<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
+			column->Set(nullable ? StatsInfo::CAN_HAVE_NULL_VALUES : StatsInfo::CANNOT_HAVE_NULL_VALUES);
+			NumericStats::SetMin(*column, Value::INTEGER(nullable ? 32 : 0));
+			NumericStats::SetMax(*column, Value::INTEGER(nullable ? 39 : 7));
+			view.columns[0].statistics = column;
+			view.relation.columns[0].base_stats = column;
+			view.relation.columns[0].value_bounds = column;
+			child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(),
+			                                                                    child->key.group, view, budget);
+			auto owner = *selected.best;
+			owner.children = {child};
+			owner.statistics = statistics.GetPlanStatisticsSnapshot(expression, group, {child->statistics});
+			owner.baseline_statistics =
+			    statistics.GetPlanStatisticsSnapshot(expression, group, {child->baseline_statistics});
+			auto finalized = candidate.finalize(owner, budget, true);
+			REQUIRE(finalized);
+			recipes.push_back(finalized->implementation);
+			auto &recipe = provider.GetRecipe(finalized->implementation);
+			REQUIRE(recipe.aggregate_program);
+			auto program = recipe.aggregate_program->Copy();
+			REQUIRE(program.size() == 1);
+			auto &aggregate = program[0]->Cast<BoundAggregateExpression>();
+			CHECK(aggregate.Function().GetName() == Identifier(nullable ? "count" : "count_star"));
+			CHECK(aggregate.GetChildren().size() == (nullable ? 1 : 0));
+			if (kind == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
+				REQUIRE(recipe.group_statistics.size() == 1);
+				CHECK(NumericStats::Min(*recipe.group_statistics[0]) == Value::INTEGER(nullable ? 32 : 0));
+				CHECK(NumericStats::Max(*recipe.group_statistics[0]) == Value::INTEGER(nullable ? 39 : 7));
+			}
+		}
+		CHECK(recipes[0] != recipes[1]);
+		auto first = provider.GetRecipe(recipes[0]).aggregate_program->Copy();
+		CHECK(first[0]->Cast<BoundAggregateExpression>().Function().GetName() == Identifier("count_star"));
+		checked++;
+	}
+	CHECK(checked == 2);
+	con.Rollback();
+}

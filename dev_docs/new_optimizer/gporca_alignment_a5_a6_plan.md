@@ -39,6 +39,8 @@
 
 **Interfaces:** 消费 Task 1 同一完整快照与固定 child 选择；扩展现有原生 hash/perfect/partitioned 聚合及 SetOp 内存描述调用。提供按所选输入重算的 groups/宽度/布局/成本，硬资源仍使用独立语义证明。
 
+聚合定价首切片已验证，见 [结果](acceptance/artifacts/alignment/a5_1_aggregate_cost_v1/result.json)。先观察 grouped/ungrouped/DISTINCT 的 2 与 2.5 精度失败，再将公共原生聚合准备服务用于固定选择后的实际定价；另对相同行数、不同 NULL/范围统计观察旧配方缓存的失败并修复。新增十二组合固定执行及四组列元数据检查，相邻定向合计 48 项通过、0 跳过。仍需继续集合操作，以及受控不同子估计的小空间对照、统计相关候选资格/提前拒绝和其余资源边界；本 Task 保持未完成。
+
 - [ ] 用受控不同子估计、相同物理属性/资源与小空间穷举，先复现父层冻结 groups/rows/Window 物化成本的问题。
 - [ ] 在固定子组合后准备原生函数/布局及完整输入输出；覆盖 grouped/ungrouped/perfect/partitioned、DISTINCT/ALL bag 路径及未知统计。
 - [ ] 覆盖边界/NULL/字符串和嵌套类型、硬资源拒绝、spill/取消及固定执行；删除被替代的冻结成本路径，定向及必要相邻回归后提交/push。
