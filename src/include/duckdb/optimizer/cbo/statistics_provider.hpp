@@ -73,6 +73,11 @@ struct NativeStatisticsScope {
 	idx_t depth;
 };
 
+struct NativeCTEStatistics {
+	TableIndex cte;
+	shared_ptr<const NativeStatisticsSnapshot> statistics;
+};
+
 //! Synchronous query-scoped estimates. No cross-query cache or mutable Memo payload access.
 class NativeStatisticsProvider {
 public:
@@ -83,14 +88,14 @@ public:
 	StatisticsVersion GetVersion();
 	NativeStatisticsView GetGroupStatistics(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot> GetGroupStatisticsSnapshot(GroupId group);
-	shared_ptr<const NativeStatisticsSnapshot>
-	GetPlanStatisticsSnapshot(GroupExpressionId expression, GroupId group,
-	                          const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
-	                          const vector<NativeStatisticsScope> &outer = {});
+	shared_ptr<const NativeStatisticsSnapshot> GetPlanStatisticsSnapshot(
+	    GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
+	    const vector<NativeStatisticsScope> &outer = {}, const vector<NativeCTEStatistics> &ctes = {});
 	NativeStatisticsView GetExpressionStatistics(GroupExpressionId expression);
 	NativeStatisticsView GetPlanStatistics(GroupExpressionId expression,
 	                                       const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
-	                                       const vector<NativeStatisticsScope> &outer = {});
+	                                       const vector<NativeStatisticsScope> &outer = {},
+	                                       const vector<NativeCTEStatistics> &ctes = {});
 	bool HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression, idx_t count);
 
 private:

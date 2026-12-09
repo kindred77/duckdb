@@ -15,6 +15,8 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -615,7 +617,12 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 			throw InternalException("Memo child output boundary mismatch");
 		}
 		if (groups[children[i].index]->types != snapshot->GetChildOutputTypes()[i]) {
-			throw InternalException("Memo child output type mismatch");
+			throw InternalException("Memo child output type mismatch in %s child %llu: %s vs %s",
+			                        snapshot->GetOperator().GetName(), i,
+			                        StringUtil::Join(groups[children[i].index]->types, ", ",
+			                                         [](const LogicalType &type) { return type.ToString(); }),
+			                        StringUtil::Join(snapshot->GetChildOutputTypes()[i], ", ",
+			                                         [](const LogicalType &type) { return type.ToString(); }));
 		}
 	}
 	idx_t source_occurrence = 0;
@@ -813,6 +820,35 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		}
 	}
 	switch (left.type) {
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
+		auto &a = left.Cast<LogicalMaterializedCTE>();
+		auto &b = right.Cast<LogicalMaterializedCTE>();
+		if (a.table_index != b.table_index || a.ctename != b.ctename || a.column_count != b.column_count ||
+		    a.materialize != b.materialize || a.correlated_columns.size() != b.correlated_columns.size() ||
+		    a.correlated_columns.GetDelimIndex() != b.correlated_columns.GetDelimIndex() ||
+		    bool(a.filter_dependency) != bool(b.filter_dependency)) {
+			return false;
+		}
+		if (a.filter_dependency && (a.filter_dependency->row_scan != b.filter_dependency->row_scan ||
+		                            a.filter_dependency->domain_scan != b.filter_dependency->domain_scan)) {
+			return false;
+		}
+		for (idx_t i = 0; i < a.correlated_columns.size(); i++) {
+			auto &l = a.correlated_columns[i];
+			auto &r = b.correlated_columns[i];
+			if (l.binding != r.binding || l.depth != r.depth || l.name != r.name ||
+			    !l.type.EqualsIncludingCollation(r.type)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &a = left.Cast<LogicalCTERef>();
+		auto &b = right.Cast<LogicalCTERef>();
+		return a.table_index == b.table_index && a.cte_index == b.cte_index && a.bound_columns == b.bound_columns &&
+		       a.correlated_columns == b.correlated_columns && a.is_recurring == b.is_recurring;
+	}
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 		return left.Cast<LogicalEmptyResult>().bindings == right.Cast<LogicalEmptyResult>().bindings;
 	case LogicalOperatorType::LOGICAL_UNION:
@@ -944,6 +980,20 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression) const {
 			hash = CombineHash(hash, normalized->Cast<LogicalUnnest>().unnest_index.index);
 		}
 		switch (normalized->type) {
+		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
+			auto &cte = normalized->Cast<LogicalMaterializedCTE>();
+			hash = CombineHash(hash, cte.table_index.index);
+			hash = CombineHash(hash, cte.column_count);
+			hash = CombineHash(hash, static_cast<hash_t>(cte.materialize));
+			break;
+		}
+		case LogicalOperatorType::LOGICAL_CTE_REF: {
+			auto &ref = normalized->Cast<LogicalCTERef>();
+			hash = CombineHash(hash, ref.table_index.index);
+			hash = CombineHash(hash, ref.cte_index.index);
+			hash = CombineHash(hash, ref.correlated_columns);
+			break;
+		}
 		case LogicalOperatorType::LOGICAL_WINDOW: {
 			auto &window = normalized->Cast<LogicalWindow>();
 			hash = CombineHash(hash, window.window_index.index);

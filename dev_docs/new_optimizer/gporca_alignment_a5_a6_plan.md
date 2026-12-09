@@ -131,6 +131,8 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 固定 CTE 构造/执行切片已验证：[说明](gporca_alignment_a5_4_cte_execution.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_execution_v1/result.json)。当前默认 Planner 将 Delim 改写为物化 CTE，因此先接通实际 producer/consumer 原生构造与作用域预检；HASH/NL 各三次固定根执行核对完整相关元组，双 consumer 序列求值次数与五种非法引用已验证。定向 3 项及相邻 55 项通过、0 跳过（计数重叠），123 源码、7 运行文件、13 参考身份一致，原有 43 份工作文件保留。CTE 统计、要求回推/重优化/等待、成本资源集成、取消/关闭及其他配置形态继续保留，Task 6 未关闭。
 
+CTE Memo 身份及选定统计切片已验证：[说明](gporca_alignment_a5_4_cte_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_statistics_v1/result.json)。保存原生 CTE/consumer 字段和策略区分，在既有缓存中登记 producer 依赖；实际计划显式消费 CTE 人口快照，原生重绑定保留完整域/元数据，CostContext 分别派生 3/12 的 current/baseline。两 consumer 组合及 CTE 根为 9 行，producer 置换 9/7 恢复 consumer 7/9，非法/过期输入拒绝。定向 3 项及相邻 152 项通过、0 跳过（计数重叠），125 源码、7 运行文件、13 参考一致，原有 43 份工作文件保留。完整 CTE 工厂/搜索接纳、要求回推/重优化/等待、成本资源及取消/关闭仍未完成；Task 6 保持开放。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

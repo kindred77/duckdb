@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-09。
-- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1–A5.3 已验收（A5.3 验收纪元完整 CBO 547/547、0 跳过）；A5.4 已接入 Projection/Filter/INNER Join 外部统计，以及固定 CTE 构造/执行切片；最新定向 3 项及相邻 55 项通过，整项仍进行中，其余工作按 A5 → A6 → A7 推进。
+- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1–A5.3 已验收（A5.3 验收纪元完整 CBO 547/547、0 跳过）；A5.4 已接入 Projection/Filter/INNER Join 外部统计，以及固定 CTE 构造/执行与选定人口统计切片；最新定向 3 项及相邻 152 项通过，整项仍进行中，其余工作按 A5 → A6 → A7 推进。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -69,7 +69,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。当前推进 A5.4（Task 6），Projection/Filter/INNER Join 外部统计切片见[能力边界](gporca_alignment_a5_4_outer_statistics.md)、[Filter 说明](gporca_alignment_a5_4_filter_statistics.md)、[Join 说明](gporca_alignment_a5_4_join_statistics.md)及[固定 CTE 执行](gporca_alignment_a5_4_cte_execution.md)；A5.4–A5.5、全产品族迁移和 A6 仍未完成。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。当前推进 A5.4（Task 6），Projection/Filter/INNER Join 外部统计切片见[能力边界](gporca_alignment_a5_4_outer_statistics.md)、[Filter 说明](gporca_alignment_a5_4_filter_statistics.md)、[Join 说明](gporca_alignment_a5_4_join_statistics.md)、[固定 CTE 执行](gporca_alignment_a5_4_cte_execution.md)及[CTE 统计](gporca_alignment_a5_4_cte_statistics.md)；A5.4–A5.5、全产品族迁移和 A6 仍未完成。
 
 复核来源：2026-12-09 以 `72a991d1305` 的 CBO 实现为基线，核对当时 73 个冻结 GPORCA 参考文件指纹。这是当时的静态审查记录；A5.1–A5.3 的后续实现与运行证据以各自审计为准。本节继续跟踪未闭合事项，不重复开启已关闭的 R1–R7。
 

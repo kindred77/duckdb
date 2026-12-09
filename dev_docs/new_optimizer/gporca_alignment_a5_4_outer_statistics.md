@@ -12,7 +12,7 @@
 | INNER Join 外部条件 | [后续切片](gporca_alignment_a5_4_join_statistics.md)已接入本地 Join/CrossProduct → 外部参数条件的原生派生；隐藏谓词列、原始输出槽位及成对统计已验证。 |
 | 其他含外部引用节点/Join 语义 | 尚未接通的原生服务继续明确拒绝；不能用 canonical group 统计替代必要输入。 |
 | 相关固定物理执行 | [CTE 后续切片](gporca_alignment_a5_4_cte_execution.md)已验证默认去相关化形态的固定构造、完整结果与重复执行；CTE 图的 Memo/搜索接纳仍待接入，不宣称 CBO 主入口已支持整类相关 SQL。 |
-| CTE producer/consumer 回推与重优化 | 固定原生 producer/consumer 构造已接通；统计、要求回推、重优化和搜索等待仍待实现，键身份不代替流程。 |
+| CTE producer/consumer 回推与重优化 | 固定原生构造及[选定人口统计](gporca_alignment_a5_4_cte_statistics.md)已接通；要求回推、重优化和完整搜索等待仍待实现，统计服务不代替流程。 |
 | rescan/replay/物化 | 待接通实际原生构造、成本和内存 owner；现有能力拒绝保留。 |
 | 分布式、mark/restore | 没有对应原生执行能力时继续明确拒绝。 |
 

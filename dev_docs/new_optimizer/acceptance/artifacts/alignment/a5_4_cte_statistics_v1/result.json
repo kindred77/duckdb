@@ -1,0 +1,141 @@
+{
+  "slice": "Task6 / A5.4 CTE Memo identity and selected producer population statistics",
+  "base_commit": "781dd8f910c31403032d95f4d6c55a222bbab778",
+  "memo_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 31.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 38.0,
+    "tests_log_sha256": "2d7663bcc256be0dd497c8a88a31e4a71c0d447124c6e7039649d16b3f7678c9"
+  },
+  "memo_red_failed_tests": 1,
+  "memo_red_failed_checks": 1,
+  "memo_red_fixture_failures": 0,
+  "statistics_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 42.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 42.0,
+    "tests_log_sha256": "b644fbc4307e6c479c943a1b01314d30ee5a5916ac976d4dc788f94fb1c96056"
+  },
+  "statistics_red_failed_tests": 1,
+  "statistics_red_failed_checks": 4,
+  "statistics_red_fixture_failures": 0,
+  "fixture_correction": "The first snapshot implementation reached a policy-variant fixture whose EmptyResult carriers had not been resolved before CaptureOperator. The diagnostic showed CTE child0 INTEGER versus empty layout. Resolve the fixture types; retain strict production layout checks and improved error context. This is not a native CTE statistics behavior RED.",
+  "implementation": [
+    "Capture native materialized CTE and non-recurring CTE references, retaining materialization, IDs, column names, correlation metadata and native filter-dependency fields. Compare semantic fields and hash CTE identities/policy to preserve Memo distinctions.",
+    "Register query-scoped CTE producer dependencies alongside optional canonical snapshots in the existing immutable CachedStatistics entries. One Memo definition scan plus its CTE references establishes the links; no separate optimizer registry or repeated full-Memo producer search per lookup. Invalidate with Memo version.",
+    "NativeCTEStatistics carries a complete producer population. Validate full statistics version, producer group, original layout/type/collation and ambiguity. Remap equivalent producer group slots, then reuse native RebindOutputStats without row/NDV normalization or duplication.",
+    "CTE leaf plan statistics always require an explicit selected producer snapshot, bypassing the empty-children canonical shortcut. Canonical producer statistics remain an anchor, not a replacement.",
+    "CostContext forces CTE consumer derivation and forwards current/baseline CTE populations separately, preserving paired rows, metadata and input provenance."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 41.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 41.0,
+    "tests_log_sha256": "e0ef65240692dbc94fba17d3367f4d5e9cde5bf106927c4d25ab7c59fe808152"
+  },
+  "targeted_passed": 3,
+  "controls": {
+    "producer_baseline_rows": 12,
+    "selected_rows": 3,
+    "row_knowledge_states": [
+      "known",
+      "unknown"
+    ],
+    "total_domain": 12,
+    "current_domain": 3,
+    "genuine_upper_bound": 12,
+    "aliases": 2,
+    "two_consumer_cross_rows": 9,
+    "materialized_root_rows": 9,
+    "empty_population_point_and_bound": 0,
+    "permuted_input_values": [
+      9,
+      7
+    ],
+    "restored_output_values": [
+      7,
+      9
+    ]
+  },
+  "negative_inputs": [
+    "missing explicit CTE population after canonical is cached",
+    "wrong CTE ID",
+    "null snapshot",
+    "duplicate producer input",
+    "different producer group",
+    "foreign provider/parameter session",
+    "missing required baseline",
+    "stale Memo version"
+  ],
+  "independent_expectations": [
+    "Known or unknown selected population3 and baseline12 remain distinct; total NDV12/current NDV3, metadata, uniqueness and genuine bound12 survive. They are not normalized to a single external value.",
+    "Two consumers of population3 combine through the native CrossProduct into9 rows; the CTE root projects that query population9, without an extra producer multiplier.",
+    "A producer snapshot exposed through a proven equivalent group permutation9/7 rebinds to consumer output7/9. Source inputs and original consumer coordinates remain unchanged."
+  ],
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "CBO Memo*,[cbo_traits],[cbo_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_physical_candidates],[cbo_plan_selection],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed],[cbo_a5_plan_cost],[cbo_a54_cte_fixed]"
+    ],
+    "before_cpu_c": 50.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "tests_log_sha256": "c33d997def578fe5a7c84bbddd7ad890d80e6407e9f8f97cd5f2099ac4162c66"
+  },
+  "regression_passed": 152,
+  "skipped": 0,
+  "elapsed_seconds": 22,
+  "regression_scope": "CBO Memo name-prefix cases, native traits, statistics/child statistics/input contexts, search/jobs, candidates/selection/extraction/client/lifecycle, fixed Join/A5 plan costs and previously delivered fixed CTE execution. Targeted tests included. No full CBO/default/config/performance rerun.",
+  "verification": {
+    "source_files": 125,
+    "runtime_files": 7,
+    "reference_files": 13,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Same13 scoped reference snapshots as fixed CTE construction. Source manifest adds Binder metadata and the native CTE statistics extractor read, not a full dependency closure."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_statistics.md",
+  "remaining": "Task6 remains open for CTE native factories and full Memo/Job admission, consumer requirements backprop, producer reoptimization and dependency wait/resume, integrated properties/cost/resource admission and cancellation/close. Current statistics registration expects an unambiguous producer definition for a CTE identity. Configured correlated/recursive/special paths and Tasks7-10/full A5/A6 remain incomplete. Direct CostContext tests do not prove full CTE search scheduling."
+}
