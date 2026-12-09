@@ -28,7 +28,7 @@ struct PreparedCommit::State {
 	unique_ptr<Reservation> metadata;
 	unique_ptr<PreparedWriteBatch> batch;
 	vector<std::pair<TableId, CommitVersion>> table_fences;
-	vector<std::pair<RowsetCoordinate, LayoutEpoch>> layout_fences;
+	vector<RowGroupCoordinate> group_fences;
 	vector<std::pair<string, uint64_t>> manifest_fences;
 	const char *reason = "";
 	bool consumed = false;
@@ -144,7 +144,7 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 			                         entry.second->definition.tablets.size(), limit));
 		}
 	}
-	charge(core.finished.rowsets.size() * (sizeof(StorageRowsetInfo) + 256));
+	charge(core.finished.row_groups.size() * (sizeof(StorageRowGroupInfo) + 256));
 	for (const auto &entry : core.finished.catalog) {
 		charge(256 + (entry.second ? entry.second->size() : 0));
 	}
@@ -265,15 +265,45 @@ StorageTableInfo StorageSnapshot::Table(TableId table) const {
 	}
 	return state->core->Table(table);
 }
-StorageRowsetInfo StorageSnapshot::Rowset(TableId table, TabletId tablet, RowsetId rowset) const {
+StorageRowGroupInfo StorageSnapshot::RowGroup(TableId table, TabletId tablet, RowGroupId row_group) const {
 	if (state->overlay) {
 		Table(table);
-		auto found = state->overlay->rowsets.find({table, tablet, rowset});
-		if (found != state->overlay->rowsets.end()) {
+		auto found = state->overlay->row_groups.find({table, tablet, row_group});
+		if (found != state->overlay->row_groups.end()) {
 			return found->second;
 		}
 	}
-	return state->core->Rowset(table, tablet, rowset);
+	return state->core->RowGroup(table, tablet, row_group);
+}
+vector<RowGroupId> StorageSnapshot::RowGroups(TableId table, TabletId tablet) const {
+	const auto definition = Table(table).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown storage tablet");
+	auto &core = *state->core;
+	Reservation scratch(core.domain->manager, core.domain->options.max_metadata_bytes);
+	const auto bounds = NamespaceRange({KeyDomain::ROW_GROUP_INDEX, core.domain->catalog, table, tablet});
+	rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+	auto reads = core.Reads();
+	reads.iterate_lower_bound = &lower;
+	reads.iterate_upper_bound = &upper;
+	std::unique_ptr<rocksdb::Iterator> iterator(core.domain->db->NewIterator(reads));
+	std::set<RowGroupId> ids;
+	for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+		const auto key = iterator->key().ToStringView();
+		Require(key.size() == bounds.lower.size() + 8, "Invalid rowgroup key");
+		scratch.Take(128);
+		ids.insert(ReadNumber(key.substr(bounds.lower.size())));
+	}
+	Check(iterator->status());
+	if (state->overlay) {
+		for (const auto &entry : state->overlay->row_groups) {
+			if (std::get<0>(entry.first) == table && std::get<1>(entry.first) == tablet) {
+				scratch.Take(128);
+				ids.insert(std::get<2>(entry.first));
+			}
+		}
+	}
+	return vector<RowGroupId>(ids.begin(), ids.end());
 }
 std::optional<string> StorageSnapshot::CatalogRecord(ObjectId object) const {
 	Require(object > 0 && object != UINT64_MAX, "Invalid native catalog object ID");
@@ -286,14 +316,14 @@ std::optional<string> StorageSnapshot::CatalogRecord(ObjectId object) const {
 	return state->core->domain->Get(state->core->Reads(),
 	                                TaggedKey(KeyDomain::CATALOG, state->core->domain->catalog, 'C', object));
 }
-vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId table, TabletId tablet, RowsetId rowset) const {
-	Rowset(table, tablet, rowset);
+vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId table, TabletId tablet, RowGroupId row_group) const {
+	RowGroup(table, tablet, row_group);
 	vector<BaseFileRef> result;
-	for (const auto &entry : state->core->Bases({table, tablet, rowset})) {
+	for (const auto &entry : state->core->Bases({table, tablet, row_group})) {
 		result.push_back(entry.reference);
 	}
 	if (state->overlay) {
-		auto found = state->overlay->bases.find({table, tablet, rowset});
+		auto found = state->overlay->bases.find({table, tablet, row_group});
 		if (found != state->overlay->bases.end()) {
 			for (const auto &entry : found->second) {
 				result.push_back(entry.reference);
@@ -302,18 +332,20 @@ vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId table, TabletId tablet, R
 	}
 	return result;
 }
-StorageReadBatch StorageSnapshot::Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+StorageReadBatch StorageSnapshot::Read(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
                                        std::span<const uint32_t> columns, bool targets) const {
 	StorageReadBatch result;
 	result.state = make_uniq<StorageReadBatch::State>();
 	result.state->metadata =
 	    make_uniq<Reservation>(state->core->domain->manager, state->core->domain->options.max_metadata_bytes);
-	ReadData(*state->core, state->overlay.get(), Table(table), tablet, Rowset(table, tablet, rowset), first, count,
+	ReadData(*state->core, state->overlay.get(), Table(table), tablet, RowGroup(table, tablet, row_group), first, count,
 	         columns, targets, result, *result.state->metadata);
 	return result;
 }
 std::optional<RowTarget> StorageSnapshot::Lookup(TableId table, TabletId tablet, std::string_view key) const {
-	Rowset(table, tablet, 1);
+	const auto definition = Table(table).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown storage tablet");
 	return LookupPrimary(*state->core, state->overlay.get(), nullptr, table, tablet, key);
 }
 
@@ -359,9 +391,9 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 		core.pending.tables.emplace(id, std::move(table));
 		core.pending.schema_changed = true;
 		for (auto tablet : definition.tablets) {
-			core.pending.rowsets.emplace(
-			    RowsetCoordinate {id, tablet, 1},
-			    StorageRowsetInfo {1, 1, 0, core.snapshot->domain->options.delta_rows_per_range});
+			core.pending.row_groups.emplace(
+			    RowGroupCoordinate {id, tablet, 1},
+			    StorageRowGroupInfo {1, 0, core.snapshot->domain->options.delta_rows_per_range});
 		}
 		return id;
 	} catch (...) {
@@ -394,24 +426,6 @@ void StorageTransaction::SetCatalogRecord(ObjectId object, std::optional<string>
 		core.Charge(Add(record ? record->size() : 0, 256, core.snapshot->domain->options.max_transaction_bytes));
 		core.pending.catalog.insert_or_assign(object, std::move(record));
 		core.pending.schema_changed = true;
-	} catch (...) {
-		core.invalid = true;
-		throw;
-	}
-}
-void StorageTransaction::ReconfigureEmptyRowset(TableId table, TabletId tablet, RowsetId rowset,
-                                                uint32_t rows_per_range) {
-	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
-	auto &core = *state->core;
-	core.CheckStatement();
-	try {
-		auto info = core.Rowset(table, tablet, rowset, true);
-		Require(info.row_count == 0 && rows_per_range > 0, "Only an empty rowset can change its range layout");
-		info.layout_epoch = NextVersion(info.layout_epoch);
-		info.delta_rows_per_range = rows_per_range;
-		core.Charge(512);
-		core.pending.rowsets.insert_or_assign({table, tablet, rowset}, info);
-		core.pending.tables.insert_or_assign(table, core.Table(table, true));
 	} catch (...) {
 		core.invalid = true;
 		throw;
@@ -483,9 +497,9 @@ StorageTableInfo StorageTransaction::Table(TableId table) const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return state->core->Table(table);
 }
-StorageRowsetInfo StorageTransaction::Rowset(TableId table, TabletId tablet, RowsetId rowset) const {
+StorageRowGroupInfo StorageTransaction::RowGroup(TableId table, TabletId tablet, RowGroupId row_group) const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
-	return state->core->Rowset(table, tablet, rowset);
+	return state->core->RowGroup(table, tablet, row_group);
 }
 std::optional<string> StorageTransaction::CatalogRecord(ObjectId object) const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
@@ -498,11 +512,11 @@ std::optional<string> StorageTransaction::CatalogRecord(ObjectId object) const {
 	return core.snapshot->domain->Get(core.snapshot->Reads(),
 	                                  TaggedKey(KeyDomain::CATALOG, core.snapshot->domain->catalog, 'C', object));
 }
-vector<BaseFileRef> StorageTransaction::BaseFiles(TableId table, TabletId tablet, RowsetId rowset) const {
+vector<BaseFileRef> StorageTransaction::BaseFiles(TableId table, TabletId tablet, RowGroupId row_group) const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
-	Rowset(table, tablet, rowset);
+	RowGroup(table, tablet, row_group);
 	vector<BaseFileRef> result;
-	const RowsetCoordinate coordinate {table, tablet, rowset};
+	const RowGroupCoordinate coordinate {table, tablet, row_group};
 	const auto committed = state->core->snapshot->Bases(coordinate);
 	for (const auto &entry : committed) {
 		result.push_back(entry.reference);
@@ -517,8 +531,8 @@ vector<BaseFileRef> StorageTransaction::BaseFiles(TableId table, TabletId tablet
 	}
 	return result;
 }
-StorageReadBatch StorageTransaction::Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
-                                          std::span<const uint32_t> columns, bool targets) const {
+StorageReadBatch StorageTransaction::Read(TableId table, TabletId tablet, RowGroupId row_group, idx_t first,
+                                          idx_t count, std::span<const uint32_t> columns, bool targets) const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
 	auto &snapshot = *state->core->snapshot;
@@ -526,26 +540,28 @@ StorageReadBatch StorageTransaction::Read(TableId table, TabletId tablet, Rowset
 	result.state = make_uniq<StorageReadBatch::State>();
 	result.state->metadata =
 	    make_uniq<Reservation>(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
-	ReadData(snapshot, &state->core->finished, Table(table), tablet, Rowset(table, tablet, rowset), first, count,
+	ReadData(snapshot, &state->core->finished, Table(table), tablet, RowGroup(table, tablet, row_group), first, count,
 	         columns, targets, result, *result.state->metadata);
 	return result;
 }
 std::optional<RowTarget> StorageTransaction::Lookup(TableId table, TabletId tablet, std::string_view key) const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
-	Rowset(table, tablet, 1);
+	const auto definition = Table(table).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown storage tablet");
 	return LookupPrimary(*state->core->snapshot, &state->core->finished, nullptr, table, tablet, key);
 }
 unique_ptr<PreparedCommit> StorageTransaction::PrepareCommit() {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return make_uniq<PreparedCommit>(*this);
 }
-void StorageTransaction::StageCompaction(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+void StorageTransaction::StageCompaction(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
                                          std::span<const uint32_t> columns) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	try {
-		StageCompactionData(core, table, tablet, rowset, first, count, columns);
+		StageCompactionData(core, table, tablet, row_group, first, count, columns);
 	} catch (...) {
 		core.invalid = true;
 		throw;
@@ -570,12 +586,10 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	if (current.schema_version != core.snapshot->descriptor.schema_version) {
 		return reject("catalog schema changed");
 	}
-	for (const auto &entry : item.layout_fences) {
-		const auto latest =
-		    DecodeRowset(domain.GetRequired({}, RowsetKey(domain.catalog, std::get<0>(entry.first),
-		                                                  std::get<1>(entry.first), std::get<2>(entry.first))));
-		if (latest.layout_epoch != entry.second) {
-			return reject("rowset layout changed");
+	for (const auto &coordinate : item.group_fences) {
+		if (!domain.Get({}, RowGroupKey(domain.catalog, std::get<0>(coordinate), std::get<1>(coordinate),
+		                                std::get<2>(coordinate)))) {
+			return reject("rowgroup was retired");
 		}
 	}
 	for (const auto &entry : item.table_fences) {
@@ -587,7 +601,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	for (const auto &entry : item.manifest_fences) {
 		const auto latest = domain.Get({}, entry.first);
 		if ((latest ? ReadNumber(*latest) : 0) != entry.second) {
-			return reject("rowset manifest changed");
+			return reject("row_group manifest changed");
 		}
 	}
 	const auto version = NextVersion(current.commit_version);
@@ -601,6 +615,9 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	item.consumed = true;
 	core.closed = true;
 	for (auto &entry : core.finished.bases) {
+		if (core.IsDropped(std::get<0>(entry.first))) {
+			continue;
+		}
 		for (auto &base : entry.second) {
 			base.prepared->Retain();
 		}
@@ -635,7 +652,7 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 	core.CheckActive();
 	Require(!core.statement && transaction.HasWrites(), "Preparing commit requires finished write statements");
 	Require(core.finished.compactions.empty() ||
-	            (core.finished.tables.empty() && core.finished.rowsets.empty() && core.finished.catalog.empty() &&
+	            (core.finished.tables.empty() && core.finished.row_groups.empty() && core.finished.catalog.empty() &&
 	             core.finished.catalog_names.empty() && core.finished.deltas.empty() && core.finished.primary.empty()),
 	        "Compaction cannot mix with user writes");
 	core.Id();
@@ -645,28 +662,31 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 		const auto stamps = PublicationStampCount(core);
 		const auto limit = domain.options.max_metadata_bytes;
 		const auto table_width = sizeof(decltype(state->table_fences)::value_type) * 2;
-		const auto layout_width = sizeof(decltype(state->layout_fences)::value_type) * 2;
+		const auto group_width = sizeof(decltype(state->group_fences)::value_type) * 2;
 		const auto maintenance_count = core.finished.compactions.size();
 		const auto manifest_count = core.finished.bases.size();
 		const auto manifest_width = sizeof(decltype(state->manifest_fences)::value_type) * 2 + 128;
 		Require(core.finished.tables.size() <= limit / table_width &&
-		            core.finished.rowsets.size() <= limit / layout_width && manifest_count <= limit / manifest_width,
+		            core.finished.row_groups.size() <= limit / group_width && manifest_count <= limit / manifest_width,
 		        "Prepared conflict fences exceed metadata budget");
 		const auto fence_bytes =
-		    Add(Add(core.finished.tables.size() * table_width, core.finished.rowsets.size() * layout_width, limit),
-		        Add(manifest_count * manifest_width, maintenance_count * layout_width, limit), limit);
+		    Add(Add(core.finished.tables.size() * table_width, core.finished.row_groups.size() * group_width, limit),
+		        Add(manifest_count * manifest_width, maintenance_count * group_width, limit), limit);
 		const auto metadata_bytes =
 		    Add(Add(128, stamps * sizeof(PreparedWriteBatch::Stamp) * 2, limit), fence_bytes, limit);
 		state->buffer = make_uniq<Reservation>(domain.manager, 0);
 		state->metadata = make_uniq<Reservation>(domain.manager, metadata_bytes);
 		state->metadata->Take(fence_bytes);
 		state->table_fences.reserve(core.finished.tables.size());
-		state->layout_fences.reserve(core.finished.rowsets.size() + maintenance_count);
+		state->group_fences.reserve(core.finished.row_groups.size() + maintenance_count);
 		state->manifest_fences.reserve(manifest_count);
 		for (const auto &entry : core.finished.compactions) {
-			state->layout_fences.emplace_back(entry.first, entry.second.layout);
+			state->group_fences.push_back(entry.first);
 		}
 		for (const auto &entry : core.finished.bases) {
+			if (core.IsDropped(std::get<0>(entry.first))) {
+				continue;
+			}
 			const auto key = ManifestGenerationKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first),
 			                                       std::get<2>(entry.first));
 			const auto value = domain.Get(core.snapshot->Reads(), key);
@@ -680,10 +700,10 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 					state->table_fences.emplace_back(entry.first, original->second.write_version);
 				}
 			}
-			for (const auto &entry : core.finished.rowsets) {
-				const auto original = core.snapshot->rowsets.find(entry.first);
-				if (original != core.snapshot->rowsets.end()) {
-					state->layout_fences.emplace_back(entry.first, original->second.layout_epoch);
+			for (const auto &entry : core.finished.row_groups) {
+				const auto original = core.snapshot->row_groups.find(entry.first);
+				if (original != core.snapshot->row_groups.end()) {
+					state->group_fences.push_back(entry.first);
 				}
 			}
 		}

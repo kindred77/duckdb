@@ -2,10 +2,10 @@
 
 ## 2026-12-09用户确认：沿用tablet/rowgroup/ordinal
 
-本节为最新目标合同，覆盖下文S1—S6中将rowset作为独立布局层的设计。当前代码仍有`RowsetId/LayoutEpoch/RowsetIndex`和每tablet固定rowset=1的实现，尚未完成收敛；下文编码字节和验收记录描述原实现，不代表新合同已落地。改造列为主跟踪P0-1。
+本节为最新合同，覆盖下文S1—S6中将rowset作为独立布局层的设计。实施前代码使用`RowsetId/LayoutEpoch/RowsetIndex`且每tablet固定rowset=1；P0-1当前Windows定位收敛切片已验证，见[实施跟踪](storage_s6.md)及[证据](acceptance/storage_rowgroups_checkpoint.json)。下文原编码字节和验收记录描述历史实现，不作为新格式证据；S6和P0/P1仍活跃。
 
 - 物理定位沿用`TabletId + RowGroupId + ordinal`；catalog/table由完整存储命名空间确定。rowgroup定义共享稳定行位置的一组行，ordinal是组内槽位，不是文件offset、page编号或DataChunk行号。不再增加独立rowset层；文件内分批/页索引不得成为第二套行身份。
-- RowGroupId在所属table/tablet内持久分配且不复用；先可靠预留发号上界再使用，回滚/崩溃允许空洞。正ID、无效值保留及溢出拒绝统一由codec检查。沿用原模型不等于照搬旧32位编码，具体宽度与新格式在改造中统一落实。
+- RowGroupId在所属table/tablet内持久分配且不复用；先可靠预留发号上界再使用，回滚/崩溃允许空洞。RowGroupId/ordinal均使用uint64，正ID、无效值保留及溢出拒绝统一由codec检查，不照搬旧32位编码。
 - 同一group内已分配ordinal永不重新绑定另一逻辑行；允许有界追加新槽位，删除保留墓碑。PK删除后重插产生新的RowIdentity和新槽位，不复活旧Delta；RowIdentity的PK+incarnation合同继续保留。追加/封存阈值属于有计数依据的策略，不属于行身份。
 - group状态为可追加、已封存、已退休；封存后不再追加，但允许已有行的Delta更新/删除及保持位置的列维护。达到阈值或主动封存后，新行进入新group；group分配、追加行数、封存及PK/Delta/Base引用在同一原子提交中发布，追加竞争按group状态/行数等写入版本校验，不能重叠分配槽位。
 - 只替换列文件、改变编码/压缩或吸收Delta且保持行位置时，保留RowGroupId/ordinal，只推进manifest版本及覆盖输入水位。rowgroup与Base文件独立，一个文件可含多个group，一个group的列可来自多个文件。

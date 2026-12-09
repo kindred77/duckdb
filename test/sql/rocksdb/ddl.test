@@ -83,4 +83,24 @@ statement ok
 DROP SCHEMA rocks.extra
 
 statement ok
+BEGIN
+
+statement ok
+CREATE TABLE rocks.main.create_insert_drop(id BIGINT PRIMARY KEY, value VARCHAR)
+
+statement ok
+INSERT INTO rocks.main.create_insert_drop VALUES (1, 'private')
+
+statement ok
+DROP TABLE rocks.main.create_insert_drop
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name='rocks' AND table_name='create_insert_drop'
+----
+0
+
+statement ok
 DETACH rocks

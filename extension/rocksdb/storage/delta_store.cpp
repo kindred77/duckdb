@@ -17,11 +17,11 @@ void Require(bool condition, const char *message) {
 
 uint64_t RangeRows(const DeltaKey &key, DeltaRangeContext range) {
 	ValidateDeltaKey(key);
-	Require(range.rows_per_range > 0 && range.rowset_rows > 0 && range.rowset_rows != UINT64_MAX,
-	        "Invalid Delta rowset/range dimensions");
-	Require(key.row_range <= (range.rowset_rows - 1) / range.rows_per_range, "Delta range is outside its rowset");
+	Require(range.rows_per_range > 0 && range.row_group_rows > 0 && range.row_group_rows != UINT64_MAX,
+	        "Invalid Delta row_group/range dimensions");
+	Require(key.row_range <= (range.row_group_rows - 1) / range.rows_per_range, "Delta range is outside its row_group");
 	const auto start = key.row_range * range.rows_per_range;
-	return MinValue<uint64_t>(range.rows_per_range, range.rowset_rows - start);
+	return MinValue<uint64_t>(range.rows_per_range, range.row_group_rows - start);
 }
 
 void PositionValid(const DeltaPosition &position, uint64_t range_rows) {

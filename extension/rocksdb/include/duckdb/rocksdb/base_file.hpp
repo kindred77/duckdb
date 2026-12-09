@@ -18,8 +18,7 @@ struct BaseFileLayout {
 	TableId table_id;
 	ObjectId object_id;
 	SchemaVersion schema_version;
-	RowsetId rowset_id;
-	LayoutEpoch layout_epoch;
+	RowGroupId row_group_id;
 	idx_t first_row = 0;
 };
 
@@ -33,8 +32,7 @@ struct BaseFileOptions {
 };
 
 struct BaseReadScope {
-	RowsetId rowset_id;
-	LayoutEpoch layout_epoch;
+	RowGroupId row_group_id;
 	idx_t row_count;
 	idx_t first_row = 0;
 };

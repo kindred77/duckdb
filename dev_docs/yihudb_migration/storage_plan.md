@@ -95,7 +95,7 @@
 
 ### S6：Base合并、回收、资源与故障恢复
 
-- [ ] P0-1：将当前固定rowset=1的实现收敛到原tablet/rowgroup/ordinal模型；审计复用旧group分配/追加/封存规则，统一公共codec及所有读写/维护/回收/恢复消费者。落实group ID不复用、槽位稳定、位置变化创建新group、同批发布及过期prepared校验；显式格式升级/打开前拒绝旧目录。增加真实多group、同ordinal隔离、PK重插、旧快照与UNKNOWN反例；不以改名或保留双层坐标算完成。
+- [x] P0-1当前Windows定位收敛切片：恢复tablet/rowgroup/ordinal，复用持久发号并实现多group追加/封存，统一codec及读写/维护/回收/恢复消费者，删除旧rowset/epoch类型和可变布局API；显式格式升级/打开前拒绝旧目录。多group同ordinal、PK重插、不复用、旧prepared/快照/UNKNOWN及真实SQL跨组验证通过，见[检查点](acceptance/storage_rowgroups_checkpoint.json)。位置重排/split未实现，不冒称验收；S6其余项目保持未勾选。
 
 **Files:** `storage/{compaction.cpp,reclamation.cpp,native_resources.cpp}`、`io/file_lifecycle.cpp`及必要迁入预算原语；`test/rocksdb/{test_compaction.cpp,test_recovery.cpp,test_resource_limits.cpp}`、`test/sql/rocksdb/long_snapshot.test`。
 

@@ -17,7 +17,7 @@ using namespace duckdb::rocks_storage::detail;
 namespace {
 constexpr idx_t RECORD_LIMIT = 1024 * 1024;
 DeltaKey Key(uint32_t column = 1) {
-	return {{KeyDomain::DELTA, 1, 2, 3}, 1, 1, column, 1, 4, 0, 0};
+	return {{KeyDomain::DELTA, 1, 2, 3}, 1, column, 1, 4, 0, 0};
 }
 } // namespace
 
@@ -48,7 +48,7 @@ TEST_CASE("Delta system tombstones have fixed canonical bytes and bounded row in
 	    EncodeDeltaRecord(key, MutationKind::DELETE, positions, std::nullopt, {8, 16}, allocator, RECORD_LIMIT);
 	std::array<uint8_t, 64> golden {};
 	memcpy(golden.data(), "YDV1", 4);
-	golden[5] = 1;
+	golden[5] = STORAGE_FORMAT_VERSION;
 	golden[6] = 3;
 	golden[11] = 1;
 	golden[15] = 4;

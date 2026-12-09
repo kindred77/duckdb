@@ -7,6 +7,24 @@
 
 using namespace duckdb::rocks_storage;
 
+TEST_CASE("Table key ranges cover all tablets without crossing table or catalog boundaries", "[rocks_contracts]") {
+	for (auto kind : {KeyDomain::TABLE_METADATA, KeyDomain::PRIMARY_KEY, KeyDomain::DELTA, KeyDomain::MANIFEST}) {
+		const auto range = TableDomainRange(kind, 1, 7);
+		for (auto candidate : std::array<TabletId, 3> {1, 256, UINT64_MAX - 1}) {
+			const auto tablet = kind == KeyDomain::TABLE_METADATA ? TabletId(0) : candidate;
+			const auto own = EncodeNamespace({kind, 1, 7, tablet});
+			REQUIRE(range.lower <= own);
+			REQUIRE(own < range.upper);
+			for (const auto &other : {EncodeNamespace({kind, 1, 6, tablet}), EncodeNamespace({kind, 1, 8, tablet}),
+			                          EncodeNamespace({kind, 2, 7, tablet})}) {
+				REQUIRE_FALSE((range.lower <= other && other < range.upper));
+			}
+		}
+	}
+	REQUIRE_THROWS(TableDomainRange(KeyDomain::CATALOG, 1, 7));
+	REQUIRE_THROWS(TableDomainRange(KeyDomain::DELTA, 1, 0));
+}
+
 TEST_CASE("Rocks primary keys preserve numeric and binary order", "[rocks_contracts]") {
 	std::vector<int64_t> integers {INT64_MIN, -1, 0, 1, INT64_MAX};
 	for (size_t i = 0; i < integers.size(); ++i) {
@@ -35,7 +53,7 @@ TEST_CASE("Rocks row identity survives relocation and distinguishes deleted key 
 	REQUIRE(EncodeRowIdentity(reincarnated) != EncodeRowIdentity(row));
 	reincarnated.incarnation = {10, 1};
 	REQUIRE(EncodeRowIdentity(reincarnated) != EncodeRowIdentity(row));
-	RowLocation first {1, 3, 1, 0}, moved {2, 5, 2, 100};
+	RowLocation first {1, 3, 0}, moved {2, 5, 100};
 	REQUIRE(DecodeRowLocation(EncodeRowLocation(first)) == first);
 	REQUIRE(DecodeRowLocation(EncodeRowLocation(moved)) == moved);
 	REQUIRE(EncodeRowLocation(first) != EncodeRowLocation(moved));
@@ -44,13 +62,13 @@ TEST_CASE("Rocks row identity survives relocation and distinguishes deleted key 
 
 TEST_CASE("Rocks row targets preserve identity and location in one bounded versioned handle",
           "[rocks_contracts][rocks_row_target]") {
-	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3)), {10, 0}}, {3, 4, 5, 6}};
+	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3)), {10, 0}}, {3, 4, 6}};
 	const auto encoded = EncodeRowTarget(target);
-	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\1", 6));
+	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\2", 6));
 	REQUIRE(encoded.size() == ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
 	REQUIRE(DecodeRowTarget(encoded) == target);
 	auto relocated = target;
-	relocated.location = {7, 8, 9, 10};
+	relocated.location = {7, 8, 10};
 	REQUIRE(EncodeRowTarget(relocated) != encoded);
 	REQUIRE(DecodeRowTarget(EncodeRowTarget(relocated)).identity == target.identity);
 	auto reincarnated = target;
@@ -61,14 +79,14 @@ TEST_CASE("Rocks row targets preserve identity and location in one bounded versi
 	}
 	REQUIRE_THROWS_AS(DecodeRowTarget(encoded + "tail"), std::invalid_argument);
 	auto unknown = encoded;
-	unknown[5] = 2;
+	unknown[5] = 3;
 	REQUIRE_THROWS_AS(DecodeRowTarget(unknown), std::invalid_argument);
 	auto oversized = encoded;
 	for (size_t offset = 6; offset < 10; ++offset) {
 		oversized[offset] = char(0xff);
 	}
 	REQUIRE_THROWS_AS(DecodeRowTarget(oversized), std::invalid_argument);
-	target.location.layout_epoch = 0;
+	target.location.row_group_id = 0;
 	REQUIRE_THROWS_AS(EncodeRowTarget(target), std::invalid_argument);
 }
 
@@ -95,10 +113,10 @@ TEST_CASE("Rocks namespace ranges isolate catalogs tables tablets and record dom
 }
 
 TEST_CASE("Rocks Delta range reads enumerate column batches with ordered commits", "[rocks_contracts]") {
-	DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 1, 4, 5, 0, 10, 0, 0};
+	DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 4, 5, 0, 10, 0, 0};
 	auto encoded = EncodeDeltaKey(key);
 	REQUIRE(DecodeDeltaKey(encoded) == key);
-	auto range = DeltaRange(key.name_space, key.layout_epoch, key.rowset_id, key.column_id, key.row_range);
+	auto range = DeltaRange(key.name_space, key.row_group_id, key.column_id, key.row_range);
 	REQUIRE(encoded >= range.lower);
 	REQUIRE(encoded < range.upper);
 	auto later = key;
@@ -112,7 +130,7 @@ TEST_CASE("Rocks Delta range reads enumerate column batches with ordered commits
 	later.column_id++;
 	REQUIRE_FALSE((EncodeDeltaKey(later) >= range.lower && EncodeDeltaKey(later) < range.upper));
 	later = key;
-	later.layout_epoch++;
+	later.row_group_id++;
 	REQUIRE_FALSE((EncodeDeltaKey(later) >= range.lower && EncodeDeltaKey(later) < range.upper));
 	key.name_space.domain = KeyDomain::DELETE;
 	REQUIRE_THROWS_AS(EncodeDeltaKey(key), std::invalid_argument);
@@ -126,7 +144,7 @@ TEST_CASE("Rocks descriptors are portable values and Base objects have canonical
 	REQUIRE(DecodeSnapshot(EncodeSnapshot(snapshot)) == snapshot);
 	SnapshotDescriptor empty {1, 1, 0, 0};
 	REQUIRE(DecodeSnapshot(EncodeSnapshot(empty)) == empty);
-	BaseFileRef file {1, 2, 3, 4, 1, 1024, {}, BaseObjectLocator(3)};
+	BaseFileRef file {1, 2, 3, 4, BASE_FORMAT_VERSION, 1024, {}, BaseObjectLocator(3)};
 	file.footer_sha256[0] = 42;
 	REQUIRE(file.relative_locator == "base/0000000000000003.yhb");
 	REQUIRE(DecodeBaseFileRef(EncodeBaseFileRef(file)) == file);
@@ -149,7 +167,7 @@ TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing 
 		REQUIRE_THROWS_AS(DecodeRowIdentity(std::string_view(encoded).substr(0, length)), std::invalid_argument);
 	REQUIRE_THROWS_AS(DecodeRowIdentity(encoded + "tail"), std::invalid_argument);
 	auto unknown = encoded;
-	unknown[5] = 2;
+	unknown[5] = 3;
 	REQUIRE_THROWS_AS(DecodeRowIdentity(unknown), std::invalid_argument);
 	auto overflow = encoded;
 	for (size_t i = 22; i < 26; ++i)
@@ -168,7 +186,7 @@ TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing 
 }
 
 TEST_CASE("Rocks serialized descriptors have a fixed portable byte contract", "[rocks_contracts]") {
-	const std::string golden("YRS1\0\1"
+	const std::string golden("YRS1\0\2"
 	                         "\0\0\0\0\0\0\0\1"
 	                         "\0\0\0\0\0\0\0\2"
 	                         "\0\0\0\0\0\0\0\3"
@@ -184,7 +202,7 @@ TEST_CASE("Rocks catalog domain ranges cover exactly one validated domain and ca
 	      KeyNamespace {KeyDomain::TABLET_METADATA, 1, 2, 3}, KeyNamespace {KeyDomain::PRIMARY_KEY, 1, 2, 3},
 	      KeyNamespace {KeyDomain::DELTA, 1, 2, 3}, KeyNamespace {KeyDomain::DELETE, 1, 2, 3},
 	      KeyNamespace {KeyDomain::COMMIT_RECEIPT, 1, 0, 0}, KeyNamespace {KeyDomain::MANIFEST, 1, 2, 3},
-	      KeyNamespace {KeyDomain::ROWSET_INDEX, 1, 2, 3}}) {
+	      KeyNamespace {KeyDomain::ROW_GROUP_INDEX, 1, 2, 3}}) {
 		const auto range = CatalogDomainRange(ns.domain, ns.catalog_id);
 		const auto key = EncodeNamespace(ns) + "record";
 		REQUIRE(range.lower.size() == 15);
@@ -211,7 +229,7 @@ TEST_CASE("Rocks every descriptor family rejects truncation trailing data and un
 			REQUIRE_THROWS_AS(decode(std::string_view(bytes).substr(0, length)), std::invalid_argument);
 		REQUIRE_THROWS_AS(decode(bytes + "x"), std::invalid_argument);
 		auto changed = bytes;
-		changed[5] = 2;
+		changed[5] = 3;
 		REQUIRE_THROWS_AS(decode(changed), std::invalid_argument);
 		changed = bytes;
 		changed[0] = '?';
@@ -220,10 +238,10 @@ TEST_CASE("Rocks every descriptor family rejects truncation trailing data and un
 	KeyNamespace ns {KeyDomain::DELTA, 1, 2, 3};
 	reject(EncodeNamespace(ns), DecodeNamespace);
 	reject(EncodeRowIdentity({1, 2, EncodePrimaryKey("a"), {3, 0}}), DecodeRowIdentity);
-	reject(EncodeRowLocation({1, 2, 3, 0}), DecodeRowLocation);
-	reject(EncodeDeltaKey({ns, 1, 2, 3, 0, 4, 0, 0}), DecodeDeltaKey);
+	reject(EncodeRowLocation({1, 2, 0}), DecodeRowLocation);
+	reject(EncodeDeltaKey({ns, 2, 3, 0, 4, 0, 0}), DecodeDeltaKey);
 	reject(EncodeSnapshot({1, 2, 3, 4}), DecodeSnapshot);
-	BaseFileRef file {1, 2, 3, 4, 1, 1024, {}, BaseObjectLocator(3)};
+	BaseFileRef file {1, 2, 3, 4, BASE_FORMAT_VERSION, 1024, {}, BaseObjectLocator(3)};
 	reject(EncodeBaseFileRef(file), DecodeBaseFileRef);
 	auto bad_algorithm = EncodeBaseFileRef(file);
 	bad_algorithm[48] = 2;

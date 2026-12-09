@@ -27,6 +27,10 @@ public:
 		ReserveRecord(key.size(), 0);
 		Check(Delete(key));
 	}
+	void DeleteRangeRecords(const KeyRange &range) {
+		ReserveRecord(range.lower.size(), range.upper.size());
+		Check(DeleteRange(range.lower, range.upper));
+	}
 	void AddStamp(bool key, idx_t relative_offset, PublicationField field) {
 		Require(!frozen && Count() > 0 && stamps.size() < stamps.capacity(), "Invalid prepared stamp count");
 		stamps.push_back({Count() - 1, key, relative_offset, field});
@@ -43,6 +47,10 @@ public:
 			}
 			rocksdb::Status DeleteCF(uint32_t cf, const rocksdb::Slice &key) override {
 				return Visit(cf, key, {});
+			}
+			rocksdb::Status DeleteRangeCF(uint32_t cf, const rocksdb::Slice &begin,
+			                              const rocksdb::Slice &end) override {
+				return Visit(cf, begin, end);
 			}
 			rocksdb::Status Visit(uint32_t cf, const rocksdb::Slice &key, const rocksdb::Slice &value) {
 				Require(cf == 0, "Prepared storage batch has an unexpected column family");
@@ -127,6 +135,9 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 	auto count = Add(4, core.finished.tables.size() * 2, limit);
 	count = Add(count, core.finished.deltas.size(), limit);
 	for (const auto &entry : core.finished.bases) {
+		if (core.IsDropped(std::get<0>(entry.first))) {
+			continue;
+		}
 		count = Add(count, entry.second.size() + 1, limit);
 		if (core.finished.compactions.count(entry.first)) {
 			count = Add(count, core.snapshot->Bases(entry.first, scratch).size(), limit);
@@ -154,12 +165,14 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			batch.AddStamp(false, 22, PublicationField::COMMIT);
 		} else {
 			batch.DeleteRecord(key);
+			batch.PutRecord(DroppedTableKey(domain.catalog, entry.first), EncodeDroppedTable(0));
+			batch.AddStamp(false, 6, PublicationField::COMMIT);
 		}
 	}
-	for (const auto &entry : core.finished.rowsets) {
+	for (const auto &entry : core.finished.row_groups) {
 		batch.PutRecord(
-		    RowsetKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
-		    EncodeRowset(entry.second));
+		    RowGroupKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
+		    EncodeRowGroup(entry.second));
 	}
 	for (const auto &entry : core.finished.catalog) {
 		const auto key = TaggedKey(KeyDomain::CATALOG, domain.catalog, 'C', entry.first);
@@ -179,7 +192,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 
 	for (const auto &entry : core.finished.deltas) {
 		batch.PutRecord(entry.first, entry.second->record.View());
-		batch.AddStamp(true, 59, PublicationField::COMMIT);
+		batch.AddStamp(true, 51, PublicationField::COMMIT);
 	}
 	for (const auto &entry : core.finished.primary) {
 		if (entry.second) {
@@ -195,6 +208,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		}
 	}
 	for (const auto &entry : core.finished.bases) {
+		if (core.IsDropped(std::get<0>(entry.first))) {
+			continue;
+		}
 		auto previous = core.snapshot->Bases(entry.first, scratch);
 		const auto old_count = previous.size();
 		reserve_scratch(Add(BaseScratchBytes(previous, domain.options.max_transaction_bytes),
@@ -222,7 +238,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		    bytes);
 		idx_t offset = 10;
 		for (idx_t index = 0; index < bases.size(); ++index) {
-			offset += 4 + EncodeBaseFileRef(bases[index].reference).size() + 32;
+			offset += 4 + EncodeBaseFileRef(bases[index].reference).size() + 24;
 			if (bases[index].commit_version == 0) {
 				batch.AddStamp(false, offset, PublicationField::COMMIT);
 			}
@@ -232,6 +248,15 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		                                      std::get<2>(entry.first)),
 		                Number(0));
 		batch.AddStamp(false, 0, PublicationField::MANIFEST);
+	}
+	for (const auto &entry : core.finished.tables) {
+		if (entry.second) {
+			continue;
+		}
+		for (auto kind : {KeyDomain::TABLET_METADATA, KeyDomain::PRIMARY_KEY, KeyDomain::DELTA, KeyDomain::DELETE,
+		                  KeyDomain::ROW_GROUP_INDEX}) {
+			batch.DeleteRangeRecords(TableDomainRange(kind, domain.catalog, entry.first));
+		}
 	}
 	batch.PutRecord(Key(KeyDomain::CATALOG, domain.catalog), EncodeSnapshot(core.snapshot->descriptor));
 	batch.AddStamp(false, 14, PublicationField::SCHEMA);

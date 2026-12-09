@@ -120,6 +120,117 @@ void SaveProof(FileSystem &fs, const string &name, const WalFault &fault, Commit
 }
 } // namespace
 
+TEST_CASE("DROP WAL faults recover range tombstones and table retirement atomically",
+          "[rocks_drop_reclamation][rocks_wal_fault]") {
+	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto fault = std::make_shared<WalFault>();
+		const auto native = Environment(fault);
+		const auto root = TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "drop-wal-before" : "drop-wal-after");
+		TableId table;
+		CommitOutcome uncertain;
+		BaseFileRef file, private_file;
+		{
+			StorageDomain domain(fs, manager, root, 1, {}, native);
+			table = Seed(domain);
+			{
+				auto insert = domain.Begin();
+				insert->BeginStatement();
+				DataChunk input;
+				Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+				insert->FinishStatement();
+				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			}
+			file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+			auto old = domain.CaptureSnapshot();
+			auto dropping = domain.Begin();
+			dropping->BeginStatement();
+			DataChunk extra;
+			Rows(extra, manager.GetBufferAllocator(), {{3, 30}});
+			dropping->Stage(table, 1, MutationKind::INSERT, extra, BOTH, {}, InsertStorage::BASE);
+			dropping->FinishStatement();
+			private_file = dropping->BaseFiles(table, 1).back();
+			auto private_view = make_uniq<StorageSnapshot>(*dropping);
+			dropping->BeginStatement();
+			dropping->DropTable(table);
+			dropping->FinishStatement();
+			auto prepared = dropping->PrepareCommit();
+			fault->mode = mode;
+			uncertain = dropping->Commit(*prepared);
+			REQUIRE(uncertain.state == CommitState::UNKNOWN);
+			REQUIRE(domain.NeedsRecovery());
+			REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+			REQUIRE(private_view->Read(table, 1, 1, 0, 3, BOTH).data.size() == 3);
+		}
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, private_file.relative_locator)));
+		fault->mode = FaultMode::NONE;
+		StorageDomain reopened(fs, manager, root, 1, {}, native);
+		const auto outcome = reopened.ResolveCommit(uncertain.transaction_id);
+		if (mode == FaultMode::BEFORE_APPEND) {
+			REQUIRE(fault->blocked_appends.load() > 0);
+			REQUIRE(outcome.state == CommitState::REJECTED);
+			REQUIRE(reopened.CaptureSnapshot()->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+			REQUIRE(reopened.Reclaim() == 0);
+			REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+		} else {
+			REQUIRE(fault->durable_sync_errors.load() > 0);
+			REQUIRE(outcome.state == CommitState::COMMITTED);
+			REQUIRE(reopened.CaptureSnapshot()->Tables().empty());
+			REQUIRE(reopened.Reclaim() == 1);
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+		}
+	}
+}
+
+TEST_CASE("Dropped manifest queue conversion recovers from uncertain WAL cleanup",
+          "[rocks_drop_reclamation][rocks_wal_fault]") {
+	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto fault = std::make_shared<WalFault>();
+		const auto native = Environment(fault);
+		const auto root = TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "drop-queue-before" : "drop-queue-after");
+		BaseFileRef file;
+		{
+			StorageDomain domain(fs, manager, root, 1, {}, native);
+			const auto table = Seed(domain);
+			{
+				auto insert = domain.Begin();
+				insert->BeginStatement();
+				DataChunk input;
+				Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+				insert->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+				insert->FinishStatement();
+				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			}
+			file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+			{
+				auto dropping = domain.Begin();
+				dropping->BeginStatement();
+				dropping->DropTable(table);
+				dropping->FinishStatement();
+				REQUIRE(Commit(*dropping).state == CommitState::COMMITTED);
+			}
+			fault->mode = mode;
+			REQUIRE_THROWS(domain.Reclaim());
+			REQUIRE(domain.NeedsRecovery());
+			REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+		}
+		fault->mode = FaultMode::NONE;
+		StorageDomain reopened(fs, manager, root, 1, {}, native);
+		REQUIRE(reopened.CaptureSnapshot()->Tables().empty());
+		REQUIRE(reopened.Reclaim() == 1);
+		REQUIRE(reopened.Reclaim() == 0);
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+		REQUIRE((mode == FaultMode::BEFORE_APPEND ? fault->blocked_appends.load() : fault->durable_sync_errors.load()) >
+		        0);
+	}
+}
+
 TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batch",
           "[rocks_compaction][rocks_wal_fault]") {
 	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
@@ -282,7 +393,7 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			REQUIRE_THROWS(transaction->Commit(*prepared));
 			const auto receipt = domain.ResolveCommit(uncertain.transaction_id);
 			REQUIRE((receipt.state == CommitState::UNKNOWN || receipt.state == CommitState::COMMITTED));
-			REQUIRE(old->Rowset(table, 1).row_count == 0);
+			REQUIRE(old->RowGroup(table, 1).row_count == 0);
 			REQUIRE_FALSE(old->CatalogRecord(table).has_value());
 			REQUIRE_FALSE(old->CatalogName(0, "faulttable").has_value());
 			transaction->Rollback();
@@ -296,8 +407,8 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 		if (mode == FaultMode::BEFORE_APPEND) {
 			REQUIRE(fault->blocked_appends.load() > 0);
 			REQUIRE(recovered.state == CommitState::REJECTED);
-			REQUIRE(snapshot->Rowset(table, 1).row_count == 0);
-			REQUIRE(snapshot->Rowset(table, 2).row_count == 0);
+			REQUIRE(snapshot->RowGroup(table, 1).row_count == 0);
+			REQUIRE(snapshot->RowGroup(table, 2).row_count == 0);
 			REQUIRE_FALSE(snapshot->CatalogRecord(table).has_value());
 			REQUIRE_FALSE(snapshot->CatalogName(0, "faulttable").has_value());
 		} else {
@@ -306,8 +417,8 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			REQUIRE(recovered.commit_version > 0);
 			REQUIRE(snapshot->CatalogRecord(table) == string("atomic catalog payload"));
 			REQUIRE(snapshot->CatalogName(0, "FAULTTABLE") == table);
-			REQUIRE(snapshot->Rowset(table, 1).row_count == 2);
-			REQUIRE(snapshot->Rowset(table, 2).row_count == 1);
+			REQUIRE(snapshot->RowGroup(table, 1).row_count == 2);
+			REQUIRE(snapshot->RowGroup(table, 2).row_count == 1);
 			auto base = snapshot->Read(table, 1, 1, 0, 2, BOTH);
 			REQUIRE(base.data.GetValue(1, 0).GetValue<int64_t>() == 10);
 			REQUIRE(base.data.GetValue(1, 1).IsNull());

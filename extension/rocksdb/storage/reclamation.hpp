@@ -1,6 +1,7 @@
 #pragma once
 
 #include "manifest_retirement.hpp"
+#include "dropped_table_reclamation.hpp"
 
 namespace duckdb {
 namespace rocks_storage {
@@ -12,6 +13,7 @@ inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {
 	        "Invalid reclamation batch budget");
 	Require(!domain.options.read_only, "Read-only Rocks storage cannot reclaim files");
 	std::lock_guard<std::mutex> reclaim_guard(domain.reclamation_gate);
+	QueueDroppedTableFiles(owner, max_records);
 	auto snapshot = make_shared_ptr<SnapshotCore>(std::move(owner));
 	Reservation scratch(domain.manager, domain.options.max_metadata_bytes);
 	const auto prefix = RetiredBasePrefix(domain.catalog);
@@ -49,13 +51,13 @@ inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {
 			continue;
 		}
 		const auto manifest = domain.Get(snapshot->Reads(), ManifestKey(domain.catalog, retired.reference.table_id,
-		                                                                retired.tablet, retired.scope.rowset_id));
+		                                                                retired.tablet, retired.scope.row_group_id));
 		if (manifest) {
 			Require(manifest->size() <= domain.options.max_metadata_bytes / 16, "Reclamation manifest exceeds budget");
 			for (const auto &entry : DecodeManifest(*manifest)) {
 				Require(entry.reference.catalog_id == domain.catalog &&
 				            entry.reference.table_id == retired.reference.table_id &&
-				            entry.scope.rowset_id == retired.scope.rowset_id &&
+				            entry.scope.row_group_id == retired.scope.row_group_id &&
 				            entry.commit_version <= snapshot->descriptor.commit_version,
 				        "Reclamation manifest identity mismatch");
 				Require(entry.reference.object_id != object,

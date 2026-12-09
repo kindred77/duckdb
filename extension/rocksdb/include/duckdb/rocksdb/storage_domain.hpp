@@ -23,6 +23,7 @@ struct StorageOptions {
 	idx_t native_write_buffer_bytes = 8 * 1024 * 1024;
 	idx_t native_headroom_bytes = 4 * 1024 * 1024;
 	uint32_t delta_rows_per_range = STANDARD_VECTOR_SIZE;
+	idx_t rowgroup_max_rows = 65536;
 	uint32_t id_reservation_size = 1024;
 	// Disable to restore eager decoding for controlled comparisons or rollback.
 	bool delta_defer_overwrites = true;
@@ -61,11 +62,11 @@ public:
 	idx_t rows;
 };
 
-struct StorageRowsetInfo {
-	RowsetId rowset_id;
-	LayoutEpoch layout_epoch;
+struct StorageRowGroupInfo {
+	RowGroupId row_group_id;
 	idx_t row_count;
 	uint32_t delta_rows_per_range;
+	bool sealed = false;
 };
 
 struct StorageReadMetrics {
@@ -125,12 +126,13 @@ public:
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
 	StorageTableInfo Table(TableId table) const;
-	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset = 1) const;
+	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
+	vector<RowGroupId> RowGroups(TableId table, TabletId tablet) const;
 	std::optional<string> CatalogRecord(ObjectId object) const;
 	std::optional<ObjectId> CatalogName(ObjectId parent, const Identifier &name) const;
 	vector<ObjectId> CatalogObjects(ObjectId parent) const;
-	vector<BaseFileRef> BaseFiles(TableId table, TabletId tablet, RowsetId rowset = 1) const;
-	StorageReadBatch Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+	vector<BaseFileRef> BaseFiles(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
+	StorageReadBatch Read(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
 	                      std::span<const uint32_t> columns, bool include_targets = false) const;
 	std::optional<RowTarget> Lookup(TableId table, TabletId tablet, std::string_view encoded_primary_key) const;
 
@@ -169,11 +171,10 @@ public:
 	void SetCatalogRecordBytes(ObjectId object, std::string_view record);
 	ObjectId AllocateObjectId();
 	void SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object);
-	void ReconfigureEmptyRowset(TableId table, TabletId tablet, RowsetId rowset, uint32_t rows_per_range);
 	void Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {},
 	           InsertStorage storage = InsertStorage::DELTA);
-	void StageCompaction(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+	void StageCompaction(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
 	                     std::span<const uint32_t> columns);
 	void FinishStatement();
 	void AbortStatement();
@@ -184,10 +185,10 @@ public:
 	std::optional<ObjectId> CatalogName(ObjectId parent, const Identifier &name) const;
 	vector<ObjectId> CatalogObjects(ObjectId parent) const;
 	StorageTableInfo Table(TableId table) const;
-	StorageRowsetInfo Rowset(TableId table, TabletId tablet, RowsetId rowset = 1) const;
+	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
 	std::optional<string> CatalogRecord(ObjectId object) const;
-	vector<BaseFileRef> BaseFiles(TableId table, TabletId tablet, RowsetId rowset = 1) const;
-	StorageReadBatch Read(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+	vector<BaseFileRef> BaseFiles(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
+	StorageReadBatch Read(TableId table, TabletId tablet, RowGroupId row_group, idx_t first, idx_t count,
 	                      std::span<const uint32_t> columns, bool include_targets = false) const;
 	std::optional<RowTarget> Lookup(TableId table, TabletId tablet, std::string_view encoded_primary_key) const;
 	unique_ptr<PreparedCommit> PrepareCommit();

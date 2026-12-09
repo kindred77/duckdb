@@ -8,11 +8,16 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
-	const auto root = TestCreatePath("catalog-previous-format");
+	auto previous = EncodeSnapshot({1, 1, 0, 0});
+	SECTION("legacy snapshot marker") {
+	}
+	SECTION("previous rowset catalog marker") {
+		previous = string("YHC1\0\2\0\0\0\0\0\0\0\1", 14);
+	}
+	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()));
 	fs.CreateDirectory(root);
 	fs.CreateDirectory(fs.JoinPath(root, "delta"));
 	const auto marker = fs.JoinPath(root, "catalog.identity");
-	auto previous = EncodeSnapshot({1, 1, 0, 0});
 	{
 		auto file = fs.OpenFile(marker, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
 		fs.Write(*file, previous.data(), previous.size(), 0);
@@ -204,7 +209,7 @@ TEST_CASE("Storage rejects a Base manifest that would exceed the decoded snapsho
 	}
 	REQUIRE_THROWS(transaction->PrepareCommit());
 	transaction->Rollback();
-	REQUIRE(domain.CaptureSnapshot()->Rowset(table, 1).row_count == 0);
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
 }
 
 TEST_CASE("Storage rejects schemas whose decoded metadata cannot fit before publishing them",
@@ -247,7 +252,7 @@ TEST_CASE("Storage snapshot metadata budget applies to accessed objects instead 
 	auto old = domain.CaptureSnapshot();
 	REQUIRE(old->Tables() == tables);
 	// Neither enumeration nor snapshot capture must fill an all-table metadata cache.
-	REQUIRE(old->Rowset(tables.back(), 2).row_count == 0);
+	REQUIRE(old->RowGroup(tables.back(), 2).row_count == 0);
 	{
 		auto transaction = domain.Begin();
 		transaction->BeginStatement();
@@ -257,11 +262,11 @@ TEST_CASE("Storage snapshot metadata budget applies to accessed objects instead 
 	}
 	// Load this table only after DROP: the same native snapshot must still supply it.
 	REQUIRE(old->Table(tables.front()).table_id == tables.front());
-	REQUIRE(old->Rowset(tables.front(), 1).row_count == 0);
+	REQUIRE(old->RowGroup(tables.front(), 1).row_count == 0);
 	REQUIRE_THROWS(domain.CaptureSnapshot()->Table(tables.front()));
 }
 
-TEST_CASE("Storage domain captures catalog rowsets and receipt from one durable snapshot and reopens",
+TEST_CASE("Storage domain captures catalog row_groups and receipt from one durable snapshot and reopens",
           "[rocks_snapshot]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
@@ -287,7 +292,7 @@ TEST_CASE("Storage domain captures catalog rowsets and receipt from one durable 
 		auto snapshot = domain.CaptureSnapshot();
 		REQUIRE(snapshot->Tables() == vector<TableId> {table});
 		REQUIRE(snapshot->Table(table).definition.tablets.size() == 2);
-		REQUIRE(snapshot->Rowset(table, 2).row_count == 0);
+		REQUIRE(snapshot->RowGroup(table, 2).row_count == 0);
 		REQUIRE(snapshot->CatalogRecord(table) == string("native catalog descriptor"));
 		REQUIRE(snapshot->Descriptor().commit_version == outcome.commit_version);
 		REQUIRE(old->Tables().empty());
@@ -443,25 +448,25 @@ TEST_CASE("Storage metadata budget failures invalidate the entire write set and 
 	REQUIRE(snapshot->Descriptor().commit_version == 0);
 }
 
-TEST_CASE("Storage rowset layout changes fence old preparations without changing logical schema",
-          "[rocks_metadata][rocks_transaction]") {
+TEST_CASE("Concurrent rowgroup appends fence old preparations", "[rocks_metadata][rocks_transaction]") {
 	DuckDB db(nullptr);
-	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
-	StorageDomain domain(fs, manager, TestCreatePath("metadata-layout"), 1);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("metadata-group-append"), 1);
 	const auto table = Seed(domain);
 	const auto schema = domain.CaptureSnapshot()->Descriptor().schema_version;
 	auto old = domain.Begin();
 	auto fresh = domain.Begin();
+	int64_t key = 1;
 	for (auto transaction : {old.get(), fresh.get()}) {
 		transaction->BeginStatement();
-		transaction->ReconfigureEmptyRowset(table, 1, 1, 128);
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{key++, 10}});
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 		transaction->FinishStatement();
 	}
 	auto prepared = old->PrepareCommit();
 	REQUIRE(Commit(*fresh).state == CommitState::COMMITTED);
 	REQUIRE(domain.CaptureSnapshot()->Descriptor().schema_version == schema);
 	REQUIRE(old->Commit(*prepared).state == CommitState::REJECTED);
-	REQUIRE(string(prepared->RejectionReason()).find("layout") != string::npos);
-	REQUIRE(domain.CaptureSnapshot()->Rowset(table, 1).delta_rows_per_range == 128);
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 1);
 }

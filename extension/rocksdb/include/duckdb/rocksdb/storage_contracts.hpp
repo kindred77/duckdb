@@ -11,15 +11,14 @@ namespace rocks_storage {
 using CatalogId = uint64_t;
 using TableId = uint64_t;
 using TabletId = uint64_t;
-using RowsetId = uint64_t;
+using RowGroupId = uint64_t;
 using ObjectId = uint64_t;
 using SchemaVersion = uint64_t;
 using ManifestVersion = uint64_t;
 using CommitVersion = uint64_t;
-using LayoutEpoch = uint64_t;
 
-constexpr uint16_t STORAGE_FORMAT_VERSION = 1;
-constexpr uint16_t BASE_FORMAT_VERSION = 1;
+constexpr uint16_t STORAGE_FORMAT_VERSION = 2;
+constexpr uint16_t BASE_FORMAT_VERSION = 2;
 
 enum class KeyDomain : uint8_t {
 	CATALOG = 1,
@@ -30,7 +29,7 @@ enum class KeyDomain : uint8_t {
 	DELETE = 6,
 	COMMIT_RECEIPT = 7,
 	MANIFEST = 8,
-	ROWSET_INDEX = 9
+	ROW_GROUP_INDEX = 9
 };
 
 struct KeyNamespace {
@@ -63,8 +62,7 @@ struct RowIdentity {
 // Physical positions are versioned separately; they are never a logical row identity.
 struct RowLocation {
 	TabletId tablet_id;
-	RowsetId rowset_id;
-	LayoutEpoch layout_epoch;
+	RowGroupId row_group_id;
 	uint64_t ordinal;
 	bool operator==(const RowLocation &) const = default;
 };
@@ -75,12 +73,11 @@ struct RowTarget {
 	bool operator==(const RowTarget &) const = default;
 };
 
-constexpr uint32_t ROW_TARGET_FIXED_BYTES = 6 + 4 + 42 + 38;
+constexpr uint32_t ROW_TARGET_FIXED_BYTES = 6 + 4 + 42 + 30;
 
 struct DeltaKey {
 	KeyNamespace name_space;
-	LayoutEpoch layout_epoch;
-	RowsetId rowset_id;
+	RowGroupId row_group_id;
 	uint32_t column_id;
 	uint64_t row_range;
 	CommitVersion commit_version;
@@ -134,13 +131,13 @@ std::string EncodeNamespace(const KeyNamespace &value);
 KeyNamespace DecodeNamespace(std::string_view encoded);
 KeyRange NamespaceRange(const KeyNamespace &value);
 KeyRange CatalogDomainRange(KeyDomain domain, CatalogId catalog);
+KeyRange TableDomainRange(KeyDomain domain, CatalogId catalog, TableId table);
 bool KeyBelongsToNamespace(std::string_view key, const KeyNamespace &value);
 std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view encoded_primary_key);
 std::string EncodeDeltaKey(const DeltaKey &value);
 void ValidateDeltaKey(const DeltaKey &value);
 DeltaKey DecodeDeltaKey(std::string_view encoded);
-KeyRange DeltaRange(const KeyNamespace &value, LayoutEpoch layout, RowsetId rowset, uint32_t column,
-                    uint64_t row_range);
+KeyRange DeltaRange(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t row_range);
 std::string EncodeSnapshot(const SnapshotDescriptor &value);
 SnapshotDescriptor DecodeSnapshot(std::string_view encoded);
 std::string BaseObjectLocator(ObjectId object_id);

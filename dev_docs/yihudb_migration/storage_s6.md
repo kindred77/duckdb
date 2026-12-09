@@ -1,6 +1,20 @@
 # S6 合并、回收、资源与恢复实施跟踪
 
-2026-12-09用户修订：先完成主跟踪P0-1，按[最新定位合同](storage_contracts.md)沿用tablet/rowgroup/ordinal，收敛当前独立rowset/layout层。以下rowset/generation/scope描述既有实现与历史证据，不代表新模型已经落地。DROP已有工作区改动及部分定向结果，最新补充未验收，仍列P0-2；后续维护/GC/恢复必须消费同一新group合同。本轮只更新文档。
+## P0-1定位收敛实施（2026-12-09，当前Windows切片已验证）
+
+用户已恢复P0/P1实施。真实Base/Delta写入先复现写满后仍为同一ID（1 != 1）的两个失败分支，再实现group元数据、追加/封存、持久ID分配及组内ordinal。分配复用持久O号段，新table的首group为命名空间内1，后续不复用，回滚/重开允许空洞。默认行数上限65536来自旧column_page_tablet.h，测试显式配置小边界，性能调优留在P1。
+
+旧RowsetId、LayoutEpoch、ReconfigureEmptyRowset及对应路径已移除，不保留兼容包装。文件内旧rowgroup计数仅为Append批次索引，改称batch_index；稳定物理身份来自BaseReadScope中的RowGroupId。scan按同snapshot枚举group；同一输入跨组拆分、不同组同ordinal的更新/删除走统一Stage/ReadData。schema/manifest/commit及incarnation保留，prepared检查group存在性、普通表写版本及Base manifest generation，不允许原地改变group布局。
+
+新格式：catalog.identity YHC1 v3；公共key/值及Delta记录v2；Base容器v2（根项80字节，rowgroup/batch/column坐标）；group元数据YHR1 v2（id/行数/range大小/sealed）；manifest YHM1 v3；退休记录YHRT v2。RowLocation为30字节，RowTarget固定部分82字节，Delta提交盖章offset为51，manifest项提交盖章前scope为24字节。未变的表结构YHT1及DROP标记YHDT显式读取v1。旧目录在native open前拒绝并保留，无升级/双读工具。
+
+已观察：首版生命周期测试1项含Base/Delta两个分支通过；删除旧字段后的合同/Base/元数据组合26项通过；随后多group/ID重开、真实67584行SQL跨组扫描与UPDATE/DELETE/重插、维护/退休/DROP/WAL组合18项通过。两批有重叠，不宣称44项一次通过。格式同步初跑17通过9失败，根因是Base trailer硬编码v1、未变表头读取默认版本变化及损坏测试目录offset，修正后上述定向通过。编译中的旧聚合初始化fixture已同步，编译错误不当行为RED。
+
+下一次相邻验证范围预先固定：新增rowgroup边界/旧目录保护、contracts/Base/chunk、transaction/snapshot/prepare、metadata规模/名字、compaction/reclamation/DROP/WAL、catalog/filter/native scan/DML identity，以及attach/ddl/scan/dml/transactions/upsert/rowgroups SQL。物理坐标和公共格式变化直接影响这些消费方，原68项与26/18项早于最新跨批/旧格式补充，不能证明现实现完整；采用精确tag/文件，不跑全库或所有领域清单。源/头闭包构建并核实真实依赖，格式化后执行此组合；性能/协议全域不重复。P0-1未完成前不勾选S6，不启动Linux/sanitizer/分布式。
+
+最终结果：`p0-rowgroups-formatted-build`退出0；`p0-rowgroups-final-controls`98通过、0跳过、49秒。随后PK lookup移除对初始group=1的加载依赖，仅验证table/tablet命名空间；`p0-rowgroups-lookup-cleanup-build`退出0，rowgroups/native事务/真实dml/upsert控制9通过、0跳过、1秒，不机械重跑98项。源码/二进制与各批身份分别保留在[检查点](acceptance/storage_rowgroups_checkpoint.json)，Ninja依赖检查确认storage_domain对象依赖公共合同及DROP/退休头。源码不再有旧类型/API，损坏目录与历史证据保留。此前工作区DROP实现一并适配新group并验证；P0-2的归属证明/未发布与UNKNOWN孤儿、P0-3/4及P1仍待完成，不勾选整个S6。
+
+下列rowset/layout检查点为改造前历史，保留原源码/证据身份；与最新group合同冲突时以上文为准。
 
 2026-12-09；活跃。S5当前Windows阶段已完成，执行[存储计划](storage_plan.md)S6及[设计](design.md)§6/8，不新增FE、RPC或分布式运行时。sanitizer、Linux及可能触发安全管控的操作按用户指令暂不执行。
 
