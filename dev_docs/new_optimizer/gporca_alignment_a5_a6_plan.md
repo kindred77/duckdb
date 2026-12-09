@@ -45,7 +45,9 @@
 
 聚合代表统计提前拒绝已修复，见 [结果](acceptance/artifacts/alignment/a5_1_aggregate_eligibility_v1/result.json)：四组合观察到 20 项候选/胜者失败，再通过保留待选定输入的描述、按实现种类执行最终原生校验修复。hash/perfect × 三个完整子统计的定价对照及固定执行通过，当次相邻共 44 项通过、0 跳过。暂存描述缺少的聚合程序不得直接发布为可执行 CostContext；现有延后内存标志仅帮助 seed 保留替代机会，选定输入准备前清除暂存资源字段，最终再确定真实准入/拒绝。继续 SetOp 受控替代空间及未知统计、资源、spill/取消边界，不关闭整个 Task。
 
-- [ ] 用受控不同子估计、相同物理属性/资源与小空间穷举，先复现父层冻结 groups/rows/Window 物化成本的问题。
+受控空间验收见 [结果](acceptance/artifacts/alignment/a5_1_selected_space_v1/result.json)：六种 SetOp × 两种预算 × 开关剪枝共 24 组合，每组完整枚举两侧三种统计的九个组合，共 216 次原生定价对照，并各固定执行两次；共享夹具的聚合四组合也通过。纯列投影消去后验证的是直接原生 SetOp 子组，不要求零预算遍历任意 SQL 层的可选替代。既有成本/资格缺陷已由前述切片实际 RED→GREEN 证明，本次只补验收与共享测试夹具，不新增生产机制。受控空间条目关闭，未知统计及资源/spill/取消仍未完成。
+
+- [x] 用受控不同子估计、相同物理属性/资源与小空间穷举，先复现父层冻结 groups/rows/Window 物化成本的问题。
 - [ ] 在固定子组合后准备原生函数/布局及完整输入输出；覆盖 grouped/ungrouped/perfect/partitioned、DISTINCT/ALL bag 路径及未知统计。
 - [ ] 覆盖边界/NULL/字符串和嵌套类型、硬资源拒绝、spill/取消及固定执行；删除被替代的冻结成本路径，定向及必要相邻回归后提交/push。
 

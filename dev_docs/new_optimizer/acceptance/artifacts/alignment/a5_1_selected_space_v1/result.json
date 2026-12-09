@@ -1,0 +1,108 @@
+{
+  "slice": "A5.1b controlled selected-statistics candidate-space acceptance",
+  "base_commit": "3fa9f5925d6019dea55eeb00f48bf03ba42fe1e9",
+  "production_changes": false,
+  "test_changes": [
+    "Reuse the native scan-statistics alternatives fixture in aggregate and SetOp tests; factor wide source metadata setup.",
+    "Enumerate native SetOp parent finalization over the3x3 immediate child frontiers for each of6variants, budget0/100000 and pruningoff/on. Native costs are not mocked.",
+    "Check selected row counts, full current/baseline derivation, output/group count, bagWindow rows, feasible cost minimum and fixed native physical execution."
+  ],
+  "initial_fixture_failure": {
+    "cases_failed": 12,
+    "cases_passed": 12,
+    "cause": "Identity projections between native scan alternatives and SetOp keep only their chosen seed at zero optional budget. Expected3-way immediate frontier was not that fixture topology.",
+    "correction": "Remove only proved depth0 single-column identity projections; retain actual SQL result oracle and unchanged production seed strategy.",
+    "scope": "Controlled direct native SetOp entry, not a claim that zero-budget search enumerates arbitrary optional alternatives through every SQL layer."
+  },
+  "green": {
+    "tests": {
+      "aggregate": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_aggregate_eligibility]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      },
+      "setop": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a5_setop_choices]"
+        ],
+        "passed": 1,
+        "skipped": 0,
+        "thermal_abort": false
+      }
+    },
+    "test_cases_passed": 2,
+    "skipped": 0,
+    "setop": {
+      "generator_cases": 24,
+      "variants": 6,
+      "budget_limits": [
+        0,
+        100000
+      ],
+      "pruning": [
+        false,
+        true
+      ],
+      "native_parent_combinations_per_case": 9,
+      "native_parent_combinations_total": 216,
+      "baseline_rows_per_child": 10000,
+      "current_rows_per_child": [
+        128,
+        8,
+        64
+      ],
+      "execution_repeats_per_case": 2,
+      "oracle": "Actual requested SQL key frequencies; fixed physical root identity; all generated keys0..3, each twice in each source."
+    },
+    "aggregate_fixture_regression": {
+      "generator_cases": 4,
+      "execution_repeats_per_case": 2,
+      "scope": "Existing2x3hash/perfect native eligibility/cost space remains green after test fixture factoring."
+    },
+    "build": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 36.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 50.0
+    },
+    "identity": {
+      "source_files": 69,
+      "runtime_files": 7,
+      "original_paths_preserved": 43,
+      "stable_during_verification": true
+    }
+  },
+  "scope": "Acceptance-only change for existing production fix. No invented RED or production edit where current native behavior already satisfies the bounded SetOp gate. Prior actual fractional-cost and eligibility RED evidence remains in linked slice records.",
+  "remaining": [
+    "Task2 unknown statistics and remaining resource/spill/cancel boundaries.",
+    "Task3 remaining-family/early-refusal audit; later A5/A6 complete product and calibration gates."
+  ],
+  "raw_logs": "Ignored a51b_setop_choices* plan workspace directories; small evidence only."
+}

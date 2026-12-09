@@ -71,10 +71,36 @@
 using namespace duckdb;
 
 namespace {
-class AggregateInputAlternatives : public NativePhysicalCandidateProvider {
+class NativeInputAlternatives : public NativePhysicalCandidateProvider {
 public:
-	AggregateInputAlternatives(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
+	NativeInputAlternatives(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
 	    : NativePhysicalCandidateProvider(context, memo, statistics) {
+	}
+
+	static void UseWideSourceStatistics(LogicalOperator &plan) {
+		vector<reference<LogicalOperator>> nodes {plan};
+		while (!nodes.empty()) {
+			auto &node = nodes.back().get();
+			nodes.pop_back();
+			if (node.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = node.Cast<LogicalGet>();
+				get.function.statistics_extended = nullptr;
+				get.function.statistics = [](ClientContext &, const FunctionData *, column_t) {
+					auto column = make_uniq<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
+					column->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+					column->SetDistinctCount(10000);
+					NumericStats::SetMin(*column, Value::INTEGER(0));
+					NumericStats::SetMax(*column, Value::INTEGER(1000000));
+					return column;
+				};
+				get.function.cardinality = [](ClientContext &, const FunctionData *) {
+					return make_uniq<NodeStatistics>(10000);
+				};
+			}
+			for (auto &child : node.children) {
+				nodes.push_back(*child);
+			}
+		}
 	}
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
@@ -5254,34 +5280,12 @@ TEST_CASE("Native perfect aggregate eligibility follows selected child statistic
 		auto child = std::move(planner.plan->children[0]);
 		planner.plan = std::move(child);
 	}
-	vector<reference<LogicalOperator>> nodes {*planner.plan};
-	while (!nodes.empty()) {
-		auto &node = nodes.back().get();
-		nodes.pop_back();
-		if (node.type == LogicalOperatorType::LOGICAL_GET) {
-			auto &get = node.Cast<LogicalGet>();
-			get.function.statistics_extended = nullptr;
-			get.function.statistics = [](ClientContext &, const FunctionData *, column_t) {
-				auto column = make_uniq<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
-				column->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
-				column->SetDistinctCount(10000);
-				NumericStats::SetMin(*column, Value::INTEGER(0));
-				NumericStats::SetMax(*column, Value::INTEGER(1000000));
-				return column;
-			};
-			get.function.cardinality = [](ClientContext &, const FunctionData *) {
-				return make_uniq<NodeStatistics>(10000);
-			};
-		}
-		for (auto &child : node.children) {
-			nodes.push_back(*child);
-		}
-	}
+	NativeInputAlternatives::UseWideSourceStatistics(*planner.plan);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, limit);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	AggregateInputAlternatives provider(*con.context, memo, statistics);
+	NativeInputAlternatives provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEnvironment environment;
@@ -5364,6 +5368,131 @@ TEST_CASE("Native perfect aggregate eligibility follows selected child statistic
 			             actual->Collection().GetValue(1, row).GetValue<int64_t>());
 		}
 		CHECK(rows == std::map<int32_t, int64_t> {{0, 2}, {1, 2}, {2, 2}, {3, 2}});
+	}
+	config.get_result_collector = nullptr;
+}
+
+TEST_CASE("Native set operation search matches the selected statistics cross product", "[cbo][cbo_a5_setop_choices]") {
+	const auto type = GENERATE(LogicalOperatorType::LOGICAL_UNION, LogicalOperatorType::LOGICAL_EXCEPT,
+	                           LogicalOperatorType::LOGICAL_INTERSECT);
+	const auto all = GENERATE(false, true);
+	const auto pruning = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(type, all, pruning, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE setop_choice_left AS SELECT (i%4)::INTEGER k FROM range(8) t(i); "
+	                          "CREATE TABLE setop_choice_right AS SELECT * FROM setop_choice_left"));
+	const string operation = type == LogicalOperatorType::LOGICAL_UNION    ? "UNION"
+	                         : type == LogicalOperatorType::LOGICAL_EXCEPT ? "EXCEPT"
+	                                                                       : "INTERSECT";
+	const string sql = "SELECT k FROM setop_choice_left " + operation + string(all ? " ALL" : "") +
+	                   " SELECT k FROM setop_choice_right";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k FROM setop_choice_left UNION ALL SELECT k FROM setop_choice_right");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_UNION);
+	auto &setop = planner.plan->Cast<LogicalSetOperation>();
+	setop.type = type;
+	setop.setop_all = all;
+	for (auto &branch : setop.children) {
+		REQUIRE(branch->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		REQUIRE(branch->children.size() == 1);
+		REQUIRE(branch->expressions.size() == 1);
+		auto &column = branch->expressions[0]->Cast<BoundColumnRefExpression>();
+		CHECK(column.Depth() == 0);
+		CHECK(column.Binding() == branch->children[0]->GetColumnBindings()[0]);
+		auto input = std::move(branch->children[0]);
+		branch = std::move(input);
+		REQUIRE(branch->type == LogicalOperatorType::LOGICAL_GET);
+	}
+	NativeInputAlternatives::UseWideSourceStatistics(*planner.plan);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativeInputAlternatives provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	CHECK(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
+	REQUIRE(result.best->children.size() == 2);
+	const auto &left = engine.GetOptimizationContext(result.best->children[0]->context).frontier;
+	const auto &right = engine.GetOptimizationContext(result.best->children[1]->context).frontier;
+	REQUIRE(left.size() == 3);
+	REQUIRE(right.size() == 3);
+	SearchBudget control_budget(*con.context, 100000);
+	SearchEnvironment environment;
+	auto candidate = provider.GetSeedCandidate(root, required, environment, control_budget);
+	REQUIRE(candidate);
+	NativeCostModel costs;
+	double exhaustive = std::numeric_limits<double>::max();
+	idx_t checked = 0;
+	for (auto &l : left) {
+		for (auto &r : right) {
+			CostContext owner;
+			owner.state = CostContextState::COSTING;
+			owner.key = result.best->key;
+			owner.expression = candidate->expression;
+			owner.derive_plan_statistics = true;
+			owner.children = {l, r};
+			owner.DeriveStatistics(memo, statistics, control_budget);
+			auto finalized = candidate->finalize(owner, control_budget, true);
+			REQUIRE(finalized);
+			CHECK(finalized->cost.output.local_rows == owner.statistics->GetCardinalityForCost().GetDouble());
+			CHECK(finalized->cost.groups == finalized->cost.output.local_rows);
+			for (idx_t i = 0; i < 2; i++) {
+				const auto rows = owner.children[i]->statistics->GetCardinalityForCost().GetDouble();
+				CHECK(finalized->cost.inputs[i].local_rows == rows);
+				CHECK(owner.children[i]->baseline_statistics->GetCardinalityForCost().GetDouble() == 10000);
+				if (all && type != LogicalOperatorType::LOGICAL_UNION) {
+					REQUIRE(finalized->cost.window_inputs.size() == 2);
+					CHECK(finalized->cost.window_inputs[i].grouping.local_rows == rows);
+				}
+			}
+			auto cost = costs.Estimate(finalized->cost, environment.resources, {l->cost, r->cost});
+			REQUIRE(cost.feasible);
+			exhaustive = MinValue(exhaustive, cost.total);
+			checked++;
+		}
+	}
+	CHECK(checked == 9);
+	CHECK(result.best->cost.total == exhaustive);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto frequencies = [](QueryResult &result) {
+		std::map<int32_t, idx_t> values;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			values[result.Collection().GetValue(0, row).GetValue<int32_t>()]++;
+		}
+		return values;
+	};
+	auto expected_values = frequencies(*expected);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(actual->GetTypes() == expected->GetTypes());
+		CHECK(frequencies(*actual) == expected_values);
 	}
 	config.get_result_collector = nullptr;
 }
