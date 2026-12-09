@@ -79,6 +79,7 @@ private:
 	reference_map_t<const LogicalOperator, shared_ptr<const NativeSampleRecipe>> sample_programs;
 	reference_map_t<const LogicalOperator, shared_ptr<const NativeTopNRecipe>> top_n_programs;
 	reference_map_t<const LogicalOperator, shared_ptr<const NativeTopKeyRecipe>> top_key_programs;
+	reference_map_t<const LogicalOperator, shared_ptr<const NativeCTEParameters>> cte_parameters;
 
 	void CheckCurrent() const {
 		budget.CheckInterrupt();
@@ -285,6 +286,12 @@ private:
 			}
 			sample_programs.emplace(*logical, base_recipe.sample_program);
 		}
+		if (base_recipe.implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
+			if (!base_recipe.cte_parameters) {
+				throw InternalException("Selected CTE has no frozen native parameters");
+			}
+			cte_parameters.emplace(*logical, base_recipe.cte_parameters);
+		}
 		implementations.emplace(*logical, base_recipe.implementation);
 		single_sources.emplace(*logical, base.get().properties.single_source);
 		for (auto it = enforcers.rbegin(); it != enforcers.rend(); ++it) {
@@ -413,6 +420,10 @@ private:
 		auto sample = sample_programs.find(logical);
 		if (sample != sample_programs.end()) {
 			recipes.back().sample_program = sample->second;
+		}
+		auto cte = cte_parameters.find(logical);
+		if (cte != cte_parameters.end()) {
+			recipes.back().cte_parameters = cte->second;
 		}
 		bool child_single_source = false;
 		for (idx_t i = 0; i < logical.children.size(); i++) {

@@ -8,6 +8,9 @@
 #pragma once
 
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/enums/cte_materialize.hpp"
+#include "duckdb/common/enums/order_preservation_type.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 
 namespace duckdb {
@@ -20,6 +23,24 @@ class NativeWindowRecipe;
 class NativeSampleRecipe;
 class NativeTopNRecipe;
 class NativeTopKeyRecipe;
+class LogicalMaterializedCTE;
+
+//! Constructor assumptions; the complete native pipeline graph still selects the fanout mode.
+struct NativeCTEParameters {
+	idx_t threads;
+	bool preserve_insertion_order;
+	vector<LogicalType> producer_types;
+	CTEMaterialize materialize;
+	optional<OrderPreservationType> producer_source_order;
+	optional<bool> producer_batch_index;
+
+	static shared_ptr<const NativeCTEParameters> Freeze(ClientContext &context, vector<LogicalType> producer_types,
+	                                                    CTEMaterialize materialize,
+	                                                    optional<OrderPreservationType> producer_source_order = nullopt,
+	                                                    optional<bool> producer_batch_index = nullopt);
+	void Validate(ClientContext &context, const LogicalMaterializedCTE &op) const;
+	void ValidateProducer(PhysicalOperator &producer) const;
+};
 
 enum class NativePhysicalImplementation : uint8_t {
 	TABLE_SCAN,
@@ -62,6 +83,7 @@ struct NativePhysicalPlanRecipe {
 	shared_ptr<const NativeSampleRecipe> sample_program;
 	shared_ptr<const NativeTopNRecipe> top_n_program;
 	shared_ptr<const NativeTopKeyRecipe> top_key_program;
+	shared_ptr<const NativeCTEParameters> cte_parameters;
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
@@ -81,6 +103,7 @@ private:
 	reference_map_t<LogicalOperator, shared_ptr<const NativeSampleRecipe>> sample_programs;
 	reference_map_t<LogicalOperator, shared_ptr<const NativeTopNRecipe>> top_n_programs;
 	reference_map_t<LogicalOperator, shared_ptr<const NativeTopKeyRecipe>> top_key_programs;
+	reference_map_t<LogicalOperator, shared_ptr<const NativeCTEParameters>> cte_parameters;
 
 private:
 	void Validate(ClientContext &context, LogicalOperator &logical, const vector<NativePhysicalPlanRecipe> &recipes);

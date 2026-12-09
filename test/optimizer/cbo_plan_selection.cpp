@@ -2,6 +2,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/execution/window_plan.hpp"
 #include "catch.hpp"
@@ -1659,4 +1660,137 @@ TEST_CASE("CBO interrupted CTE refinement budgets retain a complete executable i
 	}
 	CHECK(pending);
 	con.Rollback();
+}
+
+TEST_CASE("CBO CTE construction rejects changed planning policy before native dependencies",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_parameters]") {
+	const auto threads = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET preserve_insertion_order=true; "
+	                          "CREATE TABLE cs_cte_frozen(k INTEGER); INSERT INTO cs_cte_frozen VALUES(2),(1)"));
+	con.BeginTransaction();
+	Memo memo;
+	shared_ptr<Binder> binder;
+	auto root =
+	    BindSelectedQuery(con, memo, "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_frozen) SELECT k FROM q", binder);
+	SearchBudget budget(*con.context, 200000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *binder);
+	static idx_t dependencies;
+	dependencies = 0;
+	std::function<void(LogicalOperator &)> instrument = [&](LogicalOperator &node) {
+		if (node.type == LogicalOperatorType::LOGICAL_GET) {
+			node.Cast<LogicalGet>().function.dependency = [](LogicalDependencyList &, const FunctionData *) {
+				dependencies++;
+			};
+		}
+		for (auto &child : node.children) {
+			instrument(*child);
+		}
+	};
+	instrument(*selected.logical);
+	REQUIRE_NO_FAIL(con.Query(threads ? "SET threads=1" : "SET preserve_insertion_order=false"));
+	REQUIRE_THROWS(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes));
+	CHECK(dependencies == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO fixed CTE graphs preserve all native adaptive fanout modes across executions",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_parameters]") {
+	const auto mode =
+	    GENERATE(CTEExecutionMode::STREAMING_FANOUT, CTEExecutionMode::MATERIALIZED, CTEExecutionMode::HYBRID_FANOUT);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; CREATE TABLE cs_cte_modes(k INTEGER,v INTEGER); "
+	                          "INSERT INTO cs_cte_modes VALUES(1,10),(2,NULL),(NULL,30)"));
+	const string body = "WITH q AS MATERIALIZED (SELECT k,v FROM cs_cte_modes) ";
+	string sql;
+	string oracle;
+	if (mode == CTEExecutionMode::STREAMING_FANOUT) {
+		sql = body + "SELECT sum(k) s FROM q";
+		oracle = "SELECT 3::HUGEINT s";
+	} else if (mode == CTEExecutionMode::MATERIALIZED) {
+		sql = body + "SELECT a.k,a.v,b.k,b.v FROM (SELECT k,v FROM q ORDER BY k,v) a,"
+		             "(SELECT k,v FROM q ORDER BY k,v) b ORDER BY a.k,a.v,b.k,b.v";
+		oracle = "SELECT a.k,a.v,b.k,b.v FROM (VALUES (1,10),(2,NULL),(NULL,30)) a(k,v),"
+		         "(VALUES (1,10),(2,NULL),(NULL,30)) b(k,v) ORDER BY a.k,a.v,b.k,b.v";
+	} else {
+		sql = body + "SELECT a.s,b.k,b.v FROM (SELECT sum(k) s FROM q) a,"
+		             "(SELECT k,v FROM q ORDER BY k,v) b ORDER BY b.k,b.v";
+		oracle = "SELECT 3::HUGEINT s,k,v FROM (VALUES (1,10),(2,NULL),(NULL,30)) t(k,v) ORDER BY k,v";
+	}
+	auto expected = con.Query(oracle);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> fixed;
+	con.BeginTransaction();
+	{
+		Memo memo;
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 200000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		auto parameters = provider.GetRecipe(result.best->implementation).cte_parameters;
+		REQUIRE(parameters);
+		CHECK(parameters->threads == 2);
+		CHECK(parameters->producer_types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER});
+		CHECK(parameters->producer_source_order == result.best->children[0]->properties.native_source_order);
+		CHECK(parameters->producer_batch_index == result.best->children[0]->properties.native_source_batch_index);
+		auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		REQUIRE_FALSE(selected.recipes.empty());
+		CHECK(selected.recipes[0].cte_parameters == parameters);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan =
+		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		fixed = owner.physical_plan->Root();
+		REQUIRE(fixed->type == PhysicalOperatorType::CTE);
+	}
+	con.Commit();
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == fixed.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() == expected->GetTypes());
+		REQUIRE(result->Collection().Count() == expected->Collection().Count());
+		for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+			for (idx_t col = 0; col < expected->ColumnCount(); col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+		}
+		auto &cte = fixed->Cast<PhysicalCTE>();
+		CHECK(cte.pipeline_selection_state == CTEPipelineSelectionState::RESOLVED);
+		CHECK(cte.GetExecutionMode() == mode);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == (mode == CTEExecutionMode::STREAMING_FANOUT ? 0 : 3));
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
 }
