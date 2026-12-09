@@ -135,6 +135,10 @@ CTE Memo 身份及选定统计切片已验证：[说明](gporca_alignment_a5_4_c
 
 CTE 最终提取身份及 producer 布局切片已验证：[说明](gporca_alignment_a5_4_cte_extraction.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_extraction_v1/result.json)。词法 producer 映射与 consumer 输出别名按提取实例重绑定，保留祖先可见性，清除副本中失效的 filter dependency；选定 producer 槽置换通过既有布局投影恢复。两种固定 Join 内核完整五行结果重复执行，Memo 原始身份/保证字段不变，独立 consumer 拒绝。定向 2 项及相邻 85 项通过，0 跳过、8 秒（计数重叠），125 源码、7 运行文件、13 参考一致，原有 43 份工作文件保留。完整 CTE 工厂/搜索、要求回推/重优化/等待、成本资源及取消/关闭仍未完成。
 
+CTE 原生工厂与实际内部搜索切片已验证：[说明/能力矩阵](gporca_alignment_a5_4_cte_search.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_search_v1/result.json)。既有工厂/Job 中显式先 producer 后 query，选定统计对传入两 consumer；query 侧输出/顺序/源属性按槽映射，CTE scan 的未知源能力与严格请求保持拒绝。二元成本按 producer 宽度记录一次转移/存储及一次 producer 子成本，原生执行模式未冻结，内存仅为 deferred 估计。零/正常预算 × 普通/序列四组合共 12 次固定根完整五行执行通过，正常预算确认根 Expression Job 实际定价，严格已知及零内存拒绝。定向 2 项、相邻 170 项通过，0 跳过、17 秒（计数重叠），125 源码、7 运行文件、13 参考及原有 43 文件保持。主入口、要求回推/重优化/CTE 等待恢复、模式/资源合同及取消/关闭仍未完成，Task 6 保持开放。
+
+CTE 选定物理上下文与 consumer 属性切片已验证：[说明](gporca_alignment_a5_4_cte_properties.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_properties_v1/result.json)。独立物理帧进入请求身份并验证人口/阶段/provider，producer 槽映射驱动 consumer 排序，资格延后且保留 Sort fallback。原生源声明由 producer 与冻结保序/线程策略确定，不必等待最终 fanout 模式固定；八配置的声明和 24 次固定根完整结果一致，相同人口下不同方案及 producer 槽置换正确隔离/重绑定，已有排序无额外 enforcer。最终定向 4 项、相邻 200 项通过，0 跳过、36 秒（计数重叠），128 源码、7 运行文件、17 参考及原有 43 文件保持。替代前一切片统一未知的临时源处理；要求回推/producer 重优化/CTE 等待恢复、模式成本/资源、取消/关闭及主入口仍未完成。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

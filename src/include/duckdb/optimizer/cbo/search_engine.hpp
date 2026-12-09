@@ -58,10 +58,19 @@ struct CTEStatisticsInput {
 	bool operator==(const CTEStatisticsInput &other) const;
 };
 
+struct CostContext;
+
+struct CTEPlanInput {
+	TableIndex cte;
+	shared_ptr<const CostContext> producer;
+	bool operator==(const CTEPlanInput &other) const;
+};
+
 struct OptimizationInputs {
 	RequiredRelationalProperties relational;
 	vector<StatisticsContextInput> outer_statistics;
 	vector<CTEStatisticsInput> cte_statistics;
+	vector<CTEPlanInput> cte_plans;
 	bool operator==(const OptimizationInputs &other) const;
 };
 

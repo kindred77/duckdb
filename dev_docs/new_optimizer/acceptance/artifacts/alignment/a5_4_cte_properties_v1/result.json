@@ -1,0 +1,147 @@
+{
+  "slice": "Task6 / A5.4 selected CTE producer physical inputs and consumer properties",
+  "base_commit": "80353295c5014084d49b10ed409254264d5bfd80",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_properties]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "2d78968f29862ab25dc5cde93c95dbf0cd30f9c455797881ad51838ea16e5773"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 17,
+  "red_reason": "Consumer source order/batch were unknown in eight native configurations; no selected producer physical frame was present.",
+  "first_green_fixture_failure": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_properties],[cbo_a54_cte_search]"
+    ],
+    "before_cpu_c": 42.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 43.0,
+    "tests_log_sha256": "c669d744cdc9199172ce684f9ee1f82bf2153dda93efd02cd3de14c38f818280"
+  },
+  "fixture_correction": "Independent rebinding of the table scan created a different evaluation occurrence. Memo correctly refused merging. Capture a reversed projection over the SAME existing child group, retaining occurrence protection; no production check weakened.",
+  "implementation": [
+    "Separate CTEPlanInput captures a completed immutable selected producer CostContext. Include it in request equality/hash, normalize duplicate identities, and validate provider/statistics/stage/executable/statistics-pair provenance.",
+    "Query-side requests carry both selected producer physical input and current/baseline statistics. Read the existing cached declared producer group and map producer canonical order slots to consumer original/canonical slots.",
+    "Derive source order and exchange batch declarations from the selected producer and frozen preserve/thread policy, matching native plan_cte and plan_insert. Final fanout pipeline mode remains a separate pending cost/resource contract.",
+    "Defer CTE scan source/order eligibility until physical inputs are available, retaining the ordinary Sort fallback. Public source introspection follows the selected producer recipe instead of generic chunk metadata.",
+    "Reuse the existing frozen thread policy under generic native_threads naming and replace the obsolete fixed-mode diagnostic. Supersede prior temporary unknown-source expectations for searches that now supply a validated producer frame."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_properties],[cbo_a54_cte_search]"
+    ],
+    "before_cpu_c": 58.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 43.0,
+    "tests_log_sha256": "cd99183636e6a000fd2f7a8eeada1740eed2da323dae1de1d36fe4cc9628919d"
+  },
+  "targeted_passed": 4,
+  "targeted_new_test_definitions": 2,
+  "targeted_prior_search_test_definitions": 2,
+  "controls": {
+    "native_threads": [
+      1,
+      2
+    ],
+    "preserve_insertion_order": [
+      false,
+      true
+    ],
+    "producer_ordered": [
+      false,
+      true
+    ],
+    "native_configurations": 8,
+    "new_fixed_executions": 24,
+    "rows_per_execution": 5,
+    "columns_per_execution": 2,
+    "tuple_oracle": "(1,10),(1,10),(1,20),(2,NULL),(NULL,40); exact ordered rows for sorted producers, complete bag with multiplicities otherwise.",
+    "native_declarations_checked_before_and_after_execution": true,
+    "same_population_different_producer_plans_use_different_consumer_contexts": true,
+    "declared_producer_permutations": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "restored_consumer_order_slots": [
+      0,
+      1
+    ],
+    "already_ordered_consumer_uses_scan_without_sort": true,
+    "missing_physical_frame_batch_request_infeasible": true,
+    "negative_frames": [
+      "null producer",
+      "physical input without matching statistics population",
+      "two different selected producers for one CTE identity",
+      "producer from an earlier stage"
+    ],
+    "prior_shared_volatile_fixed_executions_rechecked": 12
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "CBO Memo*,[cbo_traits],[cbo_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_physical_candidates],[cbo_plan_selection],[cbo_physical_builder],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed],[cbo_a5_plan_cost],[cbo_cost_search],[cbo_topn],[cbo_properties],[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 36.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "tests_log_sha256": "72a4635af39629c5a983178d43241cfb2e60ff601b01881e81c000f84e24e6a7"
+  },
+  "regression_passed": 200,
+  "skipped": 0,
+  "elapsed_seconds": 36,
+  "counts_overlap": true,
+  "regression_scope": "Memo/traits/statistics/child and input contexts, search/optimization/implementation jobs, candidates, selection/physical builder/extraction/client/lifecycle, fixed Join and A5 plan costs, cost model/TopN/properties and CTE statistics. No mechanical full CBO/default/config/performance rerun.",
+  "verification": {
+    "source_files": 128,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Prior13 snapshots plus four actually consulted GPORCA snapshots: CJobGroupExpressionOptimization, COptimizationContext, CReqdPropPlan and CEngine. Not a unified upstream version or complete dependency closure."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_properties.md",
+  "remaining": "Consumer requirements backprop, producer reoptimization and actual CTE dependency wait/resume, mode cost/resource/rewind ownership, cancellation/close and remaining correlated/recursive/special forms remain Task6. Main CanOptimize still rejects CTE until full contracts. Task7-10 and full A5/A6 remain open."
+}

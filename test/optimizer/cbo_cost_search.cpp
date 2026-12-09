@@ -742,3 +742,31 @@ TEST_CASE("CBO deferred native memory remains unknown to strict admission", "[cb
 	input.variable_state = true;
 	REQUIRE(model.Estimate(input, resources, {}).rejection == CostRejection::UNKNOWN_MEMORY);
 }
+
+TEST_CASE("CBO CTE cost stores the producer width once and defers unknown execution memory",
+          "[cbo][cbo_cost_search][cbo_a54_cte_search]") {
+	NativeCostModel model;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(8, 16), CostRows(5, 8)};
+	cte.output = CostRows(5, 8);
+	cte.memory_check_deferred = true;
+	CostEstimate producer;
+	producer.total = 2;
+	CostEstimate consumer;
+	consumer.total = 3;
+	CostResources resources;
+	auto result = model.Estimate(cte, resources, {producer, consumer});
+	REQUIRE(result.feasible);
+	CHECK(result.child_cost == 5);
+	CHECK(result.global_rows == 5);
+	CHECK(result.read_bytes == 128);
+	CHECK(result.write_bytes == 128);
+	CHECK(result.peak_memory_bytes == 128);
+	CHECK(result.memory_is_estimate);
+	CHECK(model.GetLowerBound(cte, resources).total <= result.total);
+	resources.require_known_memory = true;
+	auto rejected = model.Estimate(cte, resources, {producer, consumer});
+	CHECK_FALSE(rejected.feasible);
+	CHECK(rejected.rejection == CostRejection::UNKNOWN_MEMORY);
+}

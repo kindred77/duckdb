@@ -176,9 +176,13 @@ bool CTEStatisticsInput::operator==(const CTEStatisticsInput &other) const {
 	       SameStatisticsSnapshot(baseline, other.baseline);
 }
 
+bool CTEPlanInput::operator==(const CTEPlanInput &other) const {
+	return cte == other.cte && producer == other.producer;
+}
+
 bool OptimizationInputs::operator==(const OptimizationInputs &other) const {
 	return relational == other.relational && outer_statistics == other.outer_statistics &&
-	       cte_statistics == other.cte_statistics;
+	       cte_statistics == other.cte_statistics && cte_plans == other.cte_plans;
 }
 
 bool OptimizationContextKey::operator==(const OptimizationContextKey &other) const {
@@ -232,6 +236,11 @@ hash_t HashContextKey(const OptimizationContextKey &key) {
 		if (input.baseline) {
 			hash = MixContextHash(hash, input.baseline->HashValue());
 		}
+	}
+	hash = MixContextHash(hash, Hash(key.inputs.cte_plans.size()));
+	for (auto &input : key.inputs.cte_plans) {
+		hash = MixContextHash(hash, Hash(input.cte.index));
+		hash = MixContextHash(hash, input.producer ? Hash(input.producer->id.index) : 0);
 	}
 	for (auto &column : key.required.columns) {
 		hash = MixContextHash(MixContextHash(hash, Hash(column.slot)), column.type.Hash());
@@ -460,9 +469,10 @@ struct SearchEngine::State {
 		}
 	}
 
-	void ValidateStatisticsInputs(GroupId group, const RequiredProperties &required, OptimizationInputs &inputs) {
+	void ValidateStatisticsInputs(GroupId group, const RequiredProperties &required, OptimizationInputs &inputs,
+	                              SearchStageId stage) {
 		if (inputs.outer_statistics.size() > memo.GetMaximumNodes() ||
-		    inputs.cte_statistics.size() > memo.GetMaximumNodes()) {
+		    inputs.cte_statistics.size() > memo.GetMaximumNodes() || inputs.cte_plans.size() > memo.GetMaximumNodes()) {
 			throw InvalidInputException("CBO statistics input limit exceeded");
 		}
 		for (auto &input : inputs.outer_statistics) {
@@ -493,6 +503,33 @@ struct SearchEngine::State {
 			}
 		}
 		inputs.cte_statistics = std::move(ctes);
+		std::sort(inputs.cte_plans.begin(), inputs.cte_plans.end(),
+		          [](const CTEPlanInput &left, const CTEPlanInput &right) { return left.cte < right.cte; });
+		vector<CTEPlanInput> plans;
+		for (auto &input : inputs.cte_plans) {
+			budget.RecordMandatoryWork();
+			auto &producer = input.producer;
+			if (!input.cte.IsValid() || !producer || !producer->id.IsValid() || !producer->IsExecutable() ||
+			    producer->key.stage != stage || producer->key.implementations != implementation_version ||
+			    !(producer->key.statistics == *statistics_version)) {
+				throw InvalidInputException("CBO CTE physical input requires a current selected producer");
+			}
+			auto population = std::find_if(inputs.cte_statistics.begin(), inputs.cte_statistics.end(),
+			                               [&](const CTEStatisticsInput &entry) { return entry.cte == input.cte; });
+			if (population == inputs.cte_statistics.end() ||
+			    !SameStatisticsSnapshot(population->selected, producer->statistics) ||
+			    !SameStatisticsSnapshot(population->baseline, producer->baseline_statistics)) {
+				throw InvalidInputException("CBO CTE physical input changes its selected producer statistics pair");
+			}
+			if (!plans.empty() && plans.back().cte == input.cte) {
+				if (!(plans.back() == input)) {
+					throw InvalidInputException("CBO CTE physical inputs have ambiguous producers");
+				}
+			} else {
+				plans.push_back(std::move(input));
+			}
+		}
+		inputs.cte_plans = std::move(plans);
 		if (!inputs.outer_statistics.empty()) {
 			for (auto &column : memo.GetCorrelatedColumns(group)) {
 				budget.RecordMandatoryWork();
@@ -576,7 +613,7 @@ struct SearchEngine::State {
 		std::sort(columns.begin(), columns.end(),
 		          [](const PropertyColumn &left, const PropertyColumn &right) { return left.slot < right.slot; });
 		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
-		ValidateStatisticsInputs(canonical, required, inputs);
+		ValidateStatisticsInputs(canonical, required, inputs, stage);
 		return {canonical, std::move(required), *statistics_version, implementation_version, environment,
 		        stage,     std::move(inputs)};
 	}

@@ -321,6 +321,16 @@ StatisticsVersion NativeStatisticsProvider::GetVersion() {
 	return version;
 }
 
+GroupId NativeStatisticsProvider::GetCTEProducerGroup(GroupExpressionId consumer) {
+	CheckCurrent();
+	auto found = cache.find(consumer.index);
+	if (memo.GetOperatorSnapshot(consumer).GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF ||
+	    found == cache.end() || !found->second->cte_producer.IsValid()) {
+		throw InvalidInputException("Missing native CTE producer definition");
+	}
+	return found->second->cte_producer;
+}
+
 NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group) {
 	CheckCurrent();
 	return DeriveGroup(group, 0);

@@ -86,6 +86,7 @@ public:
 	NativeStatisticsProvider(const NativeStatisticsProvider &) = delete;
 	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
 	StatisticsVersion GetVersion();
+	GroupId GetCTEProducerGroup(GroupExpressionId consumer);
 	NativeStatisticsView GetGroupStatistics(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot> GetGroupStatisticsSnapshot(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot> GetPlanStatisticsSnapshot(
