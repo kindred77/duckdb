@@ -3094,3 +3094,193 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 		config.get_result_collector = nullptr;
 	}
 }
+
+TEST_CASE("CBO product compilation consumes default and explicit search strategies and reuses their fixed plans",
+          "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+	const auto strategy = GENERATE(0, 1, 2, 3);
+	const auto quota = GENERATE(0, 200000);
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(strategy, quota, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ps_a(k INTEGER); INSERT INTO ps_a VALUES(1),(2),(NULL); "
+	                          "CREATE TABLE ps_b(k INTEGER); INSERT INTO ps_b VALUES(1),(1),(2); "
+	                          "CREATE TABLE ps_c(k INTEGER); INSERT INTO ps_c VALUES(1),(2)"));
+	const string sql = "SELECT a.k,b.k,c.k FROM ps_a a JOIN ps_b b ON a.k=b.k JOIN ps_c c ON b.k=c.k "
+	                   "ORDER BY a.k,b.k,c.k";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> fixed;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		options.enable_pruning = pruning;
+		if (strategy == 1) {
+			options.stages = vector<SearchStage> {{SearchStageId(10), vector<RuleId> {}}, {SearchStageId(20)}};
+		} else if (strategy == 2) {
+			options.stages =
+			    vector<SearchStage> {{SearchStageId(10), vector<RuleId> {}, idx_t(0)}, {SearchStageId(20)}};
+		} else if (strategy == 3) {
+			options.stages = vector<SearchStage> {{SearchStageId(11), vector<RuleId> {}}};
+		}
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		options.stages = vector<SearchStage> {};
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		const auto &info = optimizer.GetInfo();
+		REQUIRE(info.physical_built);
+		REQUIRE(info.search_finished);
+		REQUIRE(info.had_incumbent);
+		CHECK(info.initial_contexts > 0);
+		REQUIRE(info.stages.size() == (quota && strategy != 3 ? 2 : 1));
+		CHECK(info.stages[0].stage == SearchStageId(strategy == 0 ? 0 : strategy == 3 ? 11 : 10));
+		CHECK(info.stages[0].had_plan);
+		idx_t work = 0;
+		for (auto &stage : info.stages) {
+			work += stage.optional_work;
+			CHECK(stage.had_plan);
+			CHECK(stage.best_cost >= 0);
+		}
+		CHECK(work == info.optional_work);
+		CHECK(info.optional_work <= idx_t(quota));
+		CHECK(info.selected_cost <= info.incumbent_cost);
+		for (auto enabled : info.stages[0].exploration_rules) {
+			CHECK_FALSE(enabled);
+		}
+		if (!quota) {
+			CHECK(info.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+			CHECK(info.optional_work == 0);
+			CHECK(info.contexts == info.initial_contexts);
+		} else if (strategy == 3) {
+			CHECK(info.outcome == SearchOutcome::COMPLETED);
+			CHECK(info.logical_candidates == 0);
+		} else {
+			CHECK(info.stages[1].stage == SearchStageId(strategy == 0 ? 1 : 20));
+			idx_t enabled = 0;
+			for (auto rule : info.stages[1].exploration_rules) {
+				enabled += rule;
+			}
+			CHECK(enabled > 0);
+			CHECK(info.join_candidates > 0);
+			if (strategy == 0) {
+				CHECK(info.stages[0].optional_work <= MinValue<idx_t>(4096, quota / 8));
+			} else if (strategy == 2) {
+				CHECK(info.stages[0].optional_work == 0);
+				CHECK(info.stages[0].outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+				if (info.optional_work == idx_t(quota)) {
+					CHECK(info.stages[1].outcome == SearchOutcome::BUDGET_WITH_PLAN);
+					CHECK(info.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+				} else {
+					CHECK(info.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+				}
+			}
+		}
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		fixed = owner.physical_plan->Root();
+	}
+	con.Commit();
+	auto check = [](QueryResult &result) {
+		REQUIRE_NO_FAIL(result);
+		CHECK(result.GetTypes() ==
+		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		REQUIRE(result.Collection().Count() == 3);
+		for (idx_t row = 0; row < 3; row++) {
+			for (idx_t col = 0; col < 3; col++) {
+				CHECK(result.Collection().GetValue(col, row) == Value::INTEGER(row < 2 ? 1 : 2));
+			}
+		}
+	};
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(&data.physical_plan->Root() == fixed.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		check(*result);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 2);
+	if (strategy == 0) {
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+		auto result = con.Query(sql);
+		check(*result);
+	}
+}
+
+TEST_CASE("CBO product strategies reject all invalid stage configuration before metadata callbacks",
+          "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ps_guard(k INTEGER); INSERT INTO ps_guard VALUES(1),(2)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT k FROM ps_guard", binder);
+	static idx_t callbacks;
+	callbacks = 0;
+	OptimizerInputGet(*logical).function.cardinality = [](ClientContext &, const FunctionData *) {
+		callbacks++;
+		return make_uniq<NodeStatistics>(2);
+	};
+	CostBasedOptimizerOptions options;
+	SECTION("empty strategy") {
+		options.stages = vector<SearchStage> {};
+	}
+	SECTION("invalid stage identity") {
+		options.stages = vector<SearchStage> {{SearchStageId()}};
+	}
+	SECTION("duplicate stage identities") {
+		options.stages = vector<SearchStage> {{SearchStageId(10)}, {SearchStageId(10)}};
+	}
+	SECTION("unknown rule in a later stage") {
+		options.stages = vector<SearchStage> {{SearchStageId(10)}, {SearchStageId(20), vector<RuleId> {RuleId(999)}}};
+	}
+	SECTION("invalid rule identity") {
+		options.stages = vector<SearchStage> {{SearchStageId(10), vector<RuleId> {RuleId()}}};
+	}
+	SECTION("duplicate rule identities") {
+		options.stages = vector<SearchStage> {{SearchStageId(10), vector<RuleId> {RuleId(0), RuleId(0)}}};
+	}
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	CHECK_THROWS_MATCHES(optimizer.Optimize(std::move(logical)), std::exception,
+	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO")));
+	CHECK(callbacks == 0);
+	CHECK_FALSE(optimizer.GetInfo().had_incumbent);
+	CHECK_FALSE(optimizer.GetInfo().search_finished);
+	CHECK_FALSE(optimizer.GetInfo().physical_built);
+	con.Rollback();
+}
+
+TEST_CASE("CBO product reports a locally limited search without a plan as limited rather than infeasible",
+          "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ps_no_plan(k INTEGER); INSERT INTO ps_no_plan VALUES(1),(2)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT a.k FROM ps_no_plan a JOIN ps_no_plan b ON a.k=b.k", binder);
+	CostBasedOptimizerOptions options;
+	options.environment.resources.require_known_memory = true;
+	options.stages = vector<SearchStage> {{SearchStageId(10), nullopt, idx_t(0)}};
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	CHECK_THROWS_MATCHES(optimizer.Optimize(std::move(logical)), std::exception,
+	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("stage work limit")));
+	CHECK_FALSE(optimizer.GetInfo().had_incumbent);
+	CHECK(optimizer.GetInfo().search_finished);
+	CHECK_FALSE(optimizer.GetInfo().physical_built);
+	CHECK(optimizer.GetInfo().outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN);
+	REQUIRE(optimizer.GetInfo().stages.size() == 1);
+	CHECK_FALSE(optimizer.GetInfo().stages[0].had_plan);
+	CHECK(optimizer.GetInfo().stages[0].optional_work == 0);
+	con.Rollback();
+}

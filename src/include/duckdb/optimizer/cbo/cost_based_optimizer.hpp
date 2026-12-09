@@ -10,10 +10,21 @@ struct CostBasedOptimizerOptions {
 	idx_t optional_work_limit = 300000;
 	SearchEnvironment environment;
 	bool enable_pruning = true;
+	optional<vector<SearchStage>> stages;
+};
+
+struct CostBasedOptimizerStageInfo {
+	SearchStageId stage;
+	SearchOutcome outcome;
+	idx_t optional_work;
+	bool had_plan;
+	double best_cost;
+	vector<bool> exploration_rules;
 };
 
 struct CostBasedOptimizerInfo {
 	bool had_incumbent = false;
+	//! The search call returned; outcome distinguishes complete and limited search.
 	bool search_finished = false;
 	bool physical_built = false;
 	SearchOutcome outcome = SearchOutcome::NO_FEASIBLE_PLAN;
@@ -34,6 +45,7 @@ struct CostBasedOptimizerInfo {
 	double planning_time_ms = 0;
 	double native_build_time_ms = 0;
 	vector<NativePhysicalImplementation> implementations;
+	vector<CostBasedOptimizerStageInfo> stages;
 };
 
 //! One native bound tree to one fixed native execution plan.

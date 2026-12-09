@@ -20,6 +20,7 @@ struct SearchStage {
 	//! Unset selects all query-enabled exploration rules; an empty set selects none.
 	optional<vector<RuleId>> exploration_rules;
 	optional<idx_t> optional_work_limit;
+	static void Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget);
 };
 
 enum class OptimizationContextState : uint8_t { UNOPTIMIZED, OPTIMIZING, OPTIMIZED };

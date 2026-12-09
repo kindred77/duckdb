@@ -1,0 +1,185 @@
+{
+  "slice": "Task7 / A5.5 product stage policy integration",
+  "base_commit": "a8b61618651b29a5b07cf83b29f3b837e551dfef",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_product_stages]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 43.0,
+    "tests_log_sha256": "131fae0c81b740ee385df5eb8fa27bc491c896bf84ad60cef3f16561b3921a68"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 46,
+  "red_reasons": [
+    "All16 actual product strategy combinations lacked stage diagnostics.",
+    "Six invalid configurations were ignored and entered cardinality/seed/physical construction."
+  ],
+  "first_green_attempt": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_product_stages]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 35.0,
+    "tests_log_sha256": "fbf15f4d585f6340abaf863b465dbce4505f98e76f0c1b5616c5e5abead8f437"
+  },
+  "first_green_note": "Two assertions expected aggregate local stop even after later query total exhaustion. Engine correctly prioritized query budget. Test now checks exact final and second-stage budget status at total limit; no production change or quota inflation.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 45.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 45.0,
+    "build_log_sha256": "5e29cbe3026aee5e62ff76ba704114fb8e07ee7e88cf6d00f0c04ad74e958841"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_product_stages]"
+    ],
+    "before_cpu_c": 36.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 63.0,
+    "tests_log_sha256": "ce1b721901a67d422cc3e964ca0fa754d40d82d3293e4716cea757be10d407ac"
+  },
+  "targeted_passed": 3,
+  "targeted_seconds": 7,
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 46.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 41.0,
+    "tests_log_sha256": "cb07d66fa851c72dcf6ab650ddb8af8a89cbc427ca9cbe96f2f54374f02bb93b"
+  },
+  "full_cbo_passed": 602,
+  "full_cbo_seconds": 142,
+  "skipped": 0,
+  "counts_overlap": true,
+  "implementation": [
+    "Optional owned stages override; unset defaults stage0 no exploration capped min(total/8,4096), then stage1 all query-enabled exploration with same remaining total.",
+    "Common complete strategy validation before normalization/metadata/seed; registry count validates all stage and rule IDs.",
+    "Initial incumbent uses first configured stage identity, preserving initial context diagnostics.",
+    "Stage info stores pure owned IDs/status/work/cost/masks; no cost graph/provider/Memo borrows.",
+    "search_finished means call returned; outcome distinguishes complete/limited. Local no-plan has distinct error."
+  ],
+  "native_controls": {
+    "strategies": [
+      "default",
+      "explicit10/20",
+      "explicit10local0/20",
+      "explicit11noexploration"
+    ],
+    "query_optional_limits": [
+      0,
+      200000
+    ],
+    "pruning": [
+      false,
+      true
+    ],
+    "combinations": 16,
+    "fixed_graphs": 16,
+    "fixed_executions": 32,
+    "normal_client_executions": 4,
+    "replays_per_fixed_graph": 2,
+    "optimizer_binder_planner_released_before_replay": true,
+    "same_root_checked": true,
+    "caller_config_mutated_after_constructor": true,
+    "zero_budget_contexts_equal_initial": true,
+    "per_stage_work_sum_equals_total": true,
+    "global_budget_supersedes_prior_local_stop": true,
+    "oracle_rows": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        2,
+        2,
+        2
+      ]
+    ],
+    "oracle_types": [
+      "INTEGER",
+      "INTEGER",
+      "INTEGER"
+    ],
+    "full_results_checked": true
+  },
+  "configuration_controls": {
+    "invalid_cases": [
+      "empty sequence",
+      "invalid stage",
+      "duplicate stage",
+      "later unknown rule",
+      "invalid rule",
+      "duplicate rule"
+    ],
+    "cardinality_callback_count_each": 0,
+    "no_incumbent_search_finished_or_physical_build": true,
+    "local_no_plan_strict_known_memory": true
+  },
+  "verification": {
+    "source_files": 156,
+    "runtime_files": 7,
+    "reference_files": 20,
+    "original_paths_preserved": 43,
+    "identity_stable_through_full_gate": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "scope_reason": "Actual product default stage sequence and shared strategy preflight affect all CBO entries/rules/native families. Full602 is current CBO scope, not full A6 default/config/semantic/resource/performance acceptance. No duplicate adjacent gates.",
+    "reference_note": "Same20 scoped snapshots, no new GPORCA dependencies or unified upstream claim."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_5_product_stages.md",
+  "remaining": "Task7 stop/lifecycle/version audit; Task6 remaining correlated/CTE/rescan/materialization ownership/lifecycle; Task8 full family/rule/entry migration and obsolete exit; Task9-10 full A6 framework/pruning/product/config/resources/cost/performance/final whole-branch review. A5/A6 active; CBO default false. Default allocation is deterministic policy, not performance calibration."
+}
