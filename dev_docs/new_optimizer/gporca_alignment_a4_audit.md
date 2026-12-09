@@ -45,6 +45,12 @@ review 前基线[构建](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/gr
 
 本次不是全产品/全算子、完整默认/配置 CI、性能校准或目标平台验收；这些仍在 A5–A7。相关输入/CTE 的身份合同已建立，但没有原生能力的相关派生明确拒绝，不以代表统计伪造支持。原有 bounded partition metadata RED、Catalog/事务及其他产品任务保留原边界，未纳入首批路径的通过结论。`debug_enable_cbo=false` 保持。
 
+## 后续框架复核与待办归属
+
+2026-12-09 对当前框架的后续静态复核已并入[主清单 A5.1–A5.5](gporca_alignment.md#a5后续框架对齐与算子迁移待办)：全部已支持算子的固定子统计定价、规则 Promise/局部限额/有效结果发布、子优化顺序、相关/CTE/重扫物化实际流程，以及阶段搜索策略。前两项优先，第三、四项是扩展相关能力的前置，第五项随规则规模增长接入。
+
+这些条目尚未实现或取得运行时失败/修复证据。A4 的 510/510 保留其原源码纪元和首批路径范围，不作为这些后续能力已完成的证明；已关闭的 R1–R7 仍按原发现和修复证据管理，后续待办统一在主清单跟踪。
+
 ## 独立 review
 
 一次 fresh whole-branch review 已完成，覆盖上述完整范围，发现 7 项 Important、无 Critical。发现及未纳入判断的边界见 [review 记录](gporca_alignment_a4_review.md)。七项发现均已通过失败回归、修复和完整 CBO 重验，修复结论及提交证据已补齐。最终范围核对见 [关闭记录](acceptance/artifacts/alignment/a4_completion_v1/result.json)，实施中的全部适配决定及其代价见 [决定记录](gporca_alignment_decisions.md)。
