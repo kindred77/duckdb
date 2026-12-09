@@ -274,5 +274,40 @@
     "A new test reused the local name empty; renamed it.",
     "Moving metadata row width to shared internal use initially declared a second overload beside the anonymous helper; moved the unchanged existing body out of the anonymous namespace instead. These compile/link failures are not RED evidence."
   ],
-  "original_workspace_body_matches_after_namespace_include_adaptation": true
+  "original_workspace_body_matches_after_namespace_include_adaptation": true,
+  "integration": {
+    "product_commit": "72b7a7ce728",
+    "reviewed_remote": "d1c39bd5139",
+    "merge_commit": "814d1e5f3957a7e38e2fde929a3a4a086d2b706c",
+    "reviewed_scope": "Selected CTE producer search/statistics/physical properties; three public CBO headers and optimizer tests/docs only. No storage/developer-policy overlap.",
+    "storage_source_test_diff_empty": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 75.02627409994602
+    },
+    "supplemental_run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_cursor],[rocks_scan_cursor_owner],[rocks_scan_cursor_retention],[rocks_scan_cursor_late],[rocks_scan_cursor_private],[rocks_scan_cursor_large],[rocks_scan_projection],[rocks_scan_projection_sql],[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 11 passed, 0 skipped in 2s"
+      ]
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "196cb53f0d391ab10a65e6db6efdc1f40289f94d8223c167b4bae0d981439a41",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "67be460c2280dbf8c8b807f165b89be82b6de59684dd4078a9f73c9299e0abe3",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "47743035fe4d37171bae4188f2a773d53365bab9d8c657f0610a79435c67e85a"
+    },
+    "scope": "11 targeted cursor/token/owner/private/default-large-page and actual default/CBO scan/upsert controls; prior 87 and later 4 batches remain separate. Full DuckDB C++ tests, including remote CTE tests, are not enabled in this storage build and are not claimed."
+  }
 }
