@@ -8,7 +8,9 @@
 | --- | --- |
 | Projection 的外部列统计 | 接收显式快照与 lexical depth；同名本层列、外层 1、外层 2 分别解析。 |
 | current/baseline 输出统计 | CostContext 分别传递两组外部输入与选定孩子；派生完整快照对，请求键继续拥有输入身份。 |
-| 其他含外部引用节点 | 原生服务尚未接通，明确拒绝；不能用 canonical group 统计替代必要输入。 |
+| Filter 外部条件 | [后续切片](gporca_alignment_a5_4_filter_statistics.md)已接入本地/参数两阶段原生统计、NULL/null-safe 及成对派生；相邻 222 项通过。 |
+| INNER Join 外部条件 | [后续切片](gporca_alignment_a5_4_join_statistics.md)已接入本地 Join/CrossProduct → 外部参数条件的原生派生；隐藏谓词列、原始输出槽位及成对统计已验证。 |
+| 其他含外部引用节点/Join 语义 | 尚未接通的原生服务继续明确拒绝；不能用 canonical group 统计替代必要输入。 |
 | 相关固定物理执行 | `CanOptimize` 和原生候选仍拒绝未接通的相关表达式；本切片不宣称已支持相关 SQL。 |
 | CTE producer/consumer 回推与重优化 | 待实现，统计身份进入请求键并不等于该流程已经接通。 |
 | rescan/replay/物化 | 待接通实际原生构造、成本和内存 owner；现有能力拒绝保留。 |
