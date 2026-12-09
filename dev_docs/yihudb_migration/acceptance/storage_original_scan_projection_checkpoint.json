@@ -1,0 +1,223 @@
+{
+  "date": "2026-12-09",
+  "scope": "Restore original Rocks SQL Full-scan filter_prune/projection_ids contract; keep scan input/filter coordinates distinct from requested output.",
+  "base_head": "d399626830e61f0ed286529b584e11c6ef0493fb",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "original_sources": {
+    "translator_duckdb/src/RocksTableFunction.cpp": {
+      "git_blob_sha256": "baad0b58862c4d514d12d2de24fe4680009932ca2af4dc35c3ed77ad816c93de",
+      "matches_head_after_line_ending_normalization": true
+    },
+    "storage/src/column_page_tablet.cpp": {
+      "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+      "matches_head_after_line_ending_normalization": true
+    },
+    "storage/include/yihudb/rocks_storage/column_page_tablet.h": {
+      "git_blob_sha256": "e60ccfcea623f9039efb51ec91ade0d51891ef50fd601594d198874e36d5300f",
+      "matches_head_after_line_ending_normalization": true
+    }
+  },
+  "contract": [
+    "Original RocksTableFunction advertises projection_pushdown, filter_pushdown and filter_prune; preserves explicit output order/duplicates and real zero-column cardinality.",
+    "Apply native TableFilterState using all requested scan inputs, then emit selected output projection; private filter columns do not become returned columns.",
+    "Empty projection_ids keeps identity unless the actual physical source has zero output types.",
+    "Unmatched batches continue; selected row targets and values retain independent native vector owners."
+  ],
+  "removed": [
+    "Direct writes of all scan input columns into the caller output.",
+    "Filtering through caller output coordinates rather than the actual scan input."
+  ],
+  "audit_correction": {
+    "finding": "Frozen translator_duckdb/src/RocksTableFunction.cpp consumes OpenColumnScan/Next/NextCandidates/ReadSelected, not a LookupColumns SQL primary-key access candidate.",
+    "action": "Correct the previous unsupported C3 SQL-lookup todo inference. Continue original scan cursor/selection/synopsis migration under C4/C6; do not claim entire C3/C8 audit complete.",
+    "git_grep_command": [
+      "git",
+      "-C",
+      "E:/mywork/projects/cpp/yihudb",
+      "grep",
+      "-n",
+      "-w",
+      "LookupColumns",
+      "HEAD",
+      "--",
+      "storage/src",
+      "translator_duckdb/src",
+      "execution/src",
+      "program"
+    ],
+    "git_grep_output": "HEAD:storage/src/column_page_tablet.cpp:2775:  auto columns = LookupColumns(view, keys, std::move(projection), options);\nHEAD:storage/src/column_page_tablet.cpp:2819:Result<ColumnLookupResult> Tablet::LookupColumns(\n"
+  },
+  "red": "Real TableFunction requested [payload,id,payload] with private value filter; returned first value 3 rather than 300 (0 passed, 1 failed).",
+  "controls": [
+    "Direct real callback: reordered/duplicate outputs, pruned private filter column, empty-projection identity, true zero-column filtered output, invalid projection rejection, and retained output after source release/rollback.",
+    "5000-row actual SQL in default/CBO modes: leading empty batches, duplicate VARCHAR projection, NULL filtering, zero-match EOF, late nonempty output.",
+    "Delta changes, bitmap delete, held SQL snapshots, private statement changes/rollback, projected BLOB row targets.",
+    "Adjacent wide target/max original PK read budgets, schema mapping, catalog lifetime and scan/dml/upsert/transactions/rowgroups SQL."
+  ],
+  "persistent_formats": "No persisted format or schema changes.",
+  "final_source_sha256": {
+    "extension/rocksdb/execution/rocks_scan.cpp": "8dc3a8ea0b6cecce3a3eb99df0bd91effc669fd285bae00cc7f793b68df18e8c",
+    "test/rocksdb/test_catalog_scan.cpp": "f705a789f04580cb62cd91a6d7e9586c26c169d6ffd353548b36dadd9a3fff8d"
+  },
+  "final_binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "43d49e8dd11a0c969ea02083cb35fc0a115d08d99695f952c17bd50d19d0676b",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "47d272e20d12607bbc8b557b6a29dea2b859ff588c59017a9643e546012094af",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "5c7c49085ebcde041e2dcaa5552119067b51e37c20e85905a8cf85b7e8b87702"
+  },
+  "builds": {
+    "c4-scan-projection-controls-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.594616800080985
+    },
+    "c4-scan-projection-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.710874499985948
+    },
+    "c4-scan-projection-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 13.83317739982158
+    },
+    "c4-scan-projection-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.175464099971578
+    },
+    "c4-scan-projection-sections-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.816061000106856
+    }
+  },
+  "runs": {
+    "c4-scan-projection-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_projection],[rocks_scan_projection_sql],[rocks_filters],[rocks_sql_scan],[rocks_scan_budget],[rocks_scan_variable_budget],[rocks_catalog_lifetime],[rocks_original_primary_schema]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 1,
+      "result_lines": [
+        "\\u274c ran tests: 14 passed, 1 failed, 0 skipped in 38s"
+      ]
+    },
+    "c4-scan-projection-final": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_projection],[rocks_scan_projection_sql],[rocks_filters],[rocks_sql_scan],[rocks_scan_budget],[rocks_scan_variable_budget],[rocks_catalog_lifetime],[rocks_original_primary_schema]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 15 passed, 0 skipped in 38s"
+      ]
+    },
+    "c4-scan-projection-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_projection],[rocks_filters],[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 5 passed, 0 skipped in 26s"
+      ]
+    },
+    "c4-scan-projection-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_projection]"
+      ],
+      "exit_code": 1,
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c4-scan-projection-sections": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_projection]"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 1 passed, 0 skipped in 1s"
+      ]
+    }
+  },
+  "fixture_failure": "Initial four Catch sections reused one persistent root and later CREATE TABLE failed with Table already exists (14 passed, 1 failed). Corrected to a distinct private root per section; this is not a production behavior RED.",
+  "limitations": [
+    "Native Windows Release only; no full-domain rerun, sanitizer or performance claim.",
+    "Full scan reads remain Full; original cursor/candidate token, late-column selected fetch, synopsis, scan-mode cost competition and remaining C5-C8 work stay active."
+  ],
+  "integration": {
+    "product_commit": "d749d8f164a",
+    "reviewed_remote": "5850c33b776",
+    "merge_commit": "36e40bc42f880a8fe8f5906a000b495851ab8105",
+    "remote_scope": "CTE extraction identity/producer-layout correction in NativeRuleFragment, one public optimizer header and optimizer tests/docs; no storage or developer-policy overlap.",
+    "storage_source_test_diff_empty": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 69.58371970010921
+    },
+    "supplemental_run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_projection],[rocks_scan_projection_sql],[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "result_lines": [
+        "ran tests: 5 passed, 0 skipped in 1s"
+      ]
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "557f1c555a26b4981f478b46b265248bdbbb16bcd9cc49c888fa04d14e3bc652",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "d99b2a405720e38f3c7907c5db7eb406f241d24832760d57a5f7ef48f2be6ebc",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "baccbc61972294e6669b7a3986846623dfb8bef3ec8a2dfcc52131f70ab41ee8"
+    },
+    "scope": "Five targeted actual projection/zero-column and default/CBO SQL controls plus scan/upsert. The prior 15-test batch was not repeated or summed. Remote CTE C++ tests are not enabled in this storage build and are not claimed."
+  }
+}

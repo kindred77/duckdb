@@ -2,6 +2,7 @@
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
@@ -39,6 +40,9 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	idx_t group = 0;
 	vector<uint32_t> columns;
 	vector<ProjectionColumn> projection;
+	vector<idx_t> output_projection;
+	vector<LogicalType> scan_types;
+	vector<bool> initialize_columns;
 	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
 	bool include_targets = false;
 	idx_t tablet = 0;
@@ -52,20 +56,42 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	auto storage = catalog.TransactionFor(context).ReadView(context);
 	auto state = make_uniq<RocksScanState>(storage);
 	state->tablets = storage->Table(bind.entry->oid).definition.tablets;
+	for (const auto &column : input.column_indexes) {
+		if (column.HasChildren()) {
+			throw NotImplementedException("Rocks scan requires flat columns");
+		}
+	}
 	for (auto column : input.column_ids) {
 		if (column == COLUMN_IDENTIFIER_EMPTY || column == COLUMN_IDENTIFIER_ROW_ID) {
 			state->projection.push_back({column, DConstants::INVALID_INDEX});
 			state->include_targets |= column == COLUMN_IDENTIFIER_ROW_ID;
+			state->scan_types.push_back(column == COLUMN_IDENTIFIER_ROW_ID ? LogicalType::BLOB : LogicalType::BOOLEAN);
+			state->initialize_columns.push_back(column == COLUMN_IDENTIFIER_ROW_ID);
 			continue;
 		}
 		if (column >= bind.entry->GetColumns().PhysicalColumnCount()) {
 			throw NotImplementedException("Rocks scan does not support this virtual column");
 		}
+		state->scan_types.push_back(bind.entry->GetColumns().GetColumn(PhysicalIndex(column)).Type());
+		state->initialize_columns.push_back(false);
 		const auto id = uint32_t(column + 1);
 		const auto found = std::find(state->columns.begin(), state->columns.end(), id);
 		state->projection.push_back({column, idx_t(found - state->columns.begin())});
 		if (found == state->columns.end()) {
 			state->columns.push_back(id);
+		}
+	}
+	const bool zero_output = input.op && input.op->GetTypes().empty();
+	if (input.projection_ids.empty() && !zero_output) {
+		for (idx_t index = 0; index < state->projection.size(); ++index) {
+			state->output_projection.push_back(index);
+		}
+	} else {
+		for (auto index : input.projection_ids) {
+			if (index >= state->projection.size()) {
+				throw InternalException("Rocks output projection is out of range");
+			}
+			state->output_projection.push_back(index);
 		}
 	}
 	if (input.filters) {
@@ -91,6 +117,9 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	const auto &bind = input.bind_data->Cast<RocksScanBind>();
 	auto &state = input.global_state->Cast<RocksScanState>();
+	if (output.ColumnCount() != state.output_projection.size()) {
+		throw InternalException("Rocks output schema differs from its requested projection");
+	}
 	while (state.tablet < state.tablets.size()) {
 		context.InterruptCheck();
 		const auto tablet = state.tablets[state.tablet];
@@ -129,10 +158,13 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 		if (!batch.data.size()) {
 			continue;
 		}
+		DataChunk scanned;
+		scanned.Initialize(BufferManager::GetBufferManager(*context.db).GetBufferAllocator(), state.scan_types,
+		                   state.initialize_columns, MaxValue<idx_t>(batch.data.size(), 1));
 		for (idx_t index = 0; index < state.projection.size(); ++index) {
 			const auto &column = state.projection[index];
 			if (column.column_id == COLUMN_IDENTIFIER_EMPTY) {
-				output.data[index].Reference(Value::BOOLEAN(true), count_t(batch.data.size()));
+				scanned.data[index].Reference(Value::BOOLEAN(true), count_t(batch.data.size()));
 			} else if (column.column_id == COLUMN_IDENTIFIER_ROW_ID) {
 				idx_t largest = 0;
 				for (const auto &target : batch.targets) {
@@ -140,32 +172,35 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 					    MaxValue<idx_t>(largest, ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
 				}
 				StorageReservation scratch(BufferManager::GetBufferManager(*context.db), largest * 2 + 256);
-				auto writer = FlatVector::Writer<string_t>(output.data[index], batch.data.size());
+				auto writer = FlatVector::Writer<string_t>(scanned.data[index], batch.data.size());
 				for (const auto &target : batch.targets) {
 					writer.WriteValue(EncodeRowTarget(target));
 				}
 			} else {
-				output.data[index].Reference(batch.data.data[column.storage_index]);
+				scanned.data[index].Reference(batch.data.data[column.storage_index]);
 			}
 		}
-		output.SetChildCardinality(batch.data.size());
-		idx_t remaining = output.size();
+		scanned.SetChildCardinality(batch.data.size());
+		idx_t remaining = scanned.size();
 		SelectionVector selection;
 		selection.Initialize(nullptr);
 		for (auto &filter : state.filters) {
 			if (remaining == 0) {
 				break;
 			}
-			ColumnSegment::FilterSelection(selection, output.data[filter.first], *filter.second, output.size(),
+			ColumnSegment::FilterSelection(selection, scanned.data[filter.first], *filter.second, scanned.size(),
 			                               remaining);
 		}
 		if (remaining == 0) {
-			output.Reset();
 			continue;
 		}
-		if (remaining != output.size()) {
-			output.Slice(selection, remaining);
+		if (remaining != scanned.size()) {
+			scanned.Slice(selection, remaining);
 		}
+		for (idx_t column = 0; column < state.output_projection.size(); ++column) {
+			output.data[column].Reference(scanned.data[state.output_projection[column]]);
+		}
+		output.SetChildCardinality(scanned.size());
 		return;
 	}
 	output.SetChildCardinality(0);
@@ -181,6 +216,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &, unique_ptr<Funct
 		return data->Cast<RocksScanBind>().entry.get();
 	};
 	function.filter_pushdown = true;
+	function.filter_prune = true;
 	return function;
 }
 
