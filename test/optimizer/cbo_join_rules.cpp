@@ -388,6 +388,19 @@ TEST_CASE("CBO bounded growing Joins execute the fixed priced native root repeat
 	owner.physical_plan = std::move(plan);
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	if (total == 0) {
+		vector<reference<const PhysicalOperator>> pending {*physical_root};
+		idx_t hash_joins = 0;
+		while (!pending.empty()) {
+			auto &node = pending.back().get();
+			pending.pop_back();
+			hash_joins += node.type == PhysicalOperatorType::HASH_JOIN;
+			for (auto &child : node.children) {
+				pending.push_back(child);
+			}
+		}
+		CHECK(hash_joins == count - 1);
+	}
 	con.Commit();
 	auto tuples = [](QueryResult &result) {
 		map<vector<string>, idx_t> values;
