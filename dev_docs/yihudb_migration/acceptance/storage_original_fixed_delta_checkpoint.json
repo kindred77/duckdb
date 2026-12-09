@@ -134,6 +134,27 @@
         "all tests passed in 1s",
         "ran tests: 8 passed, 0 skipped in 1s"
       ]
+    },
+    "c2-fixed-delta-remote-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_chunk]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "33ccbe82f795cd98fbf7389c20d998a368b4d751aaa62ee47bfa80c90055826f",
+      "result_lines": [
+        "all tests passed in 26s",
+        "ran tests: 6 passed, 0 skipped in 26s"
+      ]
     }
   },
   "identity_for_152_pass_1_fail": {
@@ -238,5 +259,38 @@
     "Windows native Release only",
     "No performance claim, sanitizer, Linux or distributed validation",
     "No full product migration acceptance"
-  ]
+  ],
+  "remote_integration": {
+    "product_commit": "5b2750ab10f",
+    "reviewed_remote": "e168f59f10c (d6ebec7e5c7 CBO child optimization order separated from physical slots)",
+    "merge_commit": "38482b022623c6eea9b8a671feb1362b9ae8bb60",
+    "storage_source_unchanged": true,
+    "identity": {
+      "head": "38482b022623c6eea9b8a671feb1362b9ae8bb60",
+      "storage_source_sha256": {
+        "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "30fe12d07a7e1ebc6e0633d83cf43febb32d64ded7934271a1a79aa6ad4e9203",
+        "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "c89797bb4a1b15b23e59009680f0c30aeb4c88ca2da3d2abf0a1511ffd7e2687",
+        "extension/rocksdb/storage/delta_store.cpp": "ca1824798fdd57f611a37853deb1e43f9dc045055dc4ce48e2842844cf41d516",
+        "extension/rocksdb/storage/manifest_retirement.hpp": "91846f6d1f98692e8cbb0aa2f2059127c33c3a4e0d33149a950c3ec93cecfd50",
+        "extension/rocksdb/storage/prepared_batch.hpp": "e91a0438c97d1c8d04e048c309f7e7b0067cd06d69af32293dcee0de0b68ddb8",
+        "extension/rocksdb/storage/storage_contracts.cpp": "8bbe8dee087f45fe5bb250433f4f4794745230c49e94f4191916467d2d25a12f",
+        "extension/rocksdb/storage/storage_data.cpp": "4107dd3e36ca436caf13c0064c9fd38eedbb00bace90dd501f2a018664aa9871",
+        "extension/rocksdb/storage/storage_domain.cpp": "ffb140aebef76ea53d530e85a88bb871aa3d2ab674158573d6831947579f8bc0",
+        "extension/rocksdb/storage/storage_domain_internal.hpp": "e9accf6eb6485a9c71ec3a388f3a0cce8c2a1feb4efb0823dec613fd0447b976"
+      },
+      "binary_sha256": {
+        "duckdb.exe": "e465e25df99e2abc19d762842fa9bea4d14826a3ebe0743485fe894d08e6117f",
+        "src/duckdb.dll": "ff3ac275ee9a8841024eba2f366409f2c83086f81c7ef5e68d95b0b828ace98b",
+        "extension/rocksdb/rocksdb.duckdb_extension": "0658c78a80039852db430d8b526c78538924ab71dc45afebf9abbbc90fcdf4be",
+        "extension/test/test.duckdb_extension": "6a00d59ddbdf6a165b330d7f5a597ff08d7b1ff90b79f737a8e58a06671d02c5",
+        "test/extension/yihudb_rocks_tests.duckdb_extension": "9f097ed9f6d496c7874cc59e1488556de377459880c8ee0ffa290ffa2fde598b",
+        "test/extension/yihudb_program_tests.duckdb_extension": "30f9b51d11a26dfb5c59bb863210d136c37f2f86a92f38d4e678eeac8d082fa8"
+      }
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 75.009512900142
+    },
+    "verification": "6 passed, 0 skipped, 26s; fixed Delta and nonempty default/CBO filters, SQL scans including three-way Join; no full rerun"
+  }
 }
