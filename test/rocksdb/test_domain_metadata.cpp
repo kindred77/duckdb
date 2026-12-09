@@ -4,6 +4,31 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Storage rejects the previous catalog format before opening the native database", "[rocks_catalog_format]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("catalog-previous-format");
+	fs.CreateDirectory(root);
+	fs.CreateDirectory(fs.JoinPath(root, "delta"));
+	const auto marker = fs.JoinPath(root, "catalog.identity");
+	auto previous = EncodeSnapshot({1, 1, 0, 0});
+	{
+		auto file = fs.OpenFile(marker, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
+		fs.Write(*file, previous.data(), previous.size(), 0);
+		file->Sync();
+	}
+	REQUIRE_THROWS(StorageDomain(fs, manager, root, 1));
+	bool empty = true;
+	REQUIRE(fs.ListFiles(fs.JoinPath(root, "delta"), [&](const string &, bool) { empty = false; }));
+	REQUIRE(empty);
+	auto file = fs.OpenFile(marker, FileFlags::FILE_FLAGS_READ);
+	REQUIRE(file->GetFileSize() == int64_t(previous.size()));
+	string actual(previous.size(), '\0');
+	file->Read(actual.data(), actual.size(), 0);
+	REQUIRE(actual == previous);
+}
+
 TEST_CASE("Storage catalog enumeration remains bounded while point lookup avoids unrelated names",
           "[rocks_catalog_names]") {
 	DuckDB db(nullptr);

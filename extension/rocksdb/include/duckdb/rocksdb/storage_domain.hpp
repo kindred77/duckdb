@@ -173,6 +173,8 @@ public:
 	void Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {},
 	           InsertStorage storage = InsertStorage::DELTA);
+	void StageCompaction(TableId table, TabletId tablet, RowsetId rowset, idx_t first, idx_t count,
+	                     std::span<const uint32_t> columns);
 	void FinishStatement();
 	void AbortStatement();
 	bool HasWrites() const;

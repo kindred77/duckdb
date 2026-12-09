@@ -19,7 +19,7 @@
 4. 复用既有WAL/文件故障点；真实进程恢复用本测试拥有的子进程和确定性退出边界，避免外部任意进程终止、巨量分配或系统级故障实验。错误注入、子进程退出、硬件断电证据分开记录。
 5. 按影响面选择定向、相邻及原生对照，归档Windows源码/二进制/结果身份；未满足必要门前不勾选S6，也不将未决资源/恢复转为独立遗留。
 
-当前仅完成复用与缺口审计，未实现逻辑compaction、物理GC、维护调度或真实进程恢复，不宣称S6验收。
+当前列覆盖/输入水位读取及维护准备/原子发布切片已通过定向验证，见下文；物理GC、维护调度/完整资源治理及真实进程恢复未完成，不宣称S6验收。
 
 ## S5收口后的实现裁决与首批切片
 
@@ -32,3 +32,28 @@ S5代码61421fd36e7已提交，合并远端两项仅CBO文档的变更后以245d
 5. 现有catalog.identity直接使用EncodeSnapshot固定字节，无法独立表达新的磁盘布局。manifest新格式与独立catalog格式标记须同一切片落地；旧标记在打开RocksDB之前拒绝，保留目录全部字节。不改S1的Snapshot/Base容器v1黄金字节，不引入旧开发格式双读或自动清库。
 
 首批测试先用真实BaseSegmentWriter生成只含生命周期及一列的文件，验证未改列仍从原引用读取、覆盖水位之后的新Delta不被遮蔽、删除/重插不复活；再验证新manifest编码、旧目录拒绝及提交fence。随后才接维护准备/发布API、GC和调度。此处是依据已确认设计作出的实施裁决，不是这些能力已实现或通过验收。
+
+## 列覆盖/输入水位读取切片（2026-12-09）
+
+- 真实文件反例首先因`Base projected column missing rows`失败；BaseEntry现在显式记录有序有效用户列集合，公共ReadData仅投影该文件负责的列，逐列维护值版本，文件遍历顺序不影响未修改列。
+- 新Delta反例实际返回100而不是200：Base发布commit=5、覆盖输入commit=3，commit=4更新被错误遮蔽。读取现在使用输入commit及该commit内最大操作序，保留后续Delta，同时吸收输入commit内全部操作；普通INSERT Base仍使用原发布次序。
+- 合并文件的NULL生命周期代表已删除物理槽，只有显式覆盖输入水位的文件允许。墓碑及新incarnation重插反例先因NULL生命周期失败，再实现读取；普通Base相同NULL仍拒绝，不返回半批。此切片测试用内部manifest fixture，尚非对外维护API。
+- manifest升级为YHM1版本2，携带列集合和覆盖输入水位；catalog.identity使用独立YHC1版本2标记。旧Snapshot形式标记在RocksDB打开前拒绝。反例证明旧实现虽最终拒绝，仍先修改了空Delta目录；修复后目录保持空、标记全部字节不变。不提供旧开发格式双读或自动升级，Snapshot/Base容器v1合同不变。
+- 第一次相邻组合47项通过、0跳过；输入水位GREEN初跑暴露Catch分支复用持久目录（前一分支commit=4保留至后一分支），改为各分支独立路径后2项通过。新增墓碑/重插及manifest编码往返后2项通过，原始失败均保留在本地独立run。
+- 已fetch审查远端f54d49ffa92（原生CBO单目统计成本及其测试/证据），无政策/存储重叠，快进到796d30ce8b8。最终验证使用实际合并源码构建所用shell/扩展/程序依赖闭包。
+
+最终相邻验证范围：列文件/旧格式反例、零列生命周期、事务/快照/合同、prepared发布及WAL故障、catalog/只读/实际扫描和DML/upsert SQL。原因是manifest编码长度/提交stamp偏移、目录标记及逐列合并改变了这些直接消费方；既有S5二进制证据不能覆盖本次磁盘合同，47项早期组合也早于水位/墓碑修复。采用精确tag及SQL文件，不运行全部存储、协议、优化器或全库清单，不做性能/全量ABBA；S6资源/GC/崩溃及S7性能尚未由这些测试证明。
+
+最终结果：`s6-column-final-merged-build`构建退出0，`s6-column-final-controls`57项通过、0跳过、38秒，包含7个列覆盖测试分支及旧目录保护。源码/二进制哈希、每次RED/GREEN和未完成边界见[切片证据](acceptance/storage_s6_column_checkpoint.json)。下一切片为公共ReadData物理槽/生命周期输出、同域manifest generation和维护Prepare/Publish，不重做S5或机械重跑本组合。
+
+## 维护准备/原子发布切片（2026-12-09）
+
+`StorageTransaction::StageCompaction`使用原生事务固定snapshot，在完整Delta行范围内选列，复用ReadData物理槽/生命周期输出和BaseSegmentWriter，分批准备新不可变文件。删除槽保持原ordinal；不压紧幸存行、不重建PK。维护意图进入同一MetadataChanges/PreparedCommit，原子追加manifest并逐键删除该snapshot内被吸收的列/范围Delta（含生命周期列0），不修改table/rowset计数和普通写版本。当前一个事务每rowset准备一个连续范围计划，允许生命周期单独合并；不和普通用户写集混用。
+
+manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，值为8字节BE ManifestVersion；缺失代表初始generation 0。所有Base发布（含普通INSERT）在同一WriteBatch更新它。Prepare在锁外捕获该snapshot的generation并生成固定字段fence；提交门只读取固定宽度generation及rowset布局，不枚举或复制manifest。普通Delta更新/追加不改该generation，维护仍可发布；任一并发Base发布使旧prepared结果拒绝，两种发布方向都检查。schema/layout仍走同一提交栅栏。
+
+初始5个发布分支全部因未实现维护API真实RED，随后发布/列覆盖/prepare组合5项通过。反向控制只临时移除普通Base写的generation fence，复现普通prepared Base在维护后错误COMMITTED（1而非期望REJECTED 2）；同时一个新增文件缺列测试把reader构造放在异常断言之外，已修正fixture。恢复产品源文件备份哈希162f34f064ea6094113a565a1a332d015303862763a86e35f0c757cb55b8dfb4后5项通过。另加范围外Delta保留、生命周期单独合并、跨2行批次的物理槽、UNKNOWN前后真实WAL IOStatus及重开、1KiB事务配额/非法范围/未知与重复列失败，格式化后compaction/prepare组合7项通过、0跳过。
+
+最终相邻验证将在本次稳定源码上覆盖compaction、列覆盖、合同/旧格式、事务/快照/prepare、WAL、catalog/只读/实际扫描及DML/upsert。此次更改的是事务元数据合并、Prepare冲突栅栏、WriteBatch记录/stamp和ReadData公共输出；前切片57项早于这些机制，7项定向不足以检查全部直接消费方。仍使用精确tag/SQL文件，不运行全领域清单，不机械重复S5或性能ABBA。GC、维护子配额/队列/背压/取消/shutdown、真实进程退出恢复和S7尚未完成；错误注入+正常重开不是进程崩溃或硬件断电证据。
+
+最终验证：`s6-compaction-admission-build`退出0；`s6-compaction-final-controls`61项通过、0失败、0跳过，39秒。包含7个发布/竞争分支、跨批槽位、4个准入失败分支及2种真实WAL注入模式。证据和源码/二进制身份见[维护发布检查点](acceptance/storage_s6_compaction_checkpoint.json)。旧Base仍保留在manifest，新文件只替换读取时的有效列/生命周期；逻辑覆盖不等于已完成引用裁剪或物理回收。下一切片处理所有列/生命周期范围覆盖证明、manifest引用退休及snapshot/pin保护的GC，再接资源调度和真实进程恢复。

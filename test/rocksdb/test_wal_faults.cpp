@@ -120,6 +120,64 @@ void SaveProof(FileSystem &fs, const string &name, const WalFault &fault, Commit
 }
 } // namespace
 
+TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batch",
+          "[rocks_compaction][rocks_wal_fault]") {
+	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &allocator = manager.GetBufferAllocator();
+		auto fault = std::make_shared<WalFault>();
+		const auto native = Environment(fault);
+		const auto root = TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "compact-wal-before" : "compact-wal-after");
+		TableId table;
+		CommitOutcome uncertain;
+		BaseFileRef file;
+		{
+			StorageDomain domain(fs, manager, root, 1, {}, native);
+			table = Seed(domain);
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, allocator, {{1, 10}, {2, std::nullopt}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			auto maintenance = domain.Begin();
+			maintenance->BeginStatement();
+			maintenance->StageCompaction(table, 1, 1, 0, 2, BOTH);
+			maintenance->FinishStatement();
+			file = maintenance->BaseFiles(table, 1).back();
+			auto prepared = maintenance->PrepareCommit();
+			fault->mode = mode;
+			uncertain = maintenance->Commit(*prepared);
+			REQUIRE(uncertain.state == CommitState::UNKNOWN);
+			REQUIRE(domain.NeedsRecovery());
+			REQUIRE_THROWS(domain.CaptureSnapshot());
+		}
+		fault->mode = FaultMode::NONE;
+		StorageDomain reopened(fs, manager, root, 1, {}, native);
+		const auto outcome = reopened.ResolveCommit(uncertain.transaction_id);
+		auto snapshot = reopened.CaptureSnapshot();
+		auto result = snapshot->Read(table, 1, 1, 0, 2, BOTH);
+		REQUIRE(result.data.size() == 2);
+		REQUIRE(result.data.data[1].Values<int64_t>()[0].GetValue() == 10);
+		REQUIRE_FALSE(result.data.data[1].Values<int64_t>()[1].IsValid());
+		if (mode == FaultMode::BEFORE_APPEND) {
+			REQUIRE(fault->blocked_appends.load() > 0);
+			REQUIRE(outcome.state == CommitState::REJECTED);
+			REQUIRE(snapshot->BaseFiles(table, 1).empty());
+			REQUIRE(result.metrics.delta_records > 0);
+		} else {
+			REQUIRE(fault->durable_sync_errors.load() > 0);
+			REQUIRE(outcome.state == CommitState::COMMITTED);
+			REQUIRE(snapshot->BaseFiles(table, 1).size() == 1);
+			REQUIRE(result.metrics.delta_records == 0);
+		}
+		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	}
+}
+
 TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic Base Delta catalog receipts",
           "[rocks_wal_fault][rocks_snapshot]") {
 	for (const auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {

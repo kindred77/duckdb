@@ -187,9 +187,11 @@ struct BaseEntry {
 	uint32_t piece_ordinal = 0;
 	shared_ptr<PreparedBaseFile> prepared;
 	shared_ptr<FilePin> pin;
+	vector<uint32_t> columns;
+	CommitVersion covered_input_version = 0;
 };
 inline string EncodeManifest(const vector<BaseEntry> &entries) {
-	string output("YHM1\0\1", 6);
+	string output("YHM1\0\2", 6);
 	UInt(output, entries.size(), 4);
 	for (const auto &entry : entries) {
 		const auto ref = EncodeBaseFileRef(entry.reference);
@@ -201,12 +203,21 @@ inline string EncodeManifest(const vector<BaseEntry> &entries) {
 		}
 		UInt(output, entry.statement_ordinal, 4);
 		UInt(output, entry.piece_ordinal, 4);
+		UInt(output, entry.covered_input_version);
+		Require(entry.columns.size() <= UINT32_MAX, "Too many Base manifest columns");
+		UInt(output, entry.columns.size(), 4);
+		uint32_t previous = 0;
+		for (auto column : entry.columns) {
+			Require(column > previous, "Base manifest columns must be positive and ordered");
+			UInt(output, column, 4);
+			previous = column;
+		}
 	}
 	return output;
 }
 inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHM1");
+	reader.ReadHeader("YHM1", 2);
 	const auto count = reader.Get(4);
 	Require(count <= bytes.size() / 64, "Invalid Base manifest count");
 	vector<BaseEntry> result;
@@ -218,9 +229,21 @@ inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 		entry.commit_version = reader.Get(8);
 		entry.statement_ordinal = uint32_t(reader.Get(4));
 		entry.piece_ordinal = uint32_t(reader.Get(4));
+		entry.covered_input_version = reader.Get(8);
+		const auto column_count = reader.Get(4);
+		Require(column_count <= bytes.size() / 4, "Invalid Base manifest column count");
+		Reader columns(reader.Take(column_count * 4));
+		uint32_t previous = 0;
+		for (idx_t column = 0; column < column_count; ++column) {
+			const auto id = uint32_t(columns.Get(4));
+			Require(id > previous, "Base manifest columns must be positive and ordered");
+			entry.columns.push_back(id);
+			previous = id;
+		}
 		Require(entry.commit_version > 0 && entry.commit_version != UINT64_MAX &&
 		            entry.statement_ordinal != UINT32_MAX && entry.piece_ordinal != UINT32_MAX,
 		        "Invalid Base manifest order");
+		Require(entry.covered_input_version <= entry.commit_version, "Invalid Base input version");
 		result.push_back(std::move(entry));
 	}
 	reader.End();
@@ -230,6 +253,9 @@ inline string ManifestKey(CatalogId catalog, TableId table, TabletId tablet, Row
 	auto key = Key(KeyDomain::MANIFEST, catalog, table, tablet);
 	UInt(key, rowset);
 	return key;
+}
+inline string ManifestGenerationKey(CatalogId catalog, TableId table, TabletId tablet, RowsetId rowset) {
+	return ManifestKey(catalog, table, tablet, rowset) + 'G';
 }
 
 struct NativeLockDeleter {
@@ -254,7 +280,8 @@ struct DomainCore {
 		                              options.native_headroom_bytes, UINT64_MAX);
 		native_reservation = make_uniq<Reservation>(manager, native_bytes);
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		auto identity = EncodeSnapshot({catalog, 1, 0, 0});
+		string identity("YHC1\0\2", 6);
+		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
 		if (existed && fs.FileExists(marker)) {
@@ -322,7 +349,7 @@ struct DomainCore {
 		}
 		if (fresh) {
 			rocksdb::WriteBatch batch;
-			batch.Put(Key(KeyDomain::CATALOG, catalog), identity);
+			batch.Put(Key(KeyDomain::CATALOG, catalog), EncodeSnapshot({catalog, 1, 0, 0}));
 			Check(Write(batch));
 			fs.DirectorySync(this->root);
 		}
@@ -510,6 +537,11 @@ struct SnapshotCore {
 				metadata.Take(manifest->size() * 9);
 				entries = DecodeManifest(*manifest);
 				for (auto &entry : entries) {
+					for (auto id : entry.columns) {
+						Require(std::any_of(table.definition.columns.begin(), table.definition.columns.end(),
+						                    [&](const StorageColumn &column) { return column.column_id == id; }),
+						        "Base manifest contains an unknown column");
+					}
 					Require(entry.reference.catalog_id == domain->catalog && entry.reference.table_id == table_id &&
 					            entry.reference.schema_version <= table.schema_version &&
 					            entry.scope.rowset_id == rowset.rowset_id &&
@@ -565,6 +597,10 @@ struct SnapshotCore {
 };
 
 struct MetadataChanges {
+	struct Compaction {
+		LayoutEpoch layout;
+		vector<string> absorbed;
+	};
 	bool schema_changed = false;
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
 	std::map<RowsetCoordinate, StorageRowsetInfo> rowsets;
@@ -578,9 +614,10 @@ struct MetadataChanges {
 	std::map<string, std::optional<RowTarget>> primary;
 	std::set<string> statement_targets;
 	std::map<RowsetCoordinate, vector<BaseEntry>> bases;
+	std::map<RowsetCoordinate, Compaction> compactions;
 	bool Empty() const {
 		return tables.empty() && rowsets.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
-		       primary.empty() && bases.empty();
+		       primary.empty() && bases.empty() && compactions.empty();
 	}
 	void Merge(MetadataChanges &other) {
 		schema_changed = schema_changed || other.schema_changed;
@@ -607,6 +644,10 @@ struct MetadataChanges {
 			for (auto &base : entry.second) {
 				target.push_back(std::move(base));
 			}
+		}
+		for (auto &entry : other.compactions) {
+			Require(compactions.emplace(entry.first, std::move(entry.second)).second,
+			        "Duplicate compaction rowset in a transaction");
 		}
 		other = {};
 	}
@@ -696,7 +737,10 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
                std::span<const uint32_t> columns, std::span<const RowTarget> targets, InsertStorage storage);
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowsetInfo &rowset, idx_t first, idx_t count,
-              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata);
+              std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
+              bool physical = false);
+void StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowsetId rowset, idx_t first,
+                         idx_t count, std::span<const uint32_t> columns);
 
 } // namespace domain_detail
 } // namespace rocks_storage

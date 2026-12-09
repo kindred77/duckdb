@@ -125,7 +125,7 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 	auto count = Add(4, core.finished.tables.size() * 2, limit);
 	count = Add(count, core.finished.deltas.size(), limit);
 	for (const auto &entry : core.finished.bases) {
-		count = Add(count, entry.second.size(), limit);
+		count = Add(count, entry.second.size() + 1, limit);
 	}
 	return count;
 }
@@ -184,6 +184,11 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			batch.DeleteRecord(entry.first);
 		}
 	}
+	for (const auto &entry : core.finished.compactions) {
+		for (const auto &key : entry.second.absorbed) {
+			batch.DeleteRecord(key);
+		}
+	}
 	for (const auto &entry : core.finished.bases) {
 		auto previous = core.snapshot->Bases(entry.first);
 		const auto old_count = previous.size();
@@ -208,8 +213,12 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			if (index >= old_count) {
 				batch.AddStamp(false, offset, PublicationField::COMMIT);
 			}
-			offset += 16;
+			offset += 28 + bases[index].columns.size() * 4;
 		}
+		batch.PutRecord(ManifestGenerationKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first),
+		                                      std::get<2>(entry.first)),
+		                Number(0));
+		batch.AddStamp(false, 0, PublicationField::MANIFEST);
 	}
 	batch.PutRecord(Key(KeyDomain::CATALOG, domain.catalog), EncodeSnapshot(core.snapshot->descriptor));
 	batch.AddStamp(false, 14, PublicationField::SCHEMA);
