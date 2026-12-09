@@ -229,6 +229,7 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			plan.project_all_when_empty = false;
 			plan.output_columns = state.columns;
 			plan.predicates = state.predicates;
+			plan.allow_pruning = !plan.predicates.empty();
 			plan.batch_rows = uint32_t(MinValue(state.batch_rows, output.GetCapacity()));
 			state.cursor = state.storage->OpenColumnScan(bind.entry->oid, tablet, plan, {}, state.include_targets);
 		}

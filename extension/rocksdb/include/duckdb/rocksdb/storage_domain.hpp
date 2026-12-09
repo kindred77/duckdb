@@ -165,6 +165,8 @@ struct ColumnPredicate {
 	std::optional<Value> value;
 };
 
+void ValidateColumnPredicate(const StorageColumn &column, const ColumnPredicate &predicate);
+
 struct ScanReadPlan {
 	vector<uint32_t> output_columns;
 	vector<uint32_t> early_columns;
@@ -172,6 +174,7 @@ struct ScanReadPlan {
 	bool project_all_when_empty = true;
 	vector<ColumnPredicate> predicates;
 	bool collect_metrics = false;
+	bool allow_pruning = false;
 };
 struct ScanPageToken {
 	std::array<std::byte, 16> authority {};

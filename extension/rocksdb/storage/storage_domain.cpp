@@ -201,6 +201,9 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 	for (const auto &entry : core.finished.catalog_names) {
 		charge(256 + entry.first.size());
 	}
+	for (const auto &entry : core.finished.synopses) {
+		charge(256 + entry.first.size());
+	}
 	for (const auto &entry : core.finished.deltas) {
 		charge(256 + entry.first.size());
 	}
@@ -446,31 +449,7 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 		return column.column_id == predicate.column_id;
 	});
 	Require(column != schema.columns.end(), "Invalid scan predicate column");
-	switch (predicate.operation) {
-	case PredicateOperator::EQUAL:
-	case PredicateOperator::LESS:
-	case PredicateOperator::LESS_OR_EQUAL:
-	case PredicateOperator::GREATER:
-	case PredicateOperator::GREATER_OR_EQUAL:
-	case PredicateOperator::IS_NULL:
-	case PredicateOperator::IS_NOT_NULL:
-		break;
-	default:
-		throw InvalidInputException("Invalid scan predicate operator");
-	}
-	const bool null_test =
-	    predicate.operation == PredicateOperator::IS_NULL || predicate.operation == PredicateOperator::IS_NOT_NULL;
-	Require(null_test == !predicate.value.has_value(), "Scan predicate value does not match its operator");
-	if (predicate.value) {
-		Require(!predicate.value->IsNull() && predicate.value->type().EqualsIncludingCollation(column->type),
-		        "Scan predicate has an invalid typed scalar value");
-		if (column->type.id() == LogicalTypeId::VARCHAR) {
-			const auto &text = StringValue::Get(*predicate.value);
-			Require(Utf8Proc::IsValid(text.data(), text.size()), "Scan predicate has invalid UTF8 text");
-		}
-	}
-	Require(null_test || column->type.id() != LogicalTypeId::VARCHAR || StringType::GetCollation(column->type).empty(),
-	        "Storage predicates require bytewise string comparison");
+	ValidateColumnPredicate(*column, predicate);
 }
 
 } // namespace
@@ -490,6 +469,7 @@ struct ColumnScanCursor::State {
 	struct PredicateBinding {
 		StorageColumn column;
 		ColumnPredicate predicate;
+		bool non_null_match = false;
 	};
 	enum class Mode { UNSET, ORDINARY, STAGED };
 	std::optional<ScanReadMetrics> metrics_state;
@@ -600,6 +580,70 @@ struct ColumnScanCursor::State {
 		}
 		return found;
 	}
+	bool MayRead(uint32_t ordinal) {
+		if (!allow_pruning || predicates.empty()) {
+			return true;
+		}
+		const bool whole_group = ordinal == synopsis::GROUP_PAGE;
+		const StoragePageEntry *page_entry = nullptr;
+		if (whole_group) {
+			std::fill(page_probe_needed.begin(), page_probe_needed.end(), uint8_t(1));
+			for (auto &binding : predicates) {
+				binding.non_null_match = false;
+			}
+		} else {
+			const auto found =
+			    std::find_if(group->pages.begin(), group->pages.end(), [&](const StoragePageEntry &entry) {
+				    return entry.column_id == 0 && entry.page_ordinal == ordinal;
+			    });
+			Require(found != group->pages.end(), "Synopsis scan page is missing");
+			page_entry = &*found;
+		}
+		bool counted = false;
+		const auto schema = snapshot.Table(table);
+		for (idx_t index = 0; index < predicate_columns.size(); ++index) {
+			Check();
+			if (!whole_group && !page_probe_needed[index]) {
+				continue;
+			}
+			if (!counted) {
+				if (auto *m = Metrics()) {
+					if (whole_group) {
+						++m->group_synopsis_checks;
+					} else {
+						++m->page_synopsis_checks;
+					}
+				}
+				counted = true;
+			}
+			const auto logical = predicate_columns[index];
+			const auto column = std::find_if(schema.definition.columns.begin(), schema.definition.columns.end(),
+			                                 [&](const StorageColumn &column) { return column.column_id == logical; });
+			const auto physical = uint32_t(column - schema.definition.columns.begin());
+			auto summary = ReadSynopsis(*snapshot.state->core, snapshot.state->overlay.get(), nullptr, *column, table,
+			                            tablet, group->row_group_id, physical, ordinal,
+			                            whole_group ? uint32_t(group->row_count) : page_entry->row_count, Metrics());
+			bool all_pages_candidates = whole_group && synopsis::GroupPageProofEnabled();
+			for (auto &binding : predicates) {
+				if (binding.column.column_id != logical) {
+					continue;
+				}
+				if (!synopsis::MayMatch(*column, summary, binding.predicate)) {
+					return false;
+				}
+				if (whole_group && synopsis::FilterProofEnabled()) {
+					binding.non_null_match = synopsis::AllNonNullValuesMatch(*column, summary, binding.predicate);
+				}
+				if (all_pages_candidates) {
+					all_pages_candidates = synopsis::EveryPageMayMatch(*column, summary, binding.predicate);
+				}
+			}
+			if (whole_group) {
+				page_probe_needed[index] = !all_pages_candidates;
+			}
+		}
+		return true;
+	}
 	bool Advance() {
 		if (done) {
 			return false;
@@ -626,6 +670,17 @@ struct ColumnScanCursor::State {
 			Require(descriptor_bytes <= limit / 16 && group->row_count <= limit / 64, "Scan group exceeds workspace");
 			const auto bound = Add(Add(65536, descriptor_bytes * 16, limit), group->row_count * 64, limit);
 			group_charge = ReserveCursor(workspace, bound);
+			if (!group->row_count) {
+				continue;
+			}
+			if (!MayRead(synopsis::GROUP_PAGE)) {
+				if (auto *m = Metrics()) {
+					++m->groups_skipped;
+					m->rows_pruned += group->row_count;
+				}
+				first = group->row_count;
+				continue;
+			}
 			auto &core = *snapshot.state->core;
 			group_metadata = make_uniq<Reservation>(core.domain->manager, core.domain->options.max_metadata_bytes);
 			deleted.emplace(ReadDeleted(core, snapshot.state->overlay.get(), table, tablet, *group, *group_metadata,
@@ -688,12 +743,16 @@ struct ColumnScanCursor::State {
 				}
 			}
 			if (auto *m = Metrics()) {
-				m->predicate_evaluations += remaining;
+				if (binding.non_null_match) {
+					m->predicate_null_checks += remaining;
+				} else {
+					m->predicate_evaluations += remaining;
+				}
 			}
 			auto input = Vector::Ref(column);
 			input.Slice(selected, remaining);
 			SelectionVector next(remaining);
-			if (predicate.value) {
+			if (predicate.value && !binding.non_null_match) {
 				Vector constant(column.GetType());
 				constant.Reference(*predicate.value, count_t(remaining));
 				switch (predicate.operation) {
@@ -718,7 +777,7 @@ struct ColumnScanCursor::State {
 				}
 			} else {
 				Vector mask(LogicalType::BOOLEAN, remaining);
-				if (predicate.operation == PredicateOperator::IS_NULL) {
+				if (!binding.non_null_match && predicate.operation == PredicateOperator::IS_NULL) {
 					VectorOperations::IsNull(input, mask);
 				} else {
 					VectorOperations::IsNotNull(input, mask);
@@ -879,6 +938,16 @@ struct ColumnScanCursor::State {
 				if (auto *m = Metrics()) {
 					++m->pages_considered;
 					m->candidate_rows += entry->row_count;
+				}
+				if (!MayRead(entry->page_ordinal)) {
+					if (auto *m = Metrics()) {
+						++m->pages_skipped;
+						m->rows_pruned += entry->row_count;
+					}
+					first += entry->row_count;
+					continue;
+				}
+				if (auto *m = Metrics()) {
 					m->candidate_rows_after_pruning += entry->row_count;
 				}
 				auto loaded = make_uniq<Page>();
@@ -998,6 +1067,9 @@ struct ColumnScanCursor::State {
 	std::optional<LatePage> late_page;
 	vector<uint32_t> output_columns, early_columns, projection, read_columns;
 	vector<PredicateBinding> predicates;
+	vector<uint32_t> predicate_columns;
+	vector<uint8_t> page_probe_needed;
+	bool allow_pruning = false;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
 	uint32_t last_page = 0;
 	RowGroupId after_group = 0;
@@ -1236,6 +1308,17 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, Tabl
 		    std::find_if(schema.definition.columns.begin(), schema.definition.columns.end(),
 		                 [&](const StorageColumn &column) { return column.column_id == predicate.column_id; });
 		s.predicates.push_back({*column, predicate});
+	}
+	s.allow_pruning = plan.allow_pruning;
+	if (s.allow_pruning && !s.predicates.empty()) {
+		Require(s.control->tryGrow(16384, {}).isOk(), "Scan synopsis exceeds workspace");
+		for (const auto &binding : s.predicates) {
+			if (std::find(s.predicate_columns.begin(), s.predicate_columns.end(), binding.column.column_id) ==
+			    s.predicate_columns.end()) {
+				s.predicate_columns.push_back(binding.column.column_id);
+				s.page_probe_needed.push_back(1);
+			}
+		}
 	}
 	s.BuildReadProjection(s.output_columns);
 	for (auto id : s.output_columns) {

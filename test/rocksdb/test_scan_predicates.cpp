@@ -1,7 +1,11 @@
+#include "duckdb/rocksdb/column_page_synopsis.hpp"
 #include "storage_test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include <limits>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -273,6 +277,18 @@ TEST_CASE("Original predicate column validation rejects malformed visible source
 		table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
 		create->FinishStatement();
 		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+		if (!non_nullable) {
+			auto invalid = domain.Begin();
+			invalid->BeginStatement();
+			DataChunk bad;
+			bad.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+			FlatVector::Writer<int64_t>(bad.data[0], 1).WriteValue(1);
+			FlatVector::Writer<string_t>(bad.data[1], 1).WriteValue(string_t(string(1, char(0xff))));
+			REQUIRE_THROWS_MATCHES(invalid->Stage(table, 1, MutationKind::INSERT, bad, BOTH), std::exception,
+			                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Invalid unicode")));
+			invalid->Rollback();
+			REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
+		}
 		auto insert = domain.Begin();
 		insert->BeginStatement();
 		DataChunk rows;
@@ -283,7 +299,7 @@ TEST_CASE("Original predicate column validation rejects malformed visible source
 			if (non_nullable) {
 				text.WriteNull();
 			} else {
-				text.WriteValue(string_t(string(1, char(0xff))));
+				text.WriteValue(string_t("x"));
 			}
 		}
 		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
@@ -296,6 +312,14 @@ TEST_CASE("Original predicate column validation rejects malformed visible source
 		metadata.definition.columns[1].nullable = false;
 		Check(core->db->Put(migration::ForegroundWriteOptions(true), Key(KeyDomain::TABLE_METADATA, 1, table),
 		                    EncodeTable(metadata)));
+	} else {
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		Vector text(LogicalType::VARCHAR);
+		FlatVector::Writer<string_t>(text, 1).WriteValue(string_t(string(1, char(0xff))));
+		const DeltaKey key {{KeyDomain::DELTA, 1, table, 1}, 1, 1, 0};
+		const DeltaPosition position[] {{0}};
+		auto bytes = EncodeDeltaRecord(key, position, text, {4096, 1, 1}, manager.GetBufferAllocator(), 1024);
+		Check(core->db->Put(migration::ForegroundWriteOptions(true), EncodeDeltaKey(key), bytes.View()));
 	}
 	StorageDomain domain(fs, manager, root, 1);
 	auto view = domain.CaptureSnapshot();
@@ -305,4 +329,401 @@ TEST_CASE("Original predicate column validation rejects malformed visible source
 	auto cursor = view->OpenColumnScan(table, 1, plan);
 	REQUIRE_THROWS(cursor->Next());
 	REQUIRE_THROWS(cursor->Next());
+}
+
+namespace {
+void CheckOriginalSynopsisPruning(StorageDomain &domain, TableId table, Allocator &allocator) {
+	auto before = domain.CaptureSnapshot();
+	ScanReadPlan plan;
+	plan.output_columns = {1};
+	plan.batch_rows = 2;
+	plan.collect_metrics = true;
+	plan.allow_pruning = true;
+	plan.predicates = {{2, PredicateOperator::GREATER, Value::BIGINT(90)}};
+	auto cursor = before->OpenColumnScan(table, 1, plan);
+	auto output = cursor->Next();
+	REQUIRE(output);
+	REQUIRE(output->data.GetValue(0, 0).template GetValue<int64_t>() == 4);
+	REQUIRE(output->data.GetValue(0, 1).template GetValue<int64_t>() == 5);
+	REQUIRE_FALSE(cursor->Next());
+	REQUIRE(cursor->metrics()->pages_skipped == 1);
+	REQUIRE(cursor->metrics()->rows_pruned == 3);
+	REQUIRE(cursor->metrics()->candidate_rows_after_pruning == 3);
+	REQUIRE(cursor->metrics()->base_pages_decoded == 2);
+	REQUIRE(cursor->metrics()->synopsis_gets == 3);
+	plan.allow_pruning = false;
+	auto full = before->OpenColumnScan(table, 1, plan);
+	REQUIRE(full->Next()->data.size() == 2);
+	REQUIRE_FALSE(full->Next());
+	REQUIRE(full->metrics()->synopsis_gets == 0);
+	REQUIRE(full->metrics()->base_pages_decoded == 4);
+	plan.allow_pruning = true;
+	plan.predicates[0].value = Value::BIGINT(900);
+	auto excluded = before->OpenColumnScan(table, 1, plan);
+	REQUIRE_FALSE(excluded->Next());
+	REQUIRE(excluded->metrics()->groups_skipped == 1);
+	REQUIRE(excluded->metrics()->rows_pruned == 6);
+	REQUIRE(excluded->metrics()->pages_considered == 0);
+	REQUIRE(excluded->metrics()->base_gets == 0);
+	auto update = domain.Begin();
+	const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+	update->BeginStatement();
+	DataChunk value;
+	value.Initialize(allocator, {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(1000);
+	update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	update->FinishStatement();
+	auto private_view = std::make_unique<StorageSnapshot>(*update);
+	auto private_scan = private_view->OpenColumnScan(table, 1, plan);
+	REQUIRE(private_scan->Next()->data.GetValue(0, 0).template GetValue<int64_t>() == 2);
+	REQUIRE_FALSE(private_scan->Next());
+	REQUIRE(private_scan->metrics()->groups_skipped == 0);
+	REQUIRE(private_scan->metrics()->pages_skipped == 1);
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	auto changed = current->OpenColumnScan(table, 1, plan);
+	REQUIRE(changed->Next()->data.GetValue(0, 0).template GetValue<int64_t>() == 2);
+	REQUIRE_FALSE(changed->Next());
+	REQUIRE(changed->metrics()->pages_skipped == 1);
+	auto frozen = before->OpenColumnScan(table, 1, plan);
+	REQUIRE_FALSE(frozen->Next());
+	REQUIRE(frozen->metrics()->groups_skipped == 1);
+}
+} // namespace
+
+TEST_CASE("Original synopsis pruning respects physical pages and dirty update visibility",
+          "[rocks_original_synopsis]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-synopsis"), 1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk first;
+	Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}, {3, 30}});
+	insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+	DataChunk second;
+	Rows(second, manager.GetBufferAllocator(), {{4, 100}, {5, 110}, {6, std::nullopt}});
+	insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	CheckOriginalSynopsisPruning(domain, table, manager.GetBufferAllocator());
+}
+
+TEST_CASE("Original synopsis codec retains bounded checksummed coverage and Page intersection proofs",
+          "[rocks_synopsis_codec]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	StorageColumn column {2, LogicalType::BIGINT, true};
+	Vector values(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(values, 3);
+		writer.WriteValue(10);
+		writer.WriteNull();
+		writer.WriteValue(30);
+	}
+	auto page = synopsis::Build(column, 1, 1, 0, values);
+	auto encoded = synopsis::Encode(column, page, allocator);
+	std::array<uint8_t, 145> golden {};
+	golden[0] = 0x33;
+	golden[1] = 0x5a;
+	golden[2] = 0x48;
+	golden[3] = 0x59;
+	golden[4] = 6;
+	golden[6] = 1;
+	golden[7] = 2;
+	golden[8] = 1;
+	golden[12] = 1;
+	golden[20] = 3;
+	golden[24] = 81;
+	golden[28] = 3;
+	golden[29] = 3;
+	golden[32] = 0x32;
+	golden[33] = 0x50;
+	golden[34] = 0x48;
+	golden[35] = 0x59;
+	golden[36] = 6;
+	golden[40] = 1;
+	golden[44] = 1;
+	golden[52] = 2;
+	golden[56] = 1;
+	golden[60] = 16;
+	golden[64] = 1;
+	golden[97] = 10;
+	golden[105] = 30;
+	const std::array<uint8_t, 32> digest {0x3c, 0xdf, 0x14, 0xa1, 0x6e, 0x7c, 0xe7, 0x0f, 0x97, 0x1a, 0xd7,
+	                                      0xc1, 0xd4, 0x29, 0xdf, 0xfe, 0xfa, 0x3b, 0x4c, 0x01, 0xe4, 0x69,
+	                                      0xa5, 0xf9, 0x9d, 0x48, 0xce, 0x3a, 0x8f, 0xb6, 0xe2, 0x95};
+	std::copy(digest.begin(), digest.end(), golden.begin() + 113);
+	REQUIRE(encoded == string(reinterpret_cast<const char *>(golden.data()), golden.size()));
+	auto decoded = synopsis::Decode(column, encoded, 1, 1, 0, 3, allocator);
+	REQUIRE(decoded.minimum->GetValue<int64_t>() == 10);
+	REQUIRE(decoded.maximum->GetValue<int64_t>() == 30);
+	REQUIRE(decoded.has_null);
+	REQUIRE_FALSE(synopsis::MayMatch(column, decoded, {2, PredicateOperator::GREATER, Value::BIGINT(30)}));
+	REQUIRE(synopsis::MayMatch(column, decoded, {2, PredicateOperator::GREATER_OR_EQUAL, Value::BIGINT(30)}));
+	Vector next(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(next, 2);
+		writer.WriteValue(100);
+		writer.WriteValue(110);
+	}
+	auto other = synopsis::Build(column, 1, 1, 1, next);
+	synopsis::ColumnSynopsis empty {1, 1, synopsis::GROUP_PAGE, 0};
+	auto group = synopsis::Union(column, synopsis::Union(column, empty, page), other);
+	REQUIRE(group.rows == 5);
+	REQUIRE(group.max_page_minimum->GetValue<int64_t>() == 100);
+	REQUIRE(group.min_page_maximum->GetValue<int64_t>() == 30);
+	REQUIRE_FALSE(group.every_page_has_null);
+	REQUIRE(synopsis::MayMatch(column, group, {2, PredicateOperator::EQUAL, Value::BIGINT(50)}));
+	REQUIRE_FALSE(synopsis::EveryPageMayMatch(column, group, {2, PredicateOperator::EQUAL, Value::BIGINT(50)}));
+	REQUIRE(synopsis::EveryPageMayMatch(column, group, {2, PredicateOperator::GREATER, Value::BIGINT(0)}));
+	REQUIRE(synopsis::AllNonNullValuesMatch(column, group, {2, PredicateOperator::GREATER, Value::BIGINT(0)}));
+	auto group_bytes = synopsis::Encode(column, group, allocator);
+	auto roundtrip = synopsis::Decode(column, group_bytes, 1, 1, synopsis::GROUP_PAGE, 5, allocator);
+	REQUIRE(roundtrip.max_page_minimum->GetValue<int64_t>() == 100);
+	synopsis::MarkDirty(group);
+	REQUIRE_FALSE(group.minimum);
+	REQUIRE_FALSE(group.max_page_minimum);
+	REQUIRE(synopsis::MayMatch(column, group, {2, PredicateOperator::GREATER, Value::BIGINT(10000)}));
+	REQUIRE_FALSE(synopsis::EveryPageMayMatch(column, group, {2, PredicateOperator::GREATER, Value::BIGINT(0)}));
+	REQUIRE(synopsis::Union(column, group, other).coverage == synopsis::Coverage::DIRTY);
+	REQUIRE_THROWS(synopsis::Decode(column, encoded, 1, 1, 0, 4, allocator));
+	encoded[97] ^= 1;
+	REQUIRE_THROWS(synopsis::Decode(column, encoded, 1, 1, 0, 3, allocator));
+	StorageColumn text_column {3, LogicalType::VARCHAR, true};
+	Vector text(LogicalType::VARCHAR);
+	FlatVector::Writer<string_t>(text, 1).WriteValue(string(257, 'x'));
+	auto unsupported = synopsis::Build(text_column, 1, 2, 0, text);
+	REQUIRE(unsupported.coverage == synopsis::Coverage::UNSUPPORTED);
+	REQUIRE_FALSE(unsupported.minimum);
+	REQUIRE(synopsis::MayMatch(text_column, unsupported, {3, PredicateOperator::IS_NULL, std::nullopt}));
+	const auto unknown = synopsis::Encode(text_column, unsupported, allocator);
+	REQUIRE(synopsis::Decode(text_column, unknown, 1, 2, 0, 1, allocator).coverage == synopsis::Coverage::UNSUPPORTED);
+	StorageColumn floating {4, LogicalType::DOUBLE, true};
+	Vector doubles(LogicalType::DOUBLE);
+	{
+		auto writer = FlatVector::Writer<double>(doubles, 3);
+		writer.WriteValue(-0.0);
+		writer.WriteValue(0.0);
+		writer.WriteValue(std::numeric_limits<double>::quiet_NaN());
+	}
+	auto nan = synopsis::Build(floating, 1, 3, 0, doubles);
+	REQUIRE(std::signbit(nan.minimum->GetValue<double>()));
+	REQUIRE(std::isnan(nan.maximum->GetValue<double>()));
+	REQUIRE(synopsis::MayMatch(floating, nan,
+	                           {4, PredicateOperator::EQUAL, Value::DOUBLE(std::numeric_limits<double>::quiet_NaN())}));
+	REQUIRE_FALSE(synopsis::MayMatch(
+	    floating, nan, {4, PredicateOperator::GREATER, Value::DOUBLE(std::numeric_limits<double>::quiet_NaN())}));
+}
+
+namespace {
+TableId SynopsisFixture(StorageDomain &domain, BufferManager &manager) {
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk first;
+	Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}, {3, 30}});
+	insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+	DataChunk second;
+	Rows(second, manager.GetBufferAllocator(), {{4, 100}, {5, 110}, {6, std::nullopt}});
+	insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	return table;
+}
+ScanReadPlan SynopsisPlan(int64_t lower) {
+	ScanReadPlan plan;
+	plan.output_columns = {1};
+	plan.collect_metrics = true;
+	plan.allow_pruning = true;
+	plan.predicates = {{2, PredicateOperator::GREATER, Value::BIGINT(lower)}};
+	return plan;
+}
+} // namespace
+TEST_CASE("Original synopsis rebuild is atomic across fold rewrite rollback and abort",
+          "[rocks_synopsis_maintenance]") {
+	uint32_t mode = 0;
+	SECTION("column fold") {
+	}
+	SECTION("row rewrite") {
+		mode = 1;
+	}
+	SECTION("rollback retains private summary") {
+		mode = 2;
+	}
+	SECTION("aborted statement") {
+		mode = 3;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath("synopsis-maintenance-" + std::to_string(mode)), 1);
+	const auto table = SynopsisFixture(domain, manager);
+	auto update = domain.Begin();
+	const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+	update->BeginStatement();
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(1000);
+	update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto dirty = domain.CaptureSnapshot();
+	const auto plan = SynopsisPlan(2000);
+	auto before = dirty->OpenColumnScan(table, 1, plan);
+	REQUIRE_FALSE(before->Next());
+	REQUIRE(before->metrics()->groups_skipped == 0);
+	REQUIRE(before->metrics()->base_gets > 0);
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	const auto stats = maintenance->StageCompaction(
+	    table, 1, 1, CompactionOptions {mode == 1 ? CompactionMode::kRewriteRows : CompactionMode::kAutomatic});
+	REQUIRE(stats.groups_compacted == 1);
+	if (mode == 3) {
+		maintenance->AbortStatement();
+		maintenance->Rollback();
+	} else {
+		maintenance->FinishStatement();
+		auto private_view = std::make_unique<StorageSnapshot>(*maintenance);
+		auto rebuilt = private_view->OpenColumnScan(table, 1, plan);
+		REQUIRE_FALSE(rebuilt->Next());
+		REQUIRE(rebuilt->metrics()->groups_skipped == 1);
+		REQUIRE(rebuilt->metrics()->base_gets == 0);
+		if (mode == 2) {
+			maintenance->Rollback();
+			auto retained = private_view->OpenColumnScan(table, 1, plan);
+			REQUIRE_FALSE(retained->Next());
+			REQUIRE(retained->metrics()->groups_skipped == 1);
+		} else {
+			REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+		}
+	}
+	auto current = domain.CaptureSnapshot();
+	auto result = current->OpenColumnScan(table, 1, plan);
+	REQUIRE_FALSE(result->Next());
+	REQUIRE(result->metrics()->groups_skipped == (mode < 2 ? 1 : 0));
+	auto frozen = dirty->OpenColumnScan(table, 1, plan);
+	REQUIRE_FALSE(frozen->Next());
+	REQUIRE(frozen->metrics()->groups_skipped == 0);
+	auto visible = current->OpenColumnScan(table, 1, SynopsisPlan(900));
+	auto row = visible->Next();
+	REQUIRE(row);
+	REQUIRE(row->data.GetValue(0, 0).GetValue<int64_t>() == 2);
+	REQUIRE_FALSE(visible->Next());
+}
+TEST_CASE("Original synopsis required metadata fails closed while disabled pruning reads data",
+          "[rocks_synopsis_corruption]") {
+	using namespace domain_detail;
+	bool page = false, missing = false;
+	SECTION("missing Group") {
+		missing = true;
+	}
+	SECTION("missing Page") {
+		missing = true;
+		page = true;
+	}
+	SECTION("Group checksum") {
+	}
+	SECTION("Page checksum") {
+		page = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("synopsis-corruption-" + std::to_string(page) + "-" + std::to_string(missing));
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = SynopsisFixture(domain, manager);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = SynopsisKey(1, table, 1, 1, 1, page ? 0 : synopsis::GROUP_PAGE);
+		auto bytes = core->Get(migration::ForegroundReadOptions(), key);
+		REQUIRE(bytes);
+		if (missing) {
+			Check(core->db->Delete(migration::ForegroundWriteOptions(true), key));
+		} else {
+			bytes->back() ^= 1;
+			Check(core->db->Put(migration::ForegroundWriteOptions(true), key, *bytes));
+		}
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	auto view = domain.CaptureSnapshot();
+	auto plan = SynopsisPlan(90);
+	auto cursor = view->OpenColumnScan(table, 1, plan);
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE(cursor->metrics()->synopsis_gets == (page ? 2 : 1));
+	REQUIRE(cursor->metrics()->synopsis_decodes == (page ? 1 : 0));
+	REQUIRE(cursor->metrics()->base_gets == 0);
+	REQUIRE(cursor->metrics()->returned_rows == 0);
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE(cursor->metrics()->synopsis_gets == (page ? 2 : 1));
+	plan.allow_pruning = false;
+	auto ordinary = view->OpenColumnScan(table, 1, plan);
+	auto rows = ordinary->Next();
+	REQUIRE(rows);
+	REQUIRE(rows->data.size() == 2);
+	REQUIRE(rows->data.GetValue(0, 0).GetValue<int64_t>() == 4);
+	REQUIRE(rows->data.GetValue(0, 1).GetValue<int64_t>() == 5);
+	REQUIRE_FALSE(ordinary->Next());
+	auto update = domain.Begin();
+	const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+	update->BeginStatement();
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(999);
+	REQUIRE_THROWS(update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1}));
+	update->Rollback();
+}
+TEST_CASE("Original Group Page and non-NULL proofs preserve precise filtering", "[rocks_synopsis_proofs]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("synopsis-proof-modes"), 1);
+	const auto table = SynopsisFixture(domain, manager);
+	auto view = domain.CaptureSnapshot();
+	auto cursor = view->OpenColumnScan(table, 1, SynopsisPlan(0));
+	vector<int64_t> ids;
+	while (auto batch = cursor->Next()) {
+		for (idx_t row = 0; row < batch->data.size(); ++row) {
+			ids.push_back(batch->data.GetValue(0, row).GetValue<int64_t>());
+		}
+	}
+	REQUIRE(ids == vector<int64_t>({1, 3, 4, 5}));
+	const auto *group = std::getenv("YIHUDB_ROCKS_GROUP_PAGE_PROOF");
+	const bool omit = !group || std::strcmp(group, "0") != 0;
+	const auto *filter = std::getenv("YIHUDB_ROCKS_SYNOPSIS_FILTER_PROOF");
+	const bool null_only = filter && std::strcmp(filter, "0") != 0;
+	REQUIRE(cursor->metrics()->synopsis_gets == (omit ? 1 : 3));
+	REQUIRE(cursor->metrics()->page_synopsis_checks == (omit ? 0 : 2));
+	REQUIRE(cursor->metrics()->predicate_rows == 6);
+	REQUIRE(cursor->metrics()->predicate_evaluations == (null_only ? 0 : 6));
+	REQUIRE(cursor->metrics()->predicate_null_checks == (null_only ? 6 : 0));
+	REQUIRE(cursor->metrics()->returned_rows == 4);
+}
+TEST_CASE("Original synopsis private append survives rollback without changing the native view",
+          "[rocks_synopsis_private]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("synopsis-private-append"),
+	                     1);
+	const auto table = SynopsisFixture(domain, manager);
+	auto original = domain.CaptureSnapshot();
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	Rows(rows, manager.GetBufferAllocator(), {{7, 1000}});
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	auto private_view = std::make_unique<StorageSnapshot>(*insert);
+	insert->Rollback();
+	auto retained = private_view->OpenColumnScan(table, 1, SynopsisPlan(900));
+	auto row = retained->Next();
+	REQUIRE(row);
+	REQUIRE(row->data.GetValue(0, 0).GetValue<int64_t>() == 7);
+	REQUIRE_FALSE(retained->Next());
+	auto native = original->OpenColumnScan(table, 1, SynopsisPlan(900));
+	REQUIRE_FALSE(native->Next());
+	REQUIRE(native->metrics()->groups_skipped == 1);
 }
