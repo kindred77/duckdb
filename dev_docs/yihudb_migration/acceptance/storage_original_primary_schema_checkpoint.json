@@ -102,6 +102,27 @@
         "all tests passed in 10s",
         "ran tests: 57 passed, 0 skipped in 10s"
       ]
+    },
+    "c7-physical-schema-remote-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_schema]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "0398b7434f26a852ed926116980346eafa9514518346aec3535239f2e8bcb2cc",
+      "result_lines": [
+        "all tests passed in 25s",
+        "ran tests: 6 passed, 0 skipped in 25s"
+      ]
     }
   },
   "identity_for_57": {
@@ -169,5 +190,26 @@
     "Windows native Release only",
     "No sanitizer/Linux/distributed/performance or full domain rerun",
     "No complete migration claim"
-  ]
+  ],
+  "remote_integration": {
+    "product_commit": "580c2fe56f5",
+    "reviewed_remote": "4a037837b03 (9f481018906: optimize native Hash Join build child first)",
+    "merge_commit": "d644818c4d07aafe1812e5973ef193005bfc7f6c",
+    "identity": {
+      "head": "d644818c4d07aafe1812e5973ef193005bfc7f6c",
+      "storage_sources_unchanged": true,
+      "binaries": {
+        "duckdb.exe": "420fb3f3f201c98a57f74b0ac0ff45fc4db080c651667313881f7c2729752e47",
+        "src/duckdb.dll": "c72e02f74d860d7424093673e9a3ce29e428a25a596fd9b5afe277b657812ddf",
+        "extension/rocksdb/rocksdb.duckdb_extension": "4d20af645e084381817b601f6b3b1dccc4ac733d75d39de111c691b620a08faf",
+        "extension/test/test.duckdb_extension": "a28d0fd84763026ce8b271224558810165e8b3f0dcb7a95d65749aa97f6f98b8",
+        "test/extension/yihudb_rocks_tests.duckdb_extension": "d96f43fe5894bec9bfb5387af75cd983aaf40cebd59a6e4f4395be763a79e782"
+      }
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 68.2500048999209
+    },
+    "verification": "6 passed, 0 skipped, 25s: physical schema, nonempty default/CBO filters and native/SQL scans including three-way Join; no repeat of 57"
+  }
 }
