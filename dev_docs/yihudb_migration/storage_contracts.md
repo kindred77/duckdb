@@ -6,15 +6,17 @@
 
 已删除RowIncarnation、creation transaction/ordinal、每行operation序号及其Base/Delta/扫描/维护载荷。持久PK值及私有PK索引恢复原8字节LE32 group/ordinal定位，删除重复catalog/table/tablet/PK载荷；普通列UPDATE不重写PK索引。读取时从索引key所属查询命名空间重建临时目标，并验证group范围及原bitmap。当前SQL目标适配仍暂存catalog/table/PK和定位，primitive合同为v5；RowIdentity及SQL临时重复PK目标继续按C3/C7纠正，不将其当作用户批准的原设计。下方S1逻辑incarnation合同及列0载荷格式已失效。
 
-BIGINT PK恢复原符号位翻转的8字节BE，字符串PK为原字节（含空串/NUL），最多1024字节；类型由schema决定，删除类型tag、转义及终止符。键准备先检查原长度及现有事务/元数据预算，再编码/复制；删除失去Delta消费者的max_record_bytes配置，不引入替代外层限额。原二进制SQL列/键映射及物理PK列序号仍待纠正。
+BIGINT PK恢复原符号位翻转的8字节BE，字符串PK为原字节（含空串/NUL），最多1024字节；类型由schema决定，删除类型tag、转义及终止符。键准备先检查原长度及现有事务/元数据预算，再编码/复制；删除失去Delta消费者的max_record_bytes配置，不引入替代外层限额。原二进制SQL列/键类型映射仍待纠正。
 
 Delta值恢复原格式6：32字节LE头（magic 0x59484433、format、group、schema列序号、chunk、位置字节数、列页字节数、delta_page_rows），随后原portable位置集和64字节原列页头/未压缩载荷。位置是group内绝对ordinal；NULL位图为1表示NULL，列类型/offset布局复用原规则，经现有Vector注册表适配。完整记录必须满足tablet持久page_max_bytes；private同一group/column/chunk累计合并为一页，冻结视图保留旧不可变页。持久与私有索引都使用固定BE32 group/schema列序号/chunk键（已批准catalog/table/tablet命名空间前缀保留），首次私有修改加载snapshot中的累计页；提交覆盖同一key，旧snapshot由原生Rocks版本保留。删除Delta的commit/statement/piece字段和stamp；读一次固定Get或不可变overlay，不再遍历历史键。
+
+物理schema恢复第0列为PK的原约束；直接存储Create/Encode/Decode拒绝非规范顺序。SQL catalog在约束解析完后稳定移动PK到首项，其他列相对顺序不变，逻辑column ID及DuckDB CreateTableInfo保持SQL顺序；Base与Delta使用同一映射。Delta键禁止物理列0，读和维护跳过PK Delta探测。中间/末尾SQL PK、PK更改、普通更新、冲突更新、CBO及重开均有真实消费者证据；原维护列折叠/行重写及目录重算仍未完成。
 
 维护沿用现有table write_version及manifest generation校验，拒绝准备后输入被用户写入改变的提交；这是原Compact writer串行区在已批准两阶段事务中的必要适配。删除covered_input_version及对应manifest/读/退休分支，manifest为v4；原tablet head/revision字段及粒度仍属C7审计。历史页defer开关、延迟覆盖owner及专属指标已删除，固定累计页仍验证部分覆盖、NULL、旧snapshot、冻结私有视图和读分配释放。
 
 Base保留已批准的外置文件容器，移除生命周期列；零用户列投影仍验证文件身份/元数据，行数从group范围及bitmap得到。实际Base writer/reader和维护使用tablet持久页参数，为原64字节逻辑页头预留空间，重开时运行参数不能覆盖创建时持久值。原group目录格式6及行数/字节双阈值继续使用；维护目录/字节重算仍属C2/C6活跃项。
 
-catalog标记v12在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
+catalog标记v13在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
 
 2026-12-09补充：原DeleteBitmap持久删除、命名空间合并、链债务、每tablet持久策略及snapshot/private overlay消费者已接回，旧Delta tombstone生产路径删除，catalog v5拒绝旧v4并保留文件。生产write/iterator/前台IO准入已接回；C2—C8仍按主跟踪文档推进；不将本切片记作整个C1/C5或专项完成。
 

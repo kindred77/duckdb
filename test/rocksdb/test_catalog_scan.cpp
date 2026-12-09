@@ -64,6 +64,80 @@ void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, strin
 }
 } // namespace
 
+TEST_CASE("SQL column order maps to the original PK first physical schema across reopen",
+          "[rocks_original_primary_schema]") {
+	bool last = false;
+	SECTION("middle SQL primary column") {
+	}
+	SECTION("last SQL primary column") {
+		last = true;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto root = TestCreatePath(last ? "original-pk-last" : "original-pk-middle");
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)";
+	Execute(connection, attach);
+	Execute(connection, last ? "CREATE TABLE rocks.main.t(value VARCHAR, flag BOOLEAN, id BIGINT PRIMARY KEY)"
+	                         : "CREATE TABLE rocks.main.t(value VARCHAR, id BIGINT PRIMARY KEY, flag BOOLEAN)");
+	Execute(connection, "INSERT INTO rocks.main.t(value,id,flag) VALUES ('a',1,true),('b',2,false)");
+	const idx_t primary_slot = last ? 2 : 1;
+	const idx_t flag_slot = last ? 1 : 2;
+	auto check_physical = [&]() {
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &storage = catalog.TransactionFor(*connection.context).Storage();
+		const auto schema = *storage.CatalogName(0, "main");
+		const auto table = *storage.CatalogName(schema, "t");
+		const auto definition = storage.Table(table).definition;
+		REQUIRE(definition.primary_key_column == primary_slot + 1);
+		REQUIRE(definition.columns[0].column_id == definition.primary_key_column);
+		REQUIRE(definition.columns[0].type == LogicalType::BIGINT);
+		REQUIRE(definition.columns[1].column_id == 1);
+		REQUIRE(definition.columns[2].column_id == (last ? 2 : 3));
+		const auto group = storage.RowGroup(table, 1);
+		REQUIRE(group.pages[0].column_id == 0);
+		REQUIRE(group.pages[0].page_bytes == 81);
+		connection.Commit();
+	};
+	auto initial = RunQuery(connection, "SELECT * FROM rocks.main.t ORDER BY id");
+	REQUIRE(initial->GetNames()[0] == "value");
+	REQUIRE(initial->GetNames()[primary_slot] == "id");
+	REQUIRE(initial->GetNames()[flag_slot] == "flag");
+	REQUIRE(initial->Collection().GetValue(0, 0).GetValue<string>() == "a");
+	REQUIRE(initial->Collection().GetValue(primary_slot, 1).GetValue<int64_t>() == 2);
+	initial.reset();
+	check_physical();
+	Execute(connection, "UPDATE rocks.main.t SET value='changed' WHERE id=1");
+	Execute(connection, "UPDATE rocks.main.t SET id=3 WHERE id=2");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=1");
+	Execute(connection, "INSERT INTO rocks.main.t(value,id,flag) VALUES ('upsert',3,true) ON CONFLICT(id) DO UPDATE "
+	                    "SET value=excluded.value,flag=excluded.flag");
+	Execute(connection, "SET debug_enable_cbo=true");
+	{
+		auto result =
+		    RunQuery(connection, "SELECT a.value,a.id,a.flag FROM rocks.main.t a JOIN rocks.main.t b USING(id)");
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<string>() == "upsert");
+		REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 3);
+		REQUIRE(result->Collection().GetValue(2, 0).GetValue<bool>());
+	}
+	Execute(connection, "DETACH rocks");
+	Execute(connection, attach);
+	{
+		auto result = RunQuery(connection, "SELECT * FROM rocks.main.t");
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(result->GetNames()[primary_slot] == "id");
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<string>() == "upsert");
+		REQUIRE(result->Collection().GetValue(primary_slot, 0).GetValue<int64_t>() == 3);
+		REQUIRE(result->Collection().GetValue(flag_slot, 0).GetValue<bool>());
+	}
+	check_physical();
+}
+
 TEST_CASE("Rocks catalogs share original native provision within the DuckDB memory budget",
           "[rocks_native_resources_migration]") {
 	DBConfig config;

@@ -99,7 +99,7 @@ std::string Successor(std::string value) {
 void DeltaCoordinates(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
 	NameSpace(value);
 	Require(value.domain == KeyDomain::DELTA, "not a Delta namespace");
-	Require(column != UINT32_MAX, "reserved column ID");
+	Require(column > 0 && column != UINT32_MAX, "Invalid Delta user column ordinal");
 	Require(row_group > 0 && row_group < UINT32_MAX && range <= UINT32_MAX,
 	        "Original Delta coordinate exceeds uint32 domain");
 }

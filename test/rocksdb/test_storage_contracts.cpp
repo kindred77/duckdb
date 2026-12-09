@@ -7,6 +7,11 @@
 
 using namespace duckdb::rocks_storage;
 
+TEST_CASE("Original Delta keys reject the physical primary column", "[rocks_original_primary_schema]") {
+	const DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 1, 0, 0};
+	REQUIRE_THROWS(EncodeDeltaKey(key));
+}
+
 TEST_CASE("Primary keys retain the original untagged bytes and 1024 byte string limit",
           "[rocks_original_primary_key]") {
 	SECTION("integer golden") {

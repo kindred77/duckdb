@@ -1,0 +1,173 @@
+{
+  "scope": "C7 original physical PK-first schema and SQL logical-order adapter; prerequisite for original C2/C6 maintenance",
+  "original": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "source_sha256": {
+      "storage/src/column_page_tablet.cpp": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+      "storage/src/column_delta.cpp": "5fea3d400ecadd6662e2692f3cded871e3fb791dbe4b1e92f6bf5fffbb1819f9"
+    },
+    "basis": "PrimaryPage/ReadVisiblePage/PrepareCompaction row rewrite use physical column 0 as PK; ColumnDeltaAccess::SetCell rejects column 0"
+  },
+  "changes": [
+    "SQL Definition rotates the PK into first physical slot after all constraints, retaining logical column IDs and SQL CreateTableInfo",
+    "Storage Create/Encode/Decode validate PK is physical first column",
+    "Delta key codec rejects physical ordinal zero; read/maintenance skip primary Delta probes",
+    "Catalog marker 13 rejects old development schema ordering before native open"
+  ],
+  "runs": {
+    "c7-physical-schema-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_schema]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "8ec5c3a643245be1adc6994204363a63ed973cc1124a623025d935c55c42b019",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c7-physical-schema-red-confirmed": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_schema]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "a66fd8e694503df23929df6cccbf9ea685a0b6e31fb2ae7acebc9daccbd81899",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 3 failed, 0 skipped in 1s"
+      ]
+    },
+    "c7-physical-schema-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_schema]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "161d3dabe6ada5c658d30feb28e35b4bcafcdafef78dda98831ae1cf274a6e05",
+      "result_lines": [
+        "all tests passed in 1s",
+        "ran tests: 3 passed, 0 skipped in 1s"
+      ]
+    },
+    "c7-physical-schema-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_primary_schema]",
+        "[rocks_schema_match]",
+        "[rocks_catalog_format]",
+        "[rocks_original_delta_page]",
+        "[rocks_original_delta_chunk]",
+        "[rocks_original_group_directory]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_compaction]",
+        "[rocks_column_base]",
+        "[rocks_zero_projection]",
+        "test/sql/rocksdb/ddl.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "59ff5edb1653ecd6431a4d12df177c632dfc1f59496678bc4843d776e8d44878",
+      "result_lines": [
+        "all tests passed in 10s",
+        "ran tests: 57 passed, 0 skipped in 10s"
+      ]
+    }
+  },
+  "identity_for_57": {
+    "head": "05187e747413f4701b191f7a3c17f1ed4df8aeaf",
+    "sources": {
+      "extension/rocksdb/catalog/rocks_catalog.cpp": "61c9bba121fc988e996c37870d5cab67bb09632875845e7e95dea4dead96eb86",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "6406bc5c827d5b27b722082cc033de76db4001bfc0d60aa95a0a8ab0ed6eaf3a",
+      "extension/rocksdb/storage/storage_contracts.cpp": "62f5e8825620e28200db98b501b43f1ce439de30791397990f7af30a1b292030",
+      "extension/rocksdb/storage/storage_data.cpp": "f0f33c24ee9da52b20b7101cc892086da0d379e673ce6197eed1d0ba5b58d3c2",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "67fbdacd7441c6496b0aa8bd8b39405df1e6d0abd999c4756160770ff519ab2d",
+      "test/rocksdb/test_catalog_scan.cpp": "7cab461e6e87303df0dc5f854b3bf31e726178081b90da42fc75700cbe1df626",
+      "test/rocksdb/test_delta_transaction.cpp": "6e2e0bdf91913b76e5cf629c5c46624e548abce9bb146d881bde7154f86653d3",
+      "test/rocksdb/test_domain_metadata.cpp": "42e841a583afcd59e5776ea79d4d5664f249d18b36ebc164ec9275d682c93827",
+      "test/rocksdb/test_storage_contracts.cpp": "2cc4627eaacd5b5c377a367e22e32179bc61780aec897b4019b59ee3a9c4f3d4"
+    },
+    "binaries": {
+      "duckdb.exe": "e465e25df99e2abc19d762842fa9bea4d14826a3ebe0743485fe894d08e6117f",
+      "src/duckdb.dll": "ff3ac275ee9a8841024eba2f366409f2c83086f81c7ef5e68d95b0b828ace98b",
+      "extension/rocksdb/rocksdb.duckdb_extension": "47e27f61be9ed0207bde3d9180c69624453ceaf6de797fefca7d5f3b268fa12a",
+      "extension/test/test.duckdb_extension": "6a00d59ddbdf6a165b330d7f5a597ff08d7b1ff90b79f737a8e58a06671d02c5",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "cfc4b6597ec0c1960a18529e70758c738b50bfb280fd8fccb27b736397dc8d4b"
+    }
+  },
+  "builds": {
+    "c7-physical-schema-red-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 12.624717199942097
+    },
+    "c7-physical-schema-red-fixture-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.05968840001151
+    },
+    "c7-physical-schema-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 40.860526900039986
+    },
+    "c7-physical-schema-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 22.93128090002574
+    }
+  },
+  "failure_accounting": [
+    "First test build accessed private QueryResult::names; fixed to public GetNames. Initial no-tests-selected run is not credited as RED.",
+    "Real RED: 0 passed/3 failed/0 skipped, covering noncanonical storage schema, Delta primary-column key and middle/last SQL primary columns.",
+    "GREEN: 3 passed, 0 skipped. Formatted closure: 57 passed, 0 skipped, 10s."
+  ],
+  "verified_behaviors": [
+    "Middle and last SQL primary columns retain result column names/order and values",
+    "Physical schema slot 0 has PK logical ID and BIGINT type, other physical columns retain relative order",
+    "Real group directory has physical PK page at ordinal 0 with original 81-byte two-BIGINT payload",
+    "Default scans, ordinary UPDATE, PK UPDATE, DELETE, ON CONFLICT, nonempty CBO self Join",
+    "Detach/reopen preserves SQL logical columns and canonical physical schema",
+    "Predeclared adjacent catalog mismatch/format, original directory/Delta, transaction/snapshot/prepare/WAL, maintenance/column Base, zero projection and six real SQL files"
+  ],
+  "maintenance_dependency_ruling": "Do not patch bytes onto arbitrary Delta-range maintenance. Restore original PK-first schema before migrating whole original aligned-page column fold and row rewrite. C2/C6 remain active.",
+  "remaining": [
+    "Original aligned-page column fold, delete/large-page row rewrite, directory and bytes recomputation",
+    "Binary SQL type mapping",
+    "C3/C4 original batch/selected reads and statistics",
+    "C5 maintenance governance/runtime",
+    "C7 original head/cursor/revision and receipt/target carrier audit",
+    "C8 consumer/obsolete audit, known unverified cross-tablet GC proof"
+  ],
+  "limits": [
+    "Windows native Release only",
+    "No sanitizer/Linux/distributed/performance or full domain rerun",
+    "No complete migration claim"
+  ]
+}

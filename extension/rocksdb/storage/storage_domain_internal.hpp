@@ -86,6 +86,8 @@ inline uint64_t ReadNumber(std::string_view value) {
 
 inline void ValidateDefinition(const StorageTableDefinition &definition) {
 	Require(!definition.columns.empty() && !definition.tablets.empty(), "Storage table requires columns and tablets");
+	Require(definition.columns.front().column_id == definition.primary_key_column,
+	        "Original physical schema requires the primary key in column zero");
 	std::set<uint32_t> columns;
 	bool primary = false;
 	for (const auto &column : definition.columns) {
@@ -297,7 +299,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\14", 6);
+		string identity("YHC1\0\15", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;

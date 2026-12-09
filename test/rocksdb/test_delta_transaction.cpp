@@ -10,6 +10,18 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Original physical schemas require their primary key in column zero", "[rocks_original_primary_schema]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-pk-first"), 1);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	REQUIRE_THROWS(
+	    transaction->CreateTable({{{1, LogicalType::VARCHAR, true}, {2, LogicalType::BIGINT, false}}, 2, {1}}));
+	transaction->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->Tables().empty());
+}
+
 TEST_CASE("Committed Delta chunks retain one original fixed key and cumulative positions",
           "[rocks_original_delta_chunk]") {
 	using namespace domain_detail;

@@ -20,6 +20,8 @@
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 namespace rocks_storage {
 namespace {
@@ -115,6 +117,8 @@ StorageTableDefinition Definition(CreateTableInfo &info, StorageReservation &scr
 	if (!result.primary_key_column) {
 		throw InvalidInputException("Rocks table requires an explicit single-column primary key");
 	}
+	const auto primary = result.columns.begin() + (result.primary_key_column - 1);
+	std::rotate(result.columns.begin(), primary, primary + 1);
 	return result;
 }
 } // namespace

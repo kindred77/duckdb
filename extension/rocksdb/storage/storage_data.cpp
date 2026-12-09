@@ -657,6 +657,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	for (idx_t range = first / row_group.delta_rows_per_range;
 	     count && range <= (first + count - 1) / row_group.delta_rows_per_range; ++range) {
 		for (idx_t column = 0; column < ids.size(); ++column) {
+			if (ids[column] == table.definition.primary_key_column) {
+				continue;
+			}
 			auto &orders = value_orders[column];
 			auto scatter = [&](const ColumnPageView &page, std::span<const ColumnScatterPosition> positions) {
 				Vector decoded(types[column]);
@@ -789,7 +792,9 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 		}
 	};
 	for (auto id : ids) {
-		collect(id, KeyDomain::DELTA);
+		if (id != table.definition.primary_key_column) {
+			collect(id, KeyDomain::DELTA);
+		}
 	}
 	auto options = domain.BaseOptions(snapshot.Policy(table_id, tablet).page_max_bytes);
 	Require(transaction.private_base_bytes < domain.options.max_private_base_bytes, "Private Base budget exhausted");
