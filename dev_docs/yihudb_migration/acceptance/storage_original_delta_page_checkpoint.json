@@ -331,6 +331,28 @@
     "c2-original-delta-cleanup-build": {
       "exit_code": 0,
       "elapsed_seconds": 15.536519899964333
+    },
+    "c2-original-delta-push-merge-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]",
+        "[rocks_deferred_resources]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "da177b875314846c6122d12e896a4c0b33467cd4fdb60eaf68bca71dd87a3cd7"
+    },
+    "c2-original-delta-push-merge-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 74.15241799992509
     }
   },
   "results": {
@@ -385,5 +407,25 @@
     "Initial compile failure was caused by a fixture edit crossing TEST_CASE boundaries; restored file from owned HEAD source, limited edit to the intended fixture and asserted all 42 transaction test cases remained before any further execution",
     "The 142+2 combination and separate followups are separate evidence; no single all-green 144/145-test claim",
     "Base manifest/bitmap fixtures retain capacity/cleanup/snapshot behavior; returned-PK budget uses three legal 1000-byte keys with room for fixed Base metadata"
-  ]
+  ],
+  "post_push_merge": {
+    "product_commit": "c3aef60b2f2",
+    "merge_commit": "a161f85844a49c4103abdaf4164bf95260d3c683",
+    "reviewed_remote": "b5c977131e2",
+    "remote_changes": "Bound native Join enumeration with binding/work/remaining-work share; stream completed Join roots; optimizer headers/source/tests/docs only",
+    "overlap": "No storage or product policies changed",
+    "source_note": "Storage production source identical to product commit; added persistent SQL consumer coverage",
+    "result": "8 passed, 0 skipped, 26 seconds; original Delta types and private 128-update page plus nonempty default/CBO consumers; scan.test now checks populated three-way inner join over Base, DOUBLE Delta update and delete bitmap",
+    "scope": "No repeat of 142+2 storage combination"
+  },
+  "post_push_merge_binary_sha256": {
+    "duckdb.exe": "bbf068372e335248716a0bbda4410b2144271c81f8a1aea58f306f6186fd715d",
+    "src/duckdb.dll": "17fd3caaebc1963950bbac21a4f4783b77997f9065a94735e95d4055f89711ff",
+    "extension/rocksdb/rocksdb.duckdb_extension": "697603cbd5769498b0fd410fa53f85782a0930178ea28124e00d6f025bc30127",
+    "extension/test/test.duckdb_extension": "a68964dd45a66b72a033ee86863cb408ff0cb7cea5b9d6d316e0a5148a9dc810",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "3ebb1e214229f2c090d2a4c727e8351310a662aac301a44b07007c8e866f3399"
+  },
+  "post_push_merge_sql_sha256": {
+    "test/sql/rocksdb/scan.test": "75b792bf9ebb33b0f6d158bf23f7aa7dce19d426067990df2197800553a0d86e"
+  }
 }
