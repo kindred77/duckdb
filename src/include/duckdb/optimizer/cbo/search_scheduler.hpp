@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/deque.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/typed_index.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -16,6 +17,11 @@ enum class SearchWork : uint8_t { MATCH, GENERATE, INSERT, CONTEXT, DEPENDENCY, 
 
 class SearchBudget {
 public:
+	class WorkScope;
+	struct WorkLimitReached {
+		const WorkScope &scope;
+	};
+
 	SearchBudget(ClientContext &context, idx_t optional_limit);
 	SearchBudget(const SearchBudget &) = delete;
 	SearchBudget &operator=(const SearchBudget &) = delete;
@@ -35,7 +41,27 @@ private:
 	idx_t used = 0;
 	idx_t mandatory_used = 0;
 	bool exhausted = false;
+	optional_ptr<WorkScope> work_scope;
 	std::array<idx_t, static_cast<idx_t>(SearchWork::COUNT)> work = {};
+};
+
+//! A local stop reads the query's shared work counter without exhausting or resetting it.
+class SearchBudget::WorkScope {
+public:
+	WorkScope(SearchBudget &budget, optional<idx_t> limit);
+	~WorkScope();
+	WorkScope(const WorkScope &) = delete;
+	WorkScope &operator=(const WorkScope &) = delete;
+	WorkScope(WorkScope &&) = delete;
+	WorkScope &operator=(WorkScope &&) = delete;
+	bool OwnsLimit(const WorkLimitReached &stop) const;
+
+private:
+	friend class SearchBudget;
+	SearchBudget &budget;
+	optional<idx_t> limit;
+	idx_t start;
+	optional_ptr<WorkScope> previous;
 };
 
 enum class SearchTaskType : uint8_t {

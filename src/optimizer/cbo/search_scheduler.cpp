@@ -9,6 +9,20 @@ SearchBudget::SearchBudget(ClientContext &context_p, idx_t optional_limit_p)
     : context(context_p), optional_limit(optional_limit_p) {
 }
 
+SearchBudget::WorkScope::WorkScope(SearchBudget &budget_p, optional<idx_t> limit_p)
+    : budget(budget_p), limit(limit_p), start(budget.used), previous(budget.work_scope) {
+	budget.work_scope = *this;
+}
+
+SearchBudget::WorkScope::~WorkScope() {
+	D_ASSERT(budget.work_scope.get() == this);
+	budget.work_scope = previous;
+}
+
+bool SearchBudget::WorkScope::OwnsLimit(const WorkLimitReached &stop) const {
+	return &stop.scope == this;
+}
+
 void SearchBudget::CheckInterrupt() const {
 	context.InterruptCheck();
 }
@@ -21,6 +35,11 @@ bool SearchBudget::TryConsumeWork(SearchWork kind) {
 	if (used >= optional_limit) {
 		exhausted = true;
 		return false;
+	}
+	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->limit && used - scope->start >= *scope->limit) {
+			throw WorkLimitReached {*scope};
+		}
 	}
 	used++;
 	work[static_cast<idx_t>(kind)]++;

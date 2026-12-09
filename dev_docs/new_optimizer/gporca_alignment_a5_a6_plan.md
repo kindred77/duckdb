@@ -97,6 +97,8 @@ Promise 首切片已验证：[结果](acceptance/artifacts/alignment/a5_2_promis
 
 局部绑定限额切片已验证：[结果](acceptance/artifacts/alignment/a5_2_binding_limit_v1/result.json)。四种上限与两个实际子备选对照，正常截断保留完整候选，后续规则继续消费同一查询预算；原生 Engine 联测完成实现、定价并保留可执行胜者。停止结果已进入实际变换 Job 轨迹，旧 bool 接口已替换。定向及相邻 60 项、实现 Job 3 项通过，0 跳过。尚未启用生产规则阈值；工作量限额、生成中途截断、多节点原子发布与递增 Join/策略消费者核对继续推进，Task 4 不关闭。
 
+工作量限额切片已验证：[结果](acceptance/artifacts/alignment/a5_2_work_limit_v1/result.json)。同一 SearchBudget 计数器上的局部作用域覆盖匹配与生成，正常停止在发射器销毁前保留完整候选；发布仍消费查询总预算。不完整绑定不记为全部生成，异常和取消继续传播。覆盖 0/1 局部与全局边界、绑定重试、未完成片段及 64 节点候选提交中途停止、原生实现/定价和作用域恢复。修正夹具后的 RED 为 4 项功能失败、1 项异常回归通过；重新启用限额后定向 5 项通过，包含这些用例的相邻验证共 81 项通过、0 跳过。生产阈值、递增 Join/穷举及探索/实现策略消费者核对仍待完成，Task 4 不关闭。
+
 ## Task 5 — A5.3：子优化顺序
 
 **Files:** search_engine、physical_candidate、原生配方和框架/执行测试。

@@ -1,0 +1,129 @@
+{
+  "slice": "A5.2 scoped work stop on the shared query budget",
+  "base_commit": "52dc8666c036445d8d7432cdc49bbce6f2f305fa",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rule_work_limit]"
+    ],
+    "before_cpu_c": 52.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 38.0,
+    "tests_log_sha256": "a01ac95a97de0ac1d9335644ee967e907630a26bd58696cfffa46de627213b83"
+  },
+  "red_summary": {
+    "passed": 1,
+    "failed": 4,
+    "source_failed_checks": 25,
+    "fixture_exceptions": 0,
+    "mechanism": "Corrected test fixtures run with WorkScope activation set to nullopt, reproducing the old behavior. Re-enable only rule.work_limit for final GREEN. Tests unchanged across this pair."
+  },
+  "initial_attempts": {
+    "red": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_rule_work_limit]"
+      ],
+      "before_cpu_c": 64.0,
+      "thermal_abort": false,
+      "returncode": 1,
+      "after_cpu_c": 49.0,
+      "tests_log_sha256": "ebfd8c777072dd579419d041d8022c6165c7a4e5994a4ba8fd9b57062524e721"
+    },
+    "green": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_rule_work_limit]"
+      ],
+      "before_cpu_c": 64.0,
+      "thermal_abort": false,
+      "returncode": 1,
+      "after_cpu_c": 47.0,
+      "tests_log_sha256": "a5209f6ae517102b881a52b4504ad608e204b4df7be910e7b9a658454efa98b5"
+    },
+    "corrections": [
+      "Initial RED had3 functional test failures plus one invalid fixture exception, not4 clean behavioral failures. Binding-only retry rule now uses the fully specified projection(dummy) pattern.",
+      "Memo GetGroupCount counts allocated slots including merged root. Two-node plan allocates2 groups, not1; expressions+2 and rootmembers+1 remain independent checks. No production change for this expectation.",
+      "Added second atomic mode: local limit during64-node EmitPlanCandidate after one completed two-node plan, besides an unfinished fragment build. Initial logs remain retained."
+    ]
+  },
+  "changes": [
+    "SearchBudget::WorkScope reads the same monotonic optional-work counter, stacks/restores the previous scope, never resets total work or marks a local stop as global exhaustion. Cancellation checked first; global exhaustion wins equal limits.",
+    "ApplyRule catches only its own typed local stop, captures completed emitter entries before destruction, publishes complete plans outside enumeration/local scope while still consuming total budget. Incomplete bindings are not remembered as fully generated.",
+    "WORK_LIMIT joins the existing Job stop diagnostics; normal local stops complete the transformation job and leave later rules/implementation/pricing work. Native errors and cancellation propagate without publishing staged output."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rule_work_limit]"
+    ],
+    "before_cpu_c": 54.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 41.0,
+    "tests_log_sha256": "45fa0e215379dc57da69a8690f7db29641cfb6281ea503460cfa171c19d9b808"
+  },
+  "targeted_passed": 5,
+  "generated_cases": {
+    "matching_limit_total_boundaries": 6,
+    "unfinished_or_partial_submission_modes": 2,
+    "native_job_binding_or_work_modes": 2,
+    "cancel_or_native_error_modes": 2,
+    "retry_and_followup": 1
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rules],[cbo_native_rules],[cbo_join_rules],[cbo_setop_aggregate],[cbo_lifecycle_audit],[cbo_scheduler],[cbo_job_lifetime],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_candidate_plan],[cbo_fragments]"
+    ],
+    "before_cpu_c": 49.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 39.0,
+    "tests_log_sha256": "00dcf6dd5e654fdfbcad5603f49b89998920509161140542c50a5609894ebe96"
+  },
+  "regression_passed": 81,
+  "count_note": "81 includes the5 targeted tests; do not add the counts. Scope also includes rule/native/Join/bag, lifecycle/scheduler/job lifetime/optimization/implementation Jobs, candidate-plan atomicity and fragments.",
+  "skipped": 0,
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 3,
+    "original_paths_preserved": 43,
+    "identity_stable_during_both_test_runs": true,
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "remaining": "No production rule thresholds activated yet. Task4 still needs real growing Join/exhaustive-small-space evidence, streaming candidates if required, production limits preserving later work for small query budgets, actual exploration/implementation policy consumer checks and unused rule classification removal. A5.3-A5.5/Task8/allA6 remain open. No full CBO/default/config/performance or new fixed execution claim."
+}

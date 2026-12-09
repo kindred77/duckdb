@@ -53,7 +53,7 @@ private:
 	vector<Candidate> candidates;
 };
 
-enum class NativeRuleResult : uint8_t { COMPLETED, BINDING_LIMIT, BUDGET_EXHAUSTED };
+enum class NativeRuleResult : uint8_t { COMPLETED, BINDING_LIMIT, WORK_LIMIT, BUDGET_EXHAUSTED };
 
 struct NativeRuleDefinition {
 	string name;
@@ -62,6 +62,7 @@ struct NativeRuleDefinition {
 	optional<OptimizerType> option;
 	MemoPattern pattern;
 	optional<idx_t> binding_limit;
+	optional<idx_t> work_limit;
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
 	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
