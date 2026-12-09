@@ -579,6 +579,38 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
 	s.metrics = metrics;
 }
 
+idx_t BaseSegmentReader::LogicalPageBytes(uint32_t column_id, idx_t first, idx_t count) const {
+	const auto &s = *state;
+	const auto column = std::find_if(s.projection.begin(), s.projection.end(),
+	                                 [&](const BaseColumnSpec &spec) { return spec.column_id == column_id; });
+	Require(column != s.projection.end() && count > 0, "Logical Base page is not projected or is empty");
+	const auto end = Add(first, count);
+	const auto &pages = s.columns[column - s.projection.begin()];
+	const bool variable = column->type == LogicalType::VARCHAR;
+	idx_t size = Add(64, count / 8 + (count % 8 != 0));
+	if (variable) {
+		size = Add(size, 4);
+	}
+	idx_t next = first;
+	for (const auto &page : pages) {
+		if (page.first_row + page.row_count <= first) {
+			continue;
+		}
+		if (page.first_row >= end) {
+			break;
+		}
+		Require(page.first_row == next && page.row_count <= end - next,
+		        "Logical Base page is not aligned with its physical pages");
+		const auto validity = page.row_count / 8 + (page.row_count % 8 != 0);
+		const auto overhead = validity + (variable ? 4 : 0);
+		Require(page.decoded_length >= overhead, "Invalid decoded Base page length");
+		size = Add(size, page.decoded_length - overhead);
+		next += page.row_count;
+	}
+	Require(next == end, "Logical Base page is missing physical rows");
+	return size;
+}
+
 idx_t BaseSegmentReader::RowCount() const {
 	return state->scope.row_count;
 }

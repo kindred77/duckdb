@@ -1092,6 +1092,219 @@ TEST_CASE("Updating user columns does not stage primary index rewrites", "[rocks
 	REQUIRE_FALSE(transaction.pending.deltas.empty());
 }
 
+TEST_CASE("Original Base page presence cannot be replaced by Delta coverage", "[rocks_base_directory_missing]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("automatic maintenance requires all original Base pages") {
+	}
+	SECTION("zero projection requires primary Base coverage") {
+		mode = 1;
+	}
+	SECTION("complete Delta does not hide a missing projected Base column") {
+		mode = 2;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("missing-original-base-" + std::to_string(mode));
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (mode == 2) {
+			auto update = domain.Begin();
+			const std::array<RowTarget, 2> targets {*update->Lookup(table, 1, EncodePrimaryKey(int64_t(1))),
+			                                        *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)))};
+			update->BeginStatement();
+			DataChunk values;
+			values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			{
+				auto writer = FlatVector::Writer<int64_t>(values.data[0], 2);
+				writer.WriteValue(100);
+				writer.WriteValue(200);
+			}
+			update->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, targets);
+			update->FinishStatement();
+			REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+		}
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = ManifestKey(1, table, 1, 1);
+		if (mode == 2) {
+			auto entries = DecodeManifest(core->GetRequired(migration::ForegroundReadOptions(), key));
+			entries[0].columns = {1};
+			Check(core->db->Put(migration::ForegroundWriteOptions(true), key, EncodeManifest(entries)));
+		} else {
+			Check(core->db->Delete(migration::ForegroundWriteOptions(true), key));
+		}
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	if (mode == 0) {
+		auto maintenance = domain.Begin();
+		maintenance->BeginStatement();
+		REQUIRE_THROWS(maintenance->StageCompaction(table, 1, 1));
+	} else {
+		const auto snapshot = domain.CaptureSnapshot();
+		if (mode == 1) {
+			REQUIRE_THROWS(snapshot->Read(table, 1, 1, 0, 2, {}));
+		} else {
+			REQUIRE_THROWS(snapshot->Read(table, 1, 1, 0, 2, VALUE_ONLY));
+		}
+	}
+}
+
+TEST_CASE("Split Base pages preserve original logical lengths across column folds", "[rocks_base_directory_proof]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.base.page_rows = 3;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("split-original-page"), 1,
+	                     options);
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	const auto table =
+	    transaction->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+	transaction->FinishStatement();
+	transaction->BeginStatement();
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+	{
+		auto keys = FlatVector::Writer<int64_t>(input.data[0], 17);
+		auto values = FlatVector::Writer<string_t>(input.data[1], 17);
+		for (int64_t row = 0; row < 17; ++row) {
+			keys.WriteValue(row + 1);
+			if (row % 4 == 0) {
+				values.WriteNull();
+			} else {
+				values.WriteValue(string_t("ab"));
+			}
+		}
+	}
+	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	transaction->FinishStatement();
+	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	REQUIRE(old->RowGroup(table, 1).pages[0].page_bytes == 203);
+	REQUIRE(old->RowGroup(table, 1).pages[1].page_bytes == 163);
+	REQUIRE(old->Read(table, 1, 1, 1, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<string>() == "ab");
+	const auto target = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+	auto update = domain.Begin();
+	update->BeginStatement();
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+	FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t(string(100, 'x')));
+	update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	REQUIRE(maintenance->StageCompaction(table, 1, 1).column_folds == 1);
+	maintenance->FinishStatement();
+	StorageSnapshot frozen(*maintenance);
+	REQUIRE(frozen.RowGroup(table, 1).pages[1].page_bytes == 261);
+	REQUIRE(frozen.Read(table, 1, 1, 1, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<string>() == string(100, 'x'));
+	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	const auto current = domain.CaptureSnapshot();
+	REQUIRE(current->RowGroup(table, 1).bytes == 464);
+	const auto actual = current->Read(table, 1, 1, 0, 17, BOTH);
+	for (idx_t row = 0; row < 17; ++row) {
+		REQUIRE(actual.data.GetValue(0, row).GetValue<int64_t>() == int64_t(row + 1));
+		const auto value = actual.data.GetValue(1, row);
+		if (row % 4 == 0) {
+			REQUIRE(value.IsNull());
+		} else {
+			REQUIRE(value.GetValue<string>() == (row == 1 ? string(100, 'x') : "ab"));
+		}
+	}
+	REQUIRE(old->Read(table, 1, 1, 1, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<string>() == "ab");
+	REQUIRE(current->Read(table, 1, 1, 0, 17, {}).data.size() == 17);
+}
+
+TEST_CASE("Original page directories must agree with external Base metadata", "[rocks_base_directory_proof]") {
+	using namespace domain_detail;
+	using migration::codec::PutLE32;
+	using migration::codec::PutLE64;
+	uint32_t mode = 0;
+	SECTION("projected value length mismatch") {
+	}
+	SECTION("zero projection still verifies primary page length") {
+		mode = 1;
+	}
+	SECTION("forced rewrite rejects inconsistent input") {
+		mode = 2;
+	}
+	SECTION("automatic clean maintenance rejects inconsistent input") {
+		mode = 3;
+	}
+	SECTION("directory rows disagree with Base coverage") {
+		mode = 4;
+	}
+	SECTION("unprojected corrupt value does not force payload or directory reads") {
+		mode = 5;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-directory-proof-" + std::to_string(mode));
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = RowGroupKey(1, table, 1, 1);
+		auto bytes = core->GetRequired(migration::ForegroundReadOptions(), key);
+		if (mode == 4) {
+			PutLE32(bytes.data() + 12, 3);
+			PutLE32(bytes.data() + 40 + 12, 3);
+			PutLE32(bytes.data() + 60 + 12, 3);
+		} else {
+			const auto column = mode == 1 ? 0 : 1;
+			PutLE32(bytes.data() + 40 + column * 20 + 16, 80);
+			PutLE64(bytes.data() + 24, 161);
+		}
+		Check(core->db->Put(migration::ForegroundWriteOptions(true), key, bytes));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	if (mode == 2 || mode == 3) {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		CompactionOptions options;
+		if (mode == 2) {
+			options.mode = CompactionMode::kRewriteRows;
+		}
+		REQUIRE_THROWS(transaction->StageCompaction(table, 1, 1, options));
+		REQUIRE_THROWS(transaction->FinishStatement());
+	} else {
+		auto snapshot = domain.CaptureSnapshot();
+		if (mode == 1) {
+			REQUIRE_THROWS(snapshot->Read(table, 1, 1, 0, 2, {}));
+		} else if (mode == 5) {
+			const std::array<uint32_t, 1> primary {1};
+			const auto result = snapshot->Read(table, 1, 1, 0, 2, primary);
+			REQUIRE(result.data.GetValue(0, 1).GetValue<int64_t>() == 2);
+		} else {
+			REQUIRE_THROWS(snapshot->Read(table, 1, 1, 0, 2, VALUE_ONLY));
+		}
+	}
+}
+
 TEST_CASE("Append persists the original canonical column page directory", "[rocks_original_group_directory]") {
 	using namespace domain_detail;
 	DuckDB db(nullptr);
@@ -2253,6 +2466,9 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	table.schema_version = 1;
 	table.definition = Definition();
 	StorageRowGroupInfo row_group {1, 2, 2048};
+	row_group.page_set_count = 1;
+	row_group.bytes = 162;
+	row_group.pages = {{0, 0, 0, 2, 81}, {1, 0, 0, 2, 81}};
 	MetadataChanges overlay;
 	overlay.tablet_policies[{1, 1}] = TabletStoragePolicy {};
 	overlay.tablet_policies[{1, 1}].delta_page_rows = 2048;

@@ -124,6 +124,61 @@ vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<Storag
 
 using Order = std::tuple<uint64_t, uint32_t, uint32_t>;
 
+Order BaseOrder(const BaseEntry &entry) {
+	return {entry.commit_version ? entry.commit_version : UINT64_MAX - 1, entry.statement_ordinal, entry.piece_ordinal};
+}
+
+void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefinition &schema,
+                       std::span<const uint32_t> columns, idx_t first, idx_t count,
+                       std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {}) {
+	for (const auto &page : group.pages) {
+		if (page.first_row_ordinal >= first + count || uint64_t(page.first_row_ordinal) + page.row_count <= first) {
+			continue;
+		}
+		const auto column = schema.columns[page.column_id].column_id;
+		if (columns.empty() ? page.column_id != 0
+		                    : std::find(columns.begin(), columns.end(), column) == columns.end()) {
+			continue;
+		}
+		bool present = false;
+		for (const auto entries : {committed, private_bases}) {
+			present = present || std::any_of(entries.begin(), entries.end(), [&](const BaseEntry &entry) {
+				          return entry.scope.first_row == page.first_row_ordinal &&
+				                 entry.scope.row_count == page.row_count &&
+				                 std::binary_search(entry.columns.begin(), entry.columns.end(), column);
+			          });
+		}
+		Require(present, "Original page directory has no matching Base column");
+	}
+}
+
+void CheckBasePageDirectory(const BaseSegmentReader &reader, const StorageRowGroupInfo &group,
+                            const StorageTableDefinition &schema, const BaseEntry &entry, uint32_t column,
+                            std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {}) {
+	const auto first =
+	    std::lower_bound(group.pages.begin(), group.pages.end(), entry.scope.first_row,
+	                     [](const StoragePageEntry &page, idx_t row) { return page.first_row_ordinal < row; });
+	Require(first != group.pages.end() && first->first_row_ordinal == entry.scope.first_row &&
+	            first->row_count == entry.scope.row_count,
+	        "Base row coverage differs from its original page directory");
+	for (const auto entries : {committed, private_bases}) {
+		for (const auto &other : entries) {
+			if (other.scope.first_row == entry.scope.first_row && other.scope.row_count == entry.scope.row_count &&
+			    std::binary_search(other.columns.begin(), other.columns.end(), column) &&
+			    BaseOrder(other) > BaseOrder(entry)) {
+				return;
+			}
+		}
+	}
+	const auto physical = std::find_if(schema.columns.begin(), schema.columns.end(),
+	                                   [&](const StorageColumn &spec) { return spec.column_id == column; });
+	Require(physical != schema.columns.end(), "Unknown Base column in original page directory");
+	const auto page =
+	    migration::codec::FindGroupPage(group, uint32_t(physical - schema.columns.begin()), first->page_ordinal);
+	Require(page && reader.LogicalPageBytes(column, entry.scope.first_row, entry.scope.row_count) == page->page_bytes,
+	        "Base page encoded length differs from its original directory");
+}
+
 template <class CALLBACK>
 void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
                 TabletId tablet, const StorageRowGroupInfo &row_group, uint32_t column, uint64_t range,
@@ -620,6 +675,16 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	}
 	vector<vector<Order>> value_orders(ids.size(), vector<Order>(count));
 	StorageReadMetrics metrics;
+	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
+	const auto committed_bases = snapshot.Bases(coordinate);
+	std::span<const BaseEntry> private_bases;
+	if (overlay) {
+		const auto found = overlay->bases.find(coordinate);
+		if (found != overlay->bases.end()) {
+			private_bases = found->second;
+		}
+	}
+	CheckBaseCoverage(row_group, table.definition, ids, first, count, committed_bases, private_bases);
 	auto read_bases = [&](const vector<BaseEntry> &entries) {
 		for (const auto &entry : entries) {
 			const auto begin = MaxValue(first, entry.scope.first_row);
@@ -635,15 +700,29 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					projected_columns.push_back(column);
 				}
 			}
+			const bool primary_only = ids.empty() && std::binary_search(entry.columns.begin(), entry.columns.end(),
+			                                                            table.definition.primary_key_column);
+			if (primary_only) {
+				projection.push_back({table.definition.primary_key_column, table.definition.columns.front().type});
+			}
 			BaseSegmentReader reader(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
 			                         entry.reference, entry.scope, std::move(projection),
 			                         snapshot.domain->BaseOptions(policy.page_max_bytes));
+			for (auto column : projected_columns) {
+				CheckBasePageDirectory(reader, row_group, table.definition, entry, ids[column], committed_bases,
+				                       private_bases);
+			}
+			if (primary_only) {
+				CheckBasePageDirectory(reader, row_group, table.definition, entry, table.definition.primary_key_column,
+				                       committed_bases, private_bases);
+			}
 			DataChunk chunk;
-			reader.ReadRange(begin, end - begin, chunk);
+			if (!projected_columns.empty()) {
+				reader.ReadRange(begin, end - begin, chunk);
+			}
 			++metrics.base_ranges;
 			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
-			const Order order {entry.commit_version ? entry.commit_version : UINT64_MAX - 1, entry.statement_ordinal,
-			                   entry.piece_ordinal};
+			const auto order = BaseOrder(entry);
 			for (idx_t index = 0; index < chunk.size(); ++index) {
 				const auto slot = begin + index - first;
 				for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
@@ -660,9 +739,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			}
 		}
 	};
-	const RowGroupCoordinate coordinate {table.table_id, tablet, row_group.row_group_id};
 	auto deleted = ReadDeleted(snapshot, overlay, table.table_id, tablet, row_group, metadata);
-	read_bases(snapshot.Bases(coordinate));
+	read_bases(committed_bases);
 	if (overlay) {
 		auto bases = overlay->bases.find(coordinate);
 		if (bases != overlay->bases.end()) {
@@ -798,7 +876,6 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	        "Compaction workspace estimate overflow");
 	bound(uint64_t(rows) * table.definition.columns.size(), 2048);
 	bound(rows, 64);
-	bound(GetLE64(descriptor.data() + 24), 64);
 	uint64_t input_bytes = descriptor.size();
 	Require(input_bytes <= compact.max_input_bytes, "Compaction descriptor exceeds input budget");
 	auto input = [&](uint64_t bytes) {
@@ -813,11 +890,27 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	input(bitmap_bytes.size());
 	const auto original = snapshot.RowGroup(table_id, tablet, source);
 	const RowGroupCoordinate coordinate {table_id, tablet, source};
-	for (const auto &base : snapshot.Bases(coordinate)) {
+	const auto bases = snapshot.Bases(coordinate);
+	vector<uint32_t> columns;
+	for (const auto &column : table.definition.columns) {
+		columns.push_back(column.column_id);
+	}
+	CheckBaseCoverage(original, table.definition, columns, 0, original.row_count, bases);
+	for (const auto &base : bases) {
 		input(base.reference.file_size);
 		input(base.reference.relative_locator.size());
 		bound(base.reference.relative_locator.size(), 32);
+		vector<BaseColumnSpec> projection;
+		for (auto id : base.columns) {
+			projection.push_back({id, Column(table, id).type});
+		}
+		BaseSegmentReader reader(domain.fs, domain.manager, domain.root, base.reference, base.scope,
+		                         std::move(projection), domain.BaseOptions(policy.page_max_bytes));
+		for (auto id : base.columns) {
+			CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
+		}
 	}
+	bound(original.bytes, 64);
 	vector<bool> touched(table.definition.columns.size(), false);
 	{
 		rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
@@ -940,9 +1033,6 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		transaction.reservation->used = fold_reserved;
 		transaction.reservation->Resize(fold_reserved);
 	}
-	vector<uint32_t> columns;
-	for (const auto &column : table.definition.columns)
-		columns.push_back(column.column_id);
 	RowGroupId active = 0;
 	uint64_t output_rows = 0;
 	for (uint32_t ordinal = 0; ordinal < original.page_set_count; ++ordinal) {

@@ -88,6 +88,8 @@ public:
 	~BaseSegmentReader();
 	void ReadRange(idx_t first_row, idx_t count, DataChunk &output);
 	idx_t RowCount() const;
+	// Reconstruct the original 64-byte-header page length from projected metadata.
+	idx_t LogicalPageBytes(uint32_t column_id, idx_t first_row, idx_t count) const;
 	const BaseReadMetrics &Metrics() const;
 
 private:
