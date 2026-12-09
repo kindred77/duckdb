@@ -155,6 +155,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 独立 consumer 属性切片已验证：[说明](gporca_alignment_a5_4_cte_independent_properties.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_independent_properties_v1/result.json)。八组合中第二个 consumer 的不兼容排序原先无可执行方案；最终定价按 CTE_REF 逻辑身份错误覆盖同组 Sort 属性，现仅 COLUMN_DATA_SCAN 继承 producer。兼容排序无 Sort、不兼容排序独立补齐，native order/batch 匹配与拒绝、原始帧不可变及三种不支持的重扫请求已验证。另四组合从真实已定价完整候选提取 consumer Sort，12 次同图执行核对五行两列；原共享图另有 24 次八行三列执行。定向 2 项、相邻 148 项通过、0 跳过，156 源码/测试、7 运行、17 参考及原有 43 文件保持；本次未重跑完整 CBO/默认/配置/性能。保留 ORCA query 根交付属性回推流程，不新增任意内部排序枚举。未知统计、其余属性/物化 owner、相关形态与生命周期边界继续开放，Task 6 未关闭。
 
+未知源基数切片已验证：[说明](gporca_alignment_a5_4_cte_unknown_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_unknown_statistics_v1/result.json)。真实 200000 行源不提供 cardinality 回调；三模式 × 两预算 × 两线程十二组合中，source/consumer current 与 baseline 行数保持未知，成本保留 unknown/estimated/deferred 标记，严格已知内存请求拒绝。36 次固定图与 12 次正常客户端查询核对完整结果、单次求值、状态释放与最终 buffer 基线。首次测试源遗漏既有 Copy 的能力声明，按保护被拒绝；仅补 fixture 声明，不计生产 RED 或放宽保护。定向 1 项、CTE 联动 37 项通过、0 跳过；156 源码/测试、7 运行、17 参考及原有 43 文件保持，相对前切片仅测试源码/bundle 改变，无生产修改。其余未知列域、物化 owner、相关/特殊入口及生命周期边界仍按矩阵推进，Task 6 与 Task 7–10 保持开放。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

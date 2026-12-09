@@ -16,6 +16,7 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
@@ -2121,15 +2122,18 @@ struct CTELifecycleSource {
 		state.control->emitted = state.offset;
 		output.SetChildCardinality(count);
 	}
-	static shared_ptr<Control> Register(Connection &con) {
+	static shared_ptr<Control> Register(Connection &con, bool known_cardinality = true) {
 		auto control = make_shared_ptr<Control>();
 		con.BeginTransaction();
 		TableFunction function("cbo_cte_lifecycle_source", {}, Scan, Bind);
+		function.supports_bind_data_copy = true;
 		function.init_global = Init;
 		function.function_info = make_shared_ptr<Info>(control);
-		function.cardinality = [](ClientContext &, const FunctionData *) {
-			return make_uniq<NodeStatistics>(ROWS);
-		};
+		if (known_cardinality) {
+			function.cardinality = [](ClientContext &, const FunctionData *) {
+				return make_uniq<NodeStatistics>(ROWS);
+			};
+		}
 		CreateTableFunctionInfo info(function);
 		Catalog::GetSystemCatalog(*con.context).CreateTableFunction(*con.context, info);
 		con.Commit();
@@ -2169,7 +2173,7 @@ unique_ptr<QueryResult> CTELifecycleExpected(Connection &con, CTEExecutionMode m
 	                 " n,i,s FROM (VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) t(i,s) ORDER BY i");
 }
 
-CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t quota) {
+CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t quota, bool unknown_source = false) {
 	CTELifecyclePlan result;
 	result.prepared = con.Prepare(sql);
 	REQUIRE_FALSE(result.prepared->HasError());
@@ -2179,6 +2183,11 @@ CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t q
 		parser.ParseQuery(sql);
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
+		if (unknown_source) {
+			CHECK(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+			CHECK(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		}
+
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, quota);
@@ -2189,6 +2198,34 @@ CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t q
 		SearchEngine engine(memo, statistics, budget, provider);
 		auto selected = engine.Optimize(root, required);
 		REQUIRE(selected.best);
+		if (unknown_source) {
+			CHECK(selected.best->cost.statistics_unknown);
+			CHECK(selected.best->cost.memory_is_estimate);
+			CHECK(selected.best->cost.memory_check_deferred);
+			idx_t sources = 0;
+			idx_t consumers = 0;
+			std::function<void(const CostContext &)> inspect = [&](const CostContext &plan) {
+				const auto type = memo.GetOperatorSnapshot(plan.expression).GetOperator().type;
+				if (!plan.enforcer &&
+				    (type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_CTE_REF)) {
+					sources += type == LogicalOperatorType::LOGICAL_GET;
+					consumers += type == LogicalOperatorType::LOGICAL_CTE_REF;
+					CHECK_FALSE(plan.statistics->rows.IsValid());
+					CHECK_FALSE(plan.baseline_statistics->rows.IsValid());
+					CHECK(plan.cost.statistics_unknown);
+				}
+				for (auto &child : plan.children) {
+					inspect(*child);
+				}
+			};
+			inspect(*selected.best);
+			CHECK(sources == 1);
+			CHECK(consumers > 0);
+			SearchEnvironment strict;
+			strict.resources.require_known_memory = true;
+			CHECK_FALSE(engine.Optimize(root, required, strict).best);
+		}
+
 		auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(result.prepared->GetName()));
 		owner.physical_plan =
@@ -2555,6 +2592,63 @@ TEST_CASE("CBO fixed CTE fanout reselects native modes when the memory budget ch
 	}
 	CHECK(collections == 6);
 	CHECK(control->initialized == 6);
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("CBO CTE unknown source cardinality stays unknown through fixed execution and native ownership",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_unknown_statistics]") {
+	const auto mode =
+	    GENERATE(CTEExecutionMode::STREAMING_FANOUT, CTEExecutionMode::MATERIALIZED, CTEExecutionMode::HYBRID_FANOUT);
+	const auto quota = GENERATE(0, 200000);
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(mode, quota, threads);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto control = CTELifecycleSource::Register(con, false);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(threads)));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='128MB'; SET max_temp_directory_size='0B'; "
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=" +
+	                          std::to_string(quota)));
+	auto expected = CTELifecycleExpected(con, mode);
+	REQUIRE_NO_FAIL(*expected);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	auto sql = CTELifecycleQuery(mode);
+	auto plan = PrepareFixedCTEPlan(con, sql, quota, true);
+	CHECK(control->initialized == 0);
+	CHECK(control->active == 0);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(&data.physical_plan->Root() == plan.root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = plan.prepared->Execute();
+		CheckCTELifecycleResult(*result, *expected, *plan.root, mode);
+		CHECK(control->emitted == CTELifecycleSource::ROWS);
+		CHECK(control->active == 0);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
+	CHECK(control->initialized == 3);
+	{
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() == expected->GetTypes());
+		REQUIRE(result->Collection().Count() == expected->Collection().Count());
+		for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+			for (idx_t col = 0; col < expected->ColumnCount(); col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+		}
+	}
+	CHECK(control->initialized == 4);
+	CHECK(control->emitted == CTELifecycleSource::ROWS);
+	CHECK(control->active == 0);
 	plan.prepared.reset();
 	CHECK(buffers.GetUsedMemory() == baseline);
 }
