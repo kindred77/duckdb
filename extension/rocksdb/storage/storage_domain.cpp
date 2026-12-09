@@ -9,6 +9,9 @@
 #include "workspace_limit.h"
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/common/types/vector_buffer.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "utf8proc_wrapper.hpp"
 #include <random>
 #include <exception>
 
@@ -438,6 +441,38 @@ CursorCharge ReserveCursor(const std::shared_ptr<migration::WorkspaceLimit> &wor
 	}
 	return std::make_shared<WorkspaceMemoryReservation>(std::move(result).value());
 }
+void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPredicate &predicate) {
+	const auto column = std::find_if(schema.columns.begin(), schema.columns.end(), [&](const StorageColumn &column) {
+		return column.column_id == predicate.column_id;
+	});
+	Require(column != schema.columns.end(), "Invalid scan predicate column");
+	switch (predicate.operation) {
+	case PredicateOperator::EQUAL:
+	case PredicateOperator::LESS:
+	case PredicateOperator::LESS_OR_EQUAL:
+	case PredicateOperator::GREATER:
+	case PredicateOperator::GREATER_OR_EQUAL:
+	case PredicateOperator::IS_NULL:
+	case PredicateOperator::IS_NOT_NULL:
+		break;
+	default:
+		throw InvalidInputException("Invalid scan predicate operator");
+	}
+	const bool null_test =
+	    predicate.operation == PredicateOperator::IS_NULL || predicate.operation == PredicateOperator::IS_NOT_NULL;
+	Require(null_test == !predicate.value.has_value(), "Scan predicate value does not match its operator");
+	if (predicate.value) {
+		Require(!predicate.value->IsNull() && predicate.value->type().EqualsIncludingCollation(column->type),
+		        "Scan predicate has an invalid typed scalar value");
+		if (column->type.id() == LogicalTypeId::VARCHAR) {
+			const auto &text = StringValue::Get(*predicate.value);
+			Require(Utf8Proc::IsValid(text.data(), text.size()), "Scan predicate has invalid UTF8 text");
+		}
+	}
+	Require(null_test || column->type.id() != LogicalTypeId::VARCHAR || StringType::GetCollation(column->type).empty(),
+	        "Storage predicates require bytewise string comparison");
+}
+
 } // namespace
 
 struct ColumnScanCursor::State {
@@ -451,6 +486,10 @@ struct ColumnScanCursor::State {
 		CursorCharge charge;
 		unique_ptr<ReadDataCache> sources;
 		idx_t source_floor = 0;
+	};
+	struct PredicateBinding {
+		StorageColumn column;
+		ColumnPredicate predicate;
 	};
 	enum class Mode { UNSET, ORDINARY, STAGED };
 	struct Candidate {
@@ -562,6 +601,127 @@ struct ColumnScanCursor::State {
 		}
 		return true;
 	}
+	void BuildReadProjection(const vector<uint32_t> &columns) {
+		read_columns = columns;
+		for (const auto &binding : predicates) {
+			const auto &predicate = binding.predicate;
+			if (std::find(read_columns.begin(), read_columns.end(), predicate.column_id) == read_columns.end()) {
+				read_columns.push_back(predicate.column_id);
+			}
+		}
+	}
+	void FilterAndProject(Page &loaded, const vector<uint32_t> &columns) {
+		auto &batch = loaded.batch;
+		const auto rows = batch.data.size();
+		if (!rows || predicates.empty()) {
+			return;
+		}
+		SelectionVector selected(rows);
+		for (idx_t row = 0; row < rows; ++row) {
+			selected.set_index(row, row);
+		}
+		idx_t remaining = rows;
+		for (const auto &binding : predicates) {
+			const auto &predicate = binding.predicate;
+			Check();
+			const auto index =
+			    std::find(read_columns.begin(), read_columns.end(), predicate.column_id) - read_columns.begin();
+			auto &column = batch.data.data[index];
+			if (!binding.column.nullable) {
+				auto validity = column.Validity();
+				if (validity.CanHaveNull()) {
+					for (idx_t row = 0; row < remaining; ++row) {
+						Check();
+						Require(validity.IsValid(selected.get_index(row)), "NULL in nonnullable scan predicate column");
+					}
+				}
+			}
+			if (column.GetType().id() == LogicalTypeId::VARCHAR) {
+				auto values = column.Values<string_t>();
+				for (idx_t row = 0; row < remaining; ++row) {
+					Check();
+					auto value = values[selected.get_index(row)];
+					if (value.IsValid()) {
+						const auto text = value.GetValue();
+						Require(Utf8Proc::IsValid(text.GetData(), text.GetSize()),
+						        "Scan predicate column has invalid UTF8 text");
+					}
+				}
+			}
+			auto input = Vector::Ref(column);
+			input.Slice(selected, remaining);
+			SelectionVector next(remaining);
+			if (predicate.value) {
+				Vector constant(column.GetType());
+				constant.Reference(*predicate.value, count_t(remaining));
+				switch (predicate.operation) {
+				case PredicateOperator::EQUAL:
+					remaining = VectorOperations::Equals(input, constant, &selected, remaining, &next, nullptr);
+					break;
+				case PredicateOperator::LESS:
+					remaining = VectorOperations::LessThan(input, constant, &selected, remaining, &next, nullptr);
+					break;
+				case PredicateOperator::LESS_OR_EQUAL:
+					remaining = VectorOperations::LessThanEquals(input, constant, &selected, remaining, &next, nullptr);
+					break;
+				case PredicateOperator::GREATER:
+					remaining = VectorOperations::GreaterThan(input, constant, &selected, remaining, &next, nullptr);
+					break;
+				case PredicateOperator::GREATER_OR_EQUAL:
+					remaining =
+					    VectorOperations::GreaterThanEquals(input, constant, &selected, remaining, &next, nullptr);
+					break;
+				default:
+					throw InternalException("Unvalidated scan comparison");
+				}
+			} else {
+				Vector mask(LogicalType::BOOLEAN, remaining);
+				if (predicate.operation == PredicateOperator::IS_NULL) {
+					VectorOperations::IsNull(input, mask);
+				} else {
+					VectorOperations::IsNotNull(input, mask);
+				}
+				Vector yes(LogicalType::BOOLEAN);
+				yes.Reference(Value::BOOLEAN(true), count_t(remaining));
+				remaining = VectorOperations::Equals(mask, yes, &selected, remaining, &next, nullptr);
+			}
+			selected.Initialize(next);
+			if (!remaining) {
+				break;
+			}
+		}
+		vector<LogicalType> types;
+		for (auto id : columns) {
+			types.push_back(
+			    batch.data.data[std::find(read_columns.begin(), read_columns.end(), id) - read_columns.begin()]
+			        .GetType());
+		}
+		DataChunk output;
+		output.InitializeEmpty(types);
+		for (idx_t column = 0; column < columns.size(); ++column) {
+			const auto index =
+			    std::find(read_columns.begin(), read_columns.end(), columns[column]) - read_columns.begin();
+			output.data[column].Reference(batch.data.data[index]);
+			if (remaining != rows) {
+				output.data[column].Slice(selected, remaining);
+			}
+		}
+		for (idx_t row = 0; row < remaining; ++row) {
+			const auto source = selected.get_index(row);
+			loaded.ordinals[row] = loaded.ordinals[source];
+			if (!batch.targets.empty() && row != source) {
+				batch.targets[row] = std::move(batch.targets[source]);
+			}
+		}
+		loaded.ordinals.resize(remaining);
+		if (!batch.targets.empty()) {
+			batch.targets.resize(remaining);
+		}
+		output.SetChildCardinality(remaining);
+		batch.data.Move(output);
+		Check();
+	}
+
 	StorageReadBatch Read(const StorageRowGroupInfo &source, idx_t begin, idx_t count, const vector<uint32_t> &columns,
 	                      bool targets, std::optional<std::span<const uint32_t>> selection = std::nullopt,
 	                      bool full_page = false) {
@@ -686,13 +846,14 @@ struct ColumnScanCursor::State {
 					row += entry->first_row_ordinal;
 				}
 				// A cardinality-only page still verifies Base coverage without reading a hidden PK payload.
-				const std::span<const uint32_t> selected = columns.empty() && !targets
+				const std::span<const uint32_t> selected = read_columns.empty() && !targets
 				                                               ? std::span<const uint32_t> {}
 				                                               : std::span<const uint32_t>(loaded->ordinals);
-				loaded->batch = Read(*group, loaded->first, loaded->count, columns, targets, selected, true);
-				if (columns.empty() && !targets) {
+				loaded->batch = Read(*group, loaded->first, loaded->count, read_columns, targets, selected, true);
+				if (read_columns.empty() && !targets) {
 					loaded->batch.data.SetChildCardinality(loaded->ordinals.size());
 				}
+				FilterAndProject(*loaded, columns);
 				// Ordinals belong to the cursor page; returned candidates copy their admitted slice.
 				page_ordinals_charge = std::move(ordinal_charge);
 				page = std::move(loaded);
@@ -778,7 +939,8 @@ struct ColumnScanCursor::State {
 	std::optional<migration::DeleteBitmap> deleted;
 	unique_ptr<Page> page;
 	std::optional<LatePage> late_page;
-	vector<uint32_t> output_columns, early_columns, projection;
+	vector<uint32_t> output_columns, early_columns, projection, read_columns;
+	vector<PredicateBinding> predicates;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
 	uint32_t last_page = 0;
 	RowGroupId after_group = 0;
@@ -819,6 +981,7 @@ std::optional<ScanCandidateBatch> ColumnScanCursor::NextCandidates() {
 				byte = std::byte(entropy() & 0xff);
 			}
 			s.mode = State::Mode::STAGED;
+			s.BuildReadProjection(s.early_columns);
 		}
 		auto pending = std::make_shared<State::Candidate>();
 		auto batch = s.Step(s.early_columns, false, &pending->ordinals);
@@ -944,19 +1107,44 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, Tabl
 	Require(plan.batch_rows > 0 && options.max_workspace_bytes > 0 &&
 	            options.max_workspace_bytes <= uint64_t(INT64_MAX),
 	        "Invalid scan request limits");
-	auto cursor = unique_ptr<ColumnScanCursor>(
-	    new ColumnScanCursor(make_uniq<ColumnScanCursor::State>(*this, table, tablet, options)));
-	auto &s = *cursor->state;
-	s.control = ReserveCursor(s.workspace, 65536);
 	const auto schema = Table(table);
 	Require(std::find(schema.definition.tablets.begin(), schema.definition.tablets.end(), tablet) !=
 	            schema.definition.tablets.end(),
 	        "Unknown scan tablet");
-	const auto extra = Add(schema.definition.columns.size(),
-	                       Add(plan.output_columns.size(), plan.early_columns.size(), options.max_workspace_bytes),
-	                       options.max_workspace_bytes);
-	Require(extra <= options.max_workspace_bytes / 256 && s.control->tryGrow(extra * 256, {}).isOk(),
-	        "Scan schema exceeds workspace");
+	auto validate = [&](const vector<uint32_t> &columns) {
+		Require(columns.size() <= schema.definition.columns.size(), "Invalid scan projection");
+		for (auto entry = columns.begin(); entry != columns.end(); ++entry) {
+			Require(std::find(columns.begin(), entry, *entry) == entry &&
+			            std::any_of(schema.definition.columns.begin(), schema.definition.columns.end(),
+			                        [&](const StorageColumn &column) { return column.column_id == *entry; }),
+			        "Invalid scan projection");
+		}
+	};
+	validate(plan.output_columns);
+	validate(plan.early_columns);
+	for (const auto &predicate : plan.predicates) {
+		ValidateScanPredicate(schema.definition, predicate);
+	}
+	auto cursor = unique_ptr<ColumnScanCursor>(
+	    new ColumnScanCursor(make_uniq<ColumnScanCursor::State>(*this, table, tablet, options)));
+	auto &s = *cursor->state;
+	s.control = ReserveCursor(s.workspace, 65536);
+	const auto limit = options.max_workspace_bytes;
+	const auto extra =
+	    Add(schema.definition.columns.size(), Add(plan.output_columns.size(), plan.early_columns.size(), limit), limit);
+	Require(extra <= limit / 256 && s.control->tryGrow(extra * 256, {}).isOk(), "Scan schema exceeds workspace");
+	idx_t predicate_bytes = 0;
+	const auto width = sizeof(ColumnScanCursor::State::PredicateBinding) + 256;
+	Require(plan.predicates.size() <= limit / width, "Scan predicates exceed workspace");
+	predicate_bytes = plan.predicates.size() * width;
+	for (const auto &predicate : plan.predicates) {
+		if (predicate.value && predicate.value->type().id() == LogicalTypeId::VARCHAR) {
+			const auto bytes = StringValue::Get(*predicate.value).size();
+			Require(bytes <= limit / 2, "Scan predicate scalar exceeds workspace");
+			predicate_bytes = Add(predicate_bytes, bytes * 2, limit);
+		}
+	}
+	Require(!predicate_bytes || s.control->tryGrow(predicate_bytes, {}).isOk(), "Scan predicates exceed workspace");
 	s.output_columns = plan.output_columns;
 	if (s.output_columns.empty() && plan.project_all_when_empty) {
 		for (const auto &column : schema.definition.columns) {
@@ -964,17 +1152,14 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(TableId table, Tabl
 		}
 	}
 	s.early_columns = plan.early_columns;
-	auto validate = [&](const vector<uint32_t> &columns) {
-		std::set<uint32_t> seen;
-		for (auto id : columns) {
-			Require(seen.insert(id).second &&
-			            std::any_of(schema.definition.columns.begin(), schema.definition.columns.end(),
-			                        [&](const StorageColumn &column) { return column.column_id == id; }),
-			        "Invalid scan projection");
-		}
-	};
-	validate(s.output_columns);
-	validate(s.early_columns);
+	s.predicates.reserve(plan.predicates.size());
+	for (const auto &predicate : plan.predicates) {
+		const auto column =
+		    std::find_if(schema.definition.columns.begin(), schema.definition.columns.end(),
+		                 [&](const StorageColumn &column) { return column.column_id == predicate.column_id; });
+		s.predicates.push_back({*column, predicate});
+	}
+	s.BuildReadProjection(s.output_columns);
 	for (auto id : s.output_columns) {
 		if (id != schema.definition.primary_key_column) {
 			s.projection.push_back(id);

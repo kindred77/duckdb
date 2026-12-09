@@ -343,6 +343,28 @@ TEST_CASE("Column lookup selects more than a vector from one original 65536 row 
 	late_cursor.reset();
 	REQUIRE(second_selected.data.GetValue(0, 0).GetValue<int64_t>() == -4097);
 	REQUIRE(first_selected.data.GetValue(0, 4095).GetValue<int64_t>() == -4096);
+	ScanReadPlan filtered;
+	filtered.output_columns = {2};
+	filtered.predicates = {{1, PredicateOperator::GREATER_OR_EQUAL, Value::BIGINT(65530)}};
+	auto predicate_cursor = snapshot->OpenColumnScan(table, 1, filtered);
+	auto matching = predicate_cursor->Next();
+	REQUIRE(matching);
+	REQUIRE(matching->data.ColumnCount() == 1);
+	REQUIRE(matching->data.size() == 7);
+	REQUIRE(matching->data.GetValue(0, 0).GetValue<int64_t>() == -65530);
+	REQUIRE(matching->data.GetValue(0, 4).IsNull());
+	REQUIRE(matching->data.GetValue(0, 6).GetValue<int64_t>() == -65536);
+	REQUIRE_FALSE(predicate_cursor->Next());
+	filtered.output_columns.clear();
+	filtered.project_all_when_empty = false;
+	filtered.predicates = {{2, PredicateOperator::IS_NULL, std::nullopt}};
+	auto null_cursor = snapshot->OpenColumnScan(table, 1, filtered);
+	idx_t nulls = 0;
+	while (auto batch = null_cursor->Next()) {
+		REQUIRE(batch->data.ColumnCount() == 0);
+		nulls += batch->data.size();
+	}
+	REQUIRE(nulls == 65536 / 7);
 }
 
 TEST_CASE("Cancelled column lookup performs no table metadata reads", "[rocks_lookup_cancel]") {

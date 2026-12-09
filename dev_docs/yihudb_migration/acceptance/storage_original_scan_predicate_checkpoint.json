@@ -1,0 +1,314 @@
+{
+  "date": "2026-12-10",
+  "scope": "Restore frozen original precise scan predicates and complete single-column AND SQL translation. Preserve native residual evaluation. C4 remains active.",
+  "base_head": "6eeca22b54400eb9684c2d3ab08796afa5700ede",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "source_sha256": {
+    "extension/rocksdb/execution/rocks_scan.cpp": "ff44db8aaceec7b8331303b32a52dc31eb8b327e6f898032c5562a08c94904a8",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "14e512a1fae57ee3eb4220a863f7594b7d4e3cd9da8233139fa30396bdf34e0c",
+    "extension/rocksdb/storage/storage_domain.cpp": "ed1c222e3bdbd01cec7a639a553193c51a0b04dab6e821057c2c78778132466c",
+    "test/rocksdb/CMakeLists.txt": "9f4e9f8740bc45bb3ad7ae48b8010664a8dffa692a4de31496f400fe9f10f283",
+    "test/rocksdb/test_catalog_scan.cpp": "79df4d793d155690bcd2739e0e55a7fa617494d880874f656061f367b7deb210",
+    "test/rocksdb/test_lookup_columns.cpp": "d96f82de946f6cbc27a3ab3127d23d8799952842f81fb56df4053e0004d0f254",
+    "test/rocksdb/test_scan_predicates.cpp": "9597108b76fc677c2daf768632b9f0035a1095c71b7bc1377fd8340ff312d2dc",
+    "test/sql/rocksdb/predicates.test": "194bffbe027bcc4cbd7e4c574615228707d8ed32d486a0aaa85e48a7f9c5b45b"
+  },
+  "original_sources": {
+    "storage_common/include/yihudb/storage_common/scan_read_plan.h": {
+      "git_blob_sha256": "491177e60809c68ec995dfbad96825383fe899276ecf2aea40f3344f79ed2e49",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage_common/include/yihudb/storage_common/column_predicate.h": {
+      "git_blob_sha256": "edff29fe3b12248173a391e836b5e621bfafd5ea63067aafb5c4fdb31b254714",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage_common/src/column_predicate.cpp": {
+      "git_blob_sha256": "eeac599c28ef7c91a342d50002782c6e984f41f4036af660af6275e90cff48ca",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_tablet.cpp": {
+      "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "translator_duckdb/src/RocksTableFunction.cpp": {
+      "git_blob_sha256": "baad0b58862c4d514d12d2de24fe4680009932ca2af4dc35c3ed77ad816c93de",
+      "working_tree_matches_head_after_line_end_normalization": true
+    }
+  },
+  "test_runs": {
+    "c4-predicate-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_unselected_delta]",
+        "[rocks_scan_late_budget]",
+        "[rocks_scan_late_private]",
+        "[rocks_scan_late_pages]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_retention]",
+        "[rocks_scan_cursor_late]",
+        "[rocks_scan_cursor_private]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_sql_scan]",
+        "[rocks_filters]",
+        "[rocks_lookup_columns]",
+        "[rocks_lookup_columns_large]",
+        "[rocks_lookup_bitmap_once]",
+        "[rocks_lookup_cancel]",
+        "[rocks_base]",
+        "[rocks_base_admission]",
+        "[rocks_base_directory_proof]",
+        "[rocks_original_primary_schema]",
+        "[rocks_original_primary_locator]",
+        "[rocks_delta_partial]",
+        "[rocks_delta_read_resources]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_maintenance_abort]",
+        "[rocks_reclamation]",
+        "[rocks_reclamation_tablet_proof]",
+        "[rocks_drop_reclamation]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "c85358de9649775af8c5375b0dcc992f78716ce850137a13b73127bdebe34f8a"
+    },
+    "c4-predicate-cte-control": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "test/sql/rocksdb/predicates.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "09a401a0adf77b8d912a2817922312fdd82ef963142913d894c891629e5848d7"
+    },
+    "c4-predicate-initial": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_cursor]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "a0988e76b5426d9558593349a218c5527f59f214f2bf6c270f711f759fec1377"
+    },
+    "c4-predicate-large-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "e2a66827f3ad978ef93f7965a8856653dfa5331f80968a618d33960c2aac4e95"
+    },
+    "c4-predicate-null-sql-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicate_sql]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "4734928af90edee7b22892a2e9c4d898f9fc8b0c52d0a1b9227fe8703792cb89"
+    },
+    "c4-predicate-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicates]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "4dd84958cddab7a4068d7154366d5eaa5ecaf2e359b65df46b48ecfcc4eeb818"
+    },
+    "c4-predicate-storage-and-sql-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_sql]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "bfff8402d6ca85be4a34cf925e4e8fd9875c03a639bc8de2dfc7f7659dd8e576"
+    },
+    "c4-predicate-validated": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_scan_projection]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "0adbfe18303307c4ccabd550518b1a06583413b3e39b3a8b746a1c19a743d382"
+    },
+    "c4-predicate-validation-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "ac780e2dd78824c061c18f44ea50065d79527732f964352341c393a099f98405"
+    }
+  },
+  "builds": {
+    "c4-predicate-complete-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 21.27525469986722
+      },
+      "native_log_sha256": "75ba8cad2fc9cddf11b5559bed0154d4cf7cde5e8766ebfd322854b97c06567e"
+    },
+    "c4-predicate-final-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 24.034571300027892
+      },
+      "native_log_sha256": "128cf2bc2e451cb23fe873bffbdb3c3a25bb643569132e106f8c216d4c8f96fb"
+    },
+    "c4-predicate-native-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 51.74627209990285
+      },
+      "native_log_sha256": "340edfc49fee2ab14a34191a98bd99a5e235d8e833a622e687394d7f9e9bbe8d"
+    },
+    "c4-predicate-null-sql-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 18.311712800059468
+      },
+      "native_log_sha256": "e0b56c75204a4b8aeb5ed5769a11d56dfbe0d44ebaa6091c20707484acf40bd1"
+    },
+    "c4-predicate-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 98.22256060014479
+      },
+      "native_log_sha256": "759fd1a2a2035ab05b8b07b65038ad30f74aaf67bbfb82cc4a9e652c5a66465b"
+    },
+    "c4-predicate-sql-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 17.170119400136173
+      },
+      "native_log_sha256": "74f0a57ff22c3f82b1f4e1497a387d65289a257288d1aae4eab59f692aac2851"
+    },
+    "c4-predicate-validated-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 17.929274199996144
+      },
+      "native_log_sha256": "2da2be63c39e5544934e7fa3848ee981d96dddb39a096768ca103c0eb8fcc205"
+    },
+    "c4-predicate-validation-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 15.8519791001454
+      },
+      "native_log_sha256": "6eb50beb82ed7ee46e8111e24f7c912814dc1eb2a5c161856328a1c64ad862a1"
+    }
+  },
+  "pending": [
+    "Synopsis, write/maintenance dirty proofs and allow_pruning",
+    "Full collect_metrics cumulative/error/stage contract",
+    "Captured predicate identity/policy including NaN and signed-zero metadata identity; Full/early-late costing",
+    "SnapshotCore cumulative metadata, tasks and remaining full C1-C8 audit"
+  ],
+  "limits": "Windows scoped correctness checkpoint, not full-domain/performance/Linux/sanitizer/distributed acceptance. Overlapping test stages must not be summed.",
+  "final_results": {
+    "c4-predicate-adjacent": {
+      "passed": 100,
+      "skipped": 0,
+      "seconds": 53
+    },
+    "c4-predicate-cte-control": {
+      "passed": 1,
+      "skipped": 0,
+      "note": "SQL control added later, C++ sources unchanged"
+    }
+  },
+  "red_evidence": {
+    "missing_api": "Runtime missing-predicate API RED, four branches in one case",
+    "native_selection": "Initial native selection wiring failed; input slicing before select corrected it",
+    "source_validation": "Nonnullable-source NULL rejection was a real RED. Invalid UTF8 Value construction outside assertion was a fixture error, not product RED.",
+    "collated_null": "Initial SQL eligibility rejected collation-independent NULL tests; real RED corrected."
+  }
+}

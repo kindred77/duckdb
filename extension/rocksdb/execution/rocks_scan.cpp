@@ -8,6 +8,9 @@
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 
 #include <algorithm>
 
@@ -39,6 +42,7 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	unique_ptr<ColumnScanCursor> cursor;
 	vector<uint32_t> columns;
 	vector<ProjectionColumn> projection;
+	vector<ColumnPredicate> predicates;
 	vector<idx_t> output_projection;
 	vector<LogicalType> scan_types;
 	vector<bool> initialize_columns;
@@ -47,6 +51,95 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	idx_t tablet = 0;
 	idx_t batch_rows = 0;
 };
+
+bool AppendStoragePredicates(const Expression &expression, const RocksScanState &scan,
+                             vector<ColumnPredicate> &predicates) {
+	const auto kind = expression.GetExpressionType();
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+	    kind == ExpressionType::CONJUNCTION_AND) {
+		const auto &children = expression.Cast<BoundConjunctionExpression>().GetChildren();
+		if (children.empty()) {
+			return false;
+		}
+		for (const auto &child : children) {
+			if (!AppendStoragePredicates(*child, scan, predicates)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	optional_ptr<const Expression> subject;
+	optional_ptr<const Value> constant;
+	PredicateOperator operation;
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+	    (kind == ExpressionType::OPERATOR_IS_NULL || kind == ExpressionType::OPERATOR_IS_NOT_NULL)) {
+		const auto &children = expression.Cast<BoundOperatorExpression>().GetChildren();
+		if (children.size() != 1) {
+			return false;
+		}
+		subject = children[0].get();
+		operation =
+		    kind == ExpressionType::OPERATOR_IS_NULL ? PredicateOperator::IS_NULL : PredicateOperator::IS_NOT_NULL;
+	} else if (BoundComparisonExpression::IsComparison(expression)) {
+		const auto &comparison = expression.Cast<BoundFunctionExpression>();
+		auto comparison_kind = kind;
+		auto value = ExpressionFilter::TryGetColumnConstantComparison(comparison, comparison_kind);
+		if (!value || value->GetValue().IsNull()) {
+			return false;
+		}
+		const auto &left = BoundComparisonExpression::Left(comparison);
+		subject = left.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT
+		              ? &BoundComparisonExpression::Right(comparison)
+		              : &left;
+		constant = &value->GetValue();
+		switch (comparison_kind) {
+		case ExpressionType::COMPARE_EQUAL:
+			operation = PredicateOperator::EQUAL;
+			break;
+		case ExpressionType::COMPARE_LESSTHAN:
+			operation = PredicateOperator::LESS;
+			break;
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			operation = PredicateOperator::LESS_OR_EQUAL;
+			break;
+		case ExpressionType::COMPARE_GREATERTHAN:
+			operation = PredicateOperator::GREATER;
+			break;
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			operation = PredicateOperator::GREATER_OR_EQUAL;
+			break;
+		default:
+			return false;
+		}
+	} else {
+		return false;
+	}
+	if (subject->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+		return false;
+	}
+	const auto index = subject->Cast<BoundReferenceExpression>().Index();
+	if (index >= scan.scan_types.size() || !subject->GetReturnType().EqualsIncludingCollation(scan.scan_types[index]) ||
+	    scan.projection[index].storage_index == DConstants::INVALID_INDEX) {
+		return false;
+	}
+	const auto &type = scan.scan_types[index];
+	if (type != LogicalType::BIGINT && type != LogicalType::DOUBLE && type != LogicalType::BOOLEAN &&
+	    type.id() != LogicalTypeId::VARCHAR) {
+		return false;
+	}
+	if (constant && type.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(type).empty()) {
+		return false;
+	}
+	ColumnPredicate predicate {scan.columns[scan.projection[index].storage_index], operation, std::nullopt};
+	if (constant) {
+		if (!constant->type().EqualsIncludingCollation(type)) {
+			return false;
+		}
+		predicate.value = *constant;
+	}
+	predicates.push_back(std::move(predicate));
+	return true;
+}
 
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
 	const auto &bind = input.bind_data->Cast<RocksScanBind>();
@@ -93,12 +186,22 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		}
 	}
 	if (input.filters) {
+		vector<ColumnPredicate> predicates;
+		bool complete = true;
 		for (const auto &filter : input.filters->ColumnFilters()) {
 			const auto index = filter.GetIndex().GetIndex();
 			if (index >= state->projection.size()) {
 				throw InternalException("Rocks scan filter column is out of range");
 			}
 			state->filters.emplace_back(index, TableFilterState::Initialize(context, filter.Filter()));
+			BoundReferenceExpression column(state->scan_types[index], index);
+			auto expression = filter.Filter().ToExpression(column);
+			if (!AppendStoragePredicates(*expression, *state, predicates)) {
+				complete = false;
+			}
+		}
+		if (complete) {
+			state->predicates = std::move(predicates);
 		}
 		// Multi-column filters are optional pruning hints; their residual expression remains in the plan.
 	}
@@ -125,6 +228,7 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			ScanReadPlan plan;
 			plan.project_all_when_empty = false;
 			plan.output_columns = state.columns;
+			plan.predicates = state.predicates;
 			plan.batch_rows = uint32_t(MinValue(state.batch_rows, output.GetCapacity()));
 			state.cursor = state.storage->OpenColumnScan(bind.entry->oid, tablet, plan, {}, state.include_targets);
 		}
