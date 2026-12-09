@@ -1,0 +1,59 @@
+diff --git a/test/optimizer/cbo_physical_candidates.cpp b/test/optimizer/cbo_physical_candidates.cpp
+index 42c343aa0b8..006484c5201 100644
+--- a/test/optimizer/cbo_physical_candidates.cpp
++++ b/test/optimizer/cbo_physical_candidates.cpp
+@@ -4536,3 +4536,54 @@ TEST_CASE("Native source optimization requests reserve zero for the generic temp
+ 	}
+ 	con.Rollback();
+ }
++
++TEST_CASE("Native SAMPLE prices fractional selected statistics after LIMIT", "[cbo][cbo_review_r5]") {
++	const auto limit = GENERATE(idx_t(0), idx_t(100000));
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sample_fractional(i INTEGER); "
++	                          "INSERT INTO sample_fractional VALUES (1),(2),(3),(4),(5)"));
++	con.BeginTransaction();
++	Memo memo;
++	auto root = BindCandidateQuery(con, memo,
++	                               "SELECT * FROM (SELECT * FROM (SELECT * FROM sample_fractional "
++	                               "USING SAMPLE 50 PERCENT (bernoulli,42)) q LIMIT 10) t "
++	                               "USING SAMPLE 50 PERCENT (bernoulli,43)");
++	SearchBudget budget(*con.context, limit);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
++	SearchEngine engine(memo, statistics, budget, provider);
++	RequiredProperties required;
++	required.columns = provider.GetOutputColumns(root, budget);
++	auto result = engine.Optimize(root, required);
++	REQUIRE(result.best);
++	REQUIRE(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
++	vector<shared_ptr<const CostContext>> pending {result.best};
++	idx_t samples = 0;
++	bool fractional_input = false;
++	while (!pending.empty()) {
++		auto plan = std::move(pending.back());
++		pending.pop_back();
++		if (plan->input.operation == CostOperation::SAMPLE) {
++			samples++;
++			REQUIRE(plan->children.size() == 1);
++			REQUIRE(plan->input.inputs.size() == 1);
++			auto rows = plan->children[0]->statistics->GetCardinalityForCost().GetDouble();
++			REQUIRE(plan->input.inputs[0].global_rows == rows);
++			REQUIRE(plan->input.inputs[0].local_rows == rows);
++			REQUIRE(plan->input.output.global_rows == rows * 0.5);
++			REQUIRE(plan->input.output.local_rows == rows * 0.5);
++			REQUIRE(plan->statistics->GetCardinalityForCost().GetDouble() == rows * 0.5);
++			fractional_input |= rows == 2.5;
++		}
++		for (const auto &child : plan->children) {
++			pending.push_back(child);
++		}
++	}
++	REQUIRE(samples == 2);
++	REQUIRE(fractional_input);
++	if (!limit) {
++		REQUIRE(budget.GetConsumedWork() == 0);
++	}
++	con.Rollback();
++}

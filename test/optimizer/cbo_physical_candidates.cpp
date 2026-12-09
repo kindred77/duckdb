@@ -4536,3 +4536,149 @@ TEST_CASE("Native source optimization requests reserve zero for the generic temp
 	}
 	con.Rollback();
 }
+
+TEST_CASE("Native SAMPLE prices fractional selected statistics after LIMIT", "[cbo][cbo_review_r5]") {
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sample_fractional(i INTEGER); "
+	                          "INSERT INTO sample_fractional VALUES (1),(2),(3),(4),(5)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo,
+	                               "SELECT * FROM (SELECT * FROM (SELECT * FROM sample_fractional "
+	                               "USING SAMPLE 50 PERCENT (bernoulli,42)) q LIMIT 10) t "
+	                               "USING SAMPLE 50 PERCENT (bernoulli,43)");
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	REQUIRE(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
+	vector<shared_ptr<const CostContext>> pending {result.best};
+	idx_t samples = 0;
+	bool fractional_input = false;
+	while (!pending.empty()) {
+		auto plan = std::move(pending.back());
+		pending.pop_back();
+		if (plan->input.operation == CostOperation::SAMPLE) {
+			samples++;
+			REQUIRE(plan->children.size() == 1);
+			REQUIRE(plan->input.inputs.size() == 1);
+			auto rows = plan->children[0]->statistics->GetCardinalityForCost().GetDouble();
+			REQUIRE(plan->input.inputs[0].global_rows == rows);
+			REQUIRE(plan->input.inputs[0].local_rows == rows);
+			REQUIRE(plan->input.output.global_rows == rows * 0.5);
+			REQUIRE(plan->input.output.local_rows == rows * 0.5);
+			REQUIRE(plan->statistics->GetCardinalityForCost().GetDouble() == rows * 0.5);
+			fractional_input |= rows == 2.5;
+		}
+		for (const auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(samples == 2);
+	REQUIRE(fractional_input);
+	if (!limit) {
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Native scaled cross product statistics stay intact at finite cost boundaries", "[cbo][cbo_review_r6]") {
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE scaled_cost_source(i BIGINT); INSERT INTO scaled_cost_source VALUES (1)"));
+	con.BeginTransaction();
+	string sql = "SELECT 1 FROM ";
+	for (idx_t i = 0; i < 18; i++) {
+		if (i) {
+			sql += " CROSS JOIN ";
+		}
+		sql += "scaled_cost_source t" + std::to_string(i);
+	}
+	sql += " LIMIT 1";
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	vector<reference<LogicalOperator>> sources {*planner.plan};
+	while (!sources.empty()) {
+		auto &node = sources.back().get();
+		sources.pop_back();
+		if (node.type == LogicalOperatorType::LOGICAL_GET) {
+			// Only source estimates are enlarged; native cross product derivation remains unchanged.
+			node.Cast<LogicalGet>().function.cardinality = [](ClientContext &, const FunctionData *) {
+				return make_uniq<NodeStatistics>(idx_t(1) << 60);
+			};
+		}
+		for (const auto &child : node.children) {
+			sources.push_back(*child);
+		}
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> scaled;
+	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+		auto expression = GroupExpressionId(i);
+		if (memo.GetOperatorSnapshot(expression).GetOperator().type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			continue;
+		}
+		auto snapshot = statistics.GetGroupStatisticsSnapshot(memo.GetExpressionGroup(expression));
+		if (std::isinf(snapshot->GetCardinalityForCost().GetDouble())) {
+			scaled.push_back(std::move(snapshot));
+		}
+	}
+	REQUIRE_FALSE(scaled.empty());
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	REQUIRE(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
+	REQUIRE(result.best->statistics->GetCardinalityForCost().GetDouble() == 1);
+	REQUIRE(result.best->baseline_statistics->GetCardinalityForCost().GetDouble() == 1);
+	REQUIRE(result.best->input.output.global_rows == 1);
+	REQUIRE(result.best->input.output.local_rows == 1);
+	vector<shared_ptr<const CostContext>> pending {result.best};
+	idx_t saturated = 0;
+	while (!pending.empty()) {
+		auto plan = std::move(pending.back());
+		pending.pop_back();
+		REQUIRE(plan->IsExecutable());
+		REQUIRE(std::isfinite(plan->cost.total));
+		REQUIRE(std::isfinite(plan->cost.cpu_work));
+		REQUIRE(std::isfinite(plan->cost.read_bytes));
+		REQUIRE(std::isfinite(plan->cost.write_bytes));
+		REQUIRE(std::isfinite(plan->cost.peak_memory_bytes));
+		REQUIRE(std::isfinite(plan->input.output.global_rows));
+		REQUIRE(plan->input.output.local_rows == plan->input.output.global_rows);
+		for (const auto &input : plan->input.inputs) {
+			REQUIRE(std::isfinite(input.global_rows));
+			REQUIRE(input.local_rows == input.global_rows);
+		}
+		for (const auto &snapshot : scaled) {
+			if (snapshot->group == plan->key.group) {
+				saturated++;
+				REQUIRE(
+				    plan->statistics->GetCardinalityForCost().HasSameRepresentation(snapshot->GetCardinalityForCost()));
+				REQUIRE(plan->input.output.global_rows == std::numeric_limits<double>::max());
+			}
+		}
+		for (const auto &child : plan->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(saturated == scaled.size());
+	if (!limit) {
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}

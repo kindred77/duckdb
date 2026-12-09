@@ -215,6 +215,11 @@ struct SearchResult {
 	shared_ptr<const CostContext> best;
 };
 
+struct SearchStageResult {
+	SearchStageId stage;
+	SearchResult result;
+};
+
 class SearchEngine {
 public:
 	SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
@@ -230,13 +235,19 @@ public:
 	                                              OptimizationInputs inputs = {});
 	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {},
 	                      SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
+	SearchResult OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStageId> &stages,
+	                            SearchEnvironment environment = {}, OptimizationInputs inputs = {});
+	const vector<SearchStageResult> &GetStageResults() const;
 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
+	MemoState GetMemoState(GroupId group) const;
 	const vector<SearchEvent> &GetJobEvents() const;
 	idx_t GetContextCount() const;
 	idx_t GetPrunedCandidateCount() const;
 	idx_t GetFrontierComparisonCount() const;
 
 private:
+	SearchResult OptimizeStage(GroupId group, RequiredProperties required, SearchEnvironment environment,
+	                           SearchStageId stage, OptimizationInputs inputs);
 	struct State;
 	unique_ptr<State> state;
 };

@@ -1,0 +1,127 @@
+diff --git a/src/include/duckdb/optimizer/cbo/cost_model.hpp b/src/include/duckdb/optimizer/cbo/cost_model.hpp
+index 986ebf37f64..1ebfe6a8ceb 100644
+--- a/src/include/duckdb/optimizer/cbo/cost_model.hpp
++++ b/src/include/duckdb/optimizer/cbo/cost_model.hpp
+@@ -49,6 +49,7 @@ struct CostRelation {
+ 	bool has_variable_width = false;
+ 	static CostRelation FromStatistics(const NativeStatisticsView &statistics, double local_rows);
+ 	static CostRelation FromStatistics(const NativeStatisticsSnapshot &statistics, double local_rows);
++	static CostRelation FromSingleHostStatistics(const NativeStatisticsSnapshot &statistics);
+ };
+ 
+ struct CostResources {
+diff --git a/src/optimizer/cbo/cost_model.cpp b/src/optimizer/cbo/cost_model.cpp
+index af18cab662f..217e85e7b7f 100644
+--- a/src/optimizer/cbo/cost_model.cpp
++++ b/src/optimizer/cbo/cost_model.cpp
+@@ -93,6 +93,12 @@ CostRelation CostRelation::FromStatistics(const NativeStatisticsSnapshot &statis
+ 	return result;
+ }
+ 
++CostRelation CostRelation::FromSingleHostStatistics(const NativeStatisticsSnapshot &statistics) {
++	auto result = FromStatistics(statistics, 0);
++	result.local_rows = result.global_rows;
++	return result;
++}
++
+ bool CostResources::operator==(const CostResources &other) const {
+ 	return memory_limit_bytes == other.memory_limit_bytes && max_threads == other.max_threads &&
+ 	       require_known_memory == other.require_known_memory;
+diff --git a/src/optimizer/cbo/physical_candidate.cpp b/src/optimizer/cbo/physical_candidate.cpp
+index 4bed4554458..fa0900d0b9e 100644
+--- a/src/optimizer/cbo/physical_candidate.cpp
++++ b/src/optimizer/cbo/physical_candidate.cpp
+@@ -1589,12 +1589,12 @@ struct NativePhysicalCandidateProvider::State {
+ 				auto &cost = result.cost;
+ 				cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
+ 				cost.topology = environment.topology;
+-				cost.inputs = {CostRelation::FromStatistics(*selected[0]->statistics, selected[0]->cost.local_rows)};
++				cost.inputs = {CostRelation::FromSingleHostStatistics(*selected[0]->statistics)};
+ 				cost.inputs[0].has_unknown_rows =
+ 				    cost.inputs[0].has_unknown_rows || selected[0]->cost.statistics_unknown;
+-				const auto global_rows = pair.current->GetCardinalityForCost().GetDouble();
+-				const auto local_rows = global_rows;
+-				cost.output = CostRelation::FromStatistics(*pair.current, local_rows);
++				cost.output = CostRelation::FromSingleHostStatistics(*pair.current);
++				const auto global_rows = cost.output.global_rows;
++				const auto local_rows = cost.output.local_rows;
+ 				cost.output.has_unknown_rows = cost.output.has_unknown_rows || selected[0]->cost.statistics_unknown;
+ 				cost.parallel =
+ 				    !blocking && ((options.is_percentage && (pushed || !options.repeatable)) ||
+@@ -1605,14 +1605,14 @@ struct NativePhysicalCandidateProvider::State {
+ 				                             : 1;
+ 				cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
+ 				const auto memory = DescribeNativeSampleMemory(
+-				    program, selected[0]->cost.local_rows, cost.inputs[0].width_bytes, inputs.size(), sample_threads,
++				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.size(), sample_threads,
+ 				    view.relation.max_cardinality.IsValid() && view.relation.max_cardinality.GetIndex() == 0);
+ 				cost.fixed_memory_bytes = memory.initial_bytes;
+ 				cost.sample_memory_bytes = memory.peak_bytes;
+ 				cost.variable_state = true;
+ 				cost.extra_cpu_work = options.method == SampleMethod::SYSTEM_SAMPLE && options.is_percentage
+-				                          ? std::ceil(selected[0]->cost.local_rows / double(STANDARD_VECTOR_SIZE))
+-				                          : selected[0]->cost.local_rows;
++				                          ? std::ceil(cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE))
++				                          : cost.inputs[0].local_rows;
+ 				if (pushed) {
+ 					cost.extra_cpu_work = 0;
+ 				}
+diff --git a/test/optimizer/cbo_physical_candidates.cpp b/test/optimizer/cbo_physical_candidates.cpp
+index 42c343aa0b8..006484c5201 100644
+--- a/test/optimizer/cbo_physical_candidates.cpp
++++ b/test/optimizer/cbo_physical_candidates.cpp
+@@ -4536,3 +4536,54 @@ TEST_CASE("Native source optimization requests reserve zero for the generic temp
+ 	}
+ 	con.Rollback();
+ }
++
++TEST_CASE("Native SAMPLE prices fractional selected statistics after LIMIT", "[cbo][cbo_review_r5]") {
++	const auto limit = GENERATE(idx_t(0), idx_t(100000));
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sample_fractional(i INTEGER); "
++	                          "INSERT INTO sample_fractional VALUES (1),(2),(3),(4),(5)"));
++	con.BeginTransaction();
++	Memo memo;
++	auto root = BindCandidateQuery(con, memo,
++	                               "SELECT * FROM (SELECT * FROM (SELECT * FROM sample_fractional "
++	                               "USING SAMPLE 50 PERCENT (bernoulli,42)) q LIMIT 10) t "
++	                               "USING SAMPLE 50 PERCENT (bernoulli,43)");
++	SearchBudget budget(*con.context, limit);
++	NativeStatisticsProvider statistics(*con.context, memo, budget);
++	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
++	SearchEngine engine(memo, statistics, budget, provider);
++	RequiredProperties required;
++	required.columns = provider.GetOutputColumns(root, budget);
++	auto result = engine.Optimize(root, required);
++	REQUIRE(result.best);
++	REQUIRE(result.outcome == (limit ? SearchOutcome::COMPLETED : SearchOutcome::BUDGET_WITH_PLAN));
++	vector<shared_ptr<const CostContext>> pending {result.best};
++	idx_t samples = 0;
++	bool fractional_input = false;
++	while (!pending.empty()) {
++		auto plan = std::move(pending.back());
++		pending.pop_back();
++		if (plan->input.operation == CostOperation::SAMPLE) {
++			samples++;
++			REQUIRE(plan->children.size() == 1);
++			REQUIRE(plan->input.inputs.size() == 1);
++			auto rows = plan->children[0]->statistics->GetCardinalityForCost().GetDouble();
++			REQUIRE(plan->input.inputs[0].global_rows == rows);
++			REQUIRE(plan->input.inputs[0].local_rows == rows);
++			REQUIRE(plan->input.output.global_rows == rows * 0.5);
++			REQUIRE(plan->input.output.local_rows == rows * 0.5);
++			REQUIRE(plan->statistics->GetCardinalityForCost().GetDouble() == rows * 0.5);
++			fractional_input |= rows == 2.5;
++		}
++		for (const auto &child : plan->children) {
++			pending.push_back(child);
++		}
++	}
++	REQUIRE(samples == 2);
++	REQUIRE(fractional_input);
++	if (!limit) {
++		REQUIRE(budget.GetConsumedWork() == 0);
++	}
++	con.Rollback();
++}

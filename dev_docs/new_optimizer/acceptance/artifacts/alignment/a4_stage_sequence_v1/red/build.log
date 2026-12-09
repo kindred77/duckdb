@@ -1,0 +1,24 @@
+[1/18] Building CXX object src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.o
+[2/18] Building CXX object src/main/CMakeFiles/duckdb_main.dir/ub_duckdb_main.cpp.o
+[3/18] Linking CXX static library src/libduckdb_static.a
+[4/18] Linking CXX shared library src/libduckdb.so
+[5/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_memo.dir/ub_test_cbo_memo.cpp.o
+[6/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_scheduler.dir/ub_test_cbo_scheduler.cpp.o
+[7/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o
+[8/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_statistics.dir/ub_test_cbo_statistics.cpp.o
+[9/18] Building CXX object test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o
+FAILED: [code=1] test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o 
+/usr/bin/c++ -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/test/include -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/catch -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/sqlite/include -I/home/kindred/mywork/projects/cpp/duckdb/test/extension/debug_fs/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -fdiagnostics-color=always -MD -MT test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o -MF test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o.d -o test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_search_engine.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:6,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_search_engine.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____128()’:
+/home/kindred/mywork/projects/cpp/duckdb/test/include/catch.hpp:24:21: error: static assertion failed: Match std::exception with ExceptionMatches from test_exception_matcher.hpp for DuckDB exceptions
+   24 |                     !std::is_base_of<duckdb::Exception, exception_type>::value,                                                \
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/test/include/catch.hpp:32:9: note: in expansion of macro ‘DUCKDB_CATCH_EXCEPTION_ASSERTION’
+   32 |         DUCKDB_CATCH_EXCEPTION_ASSERTION(exception_type, INTERNAL_CATCH_THROWS_AS("REQUIRE_THROWS_AS", exception_type,     \
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2657:17: note: in expansion of macro ‘REQUIRE_THROWS_AS’
+ 2657 |                 REQUIRE_THROWS_AS(engine.OptimizeStages(root, FrameworkRequest(), stages), InvalidInputException);
+      |                 ^~~~~~~~~~~~~~~~~
+ninja: build stopped: subcommand failed.

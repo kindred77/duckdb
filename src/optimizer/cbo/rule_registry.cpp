@@ -112,6 +112,11 @@ bool NativeRuleSearch::BuildBindingKey(const MemoBinding &binding, vector<idx_t>
 	return true;
 }
 
+bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule) const {
+	return registry.rules[rule.index].pattern.CanMatchRoot(memo.GetOperatorSnapshot(expression).GetOperator().type,
+	                                                       memo.GetChildGroups(expression).size());
+}
+
 bool NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
 	if (applying) {
 		throw InternalException("Cannot reenter native rule application");
@@ -199,6 +204,15 @@ vector<bool> NativeRuleSearch::GetEnabledExplorationRules() const {
 		enabled.push_back(IsRuleEnabled(rule));
 	}
 	return enabled;
+}
+
+void NativeRuleSearch::ValidateSession(const Memo &session_memo, const SearchBudget &session_budget) const {
+	if (&memo != &session_memo || &budget != &session_budget) {
+		throw InvalidInputException("Native rule search belongs to another CBO session");
+	}
+	if (failed || running || applying) {
+		throw InternalException("Native rule search session is unavailable");
+	}
 }
 
 MemoSearch &NativeRuleSearch::GetMemoSearch() {

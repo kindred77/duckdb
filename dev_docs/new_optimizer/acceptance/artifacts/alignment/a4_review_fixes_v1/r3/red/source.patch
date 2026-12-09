@@ -1,0 +1,54 @@
+diff --git a/test/optimizer/cbo_rules.cpp b/test/optimizer/cbo_rules.cpp
+index 983e8d8eeaf..57a1ff578df 100644
+--- a/test/optimizer/cbo_rules.cpp
++++ b/test/optimizer/cbo_rules.cpp
+@@ -1089,3 +1089,49 @@ TEST_CASE("CBO rooted exploration excludes unrelated Memo groups", "[cbo][cbo_ex
+ 	}
+ 	REQUIRE(visited_unrelated);
+ }
++
++TEST_CASE("CBO stale transformation jobs wait for the new epoch child closure", "[cbo][cbo_review_r3]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	auto binder = Binder::CreateBinder(*con.context);
++	Optimizer optimizer(*binder, *con.context);
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
++	auto original = memo.GetRepresentativeExpressionId(root);
++	NativeRuleRegistry registry;
++	auto insert = RegistryConstantRule("insert_before_observer");
++	insert.dependency = NativeRuleDependency::MEMO_VERSION;
++	insert.legal = [root, original](const MemoBinding &binding, NativeRuleContext &context) {
++		return binding.expression == original && context.memo.GetLogicalGroupExpressions(root).size() == 1;
++	};
++	registry.RegisterRule(std::move(insert));
++	optional_ptr<NativeRuleSearch> active;
++	bool unclosed_child = false;
++	auto observer = RegistryConstantRule("observe_current_epoch");
++	observer.dependency = NativeRuleDependency::MEMO_VERSION;
++	observer.legal = [&](const MemoBinding &binding, NativeRuleContext &context) {
++		if (binding.expression == original) {
++			for (auto child : context.memo.GetChildGroups(original)) {
++				unclosed_child |= active->GetMemoSearch().GetState(child) < MemoState::EXPLORED;
++			}
++		}
++		return false;
++	};
++	auto observe_id = registry.RegisterRule(std::move(observer));
++	SearchBudget budget(*con.context, 10000);
++	NativeRuleSearch search(optimizer, memo, budget, registry);
++	active = search;
++	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
++	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
++	idx_t observed = 0;
++	for (const auto &trigger : search.GetRuleTriggers()) {
++		if (trigger.rule == observe_id && trigger.expression == original) {
++			CHECK(trigger.memo_version == memo.GetVersion());
++			CHECK(trigger.completed);
++			observed++;
++		}
++	}
++	CHECK(observed == 1);
++	CHECK_FALSE(unclosed_child);
++	REQUIRE_FALSE(budget.IsExhausted());
++}

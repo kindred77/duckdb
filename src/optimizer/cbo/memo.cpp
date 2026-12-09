@@ -236,14 +236,13 @@ MemoRequestRegistry::~MemoRequestRegistry() {
 }
 
 const vector<OptimizationContextId> &MemoRequestRegistry::Lookup(GroupId group, hash_t hash) const {
-	static const vector<OptimizationContextId> empty;
 	const auto &sessions = memo.groups[memo.ResolveGroup(group).index]->requests;
 	auto entry = sessions.find(session);
 	if (entry == sessions.end() || entry->second.memo_version != memo.version) {
-		return empty;
+		return empty_bucket;
 	}
 	auto bucket = entry->second.index.find(hash);
-	return bucket == entry->second.index.end() ? empty : bucket->second;
+	return bucket == entry->second.index.end() ? empty_bucket : bucket->second;
 }
 
 void MemoRequestRegistry::Insert(GroupId group, hash_t hash, OptimizationContextId request) {

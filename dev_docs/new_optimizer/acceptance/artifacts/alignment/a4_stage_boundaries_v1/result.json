@@ -1,0 +1,26 @@
+{
+  "scope": "Native Engine stage epochs, reentry, prepared-cost cancellation, and extraction selection integrity; final native combined first path and full A4 audit remain open",
+  "base_commit": "08177c9cf5de171c4cb49566898895f4907993d3",
+  "red": {
+    "passed": 10,
+    "failed": 1,
+    "cause": "Extraction accepted mixed-stage child and foreign current/baseline snapshots in three sections"
+  },
+  "green": {
+    "build_steps": 6,
+    "focused_passed": 11,
+    "cbo_passed": 499,
+    "cbo_skipped": 0,
+    "cbo_seconds": 121,
+    "source_hashes_unchanged": 66,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "characterizations": [
+    "Real commute in stage0 or stage1 through OptimizeStages; valid-epoch final winner and root-ID reuse",
+    "Swallowed OptimizeStages/CreateIncumbent reentry retains completed stage record but fails owner",
+    "Second expression interrupts after first prepared/yielded; no priced state or published costs"
+  ],
+  "original_dirty_preserved": true,
+  "a4_complete": false
+}

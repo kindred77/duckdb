@@ -5,6 +5,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -1841,7 +1842,7 @@ TEST_CASE("CBO group request registries isolate simultaneous native search sessi
 }
 
 TEST_CASE("CBO group requests invalidate logical merges and re-register canonical requests",
-          "[cbo][cbo_group_requests]") {
+          "[cbo][cbo_group_requests][cbo_lifecycle_audit]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -1853,17 +1854,34 @@ TEST_CASE("CBO group requests invalidate logical merges and re-register canonica
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 4)};
 	provider.seeds = {1};
 	{
-		SearchEngine engine(memo, statistics, budget, provider);
+		auto binder = Binder::CreateBinder(*con.context);
+		Optimizer optimizer(*binder, *con.context);
+		NativeRuleRegistry registry;
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
 		auto first = engine.Optimize(root, FrameworkRequest());
 		REQUIRE(first.best);
+		REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
 		auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+		REQUIRE(engine.GetMemoState(root) == MemoState::UNEXPLORED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
 		memo.MergeGroups(root, other);
+		REQUIRE(engine.GetMemoState(other) == MemoState::UNEXPLORED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
 		auto next = engine.Optimize(other, FrameworkRequest());
 		REQUIRE(next.best);
 		REQUIRE(next.best != first.best);
+		REQUIRE(next.best->key.statistics == statistics.GetVersion());
+		REQUIRE_FALSE(first.best->key.statistics == next.best->key.statistics);
+		REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
+		for (auto kind : {SearchTaskType::MAIN, SearchTaskType::EXPLORE_GROUP}) {
+			idx_t completed = 0;
+			for (const auto &event : engine.GetJobEvents()) {
+				completed += event.type == SearchEventType::COMPLETED && event.key.type == kind;
+			}
+			REQUIRE(completed == 2);
+		}
 		REQUIRE(next.best->key.group == memo.ResolveGroup(root));
 		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
 		REQUIRE(memo.GetOptimizationContextCount(other) == 1);
@@ -2321,7 +2339,7 @@ TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo
 	REQUIRE(result.best->statistics->version == result.best->key.statistics);
 	REQUIRE(result.best->baseline_statistics->version == result.best->key.statistics);
 	if (!exhaust) {
-		REQUIRE(rules.GetMemoSearch().GetState(root) >= MemoState::IMPLEMENTED);
+		REQUIRE(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
 		auto used = budget.GetConsumedWork();
 		auto repeated = engine.Optimize(root, required);
 		REQUIRE(repeated.outcome == SearchOutcome::COMPLETED);
@@ -2471,7 +2489,10 @@ TEST_CASE("CBO rejected properties neither publish a cost nor claim self optimiz
 	con.Rollback();
 }
 
-TEST_CASE("CBO root task identity survives context ID reuse across native stages", "[cbo][cbo_optimization_jobs]") {
+TEST_CASE("CBO root task identity survives context ID reuse across native stages",
+          "[cbo][cbo_optimization_jobs][cbo_stage_sequence]") {
+	const auto late = GENERATE(false, true);
+	CAPTURE(late);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -2489,14 +2510,16 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 	auto root = memo.InsertLogicalPlan(std::move(product));
 	auto logical = memo.GetRepresentativeExpressionId(root);
 	auto left = memo.GetChildGroups(logical)[0];
+	optional_ptr<SearchEngine> active_engine;
 	NativeRuleRegistry registry;
 	NativeRuleDefinition rule;
 	rule.name = "commute_root_for_epoch";
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
 	                                       {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
-	rule.legal = [root](const MemoBinding &binding, NativeRuleContext &context) {
-		return binding.group == root && context.memo.GetLogicalGroupExpressions(root).size() == 1;
+	rule.legal = [root, late, &active_engine](const MemoBinding &binding, NativeRuleContext &context) {
+		return (!late || (active_engine && !active_engine->GetStageResults().empty())) && binding.group == root &&
+		       context.memo.GetLogicalGroupExpressions(root).size() == 1;
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto children = context.memo.GetChildGroups(binding.expression);
@@ -2512,6 +2535,7 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
+	active_engine = engine;
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(left, budget);
 	REQUIRE(engine.CreateIncumbent(left, required));
@@ -2519,9 +2543,21 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 	auto initial = engine.CreateIncumbent(root, required);
 	REQUIRE(initial);
 	REQUIRE(initial->context.index > 0);
-	shared_ptr<const CostContext> first;
-	for (auto stage : {idx_t(0), idx_t(1)}) {
-		auto result = engine.Optimize(root, required, {}, SearchStageId(stage));
+	auto selected = engine.OptimizeStages(root, required, {SearchStageId(0), SearchStageId(1)});
+	REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(selected.best);
+	REQUIRE(selected.best->key.statistics == statistics.GetVersion());
+	const auto &stages = engine.GetStageResults();
+	REQUIRE(stages.size() == 2);
+	auto first = stages[0].result.best;
+	REQUIRE(first);
+	if (late) {
+		REQUIRE_FALSE(first->key.statistics == statistics.GetVersion());
+		REQUIRE(selected.best == stages[1].result.best);
+	}
+	for (const auto &stage_result : stages) {
+		auto stage = stage_result.stage.index;
+		const auto &result = stage_result.result;
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 		REQUIRE(result.best);
 		REQUIRE(result.best->IsExecutable());
@@ -2531,16 +2567,18 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 			auto plan = pending.back();
 			pending.pop_back();
 			REQUIRE(plan->key.stage == SearchStageId(stage));
-			REQUIRE(plan->key.statistics == statistics.GetVersion());
-			REQUIRE(engine.GetOptimizationContext(plan->context).key == plan->key);
+			REQUIRE(plan->key.statistics == result.best->key.statistics);
+			if (!late || stage == 1) {
+				REQUIRE(plan->key.statistics == statistics.GetVersion());
+				REQUIRE(engine.GetOptimizationContext(plan->context).key == plan->key);
+			}
 			reused_id |= plan->context == initial->context && plan->key.group != memo.ResolveGroup(root);
 			for (auto &child : plan->children) {
 				pending.push_back(child);
 			}
 		}
-		if (!stage) {
+		if (stage == (late ? 1 : 0)) {
 			REQUIRE(reused_id);
-			first = result.best;
 		}
 		REQUIRE(first->key.stage == SearchStageId(0));
 		bool root_created = false;
@@ -2556,5 +2594,462 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 		REQUIRE(root_completed);
 	}
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	con.Rollback();
+}
+
+TEST_CASE("CBO engine owns stage scheduling and records independent results", "[cbo][cbo_stage_sequence]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	auto result = engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(4), SearchStageId(7)});
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	const auto &stages = engine.GetStageResults();
+	REQUIRE(stages.size() == 2);
+	REQUIRE(stages[0].stage == SearchStageId(4));
+	REQUIRE(stages[1].stage == SearchStageId(7));
+	REQUIRE(stages[0].result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(stages[1].result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(stages[0].result.best);
+	REQUIRE(stages[1].result.best);
+	REQUIRE(stages[0].result.best->key.stage == SearchStageId(4));
+	REQUIRE(stages[1].result.best->key.stage == SearchStageId(7));
+	REQUIRE(stages[0].result.best->context != stages[1].result.best->context);
+	for (auto stage : {idx_t(4), idx_t(7)}) {
+		bool created = false;
+		bool completed = false;
+		for (auto &event : engine.GetJobEvents()) {
+			if (event.stage == stage && event.key.type == SearchTaskType::MAIN) {
+				created |= event.type == SearchEventType::CREATED;
+				completed |= event.type == SearchEventType::COMPLETED;
+			}
+		}
+		REQUIRE(created);
+		REQUIRE(completed);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO stage budget stop retains a compatible earlier winner", "[cbo][cbo_stage_sequence]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	provider.on_templates = [&]() {
+		if (!engine.GetStageResults().empty()) {
+			while (budget.TryConsumeWork(SearchWork::GENERATE)) {
+			}
+		}
+	};
+	auto result =
+	    engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(0), SearchStageId(1), SearchStageId(2)});
+	REQUIRE(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+	REQUIRE(result.best);
+	REQUIRE(result.best->IsExecutable());
+	REQUIRE(result.best->key.stage == SearchStageId(0));
+	REQUIRE(result.best->key.statistics == statistics.GetVersion());
+	REQUIRE(result.best->key.implementations == provider.GetVersion());
+	const auto &stages = engine.GetStageResults();
+	REQUIRE(stages.size() == 2);
+	REQUIRE(stages[0].result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(stages[0].result.best == result.best);
+	REQUIRE(stages[1].result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN);
+	REQUIRE_FALSE(stages[1].result.best);
+	REQUIRE(budget.IsExhausted());
+	REQUIRE(budget.GetConsumedWork() == 10000);
+	for (auto &event : engine.GetJobEvents()) {
+		REQUIRE(event.stage != 2);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO engine rejects invalid stage sequences before scheduling", "[cbo][cbo_stage_sequence]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	for (auto stages : vector<vector<SearchStageId>> {{}, {SearchStageId()}, {SearchStageId(3), SearchStageId(3)}}) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+		bool called = false;
+		provider.on_templates = [&]() {
+			called = true;
+		};
+		SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+		REQUIRE_THROWS_MATCHES(engine.OptimizeStages(root, FrameworkRequest(), stages), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("stage")));
+		REQUIRE_FALSE(called);
+		REQUIRE(engine.GetJobEvents().empty());
+		REQUIRE(engine.GetStageResults().empty());
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO engine freezes the accepted stage sequence before callbacks", "[cbo][cbo_stage_sequence]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	vector<SearchStageId> stages {SearchStageId(4), SearchStageId(7)};
+	provider.on_templates = [&]() {
+		stages[1] = SearchStageId(99);
+	};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.OptimizeStages(root, FrameworkRequest(), stages);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(engine.GetStageResults().size() == 2);
+	REQUIRE(engine.GetStageResults()[1].stage == SearchStageId(7));
+	REQUIRE(engine.GetStageResults()[1].result.best->key.stage == SearchStageId(7));
+	con.Rollback();
+}
+
+TEST_CASE("CBO cancellation destroys prepared unpublished expression costs", "[cbo][cbo_optimization_jobs]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto first = FrameworkLeaf(expression, 1, 2);
+	auto second = FrameworkLeaf(expression, 2, 3);
+	auto derive = second.derive;
+	second.derive = [&, derive](const RequiredProperties &required,
+	                            const vector<reference<const DerivedProperties>> &children) {
+		con.Interrupt();
+		return derive(required, children);
+	};
+	provider.candidates = {first, second};
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	REQUIRE_THROWS_WITH(engine.Optimize(root, FrameworkRequest()), Catch::Contains("Interrupted!"));
+	bool prepared = false;
+	bool priced = false;
+	for (auto &event : engine.GetJobEvents()) {
+		if (event.key.type == SearchTaskType::OPTIMIZE_EXPRESSION && event.type == SearchEventType::STATE) {
+			prepared |= event.state == static_cast<idx_t>(ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED);
+			priced |= event.state == static_cast<idx_t>(ExpressionOptimizationState::SELF_OPTIMIZED);
+		}
+	}
+	REQUIRE(prepared);
+	REQUIRE_FALSE(priced);
+	REQUIRE_FALSE(budget.IsExhausted());
+	const auto &context = engine.GetOptimizationContext(OptimizationContextId(0));
+	REQUIRE(context.cost_contexts.empty());
+	REQUIRE_FALSE(context.best);
+	REQUIRE_THROWS_WITH(engine.Optimize(root, FrameworkRequest()), Catch::Contains("failed CBO search"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO stage reentry preserves prior results and poisons the owner", "[cbo][cbo_stage_sequence]") {
+	const auto incumbent = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	bool rejected = false;
+	provider.on_templates = [&]() {
+		if (engine.GetStageResults().empty()) {
+			return;
+		}
+		try {
+			if (incumbent) {
+				engine.CreateIncumbent(root, FrameworkRequest());
+			} else {
+				engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(99)});
+			}
+		} catch (const InternalException &) {
+			rejected = true;
+		}
+		REQUIRE(engine.GetStageResults().size() == 1);
+		REQUIRE(engine.GetStageResults()[0].stage == SearchStageId(4));
+		REQUIRE(engine.GetStageResults()[0].result.best->IsExecutable());
+	};
+	REQUIRE_THROWS_WITH(engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(4), SearchStageId(7)}),
+	                    Catch::Contains("failed CBO search"));
+	REQUIRE(rejected);
+	REQUIRE(engine.GetStageResults().size() == 1);
+	for (const auto &event : engine.GetJobEvents()) {
+		REQUIRE(event.stage != 99);
+	}
+	REQUIRE_THROWS_WITH(engine.CreateIncumbent(root, FrameworkRequest()), Catch::Contains("failed CBO search"));
+	con.Rollback();
+}
+
+TEST_CASE("CBO native shared groups coalesce jobs and survive a rejected merge", "[cbo][cbo_lifecycle_audit]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto constant = [](idx_t table, int32_t value) -> unique_ptr<LogicalOperator> {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(value)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return std::move(plan);
+	};
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(constant(1, 11), constant(2, 22)));
+	auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	auto common = memo.GetChildGroups(memo.GetRepresentativeExpressionId(children[0]))[0];
+	REQUIRE(common == memo.GetChildGroups(memo.GetRepresentativeExpressionId(children[1]))[0]);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	NativeRuleRegistry registry;
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	REQUIRE(result.best->children.size() == 2);
+	auto left = result.best->children[0];
+	auto right = result.best->children[1];
+	REQUIRE(left->children.size() == 1);
+	REQUIRE(right->children.size() == 1);
+	REQUIRE(left->children[0] == right->children[0]);
+	auto shared = left->children[0];
+	REQUIRE(shared->key.group == common);
+	REQUIRE(memo.GetOptimizationContextCount(common) == 1);
+	SearchTaskId exploration;
+	for (auto kind : {SearchTaskType::EXPLORE_GROUP, SearchTaskType::IMPLEMENT_GROUP, SearchTaskType::OPTIMIZE}) {
+		idx_t created = 0;
+		for (const auto &event : engine.GetJobEvents()) {
+			auto object = kind == SearchTaskType::OPTIMIZE ? shared->context.index : common.index;
+			if (event.type == SearchEventType::CREATED && event.key.type == kind && event.key.object == object) {
+				created++;
+				if (kind == SearchTaskType::EXPLORE_GROUP) {
+					exploration = event.task;
+				}
+			}
+		}
+		REQUIRE(created == 1);
+	}
+	idx_t waiters = 0;
+	for (const auto &event : engine.GetJobEvents()) {
+		waiters += event.type == SearchEventType::WAITING && event.dependency == exploration;
+	}
+	REQUIRE(waiters == 2);
+	auto version = memo.GetVersion();
+	auto used = budget.GetConsumedWork();
+	auto events = engine.GetJobEvents().size();
+	REQUIRE_THROWS_WITH(memo.MergeGroups(children[0], common), Catch::Contains("cycle"));
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
+	REQUIRE(engine.GetMemoState(common) == MemoState::OPTIMIZED);
+	REQUIRE(engine.Optimize(root, required).best == result.best);
+	REQUIRE(budget.GetConsumedWork() == used);
+	REQUIRE(engine.GetJobEvents().size() == events);
+	con.Rollback();
+}
+
+namespace {
+class SessionFrameworkProvider : public FrameworkProvider {
+public:
+	explicit SessionFrameworkProvider(const Memo &memo) : FrameworkProvider(memo) {
+	}
+	idx_t GetVersion() const override {
+		version_reads++;
+		return FrameworkProvider::GetVersion();
+	}
+	mutable idx_t version_reads = 0;
+};
+} // namespace
+
+TEST_CASE("CBO rule services outlive engines without retaining physical providers", "[cbo][cbo_review_r4]") {
+	const auto invalid = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	NativeRuleRegistry registry;
+	NativeRuleDefinition observe;
+	observe.name = "session_epoch_observer";
+	observe.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN);
+	observe.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return false;
+	};
+	observe.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(observe));
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	SessionFrameworkProvider first(memo);
+	first.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 1)};
+	first.seeds = {1};
+	if (invalid) {
+		REQUIRE_THROWS_WITH(SearchEngine(memo, statistics, budget, first, true, 0, &rules),
+		                    Catch::Contains("context limit"));
+	} else {
+		SearchEngine engine(memo, statistics, budget, first, true, 100000, &rules);
+		auto result = engine.Optimize(root, FrameworkRequest());
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best->implementation == ImplementationId(1));
+	}
+	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	auto reads = first.version_reads;
+	auto triggers = rules.GetRuleTriggers().size();
+	REQUIRE(rules.Explore(root) == SchedulerResult::COMPLETED);
+	CHECK(first.version_reads == reads);
+	REQUIRE(rules.GetRuleTriggers().size() > triggers);
+	SessionFrameworkProvider next(memo);
+	next.version = 1;
+	next.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 2, 1)};
+	next.seeds = {2};
+	auto run_next = [&]() {
+		SearchEngine engine(memo, statistics, budget, next, true, 100000, &rules);
+		auto result = engine.Optimize(root, FrameworkRequest());
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best->implementation == ImplementationId(2));
+	};
+	REQUIRE_NOTHROW(run_next());
+	con.Rollback();
+}
+
+TEST_CASE("CBO engine rejects rule services from another memo or budget before work", "[cbo][cbo_review_r4]") {
+	const auto other_memo = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	Memo foreign;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto foreign_root = foreign.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	SearchBudget budget(*con.context, 10000);
+	SearchBudget foreign_budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	SessionFrameworkProvider provider(memo);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	NativeRuleRegistry registry;
+	NativeRuleSearch rules(optimizer, other_memo ? foreign : memo, other_memo ? budget : foreign_budget, registry);
+	auto version = memo.GetVersion();
+	auto foreign_version = foreign.GetVersion();
+	auto mandatory = budget.GetMandatoryWorkCount();
+	auto foreign_mandatory = foreign_budget.GetMandatoryWorkCount();
+	CHECK_THROWS_WITH(SearchEngine(memo, statistics, budget, provider, true, 100000, &rules),
+	                  Catch::Contains("session"));
+	CHECK(provider.version_reads == 0);
+	CHECK(budget.GetConsumedWork() == 0);
+	CHECK(budget.GetMandatoryWorkCount() == mandatory);
+	CHECK(foreign_budget.GetConsumedWork() == 0);
+	CHECK(foreign_budget.GetMandatoryWorkCount() == foreign_mandatory);
+	CHECK(memo.GetVersion() == version);
+	CHECK(foreign.GetVersion() == foreign_version);
+	CHECK(memo.GetOptimizationContextCount(root) == 0);
+	CHECK(foreign.GetOptimizationContextCount(foreign_root) == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO frontier preserves complete selected and baseline statistics for parent pricing",
+          "[cbo][cbo_review_r1]") {
+	const auto baseline = GENERATE(false, true);
+	const auto pruning = GENERATE(false, true);
+	const auto only_feasible = GENERATE(false, true);
+	CAPTURE(baseline, pruning, only_feasible);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto child_expression = memo.GetRepresentativeExpressionId(child);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto common = FrameworkStatistics(statistics, child, 7, budget);
+	double exhaustive = std::numeric_limits<double>::max();
+	NativeCostModel model;
+	for (idx_t id = 1; id <= 3; id++) {
+		auto rows = id == 1 ? 1000 : 1;
+		auto varying = FrameworkStatistics(statistics, child, rows, budget);
+		auto leaf = FrameworkLeaf(child_expression, id, id == 1 ? 1 : id == 2 ? 3 : 7);
+		auto input = leaf.cost;
+		leaf.finalize = [=](const CostContext &, SearchBudget &, bool) {
+			FinalizedCandidate result;
+			result.implementation = ImplementationId(id);
+			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+			result.cost = input;
+			result.statistics = baseline ? PlanStatistics {common, varying} : PlanStatistics {varying, common};
+			return optional<FinalizedCandidate>(std::move(result));
+		};
+		provider.candidates.push_back(std::move(leaf));
+		if (!only_feasible || rows <= 10) {
+			CostInput parent_input;
+			parent_input.operation = CostOperation::PASS_THROUGH;
+			parent_input.inputs.resize(1);
+			parent_input.extra_cpu_work = rows;
+			auto cost = model.Estimate(parent_input, {}, {model.Estimate(input, {}, {})});
+			REQUIRE(cost.feasible);
+			exhaustive = MinValue(exhaustive, cost.total);
+		}
+	}
+	auto parent = FrameworkParent(expression, 4, {child});
+	parent.finalize = [=](const CostContext &plan, SearchBudget &, bool) {
+		REQUIRE(plan.children.size() == 1);
+		auto &selected = *plan.children[0];
+		auto rows = (baseline ? selected.baseline_statistics : selected.statistics)->estimated_rows;
+		if (only_feasible && rows > 10) {
+			return optional<FinalizedCandidate>();
+		}
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(4);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.operation = CostOperation::PASS_THROUGH;
+		result.cost.inputs.resize(1);
+		result.cost.extra_cpu_work = rows;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates.push_back(std::move(parent));
+	provider.seeds = {1, 4};
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	REQUIRE(result.best->cost.total == exhaustive);
+	REQUIRE(exhaustive == 4);
+	REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+	auto &frontier = engine.GetOptimizationContext(result.best->children[0]->context).frontier;
+	REQUIRE(frontier.size() == 2);
+	for (const auto &cost : frontier) {
+		REQUIRE(cost->implementation != ImplementationId(3));
+	}
 	con.Rollback();
 }

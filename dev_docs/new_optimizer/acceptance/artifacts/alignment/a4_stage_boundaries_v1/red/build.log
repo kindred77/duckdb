@@ -1,0 +1,3 @@
+[1/3] Building CXX object test/optimizer/CMakeFiles/test_cbo_search_engine.dir/ub_test_cbo_search_engine.cpp.o
+[2/3] Building CXX object test/optimizer/CMakeFiles/test_cbo_plan_selection.dir/ub_test_cbo_plan_selection.cpp.o
+[3/3] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension

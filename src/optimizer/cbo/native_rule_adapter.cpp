@@ -54,6 +54,44 @@ bool MemoPattern::IsFullySpecified() const {
 	return true;
 }
 
+bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const {
+	if (group_leaf) {
+		return true;
+	}
+	if (join_region) {
+		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
+		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
+	}
+	if (filter_region) {
+		switch (operator_type) {
+		case LogicalOperatorType::LOGICAL_GET:
+		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+			return !child_count;
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+			return child_count == 1;
+		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_EXCEPT:
+		case LogicalOperatorType::LOGICAL_INTERSECT:
+			return child_count == 2;
+		case LogicalOperatorType::LOGICAL_UNION:
+			return child_count >= 2;
+		default:
+			return false;
+		}
+	}
+	if (projection_order || projection_aggregate) {
+		return child_count == 1 &&
+		       (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		        operator_type == (projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
+		                                               : LogicalOperatorType::LOGICAL_ORDER_BY));
+	}
+	return operator_type == type && child_count == children.size();
+}
+
 MemoPattern MemoPattern::CreateJoinRegionPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
@@ -139,48 +177,22 @@ struct NativeBindingCursor::State {
 		const auto &pattern = frame.pattern.get();
 		const auto &children = memo.GetChildGroups(expression);
 		auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
+		if (!pattern.CanMatchRoot(type, children.size())) {
+			return false;
+		}
 		MemoPattern expanded;
 		optional_ptr<const MemoPattern> matched = pattern;
 		if (pattern.join_region) {
-			if (type == LogicalOperatorType::LOGICAL_GET && pattern.allow_scan && children.empty()) {
+			if (type == LogicalOperatorType::LOGICAL_GET) {
 				expanded = MemoPattern::CreateOperatorPattern(type);
-			} else if (type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && children.size() == 2) {
+			} else {
 				auto child = MemoPattern::CreateJoinRegionPattern();
 				child.allow_scan = true;
 				expanded = MemoPattern::CreateOperatorPattern(type, {child, child});
-			} else {
-				return false;
 			}
 			matched = expanded;
 		}
 		if (pattern.filter_region) {
-			bool supported = false;
-			switch (type) {
-			case LogicalOperatorType::LOGICAL_GET:
-			case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
-			case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
-				supported = children.empty();
-				break;
-			case LogicalOperatorType::LOGICAL_PROJECTION:
-			case LogicalOperatorType::LOGICAL_FILTER:
-			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-				supported = children.size() == 1;
-				break;
-			case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-			case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-			case LogicalOperatorType::LOGICAL_EXCEPT:
-			case LogicalOperatorType::LOGICAL_INTERSECT:
-				supported = children.size() == 2;
-				break;
-			case LogicalOperatorType::LOGICAL_UNION:
-				supported = children.size() >= 2;
-				break;
-			default:
-				break;
-			}
-			if (!supported) {
-				return false;
-			}
 			vector<MemoPattern> child_patterns;
 			for (idx_t i = 0; i < children.size(); i++) {
 				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
@@ -192,18 +204,12 @@ struct NativeBindingCursor::State {
 			matched = expanded;
 		}
 		if (pattern.projection_order || pattern.projection_aggregate) {
-			if (children.size() != 1) {
-				return false;
-			}
 			if (type == LogicalOperatorType::LOGICAL_PROJECTION) {
 				auto next = pattern.projection_aggregate ? MemoPattern::CreateProjectionAggregatePattern()
 				                                         : MemoPattern::CreateProjectionOrderPattern();
 				expanded = MemoPattern::CreateOperatorPattern(type, {next});
-			} else if (type == (pattern.projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
-			                                                 : LogicalOperatorType::LOGICAL_ORDER_BY)) {
-				expanded = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
 			} else {
-				return false;
+				expanded = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
 			}
 			matched = expanded;
 		}

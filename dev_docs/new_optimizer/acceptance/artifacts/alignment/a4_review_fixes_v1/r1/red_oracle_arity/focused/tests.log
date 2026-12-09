@@ -1,0 +1,118 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_review_r1]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO frontier preserves complete selected and baseline statistics for parent pricing
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3046
+    [90m3043[0m  auto result = engine.Optimize(root, FrameworkRequest());
+    [90m3044[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3045[0m  REQUIRE(result.best);
+  [31m>[0m [90m3046[0m  REQUIRE(result.best->cost.total == exhaustive);
+    [90m3047[0m  REQUIRE(exhaustive == 4);
+    [90m3048[0m  REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+    [90m3049[0m  auto &frontier = engine.GetOptimizationContext(result.best->children[0]->context).frontier;
+1001.0 == 4.0
+baseline := false
+pruning := false
+only_feasible := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3044
+    [90m3041[0m  provider.seeds = {1, 4};
+    [90m3042[0m  SearchEngine engine(memo, statistics, budget, provider, pruning);
+    [90m3043[0m  auto result = engine.Optimize(root, FrameworkRequest());
+  [31m>[0m [90m3044[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3045[0m  REQUIRE(result.best);
+    [90m3046[0m  REQUIRE(result.best->cost.total == exhaustive);
+    [90m3047[0m  REQUIRE(exhaustive == 4);
+1 == 0
+baseline := false
+pruning := false
+only_feasible := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3046
+    [90m3043[0m  auto result = engine.Optimize(root, FrameworkRequest());
+    [90m3044[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3045[0m  REQUIRE(result.best);
+  [31m>[0m [90m3046[0m  REQUIRE(result.best->cost.total == exhaustive);
+    [90m3047[0m  REQUIRE(exhaustive == 4);
+    [90m3048[0m  REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+    [90m3049[0m  auto &frontier = engine.GetOptimizationContext(result.best->children[0]->context).frontier;
+1001.0 == 4.0
+baseline := false
+pruning := true
+only_feasible := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3044
+    [90m3041[0m  provider.seeds = {1, 4};
+    [90m3042[0m  SearchEngine engine(memo, statistics, budget, provider, pruning);
+    [90m3043[0m  auto result = engine.Optimize(root, FrameworkRequest());
+  [31m>[0m [90m3044[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3045[0m  REQUIRE(result.best);
+    [90m3046[0m  REQUIRE(result.best->cost.total == exhaustive);
+    [90m3047[0m  REQUIRE(exhaustive == 4);
+1 == 0
+baseline := false
+pruning := true
+only_feasible := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3046
+    [90m3043[0m  auto result = engine.Optimize(root, FrameworkRequest());
+    [90m3044[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3045[0m  REQUIRE(result.best);
+  [31m>[0m [90m3046[0m  REQUIRE(result.best->cost.total == exhaustive);
+    [90m3047[0m  REQUIRE(exhaustive == 4);
+    [90m3048[0m  REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+    [90m3049[0m  auto &frontier = engine.GetOptimizationContext(result.best->children[0]->context).frontier;
+1001.0 == 4.0
+baseline := true
+pruning := false
+only_feasible := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3044
+    [90m3041[0m  provider.seeds = {1, 4};
+    [90m3042[0m  SearchEngine engine(memo, statistics, budget, provider, pruning);
+    [90m3043[0m  auto result = engine.Optimize(root, FrameworkRequest());
+  [31m>[0m [90m3044[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3045[0m  REQUIRE(result.best);
+    [90m3046[0m  REQUIRE(result.best->cost.total == exhaustive);
+    [90m3047[0m  REQUIRE(exhaustive == 4);
+1 == 0
+baseline := true
+pruning := false
+only_feasible := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3046
+    [90m3043[0m  auto result = engine.Optimize(root, FrameworkRequest());
+    [90m3044[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3045[0m  REQUIRE(result.best);
+  [31m>[0m [90m3046[0m  REQUIRE(result.best->cost.total == exhaustive);
+    [90m3047[0m  REQUIRE(exhaustive == 4);
+    [90m3048[0m  REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
+    [90m3049[0m  auto &frontier = engine.GetOptimizationContext(result.best->children[0]->context).frontier;
+1001.0 == 4.0
+baseline := true
+pruning := true
+only_feasible := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:3044
+    [90m3041[0m  provider.seeds = {1, 4};
+    [90m3042[0m  SearchEngine engine(memo, statistics, budget, provider, pruning);
+    [90m3043[0m  auto result = engine.Optimize(root, FrameworkRequest());
+  [31m>[0m [90m3044[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m3045[0m  REQUIRE(result.best);
+    [90m3046[0m  REQUIRE(result.best->cost.total == exhaustive);
+    [90m3047[0m  REQUIRE(exhaustive == 4);
+1 == 0
+baseline := true
+pruning := true
+only_feasible := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 8):
+
+[0/1] (0%): CBO frontier preserves complete selected and baseline statistics for parent pricing
+[1/1] (100%): CBO frontier preserves complete selected and baseline statistics for parent pricing took 0.182s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO frontier preserves complete selected and baseline statistics for parent pricing"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO frontier preserves complete selected and baseline statistics for parent pricing"'

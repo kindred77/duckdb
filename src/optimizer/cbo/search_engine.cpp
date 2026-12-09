@@ -145,6 +145,11 @@ bool OptimizationContextKey::operator==(const OptimizationContextKey &other) con
 }
 
 namespace {
+bool SamePlanStatistics(const CostContext &left, const CostContext &right) {
+	return SameStatisticsSnapshot(left.statistics, right.statistics) &&
+	       SameStatisticsSnapshot(left.baseline_statistics, right.baseline_statistics);
+}
+
 bool DominatesMemory(const CostEstimate &left, const CostEstimate &right) {
 	if (left.peak_memory_bytes > right.peak_memory_bytes) {
 		return false;
@@ -262,13 +267,19 @@ struct SearchEngine::State {
 	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum, optional_ptr<NativeRuleSearch> rules,
 	      bool collect_trace)
 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
-	      maximum(maximum), requests(memo),
-	      owned_jobs(rules ? nullptr : make_uniq<MemoSearch>(memo, budget, nullptr, &implementations)),
-	      jobs(rules ? rules->GetMemoSearch() : *owned_jobs), collect_trace(collect_trace) {
-		jobs.SetImplementations(implementations);
+	      maximum(ValidateSession(memo, budget, maximum, rules)), requests(memo),
+	      jobs(memo, budget, rules, &implementations), collect_trace(collect_trace) {
+	}
+
+	static idx_t ValidateSession(const Memo &memo, const SearchBudget &budget, idx_t maximum,
+	                             optional_ptr<NativeRuleSearch> rules) {
 		if (!maximum || maximum > 100000) {
 			throw InvalidInputException("CBO context limit must be between 1 and 100000");
 		}
+		if (rules) {
+			rules->ValidateSession(memo, budget);
+		}
+		return maximum;
 	}
 	Memo &memo;
 	NativeStatisticsProvider &statistics;
@@ -278,7 +289,9 @@ struct SearchEngine::State {
 	bool pruning;
 	idx_t maximum;
 	bool running = false;
+	bool staging = false;
 	bool failed = false;
+	vector<SearchStageResult> stage_results;
 	optional<StatisticsVersion> statistics_version;
 	idx_t implementation_version = 0;
 	idx_t run = 0;
@@ -288,8 +301,7 @@ struct SearchEngine::State {
 	vector<unique_ptr<OptimizationContext>> contexts;
 	unordered_map<idx_t, SearchTaskId> context_tasks;
 	MemoRequestRegistry requests;
-	unique_ptr<MemoSearch> owned_jobs;
-	MemoSearch &jobs;
+	MemoSearch jobs;
 	bool collect_trace;
 	vector<SearchEvent> events;
 	struct RootRequest {
@@ -652,7 +664,8 @@ struct SearchEngine::State {
 
 	bool Dominates(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
 	               bool mandatory) {
-		if (!(left->properties == right->properties) || left->cost.total > right->cost.total ||
+		if (!SamePlanStatistics(*left, *right) || !(left->properties == right->properties) ||
+		    left->cost.total > right->cost.total ||
 		    (left->cost.memory_check_deferred && !right->cost.memory_check_deferred) ||
 		    !DominatesMemory(left->cost, right->cost) ||
 		    (left->cost.memory_is_estimate && !right->cost.memory_is_estimate)) {
@@ -770,7 +783,7 @@ struct SearchEngine::State {
 				if (!reclaimable_children && !incumbent->cost.reclaimable_memory_bytes &&
 				    !incumbent->cost.memory_check_deferred && !lower.memory_check_deferred &&
 				    !lower.reclaimable_memory_bytes && incumbent->properties == properties &&
-				    incumbent->cost.total < lower.total &&
+				    SamePlanStatistics(*incumbent, *plan) && incumbent->cost.total < lower.total &&
 				    incumbent->cost.peak_memory_bytes <= lower.peak_memory_bytes &&
 				    (!incumbent->cost.memory_is_estimate || lower.memory_is_estimate)) {
 					PublishCost(context, plan, lower, true);
@@ -1224,6 +1237,10 @@ SearchEngine::~SearchEngine() = default;
 shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, RequiredProperties required,
                                                             SearchEnvironment environment, SearchStageId stage,
                                                             OptimizationInputs inputs) {
+	if (state->failed || state->running || state->staging) {
+		state->failed = true;
+		throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
+	}
 	try {
 		auto id = state->Begin(group, std::move(required), environment, stage, std::move(inputs));
 		state->running = false;
@@ -1237,6 +1254,11 @@ shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, Requi
 
 SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment,
                                     SearchStageId stage, OptimizationInputs inputs) {
+	return OptimizeStages(group, std::move(required), {stage}, environment, std::move(inputs));
+}
+
+SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties required, SearchEnvironment environment,
+                                         SearchStageId stage, OptimizationInputs inputs) {
 	try {
 		state->jobs.Prepare(stage.index);
 		auto id = state->Begin(group, required, environment, stage, inputs);
@@ -1272,11 +1294,79 @@ SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, 
 	}
 }
 
+SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required,
+                                          const vector<SearchStageId> &stages, SearchEnvironment environment,
+                                          OptimizationInputs inputs) {
+	if (state->failed || state->running || state->staging) {
+		state->failed = true;
+		throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
+	}
+	try {
+		auto sequence = stages;
+		if (sequence.empty()) {
+			throw InvalidInputException("CBO search requires at least one stage");
+		}
+		unordered_set<idx_t> identities;
+		for (auto stage : sequence) {
+			state->budget.RecordMandatoryWork();
+			if (!stage.IsValid() || !identities.insert(stage.index).second) {
+				throw InvalidInputException("CBO search stages require valid unique identities");
+			}
+		}
+		state->staging = true;
+		state->stage_results.clear();
+		shared_ptr<const CostContext> best;
+		for (auto stage : sequence) {
+			auto result = OptimizeStage(group, required, environment, stage, inputs);
+			state->budget.CheckInterrupt();
+			auto statistics_version = state->statistics.GetVersion();
+			auto implementation_version = state->implementations.GetVersion();
+			auto current = [&](const shared_ptr<const CostContext> &plan) {
+				return plan && plan->IsExecutable() && plan->key.statistics == statistics_version &&
+				       plan->key.implementations == implementation_version;
+			};
+			if (!current(best)) {
+				best.reset();
+			}
+			if (result.best) {
+				if (!current(result.best)) {
+					throw InternalException("CBO stage completed with an invalid selection");
+				}
+				if (state->PreferPlan(result.best, best, true)) {
+					best = result.best;
+				}
+			}
+			state->stage_results.push_back({stage, result});
+			if (result.outcome == SearchOutcome::BUDGET_WITH_PLAN ||
+			    result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
+				state->staging = false;
+				return {best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN, std::move(best)};
+			}
+		}
+		state->staging = false;
+		return {best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, std::move(best)};
+	} catch (...) {
+		state->jobs.Clear();
+		state->failed = true;
+		state->running = false;
+		state->staging = false;
+		throw;
+	}
+}
+
+const vector<SearchStageResult> &SearchEngine::GetStageResults() const {
+	return state->stage_results;
+}
+
 const OptimizationContext &SearchEngine::GetOptimizationContext(OptimizationContextId id) const {
 	if (!id.IsValid() || id.index >= state->contexts.size()) {
 		throw InternalException("Optimization context ID does not belong to this search");
 	}
 	return *state->contexts[id.index];
+}
+
+MemoState SearchEngine::GetMemoState(GroupId group) const {
+	return state->jobs.GetState(group);
 }
 
 const vector<SearchEvent> &SearchEngine::GetJobEvents() const {

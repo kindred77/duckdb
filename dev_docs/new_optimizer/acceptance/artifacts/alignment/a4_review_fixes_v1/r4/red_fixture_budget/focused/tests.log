@@ -1,0 +1,79 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_review_r4]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO engine rejects rule services from another memo or budget before work
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2966
+    [90m2963[0m  auto foreign_version = foreign.GetVersion();
+    [90m2964[0m  auto mandatory = budget.GetMandatoryWorkCount();
+    [90m2965[0m  auto foreign_mandatory = foreign_budget.GetMandatoryWorkCount();
+  [31m>[0m [90m2966[0m  CHECK_THROWS_WITH(SearchEngine(memo, statistics, budget, provider, true, 100000, &rules),
+    [90m2967[0m                    Catch::Contains("session"));
+    [90m2968[0m  CHECK(provider.version_reads == 0);
+    [90m2969[0m  CHECK(budget.GetConsumedWork() == 0);
+SearchEngine(memo, statistics, budget, provider, true, 100000, &rules), Catch::Contains("session")
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2966
+    [90m2963[0m  auto foreign_version = foreign.GetVersion();
+    [90m2964[0m  auto mandatory = budget.GetMandatoryWorkCount();
+    [90m2965[0m  auto foreign_mandatory = foreign_budget.GetMandatoryWorkCount();
+  [31m>[0m [90m2966[0m  CHECK_THROWS_WITH(SearchEngine(memo, statistics, budget, provider, true, 100000, &rules),
+    [90m2967[0m                    Catch::Contains("session"));
+    [90m2968[0m  CHECK(provider.version_reads == 0);
+    [90m2969[0m  CHECK(budget.GetConsumedWork() == 0);
+SearchEngine(memo, statistics, budget, provider, true, 100000, &rules), Catch::Contains("session")
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO rule services outlive engines without retaining physical providers
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2929
+    [90m2926[0m  auto reads = first.version_reads;
+    [90m2927[0m  auto triggers = rules.GetRuleTriggers().size();
+    [90m2928[0m  REQUIRE(rules.Explore(root) == SchedulerResult::COMPLETED);
+  [31m>[0m [90m2929[0m  CHECK(first.version_reads == reads);
+    [90m2930[0m  REQUIRE(rules.GetRuleTriggers().size() > triggers);
+    [90m2931[0m  SessionFrameworkProvider next(memo);
+    [90m2932[0m  next.version = 1;
+24 == 23
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2941
+    [90m2938[0m          REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m2939[0m          REQUIRE(result.best->implementation == ImplementationId(2));
+    [90m2940[0m      };
+  [31m>[0m [90m2941[0m      REQUIRE_NOTHROW(run_next());
+    [90m2942[0m      con.Rollback();
+    [90m2943[0m  }
+run_next()
+{"exception_type":"INTERNAL","exception_message":"Cannot replace a Memo physical factory","stack_trace_pointers":"96367912273293;96367912273416;96367912291653;96367889324872;96367923700349;133775450221494;133775455908762;133775456053667;133775456137505;133775456194623;133775456196974;133775456199750;133775183419393;96367916164690;96367916166258;96367916904355;96367918836662;96367918838933;96367918849244;96367918468336;96367918464296;96367918491285;96367918493710;96367918511984;96367918512494;96367918512658;96367891327457;96367891388410;96367891394312;96367891396598;96367891402920;96367891261881;133782934036938;133782934037131;96367891263365"}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2929
+    [90m2926[0m  auto reads = first.version_reads;
+    [90m2927[0m  auto triggers = rules.GetRuleTriggers().size();
+    [90m2928[0m  REQUIRE(rules.Explore(root) == SchedulerResult::COMPLETED);
+  [31m>[0m [90m2929[0m  CHECK(first.version_reads == reads);
+    [90m2930[0m  REQUIRE(rules.GetRuleTriggers().size() > triggers);
+    [90m2931[0m  SessionFrameworkProvider next(memo);
+    [90m2932[0m  next.version = 1;
+1 == 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2941
+    [90m2938[0m          REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m2939[0m          REQUIRE(result.best->implementation == ImplementationId(2));
+    [90m2940[0m      };
+  [31m>[0m [90m2941[0m      REQUIRE_NOTHROW(run_next());
+    [90m2942[0m      con.Rollback();
+    [90m2943[0m  }
+run_next()
+{"exception_type":"INTERNAL","exception_message":"Cannot replace a Memo physical factory","stack_trace_pointers":"96367912273293;96367912273416;96367912291653;96367889324872;96367923700349;133775450221494;133775455908762;133775456053667;133775456137505;133775456194623;133775456196974;133775456199750;133775183419393;96367916164690;96367916166258;96367916904355;96367918836662;96367918838933;96367918849244;96367918468336;96367918464296;96367918491285;96367918493710;96367918511984;96367918512494;96367918512658;96367891327457;96367891388410;96367891394312;96367891396598;96367891402920;96367891261881;133782934036938;133782934037131;96367891263365"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 6):
+
+[0/2] (0%): CBO rule services outlive engines without retaining physical providers
+[1/2] (50%): CBO rule services outlive engines without retaining physical providers took 0.222s
+[2/2] (100%): CBO engine rejects rule services from another memo or budget before work took 0.206s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO engine rejects rule services from another memo or budget before work","cpp:duckdb_tests:CBO rule services outlive engines without retaining physical providers"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO engine rejects rule services from another memo or budget before work","cpp:duckdb_tests:CBO rule services outlive engines without retaining physical providers"'

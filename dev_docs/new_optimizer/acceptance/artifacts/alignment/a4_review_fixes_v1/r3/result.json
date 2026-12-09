@@ -1,0 +1,46 @@
+{
+  "review_finding": "R3",
+  "base_commit": "ce9746c95f3649a9c5a5d74339f5fd653c0c6182",
+  "red": {
+    "passed": 0,
+    "failed": 1,
+    "causes": [
+      "Same expression/rule/new epoch observed twice",
+      "Observer ran before new epoch child closure"
+    ]
+  },
+  "initial_guard_only": {
+    "focused_passed": 1,
+    "cbo_passed": 501,
+    "cbo_failed": 1,
+    "cause": "Full native UNION pipeline accumulated100000 tasks,99606 completed,535816 optional work, revision66"
+  },
+  "root_dispatch_red": {
+    "passed": 1,
+    "failed": 1,
+    "cause": "96 incompatible filter roots exhaust500 work before one projection rule completes"
+  },
+  "final_green": {
+    "build_steps": 20,
+    "focused_passed": 2,
+    "union_passed": 1,
+    "cbo_passed": 503,
+    "cbo_skipped": 0,
+    "cbo_seconds": 113,
+    "source_hashes_unchanged": 66,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "root_predicate_shared_with_binding_cursor": true,
+  "task_limit_and_budget_unchanged": true,
+  "temporary_diagnostics_removed": true,
+  "original_dirty_preserved": true,
+  "remaining_review_findings": [
+    "R1",
+    "R2",
+    "R4",
+    "R5",
+    "R6"
+  ],
+  "a4_complete": false
+}

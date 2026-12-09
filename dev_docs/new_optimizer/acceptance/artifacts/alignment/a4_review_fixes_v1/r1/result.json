@@ -1,0 +1,34 @@
+{
+  "review_finding": "R1",
+  "base_commit": "4d4efdaa3173a74e6106b585861f64cdbc730fda",
+  "red": {
+    "passed": 0,
+    "failed": 1,
+    "generator_cases": 8,
+    "causes": [
+      "Parent winner costs1001 instead of exhaustive4 even with pruning disabled",
+      "Only feasible parent alternative lost"
+    ],
+    "initial_compile_failure": "Oracle API required explicit empty child cost vector; fixed before behavioral RED"
+  },
+  "green": {
+    "build_steps": 6,
+    "focused_passed": 1,
+    "generator_cases": 8,
+    "cbo_passed": 506,
+    "cbo_skipped": 0,
+    "cbo_seconds": 88,
+    "source_hashes_unchanged": 66,
+    "runtime_hashes_unchanged": 7,
+    "thermal_abort": false
+  },
+  "full_current_and_baseline_equality_in_dominance_and_lower_bound": true,
+  "equal_statistics_worse_candidate_dropped": true,
+  "original_dirty_preserved": true,
+  "remaining_review_findings": [
+    "R2",
+    "R5",
+    "R6"
+  ],
+  "a4_complete": false
+}

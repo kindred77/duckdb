@@ -26,6 +26,10 @@ public:
 	}
 
 	NativeSelectedPlan Extract(GroupId root, const CostContext &selected, Binder &binder) {
+		stage = selected.key.stage;
+		if (!stage.IsValid()) {
+			throw InternalException("Native selection has an invalid search stage");
+		}
 		auto binding = Bind(root, selected, 0);
 		Index(binding, selected);
 		NativeSelectedPlan result;
@@ -60,6 +64,7 @@ private:
 	idx_t memo_version;
 	idx_t provider_version;
 	StatisticsVersion statistics_version;
+	SearchStageId stage;
 	idx_t nodes = 0;
 	reference_set_t<const CostContext> active;
 	reference_map_t<const MemoBinding, reference<const CostContext>> selected_nodes;
@@ -89,6 +94,16 @@ private:
 		}
 		if (!plan.IsExecutable() || !plan.properties.Satisfies(plan.key.required, plan.key.environment.topology)) {
 			throw InternalException("Infeasible native selection");
+		}
+		if (plan.key.stage != stage) {
+			throw InternalException("Native selection mixes search stages");
+		}
+		for (auto &statistics : {plan.statistics, plan.baseline_statistics}) {
+			budget.RecordMandatoryWork();
+			if (!(statistics->version == statistics_version) || statistics->group != plan.key.group ||
+			    statistics->bindings != memo.GetOriginalOutputBindings(plan.key.group)) {
+				throw InternalException("Native selection statistics do not match their context");
+			}
 		}
 		auto &recipe = provider.GetRecipe(plan.implementation);
 		if (recipe.expression != plan.expression ||

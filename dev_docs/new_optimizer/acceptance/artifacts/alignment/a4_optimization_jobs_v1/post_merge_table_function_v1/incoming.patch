@@ -1,0 +1,2688 @@
+diff --git a/dev_docs/yihudb_migration/acceptance/storage_s4_filters_readonly_checkpoint.json b/dev_docs/yihudb_migration/acceptance/storage_s4_filters_readonly_checkpoint.json
+new file mode 100644
+index 00000000000..25ffe3e634e
+--- /dev/null
++++ b/dev_docs/yihudb_migration/acceptance/storage_s4_filters_readonly_checkpoint.json
+@@ -0,0 +1,88 @@
++{
++  "checkpoint": "S4 filters, schema validation and read-only lifecycle; S4 remains active",
++  "date": "2026-12-09",
++  "parent_head": "6c403fdf5cafad3bafb9bc7c8ada799cb05ddf64",
++  "sources_sha256": {
++    "extension/rocksdb/catalog/rocks_catalog.cpp": "82282a85e1b7356405d066fe3ddcbff12bc160a79ac0802f2d2af95aa40f49d6",
++    "extension/rocksdb/execution/rocks_scan.cpp": "fd052cbfdd587723a07940b9d737ef62e851e66560e11fbcc11e993ef778b071",
++    "extension/rocksdb/storage/storage_domain.cpp": "e8ca780d9a5ca977bc48d6d9dd9d1026d2304818a0a18ae4bf54ded48efdafd8",
++    "extension/rocksdb/storage/storage_domain_internal.hpp": "5ea6270c7990324eb40119307f2828987b96d74f38ea57bd26da03845c6ec6fa",
++    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "e983e8afb3a594c523862e55712adbe18ae0a9ba1048a2f29a4724df283abf50",
++    "test/rocksdb/test_catalog_scan.cpp": "485f36c076c27cc37297bab98628c792cbcc09af26299fe0a94c9a9122c44f64",
++    "test/sql/rocksdb/readonly.test": "cf9b33e1f124bf1eff43c6d87e9ba4e4f17e82ff1d24bf17e8bc221ef9e2dd2d"
++  },
++  "binaries_sha256": {
++    "build/yihudb-migration-release/duckdb.exe": "2c4167613fd942b62dfd7d149d72c5c3e5b13b0a262c4824f953de5bf3709125",
++    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "3c4f6b9109053fb5af825e5eee40522a58517f6357c8f1e8f6a3ba62088dcfcb",
++    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "5f0fa84151a60f393a1355a67783603ddf22fb30ae85105fb6e035a5714c93bf"
++  },
++  "runs": {
++    "s4-schema-match-red2": {
++      "passed": 0,
++      "failed": 1,
++      "sections_rejected_before_fix": 0,
++      "sections": 4
++    },
++    "s4-schema-match-green": {
++      "passed": 4,
++      "skipped": 0
++    },
++    "s4-filter-red": {
++      "passed": 0,
++      "failed": 1
++    },
++    "s4-filter-types-green": {
++      "passed": 5,
++      "skipped": 0
++    },
++    "s4-lifetime-drop": {
++      "passed": 1,
++      "skipped": 0
++    },
++    "s4-readonly-red": {
++      "passed": 0,
++      "failed": 1
++    },
++    "s4-readonly-green": {
++      "passed": 6,
++      "failed": 1,
++      "reason": "Convenience read-only API tried compacted reader and rejected committed WAL data"
++    },
++    "s4-readonly-wal-green": {
++      "passed": 1,
++      "skipped": 0
++    },
++    "s4-readonly-files-green": {
++      "passed": 0,
++      "failed": 1,
++      "reason": "File image comparison included a competing writable open, which can create diagnostic LOG before failing lock"
++    },
++    "s4-readonly-files-isolated-green": {
++      "passed": 1,
++      "skipped": 0
++    },
++    "s4-readonly-transaction-controls": {
++      "passed": 47,
++      "skipped": 0,
++      "seconds": 15
++    }
++  },
++  "evidence_scope": [
++    "Native filter kernel after complete Base/Delta/statement-overlay merge; optimizer scan filter assertion and actual SQL execution",
++    "BIGINT/VARCHAR/DOUBLE/BOOLEAN with NULL, IN, LIKE, residual predicates and empty first batch versus native storage under default and CBO",
++    "Old snapshot after DROP and name reuse, prepared rebind on new transaction and alias reopen",
++    "Read-only nonempty Base and Delta/WAL reopen; missing directory not created; persistent ID/write/flush rejected",
++    "Exact file-name and content image before versus after isolated read-only open/read/close",
++    "Separate DB native lock exclusion in both directions; lock release permits later writable open"
++  ],
++  "limits": [
++    "Current Windows SSD only",
++    "Read-only holds exclusive native LOCK and requires that existing file be openable by the lock API; independent multiple read-only instances and read-only filesystem mount are not supported",
++    "Native competing writable open may create diagnostic LOG before native LOCK failure",
++    "Context-free catalog scan, extra DDL and database-size reporting remain unsupported",
++    "S4 cancellation/failure/capacity matrix and whole review still active",
++    "SQL DML S5 and compaction/GC/resources/process-crash S6 not implemented; goal remains through S6",
++    "No end-to-end performance, RSS, full-suite or distributed-runtime completion claim"
++  ],
++  "private_run_root": ".superpowers/sdd/storage_s2_s3/runs"
++}
+diff --git a/dev_docs/yihudb_migration/acceptance/storage_s4_native_catalog_checkpoint.json b/dev_docs/yihudb_migration/acceptance/storage_s4_native_catalog_checkpoint.json
+new file mode 100644
+index 00000000000..fd346d2794a
+--- /dev/null
++++ b/dev_docs/yihudb_migration/acceptance/storage_s4_native_catalog_checkpoint.json
+@@ -0,0 +1,200 @@
++{
++  "date": "2026-12-09",
++  "status": "S4_native_SQL_catalog_scan_checkpoint_not_final_acceptance",
++  "validated_parent": "9cac1484027e0fff7a5f18b4e0b5db317c31483a",
++  "build": {
++    "exit_code": 0,
++    "elapsed_seconds": 15.310801000101492
++  },
++  "public_header_build": {
++    "exit_code": 0,
++    "elapsed_seconds": 491.09391340008005
++  },
++  "tests": {
++    "s4-sql-attach-red-v3": {
++      "command": [
++        "E:/software/msys64/ucrt64/bin/python.exe",
++        "build/yihudb-migration-release/test/unittest.py",
++        "--workers",
++        "1",
++        "test/sql/rocksdb/attach.test",
++        "--batch-timeout",
++        "60"
++      ],
++      "exit_code": 1
++    },
++    "s4-native-attach-green": {
++      "command": [
++        "E:/software/msys64/ucrt64/bin/python.exe",
++        "build/yihudb-migration-release/test/unittest.py",
++        "--workers",
++        "1",
++        "test/sql/rocksdb/attach.test",
++        "--batch-timeout",
++        "60"
++      ],
++      "exit_code": 0
++    },
++    "s4-native-ddl-green": {
++      "command": [
++        "E:/software/msys64/ucrt64/bin/python.exe",
++        "build/yihudb-migration-release/test/unittest.py",
++        "--workers",
++        "1",
++        "test/sql/rocksdb/ddl.test",
++        "--batch-timeout",
++        "60"
++      ],
++      "exit_code": 0
++    },
++    "s4-cbo-scan-red": {
++      "command": [
++        "E:/software/msys64/ucrt64/bin/python.exe",
++        "build/yihudb-migration-release/test/unittest.py",
++        "--workers",
++        "1",
++        "[rocks_sql_scan]",
++        "--batch-timeout",
++        "60"
++      ],
++      "exit_code": 1
++    },
++    "s4-cbo-scan-green": {
++      "command": [
++        "E:/software/msys64/ucrt64/bin/python.exe",
++        "build/yihudb-migration-release/test/unittest.py",
++        "--workers",
++        "1",
++        "[rocks_sql_scan]",
++        "test/sql/rocksdb/attach.test",
++        "test/sql/rocksdb/ddl.test",
++        "--batch-timeout",
++        "60"
++      ],
++      "exit_code": 1
++    },
++    "s4-cbo-copy-green": {
++      "command": [
++        "E:/software/msys64/ucrt64/bin/python.exe",
++        "build/yihudb-migration-release/test/unittest.py",
++        "--workers",
++        "1",
++        "[rocks_sql_scan]",
++        "test/sql/rocksdb/attach.test",
++        "test/sql/rocksdb/ddl.test",
++        "--batch-timeout",
++        "60"
++      ],
++      "exit_code": 0
++    },
++    "s4-native-catalog-controls": {
++      "command": [
++        "E:/software/msys64/ucrt64/bin/python.exe",
++        "build/yihudb-migration-release/test/unittest.py",
++        "--workers",
++        "1",
++        "[rocks_sql_scan]",
++        "test/sql/rocksdb/attach.test",
++        "test/sql/rocksdb/ddl.test",
++        "--batch-timeout",
++        "60"
++      ],
++      "exit_code": 0
++    },
++    "s4-native-catalog-combination": {
++      "command": [
++        "E:/software/msys64/ucrt64/bin/python.exe",
++        "build/yihudb-migration-release/test/unittest.py",
++        "--workers",
++        "1",
++        "[rocks_contracts]",
++        "[rocks_dependency]",
++        "[rocks_base]",
++        "[rocks_chunk]",
++        "[rocks_durability]",
++        "[rocks_transaction]",
++        "[rocks_snapshot]",
++        "[rocks_native_transaction]",
++        "[rocks_wal_fault]",
++        "[mysql_wire]",
++        "[mysql_session]",
++        "[mysql_server]",
++        "[mysql_client]",
++        "[mysql_terminal]",
++        "test/sql/transactions/transaction_errors.test",
++        "test/sql/transactions/test_validity_append_rollback.test",
++        "test/parquet/legacy_lz4.test",
++        "test/parquet/test_parquet_reader_compression.test",
++        "test/parquet/lz4_shared_dependency.test",
++        "test/sql/storage/wal/wal_fsync_failure.test",
++        "test/sql/settings/allowed_directories_atomic_update.test",
++        "test/sql/logging/file_system_logging_attach.test",
++        "[rocks_base_admission]",
++        "[rocks_base_parent_sync]",
++        "[rocks_primary_admission]",
++        "[rocks_catalog_names]",
++        "[rocks_zero_projection]",
++        "[rocks_deferred_resources]",
++        "[rocks_sql_scan]",
++        "test/sql/rocksdb/attach.test",
++        "test/sql/rocksdb/ddl.test",
++        "test/sql/table_function/range_named_arguments.test",
++        "test/sql/table_function/test_range_function.test",
++        "test/sql/table_function/duckdb_databases.test",
++        "test/sql/table_function/duckdb_constraints.test",
++        "--batch-timeout",
++        "60"
++      ],
++      "exit_code": 0
++    }
++  },
++  "combination_counts": {
++    "passed": 144,
++    "failed": 0,
++    "skipped": 0
++  },
++  "source_sha256": {
++    "extension/rocksdb/CMakeLists.txt": "c6faffd005295c54c74026aacc620553d88ed1c88a40be15f34540c93335091e",
++    "extension/rocksdb/catalog/rocks_catalog.cpp": "7f91b2bef6d8f8c3bd6479122a509dc8e0a0fd5ba9b241a46f53d68d6cc42315",
++    "extension/rocksdb/execution/rocks_scan.cpp": "34cf3d8ee6c1435464992c227b340725242ea6569cc85089674cee399edd5b30",
++    "extension/rocksdb/include/duckdb/rocksdb/rocks_catalog.hpp": "3e10402cea6073a3c86595a1ea10c12abb42abe1e123b3a969d69541f0723451",
++    "extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp": "ef76308b170a125b0614f6c299fbebcd8e9f23933616c99fc702308f3ff9b513",
++    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "11305324a317392564df57dacb2652f03e06f8d38bf7a77e473026eab3fdb00e",
++    "extension/rocksdb/rocksdb_extension.cpp": "32d4a8da57dab65f4952961ffbd3c730d4e07ab570e7db8436c8cf3afece4256",
++    "extension/rocksdb/storage/storage_domain.cpp": "7d5817e7a13aed532a6fa0ad44042bf9b70c5b6744ef6a894059e1a3c5518aa0",
++    "extension/rocksdb/transaction/rocks_transaction.cpp": "bc0933eb5201dd857933d26d583e62ba78cd057e8bc3a75a6def6b53a4a0e17b",
++    "src/function/table_function.cpp": "b0a925c4e350bcdf492d9cce779c3435e043af5ef0b64c8522acac1be2b163fd",
++    "src/include/duckdb/function/table_function.hpp": "a9ff3efe743cd782f00afaf2c686950330a2a23dcb20715bd53065e894a6fd73",
++    "src/optimizer/cbo/cost_based_optimizer.cpp": "e90bede85ccaab54fe1c5ff07483b08f3559501006b32acd930bc2281c7c6b4e",
++    "test/rocksdb/CMakeLists.txt": "40fb639f2bd4679a61acd2dd81e899efc51fd0ac07be601d8183bd779e083b75",
++    "test/rocksdb/test_catalog_scan.cpp": "553c4e91b26ea004ac28ece1a70313c69646f8f54229b44545e3f2bfc6993bd1",
++    "test/sql/rocksdb/attach.test": "9ccf6c32375f58a620b4ece54b9b129ba3b16ac22b413be653615e0b4d073073",
++    "test/sql/rocksdb/ddl.test": "8163306794d41be032a61aa5c9336546c3ddd8e3949506fe27c0b9d318cecf88"
++  },
++  "binary_sha256": {
++    "build/yihudb-migration-release/duckdb.exe": "04a6853dc69c27787c1fcb4deb19e556977fc969c9013c3995c7e2d1b49ddcbd",
++    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "aee013ef2d4554c95e055f4c2d9745c4eb2864caf0f807a576401c0e21221c74",
++    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "ead6984b3946e4e79532085256c491a3137379328d0a68c7c6860a28ace04586"
++  },
++  "verified": [
++    "ATTACH and native main schema bootstrap",
++    "Persistent native CreateInfo and transactional DDL/rollback",
++    "Explicit primary key/type restrictions and CTAS rejection with native control",
++    "DataChunk fixture writes through same native transaction; SQL INSERT not implemented",
++    "Actual Base+Delta SQL count/sum/filter and parameter-free prepared query",
++    "Old transaction snapshot stable while new transaction sees updated value",
++    "Nonempty detach/reopen and alias change",
++    "Explicit safe bind copy capability admitted to CBO, disabled capability rejected; native table control admitted and executed",
++    "Shared BaseTableFunction behavior copy preserves new properties; no optimizer rule or cost rewrite"
++  ],
++  "limitations": [
++    "S4 remains active: filter pushdown pending (native residual works)",
++    "DROP/DETACH/failure/cancel lifetime matrix and catalog capacity need more evidence",
++    "Read-only native ATTACH open contract pending",
++    "Context-free catalog scan, additional DDL and database size reporting explicitly unsupported",
++    "Unknown statistics remain conservative; no external TSV",
++    "S5 SQL DML pending",
++    "S6 compaction/GC/resource/backpressure/process crash pending",
++    "S7 parallel/performance pending; no full/sanitizer/ABBA or hardware powerloss claim"
++  ]
++}
+diff --git a/dev_docs/yihudb_migration/storage_contracts.md b/dev_docs/yihudb_migration/storage_contracts.md
+index 8605045d983..693473832ff 100644
+--- a/dev_docs/yihudb_migration/storage_contracts.md
++++ b/dev_docs/yihudb_migration/storage_contracts.md
+@@ -78,6 +78,8 @@ H=1使用本地DB/native snapshot和原生任务调度；H>1未来传逻辑ID、
+ 
+ ## 依赖闭包决定
+ 
++本地只读打开合同（2026-12-09）：ATTACH READ_ONLY使用真实Rocks只读恢复，允许读取已提交WAL，不初始化缺失目录/默认schema、不发号、不允许写语句或flush。因Rocks普通只读打开自身不取锁且与写实例共存行为未定义，当前显式持有已有Delta LOCK的原生独占租约，生命周期覆盖DB关闭；同一路径多个独立只读实例并存及完全只读文件系统挂载尚未支持。该租约不进入持久身份或未来节点间协议；不构造第二套事务状态机。
++
+ 固定旧源码RocksDB `dd25101f21944f7edf5a8b83d3879995f53f793e`，不更新fork，不搬其嵌套Git、测试/示例/bench/build。以原CMake库源清单和头include闭包提取，保留完整Apache/GPL/BSD/第三方NOTICE，清单记录每文件原始哈希与本地修改。旧THIRD_PARTY_ROCKS.md的8d2149记录落后于实际源码，不能代替HEAD证据。
+ 
+ DuckDB当前LZ4是命名空间隔离的plain/stream实现，没有HC。本轮复用它给Base与Rocks LZ4使用，不增加第二份LZ4或外部/MD二进制；Rocks的HC编码路径须如实不注册/拒绝，不能用plain冒充HC。默认所需LZ4及格式兼容的解码能力保留，具体适配修改入来源清单并测试。
+diff --git a/dev_docs/yihudb_migration/storage_s4.md b/dev_docs/yihudb_migration/storage_s4.md
+index 47e5f58a02a..3c443ec6a9c 100644
+--- a/dev_docs/yihudb_migration/storage_s4.md
++++ b/dev_docs/yihudb_migration/storage_s4.md
+@@ -10,6 +10,10 @@
+ 
+ ## 复用审计与实施顺序
+ 
++稳定行定位适配审计（2026-12-09）：原生Binder::BindRowIdColumns按GetVirtualColumns返回的真实类型追加虚拟列，不强制BIGINT；现有StorageTransaction::Read(include_targets=true)已经产生同快照的RowIdentity+RowLocation，S1已有两者严格、带版本且无指针的codec。选择一个BLOB rowid作为原生DML载体，新增共享RowTarget组合codec只封装已有两个codec，不以物理ordinal冒充身份、不新增第二套定位索引或SQL计算。RowTarget值类型下沉到storage_contracts公共合同，调用方共用；目标只在投影需要时读取和编码，普通扫描继续不取目标。必须覆盖未知/截断/尾随格式、位置变化与生命周期变化、SQL真实读取/过滤/投影和更新前后身份，S5写入消费同一合同。此BLOB是版本化目标句柄，不承诺与DuckDB原生BIGINT rowid同型；当前布局信息只用于冲突/重定位校验，不等于永久物理地址。
++
++继续审计storage_data.cpp发现已有EncodePrimaryTarget/DecodePrimaryTarget组合codec，格式YHP1，固定90字节加编码PK。实施改为将该既有实现提升为EncodeRowTarget/DecodeRowTarget及共享ROW_TARGET_FIXED_BYTES，删除原私有实现和声明、迁移PK准备批次/写入验证/点查等全部调用方；保留同一YHP1字节格式，不新增组合格式或兼容别名。解码先校验整体边界和位置，再分配身份PK；编码先验证v1身份长度与位置。SQL输出编码的两个临时字符串由同一StorageReservation在编码前按最大目标长度双倍加256字节预留，向量最终载荷仍由原生BufferAllocator计费，不把大PK临时复制藏在宿主预算之外。
++
+ 已检索StorageExtension、Catalog/SchemaCatalogEntry/TableCatalogEntry、CatalogSet、DuckCatalog/DuckTransactionManager、TableFilterState/ColumnSegment::FilterSelection、CreateTableInfo二进制序列化、Identifier/identifier_tree_t、DataChunk及COLUMN_IDENTIFIER_EMPTY等原生API，以及S3 StorageSnapshot/Transaction/ReadData。
+ 
+ 1. 先扩展S3供数的零列投影：复用同一生命周期流处理Base、Delta、DELETE及事务overlay，原生DataChunk::SetChildCardinality表达逻辑行数；不从rowset物理行数直接返回COUNT答案。检索确认DataChunk支持零列与显式cardinality，现有ReadData仅多了一项拒绝空投影的限制。覆盖Base/Delta、删除、旧快照、pending/finished overlay及空范围，计数证明读取生命周期而非用户值列。
+@@ -20,6 +24,40 @@
+ 
+ ## 当前状态
+ 
++本阶段整体审查候选（2026-12-09）：`s4-whole-candidate`60项通过、0跳过、15秒，覆盖共享合同、事务/快照/native WAL、名称、catalog/capacity/lifetime及attach/ddl/scan/readonly四个SQL文件。准备S4一次完整独立审查；未收到并处理审查结论前不勾选阶段完成，不开始以S5能力替代S4证据。
++
++2026-12-09稳定目标：`s4-row-target-red`2项失败，分别为共享codec未实现和SQL找不到rowid；现复用上移后的YHP1 codec，SQL虚拟rowid为BLOB，GetRowIdColumns继承原生单列合同并由Binder按实际BLOB类型消费。source只在请求该列时取同一生命周期流的targets；编码前严格宿主scratch预留，过滤在完整输出上执行。`s4-row-target-green`组合codec通过、SQL测试失败（测试以GetValue<string>把BLOB转换成转义文本，解码失败），改用StringValue::Get读取原始字节；`s4-row-target-bytes-green`2项通过。补YHP1精确头/尺寸、位置变化、未知版本/截断/尾随/溢出长度、非空Base/Delta、更新身份不变、重开后删除重插身份改变且真实count5/sum127，最终`s4-row-target-controls`12项通过、0跳过。此删除/插入fixture仍通过同Native事务的DataChunk接口，未冒称SQL DML完成。
++
++接下来的组合依据：本次将PK目标编码从storage_data私有实现提升至共享合同，准备批次、点查、写验证和SQL虚拟列均消费同一实现。12项合同/SQL验证不能覆盖已有提交/WAL/UNKNOWN和元数据预算/冲突；上一47项在codec迁移前，需一次合同、事务、快照、native manager、名称及S4 SQL/capacity/lifetime组合。无其他产品改动时不复跑协议/CLI/全库SQL或性能测试；组合稳定后做本阶段一次完整独立审查，再按证据处理必要问题，S4仍不提前勾选。
++
++2026-12-09取消/容量补证：源回调先输出实际5行，再通过原生Interrupt中断下一次scan；销毁scan/bind后原输出仍可读取，销毁输出后宿主计费回到基线，清除中断并rollback后SQL可继续。四类型真实SQL CAST失败后同会话仍可查询。16MB宿主预算下ATTACH在创建目录前OOM且计费回到原值；64MB下实际保留原生绑定计划达到有界准入，清理后全部释放；DETACH保留plan owner/entry/DB锁，增大预算后的重开仍被旧owner锁拒绝，释放plan后weak entry失效、宿主计费回原值、重开成功。当前4MiB租约组的容量效率仍是可优化边界，不声称精确RSS或无限计划容量。
++
++容量初始假设经证据修正：`s4-capacity-cancel`2项通过、1项失败，误认为64个PREPARE会固定物理计划；`s4-capacity-diagnostic`证明always_require_rebind=true、physical_plan=false、64个语句前后宿主计费均20MiB，根因是现有Optimizer::RequireRebindOfDataDependentPrepares。测试现分别验证默认PREPARE重绑定语义和真实保留原生绑定计划的资源合同，不改优化器或关闭其功能来凑容量反例。`s4-capacity-retained`、`s4-capacity-detach`各1项通过。新增scan.test及未知非空目录SQL无修改对照、schema/table IF NOT EXISTS/冲突补证后，`s4-boundaries-green`9通过、1测试输出分隔格式失败；改为sqllogictest逐值换行后仅`scan.test`定向1通过。没有一次10项全绿的虚构记录。S4仍需稳定行定位虚拟列及最终整体审查，普通DML和维护继续S5/S6。
++
++2026-12-09只读与生命周期：原生旧事务跨DROP/同名重建仍读旧表，提交后预编译语句重新绑定新对象，DETACH后换别名重开读新值，`s4-lifetime-drop`1项通过。只读SQL先RED（不存在的目录被成功创建），现在StorageOptions.read_only由ATTACH传入；缺失目录/main拒绝初始化，真实OpenForReadOnly读取Base及仍在WAL中的Delta，低层写语句/ID发号/flush拒绝。普通只读column-family入口避免便捷接口误走完全压实reader；初次普通SQL重开遇到的WAL错误保留于`s4-readonly-green`，修正入口后`s4-readonly-wal-green`1项通过。无需修改vendor或绕过真实I/O错误。
++
++只读持有现有Delta LOCK的原生独占租约，先排斥写实例，DB销毁后才释放；失败路径RAII释放。当前同一路径不支持多个独立只读实例并存，需要现有LOCK可被原生锁API打开，不声称只读文件系统挂载支持。`s4-readonly-files-isolated-green`1项通过：非空Base/Delta读3行sum60、零引擎写尝试、内部写接口拒绝、目录未创建、打开/读取/关闭前后所有文件名与字节一致、RW→RO与RO→RW竞争都明确报锁冲突、释放后可写重开。首次文件对照混入竞争写实例的失败打开（Rocks在取锁前可创建诊断LOG），已分离只读无写证据与写竞争证据，未将其算只读写盘或隐藏原始失败；新测试的异常断言按当前ExceptionMatches公共设施修正后编译。
++
++本批验证范围依据：read_only默认false，但修改了DomainCore的打开/Write/Allocate及BeginStatement公共入口，影响事务和恢复核心。只读SQL或单个文件对照不能证明旧写入/WAL/UNKNOWN/元数据冲突路径未变；选择已有rocks_transaction、rocks_snapshot、rocks_native_transaction、rocks_catalog_names和S4 catalog/SQL代表做一次定向组合。上一144项源身份在这些变化之前，不能代替本批；不重复协议/CLI/全库SQL、性能ABBA或sanitizer，待这批证据后仅按新增问题补测。
++
++2026-12-09过滤下推：`s4-filter-red`先在原生优化后scan能力断言失败；现在GlobalTableFunctionState初始化原生TableFilterState，在Base/Delta及事务overlay合并后复用ColumnSegment::FilterSelection与DataChunk::Slice，不另建谓词解释器。单列过滤按原生ProjectionIndex消费，过滤专用列保留供数、由上层投影删除；多列optional pruning hint不作剪枝，其必需残余表达式由DuckDB执行，GetStatistics仍未知，不按陈旧Base范围丢弃更新。`s4-filter-types-green`5项通过、0跳过，覆盖默认/CBO、四类型/NULL/IN/LIKE/复合残余、重复投影、更新值越界、空结果及首2048行全被过滤而后续Delta仍有数据；以原生存储SQL双向EXCEPT ALL作对照。S4仍待完整生命周期、取消/失败、容量及只读打开合同验收。
++
++2026-12-09一致性补强：持久SQL CreateTableInfo与物理StorageTableDefinition在同一事务视图中交叉校验列数、列ID、类型、可空性及主键位置，复用既有Definition转换和entry预算，不新增类型解释通路。四种不一致负例在修复前均被错误接受，修复后查询及DETACH/重开查询均明确拒绝；`s4-schema-match-green`共4项通过、0跳过，含SQL/CBO、attach和DDL相邻控制。首次Catch SECTION共用路径导致后续section重复建表，已改为独立路径；有效RED为`s4-schema-match-red2`的四个查询未报错反例。S4仍未关闭。
++
++上一检查点代码已提交e5c2c96caad并推送；合并优化器主线至81e144d7eae后构建成功，`s4-native-cbo-merge-green`3项通过、0跳过。144项组合证据仍对应合并前源码，不追溯改写其身份。
++
++最新检查点：原生SQL catalog/DDL/扫描与CBO接线当前Windows组合144项通过、0跳过，见[验收清单](acceptance/storage_s4_native_catalog_checkpoint.json)。ATTACH、建表、事务rollback、重复名/类型/PK/CTAS限制、非空Base+Delta聚合/过滤、旧事务/新事务及PREPARE、DETACH后重开均已覆盖；SQL fixture写入通过同Native事务的DataChunk入口，不是已接通SQL INSERT。复制声明正/负控制与原生表CBO对照均通过，普通表达式和过滤/聚合由DuckDB执行，零列计数仍扫描实际生命周期。S4尚未关闭：过滤目前走原生残余表达式、尚未下推；DROP/DETACH/失败/取消的生命周期矩阵及容量边界需补；只读ATTACH底层打开合同尚待处理；普通SQL DML、维护/GC/资源稳态/真实进程崩溃分别属于S5/S6。
++
++当前资源口径：Native entry缓存按事务持有有界不可变对象，计划可保留entry/schema/AttachedDatabase及同一预算租约，缓存释放不提前返还计划占用；不是全局永久缓存。预算默认每组最多4MiB、解码成本保守估算，序列化scratch及数据向量走BufferAllocator，不能冒称精确RSS。大量prepared statement或一次触及大量catalog对象的容量/预留效率仍纳入活跃资源审计，不把有限规模绿色结果当无限容量保证。上下文外catalog扫描、额外DDL类型和数据库大小报告当前明确拒绝，不伪造成功/数值；GetStatistics缺失走未知统计，不依赖外部文件。
++
++原生SQL接入实施中：ATTACH→main schema→显式PK建表→DETACH/别名重开已由`s4-sql-attach-red-v3`转为`s4-native-attach-green` 1项通过。非空SQL测试通过Base/Delta计数、聚合、过滤及PREPARE跨事务读取新值/旧事务保持旧值；DDL事务rollback、重复名称、无PK/不支持类型/CTAS拒绝及原生CTAS对照已通过。SQL测试仍待完整组合/生命周期/过滤下推及只读模式验收，S4不关闭。首次新增测试使用旧QueryResult API及Catch三元语法导致编译失败，改为当前Complete/Collection接口后取得有效执行；DDL一处regex未覆盖整条消息已修正，仅重跑该SQL文件通过，不把测试格式错误算产品缺陷。
++
++CBO接线已取得行为RED：`s4-cbo-scan-red`在ShouldOptimize断言失败。审计CanOptimize、TableScanFunction/TableFunctionMultiFileWrapper、FunctionData::Copy、BaseTableFunction复制/相等机制，确认只有既有seq/multifile来源获准，Rocks已有不可变绑定/完整owner复制却无能力声明。为此在既有BaseTableFunction增加默认false的`supports_bind_data_copy`，相等比较消费该属性，Rocks单处注册true，CBO现有准入门机械消费；保留原seq/multifile合同，无查询名/后端名分支、不改候选/成本/规则或另建规划路径。验收要求ShouldOptimize=true且SQL实际执行，另覆盖显式未声明的拒绝和原生扫描对照，不以开CBO设置但实际回旧入口算通过。该公共头影响实际ABI，构建全部相关shell/动态扩展/两个迁移bundle及本地repository，使用-j8/link2；这不是启动全库full的理由。当前尚待编译/转绿。
++
++上述CBO检查点已转绿：公共头实际依赖闭包已重编；第一次声明后仍失败，定位到BoundTableFunction构造器手工逐项复制行为字段，漏传新能力。现改为直接复制既有BaseTableFunction行为基类，保留独立的声明/调用参数处理，删除约50行易漂移赋值。`s4-cbo-copy-green` 3项通过；补显式禁用声明的负控制、原生表准入/实际执行、GetTable元数据回调及非空DETACH/重开后，`s4-native-catalog-controls` 3项通过。Schema/Table共享有界entry租约；类型/父schema不匹配明确拒绝，加载失败返还未发布的额度；建表输入转换也先预留有界元数据scratch，序列化视图在复制前由事务准入。尚未宣称完整S4完成。
++
++组合回归启动依据：本次BaseTableFunction布局和公共绑定构造器影响所有表函数，影响面超过存储领域10%；3项新SQL/CBO测试无法覆盖原有协议、parquet多文件、原生range命名参数和事务错误边界。复用S3原128项组合范围，加入本次名称索引/严格准入/零投影/SQL测试及原生range、系统catalog代表。旧S3证据对应旧结构和构造器，不能证明本次ABI与回调复制；此批源码已定向稳定，以一次组合验证去重，不执行全库SQL full、性能ABBA或sanitizer。仅失败项或产品实变才补对应回归，不机械反复全领域长跑。
++
+ 步骤2实施细化：扩展StorageSnapshot/StorageTransaction的`CatalogName(parent, Identifier)`与`CatalogObjects(parent)`，事务增加`AllocateObjectId()`和`SetCatalogName(parent, Identifier, optional<ObjectId>)`。parent=0表示catalog根的schema名称空间，其余parent为schema对象ID；新对象复用已有持久O号段发号，表继续使用CreateTable返回ID。CATALOG域增加`N + parent(u64) + ASCII折叠名称`键，值为现有Number编码的对象ID；原始名称由同批对象记录（后续原生CreateInfo）保存。索引和对象记录经同一MetadataChanges/PreparedWriteBatch/WAL发布，schema_changed复用已有DDL冲突门。未完成语句不对公开读取可见；内部设置检查pending/finished/同snapshot并拒绝重复名指向不同对象和缺失目标记录。枚举使用父范围内native iterator与有序finished overlay流式合并，不加载全库或完整payload。名称预算在编码/复制前检查，ID枚举容量有界；公开枚举继承现有Tables的值返回边界，S6继续验证实际RSS，不能宣称无限catalog容量。
+ 
+ 测试先RED：同语句隐藏/完成后可见、重复名/父隔离、ASCII与UTF-8语义、名字/记录同批重开、旧快照DROP、并发DDL冲突、rollback、发号重开不重复及预算拒绝；复用test_domain_metadata.cpp和既有runner。文件范围为storage_domain.hpp/cpp、storage_domain_internal.hpp、prepared_batch.hpp及新storage/catalog_names.hpp；后者只处理名称键/lookup/枚举，避免继续堆大domain头，不新增DB/CF或格式兼容层。
+@@ -29,3 +67,7 @@
+ 步骤2已完成内部接口检查点：3项新用例先RED（接口未实现），接通后39项名称/元数据/事务/快照/native facade/WAL/零投影相邻控制通过。后续测试补强未改产品代码：新增100个名称/2KiB枚举预算反例，范围枚举明确拒绝，单点和根范围枚举仍可用且计费回到基线；真实WAL append前失败/耐久Sync后报错的重开证明名称和对象记录同批不存在或同批存在。最终6项名称与WAL测试通过。见[检查点](acceptance/storage_s4_catalog_names.json)。
+ 
+ 下一步为步骤3原生catalog/Schema/Table owner与StorageExtension注册，补SQL attach/ddl/scan RED。尚未宣称SQL catalog或ATTACH可用。复用既有Catch bundle和runner，不迁旧数据、工具，不执行full/sanitizer。H=1使用本地版本/范围；未来H>1可序列化相同ID、snapshot及范围，当前不把owner指针用作节点间合同，不宣称分布式运行验收。
++
++步骤3初始真实SQL RED：新增`test/sql/rocksdb/attach.test`，加载rocksdb后ATTACH失败于`Unrecognized storage type "rocksdb"`（`s4-sql-attach-red-v3`，0通过/1失败/0跳过），现已转绿。先前一次sqllogictest指令缺空行、一次require因本地repository未部署而跳过，均不算行为RED。复用原生`duckdb_local_extension_repo`目标部署本地构建产物后取得上述失败；SQL阶段后续构建应包含rocksdb_loadable_extension并更新repository，不能用旧动态库或require跳过冒充通过。
++
++原生生命周期进一步审计：AttachedDatabase已有enable_shared_from_this，MetaTransaction/Transaction::Get可提供同catalog的RocksTransaction；CatalogEntryRetriever与CatalogEntryLookup仅返回optional_ptr/回调，没有对象共享owner可直接复用。CatalogSet的Duck事务硬转换仍不适用。实施选择为事务范围内有界不可变entry缓存、scan/plan bind持有entry及其schema/AttachedDatabase owner，提交释放缓存但保留plan引用所需租约；不使用永久全局entry cache。GetCatalogVersion须使用同一事务descriptor，扫描在执行时取当前事务视图，不能把prepare时的数据快照永久固化。初始化main通过现有存储事务与原生CreateSchemaInfo持久化，不在server注册内存表。重开别名变化仅改运行时catalog qualification，不改逻辑对象ID。序列化优先原生BinarySerializer及有界非拥有MemoryStream/BufferAllocator；接收序列化视图时须在复制到私有字符串前检查剩余事务容量，避免重新引入I3同类先分配后准入问题。上述对象/SQL实现与验收仍待完成。
+diff --git "a/dev_docs/yihudb_migration/\344\270\273\350\267\237\350\270\252\346\226\207\346\241\243.md" "b/dev_docs/yihudb_migration/\344\270\273\350\267\237\350\270\252\346\226\207\346\241\243.md"
+index 9274ea11164..7bb95a42ced 100644
+--- "a/dev_docs/yihudb_migration/\344\270\273\350\267\237\350\270\252\346\226\207\346\241\243.md"
++++ "b/dev_docs/yihudb_migration/\344\270\273\350\267\237\350\270\252\346\226\207\346\241\243.md"
+@@ -4,7 +4,9 @@
+ 
+ ## 已确认范围
+ 
+-S4当前检查点（2026-12-09）：[原生catalog/扫描接入](storage_s4.md)已完成零列生命周期扫描及内部持久名称索引/共享发号。前者46项相邻回归通过；后者3项RED→GREEN、39项相邻控制通过，补强容量/真实WAL同批恢复后6项通过，见[名称索引证据](acceptance/storage_s4_catalog_names.json)。下一步接原生catalog对象与SQL注册；ATTACH尚未可用，S4不勾选；S5、S6仍待实施，目标保持至S6。
++S4最新补强（2026-12-09）：SQL/物理表结构交叉校验、原生过滤下推、只读真实打开及旧快照跨DROP/同名重建已落地。默认/CBO四类型过滤对照、空首批继续扫描、非空只读文件内容不变和双向原生锁竞争均有定向证据；本批事务/快照/WAL/catalog组合47项通过、0跳过。见[过滤/只读检查点](acceptance/storage_s4_filters_readonly_checkpoint.json)。旧144项保留原源码身份；S4仍待取消/失败/容量矩阵与最终整体审查，之后继续S5普通DML/upsert和S6维护/GC/资源/真实进程崩溃，目标未缩小。
++
++S4当前检查点（2026-12-09）：已接通原生catalog、ATTACH、显式PK建表与事务DDL、Base/Delta真实扫描及DuckDB表达式/聚合。零列生命周期、名称索引/共享发号继续复用；CBO新增通用绑定复制声明并修复公共行为复制遗漏，准入正/负控制及实际SQL执行通过。当前Windows组合144项通过、0跳过，见[检查点](acceptance/storage_s4_native_catalog_checkpoint.json)。S4仍待过滤下推、完整生命周期和资源边界验证，只读打开合同仍活跃；SQL DML尚未接通，继续S5/S6，不将检查点当整个阶段完成。
+ 
+ 1. 迁移并重构program/dbclient、dbserver，保留MySQL线协议，后端使用当前DuckDB。
+ 2. replxx、indicators提取源码至third_party，不维护嵌套Git仓库；迁入RocksDB实际依赖闭包。
+diff --git a/extension/rocksdb/CMakeLists.txt b/extension/rocksdb/CMakeLists.txt
+index 559d4f26aad..219b08a8b62 100644
+--- a/extension/rocksdb/CMakeLists.txt
++++ b/extension/rocksdb/CMakeLists.txt
+@@ -9,7 +9,8 @@ target_include_directories(rocks_storage_contracts PUBLIC include)
+ target_compile_features(rocks_storage_contracts PUBLIC cxx_std_20)
+ set_target_properties(rocks_storage_contracts PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ add_library(rocks_storage_runtime STATIC storage/base_codec.cpp io/base_file.cpp io/native_environment.cpp storage/delta_store.cpp
+-  storage/storage_domain.cpp storage/storage_data.cpp transaction/rocks_transaction.cpp transaction/rocks_transaction_manager.cpp)
++  storage/storage_domain.cpp storage/storage_data.cpp transaction/rocks_transaction.cpp transaction/rocks_transaction_manager.cpp
++  catalog/rocks_catalog.cpp execution/rocks_scan.cpp)
+ target_include_directories(rocks_storage_runtime PUBLIC include PRIVATE
+   ${_DUCKDB_PROJECT_SRC_DIR}/third_party/lz4 ${_DUCKDB_PROJECT_SRC_DIR}/third_party/mbedtls/include
+   ${_DUCKDB_PROJECT_SRC_DIR}/third_party/rocksdb)
+diff --git a/extension/rocksdb/catalog/rocks_catalog.cpp b/extension/rocksdb/catalog/rocks_catalog.cpp
+new file mode 100644
+index 00000000000..f512c40a560
+--- /dev/null
++++ b/extension/rocksdb/catalog/rocks_catalog.cpp
+@@ -0,0 +1,460 @@
++#include "duckdb/rocksdb/rocks_catalog.hpp"
++#include "duckdb/rocksdb/rocks_transaction_manager.hpp"
++#include "../storage/storage_reservation.hpp"
++#include "duckdb/common/serializer/binary_serializer.hpp"
++#include "duckdb/common/serializer/binary_deserializer.hpp"
++#include "duckdb/common/serializer/memory_stream.hpp"
++#include "duckdb/main/attached_database.hpp"
++#include "duckdb/main/client_context.hpp"
++#include "duckdb/parser/parsed_data/create_schema_info.hpp"
++#include "duckdb/parser/parsed_data/create_table_info.hpp"
++#include "duckdb/parser/parsed_data/attach_info.hpp"
++#include "duckdb/parser/parsed_data/drop_info.hpp"
++#include "duckdb/parser/constraints/unique_constraint.hpp"
++#include "duckdb/parser/constraints/not_null_constraint.hpp"
++#include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
++#include "duckdb/storage/storage_extension.hpp"
++#include "duckdb/storage/database_size.hpp"
++#include "duckdb/storage/table_storage_info.hpp"
++
++namespace duckdb {
++namespace rocks_storage {
++namespace {
++[[noreturn]] void Unsupported(const char *operation) {
++	throw NotImplementedException("Rocks storage does not support %s", operation);
++}
++
++RocksTransaction &NativeTransaction(CatalogTransaction transaction) {
++	if (!transaction.transaction) {
++		Unsupported("catalog access without a client transaction");
++	}
++	return transaction.transaction->Cast<RocksTransaction>();
++}
++
++void StoreInfo(StorageTransaction &transaction, BufferManager &manager, idx_t limit, ObjectId object,
++               const CreateInfo &info) {
++	auto buffer = manager.GetBufferAllocator().Allocate(limit);
++	MemoryStream stream(buffer.get(), limit);
++	BinarySerializer::Serialize(info, stream);
++	transaction.SetCatalogRecordBytes(
++	    object, std::string_view(reinterpret_cast<const char *>(buffer.get()), stream.GetPosition()));
++}
++
++unique_ptr<CreateInfo> LoadInfo(RocksTransaction &transaction, ObjectId object) {
++	auto record = transaction.Storage().CatalogRecord(object);
++	if (!record) {
++		throw IOException("Rocks catalog object record is missing");
++	}
++	auto budget = transaction.EntryBudget();
++	if (record->size() > (budget->bytes - MinValue<idx_t>(budget->bytes, budget->used)) / 16) {
++		throw OutOfMemoryException("Rocks decoded catalog entry exceeds metadata budget");
++	}
++	budget->Take(record->size() * 16);
++	budget->Take(1024);
++	MemoryStream stream(reinterpret_cast<data_ptr_t>(record->data()), record->size());
++	auto result = BinaryDeserializer::Deserialize<CreateInfo>(stream);
++	if (stream.GetPosition() != record->size()) {
++		throw IOException("Rocks catalog object has trailing bytes");
++	}
++	return result;
++}
++
++StorageTableDefinition Definition(CreateTableInfo &info, StorageReservation &scratch) {
++	if (info.query || !info.options.empty() || !info.partition_keys.empty() || !info.sort_keys.empty()) {
++		Unsupported("CTAS, table options, partition keys or sort keys");
++	}
++	const auto count = info.columns.PhysicalColumnCount();
++	if (count >= UINT32_MAX ||
++	    count > (scratch.bytes - MinValue<idx_t>(scratch.bytes, 1024)) / (sizeof(StorageColumn) * 2)) {
++		throw OutOfMemoryException("Rocks schema conversion exceeds metadata budget");
++	}
++	scratch.Take(1024 + count * sizeof(StorageColumn) * 2);
++	StorageTableDefinition result;
++	result.columns.reserve(count);
++	result.primary_key_column = 0;
++	for (const auto &column : info.columns.Logical()) {
++		if (column.Generated()) {
++			Unsupported("generated columns");
++		}
++		result.columns.push_back({uint32_t(result.columns.size() + 1), column.Type(), true});
++	}
++	for (const auto &constraint : info.constraints) {
++		if (constraint->type == ConstraintType::NOT_NULL) {
++			const auto index = constraint->Cast<NotNullConstraint>().index.index;
++			result.columns.at(index).nullable = false;
++		} else if (constraint->type == ConstraintType::UNIQUE) {
++			const auto &unique = constraint->Cast<UniqueConstraint>();
++			const auto indexes = unique.GetLogicalIndexes(info.columns);
++			if (!unique.IsPrimaryKey() || unique.IsDeferred() || indexes.size() != 1 || result.primary_key_column) {
++				Unsupported("constraints other than one explicit non-deferred single-column primary key");
++			}
++			result.primary_key_column = uint32_t(indexes[0].index + 1);
++			result.columns.at(indexes[0].index).nullable = false;
++		} else {
++			Unsupported("this table constraint");
++		}
++	}
++	if (!result.primary_key_column) {
++		throw InvalidInputException("Rocks table requires an explicit single-column primary key");
++	}
++	return result;
++}
++} // namespace
++
++RocksCatalog::RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path)
++    : Catalog(db), domain(std::move(domain)), path(std::move(path)) {
++}
++void RocksCatalog::Initialize(bool) {
++	auto snapshot = domain->CaptureSnapshot();
++	if (snapshot->CatalogName(0, Identifier::DefaultSchema())) {
++		return;
++	}
++	if (snapshot->Descriptor().commit_version != 0) {
++		throw IOException("Rocks catalog default schema is missing");
++	}
++	if (domain->Options().read_only) {
++		throw IOException("Read-only Rocks catalog default schema is missing");
++	}
++	auto transaction = domain->Begin();
++	transaction->BeginStatement();
++	const auto object = transaction->AllocateObjectId();
++	CreateSchemaInfo info;
++	info.SetQualifiedName(QualifiedName(GetName(), Identifier::DefaultSchema(), Identifier()));
++	info.internal = true;
++	StoreInfo(*transaction, BufferManager::GetBufferManager(db), domain->Options().max_metadata_bytes, object, info);
++	transaction->SetCatalogName(0, Identifier::DefaultSchema(), object);
++	transaction->FinishStatement();
++	auto prepared = transaction->PrepareCommit();
++	const auto outcome = transaction->Commit(*prepared);
++	if (outcome.state != CommitState::COMMITTED) {
++		throw IOException("Rocks catalog initialization did not commit; transaction %llu", outcome.transaction_id);
++	}
++}
++string RocksCatalog::GetCatalogType() {
++	return "rocksdb";
++}
++RocksTransaction &RocksCatalog::TransactionFor(ClientContext &context) {
++	return Transaction::Get(context, *this).Cast<RocksTransaction>();
++}
++optional_idx RocksCatalog::GetCatalogVersion(ClientContext &context) {
++	auto &storage = TransactionFor(context).Storage();
++	return storage.HasCatalogChanges() ? optional_idx() : optional_idx(storage.Descriptor().schema_version);
++}
++namespace {
++template <class ENTRY, class FACTORY>
++shared_ptr<ENTRY> LoadEntry(RocksTransaction &transaction, ObjectId object, CatalogType type, FACTORY create) {
++	if (auto entry = transaction.CachedEntry(object)) {
++		if (entry->type != type) {
++			throw IOException("Rocks cached catalog entry has an incorrect type");
++		}
++		return shared_ptr_cast<CatalogEntry, ENTRY>(entry);
++	}
++	auto budget = transaction.EntryBudget();
++	const auto before = budget->used;
++	try {
++		auto info = LoadInfo(transaction, object);
++		if (info->type != type) {
++			throw IOException("Rocks catalog object record has an incorrect type");
++		}
++		auto entry = create(*info, budget);
++		transaction.CacheEntry(entry);
++		return entry;
++	} catch (...) {
++		budget->used = before;
++		throw;
++	}
++}
++} // namespace
++shared_ptr<RocksSchemaEntry> RocksCatalog::Schema(RocksTransaction &transaction, ObjectId object) {
++	return LoadEntry<RocksSchemaEntry>(
++	    transaction, object, CatalogType::SCHEMA_ENTRY, [&](CreateInfo &info, shared_ptr<StorageReservation> budget) {
++		    return make_shared_ptr<RocksSchemaEntry>(*this, object, info.Cast<CreateSchemaInfo>(), std::move(budget));
++	    });
++}
++shared_ptr<RocksTableEntry> RocksCatalog::Table(RocksTransaction &transaction,
++                                                const shared_ptr<RocksSchemaEntry> &schema, ObjectId object) {
++	auto entry = LoadEntry<RocksTableEntry>(
++	    transaction, object, CatalogType::TABLE_ENTRY, [&](CreateInfo &info, shared_ptr<StorageReservation> budget) {
++		    if (info.GetQualifiedName().Schema() != schema->name) {
++			    throw IOException("Rocks table record does not match its schema");
++		    }
++		    const auto physical = transaction.Storage().Table(object);
++		    const auto before = budget->used;
++		    const auto expected = Definition(info.Cast<CreateTableInfo>(), *budget);
++		    const auto &actual = physical.definition;
++		    if (expected.columns.size() != actual.columns.size() ||
++		        expected.primary_key_column != actual.primary_key_column) {
++			    throw IOException("Rocks table definition does not match physical storage");
++		    }
++		    for (idx_t i = 0; i < expected.columns.size(); ++i) {
++			    const auto &column = expected.columns[i];
++			    const auto &stored = actual.columns[i];
++			    if (column.column_id != stored.column_id || column.type != stored.type ||
++			        column.nullable != stored.nullable) {
++				    throw IOException("Rocks table definition does not match physical storage");
++			    }
++		    }
++		    budget->used = before;
++		    return make_shared_ptr<RocksTableEntry>(*this, schema, object, info.Cast<CreateTableInfo>(),
++		                                            std::move(budget));
++	    });
++	if (entry->ParentSchema().oid != schema->oid) {
++		throw IOException("Rocks table entry belongs to a different schema");
++	}
++	return entry;
++}
++optional_ptr<SchemaCatalogEntry> RocksCatalog::LookupSchema(CatalogTransaction transaction,
++                                                            const EntryLookupInfo &lookup,
++                                                            OnEntryNotFound if_not_found) {
++	if (lookup.GetAtClause()) {
++		Unsupported("time travel");
++	}
++	auto &native = NativeTransaction(transaction);
++	auto object = native.Storage().CatalogName(0, lookup.GetEntryIdentifier());
++	if (!object) {
++		if (if_not_found == OnEntryNotFound::THROW_EXCEPTION) {
++			throw CatalogException::MissingEntry(lookup, "");
++		}
++		return nullptr;
++	}
++	return Schema(native, *object).get();
++}
++optional_ptr<CatalogEntry> RocksCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
++	if (info.IsNested() || !info.options.empty()) {
++		Unsupported("nested schemas or schema options");
++	}
++	auto &native = NativeTransaction(transaction);
++	if (auto object = native.Storage().CatalogName(0, info.SchemaName())) {
++		if (!info.ShouldReplaceOnConflict()) {
++			return Schema(native, *object).get();
++		}
++		Unsupported("CREATE OR REPLACE SCHEMA");
++	}
++	native.SetReadWrite();
++	auto &storage = native.Storage();
++	storage.BeginStatement();
++	try {
++		const auto object = storage.AllocateObjectId();
++		StoreInfo(storage, BufferManager::GetBufferManager(db), domain->Options().max_metadata_bytes, object, info);
++		storage.SetCatalogName(0, info.SchemaName(), object);
++		storage.FinishStatement();
++		return Schema(native, object).get();
++	} catch (...) {
++		storage.Rollback();
++		throw;
++	}
++}
++void RocksCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
++	auto &native = TransactionFor(context);
++	for (auto object : native.Storage().CatalogObjects(0)) {
++		callback(*Schema(native, object));
++	}
++}
++void RocksCatalog::DropSchema(ClientContext &context, DropInfo &info) {
++	auto &native = TransactionFor(context);
++	const auto &name = info.GetQualifiedName().Name();
++	auto object = native.Storage().CatalogName(0, name);
++	if (!object) {
++		if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
++			return;
++		}
++		throw CatalogException("Schema %s does not exist", name);
++	}
++	auto schema = Schema(native, *object);
++	if (schema->internal) {
++		throw CatalogException("Cannot drop internal schema %s", name);
++	}
++	if (!native.Storage().CatalogObjects(*object).empty()) {
++		throw CatalogException("Schema %s is not empty", name);
++	}
++	native.SetReadWrite();
++	native.Storage().BeginStatement();
++	try {
++		native.Storage().SetCatalogName(0, name, std::nullopt);
++		native.Storage().SetCatalogRecord(*object, std::nullopt);
++		native.Storage().FinishStatement();
++	} catch (...) {
++		native.Storage().Rollback();
++		throw;
++	}
++}
++PhysicalOperator &RocksCatalog::PlanCreateTableAs(ClientContext &, PhysicalPlanGenerator &, LogicalCreateTable &,
++                                                  PhysicalOperator &) {
++	Unsupported("CTAS");
++}
++PhysicalOperator &RocksCatalog::PlanInsert(ClientContext &, PhysicalPlanGenerator &, LogicalInsert &,
++                                           optional_ptr<PhysicalOperator>) {
++	Unsupported("SQL INSERT before DML integration");
++}
++PhysicalOperator &RocksCatalog::PlanDelete(ClientContext &, PhysicalPlanGenerator &, LogicalDelete &,
++                                           PhysicalOperator &) {
++	Unsupported("SQL DELETE before DML integration");
++}
++PhysicalOperator &RocksCatalog::PlanUpdate(ClientContext &, PhysicalPlanGenerator &, LogicalUpdate &,
++                                           PhysicalOperator &) {
++	Unsupported("SQL UPDATE before DML integration");
++}
++DatabaseSize RocksCatalog::GetDatabaseSize(ClientContext &) {
++	Unsupported("database size reporting");
++}
++bool RocksCatalog::InMemory() {
++	return false;
++}
++string RocksCatalog::GetDBPath() {
++	return path;
++}
++shared_ptr<StorageDomain> RocksCatalog::Domain() const {
++	return domain;
++}
++
++RocksSchemaEntry::RocksSchemaEntry(RocksCatalog &catalog, ObjectId object, CreateSchemaInfo &info,
++                                   shared_ptr<StorageReservation> budget)
++    : SchemaCatalogEntry(catalog, info), database_owner(catalog.GetAttached().shared_from_this()),
++      budget(std::move(budget)) {
++	oid = object;
++}
++RocksCatalog &RocksSchemaEntry::Owner() {
++	return catalog.Cast<RocksCatalog>();
++}
++void RocksSchemaEntry::Scan(ClientContext &context, CatalogType type,
++                            const std::function<void(CatalogEntry &)> &callback) {
++	if (type != CatalogType::TABLE_ENTRY) {
++		return;
++	}
++	auto &native = Owner().TransactionFor(context);
++	for (auto object : native.Storage().CatalogObjects(oid)) {
++		callback(*Owner().Table(native, shared_from_this(), object));
++	}
++}
++void RocksSchemaEntry::Scan(CatalogType, const std::function<void(CatalogEntry &)> &) {
++	Unsupported("context-free catalog scans");
++}
++optional_ptr<CatalogEntry> RocksSchemaEntry::LookupEntry(CatalogTransaction transaction,
++                                                         const EntryLookupInfo &lookup) {
++	if (lookup.GetCatalogType() != CatalogType::TABLE_ENTRY) {
++		return nullptr;
++	}
++	auto &native = NativeTransaction(transaction);
++	auto object = native.Storage().CatalogName(oid, lookup.GetEntryIdentifier());
++	return object ? Owner().Table(native, shared_from_this(), *object).get() : nullptr;
++}
++optional_ptr<CatalogEntry> RocksSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
++	auto &native = NativeTransaction(transaction);
++	auto &base = info.Base();
++	if (native.Storage().CatalogName(oid, base.GetTableName())) {
++		if (base.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
++			return nullptr;
++		}
++		throw CatalogException("Table %s already exists", base.GetTableName());
++	}
++	StorageReservation scratch(BufferManager::GetBufferManager(Owner().GetAttached()),
++	                           Owner().Domain()->Options().max_metadata_bytes);
++	auto definition = Definition(base, scratch);
++	native.SetReadWrite();
++	auto &storage = native.Storage();
++	storage.BeginStatement();
++	try {
++		const auto object = storage.CreateTable(definition);
++		StoreInfo(storage, BufferManager::GetBufferManager(Owner().GetAttached()),
++		          Owner().Domain()->Options().max_metadata_bytes, object, base);
++		storage.SetCatalogName(oid, base.GetTableName(), object);
++		storage.FinishStatement();
++		return Owner().Table(native, shared_from_this(), object).get();
++	} catch (...) {
++		storage.Rollback();
++		throw;
++	}
++}
++void RocksSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
++	if (info.type != CatalogType::TABLE_ENTRY) {
++		Unsupported("dropping this object type");
++	}
++	auto &native = Owner().TransactionFor(context);
++	auto &storage = native.Storage();
++	const auto &name = info.GetQualifiedName().Name();
++	auto object = storage.CatalogName(oid, name);
++	if (!object) {
++		if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
++			return;
++		}
++		throw CatalogException("Table %s does not exist", name);
++	}
++	native.SetReadWrite();
++	storage.BeginStatement();
++	try {
++		storage.DropTable(*object);
++		storage.SetCatalogName(oid, name, std::nullopt);
++		storage.SetCatalogRecord(*object, std::nullopt);
++		storage.FinishStatement();
++	} catch (...) {
++		storage.Rollback();
++		throw;
++	}
++}
++void RocksSchemaEntry::Alter(CatalogTransaction, AlterInfo &) {
++	Unsupported("ALTER");
++}
++optional_ptr<CatalogEntry> RocksSchemaEntry::CreateIndex(CatalogTransaction, CreateIndexInfo &, TableCatalogEntry &) {
++	Unsupported("CREATE INDEX");
++}
++optional_ptr<CatalogEntry> RocksSchemaEntry::CreateFunction(CatalogTransaction, CreateFunctionInfo &) {
++	Unsupported("CREATE FUNCTION");
++}
++optional_ptr<CatalogEntry> RocksSchemaEntry::CreateView(CatalogTransaction, CreateViewInfo &) {
++	Unsupported("CREATE VIEW");
++}
++optional_ptr<CatalogEntry> RocksSchemaEntry::CreateSequence(CatalogTransaction, CreateSequenceInfo &) {
++	Unsupported("CREATE SEQUENCE");
++}
++optional_ptr<CatalogEntry> RocksSchemaEntry::CreateType(CatalogTransaction, CreateTypeInfo &) {
++	Unsupported("CREATE TYPE");
++}
++
++RocksTableEntry::RocksTableEntry(RocksCatalog &catalog, shared_ptr<RocksSchemaEntry> schema, ObjectId object,
++                                 CreateTableInfo &info, shared_ptr<StorageReservation> budget)
++    : TableCatalogEntry(catalog, *schema, info), schema_owner(std::move(schema)), budget(std::move(budget)),
++      columns(std::move(info.columns)) {
++	oid = object;
++}
++const ColumnList &RocksTableEntry::GetColumns() const {
++	return columns;
++}
++unique_ptr<BaseStatistics> RocksTableEntry::GetStatistics(ClientContext &, column_t) {
++	return nullptr;
++}
++TableStorageInfo RocksTableEntry::GetStorageInfo(ClientContext &) {
++	return {};
++}
++RocksCatalog &RocksTableEntry::Owner() {
++	return catalog.Cast<RocksCatalog>();
++}
++virtual_column_map_t RocksTableEntry::GetVirtualColumns() const {
++	virtual_column_map_t result;
++	result.emplace(COLUMN_IDENTIFIER_ROW_ID, TableColumn("rowid", LogicalType::BLOB));
++	result.emplace(COLUMN_IDENTIFIER_EMPTY, TableColumn("__empty", LogicalType::BOOLEAN));
++	return result;
++}
++
++shared_ptr<StorageExtension> CreateRocksStorageExtension() {
++	auto extension = make_shared_ptr<StorageExtension>();
++	extension->attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &db,
++	                       const string &, AttachInfo &info, AttachOptions &options) -> unique_ptr<Catalog> {
++		if (info.path.empty() || info.path == ":memory:" || !options.options.empty()) {
++			Unsupported("in-memory attachment or extra ATTACH options");
++		}
++		auto &fs = FileSystem::GetFileSystem(*context.db);
++		StorageOptions storage_options;
++		storage_options.read_only = options.access_mode == AccessMode::READ_ONLY;
++		auto domain = make_shared_ptr<StorageDomain>(fs, BufferManager::GetBufferManager(*context.db), info.path, 1,
++		                                             storage_options);
++		return make_uniq<RocksCatalog>(db, std::move(domain), info.path);
++	};
++	extension->create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
++	                                           Catalog &catalog) -> unique_ptr<TransactionManager> {
++		return make_uniq<RocksTransactionManager>(db, catalog.Cast<RocksCatalog>().Domain());
++	};
++	return extension;
++}
++
++} // namespace rocks_storage
++} // namespace duckdb
+diff --git a/extension/rocksdb/execution/rocks_scan.cpp b/extension/rocksdb/execution/rocks_scan.cpp
+new file mode 100644
+index 00000000000..49d033aa5ff
+--- /dev/null
++++ b/extension/rocksdb/execution/rocks_scan.cpp
+@@ -0,0 +1,168 @@
++#include "duckdb/rocksdb/rocks_catalog.hpp"
++#include "../storage/storage_reservation.hpp"
++#include "duckdb/function/table_function.hpp"
++#include "duckdb/main/client_context.hpp"
++#include "duckdb/common/vector.hpp"
++#include "duckdb/common/vector/vector_writer.hpp"
++#include "duckdb/planner/table_filter_set.hpp"
++#include "duckdb/planner/table_filter_state.hpp"
++#include "duckdb/storage/table/column_segment.hpp"
++
++#include <algorithm>
++
++namespace duckdb {
++namespace rocks_storage {
++namespace {
++struct RocksScanBind final : public FunctionData {
++	explicit RocksScanBind(shared_ptr<RocksTableEntry> entry) : entry(std::move(entry)) {
++	}
++	unique_ptr<FunctionData> Copy() const override {
++		return make_uniq<RocksScanBind>(entry);
++	}
++	bool Equals(const FunctionData &other) const override {
++		const auto &scan = other.Cast<RocksScanBind>();
++		return entry->oid == scan.entry->oid && entry->Owner().GetOid() == scan.entry->Owner().GetOid();
++	}
++	shared_ptr<RocksTableEntry> entry;
++};
++
++struct RocksScanState final : public GlobalTableFunctionState {
++	struct ProjectionColumn {
++		column_t column_id;
++		idx_t storage_index;
++	};
++	explicit RocksScanState(StorageTransaction &storage) : storage(storage) {
++	}
++	StorageTransaction &storage;
++	vector<TabletId> tablets;
++	vector<uint32_t> columns;
++	vector<ProjectionColumn> projection;
++	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
++	bool include_targets = false;
++	idx_t tablet = 0;
++	idx_t first = 0;
++	idx_t batch_rows = 0;
++};
++
++unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
++	const auto &bind = input.bind_data->Cast<RocksScanBind>();
++	auto &catalog = bind.entry->Owner();
++	auto &storage = catalog.TransactionFor(context).Storage();
++	auto state = make_uniq<RocksScanState>(storage);
++	state->tablets = storage.Table(bind.entry->oid).definition.tablets;
++	for (auto column : input.column_ids) {
++		if (column == COLUMN_IDENTIFIER_EMPTY || column == COLUMN_IDENTIFIER_ROW_ID) {
++			state->projection.push_back({column, DConstants::INVALID_INDEX});
++			state->include_targets |= column == COLUMN_IDENTIFIER_ROW_ID;
++			continue;
++		}
++		if (column >= bind.entry->GetColumns().PhysicalColumnCount()) {
++			throw NotImplementedException("Rocks scan does not support this virtual column");
++		}
++		const auto id = uint32_t(column + 1);
++		const auto found = std::find(state->columns.begin(), state->columns.end(), id);
++		state->projection.push_back({column, idx_t(found - state->columns.begin())});
++		if (found == state->columns.end()) {
++			state->columns.push_back(id);
++		}
++	}
++	if (input.filters) {
++		for (const auto &filter : input.filters->ColumnFilters()) {
++			const auto index = filter.GetIndex().GetIndex();
++			if (index >= state->projection.size()) {
++				throw InternalException("Rocks scan filter column is out of range");
++			}
++			state->filters.emplace_back(index, TableFilterState::Initialize(context, filter.Filter()));
++		}
++		// Multi-column filters are optional pruning hints; their residual expression remains in the plan.
++	}
++	const auto &options = catalog.Domain()->Options();
++	const idx_t overhead = options.delta_defer_overwrites ? 512 : 128;
++	if (state->columns.size() > (options.max_metadata_bytes - overhead) / 96) {
++		throw OutOfMemoryException("Rocks scan projection exceeds metadata budget");
++	}
++	state->batch_rows = MinValue<idx_t>(STANDARD_VECTOR_SIZE, options.base.max_read_rows);
++	state->batch_rows =
++	    MinValue(state->batch_rows, options.max_metadata_bytes / (overhead + state->columns.size() * 96));
++	if (!state->batch_rows) {
++		throw OutOfMemoryException("Rocks scan has no row capacity");
++	}
++	return std::move(state);
++}
++
++void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
++	const auto &bind = input.bind_data->Cast<RocksScanBind>();
++	auto &state = input.global_state->Cast<RocksScanState>();
++	while (state.tablet < state.tablets.size()) {
++		context.InterruptCheck();
++		const auto tablet = state.tablets[state.tablet];
++		const auto rowset = state.storage.Rowset(bind.entry->oid, tablet);
++		if (state.first == rowset.row_count) {
++			++state.tablet;
++			state.first = 0;
++			continue;
++		}
++		const auto count = MinValue(MinValue(state.batch_rows, output.GetCapacity()), rowset.row_count - state.first);
++		auto batch =
++		    state.storage.Read(bind.entry->oid, tablet, 1, state.first, count, state.columns, state.include_targets);
++		state.first += count;
++		if (!batch.data.size()) {
++			continue;
++		}
++		for (idx_t index = 0; index < state.projection.size(); ++index) {
++			const auto &column = state.projection[index];
++			if (column.column_id == COLUMN_IDENTIFIER_EMPTY) {
++				output.data[index].Reference(Value::BOOLEAN(true), count_t(batch.data.size()));
++			} else if (column.column_id == COLUMN_IDENTIFIER_ROW_ID) {
++				idx_t largest = 0;
++				for (const auto &target : batch.targets) {
++					largest =
++					    MaxValue<idx_t>(largest, ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
++				}
++				StorageReservation scratch(BufferManager::GetBufferManager(*context.db), largest * 2 + 256);
++				auto writer = FlatVector::Writer<string_t>(output.data[index], batch.data.size());
++				for (const auto &target : batch.targets) {
++					writer.WriteValue(EncodeRowTarget(target));
++				}
++			} else {
++				output.data[index].Reference(batch.data.data[column.storage_index]);
++			}
++		}
++		output.SetChildCardinality(batch.data.size());
++		idx_t remaining = output.size();
++		SelectionVector selection;
++		selection.Initialize(nullptr);
++		for (auto &filter : state.filters) {
++			if (remaining == 0) {
++				break;
++			}
++			ColumnSegment::FilterSelection(selection, output.data[filter.first], *filter.second, output.size(),
++			                               remaining);
++		}
++		if (remaining == 0) {
++			output.Reset();
++			continue;
++		}
++		if (remaining != output.size()) {
++			output.Slice(selection, remaining);
++		}
++		return;
++	}
++	output.SetChildCardinality(0);
++}
++} // namespace
++
++TableFunction RocksTableEntry::GetScanFunction(ClientContext &, unique_ptr<FunctionData> &bind_data) {
++	bind_data = make_uniq<RocksScanBind>(shared_from_this());
++	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan);
++	function.projection_pushdown = true;
++	function.supports_bind_data_copy = true;
++	function.get_table_entry = [](optional_ptr<const FunctionData> data) -> optional_ptr<TableCatalogEntry> {
++		return data->Cast<RocksScanBind>().entry.get();
++	};
++	function.filter_pushdown = true;
++	return function;
++}
++
++} // namespace rocks_storage
++} // namespace duckdb
+diff --git a/extension/rocksdb/include/duckdb/rocksdb/rocks_catalog.hpp b/extension/rocksdb/include/duckdb/rocksdb/rocks_catalog.hpp
+new file mode 100644
+index 00000000000..7f1c631ad4c
+--- /dev/null
++++ b/extension/rocksdb/include/duckdb/rocksdb/rocks_catalog.hpp
+@@ -0,0 +1,90 @@
++#pragma once
++
++#include "duckdb/catalog/catalog.hpp"
++#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
++#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
++#include "duckdb/rocksdb/rocks_transaction.hpp"
++
++namespace duckdb {
++class StorageExtension;
++namespace rocks_storage {
++
++class RocksSchemaEntry;
++class RocksTableEntry;
++
++class RocksCatalog final : public Catalog {
++public:
++	RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path);
++	void Initialize(bool load_builtin) override;
++	string GetCatalogType() override;
++	optional_idx GetCatalogVersion(ClientContext &context) override;
++	optional_ptr<CatalogEntry> CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) override;
++	optional_ptr<SchemaCatalogEntry> LookupSchema(CatalogTransaction transaction, const EntryLookupInfo &lookup,
++	                                              OnEntryNotFound if_not_found) override;
++	void ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) override;
++	void DropSchema(ClientContext &context, DropInfo &info) override;
++	PhysicalOperator &PlanCreateTableAs(ClientContext &, PhysicalPlanGenerator &, LogicalCreateTable &,
++	                                    PhysicalOperator &) override;
++	PhysicalOperator &PlanInsert(ClientContext &, PhysicalPlanGenerator &, LogicalInsert &,
++	                             optional_ptr<PhysicalOperator>) override;
++	PhysicalOperator &PlanDelete(ClientContext &, PhysicalPlanGenerator &, LogicalDelete &,
++	                             PhysicalOperator &) override;
++	PhysicalOperator &PlanUpdate(ClientContext &, PhysicalPlanGenerator &, LogicalUpdate &,
++	                             PhysicalOperator &) override;
++	DatabaseSize GetDatabaseSize(ClientContext &context) override;
++	bool InMemory() override;
++	string GetDBPath() override;
++	shared_ptr<StorageDomain> Domain() const;
++	RocksTransaction &TransactionFor(ClientContext &context);
++	shared_ptr<RocksSchemaEntry> Schema(RocksTransaction &transaction, ObjectId object);
++	shared_ptr<RocksTableEntry> Table(RocksTransaction &transaction, const shared_ptr<RocksSchemaEntry> &schema,
++	                                  ObjectId object);
++
++private:
++	shared_ptr<StorageDomain> domain;
++	string path;
++};
++
++class RocksSchemaEntry final : public SchemaCatalogEntry, public enable_shared_from_this<RocksSchemaEntry> {
++public:
++	RocksSchemaEntry(RocksCatalog &catalog, ObjectId object, CreateSchemaInfo &info,
++	                 shared_ptr<StorageReservation> budget);
++	void Scan(ClientContext &context, CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
++	void Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
++	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup) override;
++	optional_ptr<CatalogEntry> CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) override;
++	void DropEntry(ClientContext &context, DropInfo &info) override;
++	void Alter(CatalogTransaction transaction, AlterInfo &info) override;
++	optional_ptr<CatalogEntry> CreateIndex(CatalogTransaction, CreateIndexInfo &, TableCatalogEntry &) override;
++	optional_ptr<CatalogEntry> CreateFunction(CatalogTransaction, CreateFunctionInfo &) override;
++	optional_ptr<CatalogEntry> CreateView(CatalogTransaction, CreateViewInfo &) override;
++	optional_ptr<CatalogEntry> CreateSequence(CatalogTransaction, CreateSequenceInfo &) override;
++	optional_ptr<CatalogEntry> CreateType(CatalogTransaction, CreateTypeInfo &) override;
++	RocksCatalog &Owner();
++
++private:
++	shared_ptr<AttachedDatabase> database_owner;
++	shared_ptr<StorageReservation> budget;
++};
++
++class RocksTableEntry final : public TableCatalogEntry, public enable_shared_from_this<RocksTableEntry> {
++public:
++	RocksTableEntry(RocksCatalog &catalog, shared_ptr<RocksSchemaEntry> schema, ObjectId object, CreateTableInfo &info,
++	                shared_ptr<StorageReservation> budget);
++	const ColumnList &GetColumns() const override;
++	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column) override;
++	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
++	TableStorageInfo GetStorageInfo(ClientContext &context) override;
++	virtual_column_map_t GetVirtualColumns() const override;
++	RocksCatalog &Owner();
++
++private:
++	shared_ptr<RocksSchemaEntry> schema_owner;
++	shared_ptr<StorageReservation> budget;
++	ColumnList columns;
++};
++
++shared_ptr<StorageExtension> CreateRocksStorageExtension();
++
++} // namespace rocks_storage
++} // namespace duckdb
+diff --git a/extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp b/extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp
+index 8e96a61cea0..edd3669e4c7 100644
+--- a/extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp
++++ b/extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp
+@@ -7,15 +7,21 @@ namespace duckdb {
+ namespace rocks_storage {
+ 
+ class RocksTransactionManager;
++struct StorageReservation;
+ 
+ class RocksTransaction final : public Transaction {
+ public:
+ 	RocksTransaction(RocksTransactionManager &manager, Context &context, StorageDomain &domain);
+ 	~RocksTransaction() override;
+ 	StorageTransaction &Storage();
++	shared_ptr<CatalogEntry> CachedEntry(ObjectId object) const;
++	void CacheEntry(const shared_ptr<CatalogEntry> &entry);
++	shared_ptr<StorageReservation> EntryBudget();
+ 
+ private:
+ 	unique_ptr<StorageTransaction> storage;
++	struct CatalogState;
++	unique_ptr<CatalogState> catalog_state;
+ };
+ 
+ } // namespace rocks_storage
+diff --git a/extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp b/extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp
+index b74af9bcdd6..cc3d2d42c02 100644
+--- a/extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp
++++ b/extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp
+@@ -69,6 +69,14 @@ struct RowLocation {
+ 	bool operator==(const RowLocation &) const = default;
+ };
+ 
++struct RowTarget {
++	RowIdentity identity;
++	RowLocation location;
++	bool operator==(const RowTarget &) const = default;
++};
++
++constexpr uint32_t ROW_TARGET_FIXED_BYTES = 6 + 4 + 42 + 38;
++
+ struct DeltaKey {
+ 	KeyNamespace name_space;
+ 	LayoutEpoch layout_epoch;
+@@ -118,6 +126,8 @@ int64_t DecodeBigIntPrimaryKey(std::string_view encoded);
+ std::string DecodeStringPrimaryKey(std::string_view encoded);
+ std::string EncodeRowIdentity(const RowIdentity &value);
+ RowIdentity DecodeRowIdentity(std::string_view encoded);
++std::string EncodeRowTarget(const RowTarget &value);
++RowTarget DecodeRowTarget(std::string_view encoded);
+ std::string EncodeRowLocation(const RowLocation &value);
+ RowLocation DecodeRowLocation(std::string_view encoded);
+ std::string EncodeNamespace(const KeyNamespace &value);
+diff --git a/extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp b/extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp
+index 01d395aba8c..ae36abd6ceb 100644
+--- a/extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp
++++ b/extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp
+@@ -13,6 +13,7 @@ namespace rocks_storage {
+ struct NativeDeltaOptions;
+ 
+ struct StorageOptions {
++	bool read_only = false;
+ 	idx_t max_transaction_bytes = 16 * 1024 * 1024;
+ 	idx_t max_metadata_bytes = 4 * 1024 * 1024;
+ 	idx_t max_record_bytes = 8 * 1024 * 1024;
+@@ -53,11 +54,6 @@ struct StorageRowsetInfo {
+ 	uint32_t delta_rows_per_range;
+ };
+ 
+-struct RowTarget {
+-	RowIdentity identity;
+-	RowLocation location;
+-};
+-
+ struct StorageReadMetrics {
+ 	uint64_t delta_ranges = 0;
+ 	uint64_t delta_records = 0;
+@@ -155,6 +151,7 @@ public:
+ 	TableId CreateTable(const StorageTableDefinition &definition);
+ 	void DropTable(TableId table);
+ 	void SetCatalogRecord(ObjectId object, std::optional<string> record);
++	void SetCatalogRecordBytes(ObjectId object, std::string_view record);
+ 	ObjectId AllocateObjectId();
+ 	void SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object);
+ 	void ReconfigureEmptyRowset(TableId table, TabletId tablet, RowsetId rowset, uint32_t rows_per_range);
+@@ -165,6 +162,8 @@ public:
+ 	void AbortStatement();
+ 	bool HasWrites() const;
+ 	StorageWriteMetrics WriteMetrics() const;
++	const SnapshotDescriptor &Descriptor() const;
++	bool HasCatalogChanges() const;
+ 	std::optional<ObjectId> CatalogName(ObjectId parent, const Identifier &name) const;
+ 	vector<ObjectId> CatalogObjects(ObjectId parent) const;
+ 	StorageTableInfo Table(TableId table) const;
+@@ -197,6 +196,7 @@ public:
+ 	bool NeedsRecovery() const;
+ 	bool IsFilePinned(ObjectId object) const;
+ 	StorageDomainMetrics Metrics() const;
++	const StorageOptions &Options() const;
+ 	void Flush();
+ 
+ private:
+diff --git a/extension/rocksdb/rocksdb_extension.cpp b/extension/rocksdb/rocksdb_extension.cpp
+index 231b03c878d..7d52d6118d2 100644
+--- a/extension/rocksdb/rocksdb_extension.cpp
++++ b/extension/rocksdb/rocksdb_extension.cpp
+@@ -1,8 +1,11 @@
+ #include "duckdb/main/extension/extension_loader.hpp"
++#include "duckdb/main/config.hpp"
++#include "duckdb/storage/storage_extension.hpp"
++#include "duckdb/rocksdb/rocks_catalog.hpp"
+ 
+ extern "C" {
+ DUCKDB_CPP_EXTENSION_ENTRY(rocksdb, loader) {
+-	// S1 installs value contracts/dependencies only. SQL storage registration is S4.
+-	(void)loader;
++	duckdb::StorageExtension::Register(duckdb::DBConfig::GetConfig(loader.GetDatabaseInstance()), "rocksdb",
++	                                   duckdb::rocks_storage::CreateRocksStorageExtension());
+ }
+ }
+diff --git a/extension/rocksdb/storage/prepared_batch.hpp b/extension/rocksdb/storage/prepared_batch.hpp
+index 03a13a68c8b..82581616b54 100644
+--- a/extension/rocksdb/storage/prepared_batch.hpp
++++ b/extension/rocksdb/storage/prepared_batch.hpp
+@@ -179,7 +179,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
+ 	for (const auto &entry : core.finished.primary) {
+ 		if (entry.second) {
+ 			reserve_scratch(512 + entry.second->identity.encoded_primary_key.size() * 4);
+-			batch.PutRecord(entry.first, EncodePrimaryTarget(*entry.second));
++			batch.PutRecord(entry.first, EncodeRowTarget(*entry.second));
+ 		} else {
+ 			batch.DeleteRecord(entry.first);
+ 		}
+diff --git a/extension/rocksdb/storage/storage_contracts.cpp b/extension/rocksdb/storage/storage_contracts.cpp
+index d4f75e72b6a..f455719b8b4 100644
+--- a/extension/rocksdb/storage/storage_contracts.cpp
++++ b/extension/rocksdb/storage/storage_contracts.cpp
+@@ -228,6 +228,28 @@ std::string EncodeRowLocation(const RowLocation &value) {
+ 		Put(result, coordinate, 8);
+ 	return result;
+ }
++std::string EncodeRowTarget(const RowTarget &value) {
++	Identity(value.identity);
++	Location(value.location);
++	Require(value.identity.encoded_primary_key.size() <= UINT32_MAX - 42, "row target exceeds v1 length");
++	const auto identity = EncodeRowIdentity(value.identity);
++	std::string result;
++	result.reserve(ROW_TARGET_FIXED_BYTES + value.identity.encoded_primary_key.size());
++	Header(result, "YHP1");
++	Put(result, identity.size(), 4);
++	result.append(identity);
++	result.append(EncodeRowLocation(value.location));
++	return result;
++}
++RowTarget DecodeRowTarget(std::string_view encoded) {
++	Reader input(encoded);
++	input.ReadHeader("YHP1");
++	const auto identity = input.Take(size_t(input.Get(4)));
++	const auto location = input.Take(38);
++	input.End();
++	const auto decoded_location = DecodeRowLocation(location);
++	return {DecodeRowIdentity(identity), decoded_location};
++}
+ RowLocation DecodeRowLocation(std::string_view encoded) {
+ 	Reader input(encoded);
+ 	input.ReadHeader("YRL1");
+diff --git a/extension/rocksdb/storage/storage_data.cpp b/extension/rocksdb/storage/storage_data.cpp
+index 69f7a7f929e..c0189d18ced 100644
+--- a/extension/rocksdb/storage/storage_data.cpp
++++ b/extension/rocksdb/storage/storage_data.cpp
+@@ -19,9 +19,6 @@ const StorageColumn &Column(const StorageTableInfo &table, uint32_t id) {
+ 	throw InvalidInputException("Unknown storage column ID");
+ }
+ 
+-// YHP1 header/length, YRI1 fixed fields and encoded RowLocation.
+-constexpr idx_t PRIMARY_TARGET_FIXED_BYTES = 6 + 4 + 42 + 38;
+-
+ template <class T>
+ idx_t PrimaryKeySize(const T &value) {
+ 	if constexpr (std::is_same<T, string_t>::value) {
+@@ -79,16 +76,6 @@ vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<Storag
+ 	return PrimaryKeys<string_t>(input, limit, metrics);
+ }
+ 
+-RowTarget DecodePrimaryTarget(std::string_view bytes) {
+-	Reader reader(bytes);
+-	reader.ReadHeader("YHP1");
+-	const auto length = reader.Get(4);
+-	auto identity = DecodeRowIdentity(reader.Take(length));
+-	auto location = DecodeRowLocation(reader.Take(38));
+-	reader.End();
+-	return {std::move(identity), location};
+-}
+-
+ using Order = std::tuple<uint64_t, uint32_t, uint32_t, uint32_t>;
+ struct Life {
+ 	bool active = false;
+@@ -205,16 +192,6 @@ Order RecordOrder(const DeltaKey &key, const DeltaPosition &position, bool priva
+ 
+ } // namespace
+ 
+-string EncodePrimaryTarget(const RowTarget &target) {
+-	const auto identity = EncodeRowIdentity(target.identity);
+-	string result("YHP1\0\1", 6);
+-	result.reserve(PRIMARY_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
+-	UInt(result, identity.size(), 4);
+-	result.append(identity);
+-	result.append(EncodeRowLocation(target.location));
+-	return result;
+-}
+-
+ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
+                                        const MetadataChanges *pending, TableId table, TabletId tablet,
+                                        std::string_view encoded_key) {
+@@ -232,7 +209,7 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
+ 	if (!bytes) {
+ 		return std::nullopt;
+ 	}
+-	auto result = DecodePrimaryTarget(*bytes);
++	auto result = DecodeRowTarget(*bytes);
+ 	Require(result.identity.catalog_id == snapshot.domain->catalog && result.identity.table_id == table &&
+ 	            result.identity.encoded_primary_key == encoded_key && result.location.tablet_id == tablet,
+ 	        "Primary index namespace or identity mismatch");
+@@ -279,8 +256,8 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet,
+ 	Require(count <= UINT32_MAX - 1 - transaction.next_operation, "Storage statement operation space exhausted");
+ 	const auto limit = domain.options.max_transaction_bytes;
+ 	idx_t primary_bytes = 0;
+-	Require(domain.options.max_metadata_bytes >= PRIMARY_TARGET_FIXED_BYTES, "Invalid primary target budget");
+-	const auto key_limit = domain.options.max_metadata_bytes - PRIMARY_TARGET_FIXED_BYTES;
++	Require(domain.options.max_metadata_bytes >= ROW_TARGET_FIXED_BYTES, "Invalid primary target budget");
++	const auto key_limit = domain.options.max_metadata_bytes - ROW_TARGET_FIXED_BYTES;
+ 	if (primary_index < columns.size()) {
+ 		primary_bytes = PrimaryKeyBytes(input.data[primary_index], domain.options.max_record_bytes, key_limit);
+ 	}
+@@ -333,7 +310,7 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet,
+ 		}
+ 		const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
+ 		                                       target.identity.encoded_primary_key);
+-		const auto encoded_target = EncodePrimaryTarget(target);
++		const auto encoded_target = EncodeRowTarget(target);
+ 		Require(encoded_target.size() <= domain.options.max_metadata_bytes,
+ 		        "Primary target exceeds the metadata read budget");
+ 		transaction.pending.primary.insert_or_assign(
+diff --git a/extension/rocksdb/storage/storage_domain.cpp b/extension/rocksdb/storage/storage_domain.cpp
+index 721cffe05e2..85dbe865527 100644
+--- a/extension/rocksdb/storage/storage_domain.cpp
++++ b/extension/rocksdb/storage/storage_domain.cpp
+@@ -59,6 +59,9 @@ StorageDomain::StorageDomain(FileSystem &fs, BufferManager &manager, string root
+ 	state->core = make_shared_ptr<DomainCore>(fs, manager, std::move(root), catalog, options, native_options);
+ }
+ StorageDomain::~StorageDomain() = default;
++const StorageOptions &StorageDomain::Options() const {
++	return state->core->options;
++}
+ unique_ptr<StorageSnapshot> StorageDomain::CaptureSnapshot() {
+ 	return make_uniq<StorageSnapshot>(*this);
+ }
+@@ -97,6 +100,7 @@ StorageDomainMetrics StorageDomain::Metrics() const {
+ void StorageDomain::Flush() {
+ 	auto &core = *state->core;
+ 	std::lock_guard<std::mutex> guard(core.gate);
++	Require(!core.options.read_only, "Read-only Rocks storage cannot flush");
+ 	Require(!core.recovery, "Storage domain requires recovery");
+ 	try {
+ 		Check(core.db->FlushWAL(true));
+@@ -215,6 +219,7 @@ uint64_t StorageTransaction::TransactionId() {
+ void StorageTransaction::BeginStatement() {
+ 	auto &core = *state->core;
+ 	core.CheckActive();
++	Require(!core.snapshot->domain->options.read_only, "Read-only Rocks storage cannot begin a write statement");
+ 	Require(!core.statement, "Storage statement is already active");
+ 	core.statement_ordinal = core.next_statement;
+ 	core.next_statement = NextOrdinal(core.next_statement);
+@@ -332,6 +337,27 @@ bool StorageTransaction::HasWrites() const {
+ StorageWriteMetrics StorageTransaction::WriteMetrics() const {
+ 	return state->core->write_metrics;
+ }
++const SnapshotDescriptor &StorageTransaction::Descriptor() const {
++	return state->core->snapshot->descriptor;
++}
++bool StorageTransaction::HasCatalogChanges() const {
++	return state->core->pending.schema_changed || state->core->finished.schema_changed;
++}
++void StorageTransaction::SetCatalogRecordBytes(ObjectId object, std::string_view record) {
++	auto &core = *state->core;
++	core.CheckStatement();
++	try {
++		Require(object > 0 && object != UINT64_MAX, "Invalid native catalog object ID");
++		Require(record.size() <= core.snapshot->domain->options.max_metadata_bytes,
++		        "Native catalog record exceeds metadata budget");
++		core.Charge(Add(record.size(), 256, core.snapshot->domain->options.max_transaction_bytes));
++		core.pending.catalog.insert_or_assign(object, string(record));
++		core.pending.schema_changed = true;
++	} catch (...) {
++		core.invalid = true;
++		throw;
++	}
++}
+ StorageTableInfo StorageTransaction::Table(TableId table) const {
+ 	return state->core->Table(table);
+ }
+diff --git a/extension/rocksdb/storage/storage_domain_internal.hpp b/extension/rocksdb/storage/storage_domain_internal.hpp
+index 305c920227c..25fcb5a1a58 100644
+--- a/extension/rocksdb/storage/storage_domain_internal.hpp
++++ b/extension/rocksdb/storage/storage_domain_internal.hpp
+@@ -232,6 +232,13 @@ inline string ManifestKey(CatalogId catalog, TableId table, TabletId tablet, Row
+ 	return key;
+ }
+ 
++struct NativeLockDeleter {
++	std::shared_ptr<rocksdb::Env> owner;
++	void operator()(rocksdb::FileLock *lock) const {
++		owner->UnlockFile(lock).PermitUncheckedError();
++	}
++};
++
+ struct DomainCore {
+ 	DomainCore(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
+ 	           const NativeDeltaOptions &native_options)
+@@ -258,6 +265,7 @@ struct DomainCore {
+ 			Require(bytes == identity, "Unknown or mismatched storage catalog identity");
+ 			Require(fs.DirectoryExists(fs.JoinPath(this->root, "delta")), "Storage catalog Delta directory is missing");
+ 		} else {
++			Require(!options.read_only, "Read-only Rocks storage cannot initialize a missing catalog");
+ 			if (existed) {
+ 				bool empty = true;
+ 				Require(fs.ListFiles(this->root, [&](const string &, bool) { empty = false; }) && empty,
+@@ -292,7 +300,26 @@ struct DomainCore {
+ 		if (env) {
+ 			native.env = env.get();
+ 		}
+-		Check(rocksdb::DB::Open(native, fs.JoinPath(this->root, "delta"), &db));
++		const auto delta_path = fs.JoinPath(this->root, "delta");
++		if (options.read_only) {
++			const auto lock_path = fs.JoinPath(delta_path, "LOCK");
++			Require(fs.FileExists(lock_path), "Read-only Rocks storage requires an existing lock file");
++			// Native read-only open does not lock: exclude writers before recovering its immutable view.
++			rocksdb::FileLock *lock = nullptr;
++			Check(env->LockFile(lock_path, &lock));
++			readonly_lock = std::unique_ptr<rocksdb::FileLock, NativeLockDeleter>(lock, NativeLockDeleter {env});
++			// The ordinary reader supports snapshots and committed data that still resides in WAL.
++			std::vector<rocksdb::ColumnFamilyDescriptor> families {
++			    {rocksdb::kDefaultColumnFamilyName, rocksdb::ColumnFamilyOptions(native)}};
++			std::vector<rocksdb::ColumnFamilyHandle *> handles;
++			const auto status = rocksdb::DB::OpenForReadOnly(native, delta_path, families, &handles, &db, false);
++			for (auto handle : handles) {
++				delete handle;
++			}
++			Check(status);
++		} else {
++			Check(rocksdb::DB::Open(native, delta_path, &db));
++		}
+ 		if (fresh) {
+ 			rocksdb::WriteBatch batch;
+ 			batch.Put(Key(KeyDomain::CATALOG, catalog), identity);
+@@ -325,6 +352,7 @@ struct DomainCore {
+ 		return value ? ReadNumber(*value) : 0;
+ 	}
+ 	rocksdb::Status Write(rocksdb::WriteBatch &batch) {
++		Require(!options.read_only, "Read-only Rocks storage cannot write");
+ 		++write_attempts;
+ 		rocksdb::WriteOptions writes;
+ 		writes.sync = true;
+@@ -332,6 +360,7 @@ struct DomainCore {
+ 	}
+ 	uint64_t Allocate(bool transaction) {
+ 		std::lock_guard<std::mutex> guard(gate);
++		Require(!options.read_only, "Read-only Rocks storage cannot allocate persistent IDs");
+ 		Require(!recovery, "Storage domain requires recovery");
+ 		auto &next = transaction ? next_transaction : next_object;
+ 		auto &high = transaction ? transaction_high : object_high;
+@@ -359,6 +388,7 @@ struct DomainCore {
+ 	std::shared_ptr<rocksdb::Env> env;
+ 	std::shared_ptr<rocksdb::Cache> cache;
+ 	std::shared_ptr<rocksdb::WriteBufferManager> write_buffers;
++	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
+ 	std::unique_ptr<rocksdb::DB> db;
+ 	mutable std::mutex gate;
+ 	bool recovery = false;
+@@ -658,7 +688,6 @@ struct TransactionCore {
+ 	bool prepared = false;
+ };
+ 
+-string EncodePrimaryTarget(const RowTarget &target);
+ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
+                                        const MetadataChanges *pending, TableId table, TabletId tablet,
+                                        std::string_view encoded_key);
+diff --git a/extension/rocksdb/transaction/rocks_transaction.cpp b/extension/rocksdb/transaction/rocks_transaction.cpp
+index 9e30c84e37c..bc642ec8fbe 100644
+--- a/extension/rocksdb/transaction/rocks_transaction.cpp
++++ b/extension/rocksdb/transaction/rocks_transaction.cpp
+@@ -1,16 +1,43 @@
+ #include "duckdb/rocksdb/rocks_transaction.hpp"
+ #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
++#include "duckdb/main/context.hpp"
++#include "../storage/storage_reservation.hpp"
++#include <map>
+ 
+ namespace duckdb {
+ namespace rocks_storage {
+ 
++struct RocksTransaction::CatalogState {
++	CatalogState(BufferManager &manager, idx_t limit) : manager(manager), limit(limit) {
++	}
++	BufferManager &manager;
++	idx_t limit;
++	shared_ptr<StorageReservation> budget;
++	std::map<ObjectId, shared_ptr<CatalogEntry>> entries;
++};
++
+ RocksTransaction::RocksTransaction(RocksTransactionManager &manager, Context &context, StorageDomain &domain)
+-    : Transaction(manager, context), storage(domain.Begin()) {
++    : Transaction(manager, context), storage(domain.Begin()),
++      catalog_state(make_uniq<CatalogState>(BufferManager::GetBufferManager(context.GetDatabase()),
++                                            domain.Options().max_metadata_bytes)) {
+ }
+ RocksTransaction::~RocksTransaction() = default;
+ StorageTransaction &RocksTransaction::Storage() {
+ 	return *storage;
+ }
++shared_ptr<CatalogEntry> RocksTransaction::CachedEntry(ObjectId object) const {
++	const auto found = catalog_state->entries.find(object);
++	return found == catalog_state->entries.end() ? nullptr : found->second;
++}
++void RocksTransaction::CacheEntry(const shared_ptr<CatalogEntry> &entry) {
++	catalog_state->entries.emplace(entry->oid, entry);
++}
++shared_ptr<StorageReservation> RocksTransaction::EntryBudget() {
++	if (!catalog_state->budget) {
++		catalog_state->budget = make_shared_ptr<StorageReservation>(catalog_state->manager, catalog_state->limit);
++	}
++	return catalog_state->budget;
++}
+ 
+ } // namespace rocks_storage
+ } // namespace duckdb
+diff --git a/src/function/table_function.cpp b/src/function/table_function.cpp
+index 63d5ceda304..31cad72e8db 100644
+--- a/src/function/table_function.cpp
++++ b/src/function/table_function.cpp
+@@ -73,61 +73,11 @@ BoundTableFunction::BoundTableFunction(const TableFunction &function)
+ }
+ 
+ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_p)
+-    : BaseTableFunction(nullptr, nullptr, nullptr, nullptr) {
+-	definition = std::move(function_p);
++    : BaseTableFunction(*function_p), definition(std::move(function_p)) {
+ 	auto &function = *definition;
+ 	qualified_name = function.GetQualifiedName();
+ 	extra_info = function.extra_info;
+ 
+-	// the behaviour is taken over one member at a time - the declaration stays behind on the definition
+-	bind = function.bind;
+-	bind_replace = function.bind_replace;
+-	bind_operator = function.bind_operator;
+-	init_global = function.init_global;
+-	init_local = function.init_local;
+-	this->function = function.function;
+-	in_out_function = function.in_out_function;
+-	in_out_function_final = function.in_out_function_final;
+-	statistics = function.statistics;
+-	statistics_extended = function.statistics_extended;
+-	dependency = function.dependency;
+-	cardinality = function.cardinality;
+-	get_metrics = function.get_metrics;
+-	pushdown_complex_filter = function.pushdown_complex_filter;
+-	pushdown_expression = function.pushdown_expression;
+-	to_string = function.to_string;
+-	to_sql = function.to_sql;
+-	table_scan_progress = function.table_scan_progress;
+-	table_in_out_progress = function.table_in_out_progress;
+-	get_partition_data = function.get_partition_data;
+-	get_bind_info = function.get_bind_info;
+-	get_table_entry = function.get_table_entry;
+-	projection_expression_pushdown = function.projection_expression_pushdown;
+-	get_multi_file_reader = function.get_multi_file_reader;
+-	supports_pushdown_type = function.supports_pushdown_type;
+-	supports_pushdown_extract = function.supports_pushdown_extract;
+-	stability = function.stability;
+-	get_partition_info = function.get_partition_info;
+-	get_partition_stats = function.get_partition_stats;
+-	get_virtual_columns = function.get_virtual_columns;
+-	get_row_id_columns = function.get_row_id_columns;
+-	set_scan_order = function.set_scan_order;
+-	set_partitions_to_scan = function.set_partitions_to_scan;
+-	serialize = function.serialize;
+-	deserialize = function.deserialize;
+-	verify_serialization = function.verify_serialization;
+-	projection_pushdown = function.projection_pushdown;
+-	filter_pushdown = function.filter_pushdown;
+-	filter_prune = function.filter_prune;
+-	sampling_pushdown = function.sampling_pushdown;
+-	late_materialization = function.late_materialization;
+-	function_info = function.function_info;
+-	BaseTableFunction::return_type = function.return_type;
+-	call_return_type = function.call_return_type;
+-	order_preservation_type = function.order_preservation_type;
+-	global_initialization = function.global_initialization;
+-	parallelism = function.parallelism;
+-
+ 	// the parameters a call fills by position - these are the types plan serialization records, so the named
+ 	// options that follow them take no part
+ 	auto &signature = function.GetSignature();
+@@ -180,10 +130,10 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
+ 	       get_partition_stats == rhs.get_partition_stats && get_virtual_columns == rhs.get_virtual_columns &&
+ 	       get_row_id_columns == rhs.get_row_id_columns && serialize == rhs.serialize &&
+ 	       deserialize == rhs.deserialize && verify_serialization == rhs.verify_serialization &&
+-	       projection_pushdown == rhs.projection_pushdown && filter_pushdown == rhs.filter_pushdown &&
+-	       filter_prune == rhs.filter_prune && sampling_pushdown == rhs.sampling_pushdown &&
+-	       late_materialization == rhs.late_materialization && return_type == rhs.return_type &&
+-	       global_initialization == rhs.global_initialization;
++	       projection_pushdown == rhs.projection_pushdown && supports_bind_data_copy == rhs.supports_bind_data_copy &&
++	       filter_pushdown == rhs.filter_pushdown && filter_prune == rhs.filter_prune &&
++	       sampling_pushdown == rhs.sampling_pushdown && late_materialization == rhs.late_materialization &&
++	       return_type == rhs.return_type && global_initialization == rhs.global_initialization;
+ }
+ 
+ bool TableFunction::operator==(const TableFunction &rhs) const {
+diff --git a/src/include/duckdb/function/table_function.hpp b/src/include/duckdb/function/table_function.hpp
+index 20bf409f66d..fe54839d85d 100644
+--- a/src/include/duckdb/function/table_function.hpp
++++ b/src/include/duckdb/function/table_function.hpp
+@@ -567,6 +567,9 @@ public:
+ 	//! Whether or not the table function supports projection pushdown. If not supported a projection will be added
+ 	//! that filters out unused columns.
+ 	bool projection_pushdown;
++	//! Copy preserves the binding and its owners, and isolates mutable execution state.
++	//! Opt in only when FunctionData::Copy is safe before execution without a client context.
++	bool supports_bind_data_copy = false;
+ 	//! Whether or not the table function supports filter pushdown. If not supported a filter will be added
+ 	//! that applies the table filter directly.
+ 	bool filter_pushdown;
+diff --git a/src/optimizer/cbo/cost_based_optimizer.cpp b/src/optimizer/cbo/cost_based_optimizer.cpp
+index a8fe99ca101..3b10f3d178e 100644
+--- a/src/optimizer/cbo/cost_based_optimizer.cpp
++++ b/src/optimizer/cbo/cost_based_optimizer.cpp
+@@ -110,7 +110,8 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
+ 		}
+ 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+ 			auto &get = op.Cast<LogicalGet>();
+-			if (get.bind_data && !TableScanFunction::SupportsBindDataCopy(get.function) &&
++			if (get.bind_data && !get.function.supports_bind_data_copy &&
++			    !TableScanFunction::SupportsBindDataCopy(get.function) &&
+ 			    !TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *get.bind_data)) {
+ 				return false;
+ 			}
+diff --git a/test/rocksdb/CMakeLists.txt b/test/rocksdb/CMakeLists.txt
+index 1345a9b4abf..49bec30902c 100644
+--- a/test/rocksdb/CMakeLists.txt
++++ b/test/rocksdb/CMakeLists.txt
+@@ -1,6 +1,6 @@
+ duckdb_add_test_bundle(yihudb_rocks_tests
+   SOURCES test_storage_contracts.cpp test_native_dependency.cpp test_datachunk_boundary.cpp test_base_file.cpp
+-          test_directory_sync.cpp test_delta_records.cpp test_domain_metadata.cpp test_delta_transaction.cpp test_native_transaction.cpp test_wal_faults.cpp
++          test_directory_sync.cpp test_delta_records.cpp test_domain_metadata.cpp test_delta_transaction.cpp test_native_transaction.cpp test_wal_faults.cpp test_catalog_scan.cpp
+   LINK_LIBRARIES rocks_storage_runtime duckdb_rocksdb)
+ if(WIN32)
+   link_extension_libraries(yihudb_rocks_tests_loadable_extension "")
+diff --git a/test/rocksdb/test_catalog_scan.cpp b/test/rocksdb/test_catalog_scan.cpp
+new file mode 100644
+index 00000000000..318c15faae1
+--- /dev/null
++++ b/test/rocksdb/test_catalog_scan.cpp
+@@ -0,0 +1,698 @@
++#include "storage_test_helpers.hpp"
++#include "test_exception_matcher.hpp"
++#include "duckdb/common/sql_identifier.hpp"
++#include "duckdb/main/config.hpp"
++#include "duckdb/main/client_context.hpp"
++#include "duckdb/main/client_data.hpp"
++#include "duckdb/main/prepared_statement_data.hpp"
++#include "duckdb/rocksdb/rocks_catalog.hpp"
++#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
++#include "duckdb/optimizer/optimizer.hpp"
++#include "duckdb/parser/parser.hpp"
++#include "duckdb/planner/planner.hpp"
++#include "duckdb/planner/operator/logical_get.hpp"
++#include "duckdb/common/serializer/binary_serializer.hpp"
++#include "duckdb/common/serializer/binary_deserializer.hpp"
++#include "duckdb/common/serializer/memory_stream.hpp"
++#include "duckdb/parser/parsed_data/create_table_info.hpp"
++#include "duckdb/parser/constraints/not_null_constraint.hpp"
++#include "duckdb/parser/constraints/unique_constraint.hpp"
++
++#include <map>
++
++using namespace duckdb;
++using namespace duckdb::rocks_storage;
++using namespace duckdb::rocks_storage::test_support;
++
++namespace {
++unique_ptr<QueryResult> RunQuery(Connection &connection, const string &sql) {
++	auto result = connection.Query(sql);
++	result->Complete();
++	INFO((result->HasError() ? result->GetError() : string()));
++	REQUIRE_FALSE(result->HasError());
++	return result;
++}
++void Execute(Connection &connection, const string &sql) {
++	RunQuery(connection, sql);
++}
++
++void Insert(StorageTransaction &transaction, TableId table, Allocator &allocator, InsertStorage storage,
++            std::initializer_list<std::pair<int64_t, std::optional<int64_t>>> values) {
++	transaction.BeginStatement();
++	DataChunk chunk;
++	Rows(chunk, allocator, values);
++	transaction.Stage(table, 1, MutationKind::INSERT, chunk, BOTH, {}, storage);
++	transaction.FinishStatement();
++}
++
++void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, string> &files) {
++	REQUIRE(fs.ListFiles(path, [&](const string &name, bool directory) {
++		const auto child = fs.JoinPath(path, name);
++		if (directory) {
++			CaptureDirectory(fs, child, files);
++		} else {
++			auto file = fs.OpenFile(child, FileFlags::FILE_FLAGS_READ);
++			const auto size = file->GetFileSize();
++			REQUIRE(size >= 0);
++			REQUIRE(size <= 8 * 1024 * 1024);
++			string bytes(idx_t(size), '\0');
++			file->Read(bytes.data(), bytes.size(), 0);
++			files.emplace(child, std::move(bytes));
++		}
++	}));
++}
++} // namespace
++
++TEST_CASE("Rocks SQL rejects catalog definitions inconsistent with physical storage",
++          "[rocks_catalog][rocks_schema_match]") {
++	string mismatch;
++	SECTION("column type") {
++		mismatch = "type";
++	}
++	SECTION("column count") {
++		mismatch = "count";
++	}
++	SECTION("nullability") {
++		mismatch = "nullable";
++	}
++	SECTION("primary key") {
++		mismatch = "pk";
++	}
++	DBConfig config;
++	config.SetOptionByName("allow_unsigned_extensions", true);
++	DuckDB db(nullptr, &config);
++	Connection connection(db);
++	Execute(connection,
++	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
++	const auto root = TestCreatePath("native-schema-match-" + mismatch);
++	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
++	connection.BeginTransaction();
++	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
++	auto &native = catalog.TransactionFor(*connection.context);
++	native.SetReadWrite();
++	auto &storage = native.Storage();
++	const auto schema = storage.CatalogName(0, "main");
++	REQUIRE(schema);
++	const auto table = storage.CatalogName(*schema, "t");
++	REQUIRE(table);
++	auto record = storage.CatalogRecord(*table);
++	REQUIRE(record);
++	MemoryStream input(reinterpret_cast<data_ptr_t>(record->data()), record->size());
++	auto info = BinaryDeserializer::Deserialize<CreateInfo>(input);
++	auto &definition = info->Cast<CreateTableInfo>();
++	if (mismatch == "type") {
++		definition.columns.GetColumnMutable(LogicalIndex(1)).SetType(LogicalType::VARCHAR);
++	}
++	if (mismatch == "count") {
++		definition.columns.AddColumn(ColumnDefinition("extra", LogicalType::BIGINT));
++	}
++	if (mismatch == "nullable") {
++		definition.constraints.push_back(make_uniq<NotNullConstraint>(LogicalIndex(1)));
++	}
++	if (mismatch == "pk") {
++		definition.constraints.clear();
++		definition.constraints.push_back(make_uniq<UniqueConstraint>(LogicalIndex(1), true));
++		definition.constraints.push_back(make_uniq<NotNullConstraint>(LogicalIndex(0)));
++	}
++	MemoryStream output;
++	BinarySerializer::Serialize(*info, output);
++	storage.BeginStatement();
++	storage.SetCatalogRecordBytes(
++	    *table, std::string_view(reinterpret_cast<const char *>(output.GetData()), output.GetPosition()));
++	storage.FinishStatement();
++	connection.Commit();
++	auto result = connection.Query("SELECT * FROM rocks.main.t");
++	result->Complete();
++	REQUIRE(result->HasError());
++	REQUIRE(result->GetError().find("does not match physical storage") != string::npos);
++	result.reset();
++	Execute(connection, "DETACH rocks");
++	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	result = connection.Query("SELECT * FROM rocks.main.t");
++	result->Complete();
++	REQUIRE(result->HasError());
++	REQUIRE(result->GetError().find("does not match physical storage") != string::npos);
++}
++
++TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots", "[rocks_catalog][rocks_sql_scan]") {
++	DBConfig config;
++	config.SetOptionByName("allow_unsigned_extensions", true);
++	DuckDB db(nullptr, &config);
++	Connection writer(db);
++	const auto extension = TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension";
++	Execute(writer, "LOAD " + SQLString::ToString(extension));
++	const auto root = TestCreatePath("native-catalog-scan");
++	Execute(writer, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
++	writer.BeginTransaction();
++	auto &catalog = Catalog::GetCatalog(*writer.context, "rocks").Cast<RocksCatalog>();
++	auto &native = catalog.TransactionFor(*writer.context);
++	native.SetReadWrite();
++	auto &storage = native.Storage();
++	const auto schema = storage.CatalogName(0, "main");
++	REQUIRE(schema.has_value());
++	const auto table = storage.CatalogName(*schema, "t");
++	REQUIRE(table.has_value());
++	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
++	Insert(storage, *table, allocator, InsertStorage::BASE, {{1, 10}, {2, std::nullopt}, {3, 30}});
++	Insert(storage, *table, allocator, InsertStorage::DELTA, {{4, 40}, {5, 50}});
++	writer.Commit();
++	auto result = RunQuery(writer, "SELECT count(*), sum(value) FROM rocks.main.t");
++	REQUIRE_FALSE(result->HasError());
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5);
++	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 130);
++	result = RunQuery(writer, "SELECT id, rowid FROM rocks.main.t ORDER BY id");
++	REQUIRE(result->RowCount() == 5);
++	const auto first_row_target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(1, 0)));
++	for (idx_t row = 0; row < result->RowCount(); ++row) {
++		const auto target = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(1, row)));
++		REQUIRE(target.identity.table_id == *table);
++		REQUIRE(DecodeBigIntPrimaryKey(target.identity.encoded_primary_key) ==
++		        result->Collection().GetValue(0, row).GetValue<int64_t>());
++		REQUIRE(target.location.tablet_id == 1);
++		REQUIRE(target.location.ordinal == row);
++	}
++	result = RunQuery(writer, "SELECT id FROM rocks.main.t WHERE value IS NULL OR value >= 40 ORDER BY id");
++	REQUIRE_FALSE(result->HasError());
++	REQUIRE(result->RowCount() == 3);
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
++	REQUIRE(result->Collection().GetValue(0, 1).GetValue<int64_t>() == 4);
++	REQUIRE(result->Collection().GetValue(0, 2).GetValue<int64_t>() == 5);
++	Execute(writer, "SET debug_enable_cbo=true");
++	Execute(writer, "CREATE TABLE native_cbo_control AS SELECT i FROM range(4) t(i)");
++	writer.BeginTransaction();
++	{
++		Parser parser(*writer.context);
++		parser.ParseQuery("SELECT sum(value) FROM rocks.main.t WHERE id >= 2");
++		Planner planner(*writer.context);
++		planner.CreatePlan(std::move(parser.statements[0]));
++		REQUIRE(planner.plan);
++		REQUIRE(CostBasedOptimizer::ShouldOptimize(*writer.context, *planner.plan));
++		vector<LogicalOperator *> pending {planner.plan.get()};
++		idx_t scans = 0;
++		while (!pending.empty()) {
++			auto &node = *pending.back();
++			pending.pop_back();
++			if (node.type == LogicalOperatorType::LOGICAL_GET) {
++				auto &get = node.Cast<LogicalGet>();
++				REQUIRE(get.function.supports_bind_data_copy);
++				auto disabled = get.function;
++				disabled.supports_bind_data_copy = false;
++				REQUIRE_FALSE(get.function == disabled);
++				get.function.supports_bind_data_copy = false;
++				REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*writer.context, *planner.plan));
++				get.function.supports_bind_data_copy = true;
++				++scans;
++			}
++			for (auto &child : node.children) {
++				pending.push_back(child.get());
++			}
++		}
++		REQUIRE(scans == 1);
++		Parser native_parser(*writer.context);
++		native_parser.ParseQuery("SELECT sum(i) FROM native_cbo_control");
++		Planner native_planner(*writer.context);
++		native_planner.CreatePlan(std::move(native_parser.statements[0]));
++		REQUIRE(CostBasedOptimizer::ShouldOptimize(*writer.context, *native_planner.plan));
++	}
++	writer.Rollback();
++	result = RunQuery(writer, "SELECT sum(value) FROM rocks.main.t WHERE id >= 2");
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 120);
++	result = RunQuery(writer, "SELECT sum(i) FROM native_cbo_control");
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 6);
++	Connection reader(db);
++	Execute(reader, "PREPARE read_sum AS SELECT sum(value) FROM rocks.main.t");
++	reader.BeginTransaction();
++	result = RunQuery(reader, "EXECUTE read_sum");
++	REQUIRE_FALSE(result->HasError());
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 130);
++	writer.BeginTransaction();
++	auto &update_native = catalog.TransactionFor(*writer.context);
++	update_native.SetReadWrite();
++	auto &update = update_native.Storage();
++	const auto target = update.Lookup(*table, 1, EncodePrimaryKey(int64_t(1)));
++	REQUIRE(target.has_value());
++	update.BeginStatement();
++	DataChunk value;
++	value.Initialize(allocator, {LogicalType::BIGINT});
++	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(100);
++	update.Stage(*table, 1, MutationKind::UPDATE, value, VALUE_ONLY, std::span<const RowTarget>(&*target, 1));
++	update.FinishStatement();
++	writer.Commit();
++	result = RunQuery(reader, "EXECUTE read_sum");
++	REQUIRE_FALSE(result->HasError());
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 130);
++	reader.Commit();
++	result = RunQuery(reader, "EXECUTE read_sum");
++	REQUIRE_FALSE(result->HasError());
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 220);
++	result = RunQuery(writer, "SELECT rowid FROM rocks.main.t WHERE id=1");
++	REQUIRE(DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, 0))) == first_row_target);
++	writer.BeginTransaction();
++	{
++		Parser parser(*writer.context);
++		parser.ParseQuery("SELECT id FROM rocks.main.t WHERE value >= 90");
++		Planner planner(*writer.context);
++		planner.CreatePlan(std::move(parser.statements[0]));
++		Optimizer optimizer(*planner.binder, *writer.context);
++		auto plan = optimizer.Optimize(std::move(planner.plan));
++		vector<LogicalOperator *> pending {plan.get()};
++		idx_t filtered_scans = 0;
++		while (!pending.empty()) {
++			auto &node = *pending.back();
++			pending.pop_back();
++			if (node.type == LogicalOperatorType::LOGICAL_GET) {
++				auto &get = node.Cast<LogicalGet>();
++				REQUIRE(get.function.filter_pushdown);
++				REQUIRE(get.table_filters.ColumnFilterCount() == 1);
++				++filtered_scans;
++			}
++			for (auto &child : node.children) {
++				pending.push_back(child.get());
++			}
++		}
++		REQUIRE(filtered_scans == 1);
++	}
++	writer.Rollback();
++	result = RunQuery(writer, "SELECT id FROM rocks.main.t WHERE value >= 90");
++	REQUIRE(result->RowCount() == 1);
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
++	result = RunQuery(writer, "SELECT count(*) FROM rocks.main.t WHERE value >= 1000");
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
++	result = RunQuery(writer, "SELECT count(*) FROM rocks.main.t WHERE value IS NULL");
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
++	result = RunQuery(writer, "SELECT id, id FROM rocks.main.t WHERE value >= 30 AND id < 5 ORDER BY id");
++	REQUIRE(result->RowCount() == 3);
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
++	REQUIRE(result->Collection().GetValue(1, 2).GetValue<int64_t>() == 4);
++	result = RunQuery(writer, "SELECT count(*) FROM rocks.main.t WHERE value > id * 15 OR value IS NULL");
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
++	writer.BeginTransaction();
++	{
++		auto &scan_transaction = catalog.TransactionFor(*writer.context);
++		auto entry = catalog.Table(scan_transaction, catalog.Schema(scan_transaction, *schema), *table);
++		auto &manager = BufferManager::GetBufferManager(*db.instance);
++		const auto baseline = manager.GetUsedMemory();
++		unique_ptr<FunctionData> bind;
++		auto function = entry->GetScanFunction(*writer.context, bind);
++		TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
++		auto state = function.init_global(*writer.context, initialize);
++		DataChunk output;
++		output.Initialize(allocator, {LogicalType::BIGINT, LogicalType::BIGINT});
++		TableFunctionInput input(bind.get(), nullptr, state.get());
++		function.function(*writer.context, input, output);
++		REQUIRE(output.size() == 5);
++		writer.Interrupt();
++		REQUIRE_THROWS_MATCHES(function.function(*writer.context, input, output), std::exception,
++		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
++		writer.context->ClearInterrupt();
++		state.reset();
++		bind.reset();
++		REQUIRE(output.GetValue(1, 0).GetValue<int64_t>() == 100);
++		output.Destroy();
++		REQUIRE(manager.GetUsedMemory() == baseline);
++	}
++	writer.Rollback();
++	result = RunQuery(writer, "SELECT sum(value) FROM rocks.main.t");
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 220);
++	Execute(reader, "DEALLOCATE read_sum");
++	result.reset();
++	Execute(writer, "DETACH rocks");
++	Execute(writer, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	result = RunQuery(writer, "SELECT count(*), sum(value) FROM rocks.main.t");
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5);
++	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 220);
++	result.reset();
++	writer.BeginTransaction();
++	auto &reopened_catalog = Catalog::GetCatalog(*writer.context, "rocks").Cast<RocksCatalog>();
++	auto &reinsert_native = reopened_catalog.TransactionFor(*writer.context);
++	reinsert_native.SetReadWrite();
++	auto &reinsert = reinsert_native.Storage();
++	const auto deleting = reinsert.Lookup(*table, 1, first_row_target.identity.encoded_primary_key);
++	REQUIRE(deleting);
++	REQUIRE(deleting->identity == first_row_target.identity);
++	reinsert.BeginStatement();
++	DataChunk empty;
++	reinsert.Stage(*table, 1, MutationKind::DELETE, empty, {}, std::span<const RowTarget>(&*deleting, 1));
++	reinsert.FinishStatement();
++	Insert(reinsert, *table, allocator, InsertStorage::DELTA, {{1, 7}});
++	writer.Commit();
++	result = RunQuery(writer, "SELECT rowid FROM rocks.main.t WHERE id=1");
++	const auto reincarnated = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, 0)));
++	REQUIRE(reincarnated.identity.encoded_primary_key == first_row_target.identity.encoded_primary_key);
++	REQUIRE(reincarnated.identity.incarnation != first_row_target.identity.incarnation);
++	result = RunQuery(writer, "SELECT count(*), sum(value) FROM rocks.main.t");
++	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5);
++	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 127);
++	result.reset();
++	Execute(writer, "DETACH rocks");
++}
++
++TEST_CASE("Rocks pushed filters match native SQL across types and empty batches", "[rocks_catalog][rocks_filters]") {
++	bool cbo = false;
++	SECTION("default optimizer") {
++		cbo = false;
++	}
++	SECTION("CBO") {
++		cbo = true;
++	}
++	DBConfig config;
++	config.SetOptionByName("allow_unsigned_extensions", true);
++	DuckDB db(nullptr, &config);
++	Connection connection(db);
++	Execute(connection,
++	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
++	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath(cbo ? "filters-cbo" : "filters-default")) +
++	                        " AS rocks (TYPE rocksdb)");
++	Execute(connection, "SET debug_enable_cbo=" + string(cbo ? "true" : "false"));
++	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, s VARCHAR, d DOUBLE, b BOOLEAN)");
++	connection.BeginTransaction();
++	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
++	auto &native = catalog.TransactionFor(*connection.context);
++	native.SetReadWrite();
++	auto &storage = native.Storage();
++	const auto schema = storage.CatalogName(0, "main");
++	const auto table = storage.CatalogName(*schema, "t");
++	REQUIRE(table);
++	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
++	const vector<uint32_t> columns {1, 2, 3, 4};
++	for (idx_t first = 0; first < STANDARD_VECTOR_SIZE + 2; first += STANDARD_VECTOR_SIZE) {
++		const auto count = first == 0 ? idx_t(STANDARD_VECTOR_SIZE) : idx_t(2);
++		DataChunk chunk;
++		chunk.Initialize(allocator,
++		                 {LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::DOUBLE, LogicalType::BOOLEAN});
++		{
++			auto ids = FlatVector::Writer<int64_t>(chunk.data[0], count);
++			auto strings = FlatVector::Writer<string_t>(chunk.data[1], count);
++			auto doubles = FlatVector::Writer<double>(chunk.data[2], count);
++			auto booleans = FlatVector::Writer<bool>(chunk.data[3], count);
++			for (idx_t row = 0; row < count; ++row) {
++				ids.WriteValue(int64_t(first + row));
++				if (first && row == 1) {
++					strings.WriteNull();
++					doubles.WriteNull();
++					booleans.WriteNull();
++				} else {
++					strings.WriteValue(first ? "z" : "a");
++					doubles.WriteValue(first ? 4.25 : 1.25);
++					booleans.WriteValue(first != 0);
++				}
++			}
++		}
++		storage.BeginStatement();
++		storage.Stage(*table, 1, MutationKind::INSERT, chunk, columns, {},
++		              first ? InsertStorage::DELTA : InsertStorage::BASE);
++		storage.FinishStatement();
++	}
++	connection.Commit();
++	Execute(connection, "CREATE TABLE control AS SELECT i::BIGINT id, "
++	                    "CASE WHEN i=2049 THEN NULL WHEN i=2048 THEN 'z' ELSE 'a' END::VARCHAR s, "
++	                    "CASE WHEN i=2049 THEN NULL WHEN i=2048 THEN 4.25 ELSE 1.25 END::DOUBLE d, "
++	                    "CASE WHEN i=2049 THEN NULL ELSE i=2048 END::BOOLEAN b FROM range(2050) r(i)");
++	const vector<string> predicates {"b",
++	                                 "NOT b",
++	                                 "b IS NULL",
++	                                 "s='z'",
++	                                 "s IS NOT NULL",
++	                                 "s IN ('a','z')",
++	                                 "s LIKE 'z%'",
++	                                 "d >= 4 AND d < 5",
++	                                 "d IS NULL",
++	                                 "d > 0 AND id > 2047",
++	                                 "d > id OR s IS NULL",
++	                                 "(s='z' AND b) OR (s IS NULL AND d IS NULL)",
++	                                 "id=2049",
++	                                 "id > 3000"};
++	for (const auto &predicate : predicates) {
++		INFO(predicate);
++		const auto rocks = "SELECT id, id, s, d, b FROM rocks.main.t WHERE " + predicate;
++		const auto control = "SELECT id, id, s, d, b FROM control WHERE " + predicate;
++		auto difference = RunQuery(connection, "SELECT count(*) FROM ((" + rocks + " EXCEPT ALL " + control +
++		                                           ") UNION ALL (" + control + " EXCEPT ALL " + rocks + ")) q");
++		REQUIRE(difference->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
++	}
++	auto count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE b");
++	REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
++	auto conversion_error = connection.Query("SELECT CAST(s AS BIGINT) FROM rocks.main.t");
++	conversion_error->Complete();
++	REQUIRE(conversion_error->HasError());
++	REQUIRE(conversion_error->GetErrorObject().Type() == ExceptionType::CONVERSION);
++	conversion_error.reset();
++	count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t");
++	REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == STANDARD_VECTOR_SIZE + 2);
++}
++
++TEST_CASE("Rocks SQL catalog admission and retained plan ownership remain bounded",
++          "[rocks_catalog][rocks_catalog_capacity]") {
++	DBConfig config;
++	config.SetOptionByName("allow_unsigned_extensions", true);
++	DuckDB db(nullptr, &config);
++	Connection connection(db);
++	Execute(connection,
++	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
++	auto &fs = FileSystem::GetFileSystem(*db.instance);
++	auto &manager = BufferManager::GetBufferManager(*db.instance);
++	const auto root = TestCreatePath("native-catalog-capacity");
++	Execute(connection, "SET memory_limit='16MB'");
++	const auto before = manager.GetUsedMemory();
++	auto failed = connection.Query("ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	failed->Complete();
++	REQUIRE(failed->HasError());
++	REQUIRE(failed->GetErrorObject().Type() == ExceptionType::OUT_OF_MEMORY);
++	failed.reset();
++	REQUIRE_FALSE(fs.DirectoryExists(root));
++	REQUIRE(manager.GetUsedMemory() == before);
++	Execute(connection, "SET memory_limit='64MB'");
++	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
++	const auto baseline = manager.GetUsedMemory();
++	idx_t prepared = 0;
++	for (; prepared < 64; ++prepared) {
++		auto result =
++		    connection.Query("PREPARE p" + std::to_string(prepared) + " AS SELECT sum(value) FROM rocks.main.t");
++		result->Complete();
++		if (result->HasError()) {
++			REQUIRE(result->GetErrorObject().Type() == ExceptionType::OUT_OF_MEMORY);
++			break;
++		}
++	}
++	REQUIRE(prepared > 0);
++	REQUIRE(prepared == 64);
++	{
++		const auto &first_prepared = ClientData::Get(*connection.context).prepared_statements.at("p0");
++		REQUIRE(first_prepared->properties.always_require_rebind);
++		REQUIRE_FALSE(first_prepared->physical_plan);
++	}
++	REQUIRE(manager.GetUsedMemory() == baseline);
++	auto prepared_result = RunQuery(connection, "EXECUTE p0");
++	REQUIRE(prepared_result->RowCount() == 1);
++	prepared_result.reset();
++	REQUIRE(manager.GetUsedMemory() <= manager.GetMaxMemory());
++	for (idx_t index = 0; index < prepared; ++index) {
++		Execute(connection, "DEALLOCATE p" + std::to_string(index));
++	}
++	REQUIRE(manager.GetUsedMemory() == baseline);
++	vector<unique_ptr<LogicalOperator>> retained;
++	bool rejected = false;
++	for (idx_t index = 0; index < 64; ++index) {
++		connection.BeginTransaction();
++		try {
++			Parser parser(*connection.context);
++			parser.ParseQuery("SELECT sum(value) FROM rocks.main.t");
++			Planner planner(*connection.context);
++			planner.CreatePlan(std::move(parser.statements[0]));
++			retained.push_back(std::move(planner.plan));
++			connection.Commit();
++		} catch (const std::exception &exception) {
++			REQUIRE(ErrorData(exception).Type() == ExceptionType::OUT_OF_MEMORY);
++			connection.Rollback();
++			rejected = true;
++			break;
++		}
++	}
++	REQUIRE(rejected);
++	REQUIRE_FALSE(retained.empty());
++	REQUIRE(retained.size() < 64);
++	REQUIRE(manager.GetUsedMemory() <= manager.GetMaxMemory());
++	weak_ptr<RocksTableEntry> pinned_entry;
++	{
++		auto node = retained.front().get();
++		while (node->children.size() == 1) {
++			node = node->children[0].get();
++		}
++		REQUIRE(node->type == LogicalOperatorType::LOGICAL_GET);
++		auto &get = node->Cast<LogicalGet>();
++		auto entry = get.function.get_table_entry(get.bind_data.get());
++		REQUIRE(entry);
++		pinned_entry = entry->Cast<RocksTableEntry>().shared_from_this();
++	}
++	Execute(connection, "DETACH rocks");
++	REQUIRE_FALSE(pinned_entry.expired());
++	REQUIRE(manager.GetUsedMemory() > before);
++	Execute(connection, "SET memory_limit='128MB'");
++	failed = connection.Query("ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	failed->Complete();
++	REQUIRE(failed->HasError());
++	REQUIRE(StringUtil::Lower(failed->GetError()).find("lock") != string::npos);
++	failed.reset();
++	retained.clear();
++	REQUIRE(pinned_entry.expired());
++	REQUIRE(manager.GetUsedMemory() == before);
++	Execute(connection, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	auto count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t");
++	REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
++	count.reset();
++	Execute(connection, "DETACH rocks");
++	REQUIRE(manager.GetUsedMemory() == before);
++}
++
++TEST_CASE("Rocks old SQL snapshots survive table drop and name reuse", "[rocks_catalog][rocks_catalog_lifetime]") {
++	DBConfig config;
++	config.SetOptionByName("allow_unsigned_extensions", true);
++	DuckDB db(nullptr, &config);
++	Connection writer(db);
++	Connection reader(db);
++	Execute(writer,
++	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
++	const auto root = TestCreatePath("native-catalog-drop-lifetime");
++	Execute(writer, "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)");
++	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
++	writer.BeginTransaction();
++	auto &catalog = Catalog::GetCatalog(*writer.context, "rocks").Cast<RocksCatalog>();
++	auto &native = catalog.TransactionFor(*writer.context);
++	native.SetReadWrite();
++	auto &storage = native.Storage();
++	const auto schema = storage.CatalogName(0, "main");
++	const auto original = storage.CatalogName(*schema, "t");
++	REQUIRE(original);
++	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
++	Insert(storage, *original, allocator, InsertStorage::BASE, {{1, 10}, {2, 20}});
++	writer.Commit();
++	reader.BeginTransaction();
++	Execute(reader, "PREPARE old_read AS SELECT sum(value) FROM rocks.main.t");
++	auto old = RunQuery(reader, "EXECUTE old_read");
++	REQUIRE(old->Collection().GetValue(0, 0).GetValue<int64_t>() == 30);
++	Execute(writer, "DROP TABLE rocks.main.t");
++	auto missing = writer.Query("SELECT * FROM rocks.main.t");
++	missing->Complete();
++	REQUIRE(missing->HasError());
++	old = RunQuery(reader, "EXECUTE old_read");
++	REQUIRE(old->Collection().GetValue(0, 0).GetValue<int64_t>() == 30);
++	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
++	writer.BeginTransaction();
++	auto &replacement_native = catalog.TransactionFor(*writer.context);
++	replacement_native.SetReadWrite();
++	auto &replacement = replacement_native.Storage();
++	const auto new_table = replacement.CatalogName(*schema, "t");
++	REQUIRE(new_table);
++	REQUIRE(*new_table != *original);
++	Insert(replacement, *new_table, allocator, InsertStorage::DELTA, {{1, 99}});
++	writer.Commit();
++	old = RunQuery(reader, "SELECT sum(value) FROM rocks.main.t");
++	REQUIRE(old->Collection().GetValue(0, 0).GetValue<int64_t>() == 30);
++	reader.Commit();
++	auto current = RunQuery(reader, "EXECUTE old_read");
++	REQUIRE(current->Collection().GetValue(0, 0).GetValue<int64_t>() == 99);
++	Execute(reader, "DEALLOCATE old_read");
++	old.reset();
++	current.reset();
++	missing.reset();
++	Execute(writer, "DETACH rocks");
++	Execute(writer, "ATTACH " + SQLString::ToString(root) + " AS renamed (TYPE rocksdb)");
++	current = RunQuery(reader, "SELECT sum(value) FROM renamed.main.t");
++	REQUIRE(current->Collection().GetValue(0, 0).GetValue<int64_t>() == 99);
++}
++
++TEST_CASE("Rocks read-only open preserves files and excludes native writers", "[rocks_catalog][rocks_readonly]") {
++	DBConfig config;
++	config.SetOptionByName("allow_unsigned_extensions", true);
++	DuckDB db(nullptr, &config);
++	DuckDB other_db(nullptr, &config);
++	Connection connection(db);
++	Connection other(other_db);
++	const auto load =
++	    "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension");
++	Execute(connection, load);
++	Execute(other, load);
++	auto &fs = FileSystem::GetFileSystem(*db.instance);
++	const auto missing = TestCreatePath("native-readonly-missing");
++	REQUIRE_FALSE(fs.DirectoryExists(missing));
++	auto failed = connection.Query("ATTACH " + SQLString::ToString(missing) + " AS rocks (TYPE rocksdb, READ_ONLY)");
++	failed->Complete();
++	REQUIRE(failed->HasError());
++	REQUIRE_FALSE(fs.DirectoryExists(missing));
++	const auto unknown = TestCreatePath("native-unknown-nonempty");
++	fs.CreateDirectory(unknown);
++	{
++		auto file = fs.OpenFile(fs.JoinPath(unknown, "sentinel"),
++		                        FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
++		string payload = "unrecognized data must remain untouched";
++		fs.Write(*file, payload.data(), payload.size(), 0);
++	}
++	std::map<string, string> unknown_before;
++	CaptureDirectory(fs, unknown, unknown_before);
++	failed = connection.Query("ATTACH " + SQLString::ToString(unknown) + " AS rocks (TYPE rocksdb)");
++	failed->Complete();
++	REQUIRE(failed->HasError());
++	REQUIRE(failed->GetError().find("unknown nonempty") != string::npos);
++	std::map<string, string> unknown_after;
++	CaptureDirectory(fs, unknown, unknown_after);
++	REQUIRE(unknown_before == unknown_after);
++	const auto root = TestCreatePath("native-readonly-existing");
++	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb";
++	Execute(connection, attach + ")");
++	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
++	connection.BeginTransaction();
++	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
++	auto &native = catalog.TransactionFor(*connection.context);
++	native.SetReadWrite();
++	auto &storage = native.Storage();
++	const auto schema = storage.CatalogName(0, "main");
++	const auto table = storage.CatalogName(*schema, "t");
++	REQUIRE(table);
++	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
++	Insert(storage, *table, allocator, InsertStorage::BASE, {{1, 10}, {2, 20}});
++	Insert(storage, *table, allocator, InsertStorage::DELTA, {{3, 30}});
++	connection.Commit();
++	failed = other.Query(attach + ", READ_ONLY)");
++	failed->Complete();
++	REQUIRE(failed->HasError());
++	REQUIRE(StringUtil::Lower(failed->GetError()).find("lock") != string::npos);
++	Execute(connection, "DETACH rocks");
++	std::map<string, string> before;
++	CaptureDirectory(fs, root, before);
++	Execute(connection, attach + ", READ_ONLY)");
++	auto rows = RunQuery(connection, "SELECT count(*), sum(value) FROM rocks.main.t");
++	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 3);
++	REQUIRE(rows->Collection().GetValue(1, 0).GetValue<int64_t>() == 60);
++	connection.BeginTransaction();
++	auto &readonly_catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
++	REQUIRE(readonly_catalog.Domain()->Options().read_only);
++	REQUIRE(readonly_catalog.Domain()->Metrics().write_attempts == 0);
++	auto &readonly_transaction = readonly_catalog.TransactionFor(*connection.context).Storage();
++	REQUIRE_THROWS_MATCHES(readonly_transaction.BeginStatement(), std::exception,
++	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Read-only")));
++	REQUIRE_THROWS_MATCHES(readonly_transaction.TransactionId(), std::exception,
++	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Read-only")));
++	REQUIRE_THROWS_MATCHES(readonly_catalog.Domain()->Flush(), std::exception,
++	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Read-only")));
++	connection.Rollback();
++	rows.reset();
++	failed.reset();
++	Execute(connection, "DETACH rocks");
++	std::map<string, string> after;
++	CaptureDirectory(fs, root, after);
++	REQUIRE(before == after);
++	// A competing writable open may create its own diagnostic log before native lock acquisition fails.
++	Execute(connection, attach + ", READ_ONLY)");
++	failed = other.Query(attach + ")");
++	failed->Complete();
++	REQUIRE(failed->HasError());
++	REQUIRE(StringUtil::Lower(failed->GetError()).find("lock") != string::npos);
++	failed.reset();
++	Execute(connection, "DETACH rocks");
++	Execute(other, attach + ")");
++	rows = RunQuery(other, "SELECT sum(value) FROM rocks.main.t");
++	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 60);
++}
+diff --git a/test/rocksdb/test_storage_contracts.cpp b/test/rocksdb/test_storage_contracts.cpp
+index 16a1be54eb3..8042e79d1f1 100644
+--- a/test/rocksdb/test_storage_contracts.cpp
++++ b/test/rocksdb/test_storage_contracts.cpp
+@@ -42,6 +42,36 @@ TEST_CASE("Rocks row identity survives relocation and distinguishes deleted key
+ 	REQUIRE(DecodeRowIdentity(EncodeRowIdentity(row)) == row);
+ }
+ 
++TEST_CASE("Rocks row targets preserve identity and location in one bounded versioned handle",
++          "[rocks_contracts][rocks_row_target]") {
++	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3)), {10, 0}}, {3, 4, 5, 6}};
++	const auto encoded = EncodeRowTarget(target);
++	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\1", 6));
++	REQUIRE(encoded.size() == ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
++	REQUIRE(DecodeRowTarget(encoded) == target);
++	auto relocated = target;
++	relocated.location = {7, 8, 9, 10};
++	REQUIRE(EncodeRowTarget(relocated) != encoded);
++	REQUIRE(DecodeRowTarget(EncodeRowTarget(relocated)).identity == target.identity);
++	auto reincarnated = target;
++	reincarnated.identity.incarnation.creation_transaction++;
++	REQUIRE(DecodeRowTarget(EncodeRowTarget(reincarnated)).identity != target.identity);
++	for (size_t size = 0; size < encoded.size(); ++size) {
++		REQUIRE_THROWS_AS(DecodeRowTarget(std::string_view(encoded).substr(0, size)), std::invalid_argument);
++	}
++	REQUIRE_THROWS_AS(DecodeRowTarget(encoded + "tail"), std::invalid_argument);
++	auto unknown = encoded;
++	unknown[5] = 2;
++	REQUIRE_THROWS_AS(DecodeRowTarget(unknown), std::invalid_argument);
++	auto oversized = encoded;
++	for (size_t offset = 6; offset < 10; ++offset) {
++		oversized[offset] = char(0xff);
++	}
++	REQUIRE_THROWS_AS(DecodeRowTarget(oversized), std::invalid_argument);
++	target.location.layout_epoch = 0;
++	REQUIRE_THROWS_AS(EncodeRowTarget(target), std::invalid_argument);
++}
++
+ TEST_CASE("Rocks namespace ranges isolate catalogs tables tablets and record domains", "[rocks_contracts]") {
+ 	KeyNamespace name {KeyDomain::PRIMARY_KEY, 1, 2, 3};
+ 	auto range = NamespaceRange(name);
+diff --git a/test/sql/rocksdb/attach.test b/test/sql/rocksdb/attach.test
+new file mode 100644
+index 00000000000..de558a4983f
+--- /dev/null
++++ b/test/sql/rocksdb/attach.test
+@@ -0,0 +1,37 @@
++# name: test/sql/rocksdb/attach.test
++# description: Rocks catalog attaches durably and reopens through native storage callbacks
++# group: [rocks_catalog]
++
++require rocksdb
++
++require noforcestorage
++
++statement ok
++ATTACH '{TEST_DIR}/rocks_attached' AS rocks (TYPE rocksdb)
++
++query I
++SELECT count(*) FROM duckdb_schemas() WHERE database_name='rocks' AND schema_name='main'
++----
++1
++
++statement ok
++CREATE TABLE rocks.main.persisted(id BIGINT PRIMARY KEY, value VARCHAR)
++
++statement ok
++DETACH rocks
++
++statement ok
++ATTACH '{TEST_DIR}/rocks_attached' AS renamed (TYPE rocksdb)
++
++query I
++SELECT count(*) FROM renamed.main.persisted
++----
++0
++
++statement ok
++DETACH renamed
++
++query I
++SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('rocks', 'renamed')
++----
++0
+diff --git a/test/sql/rocksdb/ddl.test b/test/sql/rocksdb/ddl.test
+new file mode 100644
+index 00000000000..c0dfe44bd8d
+--- /dev/null
++++ b/test/sql/rocksdb/ddl.test
+@@ -0,0 +1,86 @@
++# name: test/sql/rocksdb/ddl.test
++# description: Rocks catalog DDL uses native binding and the shared transaction
++# group: [rocks_catalog]
++
++require rocksdb
++
++require noforcestorage
++
++statement ok
++ATTACH '{TEST_DIR}/rocks_ddl' AS rocks (TYPE rocksdb)
++
++statement ok
++BEGIN
++
++statement ok
++CREATE SCHEMA rocks.extra
++
++statement ok
++CREATE TABLE rocks.extra.t(id BIGINT PRIMARY KEY, value VARCHAR)
++
++query I
++SELECT count(*) FROM rocks.extra.t
++----
++0
++
++statement ok
++ROLLBACK
++
++query I
++SELECT count(*) FROM duckdb_schemas() WHERE database_name='rocks' AND schema_name='extra'
++----
++0
++
++statement ok
++CREATE SCHEMA rocks.extra
++
++statement ok
++CREATE TABLE rocks.extra.t(id BIGINT PRIMARY KEY, value VARCHAR)
++
++statement error
++CREATE SCHEMA rocks.extra
++----
++already exists
++
++statement ok
++CREATE SCHEMA IF NOT EXISTS rocks.extra
++
++statement ok
++CREATE TABLE IF NOT EXISTS rocks.extra.t(id BIGINT PRIMARY KEY, value VARCHAR)
++
++statement error
++CREATE TABLE rocks.extra.T(id BIGINT PRIMARY KEY)
++----
++already exists
++
++statement error
++CREATE TABLE rocks.extra.no_pk(id BIGINT)
++----
++primary key
++
++statement error
++CREATE TABLE rocks.extra.bad_type(id INTEGER PRIMARY KEY)
++----
++Unsupported storage logical type
++
++statement error
++CREATE TABLE rocks.extra.ctas AS SELECT 1::BIGINT AS id
++----
++<REGEX>:(?i).*(CTAS|primary key).*
++
++statement ok
++CREATE TABLE native_control AS SELECT 1 AS id
++
++query I
++SELECT sum(id) FROM native_control
++----
++1
++
++statement ok
++DROP TABLE rocks.extra.t
++
++statement ok
++DROP SCHEMA rocks.extra
++
++statement ok
++DETACH rocks
+diff --git a/test/sql/rocksdb/readonly.test b/test/sql/rocksdb/readonly.test
+new file mode 100644
+index 00000000000..e19c04ec7f7
+--- /dev/null
++++ b/test/sql/rocksdb/readonly.test
+@@ -0,0 +1,49 @@
++# name: test/sql/rocksdb/readonly.test
++# description: Rocks read-only attach cannot initialize a catalog and preserves writable reopen
++# group: [rocksdb]
++
++require rocksdb
++
++statement error
++ATTACH '__TEST_DIR__/rocks_readonly_missing' AS missing (TYPE rocksdb, READ_ONLY)
++----
++<REGEX>:.*[Rr]ead.only.*
++
++statement ok
++ATTACH '__TEST_DIR__/rocks_readonly_existing' AS rocks (TYPE rocksdb)
++
++statement ok
++CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)
++
++statement ok
++DETACH rocks
++
++statement ok
++ATTACH '__TEST_DIR__/rocks_readonly_existing' AS rocks (TYPE rocksdb, READ_ONLY)
++
++query I
++SELECT count(*) FROM rocks.main.t
++----
++0
++
++statement error
++CREATE TABLE rocks.main.other(id BIGINT PRIMARY KEY)
++----
++<REGEX>:.*[Rr]ead.only.*
++
++statement error
++DROP TABLE rocks.main.t
++----
++<REGEX>:.*[Rr]ead.only.*
++
++statement ok
++DETACH rocks
++
++statement ok
++ATTACH '__TEST_DIR__/rocks_readonly_existing' AS rocks (TYPE rocksdb)
++
++statement ok
++CREATE TABLE rocks.main.other(id BIGINT PRIMARY KEY)
++
++statement ok
++DETACH rocks
+diff --git a/test/sql/rocksdb/scan.test b/test/sql/rocksdb/scan.test
+new file mode 100644
+index 00000000000..29a50570f7c
+--- /dev/null
++++ b/test/sql/rocksdb/scan.test
+@@ -0,0 +1,46 @@
++# name: test/sql/rocksdb/scan.test
++# description: Native SQL projection and computation over an attached Rocks catalog
++# group: [rocks_catalog]
++
++require rocksdb
++
++statement ok
++ATTACH '__TEST_DIR__/rocks_scan_sql' AS rocks (TYPE rocksdb)
++
++statement ok
++CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, s VARCHAR, d DOUBLE, b BOOLEAN)
++
++query III
++SELECT count(*), sum(id), count(s) FROM rocks.main.t
++----
++0
++NULL
++0
++
++query I
++SELECT count(*) FROM rocks.main.t WHERE b AND d > 1 AND s IN ('a', 'z')
++----
++0
++
++query I
++SELECT count(*) FROM rocks.main.t a JOIN range(3) r(i) ON a.id=r.i
++----
++0
++
++query I
++SELECT count(*) FROM (SELECT id, lower(s), d * 2, NOT b, row_number() OVER (ORDER BY id) FROM rocks.main.t) q
++----
++0
++
++statement ok
++SET debug_enable_cbo=true
++
++query III
++SELECT count(*), sum(id), count(s) FROM rocks.main.t WHERE d IS NULL OR d > 3
++----
++0
++NULL
++0
++
++statement ok
++DETACH rocks

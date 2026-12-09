@@ -1589,12 +1589,12 @@ struct NativePhysicalCandidateProvider::State {
 				auto &cost = result.cost;
 				cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
 				cost.topology = environment.topology;
-				cost.inputs = {CostRelation::FromStatistics(*selected[0]->statistics, selected[0]->cost.local_rows)};
+				cost.inputs = {CostRelation::FromSingleHostStatistics(*selected[0]->statistics)};
 				cost.inputs[0].has_unknown_rows =
 				    cost.inputs[0].has_unknown_rows || selected[0]->cost.statistics_unknown;
-				const auto global_rows = pair.current->GetCardinalityForCost().GetDouble();
-				const auto local_rows = global_rows;
-				cost.output = CostRelation::FromStatistics(*pair.current, local_rows);
+				cost.output = CostRelation::FromSingleHostStatistics(*pair.current);
+				const auto global_rows = cost.output.global_rows;
+				const auto local_rows = cost.output.local_rows;
 				cost.output.has_unknown_rows = cost.output.has_unknown_rows || selected[0]->cost.statistics_unknown;
 				cost.parallel =
 				    !blocking && ((options.is_percentage && (pushed || !options.repeatable)) ||
@@ -1605,14 +1605,14 @@ struct NativePhysicalCandidateProvider::State {
 				                             : 1;
 				cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
 				const auto memory = DescribeNativeSampleMemory(
-				    program, selected[0]->cost.local_rows, cost.inputs[0].width_bytes, inputs.size(), sample_threads,
+				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.size(), sample_threads,
 				    view.relation.max_cardinality.IsValid() && view.relation.max_cardinality.GetIndex() == 0);
 				cost.fixed_memory_bytes = memory.initial_bytes;
 				cost.sample_memory_bytes = memory.peak_bytes;
 				cost.variable_state = true;
 				cost.extra_cpu_work = options.method == SampleMethod::SYSTEM_SAMPLE && options.is_percentage
-				                          ? std::ceil(selected[0]->cost.local_rows / double(STANDARD_VECTOR_SIZE))
-				                          : selected[0]->cost.local_rows;
+				                          ? std::ceil(cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE))
+				                          : cost.inputs[0].local_rows;
 				if (pushed) {
 					cost.extra_cpu_work = 0;
 				}
@@ -1665,9 +1665,8 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				FinalizedCandidate result;
 				result.cost = cost;
-				auto rows = owner.statistics->GetCardinalityForCost().GetDouble();
-				result.cost.output = CostRelation::FromStatistics(*owner.statistics, rows);
-				result.cost.output.global_rows = rows;
+				result.cost.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
+				auto rows = result.cost.output.global_rows;
 				vector<reference<const DerivedProperties>> properties;
 				for (idx_t i = 0; i < owner.children.size(); i++) {
 					work.Step();
@@ -1675,9 +1674,7 @@ struct NativePhysicalCandidateProvider::State {
 					if (!child || !child->statistics || !child->baseline_statistics) {
 						throw InternalException("Native cost statistics require the selected child pair");
 					}
-					auto input_rows = child->statistics->GetCardinalityForCost().GetDouble();
-					result.cost.inputs[i] = CostRelation::FromStatistics(*child->statistics, input_rows);
-					result.cost.inputs[i].global_rows = input_rows;
+					result.cost.inputs[i] = CostRelation::FromSingleHostStatistics(*child->statistics);
 					result.cost.inputs[i].has_unknown_rows =
 					    result.cost.inputs[i].has_unknown_rows || child->cost.statistics_unknown;
 					result.cost.output.has_unknown_rows =

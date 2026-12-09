@@ -1,0 +1,58 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_stage_sequence],[cbo_optimization_jobs],[cbo_selection_integrity]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO extraction rejects mixed stage and statistics selection graphs
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:969
+    [90m966[0m          malformed.baseline_statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+    [90m967[0m              version, best->key.group, best->baseline_statistics->CopyStatistics(budget), budget);
+    [90m968[0m      }
+  [31m>[0m [90m969[0m      REQUIRE_THROWS_MATCHES(NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder),
+    [90m970[0m                             std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection")));
+    [90m971[0m      con.Rollback();
+    [90m972[0m  }
+NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder), std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection"))
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:969
+    [90m966[0m          malformed.baseline_statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+    [90m967[0m              version, best->key.group, best->baseline_statistics->CopyStatistics(budget), budget);
+    [90m968[0m      }
+  [31m>[0m [90m969[0m      REQUIRE_THROWS_MATCHES(NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder),
+    [90m970[0m                             std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection")));
+    [90m971[0m      con.Rollback();
+    [90m972[0m  }
+NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder), std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection"))
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_plan_selection.cpp:969
+    [90m966[0m          malformed.baseline_statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
+    [90m967[0m              version, best->key.group, best->baseline_statistics->CopyStatistics(budget), budget);
+    [90m968[0m      }
+  [31m>[0m [90m969[0m      REQUIRE_THROWS_MATCHES(NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder),
+    [90m970[0m                             std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection")));
+    [90m971[0m      con.Rollback();
+    [90m972[0m  }
+NativePlanSelection::Extract(memo, root, malformed, provider, budget, *binder), std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selection"))
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 3):
+
+[0/10] (0%): CBO optimization prices higher levels before damping to low
+[1/10] (10%): CBO optimization prices higher levels before damping to low took 0.129s
+[2/10] (20%): CBO main schedules group optimization before implementation and resumes it took 0.127s
+[3/10] (30%): CBO rejected properties neither publish a cost nor claim self optimization took 0.028s
+[4/10] (40%): CBO root task identity survives context ID reuse across native stages took 0.041s
+[5/10] (50%): CBO engine owns stage scheduling and records independent results took 0.068s
+[6/10] (60%): CBO stage budget stop retains a compatible earlier winner took 0.023s
+[7/10] (70%): CBO engine rejects invalid stage sequences before scheduling took 0.023s
+[8/10] (80%): CBO engine freezes the accepted stage sequence before callbacks took 0.024s
+[9/10] (90%): CBO cancellation destroys prepared unpublished expression costs took 0.024s
+[10/10] (100%): CBO extraction rejects mixed stage and statistics selection graphs took 0.061s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO cancellation destroys prepared unpublished expression costs","cpp:duckdb_tests:CBO engine freezes the accepted stage sequence before callbacks","cpp:duckdb_tests:CBO engine owns stage scheduling and records independent results","cpp:duckdb_tests:CBO engine rejects invalid stage sequences before scheduling","cpp:duckdb_tests:CBO extraction rejects mixed stage and statistics selection graphs","cpp:duckdb_tests:CBO main schedules group optimization before implementation and resumes it","cpp:duckdb_tests:CBO optimization prices higher levels before damping to low","cpp:duckdb_tests:CBO rejected properties neither publish a cost nor claim self optimization","cpp:duckdb_tests:CBO root task identity survives context ID reuse across native stages","cpp:duckdb_tests:CBO stage budget stop retains a compatible earlier winner"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 10 passed, 1 failed, 0 skipped in 2s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO extraction rejects mixed stage and statistics selection graphs"'

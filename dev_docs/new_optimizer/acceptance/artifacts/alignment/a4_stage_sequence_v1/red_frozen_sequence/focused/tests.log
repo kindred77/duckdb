@@ -1,0 +1,34 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_stage_sequence]'], workers=1, retry=0, max_retries=0, batch_size=4, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO engine freezes the accepted stage sequence before callbacks
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:2686
+    [90m2683[0m      auto result = engine.OptimizeStages(root, FrameworkRequest(), stages);
+    [90m2684[0m      REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m2685[0m      REQUIRE(engine.GetStageResults().size() == 2);
+  [31m>[0m [90m2686[0m      REQUIRE(engine.GetStageResults()[1].stage == SearchStageId(7));
+    [90m2687[0m      REQUIRE(engine.GetStageResults()[1].result.best->key.stage == SearchStageId(7));
+    [90m2688[0m      con.Rollback();
+    [90m2689[0m  }
+{?} == {?}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/4] (0%): CBO engine owns stage scheduling and records independent results
+[1/4] (25%): CBO engine owns stage scheduling and records independent results took 0.033s
+[2/4] (50%): CBO stage budget stop retains a compatible earlier winner took 0.037s
+[3/4] (75%): CBO engine rejects invalid stage sequences before scheduling took 0.107s
+[4/4] (100%): CBO engine freezes the accepted stage sequence before callbacks took 0.134s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO engine freezes the accepted stage sequence before callbacks","cpp:duckdb_tests:CBO engine owns stage scheduling and records independent results","cpp:duckdb_tests:CBO engine rejects invalid stage sequences before scheduling","cpp:duckdb_tests:CBO stage budget stop retains a compatible earlier winner"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 3 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO engine freezes the accepted stage sequence before callbacks"'

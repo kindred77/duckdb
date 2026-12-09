@@ -1,0 +1,17 @@
+{
+  "path": "libgpopt/src/search/CJobGroupExpressionExploration.cpp",
+  "bytes": 9683,
+  "sha256": "8c484114716db4abfdb208ec82c521fc4273703ab4238e22f916cae6156f7c3a",
+  "defined_methods": [
+    "CJobGroupExpressionExploration",
+    "EevtExploreChildren",
+    "EevtExploreSelf",
+    "EevtFinalize",
+    "FExecute",
+    "Init",
+    "OsPrint",
+    "ScheduleApplicableTransformations",
+    "ScheduleChildGroupsJobs",
+    "ScheduleJob"
+  ]
+}

@@ -241,3 +241,61 @@ Context 在实现完成、GroupOptimization 实际开始优化后才成为 Optim
 [接口桩/旧控制 RED](acceptance/artifacts/alignment/a4_optimization_jobs_v1/red/tests_result.json) 0/2：实际成本记录 LOW1 先于 HIGH2，轨迹桩为空。首轮构建、专项 2/2、完整 CBO 490/490；新增边界夹具误用私有 CrossProduct 默认构造，按现有双子构造修正，该编译失败不算行为 RED。最终[仅测试的 2 步构建](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/focused/tests_result.json) 4/4、[完整 CBO](acceptance/artifacts/alignment/a4_optimization_jobs_v1/green_boundaries_ctor/cbo/tests_result.json) 492/492，0 失败、0 跳过，112 秒。64 个源码/测试/构建输入及 7 个运行文件前后身份相同，实际 C++17/无 sanitizer、格式、参考 4 文件及原 dirty 保留检查通过；见[结果](acceptance/artifacts/alignment/a4_optimization_jobs_v1/result.json)。
 
 Engine 已实际调度每次 Optimize 的 Main/Job 和阶段身份，两个阶段的固定子图与轨迹已验证；当前仍由调用者逐次指定阶段。Engine 自主管理阶段序列、逐阶段最终结果及预算停止策略仍须补齐，不以标签隔离代替阶段管理。第一条原生路径的最终对照、取消/资源审计及独立全分支 review 尚未关闭；以上不代表 A4 或完整产品/性能门完成。
+
+### A4.3a 合并后公共接口集成验证
+
+正常合并 `90eea9e4aa9` 带入 `BaseTableFunction` 的 bind-data-copy 能力和公共复制语义；涉及公共头文件，合并前 492 项结果不能作为合并后的运行证据。保留原有未提交头文件改动，重新构建默认运行目标，单重负载、`-j1`、两 CPU affinity 和温控保护贯穿构建及回归。其间后续合并仅涉及未启用的 Rocks 扩展、对应测试及文档，未改变冻结的默认构建源码。
+
+[构建](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/build_result.json)成功退出，[完整 CBO 回归](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/cbo/tests.log) 492/492，0 失败、0 跳过，121 秒，无温控中止。66 个源码/构建输入及 7 个运行文件前后指纹一致。公共头文件的原有未提交 diff 保持相同，其余 40 个原有路径指纹不变，见[保留证据](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/preservation.json)及[集成结果](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/integration_result.json)。此项关闭本次公共接口合并的默认运行验证，不关闭阶段管理、A4 最终验收或其他原有 RED。
+
+### A4.3b：Engine 持有阶段序列与最终选择
+
+`OptimizeStages` 在进入实际 Job 前冻结并验证阶段列表，拒绝空、无效和重复身份；记录各阶段的实际结果，由 Engine 循环调用私有单阶段运行器。原 `Optimize` 生产入口经过同一驱动，Main → GroupOptimization → implementation/exploration 的真实流程没有第二份实现。阶段共享同一 SearchBudget，预算结果立即停止后续阶段；先前阶段的可执行 winner 仅在统计和实现版本仍有效时参与最终选择，保留原阶段及固定子图，不改标签。阶段结果与最终选择分开保存，因此第二阶段无 seed 且预算耗尽时，仍可返回第一阶段有效 winner。
+
+序列入口及 `CreateIncumbent` 在修改阶段状态前检查运行所有权；回调吞掉重入错误也会毒化外层搜索。原阶段生命周期仍在下一不同阶段的 `MemoSearch::Prepare` 中失效，阶段结果由驱动在每阶段结束时记录；这样保留相同有效阶段重复调用不消耗可选工作的既有合同。没有引入另一套规则策略或 GPORCA 依赖。原生跨阶段版本变化、重入时的生命周期保持和中途取消仍须专门补验，不能仅凭实现存在关闭这些门。
+
+接口桩沿用旧单阶段控制时，[行为 RED](acceptance/artifacts/alignment/a4_stage_sequence_v1/red_exception_matcher/focused/tests.log) 为 0/3，分别缺阶段结果、无效列表拒绝及预算停止。首次夹具使用仓库禁止的 DuckDB `REQUIRE_THROWS_AS`，改为现有 `ExceptionMatches`；该编译失败不算行为 RED。初版 Engine 驱动构建成功、专项 3/3、完整 CBO 495/495。随后回调将调用者第二阶段从 7 改为 99，[新增 RED](acceptance/artifacts/alignment/a4_stage_sequence_v1/red_frozen_sequence/focused/tests.log) 为 3 通过、1 失败；Engine 改持私有阶段快照后，实际调度仍为接受时的阶段 7。
+
+最终 [6 步构建](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/focused/tests.log) 4/4、[完整 CBO](acceptance/artifacts/alignment/a4_stage_sequence_v1/green_frozen_sequence/cbo/tests.log) 496/496，0 失败、0 跳过，125 秒。66 个源码/构建输入与 7 个运行文件前后身份一致，格式、C++17/无 sanitizer、冻结参考 Engine 及原有修改保留检查通过，见[结果](acceptance/artifacts/alignment/a4_stage_sequence_v1/result.json)。A4.2 生命周期剩余轨迹、A4.4 原生组合执行与抽取边界、A4.5 完成审计和最终独立 review 均保持开放。
+
+### A4.3b/A4.4：原生阶段边界、取消与抽取完整性
+
+原生 root-ID 复用夹具已改为一次 `OptimizeStages`，从 Engine 的实际阶段结果检查固定子图和事件；真实 commute 分别发生在第一或第二阶段。第二阶段改变逻辑 Memo epoch 时，第一阶段结果保持不可变供追溯，最终 winner 必须来自当前版本，旧 Context ID 不再被当作当前请求身份。另测回调在第二阶段吞掉 `OptimizeStages` 或 `CreateIncumbent` 重入异常：第一阶段记录仍在，外层必须失败，不能启动伪造阶段 99。
+
+中途取消夹具使用实际两个 ExpressionOptimizationJob：第一个已准备统计/属性并在 EnforcedPropertiesChecked 让出，第二个触发原生中断。事件证明准备阶段确已到达，没有 SelfOptimized，OptimizationContext 中无已发布成本或 best，搜索失败后不可复用。以上是新增行为刻画，初次即通过，不宣称观察过失败。
+
+抽取的新增三项异常图回归确实失败：同一 provider/版本下，混入另一阶段的 child 或外来 current/baseline 统计快照仍被接受。[RED](acceptance/artifacts/alignment/a4_stage_boundaries_v1/red/focused/tests.log) 为 10 通过、1 失败，该失败测试内三个 section 均命中。抽取现在先固定有效根阶段，逐节点验证阶段一致，以及完整统计对的版本、组和原始列坐标，随后才校验配方并沿固定 children 构造；没有重新选择 child best 或引入估算逻辑。
+
+最终 [6 步构建](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/build_result.json)成功，[专项](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/focused/tests.log) 11/11、[完整 CBO](acceptance/artifacts/alignment/a4_stage_boundaries_v1/green/cbo/tests.log) 499/499，0 失败、0 跳过，121 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_stage_boundaries_v1/result.json)。阶段调度边界由这些证据关闭；同一 Scan/Filter/Project/Join/Sort 组合的零/正常预算执行、A4.2 剩余生命周期审计及最终独立 review 尚未关闭。
+
+### A4.4：第一条原生组合路径的执行证据
+
+新增测试用同一 Scan/Filter/Project/Join/Sort 查询覆盖 0 与 200000 可选预算。查询含隐藏排序列、重复连接键和 NULL 投影；两档均验证实际物理图有两个 TableScan、一个 Filter、Projection、一个所选 Hash/NestedLoopJoin 和一个 OrderBy。每个所选 CostContext 的阶段、current/baseline 版本、组及配方来源一致，再沿该固定图抽取。正常预算有实际完成的 Main、Group exploration、Group implementation、Group optimization 与 Expression optimization 事件；零预算只走已定价 incumbent，不消耗可选工作，也不伪造执行事件。
+
+物理计划安装到原生 prepared statement 后，Memo、Binder、provider 和 Engine 均离开作用域。每档预算随后执行同一物理根三次；结果收集器核对根指针，逐格比较五行两列、NULL、重复值、名称和类型，不通过重新优化代替复用。该新增验证首次通过，没有新增生产代码，也不宣称 RED→GREEN。
+
+[仅测试的 2 步构建](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/build_result.json)成功，[组合专项](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/focused/tests.log) 1/1、[完整 CBO](acceptance/artifacts/alignment/a4_first_native_path_v1/initial/cbo/tests.log) 500/500，0 失败、0 跳过，103 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_first_native_path_v1/result.json)。生命周期失效/合并/回滚清单及最终独立 review 仍须继续核对，不能仅凭这条成功执行路径关闭 A4。
+
+### A4.2/A4.4：生命周期、共享等待与回滚审计
+
+新增原生共享子组测试：两个独立 Projection 共用同一 Dummy 子组，实际只有一个 Group exploration、Group implementation 和对应请求的 Group optimization Job；两个父任务的 WAITING 指向同一探索任务。所选两个父成本对象持有同一已完成子 CostContext，Memo 只登记一个该请求。拒绝同列数祖先/后代组的环合并后，版本和 Optimized 状态保持，重复搜索不增加可选工作或任务事件。
+
+既有 Engine 合并测试增加实际生命周期及轨迹核对：插入与成功 merge 使旧 Optimized 闭包成为 Unexplored；下一次运行完成第二组 Main/探索事件，重新登记当前版本请求。规则生成异常测试增加状态检查，确认未提交候选不改 Memo，失败清空会话状态且不能复用。状态由 Memo 的 Group/GroupExpression 按会话和逻辑版本拥有，物理插入不失效；`MemoSearchRegistry` 析构清理已注册状态。既有规则选项切换测试、原生多阶段测试和预算/取消门覆盖其他失效原因，不另建第二套状态缓存。
+
+首次专项 2 通过、1 失败，原因是夹具用两列根组与一列子组测试环，先命中列数拒绝；改用同列数的一元父组后到达预期环检查，没有生产代码修改，不计作生产 RED。最终[仅测试的 2 步构建](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/build_result.json)成功，[生命周期专项](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/focused/tests.log) 3/3、[完整 CBO](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/cbo/tests.log) 501/501，0 失败、0 跳过，117 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式及原有 41 路径保留检查通过，见[结果](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。技术验收逐项汇总在 [A4 审计](gporca_alignment_a4_audit.md)；独立 review 完成前不关闭 A4。
+
+### 最终 review 修复 R7：会话拥有缺桶结果
+
+独立 review 发现请求注册表缺桶返回 function-static vector，违反仓库 static lifetime 编译门。用临时目录解包的 Clang 18 前端及现有 LLVM 共享库，对 `memo.cpp` 使用当前构建的 C++17 包含路径和 `-Werror=exit-time-destructors -Werror=global-constructors` 做定向语法检查；[RED](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/red/clang.log) 精确命中该静态 vector。改为 MemoRequestRegistry 自身拥有不可变空桶，没有新增进程级生命周期；相同 [Clang 命令](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/result.json)成功退出。
+
+随后 [25 步默认目标构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/build_result.json)成功，[注册表专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/focused/tests.log) 5/5、[完整 CBO](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/green/cbo/tests.log) 501/501，0 失败、0 跳过，124 秒。66 个源码/构建输入及 7 个运行文件前后身份一致，格式和原有修改保留检查通过，见[修复结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r7/result.json)。仅关闭 R7；R1–R6 保持开放，不能据此关闭五项目标或 A4。
+
+### 最终 review 修复 R3：任务 epoch 与算子候选规则
+
+两条同根 MEMO_VERSION 规则的[原代码 RED](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/red/focused/tests.log)命中两个断言：后排观察规则在同一新 epoch 被触发两次，其中一次早于新版本子闭包。TransformationJob 现在冻结入队 Memo 版本；版本已改变时不应用规则，结束旧任务，让父 Expression Job 按已有 FSM 重建子依赖及变换任务。
+
+单独 epoch 修复的专项通过，但首次完整 CBO 为 501 通过、1 失败：完整 UNION ALL 入口达到 100000 任务上限，诊断时 99606 已完成、可选工作 535816，失败任务是 revision 66 的 Transformation。现有 Expression Job 无条件为每个表达式调度全部启用规则；严格 epoch 重排放大了不匹配根的无效任务。冻结参考的 `ScheduleApplicableTransformations` 从算子候选 xform 集合调度，相关指纹已重验。新增 96 条不匹配 Filter 规则与一条 Projection 规则的 500 工作预算用例，[RED](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/red_rule_roots/focused/tests.log)为 1 通过、1 失败，实际提前耗尽。
+
+根类型/子数判定现提取为同一 `MemoPattern::CanMatchRoot` 原生谓词，匹配游标与 Expression Job 共用；只有根模式可能匹配的规则才分配 TransformationJob。逐规则预算/中断检查仍在，完整子树和 Cartesian binding 仍由原游标决定，没有增加任务上限或重置预算。临时诊断已从生产和测试代码移除，原补丁保留为证据；根规则第二项 RED 的源身份另存为[明确标注的事后重建记录](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/red_rule_roots/source_reconstructed.json)，核对早先冻结 epoch-guard 指纹及已捕获补丁的前后 git blob 身份，不冒充事前清单。
+
+最终 [20 步构建](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/build_result.json)成功，[R3 专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/focused/tests.log) 2/2、[UNION ALL 专项](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/union/tests.log) 1/1、[完整 CBO](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/green_rule_roots/cbo/tests.log) 503/503，0 失败、0 跳过，113 秒。66 个源码/构建输入和 7 个运行文件前后身份相同，格式及原有 41 路径保留检查通过，见[修复结果](acceptance/artifacts/alignment/a4_review_fixes_v1/r3/result.json)。R1、R2、R4、R5、R6 仍开放，不关闭五项目标或 A4。

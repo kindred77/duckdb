@@ -1,0 +1,29 @@
+{
+  "scope": "Same native Scan/Filter/Project/Join/Sort graph at zero and normal optional budget; lifecycle audit and final review still open",
+  "base_commit": "eb05d681da80d16dfe5dacb0f9d0520b1594e47e",
+  "characterization_only": true,
+  "build_steps": 2,
+  "focused_passed": 1,
+  "budget_limits": [
+    0,
+    200000
+  ],
+  "executions_per_selected_physical_plan": 3,
+  "rows": 5,
+  "columns": 2,
+  "checks": [
+    "Actual physical Scan2/Filter1/Projection/Join1/Sort1",
+    "Normal actual completed Main/ExploreGroup/ImplementGroup/Optimize/OptimizeExpression events",
+    "Zero optional work and no fabricated STARTED event",
+    "Selected fixed graph stage/current+baseline versions/group/recipe origins",
+    "Same physical root reused after Memo/Binder/provider destruction",
+    "All results/types/names including duplicate and NULL values"
+  ],
+  "cbo_passed": 500,
+  "cbo_skipped": 0,
+  "cbo_seconds": 103,
+  "source_hashes_unchanged": 66,
+  "runtime_hashes_unchanged": 7,
+  "original_dirty_preserved": true,
+  "a4_complete": false
+}

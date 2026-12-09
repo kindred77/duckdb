@@ -1,0 +1,4 @@
+/home/kindred/mywork/projects/cpp/duckdb/src/optimizer/cbo/memo.cpp:239:45: error: declaration requires an exit-time destructor [-Werror,-Wexit-time-destructors]
+  239 |         static const vector<OptimizationContextId> empty;
+      |                                                    ^
+1 error generated.

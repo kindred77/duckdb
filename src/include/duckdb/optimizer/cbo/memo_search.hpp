@@ -14,7 +14,6 @@ public:
 	~MemoSearch();
 	MemoSearch(const MemoSearch &) = delete;
 	MemoSearch &operator=(const MemoSearch &) = delete;
-	void SetImplementations(PhysicalCandidateProvider &implementations);
 	void Prepare(idx_t stage = 0);
 	bool HasExplorationRules() const;
 	MemoState GetState(GroupId group) const;
