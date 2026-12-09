@@ -9,8 +9,8 @@ SearchBudget::SearchBudget(ClientContext &context_p, idx_t optional_limit_p)
     : context(context_p), optional_limit(optional_limit_p) {
 }
 
-SearchBudget::WorkScope::WorkScope(SearchBudget &budget_p, optional<idx_t> limit_p)
-    : budget(budget_p), limit(limit_p), start(budget.used), previous(budget.work_scope) {
+SearchBudget::WorkScope::WorkScope(SearchBudget &budget_p, optional<idx_t> limit_p, LimitMode mode_p)
+    : budget(budget_p), limit(limit_p), mode(mode_p), start(budget.used), previous(budget.work_scope) {
 	budget.work_scope = *this;
 }
 
@@ -21,6 +21,10 @@ SearchBudget::WorkScope::~WorkScope() {
 
 bool SearchBudget::WorkScope::OwnsLimit(const WorkLimitReached &stop) const {
 	return &stop.scope == this;
+}
+
+bool SearchBudget::WorkScope::IsSearchStopped() const {
+	return stopped;
 }
 
 void SearchBudget::CheckInterrupt() const {
@@ -38,6 +42,10 @@ bool SearchBudget::TryConsumeWork(SearchWork kind) {
 	}
 	for (auto scope = work_scope; scope; scope = scope->previous) {
 		if (scope->limit && used - scope->start >= *scope->limit) {
+			if (scope->mode == WorkScope::LimitMode::STOP_SEARCH) {
+				scope->stopped = true;
+				return false;
+			}
 			throw WorkLimitReached {*scope};
 		}
 	}
@@ -59,7 +67,15 @@ idx_t SearchBudget::GetConsumedWork() const {
 }
 
 idx_t SearchBudget::GetRemainingWork() const {
-	return optional_limit - used;
+	auto remaining = optional_limit - used;
+	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->mode == WorkScope::LimitMode::STOP_SEARCH && scope->limit) {
+			auto consumed = used - scope->start;
+			auto local = consumed >= *scope->limit ? idx_t(0) : *scope->limit - consumed;
+			remaining = MinValue(remaining, local);
+		}
+	}
+	return remaining;
 }
 
 idx_t SearchBudget::GetConsumedWork(SearchWork kind) const {
@@ -74,7 +90,15 @@ idx_t SearchBudget::GetMandatoryWorkCount() const {
 }
 
 bool SearchBudget::IsExhausted() const {
-	return exhausted;
+	if (exhausted) {
+		return true;
+	}
+	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->stopped) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool SearchTaskKey::operator==(const SearchTaskKey &other) const {

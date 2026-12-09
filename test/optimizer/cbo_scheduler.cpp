@@ -320,3 +320,44 @@ TEST_CASE("CBO dependency traversal consumes the shared search budget", "[cbo][c
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
 	REQUIRE_FALSE(called);
 }
+
+TEST_CASE("CBO a stage work scope stops search without consuming the remaining query allowance",
+          "[cbo][cbo_scheduler][cbo_a55_stage_budget]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 5);
+	{
+		SearchBudget::WorkScope stage(budget, idx_t(2), SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(budget.TryConsumeWork(SearchWork::MATCH));
+		{
+			SearchBudget::WorkScope rule(budget, idx_t(0));
+			bool owned = false;
+			try {
+				budget.TryConsumeWork(SearchWork::GENERATE);
+			} catch (const SearchBudget::WorkLimitReached &stop) {
+				owned = rule.OwnsLimit(stop);
+			}
+			CHECK(owned);
+			CHECK_FALSE(budget.IsExhausted());
+		}
+		REQUIRE(budget.TryConsumeWork(SearchWork::GENERATE));
+		CHECK(budget.GetRemainingWork() == 0);
+		CHECK_FALSE(budget.TryConsumeWork(SearchWork::INSERT));
+		CHECK(stage.IsSearchStopped());
+		CHECK(budget.IsExhausted());
+		CHECK(budget.GetConsumedWork() == 2);
+	}
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(budget.GetRemainingWork() == 3);
+	for (idx_t i = 0; i < 3; i++) {
+		REQUIRE(budget.TryConsumeWork(SearchWork::INSERT));
+	}
+	CHECK_FALSE(budget.TryConsumeWork(SearchWork::MATCH));
+	CHECK(budget.IsExhausted());
+	CHECK(budget.GetConsumedWork() == 5);
+	SearchBudget empty(*con.context, 0);
+	SearchBudget::WorkScope stage(empty, idx_t(0), SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+	CHECK_FALSE(empty.TryConsumeWork(SearchWork::MATCH));
+	CHECK(empty.IsExhausted());
+	CHECK_FALSE(stage.IsSearchStopped());
+}

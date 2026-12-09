@@ -49,18 +49,22 @@ private:
 //! A local stop reads the query's shared work counter without exhausting or resetting it.
 class SearchBudget::WorkScope {
 public:
-	WorkScope(SearchBudget &budget, optional<idx_t> limit);
+	enum class LimitMode : uint8_t { THROW, STOP_SEARCH };
+	WorkScope(SearchBudget &budget, optional<idx_t> limit, LimitMode mode = LimitMode::THROW);
 	~WorkScope();
 	WorkScope(const WorkScope &) = delete;
 	WorkScope &operator=(const WorkScope &) = delete;
 	WorkScope(WorkScope &&) = delete;
 	WorkScope &operator=(WorkScope &&) = delete;
 	bool OwnsLimit(const WorkLimitReached &stop) const;
+	bool IsSearchStopped() const;
 
 private:
 	friend class SearchBudget;
 	SearchBudget &budget;
 	optional<idx_t> limit;
+	LimitMode mode;
+	bool stopped = false;
 	idx_t start;
 	optional_ptr<WorkScope> previous;
 };

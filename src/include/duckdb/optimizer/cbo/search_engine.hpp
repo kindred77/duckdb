@@ -19,6 +19,7 @@ struct SearchStage {
 	SearchStageId id;
 	//! Unset selects all query-enabled exploration rules; an empty set selects none.
 	optional<vector<RuleId>> exploration_rules;
+	optional<idx_t> optional_work_limit;
 };
 
 enum class OptimizationContextState : uint8_t { UNOPTIMIZED, OPTIMIZING, OPTIMIZED };
@@ -231,7 +232,14 @@ public:
 	}
 };
 
-enum class SearchOutcome : uint8_t { COMPLETED, NO_FEASIBLE_PLAN, BUDGET_WITH_PLAN, BUDGET_WITHOUT_PLAN };
+enum class SearchOutcome : uint8_t {
+	COMPLETED,
+	NO_FEASIBLE_PLAN,
+	BUDGET_WITH_PLAN,
+	BUDGET_WITHOUT_PLAN,
+	STAGE_LIMIT_WITH_PLAN,
+	STAGE_LIMIT_WITHOUT_PLAN
+};
 
 struct SearchResult {
 	SearchOutcome outcome;
@@ -242,6 +250,7 @@ struct SearchStageResult {
 	SearchStageId stage;
 	SearchResult result;
 	vector<bool> exploration_rules;
+	idx_t optional_work = 0;
 };
 
 class SearchEngine {
