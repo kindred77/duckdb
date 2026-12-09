@@ -3,7 +3,6 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
-#include <cstring>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -28,7 +27,7 @@ idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableD
 	if (include_targets && std::find(columns.begin(), columns.end(), table.primary_key_column) == columns.end()) {
 		++column_count;
 	}
-	const idx_t overhead = (include_targets ? 256 : 128) + (options.delta_defer_overwrites ? 384 : 0);
+	const idx_t overhead = include_targets ? 256 : 128;
 	Require(column_count <= (options.max_metadata_bytes - MinValue(overhead, options.max_metadata_bytes)) / 96,
 	        "Storage read projection exceeds metadata budget");
 	return Add(overhead, column_count * 96, options.max_metadata_bytes);
@@ -125,115 +124,41 @@ vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<Storag
 
 using Order = std::tuple<uint64_t, uint32_t, uint32_t>;
 
-// Iterator values expire on advancement. Retain encoded pages only for slots
-// still waiting for their final overwrite; superseded owners release immediately.
-class DeferredColumnValues {
-	struct Page {
-		Page(Allocator &allocator, const ColumnPageView &source, idx_t &live_bytes, idx_t id)
-		    : encoded(allocator.Allocate(MaxValue<idx_t>(source.bytes.size(), 1))), view(source),
-		      live_bytes(live_bytes), id(id) {
-			memcpy(encoded.get(), source.bytes.data(), source.bytes.size());
-			view.bytes = std::string_view(reinterpret_cast<const char *>(encoded.get()), source.bytes.size());
-			live_bytes += encoded.GetSize();
-		}
-		~Page() {
-			live_bytes -= encoded.GetSize();
-		}
-		AllocatedData encoded;
-		ColumnPageView view;
-		idx_t &live_bytes;
-		idx_t id;
-	};
-	struct Slot {
-		shared_ptr<Page> page;
-		idx_t source = 0;
-	};
-
-public:
-	DeferredColumnValues(Allocator &allocator, idx_t count, StorageReadMetrics &metrics)
-	    : allocator(allocator), count(count), metrics(metrics) {
-	}
-	void Defer(const ColumnPageView &view, std::span<const ColumnScatterPosition> positions) {
-		if (slots.empty()) {
-			slots.resize(count);
-		}
-		for (const auto &position : positions) {
-			slots[position.target].page.reset();
-		}
-		Require(next_id != UINT64_MAX, "Deferred column page ID exhausted");
-		auto page = make_shared_ptr<Page>(allocator, view, live_bytes, next_id++);
-		metrics.delta_deferred_peak_bytes = MaxValue<uint64_t>(metrics.delta_deferred_peak_bytes, live_bytes);
-		for (const auto &position : positions) {
-			slots[position.target].source = position.source;
-			slots[position.target].page = page;
-		}
-	}
-	template <class CALLBACK>
-	void Finish(CALLBACK &&callback) {
-		std::map<idx_t, vector<ColumnScatterPosition>> groups;
-		for (idx_t index = 0; index < slots.size(); ++index) {
-			if (slots[index].page) {
-				groups[slots[index].page->id].push_back({slots[index].source, index});
-			}
-		}
-		for (const auto &group : groups) {
-			auto page = slots[group.second.front().target].page;
-			callback(page->view, group.second);
-			for (const auto &position : group.second) {
-				slots[position.target].page.reset();
-			}
-		}
-	}
-
-private:
-	Allocator &allocator;
-	idx_t count;
-	StorageReadMetrics &metrics;
-	idx_t next_id = 0;
-	idx_t live_bytes = 0;
-	// Declared last so every Page releases before its live-byte counter dies.
-	vector<Slot> slots;
-};
-
 template <class CALLBACK>
 void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
                 TabletId tablet, const StorageRowGroupInfo &row_group, uint32_t column, uint64_t range,
                 KeyDomain domain, idx_t page_limit, StorageReadMetrics &metrics, CALLBACK &&callback) {
-	const KeyNamespace ns {domain, snapshot.domain->catalog, table.table_id, tablet};
-	const auto bounds = DeltaRange(ns, row_group.row_group_id, column, range);
-	rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
-	auto reads = snapshot.Reads();
-	reads.iterate_lower_bound = &lower;
-	reads.iterate_upper_bound = &upper;
-	std::unique_ptr<rocksdb::Iterator> iterator(snapshot.domain->NewIterator(reads));
+	const auto schema_column = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+	                                        [&](const StorageColumn &value) { return value.column_id == column; });
+	Require(schema_column != table.definition.columns.end(), "Unknown Delta column");
+	const auto ordinal = uint32_t(schema_column - table.definition.columns.begin());
+	const DeltaKey key {
+	    {domain, snapshot.domain->catalog, table.table_id, tablet}, row_group.row_group_id, ordinal, range};
+	const auto encoded_key = EncodeDeltaKey(key);
 	++metrics.delta_ranges;
-	auto consume = [&](const DeltaKey &key, std::string_view bytes, bool private_record) {
-		const auto schema_column = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
-		                                        [&](const StorageColumn &value) { return value.column_id == column; });
-		Require(schema_column != table.definition.columns.end(), "Unknown Delta column");
-		const auto record = DecodeDeltaRecord(key, bytes,
-		                                      {row_group.delta_rows_per_range, row_group.row_count,
-		                                       uint32_t(schema_column - table.definition.columns.begin())},
-		                                      page_limit);
+	auto consume = [&](std::string_view bytes) {
+		const auto record =
+		    DecodeDeltaRecord(key, bytes, {row_group.delta_rows_per_range, row_group.row_count, ordinal}, page_limit);
 		++metrics.delta_records;
-		callback(key, record, private_record);
+		callback(record);
 	};
-	for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
-		const auto key = DecodeDeltaKey(iterator->key().ToStringView());
-		Require(key.commit_version <= snapshot.descriptor.commit_version, "Delta exceeds snapshot commit version");
-		consume(key, iterator->value().ToStringView(), false);
-	}
-	CheckRead(iterator->status());
 	if (overlay) {
-		for (auto found = overlay->deltas.lower_bound(bounds.lower);
-		     found != overlay->deltas.end() && found->first < bounds.upper; ++found) {
-			consume(found->second->key, found->second->record.View(), true);
+		const auto found = overlay->deltas.find(encoded_key);
+		if (found != overlay->deltas.end()) {
+			consume(found->second->record.View());
+			return;
 		}
 	}
-}
-
-Order RecordOrder(const DeltaKey &key, bool private_record) {
-	return {private_record ? UINT64_MAX - 1 : key.commit_version, key.statement_ordinal, key.piece_ordinal};
+	rocksdb::PinnableSlice value;
+	const auto status =
+	    snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), encoded_key, &value);
+	if (status.IsNotFound()) {
+		return;
+	}
+	CheckRead(status);
+	Require(value.size() <= page_limit, "Original Delta page exceeds page limit");
+	Reservation encoded(snapshot.domain->manager, value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
+	consume(value.ToStringView());
 }
 
 } // namespace
@@ -471,15 +396,9 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			                 [&](const StorageColumn &value) { return value.column_id == columns[column]; });
 			DeltaKey key {{KeyDomain::DELTA, domain.catalog, table_id, tablet},
 			              row_group.row_group_id,
-			              columns[column],
-			              entry.first,
-			              1,
-			              transaction.statement_ordinal,
-			              piece};
-			auto coordinate = key;
-			coordinate.statement_ordinal = 0;
-			coordinate.piece_ordinal = 0;
-			const auto private_key = EncodeDeltaKey(coordinate);
+			              uint32_t(schema_column - table.definition.columns.begin()),
+			              entry.first};
+			const auto private_key = EncodeDeltaKey(key);
 			auto selected = Vector::Ref(input.data[column]);
 			selected.Slice(selection, positions.size());
 			const DeltaRangeContext range {row_group.delta_rows_per_range, row_group.row_count,
@@ -491,9 +410,26 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 					previous = found->second;
 				}
 			}
-			EncodedDeltaRecord record;
+			rocksdb::PinnableSlice committed;
+			std::string_view previous_bytes;
+			bool has_previous = bool(previous);
 			if (previous) {
-				auto old = DecodeDeltaRecord(previous->key, previous->record.View(), range, policy.page_max_bytes);
+				previous_bytes = previous->record.View();
+			} else {
+				const auto status = domain.db->Get(transaction.snapshot->Reads(), domain.db->DefaultColumnFamily(),
+				                                   private_key, &committed);
+				if (!status.IsNotFound()) {
+					CheckRead(status);
+					Require(committed.size() <= policy.page_max_bytes, "Original Delta page exceeds page limit");
+					previous_bytes = committed.ToStringView();
+					has_previous = true;
+				}
+			}
+			EncodedDeltaRecord record;
+			if (has_previous) {
+				Reservation encoded(domain.manager,
+				                    previous || committed.IsPinned() ? 0 : committed.GetSelf()->capacity() + 1);
+				auto old = DecodeDeltaRecord(key, previous_bytes, range, policy.page_max_bytes);
 				roaring::Roaring presence;
 				for (idx_t index = 0; index < old.Count(); ++index) {
 					presence.add(old.Position(index).ordinal);
@@ -504,7 +440,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 				const auto count = presence.cardinality();
 				Reservation scratch(
 				    domain.manager,
-				    Add(512, Add(previous->record.byte_count * 3, count * 256, domain.options.max_transaction_bytes),
+				    Add(512, Add(previous_bytes.size() * 3, count * 256, domain.options.max_transaction_bytes),
 				        domain.options.max_transaction_bytes));
 				Vector merged(selected.GetType(), count);
 				FlatVector::SetSize(merged, count);
@@ -691,10 +627,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			reader.ReadRange(begin, end - begin, chunk);
 			++metrics.base_ranges;
 			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
-			const Order order = entry.covered_input_version
-			                        ? Order {entry.covered_input_version, UINT32_MAX, UINT32_MAX}
-			                        : Order {entry.commit_version ? entry.commit_version : UINT64_MAX - 1,
-			                                 entry.statement_ordinal, entry.piece_ordinal};
+			const Order order {entry.commit_version ? entry.commit_version : UINT64_MAX - 1, entry.statement_ordinal,
+			                   entry.piece_ordinal};
 			for (idx_t index = 0; index < chunk.size(); ++index) {
 				const auto slot = begin + index - first;
 				for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
@@ -724,7 +658,6 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	     count && range <= (first + count - 1) / row_group.delta_rows_per_range; ++range) {
 		for (idx_t column = 0; column < ids.size(); ++column) {
 			auto &orders = value_orders[column];
-			DeferredColumnValues deferred(snapshot.domain->manager.GetBufferAllocator(), count, metrics);
 			auto scatter = [&](const ColumnPageView &page, std::span<const ColumnScatterPosition> positions) {
 				Vector decoded(types[column]);
 				DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), decoded, policy.page_max_bytes);
@@ -735,34 +668,21 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				metrics.delta_scattered_values += positions.size();
 			};
 			VisitRange(snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA,
-			           policy.page_max_bytes, metrics,
-			           [&](const DeltaKey &key, const DeltaRecordView &record, bool private_record) {
+			           policy.page_max_bytes, metrics, [&](const DeltaRecordView &record) {
 				           vector<ColumnScatterPosition> positions;
-				           vector<ColumnScatterPosition> overwrites;
 				           for (idx_t index = 0; index < record.Count(); ++index) {
 					           const auto ordinal = record.Position(index).ordinal;
 					           if (ordinal < first || ordinal - first >= count) {
 						           continue;
 					           }
 					           const auto slot = ordinal - first;
-					           const auto order = RecordOrder(key, private_record);
-					           if (order >= orders[slot]) {
-						           if (options.delta_defer_overwrites && orders[slot] != Order {}) {
-							           overwrites.push_back({index, slot});
-						           } else {
-							           positions.push_back({index, slot});
-						           }
-						           orders[slot] = order;
-					           }
+					           positions.push_back({index, slot});
+					           orders[slot] = Order {UINT64_MAX - 1, 0, 0};
 				           }
 				           if (!positions.empty()) {
 					           scatter(record.Values(), positions);
 				           }
-				           if (!overwrites.empty()) {
-					           deferred.Defer(record.Values(), overwrites);
-				           }
 			           });
-			deferred.Finish(scatter);
 		}
 	}
 	auto visible = deleted.SelectVisible(uint32_t(first), uint32_t(count));
@@ -849,16 +769,19 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 	const auto last_range = (first + count - 1) / row_group.delta_rows_per_range;
 	auto collect = [&](uint32_t column, KeyDomain key_domain) {
 		for (idx_t range = first / row_group.delta_rows_per_range; range <= last_range; ++range) {
-			const auto bounds = DeltaRange({key_domain, domain.catalog, table_id, tablet}, row_group_id, column, range);
+			const auto schema_column =
+			    std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+			                 [&](const StorageColumn &value) { return value.column_id == column; });
+			Require(schema_column != table.definition.columns.end(), "Unknown maintenance column");
+			const auto bounds = DeltaRange({key_domain, domain.catalog, table_id, tablet}, row_group_id,
+			                               uint32_t(schema_column - table.definition.columns.begin()), range);
 			rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
 			auto reads = snapshot.Reads();
 			reads.iterate_lower_bound = &lower;
 			reads.iterate_upper_bound = &upper;
 			std::unique_ptr<rocksdb::Iterator> iterator(domain.NewIterator(reads));
 			for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
-				const auto key = DecodeDeltaKey(iterator->key().ToStringView());
-				Require(key.commit_version <= snapshot.descriptor.commit_version,
-				        "Compaction Delta exceeds the input snapshot");
+				DecodeDeltaKey(iterator->key().ToStringView());
 				transaction.Charge(256 + iterator->key().size() * 2);
 				intent.absorbed.push_back(iterator->key().ToString());
 			}
@@ -894,7 +817,6 @@ void StageCompactionData(TransactionCore &transaction, TableId table_id, TabletI
 	transaction.next_piece = NextOrdinal(transaction.next_piece);
 	BaseEntry entry {prepared.Reference(), {row_group_id, count, first}, 0, transaction.statement_ordinal, piece};
 	entry.columns = std::move(ids);
-	entry.covered_input_version = snapshot.descriptor.commit_version;
 	entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
 	transaction.pending.bases[coordinate].push_back(std::move(entry));
 	transaction.pending.compactions.emplace(coordinate, std::move(intent));

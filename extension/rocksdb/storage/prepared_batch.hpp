@@ -140,7 +140,6 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 	Reservation scratch(core.snapshot->domain->manager, 0);
 	const auto limit = core.snapshot->domain->options.max_metadata_bytes / sizeof(PreparedWriteBatch::Stamp);
 	auto count = Add(4, core.finished.tables.size() * 2, limit);
-	count = Add(count, core.finished.deltas.size(), limit);
 	for (const auto &entry : core.finished.bases) {
 		if (core.IsDropped(std::get<0>(entry.first))) {
 			continue;
@@ -205,7 +204,6 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 
 	for (const auto &entry : core.finished.deltas) {
 		batch.PutRecord(EncodeDeltaKey(entry.second->key), entry.second->record.View());
-		batch.AddStamp(true, 51, PublicationField::COMMIT);
 	}
 	for (const auto &entry : core.finished.deleted) {
 		using namespace migration;
@@ -309,7 +307,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			if (bases[index].commit_version == 0) {
 				batch.AddStamp(false, offset, PublicationField::COMMIT);
 			}
-			offset += 28 + bases[index].columns.size() * 4;
+			offset += 20 + bases[index].columns.size() * 4;
 		}
 		batch.PutRecord(ManifestGenerationKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first),
 		                                      std::get<2>(entry.first)),

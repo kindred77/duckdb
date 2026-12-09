@@ -691,18 +691,21 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 		            core.finished.row_groups.size() <= limit / group_width && manifest_count <= limit / manifest_width,
 		        "Prepared conflict fences exceed metadata budget");
 		const auto fence_bytes =
-		    Add(Add(core.finished.tables.size() * table_width, core.finished.row_groups.size() * group_width, limit),
+		    Add(Add((core.finished.tables.size() + maintenance_count) * table_width,
+		            core.finished.row_groups.size() * group_width, limit),
 		        Add(manifest_count * manifest_width, maintenance_count * group_width, limit), limit);
 		const auto metadata_bytes =
 		    Add(Add(128, stamps * sizeof(PreparedWriteBatch::Stamp) * 2, limit), fence_bytes, limit);
 		state->buffer = make_uniq<Reservation>(domain.manager, 0);
 		state->metadata = make_uniq<Reservation>(domain.manager, metadata_bytes);
 		state->metadata->Take(fence_bytes);
-		state->table_fences.reserve(core.finished.tables.size());
+		state->table_fences.reserve(core.finished.tables.size() + maintenance_count);
 		state->group_fences.reserve(core.finished.row_groups.size() + maintenance_count);
 		state->manifest_fences.reserve(manifest_count);
 		for (const auto &entry : core.finished.compactions) {
 			state->group_fences.push_back(entry.first);
+			const auto table_id = std::get<0>(entry.first);
+			state->table_fences.emplace_back(table_id, core.snapshot->Table(table_id).write_version);
 		}
 		for (const auto &entry : core.finished.bases) {
 			if (core.IsDropped(std::get<0>(entry.first))) {

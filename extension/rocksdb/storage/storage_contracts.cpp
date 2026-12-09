@@ -100,19 +100,15 @@ void DeltaCoordinates(const KeyNamespace &value, RowGroupId row_group, uint32_t 
 	NameSpace(value);
 	Require(value.domain == KeyDomain::DELTA, "not a Delta namespace");
 	Require(column != UINT32_MAX, "reserved column ID");
-	Id(row_group);
-	Version(range);
-}
-void DeltaOrder(const DeltaKey &value) {
-	Id(value.commit_version);
-	Require(value.statement_ordinal != UINT32_MAX && value.piece_ordinal != UINT32_MAX, "reserved Delta ordinal");
+	Require(row_group > 0 && row_group < UINT32_MAX && range <= UINT32_MAX,
+	        "Original Delta coordinate exceeds uint32 domain");
 }
 std::string DeltaPrefix(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
 	DeltaCoordinates(value, row_group, column, range);
 	auto result = EncodeNamespace(value);
-	Put(result, row_group, 8);
+	Put(result, row_group, 4);
 	Put(result, column, 4);
-	Put(result, range, 8);
+	Put(result, range, 4);
 	return result;
 }
 void Base(const BaseFileRef &value) {
@@ -265,31 +261,20 @@ std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view en
 	return result;
 }
 std::string EncodeDeltaKey(const DeltaKey &value) {
-	DeltaOrder(value);
-	auto result = DeltaPrefix(value.name_space, value.row_group_id, value.column_id, value.row_range);
-	Put(result, value.commit_version, 8);
-	Put(result, value.statement_ordinal, 4);
-	Put(result, value.piece_ordinal, 4);
-	return result;
+	return DeltaPrefix(value.name_space, value.row_group_id, value.column_id, value.row_range);
 }
 void ValidateDeltaKey(const DeltaKey &value) {
 	DeltaCoordinates(value.name_space, value.row_group_id, value.column_id, value.row_range);
-	DeltaOrder(value);
 }
 DeltaKey DecodeDeltaKey(std::string_view encoded) {
 	Reader input(encoded);
 	DeltaKey value;
 	value.name_space = DecodeNamespace(input.Take(NAMESPACE_SIZE));
-	value.row_group_id = input.Get(8);
+	value.row_group_id = input.Get(4);
 	value.column_id = uint32_t(input.Get(4));
-	value.row_range = input.Get(8);
-	value.commit_version = input.Get(8);
-	value.statement_ordinal = uint32_t(input.Get(4));
-	value.piece_ordinal = uint32_t(input.Get(4));
+	value.row_range = input.Get(4);
 	input.End();
-	// Use the same semantic validator for every producer and consumer.
-	DeltaCoordinates(value.name_space, value.row_group_id, value.column_id, value.row_range);
-	DeltaOrder(value);
+	ValidateDeltaKey(value);
 	return value;
 }
 KeyRange DeltaRange(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t row_range) {

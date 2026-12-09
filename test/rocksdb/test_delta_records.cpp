@@ -16,7 +16,7 @@ using namespace duckdb::rocks_storage::detail;
 namespace {
 constexpr idx_t RECORD_LIMIT = 1024 * 1024;
 DeltaKey Key() {
-	return {{KeyDomain::DELTA, 1, 2, 3}, 1, 2, 0, 4, 0, 0};
+	return {{KeyDomain::DELTA, 1, 2, 3}, 1, 1, 0};
 }
 } // namespace
 

@@ -38,6 +38,9 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	SECTION("previous tagged primary key marker") {
 		previous = string("YHC1\0\12\0\0\0\0\0\0\0\1", 14);
 	}
+	SECTION("previous versioned Delta key marker") {
+		previous = string("YHC1\0\13\0\0\0\0\0\0\0\1", 14);
+	}
 	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()) + "-" +
 	                                 std::to_string(uint8_t(previous[5])));
 	fs.CreateDirectory(root);

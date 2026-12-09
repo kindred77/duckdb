@@ -26,8 +26,6 @@ struct StorageOptions {
 	// Creation defaults; each tablet retains its persisted merge policy on reopen.
 	uint32_t bitmap_merge_max_operands = 32;
 	uint64_t bitmap_merge_max_bytes = 65536;
-	// Disable to restore eager decoding for controlled comparisons or rollback.
-	bool delta_defer_overwrites = true;
 	BaseFileOptions base;
 };
 
@@ -87,7 +85,6 @@ struct StorageReadMetrics {
 	uint64_t delta_decoded_pages = 0;
 	uint64_t delta_decoded_bytes = 0;
 	uint64_t delta_scattered_values = 0;
-	uint64_t delta_deferred_peak_bytes = 0;
 	uint64_t primary_index_gets = 0;
 	uint64_t base_ranges = 0;
 };
