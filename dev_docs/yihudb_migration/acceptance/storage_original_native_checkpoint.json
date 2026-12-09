@@ -231,5 +231,40 @@
     "sanitizers",
     "distributed"
   ],
-  "resource_note": "Capacity provision is not RSS or allocator overhead. No whole C1/C5 or migration acceptance."
+  "resource_note": "Capacity provision is not RSS or allocator overhead. No whole C1/C5 or migration acceptance.",
+  "after_product_commit_remote_merge": {
+    "product_commit": "95172d10d0f",
+    "first_push": "rejected: remote advanced; no force push",
+    "reviewed_remote_commit": "057f6b5a926",
+    "scope": "CBO sample cardinality recipe and optimizer tests/docs only; no storage/policy overlap",
+    "merge_commit": "2c4a5a988839da82ed4a5567fc0c74ffe975dd68",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 69.27498410013504
+    },
+    "controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_filters]",
+        "[rocks_sql_scan]"
+      ],
+      "exit_code": 0
+    },
+    "controls_log_sha256": "5703d4cd9a1b9febc2d7ac142d8da5efe7ac719be405c1ff68d2b771835bb436",
+    "outcome": "2 pass, 0 skips, 25s: nonempty default/CBO filters and SQL scan; no repeat of 48 or 11",
+    "binary_sha256_for_these_2_only": {
+      "duckdb.exe": "0117f5e3c42d0bf4bb654bfbd17ff0a4e92595c0b87ed3d00324330a9f69cc8e",
+      "src/duckdb.dll": "095d058b9829e15a95124853e03c0d74b2c1726ba734e9b85814911aa4539d14",
+      "extension/rocksdb/rocksdb.duckdb_extension": "ecae743372cfb98e34d8a26b8c42fafd8f4aa498989939d73cc87079490e4d05",
+      "extension/test/test.duckdb_extension": "83fab9f2fbab00c1573fa76608588bab8a1ec9baeace3f34967a4eb56c85fdbe",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "5b068735a32e4e890c450fa37f8c7a837177aff69f5a01e7c0b69c1b96ab1196"
+    },
+    "storage_source_hashes": "unchanged from product commit and previous controls"
+  }
 }
