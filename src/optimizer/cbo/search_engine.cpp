@@ -1439,6 +1439,8 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 		state->optimization_started = false;
 		if (state->contexts[id.index]->state != OptimizationContextState::OPTIMIZED ||
 		    state->jobs.GetState(group) < MemoState::IMPLEMENTED) {
+			SearchBudget::WorkScope work(state->budget, stage.optional_work_limit,
+			                             SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 			state->context_tasks.clear();
 			state->scheduler = make_uniq<SearchScheduler>(
 			    state->budget, 100000, state->collect_trace ? &state->events : nullptr, stage.id.index);
@@ -1451,7 +1453,11 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 				}
 				auto best = state->contexts[state->root_context.index]->best;
 				state->running = false;
-				return {best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN, std::move(best)};
+				const auto outcome =
+				    work.IsSearchStopped()
+				        ? (best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN)
+				        : (best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN);
+				return {outcome, std::move(best)};
 			}
 		}
 		state->CheckStable();
@@ -1497,9 +1503,14 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 		state->staging = true;
 		state->stage_results.clear();
 		shared_ptr<const CostContext> best;
+		bool limited = false;
 		for (idx_t i = 0; i < sequence.size(); i++) {
 			const auto &stage = sequence[i];
+			const auto before = state->budget.GetConsumedWork();
 			auto result = OptimizeStage(group, required, environment, stage, exploration_rules[i], inputs);
+			const auto used = state->budget.GetConsumedWork() - before;
+			limited = limited || result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN ||
+			          result.outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN;
 			state->budget.CheckInterrupt();
 			auto statistics_version = state->statistics.GetVersion();
 			auto implementation_version = state->implementations.GetVersion();
@@ -1518,7 +1529,7 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 					best = result.best;
 				}
 			}
-			state->stage_results.push_back({stage.id, result, exploration_rules[i]});
+			state->stage_results.push_back({stage.id, result, exploration_rules[i], used});
 			if (result.outcome == SearchOutcome::BUDGET_WITH_PLAN ||
 			    result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
 				state->staging = false;
@@ -1526,7 +1537,10 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			}
 		}
 		state->staging = false;
-		return {best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, std::move(best)};
+		const auto outcome =
+		    limited ? (best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN)
+		            : (best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN);
+		return {outcome, std::move(best)};
 	} catch (...) {
 		state->jobs.Clear();
 		state->failed = true;

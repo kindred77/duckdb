@@ -1,0 +1,181 @@
+{
+  "slice": "Task7 / A5.5 stage-local optional work limits with one shared query counter",
+  "base_commit": "311afa79d513a48dc033eb11727bca1035a4776a",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_stage_budget]"
+    ],
+    "before_cpu_c": 43.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 46.0,
+    "tests_log_sha256": "a2d0d84d3c4bc6a1095ca86ec5dc18e22c522fbc14023d1c98eebc147f0ee2d4"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 26,
+  "red_reasons": [
+    "Zero local quota ignored: Dummy stage consumes55 work and reports COMPLETED.",
+    "Per-stage optional metrics remain zero despite actual shared consumption.",
+    "Ignored local caps let global query exhaustion prevent the intended later stage, or report normal completion instead of local stop."
+  ],
+  "implementation": [
+    "Extend existing WorkScope with STOP_SEARCH mode; default rule-local THROW and owner exceptions unchanged.",
+    "TryConsumeWork checks interruption/query total first, then active local scopes; STOP_SEARCH returnsfalse and marks a scoped search stop without resetting/exhausting the query total.",
+    "GetRemainingWork respects finite STOP_SEARCH scopes; IsExhausted sees local stop only while that scope lives.",
+    "Begin/mandatory incumbent precedes optional stage scope. Reuse existing scheduler/factory/atomic insertion stop paths; refresh versioned root if exploration changed Memo.",
+    "Separate STAGE_LIMIT_WITH/WITHOUT_PLAN from BUDGET outcomes; continue later stages under the same query counter and record stage increments. Any locally limited requested stage keeps aggregate partial status if query budget does not supersede it.",
+    "Quota copied with accepted strategy; later calls may continue the same stage ID with a different stopping quota, while its semantic rule mask remains frozen."
+  ],
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 45.0,
+    "build_log_sha256": "1939fa2654225af5d8eadc88ef09c72ed392d76b8f23302a66cbc2c374aecdc2"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_stage_budget],[cbo_stage_sequence]"
+    ],
+    "before_cpu_c": 35.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 36.0,
+    "tests_log_sha256": "9a20bca3b3000f87a73bc229461fe1eae5ed8fc4f61f295996da1bb14e445a68"
+  },
+  "targeted_passed": 13,
+  "new_budget_cases": 5,
+  "native_controls": {
+    "stage_work_limits": [
+      0,
+      1,
+      32,
+      256,
+      2048
+    ],
+    "query_work_limits": [
+      0,
+      1,
+      64,
+      500000
+    ],
+    "combinations": 20,
+    "rules": "actual RegisterNativeJoinRules over three bound tables and ORDER BY",
+    "query_total_checked_before_local_limit": true,
+    "each_stage_optional_work_at_most_its_quota": true,
+    "stage_charges_sum_to_query_counter": true,
+    "local_stop_continues_later_stage": true,
+    "larger_cap_may_legitimately_finish_before_limit": true,
+    "stage10_actual_transform_started_under_local2048_query500000": true,
+    "final_winner_statistics_version_current": true,
+    "fixed_graphs": 20,
+    "replays_per_graph": 2,
+    "fixed_executions_per_gate": 40,
+    "memo_engine_binder_released_before_replay": true,
+    "same_root_checked_by_each_collector": true,
+    "oracle_rows": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        2,
+        2,
+        2
+      ]
+    ],
+    "oracle_types": [
+      "INTEGER",
+      "INTEGER",
+      "INTEGER"
+    ],
+    "full_results_checked": true
+  },
+  "lifecycle_controls": {
+    "same_stage_resume_limits": [
+      0,
+      1,
+      16
+    ],
+    "resumption_uses_same_query_counter_and_reaches_completed": true,
+    "framework_no_seed_local_without_plan_then_later_plan": true,
+    "framework_note": "controlled feasibility only; native execution proof is the20 actual graphs above",
+    "nested_rule_throw_limit": 0,
+    "soft_stage_unit_limit": 2,
+    "unit_query_total": 5,
+    "remaining_allowance_after_scope": 3,
+    "zero_query_and_zero_stage_prioritizes_query_stop": true,
+    "finite_limit_failure_controls": [
+      "actual Interrupt/InterruptCheck",
+      "actual Engine reentry rejection"
+    ],
+    "failure_scope_released_and_previous_complete_seed_preserved": true,
+    "failed_engine_not_claimed_reusable": true,
+    "existing_sequence_snapshot_test_also_mutates_input_later_quota": true
+  },
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 33.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "70b436cbbbd78c1dabc98b7c566e079eff976504a946e2c111f4adaa4ba31741"
+  },
+  "full_cbo_passed": 599,
+  "skipped": 0,
+  "elapsed_seconds": 128,
+  "counts_overlap": true,
+  "verification": {
+    "source_files": 156,
+    "runtime_files": 7,
+    "reference_files": 20,
+    "original_paths_preserved": 43,
+    "identity_stable_through_full_gate": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "scope_reason": "Shared SearchBudget GetRemainingWork/IsExhausted/WorkScope and Engine stop outcomes affect all native factories, rules, atomic insertion, jobs, pruning and clients. Previous594 predates these changes. One full current599 gate; do not duplicate148/37/default native/config/performance gates. This is not full A6 product/config/performance acceptance.",
+    "reference_note": "Same20 scoped reference snapshots as stage-rules slice, no new dependencies or unified upstream/closure claim."
+  },
+  "workflow_note": "An additional test-edit script assertion failed before writing because formatter changed text, and its subsequent guard attempt failed for a missing output directory before starting a compiler. Corrected using structural anchors; not a functional RED or production failure.",
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_5_stage_budget.md",
+  "remaining": "No default product multistage strategy or SQL setting added. Task7 still needs full policy/product integration and remaining stop/lifecycle/version matrix. Task6, Task8-10/full A5/A6, framework/pruning, product/default/config/semantics/resources/performance and final whole-branch review remain active; debug_enable_cbo defaults false."
+}

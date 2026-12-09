@@ -2,6 +2,12 @@
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/client_config.hpp"
+#include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -2795,6 +2801,7 @@ TEST_CASE("CBO engine freezes the accepted stage sequence before callbacks", "[c
 	vector<SearchStage> stages {{SearchStageId(4)}, {SearchStageId(7)}};
 	provider.on_templates = [&]() {
 		stages[1].id = SearchStageId(99);
+		stages[1].optional_work_limit = 0;
 	};
 	SearchEngine engine(memo, statistics, budget, provider);
 	auto result = engine.OptimizeStages(root, FrameworkRequest(), stages);
@@ -3846,5 +3853,207 @@ TEST_CASE("CBO stage rule policies reject invalid IDs and changes to a frozen id
 		CHECK_THROWS_MATCHES(engine.OptimizeStages(root, required, {{SearchStageId(1), vector<RuleId> {RuleId(0)}}}),
 		                     std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("stage")));
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO stage work limits preserve native plans and keep one query budget across stages",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_budget]") {
+	const auto stage_limit = GENERATE(0, 1, 32, 256, 2048);
+	const auto query_limit = GENERATE(0, 1, 64, 500000);
+	CAPTURE(stage_limit, query_limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sb_a(k INTEGER); INSERT INTO sb_a VALUES(1),(2),(NULL); "
+	                          "CREATE TABLE sb_b(k INTEGER); INSERT INTO sb_b VALUES(1),(1),(2); "
+	                          "CREATE TABLE sb_c(k INTEGER); INSERT INTO sb_c VALUES(1),(2)"));
+	const string sql = "SELECT a.k,b.k,c.k FROM sb_a a JOIN sb_b b ON a.k=b.k JOIN sb_c c ON b.k=c.k "
+	                   "ORDER BY a.k,b.k,c.k";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> fixed;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeJoinRules(registry);
+		SearchBudget budget(*con.context, query_limit);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto result = engine.OptimizeStages(root, required,
+		                                    {{SearchStageId(10), nullopt, idx_t(stage_limit)}, {SearchStageId(20)}});
+		REQUIRE(result.best);
+		const auto &stages = engine.GetStageResults();
+		REQUIRE_FALSE(stages.empty());
+		CHECK(stages[0].optional_work <= idx_t(stage_limit));
+		CHECK(budget.GetConsumedWork() <= idx_t(query_limit));
+		idx_t charged = 0;
+		for (auto &stage : stages) {
+			charged += stage.optional_work;
+			REQUIRE(stage.result.best);
+			CHECK(stage.result.best->IsExecutable());
+		}
+		CHECK(charged == budget.GetConsumedWork());
+		if (query_limit <= stage_limit) {
+			CHECK(stages.size() == 1);
+			CHECK(stages[0].result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+		} else {
+			REQUIRE(stages.size() == 2);
+			if (stage_limit <= 32) {
+				CHECK(stages[0].result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			}
+			if (stages[0].result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN) {
+				CHECK(stages[0].optional_work == idx_t(stage_limit));
+			} else {
+				CHECK(stages[0].result.outcome == SearchOutcome::COMPLETED);
+			}
+			CHECK(stages[1].optional_work > 0);
+		}
+		const auto expected_outcome = budget.IsExhausted() ? SearchOutcome::BUDGET_WITH_PLAN
+		                              : stages[0].result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN
+		                                  ? SearchOutcome::STAGE_LIMIT_WITH_PLAN
+		                                  : SearchOutcome::COMPLETED;
+		CHECK(result.outcome == expected_outcome);
+		if (stage_limit == 2048 && query_limit == 500000) {
+			bool transformed = false;
+			for (auto &event : engine.GetJobEvents()) {
+				transformed |= event.stage == 10 && event.type == SearchEventType::STARTED &&
+				               event.key.type == SearchTaskType::TRANSFORM;
+			}
+			CHECK(transformed);
+		}
+		CHECK(result.best->key.statistics == statistics.GetVersion());
+		auto selection = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan =
+		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection.logical), selection.recipes);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		fixed = owner.physical_plan->Root();
+	}
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(&data.physical_plan->Root() == fixed.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() ==
+		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		REQUIRE(result->Collection().Count() == 3);
+		for (idx_t row = 0; row < 3; row++) {
+			for (idx_t col = 0; col < 3; col++) {
+				CHECK(result->Collection().GetValue(col, row) == Value::INTEGER(row < 2 ? 1 : 2));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 2);
+}
+
+TEST_CASE("CBO a locally stopped stage can search again without resetting the query counter",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_budget]") {
+	const auto local_limit = GENERATE(0, 1, 16);
+	CAPTURE(local_limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto first = engine.OptimizeStages(root, required, {{SearchStageId(10), nullopt, idx_t(local_limit)}});
+	REQUIRE(first.best);
+	CHECK(first.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+	CHECK(budget.GetConsumedWork() == idx_t(local_limit));
+	CHECK_FALSE(budget.IsExhausted());
+	auto second = engine.Optimize(root, required, {}, SearchStageId(10));
+	REQUIRE(second.best);
+	CHECK(second.outcome == SearchOutcome::COMPLETED);
+	CHECK(budget.GetConsumedWork() > idx_t(local_limit));
+	CHECK_FALSE(budget.IsExhausted());
+	con.Rollback();
+}
+
+TEST_CASE("CBO a stage without an incumbent can stop locally and let a later stage find a plan",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_budget]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result =
+	    engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(10), nullopt, idx_t(0)}, {SearchStageId(20)}});
+	REQUIRE(result.best);
+	CHECK(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+	REQUIRE(engine.GetStageResults().size() == 2);
+	CHECK_FALSE(engine.GetStageResults()[0].result.best);
+	CHECK(engine.GetStageResults()[0].result.outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN);
+	CHECK(engine.GetStageResults()[0].optional_work == 0);
+	CHECK(engine.GetStageResults()[1].result.best);
+	CHECK(engine.GetStageResults()[1].result.outcome == SearchOutcome::COMPLETED);
+	CHECK(engine.GetStageResults()[1].optional_work == budget.GetConsumedWork());
+	CHECK_FALSE(budget.IsExhausted());
+	con.Rollback();
+}
+
+TEST_CASE("CBO stage work scopes release their limit after cancellation or reentry errors",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_budget]") {
+	const auto cancel = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	provider.seeds = {1};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto incumbent = engine.CreateIncumbent(root, FrameworkRequest(), {}, SearchStageId(10));
+	REQUIRE(incumbent);
+	bool called = false;
+	provider.on_templates = [&]() {
+		called = true;
+		if (cancel) {
+			con.Interrupt();
+			con.context->InterruptCheck();
+		} else {
+			engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(10));
+		}
+	};
+	CHECK_THROWS_MATCHES(engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(10), nullopt, idx_t(1000)}}),
+	                     std::exception,
+	                     ExceptionMatches(cancel ? ExceptionType::INTERRUPT : ExceptionType::INTERNAL,
+	                                      Catch::Contains(cancel ? "Interrupted" : "reenter")));
+	CHECK(called);
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(budget.GetConsumedWork() > 0);
+	CHECK(budget.GetRemainingWork() == 10000 - budget.GetConsumedWork());
+	CHECK(engine.GetOptimizationContext(incumbent->context).best == incumbent);
 	con.Rollback();
 }
