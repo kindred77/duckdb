@@ -17,7 +17,7 @@ using SchemaVersion = uint64_t;
 using ManifestVersion = uint64_t;
 using CommitVersion = uint64_t;
 
-constexpr uint16_t STORAGE_FORMAT_VERSION = 2;
+constexpr uint16_t STORAGE_FORMAT_VERSION = 3;
 constexpr uint16_t BASE_FORMAT_VERSION = 2;
 constexpr uint32_t STORAGE_NAMESPACE_BYTES = 31;
 
@@ -46,21 +46,14 @@ struct KeyRange {
 	std::string upper;
 };
 
-struct RowIncarnation {
-	uint64_t creation_transaction;
-	uint64_t creation_ordinal;
-	bool operator==(const RowIncarnation &) const = default;
-};
-
 struct RowIdentity {
 	CatalogId catalog_id;
 	TableId table_id;
 	std::string encoded_primary_key;
-	RowIncarnation incarnation;
 	bool operator==(const RowIdentity &) const = default;
 };
 
-// Physical positions are versioned separately; they are never a logical row identity.
+// Group IDs and ordinals are never rebound to another row.
 struct RowLocation {
 	TabletId tablet_id;
 	RowGroupId row_group_id;
@@ -74,7 +67,7 @@ struct RowTarget {
 	bool operator==(const RowTarget &) const = default;
 };
 
-constexpr uint32_t ROW_TARGET_FIXED_BYTES = 6 + 4 + 42 + 30;
+constexpr uint32_t ROW_TARGET_FIXED_BYTES = 6 + 4 + 26 + 30;
 
 struct DeltaKey {
 	KeyNamespace name_space;
@@ -115,7 +108,7 @@ struct CommitOutcome {
 	CommitVersion commit_version;
 };
 
-// These codecs accept only canonical v1 encodings. Invalid input throws std::invalid_argument.
+// These codecs accept only current canonical encodings. Invalid input throws std::invalid_argument.
 std::string EncodePrimaryKey(int64_t value);
 std::string EncodePrimaryKey(std::string_view value);
 size_t EncodedPrimaryKeySize(int64_t value);

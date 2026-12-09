@@ -373,7 +373,6 @@ void StorageTransaction::BeginStatement() {
 	core.statement_ordinal = core.next_statement;
 	core.next_statement = NextOrdinal(core.next_statement);
 	core.next_piece = 0;
-	core.next_operation = 0;
 	core.statement = true;
 }
 TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition) {
@@ -447,12 +446,11 @@ void StorageTransaction::SetCatalogRecord(ObjectId object, std::optional<string>
 	}
 }
 void StorageTransaction::Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
-                               std::span<const uint32_t> columns, std::span<const RowTarget> targets,
-                               InsertStorage storage) {
+                               std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	try {
-		StageData(core, table, tablet, kind, input, columns, targets, storage);
+		StageData(core, table, tablet, kind, input, columns, targets);
 	} catch (...) {
 		core.invalid = true;
 		throw;

@@ -309,6 +309,21 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 	} else if (page.bytes.size() != page.decoded_length) {
 		throw InvalidInputException("Invalid plain storage column page length");
 	}
+	if (page.null_bitmap) {
+		if (page.compression ||
+		    (page.row_count % 8 && (data[ValidityBytes(page.row_count) - 1] >> (page.row_count % 8)))) {
+			throw InvalidInputException("Invalid original column page NULL bitmap");
+		}
+		decoded = allocator.Allocate(MaxValue<idx_t>(page.decoded_length, 1));
+		memcpy(decoded.get(), data, page.decoded_length);
+		for (idx_t index = 0; index < ValidityBytes(page.row_count); ++index) {
+			decoded.get()[index] = ~decoded.get()[index];
+		}
+		if (page.row_count % 8) {
+			decoded.get()[ValidityBytes(page.row_count) - 1] &= uint8_t((1U << (page.row_count % 8)) - 1);
+		}
+		data = decoded.get();
+	}
 	uint32_t nulls = 0;
 	for (idx_t i = 0; i < page.row_count; ++i) {
 		nulls += !Valid(data, i);

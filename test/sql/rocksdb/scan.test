@@ -43,4 +43,33 @@ NULL
 0
 
 statement ok
+INSERT INTO rocks.main.t VALUES (1,'a',1.5,true),(2,'b',2.5,false),(3,'c',3.5,true),(4,NULL,NULL,false)
+
+statement ok
+UPDATE rocks.main.t SET d=20 WHERE id=2
+
+statement ok
+DELETE FROM rocks.main.t WHERE id=3
+
+statement ok
+SET debug_enable_cbo=false
+
+query IIR
+SELECT count(*), sum(a.id+b.id), sum(a.d) FROM rocks.main.t a JOIN rocks.main.t b ON a.id=b.id JOIN range(5) r(i) ON b.id=r.i
+----
+3
+14
+21.5
+
+statement ok
+SET debug_enable_cbo=true
+
+query IIR
+SELECT count(*), sum(a.id+b.id), sum(a.d) FROM rocks.main.t a JOIN rocks.main.t b ON a.id=b.id JOIN range(5) r(i) ON b.id=r.i
+----
+3
+14
+21.5
+
+statement ok
 DETACH rocks

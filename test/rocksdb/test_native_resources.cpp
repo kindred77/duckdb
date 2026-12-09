@@ -75,7 +75,7 @@ TEST_CASE("Production commit refuses exhausted native write headroom before cons
 	transaction->BeginStatement();
 	DataChunk input;
 	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
-	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH, {}, InsertStorage::BASE);
+	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 	transaction->FinishStatement();
 	const auto file = transaction->BaseFiles(table, 1).at(0);
 	const auto path = fs.JoinPath(root, file.relative_locator);

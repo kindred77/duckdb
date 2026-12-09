@@ -179,16 +179,10 @@ TEST_CASE("Rocks statement snapshots retain private Base and Delta after transac
           "[rocks_dml_identity]") {
 	using namespace duckdb::rocks_storage;
 	using namespace duckdb::rocks_storage::test_support;
-	bool base = true;
-	SECTION("Base file owner") {
-	}
-	SECTION("Delta encoded owner") {
-		base = false;
-	}
 	DuckDB database(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*database.instance);
 	auto &fs = FileSystem::GetFileSystem(*database.instance);
-	StorageDomain domain(fs, manager, TestCreatePath(base ? "rocks-private-base-view" : "rocks-private-delta-view"), 1);
+	StorageDomain domain(fs, manager, TestCreatePath("rocks-private-base-view"), 1);
 	const auto table = Seed(domain);
 	const auto baseline = manager.GetUsedMemory();
 	{
@@ -196,8 +190,7 @@ TEST_CASE("Rocks statement snapshots retain private Base and Delta after transac
 		transaction->BeginStatement();
 		DataChunk rows;
 		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
-		transaction->Stage(table, 1, MutationKind::INSERT, rows, BOTH, {},
-		                   base ? InsertStorage::BASE : InsertStorage::DELTA);
+		transaction->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
 		const auto object = transaction->AllocateObjectId();
 		transaction->SetCatalogRecord(object, "original");
 		transaction->SetCatalogName(0, "original", object);

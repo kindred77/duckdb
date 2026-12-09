@@ -45,14 +45,9 @@ TEST_CASE("Rocks primary keys preserve numeric and binary order", "[rocks_contra
 	REQUIRE_THROWS_AS(DecodeBigIntPrimaryKey(EncodePrimaryKey("a")), std::invalid_argument);
 }
 
-TEST_CASE("Rocks row identity survives relocation and distinguishes deleted key reincarnation", "[rocks_contracts]") {
-	RowIdentity row {1, 2, EncodePrimaryKey(int64_t(42)), {10, 0}};
+TEST_CASE("Rocks row handles preserve namespaces and stable locations", "[rocks_contracts]") {
+	RowIdentity row {1, 2, EncodePrimaryKey(int64_t(42))};
 	REQUIRE(DecodeRowIdentity(EncodeRowIdentity(row)) == row);
-	auto reincarnated = row;
-	reincarnated.incarnation = {11, 0};
-	REQUIRE(EncodeRowIdentity(reincarnated) != EncodeRowIdentity(row));
-	reincarnated.incarnation = {10, 1};
-	REQUIRE(EncodeRowIdentity(reincarnated) != EncodeRowIdentity(row));
 	RowLocation first {1, 3, 0}, moved {2, 5, 100};
 	REQUIRE(DecodeRowLocation(EncodeRowLocation(first)) == first);
 	REQUIRE(DecodeRowLocation(EncodeRowLocation(moved)) == moved);
@@ -62,24 +57,21 @@ TEST_CASE("Rocks row identity survives relocation and distinguishes deleted key 
 
 TEST_CASE("Rocks row targets preserve identity and location in one bounded versioned handle",
           "[rocks_contracts][rocks_row_target]") {
-	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3)), {10, 0}}, {3, 4, 6}};
+	RowTarget target {{1, 2, EncodePrimaryKey(std::string("a\0b", 3))}, {3, 4, 6}};
 	const auto encoded = EncodeRowTarget(target);
-	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\2", 6));
+	REQUIRE(encoded.substr(0, 6) == std::string("YHP1\0\3", 6));
 	REQUIRE(encoded.size() == ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size());
 	REQUIRE(DecodeRowTarget(encoded) == target);
 	auto relocated = target;
 	relocated.location = {7, 8, 10};
 	REQUIRE(EncodeRowTarget(relocated) != encoded);
 	REQUIRE(DecodeRowTarget(EncodeRowTarget(relocated)).identity == target.identity);
-	auto reincarnated = target;
-	reincarnated.identity.incarnation.creation_transaction++;
-	REQUIRE(DecodeRowTarget(EncodeRowTarget(reincarnated)).identity != target.identity);
 	for (size_t size = 0; size < encoded.size(); ++size) {
 		REQUIRE_THROWS_AS(DecodeRowTarget(std::string_view(encoded).substr(0, size)), std::invalid_argument);
 	}
 	REQUIRE_THROWS_AS(DecodeRowTarget(encoded + "tail"), std::invalid_argument);
 	auto unknown = encoded;
-	unknown[5] = 3;
+	unknown[5] = 4;
 	REQUIRE_THROWS_AS(DecodeRowTarget(unknown), std::invalid_argument);
 	auto oversized = encoded;
 	for (size_t offset = 6; offset < 10; ++offset) {
@@ -161,13 +153,13 @@ TEST_CASE("Rocks descriptors are portable values and Base objects have canonical
 
 TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing and noncanonical values",
           "[rocks_contracts]") {
-	RowIdentity row {1, 2, EncodePrimaryKey("key"), {3, 0}};
+	RowIdentity row {1, 2, EncodePrimaryKey("key")};
 	auto encoded = EncodeRowIdentity(row);
 	for (size_t length = 0; length < encoded.size(); ++length)
 		REQUIRE_THROWS_AS(DecodeRowIdentity(std::string_view(encoded).substr(0, length)), std::invalid_argument);
 	REQUIRE_THROWS_AS(DecodeRowIdentity(encoded + "tail"), std::invalid_argument);
 	auto unknown = encoded;
-	unknown[5] = 3;
+	unknown[5] = 4;
 	REQUIRE_THROWS_AS(DecodeRowIdentity(unknown), std::invalid_argument);
 	auto overflow = encoded;
 	for (size_t i = 22; i < 26; ++i)
@@ -186,7 +178,7 @@ TEST_CASE("Rocks contract decoders fail closed on unknown truncated overflowing 
 }
 
 TEST_CASE("Rocks serialized descriptors have a fixed portable byte contract", "[rocks_contracts]") {
-	const std::string golden("YRS1\0\2"
+	const std::string golden("YRS1\0\3"
 	                         "\0\0\0\0\0\0\0\1"
 	                         "\0\0\0\0\0\0\0\2"
 	                         "\0\0\0\0\0\0\0\3"
@@ -229,7 +221,7 @@ TEST_CASE("Rocks every descriptor family rejects truncation trailing data and un
 			REQUIRE_THROWS_AS(decode(std::string_view(bytes).substr(0, length)), std::invalid_argument);
 		REQUIRE_THROWS_AS(decode(bytes + "x"), std::invalid_argument);
 		auto changed = bytes;
-		changed[5] = 3;
+		changed[5] = uint8_t(STORAGE_FORMAT_VERSION + 1);
 		REQUIRE_THROWS_AS(decode(changed), std::invalid_argument);
 		changed = bytes;
 		changed[0] = '?';
@@ -237,7 +229,7 @@ TEST_CASE("Rocks every descriptor family rejects truncation trailing data and un
 	};
 	KeyNamespace ns {KeyDomain::DELTA, 1, 2, 3};
 	reject(EncodeNamespace(ns), DecodeNamespace);
-	reject(EncodeRowIdentity({1, 2, EncodePrimaryKey("a"), {3, 0}}), DecodeRowIdentity);
+	reject(EncodeRowIdentity({1, 2, EncodePrimaryKey("a")}), DecodeRowIdentity);
 	reject(EncodeRowLocation({1, 2, 0}), DecodeRowLocation);
 	reject(EncodeDeltaKey({ns, 2, 3, 0, 4, 0, 0}), DecodeDeltaKey);
 	reject(EncodeSnapshot({1, 2, 3, 4}), DecodeSnapshot);

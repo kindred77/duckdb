@@ -93,13 +93,12 @@ BaseFileOptions CheckOptions(BaseFileOptions options) {
 	return options;
 }
 
-void CheckColumns(const vector<BaseColumnSpec> &columns) {
-	Require(!columns.empty(), "Base projection/schema must contain at least one column");
+void CheckColumns(const vector<BaseColumnSpec> &columns, bool allow_empty = false) {
+	Require(allow_empty || !columns.empty(), "Base schema must contain at least one column");
 	vector<uint32_t> ids;
 	for (const auto &column : columns) {
 		StoragePhysicalType(column.type);
-		Require(column.column_id != UINT32_MAX && (column.column_id != 0 || column.type == LogicalType::VARCHAR),
-		        "Invalid Base column identity/type");
+		Require(column.column_id != UINT32_MAX, "Invalid Base column identity/type");
 		ids.push_back(column.column_id);
 	}
 	std::sort(ids.begin(), ids.end());
@@ -373,7 +372,7 @@ struct BaseSegmentReader::State {
 	      budget(manager, this->options.max_metadata_bytes) {
 		Require(this->projection.size() <= this->options.max_metadata_bytes / 256,
 		        "Base projection exceeds its metadata budget");
-		CheckColumns(this->projection);
+		CheckColumns(this->projection, true);
 		EncodeBaseFileRef(this->reference);
 		EncodeRowLocation({1, scope.row_group_id, 0});
 		const auto row_end = Add(scope.first_row, scope.row_count, UINT64_MAX - 1);
@@ -570,6 +569,9 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
 			metrics.payload_bytes = Add(metrics.payload_bytes, page.stored_length);
 			metrics.pages_decoded = Add(metrics.pages_decoded, 1);
 		}
+	}
+	if (types.empty()) {
+		staging.SetChildCardinality(count);
 	}
 	staging.CheckCardinality(count);
 	metrics.rows_returned = Add(metrics.rows_returned, count);

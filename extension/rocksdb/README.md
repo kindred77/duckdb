@@ -46,7 +46,7 @@ The native Parquet extension and this backend share the existing namespaced Duck
 
 The original portable Roaring position codec uses the original backend's CRoaring 4.3.5, built from the production sources under `third_party/roaring` with the host CRT. Its full Apache-2.0/MIT license and source hashes are retained there. This dependency is enabled only with the Rocks backend. The original delete bitmap's persistent consumers and per-tablet merge policy are connected; obsolete Delta tombstones are rejected. Catalog format v5 refuses previous development directories before native open and preserves their files.
 
-See [storage contracts and reuse audit](../../dev_docs/yihudb_migration/storage_contracts.md) for the current Base format, stable row incarnation, canonical binary keys, Delta range layout and future node boundaries. Native Windows evidence does not establish Linux or distributed support.
+See [storage contracts and reuse audit](../../dev_docs/yihudb_migration/storage_contracts.md) for Base files, stable tablet/rowgroup/ordinal positions, delete bitmaps and the original Delta page format. INSERT appends Base; Delta stores column updates. Native Windows evidence does not establish Linux or distributed support.
 
 Physical locations use tablet, rowgroup and group-local ordinal. Group IDs are not reused; full groups seal and new inserts allocate a new group. Column maintenance preserves positions and advances the manifest. A position-changing rewrite must create new groups and publish its index changes atomically. The default group row limit is 65,536, inherited from the former backend; it is not a performance acceptance claim.
 

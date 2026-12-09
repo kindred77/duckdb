@@ -204,7 +204,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 	}
 
 	for (const auto &entry : core.finished.deltas) {
-		batch.PutRecord(entry.first, entry.second->record.View());
+		batch.PutRecord(EncodeDeltaKey(entry.second->key), entry.second->record.View());
 		batch.AddStamp(true, 51, PublicationField::COMMIT);
 	}
 	for (const auto &entry : core.finished.deleted) {

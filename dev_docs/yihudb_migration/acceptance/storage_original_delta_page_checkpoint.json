@@ -1,0 +1,431 @@
+{
+  "date": "2026-12-09",
+  "base_commit": "2957af690f3c88e0b938fd151bfd24a37a7562c6",
+  "status": "Original Delta page, Base-only INSERT and C7 incarnation/lifecycle removal slice verified on Windows; C2/C3-C8 remain active",
+  "source_sha256_for_combination": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_codec.hpp": "dcc1e22fab11a4c6c81d678a2ad6f0e9e99bb00d7f1bdc0f2fb6ff5ab30bb0c4",
+    "extension/rocksdb/include/duckdb/rocksdb/delta_store.hpp": "1aff273f10f9b36577e68fa620311b65b05dd44ff233073c0f401208b45417a4",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "387117ae2390a3f5c0e56be7bebe49b65905f0c7c6d73be233292796ee63e226",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "ad05abefda8d70cd3df3e9df00de4e03900a7d95ab52f74206b26a088fd912a4",
+    "extension/rocksdb/io/base_file.cpp": "e118fb6f263debc9daaebee35a43737fe6ced7fbab4becaf455972c6abb70613",
+    "extension/rocksdb/storage/base_codec.cpp": "663c5af05bd36e8f25716c467b6740ed04cf138eba8e4e314e6aceb41c257303",
+    "extension/rocksdb/storage/delta_store.cpp": "88ca20d3e469f3f4403814adaa437da54b31b0c79628bc1d62606e0757133f22",
+    "extension/rocksdb/storage/prepared_batch.hpp": "87ccb17513d7267cb113032f7bc56ce974af1c08aecd74e255310bb50ded1736",
+    "extension/rocksdb/storage/reclamation.hpp": "533ba5eef620e918b4f0d803684e55b1544cbe204d42149a712ad1b56f64cc24",
+    "extension/rocksdb/storage/storage_contracts.cpp": "956af93d8588ad4df62e88b36ac79222bdcbe7f8a352b6534d7f0aa59c1d6135",
+    "extension/rocksdb/storage/storage_data.cpp": "65487dc968af53145c8b320f100a8d5c62d4c81863ef0f0a48dbc69dbeb67d76",
+    "extension/rocksdb/storage/storage_domain.cpp": "dc3fac7ce6f6ce6d6631f5c19590d205b196a4688ef502a586bf9131b81a2a93",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "9aa7b212cae30f3dd8af46f78d22152072d5bffa6e4a9af3547de950c26f2720",
+    "test/rocksdb/test_catalog_scan.cpp": "3cf4cdc9d0b0b1bde0c242d9377ffd553af8bafa33075627c4b9c3b0c599f048",
+    "test/rocksdb/test_delta_records.cpp": "8087875a5c98399f1f49dfc6c6194261b94507ffaefc1ae6df7ef2cf21801be6",
+    "test/rocksdb/test_delta_transaction.cpp": "df9dade0271fe50abc97a8bf7881e79c1d128392f91a3e63b2e947c2dbadcfff",
+    "test/rocksdb/test_dml_identity.cpp": "e9d35224962dfe3b2159b0baf986b03657defebde14ba912530eff83ad2e9846",
+    "test/rocksdb/test_domain_metadata.cpp": "b63fda6935e4dad613b380383fe3da5b277070cf7cb0266d4c393e6f82c5e274",
+    "test/rocksdb/test_native_resources.cpp": "343b93821d03c8e8fd5a084bef606bd7061874f41fe5bc2853c6aee64424af49",
+    "test/rocksdb/test_storage_contracts.cpp": "a9ccc583800266ef1b9403aa6704bd98bf608f9d30fecbd9687484a29c4002fa",
+    "test/rocksdb/test_wal_faults.cpp": "fce0e9d560e23b3d8bdb335a938ec7db3751ea363d5b132484241fa915191d05"
+  },
+  "binary_sha256_for_combination": {
+    "duckdb.exe": "aed74e457832cbdf462404548b87862819fe7bc8bd68926890243e63b49d405c",
+    "src/duckdb.dll": "a13628e85391bfa49bb5a36bd89a8957408b94bcad4152ef30eaf779497ffcb8",
+    "extension/rocksdb/rocksdb.duckdb_extension": "472e126601ffca000fa8df2d082dfe63ca6d723b2149a0a20e527d1dc86389df",
+    "extension/test/test.duckdb_extension": "5efe8eaa6fb6834e544225ba197ce8fefca7f7d4571cc38c3435090c7aa1d360",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "0e4156ceb08840e2156da45ebbcae95d42d50f284404bd15cb0128dc220db7be"
+  },
+  "combination_result": "142 passed, 2 failed, 0 skipped, 52 seconds. Bitmap V/M expected count accidentally changed from 2 to 1 by fixture edit; DROP fixture has an additional Base file for its second tablet. Production runtime unchanged for the fixture-only followup.",
+  "original_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "platform": "Windows native MSVC Release; no sanitizer/Linux/distributed execution",
+  "final_source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_codec.hpp": "dcc1e22fab11a4c6c81d678a2ad6f0e9e99bb00d7f1bdc0f2fb6ff5ab30bb0c4",
+    "extension/rocksdb/include/duckdb/rocksdb/delta_store.hpp": "3e799fb79524f51893657e1fc0ae8fbde000679c5bc78dddd3447d782f128e4f",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "b637f7daa6cb507e118108f6cf15b0af5649f1cc5b8bc4013f3a04aa3be7fb30",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "ad05abefda8d70cd3df3e9df00de4e03900a7d95ab52f74206b26a088fd912a4",
+    "extension/rocksdb/io/base_file.cpp": "e118fb6f263debc9daaebee35a43737fe6ced7fbab4becaf455972c6abb70613",
+    "extension/rocksdb/storage/base_codec.cpp": "663c5af05bd36e8f25716c467b6740ed04cf138eba8e4e314e6aceb41c257303",
+    "extension/rocksdb/storage/delta_store.cpp": "eebde51421a949bd11f1339ff1cb56144b38f859569940adf5d2ab9b6fc3aaec",
+    "extension/rocksdb/storage/prepared_batch.hpp": "87ccb17513d7267cb113032f7bc56ce974af1c08aecd74e255310bb50ded1736",
+    "extension/rocksdb/storage/reclamation.hpp": "533ba5eef620e918b4f0d803684e55b1544cbe204d42149a712ad1b56f64cc24",
+    "extension/rocksdb/storage/storage_contracts.cpp": "956af93d8588ad4df62e88b36ac79222bdcbe7f8a352b6534d7f0aa59c1d6135",
+    "extension/rocksdb/storage/storage_data.cpp": "c6e2e221c2ff227cced151bbbef12d3931cc1db181ca12b7341bfa57cc1cb4c8",
+    "extension/rocksdb/storage/storage_domain.cpp": "dc3fac7ce6f6ce6d6631f5c19590d205b196a4688ef502a586bf9131b81a2a93",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "9aa7b212cae30f3dd8af46f78d22152072d5bffa6e4a9af3547de950c26f2720",
+    "test/rocksdb/test_catalog_scan.cpp": "3cf4cdc9d0b0b1bde0c242d9377ffd553af8bafa33075627c4b9c3b0c599f048",
+    "test/rocksdb/test_delta_records.cpp": "8a710a304e5e2cf516dd0ff26913e94c87294813d81135c582c212059b77fd89",
+    "test/rocksdb/test_delta_transaction.cpp": "e1b7df65acfd0c2b3856e66043dcab78d8510890fa86999fb640fb42d000cad0",
+    "test/rocksdb/test_dml_identity.cpp": "e9d35224962dfe3b2159b0baf986b03657defebde14ba912530eff83ad2e9846",
+    "test/rocksdb/test_domain_metadata.cpp": "b63fda6935e4dad613b380383fe3da5b277070cf7cb0266d4c393e6f82c5e274",
+    "test/rocksdb/test_native_resources.cpp": "343b93821d03c8e8fd5a084bef606bd7061874f41fe5bc2853c6aee64424af49",
+    "test/rocksdb/test_storage_contracts.cpp": "a9ccc583800266ef1b9403aa6704bd98bf608f9d30fecbd9687484a29c4002fa",
+    "test/rocksdb/test_wal_faults.cpp": "fce0e9d560e23b3d8bdb335a938ec7db3751ea363d5b132484241fa915191d05"
+  },
+  "final_binary_sha256": {
+    "duckdb.exe": "d2c4745cb075a3fa21115f7a1d480c06b8dadb03f74745698fc73f904135315a",
+    "src/duckdb.dll": "c579332978a16e972e7cdd51471f5900aa5f4fe751d1e2f320c3a905d4594ba1",
+    "extension/rocksdb/rocksdb.duckdb_extension": "30a65b708d6798075164d351a7e87cb895ca6396f412acf18cd8f7334c68b684",
+    "extension/test/test.duckdb_extension": "cb0e45197445c3057f4269f32bf344b23335406a873f8583c22ec2cc7bc65c9a",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "498ee60edf0343990ee5cd0ec457ef16fb759b1d6f0300e27aac75aa1d5d36db"
+  },
+  "runs": {
+    "c2-original-delta-page-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "e50142796a12fa89ac70ffc1f62b504055c1f34a8731899b5187695574cb91fb",
+      "summary": "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+    },
+    "c2-original-delta-page-first-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]",
+        "[rocks_original_delta_positions]",
+        "[rocks_position_migration]",
+        "[rocks_contracts]",
+        "[rocks_column_base]",
+        "[rocks_zero_projection]",
+        "[rocks_rowgroups]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "9c0d2611ea5ae92e3d13b95ca01749e4dd9b16ce6173ce15987c4f57debed255",
+      "summary": "\\u274c ran tests: 21 passed, 2 failed, 0 skipped in 2s"
+    },
+    "c2-original-delta-page-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]",
+        "[rocks_contracts]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_compaction]",
+        "[rocks_position_migration]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "c1a85579a80ad535c01223979bb0025afd19d932786cf2439bf590451b975f78",
+      "summary": "\\u274c ran tests: 41 passed, 6 failed, 0 skipped in 5s"
+    },
+    "c2-original-delta-coalesced-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]",
+        "[rocks_contracts]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_compaction]",
+        "[rocks_position_migration]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "95346fe9358b0642075e9b921779eff46182bfba65af57c9bf7ad7fdf3b0b897",
+      "summary": "\\u274c ran tests: 46 passed, 1 failed, 0 skipped in 5s"
+    },
+    "c2-base-policy-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "cpp:yihudb_rocks_tests:Persisted original page limit accepts its exact boundary and rejects one more byte after reopen"
+      ],
+      "exit_code": 1,
+      "log_sha256": "a6b8cd57905d884f4f5a1c3dbe44f2f38e73234f1a5228f4951dccae6c399807",
+      "summary": "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+    },
+    "c2-original-delta-formatted-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]",
+        "[rocks_original_tablet_policy]",
+        "[rocks_contracts]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_compaction]",
+        "[rocks_position_migration]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "ca8a65e18465f7b3f4b79cc59d3f33931b2652ab40a6d788deccf0fcea411aac",
+      "summary": "ran tests: 53 passed, 0 skipped in 6s"
+    },
+    "c2-original-delta-storage-combination": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "cpp:yihudb_rocks_tests:*",
+        "test/sql/rocksdb/*.test"
+      ],
+      "exit_code": 1,
+      "log_sha256": "bfafa8a19b6b47048345ebb8be739c31de6b81cb6b28bd84dac9c65a62975a4a",
+      "summary": "\\u274c ran tests: 142 passed, 2 failed, 0 skipped in 52s"
+    },
+    "c2-original-delta-fixture-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "cpp:yihudb_rocks_tests:Committed deletes persist the original bitmap and merge debt in the catalog atomic domain",
+        "cpp:yihudb_rocks_tests:DROP reclaims table namespaces and files while old and private snapshots remain valid"
+      ],
+      "exit_code": 0,
+      "log_sha256": "90044ca60d3790c90088b66aa69ebd34b2a7f9d0379317416880905878d73656",
+      "summary": "ran tests: 2 passed, 0 skipped in 1s"
+    },
+    "c2-original-delta-types-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "e2159b8203a16f63b15fc2c557fbf55ca05703737453c59a3a2e0d400d89992b",
+      "summary": "ran tests: 4 passed, 0 skipped in 0s"
+    },
+    "c2-original-delta-value-view-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]",
+        "[rocks_deferred_partial]",
+        "[rocks_deferred_resources]",
+        "[rocks_original_delta_positions]",
+        "[rocks_original_tablet_policy]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "45977849777d489142fe26821042f69b985a538dc3eac6c05fea1a0697e01717",
+      "summary": "ran tests: 16 passed, 0 skipped in 2s"
+    },
+    "c2-original-delta-remote-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]",
+        "[rocks_deferred_resources]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "c54bd058b02d4ff1ad42fbece263f64998fde5ded29404ad4eb373f5970271c1",
+      "summary": "ran tests: 8 passed, 0 skipped in 26s"
+    },
+    "c2-original-delta-cleanup-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_transaction]",
+        "[rocks_native_consumers]",
+        "[rocks_original_delta_page]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "e06cc2edd06d3079f2ee94374749efafdd97505ebe81d4b2df9030ac05bb401d",
+      "summary": "ran tests: 30 passed, 0 skipped in 3s"
+    },
+    "c2-original-delta-page-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 13.13664639997296
+    },
+    "c2-original-delta-page-build": {
+      "exit_code": 2,
+      "elapsed_seconds": 32.34974409989081
+    },
+    "c2-original-delta-page-build-v2": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.37817390006967
+    },
+    "c2-original-delta-page-controls-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 41.21213759994134
+    },
+    "c2-original-delta-coalesced-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 30.648359599988908
+    },
+    "c2-base-policy-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.487995499977842
+    },
+    "c2-original-delta-formatted-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 39.865945199970156
+    },
+    "c2-original-delta-fixture-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.653589900117368
+    },
+    "c2-original-delta-types-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 13.089563200017437
+    },
+    "c2-original-delta-value-view-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 39.3204929002095
+    },
+    "c2-original-delta-remote-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 101.46608879999258
+    },
+    "c2-original-delta-cleanup-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.536519899964333
+    },
+    "c2-original-delta-push-merge-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_original_delta_page]",
+        "[rocks_deferred_resources]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "da177b875314846c6122d12e896a4c0b33467cd4fdb60eaf68bca71dd87a3cd7"
+    },
+    "c2-original-delta-push-merge-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 74.15241799992509
+    }
+  },
+  "results": {
+    "page_red": "87-byte identity-bearing value failed original 123-byte page golden",
+    "base_policy_red": "Reopened runtime page limit 32 incorrectly overrode persisted 128; actual Base writer rejected legal original boundary input",
+    "initial": "21 passed/2 fixture failures; then 41 passed/6 failures including real repeated-private-update write expansion rejection",
+    "private_coalesced": "46 passed/1 remaining obsolete INSERT-counter fixture expectation",
+    "formatted": "53 passed, 0 skipped, 6 seconds",
+    "combination": "142 passed, 2 failed, 0 skipped, 52 seconds; all Rocks C++ and eight real Rocks SQL files",
+    "fixture_followup": "2 passed, 0 skipped, 1 second; restored bitmap V/M count and verified both tablet Base files retained/reclaimed",
+    "extra_types": "4 passed, 0 skipped; includes new DOUBLE/BOOLEAN/NULL and malformed bool payload case",
+    "mandatory_values_cleanup": "16 passed, 0 skipped, 2 seconds; after removing optional payload and system record interfaces",
+    "post_remote": "8 passed, 0 skipped, 26 seconds; packet boundaries, 128 private updates, nonempty default/CBO filters/SQL scan and real rowgroups SQL",
+    "final_cleanup": "30 passed, 0 skipped, 3 seconds; after removing unused INSERT-side Delta grouping; native write/iterator gate and real dml/upsert covered"
+  },
+  "remote_review": {
+    "merged": "421e5c8d1a49eca6aec1d66539dedb0c6eef5d89",
+    "changes": "CBO local WorkScope stop retains completed candidates; optimizer headers/source/tests/docs only",
+    "overlap": "No storage or product policies",
+    "validation": "Rebuilt used host/extension closure; 8 targeted consumers, no repeated full combination"
+  },
+  "source_mapping": {
+    "storage/delta_store.cpp": "Frozen column_delta.cpp AppendTo/InspectColumnDeltaEnvelope and column_page_codec.cpp original 64-byte header, sizes, null bitmap and typed checks; Vector registry adapter replaces old ColumnVector ingress",
+    "storage/storage_data.cpp": "Frozen StageAppend Base inserts; stable nonreused group/ordinal and delete bitmap replace unauthorized incarnation/system lifecycle; private cumulative SetCell semantics adapted to immutable statement views",
+    "storage/base_codec.cpp": "Decode original NULL bitmap through shared native Vector registry; runtime-only bitmap polarity flag, no new persistent field",
+    "storage/storage_domain_internal.hpp": "Persisted tablet page policy drives actual Base writer/reader; private chunk pages replace prior private entries while frozen views retain immutable owners"
+  },
+  "removed": [
+    "RowIncarnation and creation transaction/ordinal",
+    "Per-row operation ordinal and its payload array",
+    "System column-zero Delta and Base lifecycle, physical maintenance lifecycle prefix",
+    "InsertStorage enum, argument, Delta INSERT route and duplicate carrier fixture loops",
+    "YDV1 envelope/kind/identity arrays and optional absent-values interface",
+    "Unused INSERT-side Delta position/selection allocations",
+    "Embedded ABBA timing/CSV generation in correctness test; semantic and bounded-work controls retained"
+  ],
+  "formats": {
+    "primitive": 3,
+    "catalog": 9,
+    "delta_value": "Original magic 0x59484433, LE format 6, 32-byte envelope; original portable absolute ordinals; 64-byte column page header, 1=NULL bitmap and plain payload",
+    "old_data": "Reject old catalog before native open and preserve files; reject YDV1, no dual reader",
+    "base": "Approved external file container stays independent; no system lifecycle column; bare payload limit uses persisted original page_max_bytes minus 64"
+  },
+  "remaining": [
+    "Persistent per-commit/statement/piece Delta keys still need original fixed-chunk accumulated pages across commits; do not certify full C2 Delta mechanism",
+    "RowIdentity/full-PK SQL targets, persistent PK locator value and key type/length/physical schema mapping require C7 audit and correction",
+    "Original maintenance fold/rewrite, page directory and byte recomputation (C2/C6), C3/C4/C5 and C8 remain",
+    "Superseded private encoded-page accounting uses existing conservative aggregate reservation; C5 owner/budget audit remains",
+    "Isolated pending GC tablet-ownership proof remains unverified; ordinary DROP tests do not certify it"
+  ],
+  "notes": [
+    "Initial compile failure was caused by a fixture edit crossing TEST_CASE boundaries; restored file from owned HEAD source, limited edit to the intended fixture and asserted all 42 transaction test cases remained before any further execution",
+    "The 142+2 combination and separate followups are separate evidence; no single all-green 144/145-test claim",
+    "Base manifest/bitmap fixtures retain capacity/cleanup/snapshot behavior; returned-PK budget uses three legal 1000-byte keys with room for fixed Base metadata"
+  ],
+  "post_push_merge": {
+    "product_commit": "c3aef60b2f2",
+    "merge_commit": "a161f85844a49c4103abdaf4164bf95260d3c683",
+    "reviewed_remote": "b5c977131e2",
+    "remote_changes": "Bound native Join enumeration with binding/work/remaining-work share; stream completed Join roots; optimizer headers/source/tests/docs only",
+    "overlap": "No storage or product policies changed",
+    "source_note": "Storage production source identical to product commit; added persistent SQL consumer coverage",
+    "result": "8 passed, 0 skipped, 26 seconds; original Delta types and private 128-update page plus nonempty default/CBO consumers; scan.test now checks populated three-way inner join over Base, DOUBLE Delta update and delete bitmap",
+    "scope": "No repeat of 142+2 storage combination"
+  },
+  "post_push_merge_binary_sha256": {
+    "duckdb.exe": "bbf068372e335248716a0bbda4410b2144271c81f8a1aea58f306f6186fd715d",
+    "src/duckdb.dll": "17fd3caaebc1963950bbac21a4f4783b77997f9065a94735e95d4055f89711ff",
+    "extension/rocksdb/rocksdb.duckdb_extension": "697603cbd5769498b0fd410fa53f85782a0930178ea28124e00d6f025bc30127",
+    "extension/test/test.duckdb_extension": "a68964dd45a66b72a033ee86863cb408ff0cb7cea5b9d6d316e0a5148a9dc810",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "3ebb1e214229f2c090d2a4c727e8351310a662aac301a44b07007c8e866f3399"
+  },
+  "post_push_merge_sql_sha256": {
+    "test/sql/rocksdb/scan.test": "75b792bf9ebb33b0f6d158bf23f7aa7dce19d426067990df2197800553a0d86e"
+  }
+}

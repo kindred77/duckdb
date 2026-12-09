@@ -37,12 +37,12 @@ void Execute(Connection &connection, const string &sql) {
 	RunQuery(connection, sql);
 }
 
-void Insert(StorageTransaction &transaction, TableId table, Allocator &allocator, InsertStorage storage,
+void Insert(StorageTransaction &transaction, TableId table, Allocator &allocator,
             std::initializer_list<std::pair<int64_t, std::optional<int64_t>>> values) {
 	transaction.BeginStatement();
 	DataChunk chunk;
 	Rows(chunk, allocator, values);
-	transaction.Stage(table, 1, MutationKind::INSERT, chunk, BOTH, {}, storage);
+	transaction.Stage(table, 1, MutationKind::INSERT, chunk, BOTH);
 	transaction.FinishStatement();
 }
 
@@ -194,7 +194,7 @@ TEST_CASE("Rocks SQL batches wide row targets within the shared read budget", "[
 				writer.WriteValue(int64_t(first + row));
 			}
 		}
-		storage.Stage(*table, 1, MutationKind::INSERT, chunk, columns, {}, InsertStorage::BASE);
+		storage.Stage(*table, 1, MutationKind::INSERT, chunk, columns);
 	}
 	storage.FinishStatement();
 	connection.Commit();
@@ -250,7 +250,7 @@ TEST_CASE("Rocks SQL splits batches for variable primary target bytes", "[rocks_
 				writer.WriteValue(int64_t(first + row));
 			}
 		}
-		storage.Stage(*table, 1, MutationKind::INSERT, chunk, BOTH, {}, InsertStorage::BASE);
+		storage.Stage(*table, 1, MutationKind::INSERT, chunk, BOTH);
 		storage.FinishStatement();
 		connection.Commit();
 	}
@@ -369,8 +369,8 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 	const auto table = storage.CatalogName(*schema, "t");
 	REQUIRE(table.has_value());
 	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
-	Insert(storage, *table, allocator, InsertStorage::BASE, {{1, 10}, {2, std::nullopt}, {3, 30}});
-	Insert(storage, *table, allocator, InsertStorage::DELTA, {{4, 40}, {5, 50}});
+	Insert(storage, *table, allocator, {{1, 10}, {2, std::nullopt}, {3, 30}});
+	Insert(storage, *table, allocator, {{4, 40}, {5, 50}});
 	writer.Commit();
 	auto result = RunQuery(writer, "SELECT count(*), sum(value) FROM rocks.main.t");
 	REQUIRE_FALSE(result->HasError());
@@ -552,12 +552,12 @@ TEST_CASE("Rocks native SQL scans Base Delta and execution transaction snapshots
 	DataChunk empty;
 	reinsert.Stage(*table, 1, MutationKind::DELETE, empty, {}, std::span<const RowTarget>(&*deleting, 1));
 	reinsert.FinishStatement();
-	Insert(reinsert, *table, allocator, InsertStorage::DELTA, {{1, 7}});
+	Insert(reinsert, *table, allocator, {{1, 7}});
 	writer.Commit();
 	result = RunQuery(writer, "SELECT rowid FROM rocks.main.t WHERE id=1");
 	const auto reincarnated = DecodeRowTarget(StringValue::Get(result->Collection().GetValue(0, 0)));
 	REQUIRE(reincarnated.identity.encoded_primary_key == first_row_target.identity.encoded_primary_key);
-	REQUIRE(reincarnated.identity.incarnation != first_row_target.identity.incarnation);
+	REQUIRE(reincarnated != first_row_target);
 	result = RunQuery(writer, "SELECT count(*), sum(value) FROM rocks.main.t");
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5);
 	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 127);
@@ -617,8 +617,7 @@ TEST_CASE("Rocks pushed filters match native SQL across types and empty batches"
 			}
 		}
 		storage.BeginStatement();
-		storage.Stage(*table, 1, MutationKind::INSERT, chunk, columns, {},
-		              first ? InsertStorage::DELTA : InsertStorage::BASE);
+		storage.Stage(*table, 1, MutationKind::INSERT, chunk, columns);
 		storage.FinishStatement();
 	}
 	connection.Commit();
@@ -784,7 +783,7 @@ TEST_CASE("Rocks old SQL snapshots survive table drop and name reuse", "[rocks_c
 	const auto original = storage.CatalogName(*schema, "t");
 	REQUIRE(original);
 	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
-	Insert(storage, *original, allocator, InsertStorage::BASE, {{1, 10}, {2, 20}});
+	Insert(storage, *original, allocator, {{1, 10}, {2, 20}});
 	writer.Commit();
 	reader.BeginTransaction();
 	Execute(reader, "PREPARE old_read AS SELECT sum(value) FROM rocks.main.t");
@@ -804,7 +803,7 @@ TEST_CASE("Rocks old SQL snapshots survive table drop and name reuse", "[rocks_c
 	const auto new_table = replacement.CatalogName(*schema, "t");
 	REQUIRE(new_table);
 	REQUIRE(*new_table != *original);
-	Insert(replacement, *new_table, allocator, InsertStorage::DELTA, {{1, 99}});
+	Insert(replacement, *new_table, allocator, {{1, 99}});
 	writer.Commit();
 	old = RunQuery(reader, "SELECT sum(value) FROM rocks.main.t");
 	REQUIRE(old->Collection().GetValue(0, 0).GetValue<int64_t>() == 30);
@@ -869,8 +868,8 @@ TEST_CASE("Rocks read-only open preserves files and excludes native writers", "[
 	const auto table = storage.CatalogName(*schema, "t");
 	REQUIRE(table);
 	auto &allocator = BufferManager::GetBufferManager(*db.instance).GetBufferAllocator();
-	Insert(storage, *table, allocator, InsertStorage::BASE, {{1, 10}, {2, 20}});
-	Insert(storage, *table, allocator, InsertStorage::DELTA, {{3, 30}});
+	Insert(storage, *table, allocator, {{1, 10}, {2, 20}});
+	Insert(storage, *table, allocator, {{3, 30}});
 	connection.Commit();
 	failed = other.Query(attach + ", READ_ONLY)");
 	failed->Complete();

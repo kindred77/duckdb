@@ -1,16 +1,28 @@
 # 存储合同与复用审计
 
+## 当前纠正合同（2026-12-09，覆盖下方历史实现）
+
+按[专项主文档](主跟踪文档.md)迁移冻结原实现，禁止擅自更改设计。INSERT只追加Base，删除InsertStorage双路线；Delta只保存用户列更新，不再存列0生命周期。group/ordinal不复用，行可见性由原DeleteBitmap及同一snapshot/private overlay决定；删除后重插使用新位置，已删除位置不重新绑定。
+
+已删除RowIncarnation、creation transaction/ordinal、每行operation序号及其Base/Delta/扫描/维护载荷。当前SQL目标适配仍暂存catalog/table/PK和定位，primitive合同为v3；RowIdentity及重复PK目标/持久索引值是否必需仍按C7纠正，不将其当作用户批准的原设计。下方S1逻辑incarnation合同及列0载荷格式已失效。
+
+Delta值恢复原格式6：32字节LE头（magic 0x59484433、format、group、schema列序号、chunk、位置字节数、列页字节数、delta_page_rows），随后原portable位置集和64字节原列页头/未压缩载荷。位置是group内绝对ordinal；NULL位图为1表示NULL，列类型/offset布局复用原规则，经现有Vector注册表适配。完整记录必须满足tablet持久page_max_bytes；private同一group/column/chunk累计合并为一页，冻结视图保留旧不可变页。跨提交的持久累计页/固定chunk键仍待替换现有按commit增生键，不能宣称整个原Delta机制完成。
+
+Base保留已批准的外置文件容器，移除生命周期列；零用户列投影仍验证文件身份/元数据，行数从group范围及bitmap得到。实际Base writer/reader和维护使用tablet持久页参数，为原64字节逻辑页头预留空间，重开时运行参数不能覆盖创建时持久值。原group目录格式6及行数/字节双阈值继续使用；维护目录/字节重算仍属C2/C6活跃项。
+
+catalog标记v9在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
+
 2026-12-09补充：原DeleteBitmap持久删除、命名空间合并、链债务、每tablet持久策略及snapshot/private overlay消费者已接回，旧Delta tombstone生产路径删除，catalog v5拒绝旧v4并保留文件。生产write/iterator/前台IO准入已接回；C2—C8仍按主跟踪文档推进；不将本切片记作整个C1/C5或专项完成。
 
 2026-12-09 C1a历史检查点（后续持久消费者进展见上段）：按[专项主文档](主跟踪文档.md)迁移原设计，禁止实施者擅自重构。C1a已从冻结源码迁回原DeleteBitmap/position_set_codec，原位置编码已接入Delta真实读写；DeleteBitmap的持久删除合并及资源依赖仍待接回，不算C1完成。当前Delta envelope为独立v3，positions字段改回原portable Roaring，identity/value字段暂未改变；catalog.identity为v4，旧目录打开前拒绝并保留。下文S1历史“不迁bitmap wrapper/使用u32列表”的决定已失效，不得据此恢复替代路径。证据见[原位置编码回迁检查点](acceptance/storage_original_positions_checkpoint.json)。
 
 ## 2026-12-09用户确认：沿用tablet/rowgroup/ordinal
 
-本节为最新合同，覆盖下文S1—S6中将rowset作为独立布局层的设计。实施前代码使用`RowsetId/LayoutEpoch/RowsetIndex`且每tablet固定rowset=1；P0-1当前Windows定位收敛切片已验证，见[实施跟踪](storage_s6.md)及[证据](acceptance/storage_rowgroups_checkpoint.json)。下文原编码字节和验收记录描述历史实现，不作为新格式证据；S6和P0/P1仍活跃。
+本节记录P0-1时期的定位收敛，覆盖下文S1—S6中将rowset作为独立布局层的设计；与原设计不一致部分由上方当前纠正合同覆盖。实施前代码使用`RowsetId/LayoutEpoch/RowsetIndex`且每tablet固定rowset=1；P0-1当前Windows定位收敛切片已验证，见[实施跟踪](storage_s6.md)及[证据](acceptance/storage_rowgroups_checkpoint.json)。下文原编码字节和验收记录描述历史实现，不作为新格式证据；S6和P0/P1仍活跃。
 
 - 物理定位沿用`TabletId + RowGroupId + ordinal`；catalog/table由完整存储命名空间确定。rowgroup定义共享稳定行位置的一组行，ordinal是组内槽位，不是文件offset、page编号或DataChunk行号。不再增加独立rowset层；文件内分批/页索引不得成为第二套行身份。
-- RowGroupId在所属table/tablet内持久分配且不复用；先可靠预留发号上界再使用，回滚/崩溃允许空洞。RowGroupId/ordinal均使用uint64，正ID、无效值保留及溢出拒绝统一由codec检查，不照搬旧32位编码。
-- 同一group内已分配ordinal永不重新绑定另一逻辑行；允许有界追加新槽位，删除保留墓碑。PK删除后重插产生新的RowIdentity和新槽位，不复活旧Delta；RowIdentity的PK+incarnation合同继续保留。追加/封存阈值属于有计数依据的策略，不属于行身份。
+- RowGroupId在所属table/tablet内持久分配且不复用；先可靠预留发号上界再使用，回滚/崩溃允许空洞。原group/ordinal持久字段为uint32，适配层现有宽类型别名必须在编解码前校验原范围，不能截断；额外宽化仍由C7核对，不能据此认定已批准改变原设计。
+- 同一group内已分配ordinal永不重新绑定另一行；允许有界追加新槽位，删除保留原bitmap状态。PK删除后重插分配新位置，不产生incarnation、不复活旧Delta。按原默认65536行/64MiB双阈值整批换组及封存；页上限4MiB、Delta页4096行，创建参数持久化，不能自行调参替代迁移。
 - group状态为可追加、已封存、已退休；封存后不再追加，但允许已有行的Delta更新/删除及保持位置的列维护。达到阈值或主动封存后，新行进入新group；group分配、追加行数、封存及PK/Delta/Base引用在同一原子提交中发布，追加竞争按group状态/行数等写入版本校验，不能重叠分配槽位。
 - 只替换列文件、改变编码/压缩或吸收Delta且保持行位置时，保留RowGroupId/ordinal，只推进manifest版本及覆盖输入水位。rowgroup与Base文件独立，一个文件可含多个group，一个group的列可来自多个文件。
 - 排序重排、删除槽压紧、行组拆分/合并等改变位置的操作必须分配新RowGroupId；禁止原地复用旧ID解释新布局。此规则下无需独立LayoutEpoch标识行布局，schema/manifest/commit版本仍各自保留。当前列合并继续保留槽位，本条不自动扩大为立即实现重排功能。
