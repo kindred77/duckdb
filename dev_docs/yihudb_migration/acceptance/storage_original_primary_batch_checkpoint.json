@@ -1,0 +1,353 @@
+{
+  "scope": "C3 first phase: original shared native PK batch resolution on actual mutation, scalar lookup and maintenance consumers; full column lookup remains active",
+  "base_commit": "9897b0913b63f27fb32d5e8eb03eaecb56724eaa",
+  "original": {
+    "head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "source_sha256": {
+      "storage/src/column_page_tablet.cpp": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8"
+    },
+    "basis": [
+      "LookupRowLocations uses native MultiGet, decodes original fixed 8-byte locators and preserves input positions.",
+      "ResolveRows groups probe ordinals by rowgroup and uses DeleteBitmap::ProbeVisible once for the group.",
+      "PrepareUpdates resolves all keys before applying grouped mutations; PrepareCompaction reuses the same raw MultiGet locator helper.",
+      "ValidateColumnKeys checks full column batches and uniqueness; PrepareUpdates/Delete check every probe before building mutations."
+    ],
+    "frozen_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+    "working_file_matches_frozen_after_line_ending_normalization": true,
+    "line_end_note": "Original working file has 4166 CRLF line endings; frozen Git blob uses LF. Only read/compared; original repository unchanged."
+  },
+  "adaptations": [
+    "Namespace prefix retained; pending/finished PK values override the captured native snapshot.",
+    "ReadDeleted combines native, finished and pending bitmap operands using the existing original inspect/admission/union path.",
+    "Private group metadata accounts for appended/new groups and maintenance retirement; all primary hits validate visibility and ordinal bounds.",
+    "UPDATE/DELETE resolve the full input before splitting existing write groups; INSERT restores original unordered_set duplicate checks and per-tablet batch uniqueness.",
+    "Scalar RowTarget remains an existing temporary adapter and delegates a one-element batch; C7 cleanup remains active.",
+    "Existing byte admission precedes encoding and result allocations; no new persistent fields or resource framework.",
+    "Restore original PrepareUpdates/Delete ordering: schema/visibility/scope/uniqueness validation precedes grouped private mutation. Later capacity/runtime failures still invalidate the public transaction without publishing a partial result."
+  ],
+  "removed": [
+    "Per-row PK Get loops from INSERT uniqueness and UPDATE/DELETE target validation",
+    "Private-PK early return that skipped group/bitmap checks",
+    "Separate maintenance MultiGet/status/locator decode implementation"
+  ],
+  "counter_evidence": {
+    "source": "RocksDB thread-local PerfContext at kEnableCount; RAII restores prior level; direct native MultiGet positive control returns 8 bytes.",
+    "update_and_delete_64_interleaved_rows_8_groups": 512,
+    "strict_insert_late_existing_key": 8,
+    "late_short_locator_8_plus_7": 15,
+    "late_long_locator_8_plus_9": 17,
+    "interpretation": "Returned MultiGet value bytes, not physical IO or a measured wall-clock speedup."
+  },
+  "persistent_formats": {
+    "catalog_marker": 14,
+    "pk_value": "original 8-byte LE32 group/ordinal; unchanged"
+  },
+  "final_source_sha256": {
+    "extension/rocksdb/storage/storage_data.cpp": "234c546b2ac737031f56e4ac566e8dbff65a55432458fa24d3d513a62f92f8ed",
+    "extension/rocksdb/storage/bitmap_store.cpp": "72d8a64847327bb67177851bf3c7541566f7321644922643cc7ed532b93c9272",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "574fa62d51856da84aa0eaaede2a9ceb4e576e992251cdfd09526167020ea145",
+    "test/rocksdb/CMakeLists.txt": "d64e39e5d6087eb3e9a4d9c2380b9715563a046de553f17dbe9e99aea1f7e891",
+    "test/rocksdb/test_primary_batch.cpp": "7f98eaa189cd5f3a18d45f77f197e792df5d84a0a45c223bdc9c0f52e83afe11"
+  },
+  "final_binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "ad72c2046593fc37d9ae16b76cf1db99699d2b1b039becde9ec00c2c3995ea17",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "741245d9e72e9efa83526c147c92a8499b9b589e0d0726b9260c3bb622450e74",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "8b17657962565eec3581ba6854f72a1ffd8ba4d04a71107294066e04694f0cc3"
+  },
+  "builds": {
+    "c3-primary-batch-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 89.57885379996151
+    },
+    "c3-primary-batch-red-build2": {
+      "exit_code": 0,
+      "elapsed_seconds": 14.472750599961728
+    },
+    "c3-primary-batch-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 25.758528199978173
+    },
+    "c3-primary-batch-controls-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 23.814196800114587
+    },
+    "c3-primary-batch-hash-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 16.60245619993657
+    },
+    "c3-primary-batch-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 16.362195000052452
+    },
+    "c3-primary-preflight-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.272397099994123
+    },
+    "c3-primary-preflight-red-build2": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.353333099978045
+    },
+    "c3-primary-preflight-green-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 16.956081100041047
+    }
+  },
+  "runs": {
+    "c3-primary-batch-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_primary_batch]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "af1ab228ee288206acfd1aecd6223b482d4e974cd6389ca040e01594a9885a0f",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c3-primary-batch-red-confirmed": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_primary_batch]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "3b742f35c6457f9c662b78f047bc09ac456b228a6bb5e3ffab4ed398dfe1b562",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 3 failed, 0 skipped in 1s"
+      ]
+    },
+    "c3-primary-batch-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_primary_batch]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_primary_admission]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "824896489ef47647de47b8564167fddd636429099fbbac4ab78bba08b6c878d2",
+      "result_lines": [
+        "all tests passed in 7s",
+        "ran tests: 41 passed, 0 skipped in 7s"
+      ]
+    },
+    "c3-primary-batch-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_primary_batch]",
+        "[rocks_original_primary_key]",
+        "[rocks_original_primary_location]",
+        "[rocks_original_primary_schema]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_maintenance_abort]",
+        "[rocks_resources]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_namespace]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "443549d1190d9db7cee5c1018e90cd4cc3440e9ceb414c0a3633c696db3fda51",
+      "result_lines": [
+        "all tests passed in 11s",
+        "ran tests: 61 passed, 0 skipped in 11s"
+      ]
+    },
+    "c3-primary-batch-bitmap-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_primary_locator]",
+        "[rocks_compaction]",
+        "[rocks_native_consumers]",
+        "[rocks_bitmap_merge_migration]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "b4920182120b5319e8275dbb2e6451ef9dfad9ee355666fc6c9011b47e7ed794",
+      "result_lines": [
+        "all tests passed in 4s",
+        "ran tests: 13 passed, 0 skipped in 4s"
+      ]
+    },
+    "c3-primary-batch-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_primary_batch]",
+        "[rocks_original_primary_key]",
+        "[rocks_original_primary_locator]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_original_maintenance_large]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "5f7c56707526b11a7a7eadab562cca2bff6042e8fa1ac0d27f2344994757c962",
+      "result_lines": [
+        "all tests passed in 5s",
+        "ran tests: 15 passed, 0 skipped in 5s"
+      ]
+    },
+    "c3-primary-preflight-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_primary_batch_preflight]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "c624dea4ccaf82666a7f035aeb8c3f4cd44631484eca3fd790d5a7853eab51fa",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "c3-primary-preflight-red-expanded": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_primary_batch_preflight]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "691c289c21f0f721f0c882ad053dc6280878903afb993fbdfb762745b8a7ca3e",
+      "result_lines": [
+        "\\u274c ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "c3-primary-preflight-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_primary_batch]",
+        "[rocks_primary_batch_preflight]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "94d306d544451c3227ea5b0f4fed215aa2c1572459be16688539c8ba71fc88ff",
+      "result_lines": [
+        "all tests passed in 1s",
+        "ran tests: 5 passed, 0 skipped in 1s"
+      ]
+    },
+    "c3-primary-preflight-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_primary_batch]",
+        "[rocks_primary_batch_preflight]",
+        "[rocks_original_primary_key]",
+        "[rocks_original_primary_locator]",
+        "[rocks_original_primary_schema]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_maintenance_abort]",
+        "[rocks_resources]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_namespace]",
+        "[rocks_compaction]",
+        "[rocks_native_consumers]",
+        "[rocks_bitmap_merge_migration]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "2026ca520fb4895b4efa99ddde13d86c6db7cf22b679570690a045bf67befbc4",
+      "result_lines": [
+        "all tests passed in 14s",
+        "ran tests: 73 passed, 0 skipped in 14s"
+      ]
+    }
+  },
+  "phase_notes": [
+    "Initial c3-primary-batch-red could not load scan_tests due to CMake reconfigure changing extension version before the host was rebuilt; this is not behavioral RED.",
+    "Confirmed RED is 0 passed, 3 failed, zero skipped; one private-state case contains two failing sections.",
+    "GREEN 41, primary adjacent 61 and bitmap controls 13 precede final restoration of original unordered_set/unordered_map containers.",
+    "Container-aligned source passed 15 controls; later review added original whole-batch preflight. Four failing sections proved preceding groups could leave private mutations before a late missing/NULL/wrong-table/duplicate target failed.",
+    "Only final source/binary hashes were captured; earlier batches are explicitly labelled by their implementation phase rather than misattributed to final hashes.",
+    "Reused the existing schema/type/NULL/shape validation body in ValidateMutationColumns; checked every target visibility/namespace/location and batch/current-statement uniqueness before grouped mutation. Final 5 dedicated and 73 adjacent tests passed, zero skips; final observed hashes refer to this source.",
+    "Final adjacent run was justified by actual shared validation and preparation-order corrections, not by a rebuild alone. No whole-domain suite repeated."
+  ],
+  "remaining": [
+    "C3 LookupColumns: original grouping by group/page, selected column reads, repeated probes, dense input positions and retained output owner, with actual consumer integration",
+    "C4 original selective scan and synopsis/statistics",
+    "C5 already recorded tasks, without boundary reanalysis",
+    "C6 multi-group cursors and scan tasks",
+    "C7 original tablet head/allocator/active/cursor/revision, binary types and temporary identity/receipt audit",
+    "C8 consumer audit and unknown/unpublished orphan handling"
+  ],
+  "not_run": [
+    "whole-domain suite",
+    "performance suite",
+    "sanitizers",
+    "Linux",
+    "distributed",
+    "real process crash/power loss"
+  ]
+}

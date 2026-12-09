@@ -2,7 +2,8 @@
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
-
+#include <unordered_map>
+#include <unordered_set>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -221,57 +222,9 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 
 } // namespace
 
-std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
-                                       const MetadataChanges *pending, TableId table, TabletId tablet,
-                                       std::string_view encoded_key) {
-	const auto limit = snapshot.domain->options.max_metadata_bytes;
-	Require(limit >= ROW_TARGET_FIXED_BYTES && encoded_key.size() <= limit - ROW_TARGET_FIXED_BYTES,
-	        "Primary target exceeds the metadata read budget");
-	auto target = [&](const migration::codec::RowLocation &location) {
-		Require(location.group_id > 0 && location.group_id < UINT32_MAX, "Invalid original primary group ID");
-		return RowTarget {{snapshot.domain->catalog, table, string(encoded_key)},
-		                  {tablet, location.group_id, location.row_ordinal}};
-	};
-	const auto key =
-	    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, snapshot.domain->catalog, table, tablet}, encoded_key);
-	for (auto changes : {pending, finished}) {
-		if (changes) {
-			const auto found = changes->primary.find(key);
-			if (found != changes->primary.end()) {
-				return found->second ? std::optional<RowTarget>(target(*found->second)) : std::nullopt;
-			}
-		}
-	}
-	auto bytes = snapshot.domain->Get(snapshot.Reads(), key);
-	if (!bytes) {
-		return std::nullopt;
-	}
-	auto decoded = migration::codec::DecodeRowLocation(*bytes);
-	Require(decoded.ok(), decoded.ok() ? "" : decoded.error().message.c_str());
-	auto result = target(decoded.value());
-	const auto group = snapshot.RowGroup(table, tablet, result.location.row_group_id);
-	Reservation metadata(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
-	auto deleted = ReadDeleted(snapshot, nullptr, table, tablet, group, metadata);
-	Require(result.location.ordinal <= UINT32_MAX, "Primary ordinal exceeds original uint32 domain");
-	const std::array<uint32_t, 1> probe {uint32_t(result.location.ordinal)};
-	auto visible = deleted.ProbeVisible(probe);
-	Require(visible.ok(), "Primary index points outside its rowgroup");
-	if (!visible.value()[0]) {
-		return std::nullopt;
-	}
-	return result;
-}
-
-void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
-                    MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
-                    std::span<const RowTarget> targets, const TabletStoragePolicy &policy,
-                    std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0) {
-	transaction.CheckMutation();
-	auto &domain = *transaction.snapshot->domain;
-	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
-	        "Invalid storage mutation kind");
-	const auto table = transaction.Table(table_id, true);
-	auto row_group = transaction.RowGroup(table_id, tablet, group_id, true);
+namespace {
+idx_t ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, const DataChunk &input,
+                              std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
 	Require(kind != MutationKind::DELETE || (columns.empty() && input.ColumnCount() == 0),
@@ -295,6 +248,159 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			primary_index = index;
 		}
 	}
+	return primary_index;
+}
+
+using PrimaryLocation = migration::codec::RowLocation;
+
+idx_t PrimaryLookupBytes(idx_t count, idx_t key_bytes, idx_t limit) {
+	const idx_t per_key = 512 + STORAGE_NAMESPACE_BYTES * 2;
+	Require(count <= limit / per_key && key_bytes <= limit / 2, "Primary lookup exceeds its byte budget");
+	return Add(128, Add(count * per_key, key_bytes * 2, limit), limit);
+}
+
+vector<std::optional<PrimaryLocation>> LookupRowLocations(rocksdb::DB &db, rocksdb::ColumnFamilyHandle &pk,
+                                                          const rocksdb::ReadOptions &reads,
+                                                          const vector<string> &keys) {
+	std::vector<rocksdb::Slice> key_slices;
+	key_slices.reserve(keys.size());
+	for (const auto &key : keys) {
+		key_slices.emplace_back(key);
+	}
+	std::vector<string> values;
+	std::vector<rocksdb::ColumnFamilyHandle *> handles(keys.size(), &pk);
+	const auto statuses = db.MultiGet(reads, handles, key_slices, &values);
+	vector<std::optional<PrimaryLocation>> locations;
+	locations.reserve(statuses.size());
+	for (idx_t i = 0; i < statuses.size(); ++i) {
+		if (statuses[i].IsNotFound()) {
+			locations.push_back(std::nullopt);
+			continue;
+		}
+		CheckRead(statuses[i]);
+		auto location = migration::codec::DecodeRowLocation(values[i]);
+		Require(location.ok(), location.ok() ? "" : location.error().message.c_str());
+		locations.push_back(location.value());
+	}
+	return locations;
+}
+
+StorageRowGroupInfo PrimaryGroup(const SnapshotCore &snapshot, const MetadataChanges *finished,
+                                 const MetadataChanges *pending, TableId table, TabletId tablet, RowGroupId group) {
+	for (const auto changes : {pending, finished}) {
+		if (!changes) {
+			continue;
+		}
+		const auto compact = changes->compactions.find({table, tablet, group});
+		if (compact != changes->compactions.end()) {
+			Require(!compact->second.retired, "Primary index references a retired rowgroup");
+			return compact->second.group;
+		}
+		const auto found = changes->row_groups.find({table, tablet, group});
+		if (found != changes->row_groups.end()) {
+			return found->second;
+		}
+	}
+	return snapshot.RowGroup(table, tablet, group);
+}
+
+vector<std::optional<PrimaryLocation>> ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished,
+                                                   const MetadataChanges *pending, TableId table, TabletId tablet,
+                                                   std::span<const std::string_view> keys) {
+	vector<std::optional<PrimaryLocation>> locations(keys.size());
+	vector<string> native_keys;
+	vector<idx_t> native_probes;
+	for (idx_t probe = 0; probe < keys.size(); ++probe) {
+		auto key =
+		    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, snapshot.domain->catalog, table, tablet}, keys[probe]);
+		bool private_key = false;
+		for (const auto changes : {pending, finished}) {
+			if (!changes) {
+				continue;
+			}
+			const auto found = changes->primary.find(key);
+			if (found == changes->primary.end()) {
+				continue;
+			}
+			locations[probe] = found->second;
+			private_key = true;
+			break;
+		}
+		if (!private_key) {
+			native_keys.push_back(std::move(key));
+			native_probes.push_back(probe);
+		}
+	}
+	if (!native_keys.empty()) {
+		const auto native = LookupRowLocations(*snapshot.domain->db, *snapshot.domain->db->DefaultColumnFamily(),
+		                                       snapshot.Reads(), native_keys);
+		for (idx_t i = 0; i < native_probes.size(); ++i) {
+			locations[native_probes[i]] = native[i];
+		}
+	}
+	std::unordered_map<RowGroupId, vector<idx_t>> probes_by_group;
+	for (idx_t probe = 0; probe < locations.size(); ++probe) {
+		if (locations[probe]) {
+			BitmapGroup(locations[probe]->group_id);
+			probes_by_group[locations[probe]->group_id].push_back(probe);
+		}
+	}
+	if (probes_by_group.empty()) {
+		return locations;
+	}
+	Reservation bitmap_metadata(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
+	for (const auto &entry : probes_by_group) {
+		const auto group = PrimaryGroup(snapshot, finished, pending, table, tablet, entry.first);
+		{
+			auto deleted = ReadDeleted(snapshot, finished, table, tablet, group, bitmap_metadata, true, pending);
+			vector<uint32_t> ordinals;
+			ordinals.reserve(entry.second.size());
+			for (auto probe : entry.second) {
+				ordinals.push_back(locations[probe]->row_ordinal);
+			}
+			const auto visible = deleted.ProbeVisible(ordinals);
+			Require(visible.ok(), "Primary index points outside its rowgroup");
+			for (idx_t i = 0; i < entry.second.size(); ++i) {
+				if (!visible.value()[i]) {
+					locations[entry.second[i]].reset();
+				}
+			}
+		}
+		bitmap_metadata.used = 0;
+	}
+	return locations;
+}
+} // namespace
+
+std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
+                                       const MetadataChanges *pending, TableId table, TabletId tablet,
+                                       std::string_view encoded_key) {
+	const auto limit = snapshot.domain->options.max_metadata_bytes;
+	Require(limit >= ROW_TARGET_FIXED_BYTES && encoded_key.size() <= limit - ROW_TARGET_FIXED_BYTES,
+	        "Primary target exceeds the metadata read budget");
+	Reservation planning(snapshot.domain->manager, PrimaryLookupBytes(1, encoded_key.size(), limit));
+	const std::array<std::string_view, 1> keys {encoded_key};
+	const auto locations = ResolveRows(snapshot, finished, pending, table, tablet, keys);
+	if (!locations[0]) {
+		return std::nullopt;
+	}
+	return RowTarget {{snapshot.domain->catalog, table, string(encoded_key)},
+	                  {tablet, locations[0]->group_id, locations[0]->row_ordinal}};
+}
+
+void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
+                    MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
+                    std::span<const RowTarget> targets, const TabletStoragePolicy &policy,
+                    std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0,
+                    std::span<const std::optional<PrimaryLocation>> resolved = {}) {
+	transaction.CheckMutation();
+	auto &domain = *transaction.snapshot->domain;
+	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
+	        "Invalid storage mutation kind");
+	const auto table = transaction.Table(table_id, true);
+	auto row_group = transaction.RowGroup(table_id, tablet, group_id, true);
+	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
+	const auto primary_index = ValidateMutationColumns(table, kind, input, columns, targets);
 	if (count == 0) {
 		return;
 	}
@@ -322,6 +428,26 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	if (primary_index < columns.size()) {
 		keys = PrimaryKeys(input.data[primary_index], limit, transaction.write_metrics);
 	}
+	if (kind == MutationKind::INSERT) {
+		Require(primary_index < columns.size(), "INSERT omitted its primary key");
+		Reservation planning(domain.manager, PrimaryLookupBytes(count, primary_bytes, limit));
+		std::unordered_set<string> unique;
+		vector<std::string_view> probes;
+		probes.reserve(count);
+		for (const auto &key : keys) {
+			Require(unique.insert(key).second, "Duplicate storage primary key in batch");
+			probes.push_back(key);
+		}
+		for (auto key_tablet : table.definition.tablets) {
+			const auto existing = ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending,
+			                                  table_id, key_tablet, probes);
+			for (const auto &location : existing) {
+				Require(!location, "Duplicate storage primary key");
+			}
+		}
+	} else {
+		Require(resolved.size() == count, "Mutation batch is missing its resolved primary locations");
+	}
 	struct Group {
 		vector<DeltaPosition> positions;
 		vector<sel_t> selection;
@@ -331,21 +457,15 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	for (idx_t index = 0; index < count; ++index) {
 		RowTarget target;
 		if (kind == MutationKind::INSERT) {
-			Require(primary_index < columns.size(), "INSERT omitted its primary key");
-			for (auto key_tablet : table.definition.tablets) {
-				Require(!LookupPrimary(*transaction.snapshot, &transaction.finished, &transaction.pending, table_id,
-				                       key_tablet, keys[index]),
-				        "Duplicate storage primary key");
-			}
 			target = {{domain.catalog, table_id, keys[index]}, {tablet, group_id, row_group.row_count}};
 			row_group.row_count = NextVersion(row_group.row_count);
 		} else {
 			target = targets[index];
 			transaction.write_metrics.primary_target_copied_bytes += target.identity.encoded_primary_key.size();
-			const auto current = LookupPrimary(*transaction.snapshot, &transaction.finished, &transaction.pending,
-			                                   table_id, tablet, target.identity.encoded_primary_key);
-			Require(current && current->identity == target.identity && current->location == target.location &&
-			            target.location.row_group_id == group_id,
+			const auto &current = resolved[index];
+			Require(current && target.identity.catalog_id == domain.catalog && target.identity.table_id == table_id &&
+			            target.location.tablet_id == tablet && current->group_id == target.location.row_group_id &&
+			            current->row_ordinal == target.location.ordinal && target.location.row_group_id == group_id,
 			        "Storage target identity or layout is stale");
 			Require(transaction.pending.statement_targets.insert(EncodeRowTarget(target)).second,
 			        "A storage statement targeted the same row more than once");
@@ -561,7 +681,13 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
                std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
 	transaction.CheckMutation();
 	auto &domain = *transaction.snapshot->domain;
-	const auto definition = transaction.Table(table, true).definition;
+	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
+	        "Invalid storage mutation kind");
+	Require(columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
+	Require(kind != MutationKind::DELETE || columns.empty(), "DELETE carries user values");
+	const auto table_info = transaction.Table(table, true);
+	const auto &definition = table_info.definition;
+	ValidateMutationColumns(table_info, kind, input, columns, targets);
 	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
 	        "Unknown storage tablet");
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
@@ -577,6 +703,45 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	if (!count) {
 		StageGroupData(transaction, table, tablet, 1, kind, input, columns, targets, policy);
 		return;
+	}
+	unique_ptr<Reservation> lookup_metadata;
+	vector<std::optional<PrimaryLocation>> resolved;
+	if (kind != MutationKind::INSERT) {
+		const auto limit = transaction.Budget();
+		const auto key_limit = domain.options.max_metadata_bytes - ROW_TARGET_FIXED_BYTES;
+		idx_t key_bytes = 0, primary_bytes = 0;
+		const auto primary = std::find(columns.begin(), columns.end(), definition.primary_key_column);
+		if (primary != columns.end()) {
+			primary_bytes = PrimaryKeyBytes(input.data[primary - columns.begin()], limit, key_limit);
+		}
+		for (const auto &target : targets) {
+			Require(target.identity.encoded_primary_key.size() <= key_limit,
+			        "Primary target exceeds the metadata read budget");
+			key_bytes = Add(key_bytes, target.identity.encoded_primary_key.size(), limit);
+			primary_bytes =
+			    Add(primary_bytes, Add(target.identity.encoded_primary_key.size(), sizeof(string), limit), limit);
+		}
+		Require(primary_bytes <= limit / 16, "Primary preparation exceeds transaction budget");
+		lookup_metadata = make_uniq<Reservation>(domain.manager, PrimaryLookupBytes(count, key_bytes, limit));
+		vector<std::string_view> probes;
+		probes.reserve(count);
+		std::unordered_set<string> unique;
+		for (const auto &target : targets) {
+			Require(unique.insert(target.identity.encoded_primary_key).second &&
+			            !transaction.pending.statement_targets.count(EncodeRowTarget(target)),
+			        "A storage statement targeted the same row more than once");
+			probes.push_back(target.identity.encoded_primary_key);
+		}
+		resolved =
+		    ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending, table, tablet, probes);
+		for (idx_t i = 0; i < count; ++i) {
+			const auto &target = targets[i];
+			const auto &location = resolved[i];
+			Require(location && target.identity.catalog_id == domain.catalog && target.identity.table_id == table &&
+			            target.location.tablet_id == tablet && location->group_id == target.location.row_group_id &&
+			            location->row_ordinal == target.location.ordinal,
+			        "Storage target identity or layout is stale");
+		}
 	}
 	idx_t offset = 0;
 	while (offset < count) {
@@ -640,7 +805,10 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		}
 		StageGroupData(transaction, table, tablet, id, kind, selected, columns,
 		               kind == MutationKind::INSERT ? std::span<const RowTarget>() : targets.subspan(offset, length),
-		               policy, page_sizes, page_bytes);
+		               policy, page_sizes, page_bytes,
+		               kind == MutationKind::INSERT
+		                   ? std::span<const std::optional<PrimaryLocation>>()
+		                   : std::span<const std::optional<PrimaryLocation>>(resolved).subspan(offset, length));
 		offset += length;
 	}
 }
@@ -1043,28 +1211,21 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		transaction.Charge(Add(1024, page.row_count * 512ULL, transaction.Budget()));
 		auto keys = PrimaryKeys(physical.data[0], transaction.Budget());
 		vector<string> index_keys;
-		std::vector<rocksdb::Slice> key_slices;
 		index_keys.reserve(keys.size());
-		key_slices.reserve(keys.size());
-		for (const auto &key : keys)
+		for (const auto &key : keys) {
 			index_keys.push_back(
 			    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, key));
-		for (const auto &key : index_keys)
-			key_slices.emplace_back(key);
-		std::vector<string> locations;
-		std::vector<rocksdb::ColumnFamilyHandle *> handles(keys.size(), domain.db->DefaultColumnFamily());
-		const auto statuses = domain.db->MultiGet(snapshot.Reads(), handles, key_slices, &locations);
+		}
+		const auto locations =
+		    LookupRowLocations(*domain.db, *domain.db->DefaultColumnFamily(), snapshot.Reads(), index_keys);
 		auto visible = deleted.SelectVisible(page.first_row_ordinal, page.row_count);
 		Require(visible.ok(), "Invalid rewrite bitmap selection");
 		idx_t next_visible = 0;
 		for (idx_t row = 0; row < keys.size(); ++row) {
 			bool points_here = false;
-			if (!statuses[row].IsNotFound()) {
-				CheckRead(statuses[row]);
-				const auto location = migration::codec::DecodeRowLocation(locations[row]);
-				Require(location.ok(), location.ok() ? "" : location.error().message.c_str());
+			if (locations[row]) {
 				points_here =
-				    location.value().group_id == source && location.value().row_ordinal == page.first_row_ordinal + row;
+				    locations[row]->group_id == source && locations[row]->row_ordinal == page.first_row_ordinal + row;
 			}
 			const bool alive = next_visible < visible.value().size() && visible.value()[next_visible] == row;
 			next_visible += alive;

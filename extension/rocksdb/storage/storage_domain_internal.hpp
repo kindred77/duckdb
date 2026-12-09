@@ -880,7 +880,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table,
 
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
                                     TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,
-                                    bool persisted = true);
+                                    bool persisted = true, const MetadataChanges *pending = nullptr);
 
 } // namespace domain_detail
 } // namespace rocks_storage

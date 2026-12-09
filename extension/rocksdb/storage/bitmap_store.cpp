@@ -4,7 +4,7 @@ namespace duckdb::rocks_storage::domain_detail {
 
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
                                     TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,
-                                    bool persisted) {
+                                    bool persisted, const MetadataChanges *pending) {
 	using namespace migration;
 	const auto id = BitmapGroup(group.row_group_id);
 	Require(group.row_count <= UINT32_MAX, "Bitmap row bound exceeds original uint32 domain");
@@ -18,9 +18,12 @@ migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const Metadata
 		if (stored) {
 			consume(*stored);
 		}
-		if (overlay) {
-			const auto found = overlay->deleted.find({table, tablet, group.row_group_id});
-			if (found != overlay->deleted.end()) {
+		for (const auto changes : {overlay, pending}) {
+			if (!changes) {
+				continue;
+			}
+			const auto found = changes->deleted.find({table, tablet, group.row_group_id});
+			if (found != changes->deleted.end()) {
 				for (const auto &operand : found->second) {
 					consume(*operand);
 				}
