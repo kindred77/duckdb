@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-09最新纠正：按[专项主文档](主跟踪文档.md)迁移原设计，禁止实施者擅自重构。C1a已从冻结源码迁回原DeleteBitmap/position_set_codec，原位置编码已接入Delta真实读写；DeleteBitmap的持久删除合并及资源依赖仍待接回，不算C1完成。当前Delta envelope为独立v3，positions字段改回原portable Roaring，identity/value字段暂未改变；catalog.identity为v4，旧目录打开前拒绝并保留。下文S1历史“不迁bitmap wrapper/使用u32列表”的决定已失效，不得据此恢复替代路径。证据见[原位置编码回迁检查点](acceptance/storage_original_positions_checkpoint.json)。
+
 ## 2026-12-09用户确认：沿用tablet/rowgroup/ordinal
 
 本节为最新合同，覆盖下文S1—S6中将rowset作为独立布局层的设计。实施前代码使用`RowsetId/LayoutEpoch/RowsetIndex`且每tablet固定rowset=1；P0-1当前Windows定位收敛切片已验证，见[实施跟踪](storage_s6.md)及[证据](acceptance/storage_rowgroups_checkpoint.json)。下文原编码字节和验收记录描述历史实现，不作为新格式证据；S6和P0/P1仍活跃。

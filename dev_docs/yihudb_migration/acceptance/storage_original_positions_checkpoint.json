@@ -1,0 +1,141 @@
+{
+  "date": "2026-12-09",
+  "status": "C1a original position codec and bitmap primitives verified; persistent delete bitmap wiring and C1-C8 remain active",
+  "base_commit": "79eecd70abc475a6879e72170d8ca30f2d7cac32",
+  "source_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "platform": "Windows native MSVC Release",
+  "source_sha256": {
+    "extension/rocksdb/CMakeLists.txt": "1600ea39a0894c0f1773b4c10feccfb3e7f3c572866602540f5ed2677a3ce7bf",
+    "extension/rocksdb/include/duckdb/rocksdb/delta_store.hpp": "415623970056d09de99e3b748993863138e125c4cb76601a5f94912f08b881f2",
+    "extension/rocksdb/storage/delta_store.cpp": "2daec88a6ba36d279f1a4d2b05f0e3fd385f8f1beb064ce58067d315a4fcd09d",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "22d58fb85d9d1516c4676125808b1475205dbb87e01a64b81a85f116a86d96b8",
+    "extension/rocksdb/storage/position_set_codec.h": "e83c19fa1da57faf6f6a6a04dd26f5a9368938fd12fc112b6b804367d5cfbde3",
+    "extension/rocksdb/storage/position_set_codec.cpp": "9d140dc8697053da9ecc8ae7dbfd9f115d62677271743cecfdc13c512a26e92c",
+    "extension/rocksdb/storage/delete_bitmap.h": "947ef43e4bc632cad02552200f66c94d3e0e663e85354cff6603f10bfff1feea",
+    "extension/rocksdb/storage/delete_bitmap.cpp": "eeb5dbda5543087eddd50d9a401d725c35dcd42d789e83d12397a9aa600d0477",
+    "extension/rocksdb/storage/migration_result.hpp": "1092c3cc145a002d57b23f21c839b16bfdd1cdf78ed1b40916e5c470c5202a2c",
+    "test/rocksdb/CMakeLists.txt": "b3ee51975ee967d1207d29286a1eb93b336733c8f8ba0d66d05c142b6446b25e",
+    "test/rocksdb/test_delta_records.cpp": "c46b1e7cdbe333c8fe4e8b960d85e860ffd348d6af10b40ed1e4384931201691",
+    "test/rocksdb/test_delete_bitmap.cpp": "72faa093c79799d5a235aa0197a80583882bcf58eb198290e13ce099cd12f5d3",
+    "test/rocksdb/test_domain_metadata.cpp": "264449fb914e516596ccf0f784481b184e18a82f88e42a6e18af4922893a4fd7",
+    "third_party/roaring/CMakeLists.txt": "3744a7c8a8bcd4ded532cf5f323fae29658384010592bca410dee4a8aad69394",
+    "third_party/roaring/SOURCE_MANIFEST.json": "f4c04669c9f6526d5cfeb593a7ce9dc85887ea1bf7db49dc0e42544c8799b6fa"
+  },
+  "binary_sha256": {
+    "duckdb.exe": "a2029192426ad7ed5f1788eb28e540251dc3b2e34eb5efca9b11e9fde54ee68c",
+    "extension/rocksdb/rocksdb.duckdb_extension": "b3c9432937ff79fee268e6db09cb75f86ed159a1f26f56dddc5c4c2f6fa6e40a",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "bf6ad473caa65c051cb0e342e578e4a6ac178e2f87e56a29bafa15d971518428",
+    "test/extension/yihudb_program_tests.duckdb_extension": "0dddef1b8d1c211c6171b911457fd14c0f1d0ad079fde33db0f1a3172b1134ec"
+  },
+  "runs": {
+    "c1-position-migration-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_position_migration]"
+      ],
+      "exit_code": 1
+    },
+    "c1-position-original-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_position_migration]",
+        "[rocks_bitmap_migration]",
+        "cpp:yihudb_rocks_tests:Delta*"
+      ],
+      "exit_code": 1
+    },
+    "c1-position-original-controls-v2": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_position_migration]",
+        "[rocks_bitmap_migration]",
+        "cpp:yihudb_rocks_tests:Delta*"
+      ],
+      "exit_code": 0
+    },
+    "c1-position-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_position_migration]",
+        "[rocks_bitmap_migration]",
+        "[rocks_catalog_format]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_compaction]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0
+    },
+    "c1-position-migration-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 15.94785699993372
+    },
+    "c1-position-original-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 125.6733345000539
+    },
+    "c1-position-host-closure-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 22.32245310000144
+    },
+    "c1-position-formatted-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 13.981567799812183
+    },
+    "c1-position-review-source-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.4870033999905
+    }
+  },
+  "evidence": [
+    "Actual RED: 4096 consecutive positions encoded as 16384-byte integer list; compact portable encoding assertion fails",
+    "Four original modules match frozen source after namespace/include-only substitutions; algorithm bodies unchanged",
+    "55 unmodified CRoaring production/license file hashes match original v4.3.5 source",
+    "Initial controls did not execute because native host/test extension versions differed; full used host closure rebuilt",
+    "Seven direct codec/bitmap/Delta controls pass after host synchronization",
+    "Final exact adjacent scope: 46 pass, 0 skip, 8 seconds",
+    "Previous YHC1 v3/v2 and legacy snapshot markers rejected before opening native RocksDB without changing their files",
+    "Unrelated unverified GC candidate preserved in a private replayable patch, excluded from committed source and final test binary"
+  ],
+  "limits": [
+    "Original DeleteBitmap portable API is migrated and tested; persistent deletion merge consumer is NOT restored yet",
+    "Original bitmap_merge depends on NativeResources and merge debt/admission; migrate dependency closure next, without dropping leases or inventing a replacement merge algorithm",
+    "Existing row identity/index/envelope metadata remains pending C7 audit; no claim of complete original storage migration",
+    "No sanitizer, Linux, distributed, hardware power-loss, performance or full-suite acceptance"
+  ],
+  "integration": {
+    "remote_reviewed": "2788cffb148",
+    "integrated_head": "14e6b6cdfb882c6bcb70ca54dbd3a3ebdba2d4ff",
+    "scope": "CBO test and documentation only; no policy or production storage/host source overlap",
+    "validation": "Original 46-test binary and source identities retained; no mechanical rerun after test/doc-only fast-forward"
+  },
+  "vendor_whitespace": "Original upstream AUTHORS lines 14/15 contain trailing spaces, preserved byte-for-byte under third-party source fidelity rules. First-party committed diff --check passes; all vendor/license hashes match."
+}

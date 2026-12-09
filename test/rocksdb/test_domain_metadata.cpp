@@ -14,7 +14,11 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	SECTION("previous rowset catalog marker") {
 		previous = string("YHC1\0\2\0\0\0\0\0\0\0\1", 14);
 	}
-	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()));
+	SECTION("previous rowgroup catalog marker") {
+		previous = string("YHC1\0\3\0\0\0\0\0\0\0\1", 14);
+	}
+	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()) + "-" +
+	                                 std::to_string(uint8_t(previous[5])));
 	fs.CreateDirectory(root);
 	fs.CreateDirectory(fs.JoinPath(root, "delta"));
 	const auto marker = fs.JoinPath(root, "catalog.identity");

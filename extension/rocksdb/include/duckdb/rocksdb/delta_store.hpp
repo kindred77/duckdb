@@ -5,11 +5,14 @@
 
 #include <optional>
 #include <span>
+#include <roaring/roaring.hh>
 
 namespace duckdb {
 namespace rocks_storage {
 
 enum class MutationKind : uint8_t { INSERT = 1, UPDATE = 2, DELETE = 3 };
+
+constexpr uint16_t DELTA_FORMAT_VERSION = 3;
 
 struct DeltaPosition {
 	uint32_t offset;
@@ -29,7 +32,7 @@ struct EncodedDeltaRecord {
 	std::string_view View() const;
 };
 
-// Borrows the source bytes; consume before advancing a RocksDB iterator or releasing its owner.
+// Values borrow the source bytes; positions own the original portable Roaring decode.
 class DeltaRecordView {
 public:
 	MutationKind Kind() const;
@@ -41,7 +44,7 @@ private:
 	friend DeltaRecordView DecodeDeltaRecord(const DeltaKey &, std::string_view, DeltaRangeContext, idx_t);
 	MutationKind kind;
 	uint32_t count;
-	std::string_view positions;
+	roaring::Roaring positions;
 	std::string_view identities;
 	std::optional<ColumnPageView> values;
 };

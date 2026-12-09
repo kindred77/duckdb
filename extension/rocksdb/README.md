@@ -42,6 +42,8 @@ RocksDB production sources are pinned in `third_party/rocksdb/SOURCE_MANIFEST.js
 
 The native Parquet extension and this backend share the existing namespaced DuckDB LZ4 implementation. Fast/default/non-positive LZ4 compression levels are available. The absent HC encoder, including positive levels which select it, must be rejected rather than silently substituting uncompressed output; bottommost/per-level and builtin Blob settings use the same validation. Compatible LZ4 decoding remains available. No second LZ4 copy, OpenSSL wrapper, allocator, filesystem or test framework is introduced.
 
+The original portable Roaring position codec uses the original backend's CRoaring 4.3.5, built from the production sources under `third_party/roaring` with the host CRT. Its full Apache-2.0/MIT license and source hashes are retained there. This dependency is enabled only with the Rocks backend. The original delete bitmap module has been migrated; reconnecting its persistent merge and native resource dependencies remains in progress.
+
 See [storage contracts and reuse audit](../../dev_docs/yihudb_migration/storage_contracts.md) for the current Base format, stable row incarnation, canonical binary keys, Delta range layout and future node boundaries. Native Windows evidence does not establish Linux or distributed support.
 
 Physical locations use tablet, rowgroup and group-local ordinal. Group IDs are not reused; full groups seal and new inserts allocate a new group. Column maintenance preserves positions and advances the manifest. A position-changing rewrite must create new groups and publish its index changes atomically. The default group row limit is 65,536, inherited from the former backend; it is not a performance acceptance claim.

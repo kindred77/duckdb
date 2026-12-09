@@ -292,7 +292,7 @@ struct DomainCore {
 		                              options.native_headroom_bytes, UINT64_MAX);
 		native_reservation = make_uniq<Reservation>(manager, native_bytes);
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\3", 6);
+		string identity("YHC1\0\4", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
