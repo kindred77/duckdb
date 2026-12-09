@@ -23,6 +23,8 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 
 #include <atomic>
 #include <cmath>
@@ -339,9 +341,11 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetGroupSta
 	return result;
 }
 
-shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStatisticsSnapshot(
-    GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children) {
-	auto view = GetPlanStatistics(expression, children);
+shared_ptr<const NativeStatisticsSnapshot>
+NativeStatisticsProvider::GetPlanStatisticsSnapshot(GroupExpressionId expression, GroupId group,
+                                                    const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
+                                                    const vector<NativeStatisticsScope> &outer) {
+	auto view = GetPlanStatistics(expression, children, outer);
 	auto mapping =
 	    memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
 	view = NativeStatisticsView::Remap(std::move(view), mapping, memo.GetOriginalOutputBindings(group), budget);
@@ -355,7 +359,8 @@ NativeStatisticsView NativeStatisticsProvider::GetExpressionStatistics(GroupExpr
 
 NativeStatisticsView
 NativeStatisticsProvider::GetPlanStatistics(GroupExpressionId expression,
-                                            const vector<shared_ptr<const NativeStatisticsSnapshot>> &children) {
+                                            const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
+                                            const vector<NativeStatisticsScope> &outer) {
 	const auto current = GetVersion();
 	if (!expression.IsValid() || expression.index >= memo.GetExpressionCount() ||
 	    !memo.IsLogicalExpression(expression)) {
@@ -400,7 +405,7 @@ NativeStatisticsProvider::GetPlanStatistics(GroupExpressionId expression,
 	if (inputs.empty()) {
 		return GetExpressionStatistics(expression);
 	}
-	return DeriveExpression(expression, 0, &inputs);
+	return DeriveExpression(expression, 0, &inputs, &outer);
 }
 
 bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression,
@@ -459,9 +464,162 @@ NativeStatisticsView NativeStatisticsProvider::DeriveGroup(GroupId group, idx_t 
 	return NativeStatisticsView::Remap(std::move(result), mapping, memo.GetOriginalOutputBindings(group), budget);
 }
 
+using NativeScopeIndex = unordered_map<idx_t, column_binding_map_t<pair<idx_t, idx_t>>>;
+
+static NativeScopeIndex IndexOuterStatistics(const Memo &memo, StatisticsVersion version,
+                                             const vector<NativeStatisticsScope> &outer, SearchBudget &budget) {
+	NativeScopeIndex result;
+	for (idx_t i = 0; i < outer.size(); i++) {
+		budget.RecordMandatoryWork();
+		auto &scope = outer[i];
+		auto &snapshot = scope.statistics;
+		if (!scope.depth || scope.depth > memo.GetMaximumDepth() || !snapshot || !(snapshot->version == version) ||
+		    !snapshot->group.IsValid() || snapshot->group.index >= memo.GetGroupCount()) {
+			throw InvalidInputException("Invalid or foreign native outer statistics scope");
+		}
+		auto group = memo.ResolveGroup(snapshot->group);
+		auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().types;
+		auto mapping = memo.GetGroupSlotMapping(snapshot->group, group, [&]() { budget.RecordMandatoryWork(); });
+		if (snapshot->bindings != memo.GetOriginalOutputBindings(snapshot->group) ||
+		    snapshot->columns.size() != mapping.size() || !std::isfinite(snapshot->width_bytes) ||
+		    snapshot->width_bytes < 0 ||
+		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
+			throw InvalidInputException("Invalid native outer statistics layout");
+		}
+		for (idx_t j = 0; j < mapping.size(); j++) {
+			budget.RecordMandatoryWork();
+			auto &column = snapshot->columns[j];
+			if (!column.type.EqualsIncludingCollation(types[mapping[j]]) ||
+			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
+				throw InvalidInputException("Native outer statistics change a column type");
+			}
+			if (!result[scope.depth].emplace(snapshot->bindings[j], make_pair(i, j)).second) {
+				throw InvalidInputException("Ambiguous native outer statistics binding");
+			}
+		}
+	}
+	return result;
+}
+
+static shared_ptr<const BaseStatistics> ScaleOuterMetadata(const shared_ptr<const BaseStatistics> &source,
+                                                           CardinalityValue from, CardinalityValue to) {
+	if (!source || to <= from || from.IsZero()) {
+		return source;
+	}
+	auto copy = make_shared_ptr<BaseStatistics>(source->Copy());
+	return RelationStatisticsHelper::ScaleListStats(copy, from, to);
+}
+
+static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsView> &children,
+                                optional_ptr<const vector<NativeStatisticsScope>> outer, const NativeScopeIndex &index,
+                                const Memo &memo, SearchBudget &budget) {
+	vector<reference<unique_ptr<Expression>>> scalar;
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    node, [&](optional_ptr<unique_ptr<Expression>> expression) { scalar.emplace_back(*expression); });
+	unordered_set<TableIndex> used;
+	for (auto &child : children) {
+		for (auto &column : child.relation.columns) {
+			budget.RecordMandatoryWork();
+			used.insert(column.binding.table_index);
+		}
+	}
+	for (auto &binding : node.GetColumnBindings()) {
+		budget.RecordMandatoryWork();
+		used.insert(binding.table_index);
+	}
+	vector<idx_t> correlated;
+	for (idx_t i = 0; i < scalar.size(); i++) {
+		budget.RecordMandatoryWork();
+		if (scalar.size() > memo.GetMaximumNodes()) {
+			throw InvalidInputException("Native outer statistics exceeded expression limit");
+		}
+		auto &expression = *scalar[i].get();
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &column = expression.Cast<BoundColumnRefExpression>();
+			used.insert(column.Binding().table_index);
+			if (column.Depth()) {
+				correlated.push_back(i);
+			}
+		}
+		ExpressionIterator::EnumerateChildren(expression,
+		                                      [&](unique_ptr<Expression> &child) { scalar.emplace_back(child); });
+	}
+	if (correlated.empty()) {
+		return false;
+	}
+	if (node.type != LogicalOperatorType::LOGICAL_PROJECTION || children.size() != 1) {
+		throw NotImplementedException("No native outer statistics service for %s", node.GetName());
+	}
+	idx_t table = 0;
+	while (used.count(TableIndex(table))) {
+		budget.RecordMandatoryWork();
+		if (++table == DConstants::INVALID_INDEX) {
+			throw InvalidInputException("Native outer statistics exhausted temporary bindings");
+		}
+	}
+	unordered_map<idx_t, column_binding_map_t<ColumnBinding>> replacements;
+	vector<optional<NativeStatisticsView>> sources(outer ? outer->size() : 0);
+	idx_t columns = 0;
+	for (auto position : correlated) {
+		budget.RecordMandatoryWork();
+		auto &slot = scalar[position].get();
+		auto &reference = slot->Cast<BoundColumnRefExpression>();
+		auto &scope = replacements[reference.Depth()];
+		auto found = scope.find(reference.Binding());
+		if (found == scope.end()) {
+			ColumnBinding binding(TableIndex(table), ProjectionIndex(columns++));
+			auto count = DistinctCount(children[0].relation.cardinality, DistinctCountSource::CARDINALITY);
+			RelationColumnStats column(binding, count, count, Identifier());
+			NativeColumnStatistics metadata;
+			metadata.type = reference.GetReturnType();
+			if (outer) {
+				auto depth = index.find(reference.Depth());
+				if (depth == index.end() || !depth->second.count(reference.Binding())) {
+					throw InvalidInputException("Missing native outer statistics binding or depth");
+				}
+				auto source = depth->second.at(reference.Binding());
+				if (!sources[source.first]) {
+					sources[source.first] = (*outer)[source.first].statistics->CopyStatistics(budget);
+				}
+				auto &view = *sources[source.first];
+				metadata = view.columns[source.second];
+				if (!metadata.type.EqualsIncludingCollation(reference.GetReturnType())) {
+					throw InvalidInputException("Native outer statistics do not match the referenced type");
+				}
+				column = view.relation.columns[source.second];
+				column.binding = binding;
+				auto from = view.relation.cardinality;
+				auto to = children[0].relation.cardinality;
+				// One outer value can repeat across all rows of this invocation.
+				auto values = MinValue(to, CardinalityValue(1));
+				column.current_domain = DistinctCount(MinValue(column.current_domain.distinct_count, values),
+				                                      DistinctCountSource::CARDINALITY);
+				if (metadata.distinct_count.IsValid()) {
+					metadata.distinct_count = MinValue(metadata.distinct_count.GetIndex(), values.GetIndex());
+				}
+				auto domain_bound = column.semi_anti_join_domain_evidence.GetDomainBound();
+				column.semi_anti_join_domain_evidence.Invalidate();
+				if (domain_bound.IsValid()) {
+					column.semi_anti_join_domain_evidence.TightenDomainBound(domain_bound.GetIndex());
+				}
+				column.list_stats = RelationStatisticsHelper::ScaleListStats(column.list_stats, from, to);
+				column.base_stats = RelationStatisticsHelper::ScaleListStats(column.base_stats, from, to);
+				column.value_bounds = ScaleOuterMetadata(column.value_bounds, from, to);
+				metadata.statistics = ScaleOuterMetadata(metadata.statistics, from, to);
+			}
+			children[0].relation.columns.push_back(std::move(column));
+			children[0].columns.push_back(std::move(metadata));
+			found = scope.emplace(reference.Binding(), binding).first;
+		}
+		slot = reference.WithBinding(found->second, 0);
+	}
+	return true;
+}
+
 NativeStatisticsView
 NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t depth,
-                                           optional_ptr<const vector<NativeStatisticsView>> selected) {
+                                           optional_ptr<const vector<NativeStatisticsView>> selected,
+                                           optional_ptr<const vector<NativeStatisticsScope>> outer) {
 	budget.RecordMandatoryWork();
 	const auto memo_version = memo.GetVersion();
 	if (depth >= 1000) {
@@ -491,6 +649,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		cache.emplace(expression.index, std::move(entry));
 		return result;
 	}
+	auto scope_index = outer ? IndexOuterStatistics(memo, GetVersion(), *outer, budget) : NativeScopeIndex();
 	auto node = snapshot.CopyOperatorWithoutChildren();
 	vector<NativeStatisticsView> children = selected ? *selected : vector<NativeStatisticsView>();
 	vector<reference<const RelationStats>> child_stats;
@@ -529,6 +688,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		node->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i], bindings));
 	}
 	node->ResolveOperatorTypes();
+	auto bound_outer = BindOuterStatistics(*node, children, outer, scope_index, memo, budget);
 	NativeStatisticsView result;
 	auto partition = memo.GetPartitionEstimate(expression);
 	optional_idx partition_rows;
@@ -565,6 +725,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		relation = RelationStatisticsHelper::ExtractGetStats(get, context, known_rows ? result.rows.GetIndex() : 1,
 		                                                     partition_rows);
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
+	} else if (bound_outer) {
+		relation =
+		    RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats, snapshot.GetOutputBindings());
 	} else if (node->type == LogicalOperatorType::LOGICAL_FILTER && partition_rows.IsValid()) {
 		relation =
 		    RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], partition_rows);

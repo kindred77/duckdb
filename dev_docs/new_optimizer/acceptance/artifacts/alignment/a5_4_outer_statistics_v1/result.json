@@ -1,0 +1,151 @@
+{
+  "slice": "Task6 / A5.4: native scoped Projection statistics and paired CostContext inputs",
+  "base_commit": "073e0f2b8ce4a97a499695652cda0192b3d7ff4f",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_statistics]"
+    ],
+    "before_cpu_c": 51.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 43.0,
+    "tests_log_sha256": "8ba8c7a79a3935735ba1c8118512eae67fc579cd57b6babd23ceb16d8f7a44c1"
+  },
+  "red_failed_tests": 1,
+  "red_failed_checks": 2,
+  "red_fixture_exceptions": 0,
+  "red_behavior": "Depth1/Depth2 snapshots with the same binding as a local column lost their 101/201 metadata under either frame ordering.",
+  "uniqueness_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_statistics]"
+    ],
+    "before_cpu_c": 30.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 30.0,
+    "tests_log_sha256": "3f6e454c56daa4a7485c93f6f348e1c51fdec692736d234c9ec5f761c93c0d48"
+  },
+  "uniqueness_red_failed_checks": 18,
+  "per_invocation_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_statistics]"
+    ],
+    "before_cpu_c": 35.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 32.0,
+    "tests_log_sha256": "179e00302b50ee4e1917863729794fab2f4d5550d6a8ccedbd0efcf9be30bb44"
+  },
+  "per_invocation_red_failed_checks": 26,
+  "semantic_correction": "A single outer parameter may repeat across every local row. Retain the outer total domain and genuine domain bound; estimate current NDV at most1 and local cardinality, normalize metadata NDV, remove producer uniqueness and do not copy producer unique keys. Source snapshots stay unchanged.",
+  "implementation": [
+    "NativeStatisticsScope supplies an explicit immutable snapshot and lexical depth. Validate complete query/transaction/parameter/Memo/session version, raw bindings, type/collation and ambiguous scopes before native derivation.",
+    "Rewrite correlated references only on an operator copy to fresh statistics-domain bindings, then invoke the existing native helper with validated output layout. No execution child, Memo mutation, alternative estimator or new external dependency.",
+    "CostContext separately derives current/baseline from fixed children and corresponding outer inputs. Canonical unknown external columns support layout; required plans cannot replace explicit frames with that cache.",
+    "Keep local rows and semantic cardinality bounds from selected children. Native list metadata scales under existing native rules across all copied metadata channels; original frame metadata remains immutable.",
+    "Replace the old correlated-output capability probe with a positive paired native-statistics check, retaining the missing-baseline validation assertion. Native physical entry points still reject unsupported correlated execution."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_statistics]"
+    ],
+    "before_cpu_c": 36.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "tests_log_sha256": "99d09477afed46b198756c1c73e8d5fcd692c6bfd5b71080cc714989f76417e5"
+  },
+  "targeted_passed": 3,
+  "controls": {
+    "scope_order_x_real_domain_bound": 4,
+    "outer_list_lengths": [
+      2,
+      5
+    ],
+    "outer_vs_local_rows": [
+      12,
+      24
+    ],
+    "cost_context_current_baseline_metadata": [
+      10,
+      100
+    ],
+    "outer_total_vs_per_invocation_ndv": [
+      3,
+      1
+    ]
+  },
+  "invalid_scope_cases": [
+    "missing",
+    "zero depth",
+    "wrong depth",
+    "duplicate binding at one depth",
+    "null snapshot",
+    "foreign provider/parameter version",
+    "wrong column type",
+    "missing frames after canonical cache exists"
+  ],
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_physical_candidates],[cbo_plan_selection],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed],[cbo_a5_plan_cost]"
+    ],
+    "before_cpu_c": 33.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 34.0,
+    "tests_log_sha256": "a4e382c8f4777d3083cca18d443317e958738a9fbfa0f724a4d5bf4e1918dadd"
+  },
+  "regression_passed": 106,
+  "skipped": 0,
+  "elapsed_seconds": 19,
+  "counts_note": "Targeted tests are included in the regression total; generated controls are not additional test names.",
+  "first_implementation_failure": "Generic native helper rejected augmented temporary lookup columns because its carrier child layout remained original. Confirmed the input-layout check, then used the existing caller-validated explicit-output-layout overload only for scoped Projection.",
+  "earlier_green_scope": "An earlier106-test gate passed before semantic review found and reproduced the uniqueness/per-invocation issue. Its logs are retained and do not prove the final source. The final gate follows the new production fix.",
+  "verification": {
+    "source_files": 89,
+    "runtime_files": 7,
+    "reference_files": 9,
+    "original_paths_preserved": 43,
+    "identity_stable_through_final_targeted_and_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Prior7 frozen references plus two newly read CLogicalProject/CLogicalSelect files, separately fingerprinted. Four entries match A0; five are later actual reads. This is a scoped manifest, not the full dependency closure or an upstream version claim."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_outer_statistics.md",
+  "remaining": "Task6 stays open: native Filter/Join outer statistics, actual correlated fixed execution, CTE producer/consumer requirements backpropagation and reoptimization with waiting/resume, native rescan/materialization construction/cost/memory and capability matrices. Unknown statistics, side effects, cancellation, close and resource gates remain. Tasks7-10, full A5/A6 and A6 default/config/full SQL/performance/final review remain. The native fixed Join regression covers existing ordinary execution, not new correlated execution."
+}

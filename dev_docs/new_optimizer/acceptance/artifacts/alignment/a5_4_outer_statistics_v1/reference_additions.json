@@ -1,0 +1,15 @@
+{
+  "reference_root": "/home/kindred/mywork/projects/cpp/yihudb/optimizer",
+  "files": [
+    {
+      "path": "libgpopt/src/operators/CLogicalProject.cpp",
+      "sha256": "64184e92b9336283562287d252c65cc9005f10fa46195fef274d0e2d5cd76741",
+      "baseline": "new A5.4 actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalSelect.cpp",
+      "sha256": "7a9a6b87f2eaac3ba60e5f27d35422783713c861f94183a06b3461f95f2e92ba",
+      "baseline": "new A5.4 actual-read snapshot; not an A0 equivalence claim"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-09。
-- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1–A5.3 已验收，最新稳定完整 CBO 为 547/547、0 跳过；继续优先 A5.4，其余工作按 A5 → A6 → A7 推进。
+- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1–A5.3 已验收（A5.3 验收纪元完整 CBO 547/547、0 跳过）；A5.4 已接入首个 Projection 外部统计切片，最终定向及相邻 106 项通过，整项仍进行中，其余工作按 A5 → A6 → A7 推进。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -69,7 +69,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，最新完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。下一步推进 A5.4（Task 6）；A5.4–A5.5、全产品族迁移和 A6 仍未完成。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。当前推进 A5.4（Task 6），首个 Projection 外部统计切片见[说明](gporca_alignment_a5_4_outer_statistics.md)；A5.4–A5.5、全产品族迁移和 A6 仍未完成。
 
 复核来源：2026-12-09 以 `72a991d1305` 的 CBO 实现为基线，核对当时 73 个冻结 GPORCA 参考文件指纹。这是当时的静态审查记录；A5.1–A5.3 的后续实现与运行证据以各自审计为准。本节继续跟踪未闭合事项，不重复开启已关闭的 R1–R7。
 
@@ -77,7 +77,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 | --- | --- | --- | --- |
 | 已完成 | A5.1 | 当前已接纳实现的固定子统计、计划统计与定价合同 | Task 1–3 及逐项审计已关闭，A5.1 验收纪元 CBO 527/527；不代替 S5 全产品域或 A6 |
 | 已完成 | A5.2 | 规则 Promise、局部限额与正常截断结果发布 | Task 4 审计及其验收纪元完整 CBO 543/543；共享预算、原子候选和实际 Job 消费者已验证 |
-| 已完成 | A5.3 | 显式子优化顺序及前序固定选择消费 | Task 5 审计及当前完整 CBO 547/547；原生 Hash Join 顺序、固定槽位、统计对、共享及取消已验证 |
+| 已完成 | A5.3 | 显式子优化顺序及前序固定选择消费 | Task 5 审计及其验收纪元完整 CBO 547/547；原生 Hash Join 顺序、固定槽位、统计对、共享及取消已验证 |
 | 1，高，扩展前置 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
 | 2，中，策略扩展 | A5.5 | 搜索阶段的规则集合、局部额度和结束条件 | A5.2；规则规模扩大时支持先廉价方案、再昂贵搜索，共享总预算 |
 
@@ -117,7 +117,7 @@ Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证�
 
 #### A5.4：相关输入、CTE 与重扫/物化
 
-当前 outer/CTE 统计身份已进入请求键，但 [相关计划统计](../../src/optimizer/cbo/search_engine.cpp#L58)仍明确拒绝；重扫/物化不能仅依靠属性枚举。参考 `CStatsContext` 的选定/基线传播，以及 `FScheduleCTEOptimization` 的 consumer 要求回推、producer 重优化与依赖等待。
+outer/CTE 统计身份已进入请求键；[首个 Projection 服务](gporca_alignment_a5_4_outer_statistics.md)现按深度和绑定消费真实选定快照，分别派生 current/baseline，最终定向及相邻 106 项通过、0 跳过。其他相关节点统计、原生相关固定执行、CTE 要求回推/重优化及重扫/物化仍未接通；原生物理入口的能力拒绝保留。参考 `CStatsContext` 的选定/基线传播，以及 `FScheduleCTEOptimization` 的 consumer 要求回推、producer 重优化与依赖等待。
 
 - [ ] 接入实际相关输入的 current/baseline 原生派生服务，验证深度、绑定、参数和发生身份，不以 canonical group 统计代替必要输入。
 - [ ] 建立 CTE producer/consumer 请求、统计、要求回推、重优化及等待/恢复流程，验证共享 producer 与不同 consumer 要求的正确性。

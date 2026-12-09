@@ -71,14 +71,22 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	if (state != CostContextState::COSTING) {
 		throw InternalException("CBO statistics require a costing context");
 	}
-	if (!memo.GetCorrelatedColumns(key.group).empty()) {
-		throw NotImplementedException("Native correlated plan statistics require a dedicated outer-input service");
-	}
+	const bool correlated = !memo.GetCorrelatedColumns(key.group).empty();
 	auto canonical = provider.GetGroupStatisticsSnapshot(key.group);
 	vector<shared_ptr<const NativeStatisticsSnapshot>> current_children;
 	vector<shared_ptr<const NativeStatisticsSnapshot>> baseline_children;
-	bool needs_new = derive_plan_statistics;
+	bool needs_new = derive_plan_statistics || correlated;
 	bool child_delta = false;
+	vector<NativeStatisticsScope> current_outer;
+	vector<NativeStatisticsScope> baseline_outer;
+	for (auto &input : key.inputs.outer_statistics) {
+		budget.RecordMandatoryWork();
+		current_outer.push_back({input.selected, input.depth});
+		if (input.baseline) {
+			baseline_outer.push_back({input.baseline, input.depth});
+			child_delta = child_delta || !(*input.selected == *input.baseline);
+		}
+	}
 	for (auto &child : children) {
 		budget.RecordMandatoryWork();
 		if (!child || !child->IsExecutable() || child->key.stage != key.stage || !child->statistics ||
@@ -111,8 +119,10 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		current = current_children[0];
 		baseline = baseline_children[0];
 	} else if (needs_new) {
-		baseline = provider.GetPlanStatisticsSnapshot(expression, key.group, baseline_children);
-		current = child_delta ? provider.GetPlanStatisticsSnapshot(expression, key.group, current_children) : baseline;
+		baseline = provider.GetPlanStatisticsSnapshot(expression, key.group, baseline_children, baseline_outer);
+		current = child_delta
+		              ? provider.GetPlanStatisticsSnapshot(expression, key.group, current_children, current_outer)
+		              : baseline;
 		if (*current == *canonical) {
 			current = canonical;
 		}

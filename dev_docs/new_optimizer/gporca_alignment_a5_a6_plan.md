@@ -123,6 +123,8 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 **Interfaces:** 消费 Task 2/3 的完整统计与 Task 5 的次序；同一请求键及 Memo 拥有 producer/consumer 身份，实际派生服务消费 current/baseline 输入。原生物化能力继续作为权威。
 
+首个 Projection 外部统计切片已验证：[说明/能力边界](gporca_alignment_a5_4_outer_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_outer_statistics_v1/result.json)。显式快照按 lexical depth 与原始绑定解析，CostContext 分别派生 current/baseline；局部基数保持来自选定孩子，单次参数当前 NDV 至多 1，保留外层总体域/真实域上界并移除不可继承的唯一性。初始作用域元数据检查先 RED，收尾又复现唯一性/单次 NDV 的 26 处行为失败；最终定向 3 项及相邻 106 项通过、0 跳过（计数重叠），相关 89 源码、7 运行文件、9 参考在最终验证期间一致，原有 43 份工作文件保留。没有重复完整 CBO 门；旧 547 门只属于 A5.3 纪元。本切片尚无新增相关 SQL 固定物理执行，其他节点的外部统计、CTE 回推/重优化/等待、重扫物化及完整 Task 6 仍按以下待办推进。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

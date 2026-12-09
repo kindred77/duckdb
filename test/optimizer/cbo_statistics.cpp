@@ -23,6 +23,7 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 using namespace duckdb;
@@ -44,7 +45,8 @@ struct StatisticsBindData : TableFunctionData {
 	}
 };
 
-unique_ptr<LogicalGet> StatisticsScan(shared_ptr<idx_t> calls, bool known) {
+unique_ptr<LogicalGet> StatisticsScan(shared_ptr<idx_t> calls, bool known,
+                                      const LogicalType &type = LogicalType::INTEGER) {
 	TableFunction function;
 	function.name = "cbo_statistics_metadata_only";
 	if (known) {
@@ -61,7 +63,7 @@ unique_ptr<LogicalGet> StatisticsScan(shared_ptr<idx_t> calls, bool known) {
 	data->metadata_calls = std::move(calls);
 	auto scan =
 	    make_uniq<LogicalGet>(TableIndex(1), BoundTableFunction(function), cow_ptr<FunctionData>(std::move(data)),
-	                          vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"x"});
+	                          vector<LogicalType> {type}, vector<Identifier> {"x"});
 	scan->SetColumnIds({ColumnIndex(0)});
 	scan->ResolveOperatorTypes();
 	return scan;
@@ -1273,5 +1275,204 @@ TEST_CASE("CBO tiny estimated retention cannot establish aggregate hard memory a
 	auto result = engine.Optimize(root, required, environment);
 	REQUIRE(result.outcome == SearchOutcome::NO_FEASIBLE_PLAN);
 	REQUIRE_FALSE(result.best);
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped projection statistics distinguish local and outer binding depths",
+          "[cbo][cbo_statistics][cbo_a54_outer_statistics]") {
+	const auto reverse = GENERATE(false, true);
+	const auto domain_bound = GENERATE(false, true);
+	CAPTURE(reverse, domain_bound);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<unique_ptr<Expression>> expressions;
+	for (idx_t depth : {idx_t(0), idx_t(1), idx_t(2), idx_t(1)}) {
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)), depth));
+	}
+	auto plan = make_uniq<LogicalProjection>(TableIndex(5), std::move(expressions));
+	plan->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto input = provider.GetGroupStatisticsSnapshot(child);
+	auto scope = [&](int32_t value) {
+		auto view = input->CopyStatistics(budget);
+		RelationStatisticsHelper::ApplyCardinality(view.relation, 1);
+		view.rows = 1;
+		view.relation.unique_keys = {{0}};
+		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(value)));
+		view.columns[0].statistics = metadata;
+		view.columns[0].distinct_count = optional_idx(1);
+		auto &column = view.relation.columns[0];
+		column.total_domain = column.current_domain = DistinctCount(1, DistinctCountSource::EXACT);
+		column.base_stats = metadata;
+		column.value_bounds = metadata;
+		column.semi_anti_join_domain_evidence.MarkUnique();
+		if (domain_bound) {
+			column.semi_anti_join_domain_evidence.TightenDomainBound(7);
+		}
+		return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+	};
+	auto first = scope(101);
+	auto second = scope(201);
+	vector<NativeStatisticsScope> outer {{first, 1}, {second, 2}};
+	if (reverse) {
+		std::reverse(outer.begin(), outer.end());
+	}
+	shared_ptr<const NativeStatisticsSnapshot> result;
+	CHECK_NOTHROW(result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, outer));
+	if (result) {
+		CHECK(result->estimated_rows == 12);
+		REQUIRE(result->columns.size() == 4);
+		CHECK_FALSE(result->columns[0].statistics);
+		for (idx_t i = 1; i < 4; i++) {
+			REQUIRE(result->columns[i].statistics);
+			CHECK(NumericStats::Min(*result->columns[i].statistics) == Value::INTEGER(i == 2 ? 201 : 101));
+			CHECK(result->columns[i].distinct_count == optional_idx(1));
+		}
+		CHECK(result->bindings == memo.GetOriginalOutputBindings(root));
+		auto projected = result->CopyStatistics(budget);
+		CHECK(projected.relation.unique_keys.empty());
+		for (idx_t i = 1; i < 4; i++) {
+			auto &evidence = projected.relation.columns[i].semi_anti_join_domain_evidence;
+			CHECK(evidence.GetDomainBound() == (domain_bound ? optional_idx(7) : optional_idx()));
+			auto supported = projected.relation.columns[i].GetSupportedSemiAntiDomainSize();
+			CHECK(supported.has_value() == domain_bound);
+			if (supported) {
+				CHECK(*supported == 7);
+			}
+		}
+		CHECK(first->CopyStatistics(budget).relation.columns[0].GetSupportedSemiAntiDomainSize() ==
+		      optional<CardinalityValue>(CardinalityValue(1)));
+		CHECK_FALSE(input->columns[0].statistics);
+		CHECK(NumericStats::Min(*first->columns[0].statistics) == Value::INTEGER(101));
+		CHECK(NumericStats::Min(*second->columns[0].statistics) == Value::INTEGER(201));
+	}
+	auto population = input->CopyStatistics(budget);
+	RelationStatisticsHelper::ApplyCardinality(population.relation, 3);
+	population.rows = 3;
+	population.relation.unique_keys = {{0}};
+	auto range = make_shared_ptr<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
+	NumericStats::SetMin(*range, Value::INTEGER(101));
+	NumericStats::SetMax(*range, Value::INTEGER(103));
+	population.columns[0].statistics = range;
+	population.columns[0].distinct_count = optional_idx(3);
+	auto &population_column = population.relation.columns[0];
+	population_column.total_domain = population_column.current_domain = DistinctCount(3, DistinctCountSource::EXACT);
+	population_column.base_stats = range;
+	population_column.value_bounds = range;
+	population_column.semi_anti_join_domain_evidence.MarkUnique();
+	if (domain_bound) {
+		population_column.semi_anti_join_domain_evidence.TightenDomainBound(7);
+	}
+	auto frame = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, population, budget);
+	vector<NativeStatisticsScope> varied_outer {{frame, 1}, {second, 2}};
+	if (reverse) {
+		std::reverse(varied_outer.begin(), varied_outer.end());
+	}
+	auto varied = provider.GetPlanStatisticsSnapshot(expression, root, {input}, varied_outer);
+	auto per_invocation = varied->CopyStatistics(budget);
+	CHECK(varied->estimated_rows == 12);
+	CHECK(per_invocation.relation.columns[1].total_domain.distinct_count == 3);
+	CHECK(per_invocation.relation.columns[1].current_domain.distinct_count == 1);
+	CHECK(varied->columns[1].distinct_count == optional_idx(1));
+	REQUIRE(varied->columns[1].statistics);
+	CHECK(NumericStats::Min(*varied->columns[1].statistics) == Value::INTEGER(101));
+	CHECK(NumericStats::Max(*varied->columns[1].statistics) == Value::INTEGER(103));
+	CHECK(frame->columns[0].distinct_count == optional_idx(3));
+
+	auto reject = [&](const vector<NativeStatisticsScope> &scopes) {
+		REQUIRE_THROWS_MATCHES(provider.GetPlanStatisticsSnapshot(expression, root, {input}, scopes), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("outer")));
+	};
+	reject({});
+	reject({{first, 0}, {second, 2}});
+	reject({{first, 1}, {second, 3}});
+	reject({{first, 1}, {second, 1}});
+	reject({{nullptr, 1}, {second, 2}});
+	NativeStatisticsProvider foreign(*con.context, memo, budget, 17);
+	reject({{foreign.GetGroupStatisticsSnapshot(child), 1}, {second, 2}});
+	auto invalid_type = first->CopyStatistics(budget);
+	invalid_type.columns[0].type = LogicalType::VARCHAR;
+	reject({{make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, invalid_type, budget), 1},
+	        {second, 2}});
+	auto canonical = provider.GetGroupStatisticsSnapshot(root);
+	CHECK_FALSE(canonical->columns[1].statistics);
+	reject({});
+	auto repeated = provider.GetPlanStatisticsSnapshot(expression, root, {input}, outer);
+	REQUIRE(result);
+	CHECK(*result == *repeated);
+	auto &original = memo.GetOperatorSnapshot(expression).GetOperator();
+	for (idx_t i = 0; i < 4; i++) {
+		auto &reference = original.expressions[i]->Cast<BoundColumnRefExpression>();
+		CHECK(reference.Binding() == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+		CHECK(reference.Depth() == (i == 0 ? 0 : i == 2 ? 2 : 1));
+	}
+
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped projection keeps local rows and scales native outer list metadata",
+          "[cbo][cbo_statistics][cbo_a54_outer_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto type = LogicalType::LIST(LogicalType::INTEGER);
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(TableIndex(1), ProjectionIndex(0)), 1));
+	auto plan = make_uniq<LogicalProjection>(TableIndex(5), std::move(expressions));
+	auto scan = StatisticsScan(make_shared_ptr<idx_t>(0), true, type);
+	scan->bind_data.write().Cast<StatisticsBindData>().rows = 24;
+	plan->children.push_back(std::move(scan));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto input = provider.GetGroupStatisticsSnapshot(child);
+	for (idx_t length : {idx_t(2), idx_t(5)}) {
+		CAPTURE(length);
+		auto view = input->CopyStatistics(budget);
+		RelationStatisticsHelper::ApplyCardinality(view.relation, 12);
+		view.rows = 12;
+		vector<Value> values(length, Value::INTEGER(7));
+		auto metadata = make_shared_ptr<BaseStatistics>(
+		    BaseStatistics::FromConstant(Value::LIST(LogicalType::INTEGER, std::move(values))));
+		auto lengths = ListStats::GetLengthData(*metadata);
+		lengths.has_total_list_length = true;
+		lengths.total_list_length = length * 12;
+		ListStats::SetLengthData(*metadata, lengths);
+		view.columns[0].statistics = metadata;
+		view.columns[0].distinct_count = optional_idx(1);
+		auto &column = view.relation.columns[0];
+		column.total_domain = column.current_domain = DistinctCount(1, DistinctCountSource::EXACT);
+		column.base_stats = column.list_stats = metadata;
+		column.value_bounds = metadata;
+		auto scope = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), child, view, budget);
+		auto result = provider.GetPlanStatisticsSnapshot(expression, root, {input}, {{scope, 1}});
+		CHECK(result->estimated_rows == 24);
+		CHECK(result->max_cardinality == input->max_cardinality);
+		REQUIRE(result->columns[0].statistics);
+		CHECK(ListStats::TotalListLength(*result->columns[0].statistics) == optional_idx(length * 24));
+		auto output = result->CopyStatistics(budget);
+		auto &projected = output.relation.columns[0];
+		REQUIRE(projected.list_stats);
+		REQUIRE(projected.base_stats);
+		REQUIRE(projected.value_bounds);
+		CHECK(ListStats::TotalListLength(*projected.list_stats) == optional_idx(length * 24));
+		CHECK(ListStats::TotalListLength(*projected.base_stats) == optional_idx(length * 24));
+		CHECK(ListStats::TotalListLength(*projected.value_bounds) == optional_idx(length * 24));
+		CHECK(ListStats::MinListLength(*result->columns[0].statistics) == optional_idx(length));
+		CHECK(ListStats::MaxListLength(*result->columns[0].statistics) == optional_idx(length));
+		CHECK(ListStats::TotalListLength(*scope->columns[0].statistics) == optional_idx(length * 12));
+		CHECK_FALSE(input->columns[0].statistics);
+	}
 	con.Rollback();
 }
