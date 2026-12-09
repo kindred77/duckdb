@@ -172,20 +172,22 @@ inline string EncodeRowGroup(const StorageRowGroupInfo &row_group) {
 	Require(row_group.row_group_id > 0 && row_group.row_group_id != UINT64_MAX && row_group.row_count != UINT64_MAX &&
 	            row_group.delta_rows_per_range > 0,
 	        "Invalid storage row_group coordinates");
-	string output("YHR1\0\2", 6);
+	string output("YHR1\0\3", 6);
 	UInt(output, row_group.row_group_id);
 	UInt(output, row_group.row_count);
 	UInt(output, row_group.delta_rows_per_range, 4);
 	UInt(output, row_group.sealed, 1);
+	UInt(output, row_group.bytes);
 	return output;
 }
 inline StorageRowGroupInfo DecodeRowGroup(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHR1", 2);
+	reader.ReadHeader("YHR1", 3);
 	StorageRowGroupInfo result {reader.Get(8), reader.Get(8), uint32_t(reader.Get(4))};
 	const auto sealed = reader.Get(1);
 	Require(sealed <= 1, "Invalid rowgroup state");
 	result.sealed = sealed != 0;
+	result.bytes = reader.Get(8);
 	reader.End();
 	EncodeRowGroup(result);
 	return result;
@@ -295,7 +297,8 @@ struct DomainCore {
 		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
 		            options.max_record_bytes >= 40 && options.max_record_bytes <= idx_t(INT32_MAX) &&
 		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0 &&
-		            options.rowgroup_max_rows > 0 && options.rowgroup_max_rows < UINT64_MAX,
+		            options.rowgroup_max_rows > 0 && options.rowgroup_max_rows <= UINT32_MAX &&
+		            options.rowgroup_max_bytes > 0 && options.base.max_page_bytes > 0,
 		        "Invalid storage domain resource options");
 		native_resources =
 		    native_options.native_resources ? native_options.native_resources : CreateHostNativeResources(manager);
@@ -306,7 +309,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\5", 6);
+		string identity("YHC1\0\6", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -525,6 +528,14 @@ struct SnapshotCore {
 		result.snapshot = snapshot;
 		return result;
 	}
+	TabletStoragePolicy Policy(TableId table, TabletId tablet) const {
+		rocksdb::PinnableSlice value;
+		const auto status = domain->db->Get(Reads(), domain->db->DefaultColumnFamily(),
+		                                    Key(KeyDomain::TABLET_METADATA, domain->catalog, table, tablet), &value);
+		Require(!status.IsNotFound(), "Required tablet policy is missing");
+		CheckRead(status);
+		return DecodeTabletPolicy(value.ToStringView());
+	}
 	vector<TableId> Tables() const {
 		Reservation scratch(domain->manager, domain->options.max_metadata_bytes);
 		const auto bounds = CatalogDomainRange(KeyDomain::TABLE_METADATA, domain->catalog);
@@ -661,7 +672,7 @@ struct MetadataChanges {
 	bool schema_changed = false;
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
 	std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
-	std::map<std::pair<TableId, TabletId>, BitmapMergePolicy> tablet_policies;
+	std::map<std::pair<TableId, TabletId>, TabletStoragePolicy> tablet_policies;
 	std::map<ObjectId, std::optional<string>> catalog;
 	std::map<string, std::optional<ObjectId>> catalog_names;
 	struct Delta {
@@ -721,6 +732,17 @@ struct MetadataChanges {
 	}
 };
 
+inline TabletStoragePolicy ReadTabletPolicy(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
+                                            TabletId tablet) {
+	if (overlay) {
+		const auto found = overlay->tablet_policies.find({table, tablet});
+		if (found != overlay->tablet_policies.end()) {
+			return found->second;
+		}
+	}
+	return snapshot.Policy(table, tablet);
+}
+
 struct TransactionCore {
 	explicit TransactionCore(shared_ptr<DomainCore> domain)
 	    : snapshot(make_shared_ptr<SnapshotCore>(std::move(domain))) {
@@ -731,6 +753,15 @@ struct TransactionCore {
 	bool IsDropped(TableId table) const {
 		const auto entry = finished.tables.find(table);
 		return entry != finished.tables.end() && !entry->second;
+	}
+	TabletStoragePolicy Policy(TableId table, TabletId tablet, bool include_pending = false) const {
+		if (include_pending) {
+			const auto found = pending.tablet_policies.find({table, tablet});
+			if (found != pending.tablet_policies.end()) {
+				return found->second;
+			}
+		}
+		return ReadTabletPolicy(*snapshot, &finished, table, tablet);
 	}
 	void CheckStatement() const {
 		CheckActive();

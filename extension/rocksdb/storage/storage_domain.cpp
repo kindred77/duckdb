@@ -396,8 +396,13 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 		core.pending.schema_changed = true;
 		for (auto tablet : definition.tablets) {
 			core.pending.tablet_policies.emplace(
-			    std::make_pair(id, tablet), BitmapMergePolicy {core.snapshot->domain->options.bitmap_merge_max_operands,
-			                                                   core.snapshot->domain->options.bitmap_merge_max_bytes});
+			    std::make_pair(id, tablet),
+			    TabletStoragePolicy {uint32_t(core.snapshot->domain->options.rowgroup_max_rows),
+			                         core.snapshot->domain->options.rowgroup_max_bytes,
+			                         core.snapshot->domain->options.base.max_page_bytes,
+			                         core.snapshot->domain->options.bitmap_merge_max_operands,
+			                         core.snapshot->domain->options.bitmap_merge_max_bytes,
+			                         core.snapshot->domain->options.delta_rows_per_range});
 			core.pending.row_groups.emplace(
 			    RowGroupCoordinate {id, tablet, 1},
 			    StorageRowGroupInfo {1, 0, core.snapshot->domain->options.delta_rows_per_range});

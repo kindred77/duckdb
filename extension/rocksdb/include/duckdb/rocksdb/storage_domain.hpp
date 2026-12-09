@@ -19,8 +19,9 @@ struct StorageOptions {
 	idx_t max_metadata_bytes = 4 * 1024 * 1024;
 	idx_t max_record_bytes = 8 * 1024 * 1024;
 	idx_t max_private_base_bytes = 256 * 1024 * 1024;
-	uint32_t delta_rows_per_range = STANDARD_VECTOR_SIZE;
+	uint32_t delta_rows_per_range = 4096;
 	idx_t rowgroup_max_rows = 65536;
+	uint64_t rowgroup_max_bytes = 64ULL * 1024 * 1024;
 	uint32_t id_reservation_size = 1024;
 	// Creation defaults; each tablet retains its persisted merge policy on reopen.
 	uint32_t bitmap_merge_max_operands = 32;
@@ -67,6 +68,7 @@ struct StorageRowGroupInfo {
 	idx_t row_count;
 	uint32_t delta_rows_per_range;
 	bool sealed = false;
+	uint64_t bytes = 0;
 };
 
 struct StorageReadMetrics {

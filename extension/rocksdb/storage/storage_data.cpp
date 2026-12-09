@@ -10,6 +10,17 @@ namespace rocks_storage {
 namespace domain_detail {
 namespace {
 
+uint64_t OriginalPageBytes(const DataChunk &input, const TabletStoragePolicy &policy) {
+	Require(policy.page_max_bytes >= 64, "Original column page header exceeds page limit");
+	uint64_t bytes = 0;
+	for (idx_t column = 0; column < input.ColumnCount(); ++column) {
+		const auto page_bytes =
+		    64 + ColumnPageDecodedSize(input.data[column], 0, input.size(), policy.page_max_bytes - 64);
+		bytes = Add(bytes, page_bytes, UINT64_MAX);
+	}
+	return bytes;
+}
+
 idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
                               std::span<const uint32_t> columns, bool include_targets) {
 	idx_t column_count = columns.size();
@@ -271,6 +282,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 	Require(kind == MutationKind::INSERT || kind == MutationKind::UPDATE || kind == MutationKind::DELETE,
 	        "Invalid storage mutation kind");
 	const auto table = transaction.Table(table_id, true);
+	const auto policy = transaction.Policy(table_id, tablet, true);
 	auto row_group = transaction.RowGroup(table_id, tablet, group_id, true);
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
@@ -479,8 +491,11 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			emit(columns[column], page.View());
 		}
 	}
-	if (kind == MutationKind::INSERT && row_group.row_count >= domain.options.rowgroup_max_rows) {
-		row_group.sealed = true;
+	if (kind == MutationKind::INSERT) {
+		row_group.bytes = Add(row_group.bytes, OriginalPageBytes(input, policy), UINT64_MAX);
+		if (row_group.row_count >= policy.group_max_rows || row_group.bytes >= policy.group_max_bytes) {
+			row_group.sealed = true;
+		}
 	}
 	transaction.pending.row_groups.insert_or_assign({table_id, tablet, row_group.row_group_id}, row_group);
 	transaction.pending.tables.insert_or_assign(table_id, table);
@@ -495,6 +510,12 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	        "Unknown storage tablet");
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(kind == MutationKind::INSERT ? targets.empty() : targets.size() == count, "Invalid mutation targets");
+	const auto policy = transaction.Policy(table, tablet, true);
+	uint64_t page_bytes = 0;
+	if (kind == MutationKind::INSERT && count) {
+		// Original page admission precedes compression and any range/group partitioning.
+		page_bytes = OriginalPageBytes(input, policy);
+	}
 	if (!count) {
 		StageGroupData(transaction, table, tablet, 1, kind, input, columns, targets, storage);
 		return;
@@ -527,13 +548,18 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 				}
 			}
 			auto group = transaction.RowGroup(table, tablet, id, true);
-			if (group.sealed || group.row_count >= domain.options.rowgroup_max_rows) {
+			const bool exceeds_rows = count > policy.group_max_rows || group.row_count > policy.group_max_rows - count;
+			const bool exceeds_bytes =
+			    page_bytes > policy.group_max_bytes || group.bytes > policy.group_max_bytes - page_bytes;
+			if (group.sealed || (group.row_count && (exceeds_rows || exceeds_bytes))) {
+				group.sealed = true;
+				transaction.pending.row_groups.insert_or_assign({table, tablet, id}, group);
 				transaction.Charge(256);
 				id = domain.Allocate(false);
-				group = {id, 0, domain.options.delta_rows_per_range};
+				group = {id, 0, policy.delta_page_rows};
 				transaction.pending.row_groups.emplace(RowGroupCoordinate {table, tablet, id}, group);
 			}
-			length = MinValue(length, domain.options.rowgroup_max_rows - group.row_count);
+			Require(count <= UINT32_MAX - group.row_count, "Original group row capacity exceeded");
 		} else {
 			length = 1;
 			while (length < count - offset && targets[offset + length].location.row_group_id == id) {
