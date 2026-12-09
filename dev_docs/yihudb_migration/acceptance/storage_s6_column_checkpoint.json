@@ -1,0 +1,180 @@
+{
+  "date": "2026-12-09",
+  "status": "S6 column coverage read substrate; maintenance API/GC/resources/recovery incomplete",
+  "base_commit": "796d30ce8b8a69a883865d5e40d6da228b8a0daf",
+  "platform": "Windows native MSVC Release",
+  "source_sha256": {
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "7bf35ce36bb9be6f37491ada74633673e4223ed0a960d3c4862bd32133ad9241",
+    "extension/rocksdb/storage/storage_data.cpp": "bb5980d498222eb93c7c5f5aae681c72d62366f2383d7758377b459e6947cca5",
+    "extension/rocksdb/storage/storage_domain.cpp": "aeff916a8b35ca367d32408ca8c16553bed88082e3698cf0bd8a7fcbd1fc186c",
+    "extension/rocksdb/storage/prepared_batch.hpp": "ccd4b8bf573a2796fcedd06e7e2f4f9af9766b966fee901cdc8c3283a6b4e999",
+    "test/rocksdb/test_delta_transaction.cpp": "a592f5392d5a6d400f8f6f18aabd592643f6cd7f9b7bf45bc8643bf24ec90a70",
+    "test/rocksdb/test_domain_metadata.cpp": "29f27ee6521b75829feb0a4d6c1ae3ab52a36bae90092ae6c86a37599698e61d"
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "cbd87c1b6795170543a8de8daae55a7d19e7e39e155c7b47542d1b05c7a28e9c",
+    "build/yihudb-migration-release/src/duckdb.dll": "e5c7361b7513e2afd372c7ba9472710ce2f3b23f030c41f7ef71b1de82da6f6e",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "1dd98e43518d8903f9d803c1dca2719ef33ee4a99229dfd6de6feb74adc4924d",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "c8d0d409b8fd149cf5706b9e322cadf9a0d5a17edc6a4a11c579034064dad913"
+  },
+  "evidence": {
+    "s6-column-base-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_column_base]"
+      ],
+      "exit_code": 1
+    },
+    "s6-format-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_catalog_format]"
+      ],
+      "exit_code": 1
+    },
+    "s6-column-base-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_column_base]",
+        "[rocks_catalog_format]",
+        "[rocks_zero_projection]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_contracts]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    },
+    "s6-input-watermark-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_column_base]"
+      ],
+      "exit_code": 1
+    },
+    "s6-input-watermark-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_column_base]",
+        "[rocks_catalog_format]"
+      ],
+      "exit_code": 1
+    },
+    "s6-input-watermark-fixture-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_column_base]",
+        "[rocks_catalog_format]"
+      ],
+      "exit_code": 0
+    },
+    "s6-base-tombstone-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_column_base]"
+      ],
+      "exit_code": 1
+    },
+    "s6-base-tombstone-green": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_column_base]",
+        "[rocks_catalog_format]"
+      ],
+      "exit_code": 0
+    },
+    "s6-column-final-merged-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 73.5222441998776
+    },
+    "s6-column-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_column_base]",
+        "[rocks_catalog_format]",
+        "[rocks_zero_projection]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_contracts]",
+        "[rocks_prepare]",
+        "[rocks_wal_fault]",
+        "[rocks_catalog]",
+        "[rocks_readonly]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    }
+  },
+  "limits": [
+    "Internal real-file manifest fixture is not an implemented compaction preparation/publication API.",
+    "No GC, manifest generation fence, maintenance scheduler, debt/backpressure, process crash or S7 performance acceptance.",
+    "Old development catalogs rejected before native open; no compatibility reader or auto migration.",
+    "Snapshot descriptor and Base container version 1 unchanged.",
+    "No sanitizers, Linux, distributed or high-risk operations.",
+    "The first watermark GREEN failed due persistent-directory reuse across Catch sections; retained as failed evidence and corrected with separate paths."
+  ],
+  "final_result": {
+    "passed": 57,
+    "failed": 0,
+    "skipped": 0,
+    "elapsed_seconds_reported": 38,
+    "column_base_sections": 7
+  }
+}

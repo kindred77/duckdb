@@ -158,7 +158,8 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 	for (const auto &entry : core.finished.bases) {
 		charge(256);
 		for (const auto &base : entry.second) {
-			charge(2 * sizeof(BaseEntry) + 256 + base.reference.relative_locator.size());
+			charge(2 * sizeof(BaseEntry) + 256 + base.reference.relative_locator.size() +
+			       base.columns.size() * sizeof(uint32_t) * 2);
 		}
 	}
 	state->overlay_metadata = make_uniq<Reservation>(core.snapshot->domain->manager, bytes);

@@ -66,6 +66,10 @@ PK key为PrimaryKey namespace后接规范EncodedPrimaryKey；其value保存完�
 
 ## 快照、提交与未来扩展
 
+S6列覆盖读取切片（2026-12-09）：catalog.identity为`YHC1`、u16 BE版本2、u64 BE CatalogId；在任何RocksDB打开之前严格校验全部字节。旧Snapshot形式标记及未知标记拒绝，不更新、迁移或清理目录。DB内SnapshotDescriptor与独立Base容器继续使用原v1合同。
+
+manifest使用`YHM1`、u16 BE版本2、u32 BE引用数。每项依次为u32引用编码长度及BaseFileRef v1字节，五个u64（rowset/layout/row_count/first_row/发布commit）、两个u32（statement/piece）、u64覆盖输入commit、u32有效用户列数及递增正u32列ID。生命周期列0隐含；有效用户列集合可为空。解码先验证列字节范围，再构造有界集合，列ID须存在于同快照表结构。覆盖输入commit为0代表普通INSERT Base，使用发布commit及statement/piece排序；正值不得超过发布commit，表示已吸收该输入commit及之前的全部操作。合并文件使用输入commit内最大操作序与Delta比较，NULL生命周期仅在此类文件中表示删除物理槽；普通Base同值为损坏。各列值版本独立于生命周期更新，未覆盖列继续读取其他引用。维护准备/发布、generation fence及物理回收仍在S6实施，不由本读取合同冒称完成。
+
 S4本地catalog名称索引：使用CATALOG namespace完整31字节前缀，随后tag `N`、u64 BE parent对象ID（共40字节固定前缀）及非空、无NUL的折叠名称。parent=0为schema根名称空间，其余为schema对象ID；UINT64_MAX保留。名称逐字节调用原生StringUtil::CharacterToLower，语义与Identifier一致，只折叠ASCII，不改UTF-8字节；原始名称保存在同批对象记录的原生CreateInfo中。value为现有Number编码的正、非保留ObjectId（8字节），对象payload仍在`C + ObjectId`记录；不将名称hash当身份。`N`与`C`、表结构、Delta/manifest和收据经同一WriteBatch发布，沿用schema版本冲突检查和同native snapshot。枚举仅扫描parent范围，与已完成语句overlay有序合并，ID容量受预算限制；不全库加载对象payload。未完成语句公开读取不可见，内部绑定可检查pending集合；SQL DDL负责对象类型、父子结构及DROP依赖策略，低层索引不新增SQL语义。新schema对象复用持久O号段，和CreateTable/Base对象共用发号；rollback允许消耗ID，重开不复用已预留号段。
 
 `SnapshotDescriptor{CatalogId, SchemaVersion, ManifestVersion, CommitVersion}`为可序列化值合同，manifest/commit可为0代表初始空状态；没有进程地址或本地绝对路径。运行时StorageSnapshot另外持RocksDB native snapshot和文件租约，同一次native snapshot读取descriptor/manifest/Delta。描述值不能替代运行时pin，也不能任意重新打开后宣称历史仍在。

@@ -1,11 +1,158 @@
 #include "storage_test_helpers.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 
 #include <chrono>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Column Base replacement preserves values supplied by older files", "[rocks_column_base]") {
+	using namespace duckdb::rocks_storage::domain_detail;
+	uint32_t mode = 0;
+	SECTION("original file order") {
+	}
+	SECTION("newest file visited first") {
+		mode = 1;
+	}
+	SECTION("later Delta wins despite an even later Base publication") {
+		mode = 2;
+	}
+	SECTION("the entire covered input commit is absorbed") {
+		mode = 3;
+	}
+	SECTION("compacted lifecycle tombstones hide deleted slots") {
+		mode = 4;
+	}
+	SECTION("ordinary Base NULL lifecycle is still corruption") {
+		mode = 5;
+	}
+	SECTION("new lifecycle does not inherit values from a compacted tombstone") {
+		mode = 6;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	auto domain = make_shared_ptr<DomainCore>(fs, manager, TestCreatePath("column-base-" + std::to_string(mode)), 1,
+	                                          StorageOptions {}, NativeDeltaOptions {});
+	StorageTableInfo table;
+	table.table_id = 1;
+	table.schema_version = 1;
+	table.definition = Definition();
+	StorageRowsetInfo rowset {1, 1, 2, 2048};
+	MetadataChanges overlay;
+	auto append = [&](ObjectId object, bool partial) {
+		vector<BaseColumnSpec> columns {{0, LogicalType::VARCHAR}};
+		vector<LogicalType> types {LogicalType::VARCHAR};
+		if (!partial) {
+			columns.push_back({1, LogicalType::BIGINT});
+			types.push_back(LogicalType::BIGINT);
+		}
+		columns.push_back({2, LogicalType::BIGINT});
+		types.push_back(LogicalType::BIGINT);
+		DataChunk input;
+		input.Initialize(allocator, types);
+		{
+			auto writer = FlatVector::Writer<string_t>(input.data[0], 2);
+			for (idx_t index = 0; index < 2; ++index) {
+				if (index == 1 && ((partial && (mode == 4 || mode == 6)) || (!partial && mode == 5))) {
+					writer.WriteNull();
+					continue;
+				}
+				string identity;
+				UInt(identity, 7);
+				UInt(identity, index);
+				writer.WriteValue(string_t(identity));
+			}
+		}
+		if (!partial) {
+			auto writer = FlatVector::Writer<int64_t>(input.data[1], 2);
+			writer.WriteValue(11);
+			writer.WriteValue(22);
+		}
+		{
+			auto writer = FlatVector::Writer<int64_t>(input.data.back(), 2);
+			writer.WriteValue(partial ? 100 : 10);
+			writer.WriteNull();
+		}
+		BaseSegmentWriter writer(fs, manager, domain->root, {1, 1, object, 1, 1, 1}, columns);
+		writer.Append(input);
+		auto prepared = writer.Finish();
+		BaseEntry entry {prepared.Reference(), {1, 1, 2}, partial ? 5ULL : 2ULL};
+		entry.columns = partial ? vector<uint32_t> {2} : vector<uint32_t> {1, 2};
+		entry.covered_input_version = partial ? 3 : 0;
+		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+		overlay.bases[{1, 1, 1}].push_back(std::move(entry));
+	};
+	append(101, false);
+	append(102, true);
+	int64_t expected = 100;
+	CommitVersion delta_version = 0;
+	if (mode == 1) {
+		std::reverse(overlay.bases[{1, 1, 1}].begin(), overlay.bases[{1, 1, 1}].end());
+	}
+	if (mode == 2) {
+		delta_version = 4;
+		expected = 200;
+	}
+	if (mode == 3) {
+		delta_version = 3;
+	}
+	const auto file_owners = overlay.bases.at({1, 1, 1});
+	auto manifest = EncodeManifest(file_owners);
+	overlay.bases[{1, 1, 1}] = DecodeManifest(manifest);
+	manifest[5] = 1;
+	REQUIRE_THROWS(DecodeManifest(manifest));
+	rocksdb::WriteBatch batch;
+	if (delta_version) {
+		DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, 1, 2, 0, delta_version, 8, 9};
+		Vector value(LogicalType::BIGINT);
+		FlatVector::Writer<int64_t>(value, 1).WriteValue(200);
+		auto page = EncodeColumnPage(value, 0, 1, allocator, 4096);
+		const std::array<DeltaPosition, 1> positions {{{0, {7, 0}, 10}}};
+		auto record = EncodeDeltaRecord(key, MutationKind::UPDATE, positions, page.View(), {2048, 2}, allocator, 4096);
+		Check(batch.Put(EncodeDeltaKey(key), rocksdb::Slice(record.View().data(), record.View().size())));
+	}
+	if (mode == 6) {
+		const std::array<DeltaPosition, 1> positions {{{1, {8, 1}, 0}}};
+		for (uint32_t column = 0; column <= 2; ++column) {
+			DeltaKey key {{KeyDomain::DELTA, 1, 1, 1}, 1, 1, column, 0, 4, 0, 0};
+			Vector value(LogicalType::BIGINT);
+			FlatVector::Writer<int64_t>(value, 1).WriteValue(column == 1 ? 22 : 900);
+			auto page = EncodeColumnPage(value, 0, 1, allocator, 4096);
+			auto record = EncodeDeltaRecord(key, MutationKind::INSERT, positions,
+			                                column ? std::optional<ColumnPageView>(page.View()) : std::nullopt,
+			                                {2048, 2}, allocator, 4096);
+			Check(batch.Put(EncodeDeltaKey(key), rocksdb::Slice(record.View().data(), record.View().size())));
+		}
+	}
+	Check(batch.Put(Key(KeyDomain::CATALOG, 1), EncodeSnapshot({1, 1, 1, 5})));
+	Check(domain->db->Write(rocksdb::WriteOptions {}, &batch));
+	SnapshotCore snapshot(domain);
+	Reservation metadata(manager, domain->options.max_metadata_bytes);
+	StorageReadBatch output;
+	if (mode == 5) {
+		REQUIRE_THROWS(ReadData(snapshot, &overlay, table, 1, rowset, 0, 2, BOTH, false, output, metadata));
+		REQUIRE(output.data.size() == 0);
+		return;
+	}
+	ReadData(snapshot, &overlay, table, 1, rowset, 0, 2, BOTH, false, output, metadata);
+	REQUIRE(output.data.size() == (mode == 4 ? 1 : 2));
+	auto keys = output.data.data[0].Values<int64_t>();
+	auto values = output.data.data[1].Values<int64_t>();
+	REQUIRE(keys[0].GetValue() == 11);
+	REQUIRE(values[0].GetValue() == expected);
+	if (mode != 4) {
+		REQUIRE(keys[1].GetValue() == 22);
+		if (mode == 6) {
+			REQUIRE(values[1].GetValue() == 900);
+		} else {
+			REQUIRE_FALSE(values[1].IsValid());
+		}
+	}
+}
 
 TEST_CASE("Storage zero column projections scan lifecycle across Base Delta and snapshots", "[rocks_zero_projection]") {
 	for (auto storage : {InsertStorage::DELTA, InsertStorage::BASE}) {

@@ -208,7 +208,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			if (index >= old_count) {
 				batch.AddStamp(false, offset, PublicationField::COMMIT);
 			}
-			offset += 16;
+			offset += 28 + bases[index].columns.size() * 4;
 		}
 	}
 	batch.PutRecord(Key(KeyDomain::CATALOG, domain.catalog), EncodeSnapshot(core.snapshot->descriptor));

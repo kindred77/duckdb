@@ -398,6 +398,11 @@ void StageData(TransactionCore &transaction, TableId table_id, TabletId tablet, 
 		BaseEntry entry {
 		    prepared.Reference(), {1, rowset.layout_epoch, count, first}, 0, transaction.statement_ordinal, piece};
 		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+		transaction.Charge(table.definition.columns.size() * sizeof(uint32_t) * 2);
+		for (const auto &column : table.definition.columns) {
+			entry.columns.push_back(column.column_id);
+		}
+		std::sort(entry.columns.begin(), entry.columns.end());
 		transaction.Charge(Add(EncodeBaseFileRef(entry.reference).size(), 512, domain.options.max_transaction_bytes));
 		transaction.pending.bases[{table_id, tablet, 1}].push_back(std::move(entry));
 	}
@@ -492,8 +497,12 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				continue;
 			}
 			vector<BaseColumnSpec> projection {{0, LogicalType::VARCHAR}};
+			vector<idx_t> projected_columns;
 			for (idx_t column = 0; column < ids.size(); ++column) {
-				projection.push_back({ids[column], types[column]});
+				if (std::binary_search(entry.columns.begin(), entry.columns.end(), ids[column])) {
+					projection.push_back({ids[column], types[column]});
+					projected_columns.push_back(column);
+				}
 			}
 			BaseSegmentReader reader(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
 			                         entry.reference, entry.scope, std::move(projection), options.base);
@@ -501,12 +510,21 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			reader.ReadRange(begin, end - begin, chunk);
 			++metrics.base_ranges;
 			auto identities = chunk.data[0].Values<string_t>();
-			vector<ColumnScatterPosition> positions;
-			const Order order {entry.commit_version ? entry.commit_version : UINT64_MAX - 1, entry.statement_ordinal,
-			                   entry.piece_ordinal, 0};
+			vector<vector<ColumnScatterPosition>> positions(projected_columns.size());
+			const Order order = entry.covered_input_version
+			                        ? Order {entry.covered_input_version, UINT32_MAX, UINT32_MAX, UINT32_MAX}
+			                        : Order {entry.commit_version ? entry.commit_version : UINT64_MAX - 1,
+			                                 entry.statement_ordinal, entry.piece_ordinal, 0};
 			for (idx_t index = 0; index < chunk.size(); ++index) {
 				const auto identity = identities[index];
-				Require(identity.IsValid(), "Base lifecycle cannot be NULL");
+				const auto slot = begin + index - first;
+				if (!identity.IsValid()) {
+					Require(entry.covered_input_version > 0, "Base lifecycle cannot be NULL");
+					if (order > lives[slot].order) {
+						lives[slot] = {false, {}, order};
+					}
+					continue;
+				}
 				const auto bytes = identity.GetValue();
 				Reader input(std::string_view(bytes.GetData(), bytes.GetSize()));
 				RowIncarnation incarnation {input.Get(8), input.Get(8)};
@@ -514,18 +532,21 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 				Require(incarnation.creation_transaction > 0 && incarnation.creation_transaction != UINT64_MAX &&
 				            incarnation.creation_ordinal != UINT64_MAX,
 				        "Invalid Base lifecycle");
-				const auto slot = begin + index - first;
 				if (order > lives[slot].order) {
 					lives[slot] = {true, incarnation, order};
-					positions.push_back({index, slot});
-					for (idx_t column = 0; column < ids.size(); ++column) {
+				}
+				for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
+					const auto column = projected_columns[projected];
+					if (order > value_orders[column][slot]) {
+						positions[projected].push_back({index, slot});
 						value_orders[column][slot] = order;
 						value_lives[column][slot] = incarnation;
 					}
 				}
 			}
-			for (idx_t column = 0; column < ids.size(); ++column) {
-				ScatterStorageColumn(chunk.data[column + 1], positions, staging.data[column]);
+			for (idx_t projected = 0; projected < projected_columns.size(); ++projected) {
+				ScatterStorageColumn(chunk.data[projected + 1], positions[projected],
+				                     staging.data[projected_columns[projected]]);
 			}
 		}
 	};
