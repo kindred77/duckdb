@@ -29,6 +29,84 @@ uint32_t Width(uint8_t type) {
 }
 } // namespace
 
+void WriteOriginalColumnPage(std::span<char> output, uint32_t group, uint32_t column, uint32_t page_ordinal,
+                             const EncodedColumnPage &plain) {
+	const auto size = plain.decoded_length;
+	StorageLogicalType(plain.physical_type);
+	const auto validity = (uint64_t(plain.row_count) + 7) / 8;
+	const auto offsets = plain.physical_type == 4 ? (uint64_t(plain.row_count) + 1) * 4 : 0;
+	Require(output.size() >= 64 && size == output.size() - 64 && plain.compression == 0 && plain.byte_count == size &&
+	            validity + offsets <= size && size <= UINT32_MAX &&
+	            (plain.physical_type == 4 || size - validity == uint64_t(plain.row_count) * Width(plain.physical_type)),
+	        "Invalid original column page output");
+	auto page = output.data();
+	memset(page, 0, 64);
+	PutLE32(page, 0x59485032);
+	detail::StoreStorageUInt<detail::StorageByteOrder::LITTLE>(reinterpret_cast<data_ptr_t>(page + 4),
+	                                                           COLUMN_PAGE_FORMAT_VERSION, 2);
+	PutLE32(page + 8, group);
+	PutLE32(page + 12, column);
+	PutLE32(page + 16, page_ordinal);
+	PutLE32(page + 20, uint32_t(plain.row_count));
+	page[24] = char(plain.physical_type);
+	page[25] = plain.physical_type == 4 ? 1 : 0;
+	PutLE32(page + 28, uint32_t(size - validity - offsets));
+	PutLE32(page + 32, uint32_t(validity));
+	PutLE32(page + 36, uint32_t(offsets));
+	if (size) {
+		memcpy(page + 64, plain.bytes.get(), size);
+	}
+	for (idx_t index = 0; index < validity; ++index) {
+		page[64 + index] = char(~uint8_t(page[64 + index]));
+	}
+	if (plain.row_count % 8) {
+		page[64 + validity - 1] &= char((1U << (plain.row_count % 8)) - 1);
+	}
+}
+
+ColumnPageView ReadOriginalColumnPage(std::string_view bytes, uint32_t group, uint32_t column, uint32_t page_ordinal,
+                                      uint32_t rows, idx_t limit) {
+	Require(bytes.size() >= 64 && bytes.size() <= limit, "Original column page exceeds page_max_bytes");
+	const auto page = bytes.data();
+	const auto page_bytes = bytes.size();
+	const auto type = uint8_t(page[24]);
+	StorageLogicalType(type);
+	Require(GetLE32(page) == 0x59485032 &&
+	            detail::LoadStorageUInt<detail::StorageByteOrder::LITTLE>(reinterpret_cast<const_data_ptr_t>(page + 4),
+	                                                                      2) == COLUMN_PAGE_FORMAT_VERSION &&
+	            GetLE32(page + 8) == group && GetLE32(page + 12) == column && GetLE32(page + 16) == page_ordinal &&
+	            GetLE32(page + 20) == rows,
+	        "Invalid original Delta column page identity");
+	const auto payload = GetLE32(page + 28), validity = GetLE32(page + 32), offsets = GetLE32(page + 36);
+	Require(validity == (uint64_t(rows) + 7) / 8 && uint64_t(64) + validity + offsets + payload == page_bytes &&
+	            (type == 4 ? uint64_t(offsets) == (uint64_t(rows) + 1) * 4
+	                       : offsets == 0 && uint64_t(payload) == uint64_t(rows) * Width(type)),
+	        "Invalid original Delta column dimensions");
+	const auto values = page + 64 + validity + offsets;
+	if (type == 4) {
+		const auto strings = page + 64 + validity;
+		Require(GetLE32(strings) == 0 && GetLE32(strings + uint64_t(rows) * 4) == payload,
+		        "Invalid original Delta string extent");
+		for (idx_t row = 0; row < rows; ++row) {
+			Require(GetLE32(strings + row * 4) <= GetLE32(strings + (row + 1) * 4),
+			        "Invalid original Delta string offsets");
+		}
+	} else if (type == 3) {
+		for (idx_t row = 0; row < rows; ++row) {
+			const bool is_null = (uint8_t(page[64 + row / 8]) >> (row % 8)) & 1;
+			Require(is_null || values[row] == 0 || values[row] == 1, "Invalid original Delta bool value");
+		}
+	}
+	return ColumnPageView {type,
+	                       rows,
+	                       uint16_t(type == 4 ? 2 : 1),
+	                       0,
+	                       std::nullopt,
+	                       page_bytes - 64,
+	                       std::string_view(page + 64, page_bytes - 64),
+	                       true};
+}
+
 std::string_view EncodedDeltaRecord::View() const {
 	return {reinterpret_cast<const char *>(bytes.get()), byte_count};
 }
@@ -77,27 +155,8 @@ EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, std::span<const DeltaP
 	PutLE32(output + 28, range.rows_per_range);
 	memcpy(output + 32, encoded_positions.data(), encoded_positions.size());
 	auto page = output + 32 + encoded_positions.size();
-	PutLE32(page, 0x59485032);
-	detail::StoreStorageUInt<detail::StorageByteOrder::LITTLE>(reinterpret_cast<data_ptr_t>(page + 4),
-	                                                           DELTA_FORMAT_VERSION, 2);
-	PutLE32(page + 8, uint32_t(key.row_group_id));
-	PutLE32(page + 12, range.column_ordinal);
-	PutLE32(page + 16, uint32_t(key.row_range));
-	PutLE32(page + 20, uint32_t(values.size()));
-	page[24] = char(plain.physical_type);
-	page[25] = plain.physical_type == 4 ? 1 : 0;
-	const auto validity = (values.size() + 7) / 8;
-	const auto offsets = plain.physical_type == 4 ? (values.size() + 1) * 4 : 0;
-	PutLE32(page + 28, uint32_t(size - validity - offsets));
-	PutLE32(page + 32, uint32_t(validity));
-	PutLE32(page + 36, uint32_t(offsets));
-	memcpy(page + 64, plain.bytes.get(), size);
-	for (idx_t index = 0; index < validity; ++index) {
-		page[64 + index] = char(~uint8_t(page[64 + index]));
-	}
-	if (values.size() % 8) {
-		page[64 + validity - 1] &= char((1U << (values.size() % 8)) - 1);
-	}
+	WriteOriginalColumnPage({page, page_bytes}, uint32_t(key.row_group_id), range.column_ordinal,
+	                        uint32_t(key.row_range), plain);
 	return result;
 }
 DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, DeltaRangeContext range, idx_t limit) {
@@ -121,43 +180,8 @@ DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, D
 	DeltaRecordView result;
 	result.count = uint32_t(positions.value().cardinality());
 	result.positions = std::move(positions.value());
-	const auto page = data + 32 + position_bytes;
-	const auto type = uint8_t(page[24]);
-	StorageLogicalType(type);
-	Require(GetLE32(page) == 0x59485032 &&
-	            detail::LoadStorageUInt<detail::StorageByteOrder::LITTLE>(reinterpret_cast<const_data_ptr_t>(page + 4),
-	                                                                      2) == DELTA_FORMAT_VERSION &&
-	            GetLE32(page + 8) == key.row_group_id && GetLE32(page + 12) == range.column_ordinal &&
-	            GetLE32(page + 16) == key.row_range && GetLE32(page + 20) == result.count,
-	        "Invalid original Delta column page identity");
-	const auto payload = GetLE32(page + 28), validity = GetLE32(page + 32), offsets = GetLE32(page + 36);
-	Require(validity == (uint64_t(result.count) + 7) / 8 && uint64_t(64) + validity + offsets + payload == page_bytes &&
-	            (type == 4 ? uint64_t(offsets) == (uint64_t(result.count) + 1) * 4
-	                       : offsets == 0 && uint64_t(payload) == uint64_t(result.count) * Width(type)),
-	        "Invalid original Delta column dimensions");
-	const auto values = page + 64 + validity + offsets;
-	if (type == 4) {
-		const auto strings = page + 64 + validity;
-		Require(GetLE32(strings) == 0 && GetLE32(strings + uint64_t(result.count) * 4) == payload,
-		        "Invalid original Delta string extent");
-		for (idx_t row = 0; row < result.count; ++row) {
-			Require(GetLE32(strings + row * 4) <= GetLE32(strings + (row + 1) * 4),
-			        "Invalid original Delta string offsets");
-		}
-	} else if (type == 3) {
-		for (idx_t row = 0; row < result.count; ++row) {
-			const bool is_null = (uint8_t(page[64 + row / 8]) >> (row % 8)) & 1;
-			Require(is_null || values[row] == 0 || values[row] == 1, "Invalid original Delta bool value");
-		}
-	}
-	result.values = ColumnPageView {type,
-	                                result.count,
-	                                uint16_t(type == 4 ? 2 : 1),
-	                                0,
-	                                std::nullopt,
-	                                page_bytes - 64,
-	                                std::string_view(page + 64, page_bytes - 64),
-	                                true};
+	result.values = ReadOriginalColumnPage(bytes.substr(32 + position_bytes, page_bytes), uint32_t(key.row_group_id),
+	                                       range.column_ordinal, uint32_t(key.row_range), result.count, limit);
 	return result;
 }
 } // namespace rocks_storage

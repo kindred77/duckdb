@@ -1,3 +1,4 @@
+#include "duckdb/rocksdb/scan_read_metrics.hpp"
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -502,21 +503,32 @@ struct BaseSegmentReader::State {
 		}
 	}
 
-	Vector ReadPage(const Page &page, const LogicalType &type, BaseReadMetrics &sample) {
+	Vector ReadPage(const Page &page, const LogicalType &type, BaseReadMetrics &sample,
+	                optional_ptr<ScanReadMetrics> scan_metrics) {
 		if (retained_owner) {
 			const auto found = decoded_pages.find(page.offset);
 			if (found != decoded_pages.end()) {
 				return Vector::Ref(found->second);
 			}
 		}
+		if (scan_metrics) {
+			++scan_metrics->base_gets;
+		}
 		auto payload = allocator.Allocate(page.stored_length);
 		ReadBase(fs, *file, payload.get(), page.stored_length, page.offset, options);
+		if (scan_metrics) {
+			scan_metrics->base_bytes += page.stored_length;
+		}
 		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
 		Require(Digest(bytes) == page.digest, "Base page checksum mismatch");
 		Vector decoded(type, nullptr);
 		DecodeColumnPage({StoragePhysicalType(type), page.row_count, page.encoding, page.compression, page.null_count,
 		                  page.decoded_length, bytes},
 		                 allocator, decoded, options.max_page_bytes);
+		if (scan_metrics) {
+			++scan_metrics->base_pages_decoded;
+			scan_metrics->base_rows_decoded += page.row_count;
+		}
 		sample.payload_bytes = Add(sample.payload_bytes, page.stored_length);
 		sample.pages_decoded = Add(sample.pages_decoded, 1);
 		if (retained_owner) {
@@ -563,7 +575,8 @@ void BaseSegmentReader::RetainDecodedPages(std::shared_ptr<const void> owner) {
 	state->retained_owner = std::move(owner);
 }
 
-void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
+void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
+                                  optional_ptr<ScanReadMetrics> scan_metrics) {
 	auto &s = *state;
 	const auto row_end = Add(s.scope.first_row, s.scope.row_count, UINT64_MAX - 1);
 	Require(first >= s.scope.first_row && first <= row_end && count <= row_end - first &&
@@ -588,7 +601,7 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
 			if (begin >= end) {
 				continue;
 			}
-			auto decoded = s.ReadPage(page, types[col], metrics);
+			auto decoded = s.ReadPage(page, types[col], metrics, scan_metrics);
 			Vector slice(decoded, begin - page.first_row, end - page.first_row);
 			staging.data[col].Append(slice, end - begin);
 		}
@@ -602,7 +615,8 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output) {
 	s.metrics = metrics;
 }
 
-void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &output) {
+void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &output,
+                                     optional_ptr<ScanReadMetrics> scan_metrics) {
 	auto &s = *state;
 	Require(rows.size() <= s.options.max_read_rows, "Base selection exceeds its row budget");
 	const auto end = Add(s.scope.first_row, s.scope.row_count);
@@ -632,7 +646,7 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 			selected[idx_t(page - pages.begin())].push_back({rows[probe] - page->first_row, probe});
 		}
 		for (const auto &entry : selected) {
-			auto decoded = s.ReadPage(pages[entry.first], types[column], metrics);
+			auto decoded = s.ReadPage(pages[entry.first], types[column], metrics, scan_metrics);
 			ScatterStorageColumn(decoded, entry.second, staging.data[column]);
 		}
 	}

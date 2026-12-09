@@ -1,3 +1,4 @@
+#include "duckdb/rocksdb/scan_read_metrics.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -243,12 +244,13 @@ TEST_CASE("Base projection skips other column payloads and failed late columns p
 	SECTION("selected") {
 		selected = true;
 	}
+	optional_ptr<ScanReadMetrics> scan_metrics;
 	auto read = [&](BaseSegmentReader &reader) {
 		const std::array<uint32_t, 3> probes {0, 1, 2};
 		if (selected) {
-			reader.ReadSelected(probes, output);
+			reader.ReadSelected(probes, output, scan_metrics);
 		} else {
-			reader.ReadRange(0, 3, output);
+			reader.ReadRange(0, 3, output, scan_metrics);
 		}
 	};
 	BaseSegmentReader projected(fs, manager, root, prepared.Reference(), {7, 3}, {{1, LogicalType::BIGINT}}, options);
@@ -256,7 +258,13 @@ TEST_CASE("Base projection skips other column payloads and failed late columns p
 	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
 	BaseSegmentReader all(fs, manager, root, prepared.Reference(), {7, 3}, Columns(), options);
 	const auto metrics = all.Metrics();
+	ScanReadMetrics failed_work;
+	scan_metrics = &failed_work;
 	REQUIRE_THROWS(read(all));
+	REQUIRE(failed_work.base_gets == 4);
+	REQUIRE(failed_work.base_pages_decoded == 3);
+	REQUIRE(failed_work.base_rows_decoded == 9);
+	REQUIRE(failed_work.base_bytes > 0);
 	REQUIRE(output.ColumnCount() == 1);
 	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
 	REQUIRE(all.Metrics().payload_bytes == metrics.payload_bytes);

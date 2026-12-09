@@ -1,0 +1,282 @@
+{
+  "date": "2026-12-10",
+  "scope": "Restore the original shared 64-byte YHP2 format-6 column-page envelope needed by synopsis, and route existing Delta records through the same implementation. Synopsis integration remains pending.",
+  "base_head": "e85a877f081e32dc1eca003177087a838f90057a",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/column_page_codec.hpp": "0f509bd37e4a2e0024db139eb2c09f10b6561b081ac8e7c0d1b526a05239ea72",
+    "extension/rocksdb/include/duckdb/rocksdb/delta_store.hpp": "9fb3cd92e0b24be78018d52e17fd483d55cb3919840f86ab7b8bf8a77f179ea8",
+    "extension/rocksdb/storage/delta_store.cpp": "92dd4c9f283b8f24c2fb62f31a749a7036e2681baa9541e5a5ae15662ca16261",
+    "test/rocksdb/test_delta_records.cpp": "7c4eee0bd4dbbbd1fed893e908c2e8bab4467166e2496f903c9479c8b2e84d67"
+  },
+  "original_sources": {
+    "storage/src/column_page_codec.h": {
+      "git_blob_sha256": "ff0186679f2d28475dc270fca9c6003423444207b84c884dfabd63f3708dc6a2",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_codec.cpp": {
+      "git_blob_sha256": "89d9b7cd4383c8140bbb699ddc1abb2bb90672da39f8c9de8b1ca2f2a7cf9789",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_synopsis.h": {
+      "git_blob_sha256": "cbb6d3a3d76fa3cea8a12f4357cb643e051d39f45965fc420b6d513eb0d92194",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_synopsis.cpp": {
+      "git_blob_sha256": "a6d12208f49f79a7528aaa8c98323cb2161f9cc59538938cfe4f90f31b34db5a",
+      "working_tree_matches_head_after_line_end_normalization": true
+    }
+  },
+  "mapping": [
+    "Original column_page_codec.cpp envelope identity, row count, NULL bitmap, physical type, string offsets and fixed widths -> shared WriteOriginalColumnPage/ReadOriginalColumnPage",
+    "Original column_page_synopsis.cpp extrema use the same column-page codec, including zero extrema and Group sentinel UINT32_MAX; no fake Delta positions are required",
+    "Existing Delta position envelope and format-6 golden remain unchanged; embedded page writer/reader bodies are removed",
+    "Native EncodeColumnPage/DecodeColumnPage continue to own value encoding and validation; shared read view borrows source bytes"
+  ],
+  "tests": {
+    "c4-synopsis-page-api-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_column_page]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "def33b78e459f4afc18c892234e96c6837f31aba8455328671c17eaca255ab5f"
+    },
+    "c4-synopsis-page-initial": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_column_page]",
+        "[rocks_original_delta_positions]",
+        "[rocks_original_delta_format]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "08e8f6d5d0a3bbc7387b0d450a6b1669921545148317a5d34452d2123df55dcf"
+    },
+    "c4-synopsis-page-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_column_page]",
+        "[rocks_original_delta_page]",
+        "[rocks_original_delta_positions]",
+        "[rocks_position_migration]",
+        "[rocks_chunk]",
+        "[rocks_scan_metrics]",
+        "[rocks_scan_metrics_failure]",
+        "[rocks_scan_metrics_cache]",
+        "[rocks_scan_metrics_visibility]",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_unselected_delta]",
+        "[rocks_scan_late_budget]",
+        "[rocks_scan_late_private]",
+        "[rocks_scan_late_pages]",
+        "[rocks_scan_cursor_late]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_lookup_columns]",
+        "[rocks_lookup_columns_large]",
+        "[rocks_delta_partial]",
+        "[rocks_delta_read_resources]",
+        "[rocks_original_maintenance]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/predicates.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "e24fed28b47573b3b1c76f944ddf943fb4e43055f9625c88e39ab5aa70f05650"
+    },
+    "c4-synopsis-page-header-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_column_page]",
+        "[rocks_original_delta_page]",
+        "[rocks_original_delta_positions]",
+        "[rocks_scan_metrics_failure]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "18bb48562551375faa4af485047fcc7e5bfa3433940048c1f2bcf793d3198825"
+    }
+  },
+  "builds": {
+    "c4-synopsis-page-final-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 14.05713430000469
+      },
+      "native_log_sha256": "4e350074925ca83713173d78de90ed8f120174d287b150fabdef0dde9cf5cb21"
+    },
+    "c4-synopsis-page-header-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 14.04846590012312
+      },
+      "native_log_sha256": "4e350074925ca83713173d78de90ed8f120174d287b150fabdef0dde9cf5cb21"
+    },
+    "c4-synopsis-page-native-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 56.32124230009504
+      },
+      "native_log_sha256": "fa899edde4254fe30dbbed0a56187db0fb3c34b46b952783fadf11a6cd7cca7d"
+    },
+    "c4-synopsis-page-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 13.233211199985817
+      },
+      "native_log_sha256": "babca1963097c89befb8291b3b2fa689d9016869f49fff95a020d9eb99af9490"
+    }
+  },
+  "dependencies": {
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/delta_store.cpp.obj": {
+      "column_page_codec_hpp_present": true,
+      "deps_sha256": "2a047c9621240dec2a17c9b5ac61ebb18679e754f96910b51ee4e91f3bf89528",
+      "object_sha256": "3074989a83b8f2d917c542e165fa05e83966b6815563d79b74dfa22dded81264",
+      "mtime_utc": "2026-12-09T22:10:49.145459+00:00"
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_data.cpp.obj": {
+      "column_page_codec_hpp_present": true,
+      "deps_sha256": "2cde8904e3418989b242fbb7666e01f5a1dd573807622e66212b85842d33efd8",
+      "object_sha256": "44f3a43477edbdd1ea721c6d1a898479e948f3f741e6a2d63956bb1870c2f50d",
+      "mtime_utc": "2026-12-09T22:07:43.630729+00:00"
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "column_page_codec_hpp_present": true,
+      "deps_sha256": "7694a2b1b9267f69383b0b7fcfe9ab394d40dcb9e0d25614e821cc60fac8dc90",
+      "object_sha256": "bbd8f814eb26cb4c9551ed1beee93d475cd42dd1ac006e1a3d9c6c7d1f33c3d5",
+      "mtime_utc": "2026-12-09T22:07:42.875413+00:00"
+    }
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "23eae5bb6d155c76d76e180251dd0b4557f11d6c00a7b264b6f429a42b340984",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "62c9b5f1ad4116bbb75ff21bddabca72f5eaf60827bc0125bafce07bd9876c55",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "0e8a089434ae6cb8eb6fa3ff1219170775162e815cdb38e5c13f8bb648266100"
+  },
+  "final_adjustment": "After 47-pass adjacent run, changed shared writer zeroing from entire output to its 64-byte header to avoid an added payload traversal, and initialized the golden test buffer with nonzero bytes. Final 8-pass controls verify this source stage; do not sum the overlapping stages.",
+  "cleanup": "Deleted temporary __has_include/FAIL probe after real runtime RED and removed duplicate embedded Delta codec bodies. No new test harness, disk encoding or persistent version.",
+  "pending": [
+    "Full frozen ColumnSynopsis coverage/bounds/Union/checksum envelope and proofs",
+    "Transactional INSERT summaries, UPDATE dirty page/group rules, maintenance rebuild and retirement",
+    "allow_pruning Group/Page probes, proof controls, fail-closed required metadata and exact Native residual filtering",
+    "SQL profiler/captured predicate identity/scanning mode cost, SnapshotCore/tasks and remaining C1-C8 audit"
+  ],
+  "limitations": "Windows native scoped correctness checkpoint, not synopsis pruning completion, full-domain/performance/Linux/sanitizer/distributed acceptance.",
+  "results": {
+    "api_red": {
+      "passed": 0,
+      "failed": 1,
+      "skipped": 0,
+      "reason": "Missing shared envelope runtime contract"
+    },
+    "initial": {
+      "passed": 3,
+      "skipped": 0,
+      "stage": "Initial implementation; exact selectors preserved in command"
+    },
+    "adjacent": {
+      "passed": 47,
+      "skipped": 0,
+      "seconds": 7,
+      "stage": "Before final header-only zeroing adjustment"
+    },
+    "header_controls": {
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 1,
+      "stage": "Final source, nonzero golden buffer and Delta malformed/positions/failure counters"
+    }
+  }
+}

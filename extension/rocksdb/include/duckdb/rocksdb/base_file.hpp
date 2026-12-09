@@ -82,13 +82,17 @@ private:
 	unique_ptr<State> state;
 };
 
+struct ScanReadMetrics;
+
 class BaseSegmentReader {
 public:
 	BaseSegmentReader(FileSystem &fs, BufferManager &manager, string catalog_root, BaseFileRef reference,
 	                  BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options = {});
 	~BaseSegmentReader();
-	void ReadRange(idx_t first_row, idx_t count, DataChunk &output);
-	void ReadSelected(std::span<const uint32_t> row_ordinals, DataChunk &output);
+	void ReadRange(idx_t first_row, idx_t count, DataChunk &output,
+	               optional_ptr<ScanReadMetrics> scan_metrics = nullptr);
+	void ReadSelected(std::span<const uint32_t> row_ordinals, DataChunk &output,
+	                  optional_ptr<ScanReadMetrics> scan_metrics = nullptr);
 	// Retain validated physical sources within an already admitted logical-page workspace.
 	void RetainDecodedPages(std::shared_ptr<const void> owner);
 	idx_t RowCount() const;

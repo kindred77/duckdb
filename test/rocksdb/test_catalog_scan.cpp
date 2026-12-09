@@ -13,6 +13,7 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -1124,4 +1125,73 @@ TEST_CASE("Rocks pruned scans keep SQL values across empty batches Delta deletes
 	Execute(connection, "ROLLBACK");
 	auto rows = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE value=10000");
 	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+}
+
+TEST_CASE("Rocks Full compiles complete original predicates before slicing SQL batches", "[rocks_scan_predicate_sql]") {
+	bool null_test = false;
+	SECTION("typed AND") {
+	}
+	SECTION("collation does not change NULL tests") {
+		null_test = true;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " +
+	                        SQLString::ToString(
+	                            TestCreatePath(null_test ? "full-null-predicate-batches" : "full-predicate-batches")) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, null_test ? "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value VARCHAR COLLATE nocase)"
+	                              : "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection,
+	        null_test
+	            ? "INSERT INTO rocks.main.t SELECT i, CASE WHEN i%2=0 THEN NULL ELSE 'MiXeD' END FROM range(1,13) t(i)"
+	            : "INSERT INTO rocks.main.t SELECT i, CASE WHEN i%2=0 THEN i ELSE 0 END FROM range(1,13) t(i)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	const auto table = *storage.CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> bind;
+	auto function = entry->GetScanFunction(*connection.context, bind);
+	TableFilterSet filters;
+	if (null_test) {
+		auto column = make_uniq<BoundReferenceExpression>(entry->GetColumns().GetColumn(PhysicalIndex(1)).Type(), 0ULL);
+		filters.PushFilter(ProjectionIndex(1), make_uniq<ExpressionFilter>(ExpressionFilter::CreateNullCheckExpression(
+		                                           std::move(column), ExpressionType::OPERATOR_IS_NULL)));
+	} else {
+		filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+		                                           ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(2)));
+		filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+		                                           ExpressionType::COMPARE_LESSTHANOREQUALTO, Value::BIGINT(10)));
+	}
+	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {0}, &filters);
+	auto state = function.init_global(*connection.context, initialize);
+	TableFunctionInput input(bind.get(), nullptr, state.get());
+	DataChunk output;
+	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), {LogicalType::BIGINT}, 3);
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == 3);
+	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == (null_test ? 2 : 4));
+	REQUIRE(output.GetValue(0, 1).GetValue<int64_t>() == (null_test ? 4 : 6));
+	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == (null_test ? 6 : 8));
+	output.Reset();
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == (null_test ? 3 : 1));
+	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == (null_test ? 8 : 10));
+	if (null_test) {
+		REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 12);
+	}
+	output.Reset();
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == 0);
+	state.reset();
+	bind.reset();
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
 }

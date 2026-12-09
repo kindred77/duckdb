@@ -1,0 +1,53 @@
+# name: test/sql/rocksdb/predicates.test
+# description: Original precise scan predicates through CBO materialized CTE and prepared reuse
+# group: [rocks_catalog]
+
+require rocksdb
+
+statement ok
+ATTACH '__TEST_DIR__/rocks_predicate_sql' AS rocks (TYPE rocksdb)
+
+statement ok
+CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)
+
+statement ok
+INSERT INTO rocks.main.t SELECT i, CASE WHEN i%2=0 THEN i ELSE 0 END FROM range(1,13) t(i)
+
+statement ok
+SET debug_enable_cbo=true
+
+query II
+WITH matched AS MATERIALIZED (SELECT id, value FROM rocks.main.t WHERE value > 2 AND value <= 10) SELECT count(*), sum(id) FROM matched
+----
+4
+28
+
+statement ok
+PREPARE matched_rows AS WITH matched AS MATERIALIZED (SELECT id, value FROM rocks.main.t WHERE value > 2 AND value <= 10) SELECT count(*), sum(id) FROM matched
+
+query II
+EXECUTE matched_rows
+----
+4
+28
+
+statement ok
+UPDATE rocks.main.t SET value=0 WHERE id=4
+
+query II
+EXECUTE matched_rows
+----
+3
+24
+
+query II
+EXECUTE matched_rows
+----
+3
+24
+
+statement ok
+DEALLOCATE matched_rows
+
+statement ok
+DETACH rocks

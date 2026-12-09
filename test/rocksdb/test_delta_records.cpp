@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/rocksdb/column_page_codec.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -245,4 +246,74 @@ TEST_CASE("Storage bounded byte primitives preserve endian goldens and reject in
 	REQUIRE_NOTHROW(reader.End());
 	REQUIRE_THROWS_AS(reader.Get(1), std::invalid_argument);
 	REQUIRE_THROWS_AS(AppendStorageUInt<StorageByteOrder::BIG>(encoded, 256, 1), std::invalid_argument);
+}
+
+TEST_CASE("Original column-page envelope supports bounded synopsis extrema and empty pages",
+          "[rocks_original_column_page]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	Vector values(LogicalType::BIGINT);
+	FlatVector::Writer<int64_t>(values, 1).WriteValue(17);
+	auto plain = EncodeColumnPage(values, 0, 1, allocator, 1024, false);
+	string bytes(73, '\x7f');
+	WriteOriginalColumnPage({bytes.data(), bytes.size()}, 7, 3, UINT32_MAX, plain);
+	std::array<uint8_t, 73> expected {};
+	expected[0] = 0x32;
+	expected[1] = 0x50;
+	expected[2] = 0x48;
+	expected[3] = 0x59;
+	expected[4] = 6;
+	expected[8] = 7;
+	expected[12] = 3;
+	for (idx_t i = 16; i < 20; ++i) {
+		expected[i] = 0xff;
+	}
+	expected[20] = 1;
+	expected[24] = 1;
+	expected[28] = 8;
+	expected[32] = 1;
+	expected[65] = 17;
+	REQUIRE(bytes == string(reinterpret_cast<const char *>(expected.data()), expected.size()));
+	auto page = ReadOriginalColumnPage(bytes, 7, 3, UINT32_MAX, 1, 73);
+	Vector decoded(LogicalType::BIGINT);
+	DecodeColumnPage(page, allocator, decoded, 73);
+	REQUIRE(decoded.Values<int64_t>()[0].GetValue() == 17);
+	REQUIRE_THROWS(ReadOriginalColumnPage(bytes, 7, 3, UINT32_MAX, 1, 72));
+	REQUIRE_THROWS(ReadOriginalColumnPage(bytes, 7, 3, UINT32_MAX, 2, 73));
+	REQUIRE_THROWS(ReadOriginalColumnPage(bytes, 7, 2, UINT32_MAX, 1, 73));
+	plain.row_count = UINT32_MAX;
+	REQUIRE_THROWS(WriteOriginalColumnPage({bytes.data(), bytes.size()}, 7, 3, UINT32_MAX, plain));
+	for (const auto &type : {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN, LogicalType::VARCHAR}) {
+		Vector empty(type, 1);
+		FlatVector::SetSize(empty, 0);
+		auto raw = EncodeColumnPage(empty, 0, 0, allocator, 1024, false);
+		string encoded(64 + raw.decoded_length, '\0');
+		WriteOriginalColumnPage({encoded.data(), encoded.size()}, 7, 3, UINT32_MAX, raw);
+		REQUIRE(encoded.size() == (type == LogicalType::VARCHAR ? 68 : 64));
+		auto view = ReadOriginalColumnPage(encoded, 7, 3, UINT32_MAX, 0, 1024);
+		Vector result(type);
+		DecodeColumnPage(view, allocator, result, 1024);
+		REQUIRE(result.size() == 0);
+		REQUIRE(result.GetType() == type);
+	}
+	Vector strings(LogicalType::VARCHAR);
+	{
+		auto writer = FlatVector::Writer<string_t>(strings, 3);
+		writer.WriteValue(string("a\0b", 3));
+		writer.WriteNull();
+		writer.WriteValue(string("\xc3\xa9", 2));
+	}
+	auto raw = EncodeColumnPage(strings, 0, 3, allocator, 1024, false);
+	string text(64 + raw.decoded_length, '\0');
+	WriteOriginalColumnPage({text.data(), text.size()}, 7, 3, 0, raw);
+	REQUIRE(uint8_t(text[64]) == 2);
+	auto view = ReadOriginalColumnPage(text, 7, 3, 0, 3, 1024);
+	Vector result(LogicalType::VARCHAR);
+	DecodeColumnPage(view, allocator, result, 1024);
+	auto cells = result.Values<string_t>();
+	REQUIRE(cells[0].GetValue().GetString() == string("a\0b", 3));
+	REQUIRE_FALSE(cells[1].IsValid());
+	REQUIRE(cells[2].GetValue().GetString() == string("\xc3\xa9", 2));
+	text[36] = 0;
+	REQUIRE_THROWS(ReadOriginalColumnPage(text, 7, 3, 0, 3, 1024));
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/rocksdb/scan_read_metrics.hpp"
+
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/compaction.hpp"
 #include "duckdb/rocksdb/delta_store.hpp"
@@ -148,11 +150,28 @@ public:
 	StorageReadMetrics metrics;
 };
 
+enum class PredicateOperator : uint8_t {
+	EQUAL = 1,
+	LESS = 2,
+	LESS_OR_EQUAL = 3,
+	GREATER = 4,
+	GREATER_OR_EQUAL = 5,
+	IS_NULL = 6,
+	IS_NOT_NULL = 7
+};
+struct ColumnPredicate {
+	uint32_t column_id = 0;
+	PredicateOperator operation = PredicateOperator::EQUAL;
+	std::optional<Value> value;
+};
+
 struct ScanReadPlan {
 	vector<uint32_t> output_columns;
 	vector<uint32_t> early_columns;
 	uint32_t batch_rows = 4096;
 	bool project_all_when_empty = true;
+	vector<ColumnPredicate> predicates;
+	bool collect_metrics = false;
 };
 struct ScanPageToken {
 	std::array<std::byte, 16> authority {};
@@ -173,6 +192,7 @@ public:
 	std::optional<ScanCandidateBatch> NextCandidates();
 	StorageReadBatch ReadSelected(const ScanPageToken &, std::span<const uint32_t> selection);
 	const vector<uint32_t> &projection() const;
+	const ScanReadMetrics *metrics() const;
 
 private:
 	friend class StorageSnapshot;
