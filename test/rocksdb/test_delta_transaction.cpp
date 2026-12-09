@@ -250,6 +250,199 @@ TEST_CASE("Update page admission follows target ranges rather than the entire in
 	}
 }
 
+TEST_CASE("Later Delta ranges persist absolute ordinals across updates snapshots and reopen",
+          "[rocks_original_delta_positions]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("absolute-delta-consumer");
+	StorageOptions options;
+	options.delta_rows_per_range = 2;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		auto before = domain.CaptureSnapshot();
+		const auto target = *before->Lookup(table, 1, EncodePrimaryKey(int64_t(5)));
+		REQUIRE(target.location.ordinal == 4);
+		auto update = domain.Begin();
+		update->BeginStatement();
+		DataChunk changed;
+		Rows(changed, manager.GetBufferAllocator(), {{5, 99}});
+		update->Stage(table, 1, MutationKind::UPDATE, changed, BOTH, std::span<const RowTarget>(&target, 1));
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+		REQUIRE(before->Read(table, 1, 1, 4, 1, VALUE_ONLY).data.data[0].Values<int64_t>()[0].GetValue() == 50);
+	}
+	{
+		StorageDomain reopened(fs, manager, root, 1);
+		auto snapshot = reopened.CaptureSnapshot();
+		REQUIRE(snapshot->RowGroup(table, 1).delta_rows_per_range == 2);
+		REQUIRE(snapshot->Read(table, 1, 1, 4, 1, VALUE_ONLY).data.data[0].Values<int64_t>()[0].GetValue() == 99);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto bounds = DeltaRange({KeyDomain::DELTA, 1, table, 1}, 1, 2, 2);
+	auto iterator = core->NewIterator(migration::ForegroundReadOptions());
+	idx_t records = 0;
+	for (iterator->Seek(bounds.lower); iterator->Valid() && iterator->key().ToStringView() < bounds.upper;
+	     iterator->Next()) {
+		const auto bytes = iterator->value().ToStringView();
+		const auto size = detail::LoadStorageUInt<detail::StorageByteOrder::BIG>(
+		    reinterpret_cast<const uint8_t *>(bytes.data()) + 12, 4);
+		auto positions = migration::DecodePositionSet(bytes.substr(40, size), 5);
+		REQUIRE(positions.ok());
+		REQUIRE(positions.value().cardinality() == 1);
+		REQUIRE(positions.value().contains(4));
+		++records;
+	}
+	REQUIRE(iterator->status().ok());
+	REQUIRE(records == 2);
+}
+
+TEST_CASE("Append persists the original canonical column page directory", "[rocks_original_group_directory]") {
+	using namespace domain_detail;
+	InsertStorage storage = InsertStorage::DELTA;
+	SECTION("Delta") {
+	}
+	SECTION("Base") {
+		storage = InsertStorage::BASE;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-group-directory");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk first;
+		Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, first, BOTH, {}, storage);
+		DataChunk next;
+		Rows(next, manager.GetBufferAllocator(), {{3, 30}});
+		insert->Stage(table, 1, MutationKind::INSERT, next, BOTH, {}, storage);
+		insert->FinishStatement();
+		StorageSnapshot view(*insert);
+		REQUIRE(view.RowGroup(table, 1).page_set_count == 2);
+		REQUIRE(view.RowGroup(table, 1).pages.size() == 4);
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto bytes = core->GetRequired(migration::ForegroundReadOptions(), RowGroupKey(1, table, 1, 1));
+	// Original descriptor: 40-byte header, two page sets with two 20-byte entries each.
+	REQUIRE(bytes.size() == 120);
+	REQUIRE(migration::codec::GetLE32(bytes.data()) == 0x59484731);
+	REQUIRE(migration::codec::GetLE32(bytes.data() + 4) == 6);
+	REQUIRE(migration::codec::GetLE32(bytes.data() + 8) == 1);
+	REQUIRE(migration::codec::GetLE32(bytes.data() + 12) == 3);
+	REQUIRE(migration::codec::GetLE32(bytes.data() + 16) == 2);
+	REQUIRE(migration::codec::GetLE64(bytes.data() + 24) == 308);
+	REQUIRE(migration::codec::GetLE32(bytes.data() + 32) == 4);
+	for (uint32_t index = 0; index < 4; ++index) {
+		const auto entry = bytes.data() + 40 + index * 20;
+		REQUIRE(migration::codec::GetLE32(entry) == index % 2);
+		REQUIRE(migration::codec::GetLE32(entry + 4) == index / 2);
+		REQUIRE(migration::codec::GetLE32(entry + 8) == (index < 2 ? 0 : 2));
+		REQUIRE(migration::codec::GetLE32(entry + 12) == (index < 2 ? 2 : 1));
+		REQUIRE(migration::codec::GetLE32(entry + 16) == (index < 2 ? 81 : 73));
+	}
+	SnapshotCore snapshot(core);
+	const auto group = snapshot.RowGroup(table, 1, 1);
+	REQUIRE(group.page_set_count == 2);
+	REQUIRE(group.pages.size() == 4);
+	REQUIRE(group.bytes == 308);
+}
+
+TEST_CASE("Snapshots reject corrupt original group directories and admit their memory before decoding",
+          "[rocks_original_group_directory]") {
+	using namespace domain_detail;
+	using migration::codec::PutLE32;
+	using migration::codec::PutLE64;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-directory-corruption");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	StorageOptions options;
+	bool budget = false;
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	const auto key = RowGroupKey(1, table, 1, 1);
+	auto bytes = core->GetRequired(migration::ForegroundReadOptions(), key);
+	SECTION("truncated directory") {
+		bytes.pop_back();
+	}
+	SECTION("oversized entry count") {
+		PutLE32(bytes.data() + 32, UINT32_MAX);
+	}
+	SECTION("noncanonical page order") {
+		PutLE32(bytes.data() + 44, 1);
+	}
+	SECTION("wrong group identity") {
+		PutLE32(bytes.data() + 8, 2);
+	}
+	SECTION("column page alignment") {
+		PutLE32(bytes.data() + 60 + 8, 1);
+		PutLE32(bytes.data() + 60 + 12, 1);
+	}
+	SECTION("group byte total") {
+		PutLE64(bytes.data() + 24, 1);
+	}
+	SECTION("group row continuity") {
+		PutLE32(bytes.data() + 40 + 8, 1);
+		PutLE32(bytes.data() + 40 + 12, 1);
+	}
+	SECTION("admission precedes directory allocation") {
+		budget = true;
+		core->options.max_metadata_bytes = 4096;
+		bytes.resize(40 + 32 * 20, '\0');
+		PutLE32(bytes.data() + 12, 16);
+		PutLE32(bytes.data() + 16, 16);
+		PutLE64(bytes.data() + 24, 16 * 146);
+		PutLE32(bytes.data() + 32, 32);
+		for (uint32_t index = 0; index < 32; ++index) {
+			auto entry = bytes.data() + 40 + index * 20;
+			PutLE32(entry, index % 2);
+			PutLE32(entry + 4, index / 2);
+			PutLE32(entry + 8, index / 2);
+			PutLE32(entry + 12, 1);
+			PutLE32(entry + 16, 73);
+		}
+	}
+	REQUIRE(core->db->Put(migration::ForegroundWriteOptions(true), key, bytes).ok());
+	SnapshotCore snapshot(core);
+	snapshot.Table(table);
+	const auto used = snapshot.metadata.used;
+	const auto host = manager.GetUsedMemory();
+	if (budget) {
+		REQUIRE_THROWS_WITH(snapshot.RowGroup(table, 1, 1), Catch::Contains("budget"));
+	} else {
+		REQUIRE_THROWS(snapshot.RowGroup(table, 1, 1));
+	}
+	REQUIRE(snapshot.metadata.used == used);
+	REQUIRE(manager.GetUsedMemory() == host);
+}
+
 TEST_CASE("Bitmap consumers reject corrupt persisted values before exposing rows and remain scoped",
           "[rocks_delete_bitmap_consumer]") {
 	using namespace domain_detail;

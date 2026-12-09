@@ -145,6 +145,9 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 		}
 	}
 	charge(core.finished.row_groups.size() * (sizeof(StorageRowGroupInfo) + 256));
+	for (const auto &entry : core.finished.row_groups) {
+		charge(entry.second.pages.size() * sizeof(StoragePageEntry) * 2);
+	}
 	charge(core.finished.tablet_policies.size() * 256);
 	for (const auto &entry : core.finished.catalog) {
 		charge(256 + (entry.second ? entry.second->size() : 0));
