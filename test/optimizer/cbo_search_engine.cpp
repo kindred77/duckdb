@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -2071,8 +2072,8 @@ TEST_CASE("CBO relational statistics requirements differ from physical output re
 	con.Rollback();
 }
 
-TEST_CASE("CBO correlated input validation precedes native output statistics capability checks",
-          "[cbo][cbo_input_contexts]") {
+TEST_CASE("CBO correlated projection derives selected and baseline outer statistics",
+          "[cbo][cbo_input_contexts][cbo_a54_outer_statistics]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -2094,16 +2095,35 @@ TEST_CASE("CBO correlated input validation precedes native output statistics cap
 	provider.seeds = {1, 4};
 	auto required = FrameworkRequest();
 	required.correlations = {{ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1, LogicalType::INTEGER}};
+	provider.candidates[1].derive = [required](const RequiredProperties &,
+	                                           const vector<reference<const DerivedProperties>> &) {
+		DerivedProperties result;
+		static_cast<PlanProperties &>(result) = required;
+		return result;
+	};
+	auto frame = [&](idx_t rows) {
+		auto view = FrameworkStatistics(statistics, outer, rows, budget)->CopyStatistics(budget);
+		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(rows)));
+		view.columns[0].statistics = metadata;
+		view.relation.columns[0].base_stats = metadata;
+		view.relation.columns[0].value_bounds = metadata;
+		return make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), outer, view, budget);
+	};
 	OptimizationInputs inputs;
-	inputs.outer_statistics.push_back({FrameworkStatistics(statistics, outer, 10, budget), nullptr, 1});
+	inputs.outer_statistics.push_back({frame(10), nullptr, 1});
 	{
 		SearchEngine invalid(memo, statistics, budget, provider);
 		REQUIRE_THROWS(invalid.Optimize(root, required, {}, SearchStageId(0), inputs));
 	}
-	inputs.outer_statistics[0].baseline = FrameworkStatistics(statistics, outer, 100, budget);
+	inputs.outer_statistics[0].baseline = frame(100);
 	SearchEngine valid(memo, statistics, budget, provider);
-	REQUIRE_THROWS_WITH(valid.Optimize(root, required, {}, SearchStageId(0), inputs),
-	                    Catch::Contains("Native correlated plan statistics"));
+	auto result = valid.Optimize(root, required, {}, SearchStageId(0), inputs);
+	REQUIRE(result.best);
+	REQUIRE(result.best->statistics->columns[0].statistics);
+	REQUIRE(result.best->baseline_statistics->columns[0].statistics);
+	CHECK(NumericStats::Min(*result.best->statistics->columns[0].statistics) == Value::INTEGER(10));
+	CHECK(NumericStats::Min(*result.best->baseline_statistics->columns[0].statistics) == Value::INTEGER(100));
+	CHECK(result.best->OwnsStatistics());
 	REQUIRE(valid.GetContextCount() == 2);
 	REQUIRE(valid.GetOptimizationContext(OptimizationContextId(0)).key.inputs.outer_statistics[0].baseline ==
 	        inputs.outer_statistics[0].baseline);

@@ -67,6 +67,12 @@ public:
 	idx_t GetCardinalityForPlan() const;
 };
 
+struct NativeStatisticsScope {
+	//! Visible column domains; local rows still come from the selected children.
+	shared_ptr<const NativeStatisticsSnapshot> statistics;
+	idx_t depth;
+};
+
 //! Synchronous query-scoped estimates. No cross-query cache or mutable Memo payload access.
 class NativeStatisticsProvider {
 public:
@@ -79,10 +85,12 @@ public:
 	shared_ptr<const NativeStatisticsSnapshot> GetGroupStatisticsSnapshot(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot>
 	GetPlanStatisticsSnapshot(GroupExpressionId expression, GroupId group,
-	                          const vector<shared_ptr<const NativeStatisticsSnapshot>> &children);
+	                          const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
+	                          const vector<NativeStatisticsScope> &outer = {});
 	NativeStatisticsView GetExpressionStatistics(GroupExpressionId expression);
 	NativeStatisticsView GetPlanStatistics(GroupExpressionId expression,
-	                                       const vector<shared_ptr<const NativeStatisticsSnapshot>> &children);
+	                                       const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,
+	                                       const vector<NativeStatisticsScope> &outer = {});
 	bool HasConstantOrderPrefix(const Memo &expected_memo, GroupExpressionId expression, idx_t count);
 
 private:
@@ -93,7 +101,8 @@ private:
 	};
 	void CheckCurrent();
 	NativeStatisticsView DeriveExpression(GroupExpressionId expression, idx_t depth,
-	                                      optional_ptr<const vector<NativeStatisticsView>> selected = nullptr);
+	                                      optional_ptr<const vector<NativeStatisticsView>> selected = nullptr,
+	                                      optional_ptr<const vector<NativeStatisticsScope>> outer = nullptr);
 	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
 	void CaptureCatalogs();
 
