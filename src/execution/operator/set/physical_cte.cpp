@@ -173,9 +173,11 @@ private:
 		if (exchange) {
 			exchange->Reset();
 		}
+		if (op.working_table) {
+			op.working_table->Reset();
+		}
 		if (execution_mode != CTEExecutionMode::STREAMING_FANOUT) {
 			D_ASSERT(op.working_table);
-			op.working_table->Reset();
 			working_table_ref = op.working_table.get();
 			if (op.use_batch_index) {
 				ordered_data = make_uniq<BatchedDataCollection>(context, op.working_table->Types(),

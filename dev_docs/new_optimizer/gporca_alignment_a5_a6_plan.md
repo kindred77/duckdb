@@ -121,6 +121,8 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 ## Task 6 — A5.4：相关输入、CTE 与重扫/物化
 
+下列切片段落保留各次验收范围；当前状态以最新切片及本节待办边界为准，不将历史段落的剩余项机械重做。
+
 **Interfaces:** 消费 Task 2/3 的完整统计与 Task 5 的次序；同一请求键及 Memo 拥有 producer/consumer 身份，实际派生服务消费 current/baseline 输入。原生物化能力继续作为权威。
 
 首个 Projection 外部统计切片已验证：[说明/能力边界](gporca_alignment_a5_4_outer_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_outer_statistics_v1/result.json)。显式快照按 lexical depth 与原始绑定解析，CostContext 分别派生 current/baseline；局部基数保持来自选定孩子，单次参数当前 NDV 至多 1，保留外层总体域/真实域上界并移除不可继承的唯一性。初始作用域元数据检查先 RED，收尾又复现唯一性/单次 NDV 的 26 处行为失败；最终定向 3 项及相邻 106 项通过、0 跳过（计数重叠），相关 89 源码、7 运行文件、9 参考在最终验证期间一致，原有 43 份工作文件保留。没有重复完整 CBO 门；旧 547 门只属于 A5.3 纪元。本切片尚无新增相关 SQL 固定物理执行，其他节点的外部统计、CTE 回推/重优化/等待、重扫物化及完整 Task 6 仍按以下待办推进。
@@ -142,6 +144,18 @@ CTE 选定物理上下文与 consumer 属性切片已验证：[说明](gporca_al
 CTE 顺序回推与实际重优化 Job 切片已验证：[说明](gporca_alignment_a5_4_cte_reoptimization.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_reoptimization_v1/result.json)。完整 sequence 定价后，由现有 scheduler 创建有界 CTE 子 Job，覆盖 producer 要求、携新帧重新选择 query，父 Job 等待/恢复；去重并防止自身递归回推，保留基线和共享预算。精确绑定映射不使用跨 consumer Join 等价；提取拒绝混合 producer/query 图。16 组合共 48 次固定根完整执行、序列 6/12/18 计数、原生成本候选对照及子 Job 未完成时的预算截断验证通过。最终定向 3 项、相邻 213 项通过，0 跳过、30 秒（计数重叠），128 源码、7 运行文件、17 参考及原 43 文件保持。完整属性/独立多要求组合、最终模式成本/资源、重扫物化、实际取消/关闭及主入口仍未完成，Task 6 开放。
 
 CTE 选定参数与构造交接切片已验证：[说明](gporca_alignment_a5_4_cte_parameters.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_parameters_v1/result.json)。最终定价配方携不可变线程/保序/schema/物化策略及已知 producer 源声明，提取后构造按原生服务核对；缺少或夹带参数拒绝，配置/schema/策略变化在依赖回调前拒绝。保持原生自适应三种模式，各固定根重复三次、完整结果及 working table 行数一致；覆盖 nocase 与源声明变化。定向 15 项、相邻 218 项通过，0 跳过、29 秒（计数重叠）。模式对应的成本/资源准入、重扫/物化所有权、未知统计和实际取消/关闭仍未完成，主入口继续关闭，Task 6 开放。
+
+CTE 基础生命周期切片已验证：[说明](gporca_alignment_a5_4_cte_lifecycle.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_lifecycle_v1/result.json)。测试既有原生实现，未修改生产逻辑：三模式、查询线程 1/2、零/正常预算与两种故障共 24 组合，48 次实际中断/异常；另 6 组合验证 12 次单线程执行中 Close。随后 60 次同图完整恢复执行，核对 NULL/非空字符串、源释放、consumer 注册及物化人口，销毁预备图后 buffer 回基线。最终 CTE 联动 17 项通过、0 跳过、8 秒。该项不代表阻塞 exchange、并发关闭、重绑定或严格资源准入全范围闭合；完整模式成本/资源及其余 Task 6 保持开放。
+
+CTE 条件物化与资源准入切片已验证：[说明](gporca_alignment_a5_4_cte_admission.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_admission_v1/result.json)。实际固定图在原生 4MB 流式执行成功，而四种预算/剪枝组合的 4MB 搜索原先全部误拒绝。现在独立记录必需/条件峰值，避免饱和相减丢失必需量；祖先硬额度与溢写只消费必需部分，保留条件估计及 deferred/estimate 标记，不给予虚假 spill credit。自身下界不强加可避免的完整 producer/物化开销，frontier 保留不同条件轮廓。严格已知及已知必需超限仍拒绝。定向 7 项、完整当前 CBO 584/584 通过、0 跳过、130 秒；139 源码、7 运行文件、17 参考及原有 43 文件保持。完整模式相关定价、运行时准入/拒绝组合和其余 Task 6–10 仍开放，主入口未开启。
+
+CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5_4_cte_runtime_memory.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_runtime_memory_v1/result.json)。三模式 × 两预算的六固定图，在 1MB 且禁用落盘时流式成功两次、物化/hybrid 真实 OOM 四次，随后提高额度同图完整恢复 18 次。另两个宽 producer/双 Hash Join 固定图随 192MB→512MB→192MB 原生重选 streaming→materialized→streaming，各阶段重复两次；失败回归发现最后流式阶段仍留 200000 行，已将 working table 的重置移到模式分支之前。保留原生策略，未伪造模式或估计。最终定向 2 项、完整当前 CBO 586/586、原生 CTE 16 项通过，0 跳过；156 相关源码/测试、7 运行文件、17 参考及原有 43 文件保持。其余并发/重绑定/外存与完整成本及属性范围继续开放，主入口未开启。
+
+非递归 CTE 公共入口切片已验证：[说明](gporca_alignment_a5_4_cte_client.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_client_v1/result.json)。既有有界遍历加入只读词法作用域、producer 唯一性及布局预检，接纳已支持的 producer/consumer，不开放任意 CHUNK_GET。零/正常预算 × 共享/嵌套四组合经正常客户端各执行三次，完整结果、序列求值次数、规划期不求值和实际接纳均验证；API Prepare 参数及目录重绑定正确。非法作用域、布局、recurring 与递归保持拒绝。定向 3 项、完整当前 CBO 589/589 通过、0 跳过；156 源码/测试、7 运行、17 参考及原有 43 文件保持。原生 ADAPTIVE 工厂无需伪造规划期最终模式；精确定价/性能校准继续归 A6。独立 consumer 完整属性、未知统计、重扫/物化、其他相关形态及其余生命周期边界仍开放，本切片不关闭 Task 6。
+
+独立 consumer 属性切片已验证：[说明](gporca_alignment_a5_4_cte_independent_properties.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_independent_properties_v1/result.json)。八组合中第二个 consumer 的不兼容排序原先无可执行方案；最终定价按 CTE_REF 逻辑身份错误覆盖同组 Sort 属性，现仅 COLUMN_DATA_SCAN 继承 producer。兼容排序无 Sort、不兼容排序独立补齐，native order/batch 匹配与拒绝、原始帧不可变及三种不支持的重扫请求已验证。另四组合从真实已定价完整候选提取 consumer Sort，12 次同图执行核对五行两列；原共享图另有 24 次八行三列执行。定向 2 项、相邻 148 项通过、0 跳过，156 源码/测试、7 运行、17 参考及原有 43 文件保持；本次未重跑完整 CBO/默认/配置/性能。保留 ORCA query 根交付属性回推流程，不新增任意内部排序枚举。未知统计、其余属性/物化 owner、相关形态与生命周期边界继续开放，Task 6 未关闭。
+
+未知源基数切片已验证：[说明](gporca_alignment_a5_4_cte_unknown_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_unknown_statistics_v1/result.json)。真实 200000 行源不提供 cardinality 回调；三模式 × 两预算 × 两线程十二组合中，source/consumer current 与 baseline 行数保持未知，成本保留 unknown/estimated/deferred 标记，严格已知内存请求拒绝。36 次固定图与 12 次正常客户端查询核对完整结果、单次求值、状态释放与最终 buffer 基线。首次测试源遗漏既有 Copy 的能力声明，按保护被拒绝；仅补 fixture 声明，不计生产 RED 或放宽保护。定向 1 项、CTE 联动 37 项通过、0 跳过；156 源码/测试、7 运行、17 参考及原有 43 文件保持，相对前切片仅测试源码/bundle 改变，无生产修改。其余未知列域、物化 owner、相关/特殊入口及生命周期边界仍按矩阵推进，Task 6 与 Task 7–10 保持开放。
 
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。

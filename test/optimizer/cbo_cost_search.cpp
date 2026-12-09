@@ -770,3 +770,161 @@ TEST_CASE("CBO CTE cost stores the producer width once and defers unknown execut
 	CHECK_FALSE(rejected.feasible);
 	CHECK(rejected.rejection == CostRejection::UNKNOWN_MEMORY);
 }
+
+TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materialization",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
+	NativeCostModel model;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.memory_check_deferred = true;
+	CostResources resources;
+	resources.memory_limit_bytes = 64;
+	auto lower = model.GetLowerBound(cte, resources);
+	CHECK(lower.feasible);
+	CHECK(lower.cpu_work == 0);
+	CHECK(lower.read_bytes == 0);
+	CHECK(lower.write_bytes == 0);
+	CHECK(lower.startup == 0);
+	CHECK(lower.peak_memory_bytes == 0);
+	CHECK(lower.total == 0);
+}
+
+TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resident floors",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
+	NativeCostModel model;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.memory_check_deferred = true;
+	CostResources resources;
+	resources.memory_limit_bytes = 64;
+	auto result = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(result.feasible);
+	CHECK(result.peak_memory_bytes == 128);
+	REQUIRE(result.deferred_memory);
+	CHECK(result.deferred_memory->required_peak_bytes == 0);
+	CHECK(result.deferred_memory->conditional_peak_bytes == 128);
+	CHECK(result.memory_check_deferred);
+	CHECK(result.memory_is_estimate);
+	CHECK(result.reclaimable_memory_bytes == 0);
+	CHECK(result.spill_bytes == 0);
+	CostInput parent;
+	parent.operation = CostOperation::PROJECTION;
+	parent.inputs = {cte.output};
+	parent.output = cte.output;
+	parent.fixed_memory_bytes = 16;
+	auto combined = model.Estimate(parent, resources, {result});
+	REQUIRE(combined.feasible);
+	CHECK(combined.peak_memory_bytes == 144);
+	REQUIRE(combined.deferred_memory);
+	CHECK(combined.deferred_memory->required_peak_bytes == 16);
+	CHECK(combined.deferred_memory->conditional_peak_bytes == 128);
+	CHECK(combined.memory_check_deferred);
+	CHECK(combined.reclaimable_memory_bytes == 0);
+	CHECK(combined.spill_bytes == 0);
+	parent.fixed_memory_bytes = 65;
+	CHECK(model.Estimate(parent, resources, {result}).rejection == CostRejection::MEMORY);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(cte, resources, {CostEstimate(), CostEstimate()}).rejection == CostRejection::UNKNOWN_MEMORY);
+}
+
+TEST_CASE("CBO conditional memory preserves required bytes when the reported peak saturates",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
+	NativeCostModel model;
+	CostResources resources;
+	resources.memory_limit_bytes = 64;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(std::numeric_limits<double>::max() / 8, 16), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.fixed_memory_bytes = 32;
+	auto result = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(result.feasible);
+	REQUIRE(result.deferred_memory);
+	CHECK(result.peak_memory_bytes == std::numeric_limits<double>::max());
+	CHECK(result.GetRequiredPeakMemory() == 32);
+	CHECK(result.deferred_memory->conditional_peak_bytes == std::numeric_limits<double>::max());
+	CHECK(result.memory_check_deferred);
+	CostInput parent;
+	parent.operation = CostOperation::PROJECTION;
+	parent.inputs = {cte.output};
+	parent.output = cte.output;
+	parent.fixed_memory_bytes = 16;
+	auto combined = model.Estimate(parent, resources, {result});
+	REQUIRE(combined.feasible);
+	CHECK(combined.GetRequiredPeakMemory() == 48);
+	parent.fixed_memory_bytes = 33;
+	CHECK(model.Estimate(parent, resources, {result}).rejection == CostRejection::MEMORY);
+}
+
+TEST_CASE("CBO conditional memory does not add spill credit to a reclaimable child",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
+	NativeCostModel model;
+	CostResources resources;
+	resources.memory_limit_bytes = 64;
+	CostInput sort;
+	sort.operation = CostOperation::SORT;
+	sort.inputs = {CostRows(10, 8)};
+	sort.output = sort.inputs[0];
+	sort.can_spill = true;
+	sort.can_spill_while_scanning = true;
+	sort.fixed_memory_bytes = 16;
+	auto sorted = model.Estimate(sort, resources, {CostEstimate()});
+	REQUIRE(sorted.feasible);
+	REQUIRE(sorted.reclaimable_memory_bytes > 0);
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {sort.output, sort.output};
+	cte.output = cte.inputs[1];
+	auto conditional = model.Estimate(cte, resources, {sorted, CostEstimate()});
+	REQUIRE(conditional.feasible);
+	CostInput parent;
+	parent.operation = CostOperation::PROJECTION;
+	parent.inputs = {cte.output};
+	parent.output = cte.output;
+	parent.fixed_memory_bytes = 32;
+	auto baseline = model.Estimate(parent, resources, {sorted});
+	auto combined = model.Estimate(parent, resources, {conditional});
+	REQUIRE(baseline.feasible);
+	REQUIRE(combined.feasible);
+	CHECK(combined.GetRequiredPeakMemory() == baseline.peak_memory_bytes);
+	CHECK(combined.reclaimable_memory_bytes == baseline.reclaimable_memory_bytes);
+	CHECK(combined.spill_bytes == baseline.spill_bytes);
+	REQUIRE(combined.deferred_memory);
+	CHECK(combined.deferred_memory->conditional_peak_bytes == 80);
+}
+
+TEST_CASE("CBO conditional child memory rejects inconsistent profiles",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
+	CostEstimate child;
+	child.peak_memory_bytes = 128;
+	child.memory_check_deferred = true;
+	child.memory_is_estimate = true;
+	child.deferred_memory = CostDeferredMemory {16, 112};
+	SECTION("negative conditional bytes") {
+		child.deferred_memory->conditional_peak_bytes = -1;
+	}
+	SECTION("nonfinite required bytes") {
+		child.deferred_memory->required_peak_bytes = std::numeric_limits<double>::infinity();
+	}
+	SECTION("inconsistent total") {
+		child.peak_memory_bytes = 127;
+	}
+	SECTION("conditional allocation cannot be reclaimed") {
+		child.reclaimable_memory_bytes = 17;
+	}
+	SECTION("missing deferred flag") {
+		child.memory_check_deferred = false;
+	}
+	SECTION("missing estimate flag") {
+		child.memory_is_estimate = false;
+	}
+	CostInput parent;
+	parent.operation = CostOperation::PROJECTION;
+	parent.inputs = {CostRows(1)};
+	parent.output = parent.inputs[0];
+	CHECK_THROWS(NativeCostModel().Estimate(parent, {}, {child}));
+}

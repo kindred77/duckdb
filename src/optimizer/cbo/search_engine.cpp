@@ -198,16 +198,21 @@ bool SamePlanStatistics(const CostContext &left, const CostContext &right) {
 }
 
 bool DominatesMemory(const CostEstimate &left, const CostEstimate &right) {
+	const auto left_conditional = left.deferred_memory ? left.deferred_memory->conditional_peak_bytes : 0;
+	const auto right_conditional = right.deferred_memory ? right.deferred_memory->conditional_peak_bytes : 0;
+	if (left_conditional != right_conditional) {
+		return false;
+	}
 	if (left.peak_memory_bytes > right.peak_memory_bytes) {
 		return false;
 	}
 	if ((left.reclaimable_memory_bytes || right.reclaimable_memory_bytes) &&
-	    left.peak_memory_bytes != right.peak_memory_bytes) {
+	    left.GetRequiredPeakMemory() != right.GetRequiredPeakMemory()) {
 		// Different peaks can induce different pinned allocations in an ancestor.
 		return false;
 	}
-	return left.peak_memory_bytes - left.reclaimable_memory_bytes <=
-	       right.peak_memory_bytes - right.reclaimable_memory_bytes;
+	return left.GetRequiredPeakMemory() - left.reclaimable_memory_bytes <=
+	       right.GetRequiredPeakMemory() - right.reclaimable_memory_bytes;
 }
 
 hash_t MixContextHash(hash_t seed, hash_t value) {

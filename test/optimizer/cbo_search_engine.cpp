@@ -3656,3 +3656,80 @@ TEST_CASE("CBO scoped INNER Join publishes selected and baseline estimates as on
 	CHECK(result.best->OwnsStatistics());
 	con.Rollback();
 }
+
+TEST_CASE("CBO frontier retains a larger conditional estimate with a smaller required peak",
+          "[cbo][cbo_search_engine][cbo_a54_cte_admission]") {
+	const auto pruning = GENERATE(false, true);
+	const auto reverse = GENERATE(false, true);
+	CAPTURE(pruning, reverse);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto plan = make_uniq<LogicalProjection>(TableIndex(2), std::move(expressions));
+	plan->children.push_back(make_uniq<LogicalCrossProduct>(make_uniq<LogicalDummyScan>(TableIndex(0)),
+	                                                        make_uniq<LogicalDummyScan>(TableIndex(1))));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto root_expression = memo.GetRepresentativeExpressionId(root);
+	auto middle_group = memo.GetChildGroups(root_expression)[0];
+	auto middle_expression = memo.GetRepresentativeExpressionId(middle_group);
+	auto children = memo.GetChildGroups(middle_expression);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto left = FrameworkLeaf(memo.GetRepresentativeExpressionId(children[0]), 1, 0);
+	auto right = FrameworkLeaf(memo.GetRepresentativeExpressionId(children[1]), 2, 0);
+	auto small = FrameworkLeaf(middle_expression, 3, 0);
+	small.children = children;
+	small.cost.operation = CostOperation::CTE;
+	CostRelation rows;
+	rows.global_rows = rows.local_rows = 1;
+	rows.width_bytes = 50;
+	small.cost.inputs = {rows, rows};
+	small.cost.output = rows;
+	small.cost.fixed_memory_bytes = 50;
+	small.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		return FrameworkRequest();
+	};
+	auto large = small;
+	large.implementation = ImplementationId(4);
+	large.physical_operator = PhysicalOperatorId(4);
+	large.cost.fixed_memory_bytes = 10;
+	large.cost.inputs[0].width_bytes = 100;
+	large.cost.extra_cpu_work = 1;
+	auto parent = FrameworkLeaf(root_expression, 5, 0);
+	parent.children = {middle_group};
+	parent.cost.operation = CostOperation::PROJECTION;
+	parent.cost.inputs = {rows};
+	parent.cost.output = rows;
+	parent.cost.fixed_memory_bytes = 60;
+	parent.child_request = small.child_request;
+	provider.candidates = {left, right, small, large, parent};
+	if (reverse) {
+		std::reverse(provider.candidates.begin(), provider.candidates.end());
+	}
+	provider.seeds = {1, 2, 3, 5};
+	SearchEnvironment environment;
+	environment.resources.memory_limit_bytes = 100;
+	NativeCostModel model;
+	auto small_cost = model.Estimate(small.cost, environment.resources, {CostEstimate(), CostEstimate()});
+	auto large_cost = model.Estimate(large.cost, environment.resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(small_cost.feasible);
+	REQUIRE(large_cost.feasible);
+	REQUIRE(small_cost.total < large_cost.total);
+	CHECK(small_cost.peak_memory_bytes == 100);
+	CHECK(large_cost.peak_memory_bytes == 110);
+	CHECK_FALSE(model.Estimate(parent.cost, environment.resources, {small_cost}).feasible);
+	REQUIRE(model.Estimate(parent.cost, environment.resources, {large_cost}).feasible);
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, FrameworkRequest(), environment);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	REQUIRE(result.best->children.size() == 1);
+	CHECK(result.best->children[0]->implementation == ImplementationId(4));
+	CHECK(result.best->cost.GetRequiredPeakMemory() == 70);
+	CHECK(result.best->cost.peak_memory_bytes == 170);
+	con.Rollback();
+}

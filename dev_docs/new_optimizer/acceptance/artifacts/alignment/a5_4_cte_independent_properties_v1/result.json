@@ -1,0 +1,172 @@
+{
+  "slice": "Task6 / A5.4 independent CTE consumer requests and Sort enforcer property preservation",
+  "base_commit": "1a3b09ed3fde11500130c421c16bb9a7077468fd",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_independent_properties]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 35.0,
+    "tests_log_sha256": "c983842b043f752498cd90286e2142e74766ddae780b68ccfb353da361f489d4"
+  },
+  "red_failed_tests": 1,
+  "red_failed_checks": 8,
+  "red_reason": "For quotas0/200000, threads1/2 and pruning off/on, second consumer vDESC NULLSFIRST has no BEST though a local Sort is executable over the shared kASC producer.",
+  "diagnostic": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_independent_properties]"
+    ],
+    "before_cpu_c": 36.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 38.0,
+    "tests_log_sha256": "f71d467f95e64f1a449cc88b79f6dea8c322b5195c8a99450a171d463ae63e74"
+  },
+  "diagnostic_result": "All failures at consumer1; exact native order/batch unset, preserve/batch requirements false. Root cause FinalizePlanCost overwrote ORDER enforcer derived properties using CTE scan inheritance because the logical expression is CTE_REF.",
+  "implementation": "Invoke DeriveCTEProperties only for COLUMN_DATA_SCAN, preserving ORDER recipe properties. No native execution, scheduler, cost formula or public entry change.",
+  "fixture_correction": "Second fixed-execution fixture initially asserted every alternative retains initial kASC producer; two valid optional refinements sorted producer by v. Select complete alternatives with kASC input scan and require one exists; preserve full property and execution checks. Not a production RED.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 45.0,
+    "build_log_sha256": "0eb4031fddb56f763df133db82e5ae19c815f846f358125d2e2f0e050fb32ec6"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_independent_properties]"
+    ],
+    "before_cpu_c": 53.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "a1e9dde53efb4deddb79aaf57497b9ed47ea86c3a804d6e547ca9302d91ed8e9"
+  },
+  "targeted_passed": 2,
+  "independent_controls": {
+    "optional_quotas": [
+      0,
+      200000
+    ],
+    "query_threads": [
+      1,
+      2
+    ],
+    "pruning": [
+      false,
+      true
+    ],
+    "combinations": 8,
+    "shared_consumers": 2,
+    "producer_order": "slot0 ASC NULLS LAST",
+    "consumer_orders": [
+      "slot0 ASC NULLS LAST",
+      "slot1 DESC NULLS FIRST"
+    ],
+    "enforcers": [
+      false,
+      true
+    ],
+    "same_selected_producer_and_statistics_frame": true,
+    "distinct_contexts_and_frozen_old_frame_checked": true,
+    "native_fixed_order_and_batch_requests_checked": true,
+    "opposite_native_batch_declaration_rejected": true,
+    "unsupported_requests_rejected": [
+      "rescan",
+      "replay",
+      "mark_restore"
+    ],
+    "original_complete_query_fixed_executions": 24,
+    "oracle_rows": 8,
+    "oracle_columns": 3,
+    "note": "The independently reoptimized leaf contexts are not manually spliced into the original complete query. Its frozen chosen graph is separately executed after optimizer destruction."
+  },
+  "consumer_sort_execution_controls": {
+    "query_threads": [
+      1,
+      2
+    ],
+    "pruning": [
+      false,
+      true
+    ],
+    "combinations": 4,
+    "selected_complete_candidate": "CTE producer kASC, query contains actual CTE consumer Sort vDESC NULLSFIRST; select from priced executable cost contexts, not a fabricated child graph",
+    "sort_native_batch_declaration": true,
+    "optimizer_and_binder_destroyed_before_execution": true,
+    "same_root_replays": 3,
+    "fixed_executions": 12,
+    "oracle_rows": 5,
+    "oracle_columns": 2,
+    "complete_types_and_tuples_checked": true,
+    "winner_requirement": "No assertion that this valid candidate must beat the external Sort winner."
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_physical_candidates],[cbo_plan_selection],[cbo_physical_builder],[cbo_extraction],[cbo_client],[cbo_cost_search],[cbo_properties],[cbo_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_optimization_jobs],[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 46.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 39.0,
+    "tests_log_sha256": "9a669475c228e2bdcb2a7409b3d1a93f2af06062693c21b1eaab5cc69dc5cef4"
+  },
+  "regression_passed": 148,
+  "skipped": 0,
+  "elapsed_seconds": 27,
+  "counts_overlap": true,
+  "verification": {
+    "source_files": 156,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "reference_identity_same_as_previous_slice": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "scope_reason": "The fix changes only CTE scan inheritance applied to a same-group Sort enforcer. Cover all CTE selection/lifecycle/admission/resource tests plus generic candidate/property/statistics/input/extraction/builder/client consumers. No native execution, rule, scheduler or resource algebra changes; no mechanical full CBO/default/config/performance rerun. Prior589 full gate belongs to prior source epoch."
+  },
+  "reference_ruling": "Retain ORCA selected query-root delivered-property mapping to producer and existing wait/resume. Do not add speculative plural internal-sort enumeration; independent consumers can use their own local enforcers.",
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_independent_properties.md",
+  "remaining": "Does not close every native property or materialization owner contract. Unknown statistics, other correlation/Delim/recursive/special entries, blocked/concurrent/spill/format lifecycle, Task7 stage strategy, Task8 full migration/obsolete cleanup and Task9-10 full A6 acceptance/calibration/final whole-branch review remain active."
+}

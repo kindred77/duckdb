@@ -1,0 +1,135 @@
+{
+  "slice": "Task6 / A5.4 CTE actual interrupt, source failure, mid-execution Close and same-graph recovery",
+  "base_commit": "5312707ab72c2b7d50e5b529c2fb809e751b88cf",
+  "kind": "Verification of existing native lifecycle; test-only change, no production behavior changes or artificial RED.",
+  "fixture_corrections": [
+    "Include the ConversionException header; initial compile failure is not functional RED.",
+    "Expand sorted consumers from LIMIT1 to LIMIT2 with final ordering, so recovery compares both NULL and non-NULL variable-length payloads rather than only the first NULL row."
+  ],
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 31.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 39.0,
+    "build_log_sha256": "0eb4031fddb56f763df133db82e5ae19c815f846f358125d2e2f0e050fb32ec6"
+  },
+  "verification_gate": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_lifecycle],[cbo_a54_cte_parameters],[cbo_a54_cte_properties],[cbo_a54_cte_reoptimization],[cbo_a54_cte_fixed],[cbo_a54_cte_extraction]"
+    ],
+    "before_cpu_c": 44.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 31.0,
+    "tests_log_sha256": "1e624f6df4268dd784fa20da948922a9c8e654556f28d5e1a3e5ab1e2409f84d"
+  },
+  "passed": 17,
+  "new_test_cases": 2,
+  "skipped": 0,
+  "elapsed_seconds": 8,
+  "gate_scope": "New2 lifecycle cases plus existing15 CTE constructor-parameter, physical-property, reoptimization, fixed-builder and extraction cases. No shared helper or production edit; do not mechanically rerun all218 adjacent cases or full CBO/default/config/performance gates.",
+  "controls": {
+    "actual_source_rows": 200000,
+    "payload_bytes": 64,
+    "null_payload_every": 17,
+    "source_global_scan_states": 1,
+    "modes": [
+      "STREAMING_FANOUT",
+      "MATERIALIZED",
+      "HYBRID_FANOUT"
+    ],
+    "query_threads": [
+      1,
+      2
+    ],
+    "optional_search_quotas": [
+      0,
+      200000
+    ],
+    "fault_types": [
+      "actual source-side ClientContext Interrupt/InterruptCheck",
+      "source-side ConversionException"
+    ],
+    "fault_after_output_rows": 6144,
+    "fault_after_output_chunks": 3,
+    "failure_combinations": 24,
+    "failure_recovery_repetitions": 2,
+    "failures": 48,
+    "mid_producer_close_combinations": 6,
+    "close_query_threads": 1,
+    "close_recovery_repetitions": 2,
+    "closes": 12,
+    "close_witness": "Nonterminal ExecuteTask result, strictly partial positive producer output and active source before Close; no remaining active result after Close; second Close is idempotent; source did not finish the full input.",
+    "full_recovery_executions": 60,
+    "all_executions": 120,
+    "full_recovery_results": {
+      "STREAMING_FANOUT": [
+        1,
+        2
+      ],
+      "MATERIALIZED": [
+        4,
+        4
+      ],
+      "HYBRID_FANOUT": [
+        2,
+        3
+      ]
+    },
+    "all_returned_tuples_and_types_match_independent_literal_or_values_oracle": true,
+    "same_root_checked_by_every_result_collector": true,
+    "optimizer_and_binder_released_before_execution": true,
+    "no_source_execution_during_optimization_or_extraction": true,
+    "exactly_one_source_init_per_execution": true,
+    "source_active_count_zero_after_failure_close_and_recovery": true,
+    "full_recovery_source_output_rows": 200000,
+    "recovery_exchange_consumers": {
+      "STREAMING_FANOUT": 1,
+      "MATERIALIZED": 2,
+      "HYBRID_FANOUT": 2
+    },
+    "recovery_unresolved_consumers": 0,
+    "recovery_working_table_rows": {
+      "STREAMING_FANOUT": 0,
+      "MATERIALIZED": 200000,
+      "HYBRID_FANOUT": 200000
+    },
+    "materialized_and_hybrid_buffer_usage_above_baseline_at_fault": true,
+    "buffer_memory_returns_to_baseline_after_prepared_graph_teardown": true
+  },
+  "verification": {
+    "source_files": 139,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "original_paths_preserved": 43,
+    "identity_stable_through_gate": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "source_changes_from_prior_constructor_gate": [
+      "test/optimizer/cbo_plan_selection.cpp"
+    ],
+    "runtime_changes_from_prior_constructor_gate": [
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ],
+    "reference_note": "Same17 scoped GPORCA snapshots. Native lifecycle reads added separately; no new ORCA translation, unified upstream or full dependency closure claim."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_lifecycle.md",
+  "remaining": "Does not prove multi-partition source concurrency, blocked-exchange/I/O cancellation, parallel Close or rebind. Full property/independent consumer combinations, adaptive whole-pipeline mode pricing/resource admission, rewind/materialization ownership, unknown statistics and main CTE entry admission remain Task6. Other correlated/recursive/special forms and Task7-10/full A5/A6 stay open."
+}

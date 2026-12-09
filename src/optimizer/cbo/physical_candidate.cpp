@@ -2056,8 +2056,9 @@ struct NativePhysicalCandidateProvider::State {
 					properties.push_back(child->properties);
 				}
 				result.properties = derive(owner.key.required, properties);
-				if (memo.GetOperatorSnapshot(owner.expression).GetOperator().type ==
-				    LogicalOperatorType::LOGICAL_CTE_REF) {
+				if (implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
+				    memo.GetOperatorSnapshot(owner.expression).GetOperator().type ==
+				        LogicalOperatorType::LOGICAL_CTE_REF) {
 					DeriveCTEProperties(owner, result.properties, work);
 				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;

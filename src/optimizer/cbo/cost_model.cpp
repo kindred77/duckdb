@@ -199,8 +199,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		throw InvalidInputException("CBO perfect hash aggregate needs explicit dense slots");
 	}
 	CostEstimate result;
-	result.memory_check_deferred = input.memory_check_deferred;
-	result.memory_is_estimate = input.memory_check_deferred;
+	result.memory_check_deferred = input.memory_check_deferred || input.operation == CostOperation::CTE;
+	result.memory_is_estimate = result.memory_check_deferred;
 	result.global_rows = input.output.global_rows;
 	result.local_rows = input.output.local_rows;
 	result.executions = input.executions;
@@ -260,6 +260,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	double child_memory = 0;
 	double child_resident_memory = 0;
 	double child_startup = 0;
+	double conditional_memory = 0;
+	bool has_conditional_memory = input.operation == CostOperation::CTE;
 	for (auto &child : children) {
 		ValidateCostNumber(child.total);
 		ValidateCostNumber(child.startup);
@@ -268,6 +270,18 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		ValidateCostNumber(child.write_bytes);
 		ValidateCostNumber(child.peak_memory_bytes);
 		ValidateCostNumber(child.reclaimable_memory_bytes);
+		if (child.deferred_memory) {
+			auto &deferred = *child.deferred_memory;
+			ValidateCostNumber(deferred.required_peak_bytes);
+			ValidateCostNumber(deferred.conditional_peak_bytes);
+			if (!child.memory_check_deferred || !child.memory_is_estimate ||
+			    child.peak_memory_bytes != AddCost(deferred.required_peak_bytes, deferred.conditional_peak_bytes) ||
+			    child.reclaimable_memory_bytes > deferred.required_peak_bytes) {
+				throw InvalidInputException("Invalid CBO conditional child memory");
+			}
+			has_conditional_memory = true;
+			conditional_memory = AddCost(conditional_memory, deferred.conditional_peak_bytes);
+		}
 		if (child.reclaimable_memory_bytes > child.peak_memory_bytes) {
 			throw InvalidInputException("CBO reclaimable child memory exceeds its peak");
 		}
@@ -284,9 +298,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		result.read_bytes = AddCost(result.read_bytes, child.read_bytes);
 		result.write_bytes = AddCost(result.write_bytes, child.write_bytes);
 		result.spill_bytes = AddCost(result.spill_bytes, child.spill_bytes);
-		child_memory = AddCost(child_memory, child.peak_memory_bytes);
+		child_memory = AddCost(child_memory, child.GetRequiredPeakMemory());
 		child_resident_memory =
-		    AddCost(child_resident_memory, child.peak_memory_bytes - child.reclaimable_memory_bytes);
+		    AddCost(child_resident_memory, child.GetRequiredPeakMemory() - child.reclaimable_memory_bytes);
 		child_startup = AddCost(child_startup, child.startup);
 		result.statistics_unknown = result.statistics_unknown || child.statistics_unknown;
 		result.memory_is_estimate = result.memory_is_estimate || child.memory_is_estimate;
@@ -488,6 +502,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		break;
 	case CostOperation::CTE:
+		read_bytes = 0;
+		if (lower_bound) {
+			// Adaptive fanout can avoid materialization and stop an unconsumed producer early.
+			break;
+		}
 		cpu = AddCost(cpu, input.inputs[0].local_rows);
 		read_bytes = MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes);
 		write_bytes = read_bytes;
@@ -496,7 +515,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
-		memory = AddCost(memory, write_bytes);
+		conditional_memory = AddCost(conditional_memory, write_bytes);
 		variable_memory = variable_memory || input.inputs[0].has_variable_width;
 		memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		break;
@@ -561,6 +580,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	    MinValue(result.peak_memory_bytes,
 	             AddCost(MaxValue(0.0, child_retained - child_resident_memory),
 	                     input.can_spill_while_scanning ? MaxValue(0.0, own_retained - own_resident_memory) : 0));
+	if (has_conditional_memory) {
+		result.deferred_memory = CostDeferredMemory {result.peak_memory_bytes, conditional_memory};
+		result.peak_memory_bytes = AddCost(result.peak_memory_bytes, conditional_memory);
+	}
 	cpu = MultiplyCost(cpu, input.executions);
 	read_bytes = MultiplyCost(read_bytes, input.executions);
 	write_bytes = MultiplyCost(write_bytes, input.executions);

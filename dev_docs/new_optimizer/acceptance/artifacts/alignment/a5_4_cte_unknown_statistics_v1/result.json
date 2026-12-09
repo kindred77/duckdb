@@ -1,0 +1,152 @@
+{
+  "slice": "Task6 / A5.4 unknown source cardinality, native CTE ownership and supported client execution",
+  "base_commit": "2c20b07be8dcfc120f63eb503fa9d1df71d572ac",
+  "production_change": false,
+  "fixture_correction": {
+    "first_run": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a54_cte_unknown_statistics]"
+      ],
+      "before_cpu_c": 35.0,
+      "thermal_abort": false,
+      "returncode": 1,
+      "after_cpu_c": 35.0,
+      "tests_log_sha256": "46ad2727d2ed9d4a518a418b31aac3065aba517c0e339e975857d379b5ce8300"
+    },
+    "failed_checks": 24,
+    "reason": "Test source Data::Copy exists, but supports_bind_data_copy was not declared. Public admission correctly rejected it. Existing unknown statistics, fixed execution and ownership assertions passed. Initial normal queries used native fallback, not CBO client proof.",
+    "correction": "Declare the test source actual bind-copy capability; omit its cardinality callback for the unknown variant. Do not weaken the production guard; this is not a production RED/fix."
+  },
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 37.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 41.0,
+    "build_log_sha256": "0eb4031fddb56f763df133db82e5ae19c815f846f358125d2e2f0e050fb32ec6"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_unknown_statistics]"
+    ],
+    "before_cpu_c": 37.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 38.0,
+    "tests_log_sha256": "4db45402b4508c97a5dc372848befde586dc3fab4151a4dc0ed9c60078c09d9e"
+  },
+  "targeted_passed": 1,
+  "controls": {
+    "source_rows_not_reported_to_planner": 200000,
+    "source_types": [
+      "BIGINT",
+      "VARCHAR"
+    ],
+    "payload_bytes": 64,
+    "null_every": 17,
+    "cardinality_callback": "omitted",
+    "mock_statistics_injected": false,
+    "source_has_real_copy_and_explicit_copy_capability": true,
+    "modes": [
+      "STREAMING_FANOUT",
+      "MATERIALIZED",
+      "HYBRID_FANOUT"
+    ],
+    "optional_quotas": [
+      0,
+      200000
+    ],
+    "query_threads": [
+      1,
+      2
+    ],
+    "combinations": 12,
+    "memory_bytes": 128000000,
+    "temporary_spilling": "disabled",
+    "current_and_baseline_source_and_consumer_rows_unknown": true,
+    "source_and_consumer_cost_statistics_unknown": true,
+    "root_cost_statistics_unknown_and_memory_estimated_deferred": true,
+    "strict_known_memory_request_rejected": true,
+    "bound_plan_can_and_should_optimize": true,
+    "source_initializations_during_planning": 0,
+    "fixed_graphs": 12,
+    "fixed_replays_per_graph": 3,
+    "fixed_executions": 36,
+    "same_root_checked_by_collectors": true,
+    "optimizer_binder_released_before_fixed_execution": true,
+    "actual_fixed_modes_consumer_counts_working_table_populations_checked": true,
+    "normal_client_queries": 12,
+    "normal_client_settings": "debug_enable_cbo=true and selected optional quota; same SQL with no parameters, callbacks or intervening policy/catalog changes after verified bound Can/ShouldOptimize",
+    "executions_per_gate": 48,
+    "source_initializations_per_combination": 4,
+    "complete_source_rows_per_execution": 200000,
+    "source_active_after_execution": 0,
+    "all_returned_types_and_tuples_match_independent_oracle": true,
+    "buffer_memory_returns_to_baseline_after_results_and_prepared_graph_teardown": true
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_unknown_statistics],[cbo_a54_cte_lifecycle],[cbo_a54_cte_runtime_memory],[cbo_a54_cte_admission],[cbo_a54_cte_independent_properties],[cbo_a54_cte_client],[cbo_a54_cte_properties],[cbo_a54_cte_parameters],[cbo_a54_cte_reoptimization],[cbo_a54_cte_search],[cbo_a54_cte_fixed],[cbo_a54_cte_extraction],[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 50.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "tests_log_sha256": "4fc4cd565734a3414ad894037bbf4634cacbfd6115c0c8b3b30813c192d9eb45"
+  },
+  "regression_passed": 37,
+  "skipped": 0,
+  "elapsed_seconds": 13,
+  "counts_overlap": true,
+  "verification": {
+    "source_files": 156,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "identity_stable_through_regression": true,
+    "original_paths_preserved": 43,
+    "changes_since_prior_slice": {
+      "source": [
+        "test/optimizer/cbo_plan_selection.cpp"
+      ],
+      "runtime": [
+        "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+      ],
+      "reference": []
+    },
+    "format_check": "passed",
+    "diff_check": "passed",
+    "scope_reason": "Only a shared test source and fixed-plan helper changed. Run linked CTE cost/statistics/Memo/builder/selection/client/lifecycle/resource tags covering old helper defaults. Production/runtime binaries other than test bundle and reference snapshots unchanged; do not mechanically rerun prior148/full CBO/default/config/performance gates."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_unknown_statistics.md",
+  "remaining": "These supported shapes preserve unknown cardinality and native resource ownership; no arbitrary cardinality accuracy or universal128MB fit claim. Other unknown column domains, correlation/Delim/recursive/special entries, other materialization owners, blocked/concurrent/spill/format lifecycle and Task7-10/full A5/A6/final whole-branch review remain active."
+}
