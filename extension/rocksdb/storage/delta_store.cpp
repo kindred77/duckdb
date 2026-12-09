@@ -1,5 +1,6 @@
 #include "duckdb/rocksdb/delta_store.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
+#include "position_set_codec.h"
 
 #include <cstring>
 
@@ -67,9 +68,10 @@ uint32_t DeltaRecordView::Count() const {
 }
 DeltaPosition DeltaRecordView::Position(idx_t index) const {
 	Require(index < count, "Delta position index out of bounds");
-	const auto pos = reinterpret_cast<const uint8_t *>(positions.data()) + index * 4;
+	uint32_t position;
+	Require(positions.select(uint32_t(index), &position), "Delta position index out of bounds");
 	const auto identity = reinterpret_cast<const uint8_t *>(identities.data()) + index * 20;
-	return {uint32_t(detail::LoadStorageUInt<StorageByteOrder::BIG>(pos, 4)),
+	return {position,
 	        {detail::LoadStorageUInt<StorageByteOrder::BIG>(identity, 8),
 	         detail::LoadStorageUInt<StorageByteOrder::BIG>(identity + 8, 8)},
 	        uint32_t(detail::LoadStorageUInt<StorageByteOrder::BIG>(identity + 16, 4))};
@@ -85,13 +87,19 @@ EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, MutationKind kind, std
 	            positions.size() <= (limit - 40) / 24,
 	        "Delta record exceeds its byte/count budget");
 	ValueContract(key, kind, uint32_t(positions.size()), values, limit);
-	const auto metadata_size = 40 + positions.size() * 24;
 	const auto value_size = values ? values->bytes.size() : 0;
-	Require(value_size <= limit - metadata_size, "Delta column batch exceeds its record budget");
+	roaring::Roaring presence;
 	for (idx_t i = 0; i < positions.size(); ++i) {
 		PositionValid(positions[i], range_rows);
 		Require(i == 0 || positions[i - 1].offset < positions[i].offset, "Delta positions must be strictly increasing");
+		presence.add(positions[i].offset);
 	}
+	const auto encoded_positions = migration::EncodePositionSet(presence);
+	const auto identity_size = positions.size() * 20;
+	Require(encoded_positions.size() <= limit - 40 && identity_size <= limit - 40 - encoded_positions.size(),
+	        "Delta positions exceed their record budget");
+	const auto metadata_size = 40 + encoded_positions.size() + identity_size;
+	Require(value_size <= limit - metadata_size, "Delta column batch exceeds its record budget");
 	EncodedDeltaRecord result {allocator.Allocate(metadata_size + value_size), metadata_size + value_size};
 	idx_t offset = 0;
 	auto put = [&](uint64_t value, idx_t width) {
@@ -100,20 +108,19 @@ EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, MutationKind kind, std
 	};
 	memcpy(result.bytes.get(), "YDV1", 4);
 	offset = 4;
-	put(STORAGE_FORMAT_VERSION, 2);
+	put(DELTA_FORMAT_VERSION, 2);
 	put(uint8_t(kind), 1);
 	put(values ? values->physical_type : 0, 1);
 	put(positions.size(), 4);
-	put(positions.size() * 4, 4);
+	put(encoded_positions.size(), 4);
 	put(positions.size() * 20, 4);
 	put(value_size, 8);
 	put(values ? values->encoding : 0, 2);
 	put(values ? values->compression : 0, 1);
 	put(0, 1);
 	put(values ? values->decoded_length : 0, 8);
-	for (const auto &position : positions) {
-		put(position.offset, 4);
-	}
+	memcpy(result.bytes.get() + offset, encoded_positions.data(), encoded_positions.size());
+	offset += encoded_positions.size();
 	for (const auto &position : positions) {
 		put(position.incarnation.creation_transaction, 8);
 		put(position.incarnation.creation_ordinal, 8);
@@ -129,7 +136,7 @@ DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, D
 	Require(limit >= 40 && limit <= idx_t(INT32_MAX) && bytes.size() >= 40 && bytes.size() <= limit,
 	        "Delta record exceeds its byte budget");
 	detail::StorageRecordReader<StorageByteOrder::BIG> reader(bytes);
-	reader.ReadHeader("YDV1");
+	reader.ReadHeader("YDV1", DELTA_FORMAT_VERSION);
 	DeltaRecordView result;
 	result.kind = MutationKind(reader.Get(1));
 	const auto physical_type = uint8_t(reader.Get(1));
@@ -141,12 +148,18 @@ DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, D
 	const auto compression = uint8_t(reader.Get(1));
 	Require(reader.Get(1) == 0, "Unknown Delta reserved flags");
 	const auto decoded_bytes = reader.Get(8);
-	Require(result.count > 0 && result.count <= UINT32_MAX / 20 && position_bytes == uint64_t(result.count) * 4 &&
+	Require(result.count > 0 && result.count <= UINT32_MAX / 20 && position_bytes > 0 &&
 	            identity_bytes == uint64_t(result.count) * 20 && position_bytes <= bytes.size() - 40 &&
 	            identity_bytes <= bytes.size() - 40 - position_bytes &&
 	            value_bytes == bytes.size() - 40 - position_bytes - identity_bytes,
 	        "Invalid Delta record count or field lengths");
-	result.positions = reader.Take(position_bytes);
+	const auto position_payload = reader.Take(position_bytes);
+	migration::PositionSetResourceLimits position_limits;
+	position_limits.max_input_bytes = limit;
+	auto decoded_positions = migration::DecodePositionSet(position_payload, uint32_t(range_rows), position_limits);
+	Require(decoded_positions.ok(), decoded_positions.ok() ? "" : decoded_positions.error().message.c_str());
+	result.positions = std::move(decoded_positions.value());
+	Require(result.positions.cardinality() == result.count, "Delta position cardinality mismatch");
 	result.identities = reader.Take(identity_bytes);
 	auto payload = reader.Take(value_bytes);
 	reader.End();

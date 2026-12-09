@@ -40,5 +40,53 @@
     "old OpenSSL hash wrapper",
     "CRoaring without an active consumer; later bitmap/position reuse audit retained"
   ],
-  "product_dependency_paths": "repository-relative only; original absolute read paths are provenance, not compiler include/link inputs"
+  "product_dependency_paths": "repository-relative only; original absolute read paths are provenance, not compiler include/link inputs",
+  "design_corrections_2026_12_09": {
+    "scope": "C1 original DeleteBitmap and position-set codec migration in progress; supersedes contrary not_copied decisions",
+    "source_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "dependency_manifest": "../../third_party/roaring/SOURCE_MANIFEST.json",
+    "modules": [
+      {
+        "source": "storage/src/position_set_codec.h",
+        "source_sha256": "027a7640d2dfccc354901a1b2a5e780ff0a955598657c979622db50cc26d87fa",
+        "target": "extension/rocksdb/storage/position_set_codec.h",
+        "adaptations": [
+          "namespace relocation",
+          "replace whole tablet API include with extracted original Error/Result declarations"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/position_set_codec.cpp",
+        "source_sha256": "b59d29b5cf738165422d5a61123485d2384b9a66f2a6aac628ab992f3f665522",
+        "target": "extension/rocksdb/storage/position_set_codec.cpp",
+        "adaptations": [
+          "namespace relocation",
+          "replace whole tablet API include with extracted original Error/Result declarations"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/delete_bitmap.h",
+        "source_sha256": "fa54fc981fe4ceee4f950bd833aa4297e567989f7cac5e9c3bfa837eee4dc373",
+        "target": "extension/rocksdb/storage/delete_bitmap.h",
+        "adaptations": [
+          "namespace relocation",
+          "replace whole tablet API include with extracted original Error/Result declarations"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/delete_bitmap.cpp",
+        "source_sha256": "c811de071cf7b2ac571865e643b2a478a90cd9824c58e22477c2d09b4fa56a41",
+        "target": "extension/rocksdb/storage/delete_bitmap.cpp",
+        "adaptations": [
+          "namespace relocation",
+          "replace whole tablet API include with extracted original Error/Result declarations"
+        ],
+        "algorithm_changes": []
+      }
+    ],
+    "result_boundary": "Error/Result declarations extracted unchanged from the original tablet API; no full legacy execution or schema header dependency"
+  }
 }

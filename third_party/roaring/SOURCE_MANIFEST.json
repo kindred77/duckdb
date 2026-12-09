@@ -1,0 +1,289 @@
+{
+  "upstream": "https://github.com/RoaringBitmap/CRoaring",
+  "version": "4.3.5",
+  "tag": "v4.3.5",
+  "source": "Original yihudb vcpkg source tree; no old binaries or tools copied",
+  "archive_sha512": "ee0b8835de3a7431969e1cac18eaf38f4a01b869ade878cf33491d685402334420bee56d373277efc19ab7593ed81fdd0d18b72c7dcf806cdc187c5dc6697177",
+  "license": "Apache-2.0 OR MIT",
+  "adaptations": [
+    "Target-only static build using the exact upstream production C source list; host CRT; no tests, tools, sanitizers or native ISA overrides",
+    "Unmodified C++ headers relocated to installed include layout roaring/"
+  ],
+  "files": [
+    {
+      "source": "src/array_util.c",
+      "target": "src/array_util.c",
+      "sha256": "151e6a44f69e81cd8550e94b0fa437244a8f1180fcb2a2dea1dc8d2fa61496ac"
+    },
+    {
+      "source": "src/art/art.c",
+      "target": "src/art/art.c",
+      "sha256": "7cbfe73555476e4f66688f429a741c81cac7510c655aecce352476f17717416a"
+    },
+    {
+      "source": "src/bitset.c",
+      "target": "src/bitset.c",
+      "sha256": "9d34c9725a2baf164dcba69532061983c49c135d04cbe3a00e7efad884287d1f"
+    },
+    {
+      "source": "src/bitset_util.c",
+      "target": "src/bitset_util.c",
+      "sha256": "d3e87537633c92f437ad1bc85485302a27648ad52e2aaf3a61f658c511c4372c"
+    },
+    {
+      "source": "src/containers/array.c",
+      "target": "src/containers/array.c",
+      "sha256": "ffbd9b07db08737017c930312fb5b05e24e19eb91585cabc62686cce3935463c"
+    },
+    {
+      "source": "src/containers/bitset.c",
+      "target": "src/containers/bitset.c",
+      "sha256": "d79bb358539b0cf79de8b79b79b9c484bbfa515aa5930e05cd129de6c71b44a5"
+    },
+    {
+      "source": "src/containers/containers.c",
+      "target": "src/containers/containers.c",
+      "sha256": "0e0db4790b1ba362b08f816ddcc7e54c666b111dccac31722574b2be07bc0e5f"
+    },
+    {
+      "source": "src/containers/convert.c",
+      "target": "src/containers/convert.c",
+      "sha256": "75886a58c4cc66b429dbb9047d7636e33c105b82dc82d573c9bfcbf904281fce"
+    },
+    {
+      "source": "src/containers/mixed_andnot.c",
+      "target": "src/containers/mixed_andnot.c",
+      "sha256": "456c65da8a77032b59934f76c57c6c4611c992d9894596c26ef8f127b394368e"
+    },
+    {
+      "source": "src/containers/mixed_equal.c",
+      "target": "src/containers/mixed_equal.c",
+      "sha256": "1c1aa71f1642eee837ae0582e3661c1aebfc58ee77d9c878288d9d26fe334dad"
+    },
+    {
+      "source": "src/containers/mixed_intersection.c",
+      "target": "src/containers/mixed_intersection.c",
+      "sha256": "629205059c61577d1fce1da3b887cc467dbaad85795780d210648fdd6bfad7b0"
+    },
+    {
+      "source": "src/containers/mixed_negation.c",
+      "target": "src/containers/mixed_negation.c",
+      "sha256": "154c13da6e0a78dcf28ecd8f3e5382f894f44e379d9cb51cfe93e4d46013de1c"
+    },
+    {
+      "source": "src/containers/mixed_subset.c",
+      "target": "src/containers/mixed_subset.c",
+      "sha256": "9918c054dde248230fbef82290656341d7e6fe8e4e143111f671350d332c8a1f"
+    },
+    {
+      "source": "src/containers/mixed_union.c",
+      "target": "src/containers/mixed_union.c",
+      "sha256": "b8dc5133f18df22de8971fd052ea5ef46d07bce17669af641bd588357a54091e"
+    },
+    {
+      "source": "src/containers/mixed_xor.c",
+      "target": "src/containers/mixed_xor.c",
+      "sha256": "50a3cd086f362ccd9826aa3bf37595891945c4c10dfb0d5a35bfce5308d6f2b9"
+    },
+    {
+      "source": "src/containers/run.c",
+      "target": "src/containers/run.c",
+      "sha256": "aa10c7d128aac65b26fd6cf3467033c60df8224382375bfb9e3bc75eecbb5d16"
+    },
+    {
+      "source": "src/isadetection.c",
+      "target": "src/isadetection.c",
+      "sha256": "4bba16672bacdc031340cd2b28fd6569dd9149bf9546b26aec1e9cff28c9bf65"
+    },
+    {
+      "source": "src/license-comment.h",
+      "target": "src/license-comment.h",
+      "sha256": "e98cb39717283ae73a93fa4d3dd570f948821c37de20de204724b238485cf10b"
+    },
+    {
+      "source": "src/memory.c",
+      "target": "src/memory.c",
+      "sha256": "bba5894582b6e3a4d92c26f3c5b3c31b12a47670d099b5d3265402e417966cd0"
+    },
+    {
+      "source": "src/roaring.c",
+      "target": "src/roaring.c",
+      "sha256": "cfce65edc904739111e38ea94c78a53b2d3e72eb61e3936357dcadb6b8f40e09"
+    },
+    {
+      "source": "src/roaring64.c",
+      "target": "src/roaring64.c",
+      "sha256": "de6f00aa14ff214fa86a10c9323ac3d332fbb678db3f4d8e3a5917cc6bbc86de"
+    },
+    {
+      "source": "src/roaring_array.c",
+      "target": "src/roaring_array.c",
+      "sha256": "cc2770e7ce6ff5a7fa11c22bd4453ee9770dd1437a4337d668d402b6b87373d4"
+    },
+    {
+      "source": "src/roaring_priority_queue.c",
+      "target": "src/roaring_priority_queue.c",
+      "sha256": "484aeb19961e2a493108c569b94316b17e1ee3d4a4cdedc1d1fbe916a2e6156b"
+    },
+    {
+      "source": "include/roaring/array_util.h",
+      "target": "include/roaring/array_util.h",
+      "sha256": "eaaf23f60fb5c1d14fb776548250b213792f979fb042e3751328a34576d58935"
+    },
+    {
+      "source": "include/roaring/art/art.h",
+      "target": "include/roaring/art/art.h",
+      "sha256": "2ef1767939a8825529d9cafd6a72540df005cfa37d7d634dc3fb07f0666f52dc"
+    },
+    {
+      "source": "include/roaring/bitset/bitset.h",
+      "target": "include/roaring/bitset/bitset.h",
+      "sha256": "e2d3554f8bfa27db1e62c778e9d8873e55a7e47eabf2f86693b2b5226f2b6fe7"
+    },
+    {
+      "source": "include/roaring/bitset_util.h",
+      "target": "include/roaring/bitset_util.h",
+      "sha256": "51310566b607b04367d7b1308d547e80c4399898ea5110e0ec1672615f9a60f3"
+    },
+    {
+      "source": "include/roaring/containers/array.h",
+      "target": "include/roaring/containers/array.h",
+      "sha256": "21d5205a4dbe341719845bc2c26f7ea9fe5f44694dd0ad643b9542d806940edd"
+    },
+    {
+      "source": "include/roaring/containers/bitset.h",
+      "target": "include/roaring/containers/bitset.h",
+      "sha256": "432e8edc31f48e0ad43d210ada88a6a8b1b82a53fa08a016915507238a732051"
+    },
+    {
+      "source": "include/roaring/containers/container_defs.h",
+      "target": "include/roaring/containers/container_defs.h",
+      "sha256": "8d27c9860a9d25c05dc6d89028f1aad69c49dd27c40ed8e2e4bca9f7a6eda8e7"
+    },
+    {
+      "source": "include/roaring/containers/containers.h",
+      "target": "include/roaring/containers/containers.h",
+      "sha256": "5382c1e4c006ff44d2c90e1cc664e2e3b7044fa541312f51564ce2d2cd1e7379"
+    },
+    {
+      "source": "include/roaring/containers/convert.h",
+      "target": "include/roaring/containers/convert.h",
+      "sha256": "a7aad7b61287fa8609f6025a915afde2161af3ea0a337245335622e1159b49e1"
+    },
+    {
+      "source": "include/roaring/containers/mixed_andnot.h",
+      "target": "include/roaring/containers/mixed_andnot.h",
+      "sha256": "46e8415ee7e88840fbf0d60cfcdb555d7f4613a74e9ef69f146f089270fb94a8"
+    },
+    {
+      "source": "include/roaring/containers/mixed_equal.h",
+      "target": "include/roaring/containers/mixed_equal.h",
+      "sha256": "da5d129b5a56fe427d41a3822ed8dd9cc360a33264b312672e7c1fb389a9d784"
+    },
+    {
+      "source": "include/roaring/containers/mixed_intersection.h",
+      "target": "include/roaring/containers/mixed_intersection.h",
+      "sha256": "f66310f940e18604a7f4c814e85793895b595bb84b7f4c2f2cb7103c69d47608"
+    },
+    {
+      "source": "include/roaring/containers/mixed_negation.h",
+      "target": "include/roaring/containers/mixed_negation.h",
+      "sha256": "80b573c80d471f6e40432bfaff1d47bb00982b8100b5b35adb333795841b7bb7"
+    },
+    {
+      "source": "include/roaring/containers/mixed_subset.h",
+      "target": "include/roaring/containers/mixed_subset.h",
+      "sha256": "975ad9185f84df66f0a68d34144d5341aa8348cd20eecf3c62858e26561a505f"
+    },
+    {
+      "source": "include/roaring/containers/mixed_union.h",
+      "target": "include/roaring/containers/mixed_union.h",
+      "sha256": "1a72fae697e7831651f2d33f8d08964cf20afe5cc006ba2e106d59259a838030"
+    },
+    {
+      "source": "include/roaring/containers/mixed_xor.h",
+      "target": "include/roaring/containers/mixed_xor.h",
+      "sha256": "6082e6a467daa8b3c5267e0671e692a80b45d56d69f1eac4acd37c583e600c49"
+    },
+    {
+      "source": "include/roaring/containers/perfparameters.h",
+      "target": "include/roaring/containers/perfparameters.h",
+      "sha256": "bddb9c1cdeea559d0f59b3d13f2bae96ce99f78f03882393be557ea59fe054dd"
+    },
+    {
+      "source": "include/roaring/containers/run.h",
+      "target": "include/roaring/containers/run.h",
+      "sha256": "8585cdbce2ea4f2d40e78dd942bb21adc3eabb0b035a413ea997af9ff59013dc"
+    },
+    {
+      "source": "include/roaring/isadetection.h",
+      "target": "include/roaring/isadetection.h",
+      "sha256": "06dbfc01c53609de17ee316cff00bc25a60dd6a8ebbec5e370dff583b2749646"
+    },
+    {
+      "source": "include/roaring/memory.h",
+      "target": "include/roaring/memory.h",
+      "sha256": "cbbdbf43d2ccf050101987f3d10cf3649bf10af9dc610875c6a519b453943983"
+    },
+    {
+      "source": "include/roaring/misc/configreport.h",
+      "target": "include/roaring/misc/configreport.h",
+      "sha256": "5821e30bf7a8940711c46c901d11fadb5df1773c1b8cf6312ed4847248058cfb"
+    },
+    {
+      "source": "include/roaring/portability.h",
+      "target": "include/roaring/portability.h",
+      "sha256": "56d51632ebbf4902e74ff416eb1fac359e1a927cfa5be76ae6d6b311eded1c46"
+    },
+    {
+      "source": "include/roaring/roaring.h",
+      "target": "include/roaring/roaring.h",
+      "sha256": "6bde069709830463b0bbeda6c618cc749447ce68965329e80a26108691702f10"
+    },
+    {
+      "source": "include/roaring/roaring64.h",
+      "target": "include/roaring/roaring64.h",
+      "sha256": "0fabf7c3374e9d644f7db8909fa546562a58b0941f9a53d637e71d5ec72bd9bd"
+    },
+    {
+      "source": "include/roaring/roaring_array.h",
+      "target": "include/roaring/roaring_array.h",
+      "sha256": "0effef9afa3b01d6b4d21496482b7815744184887aadc409e66f6c76c904246c"
+    },
+    {
+      "source": "include/roaring/roaring_types.h",
+      "target": "include/roaring/roaring_types.h",
+      "sha256": "68bd8aeb4de3c67bc32d18b177dfcd89bca787d625b2d40918fa07c9c3943e13"
+    },
+    {
+      "source": "include/roaring/roaring_version.h",
+      "target": "include/roaring/roaring_version.h",
+      "sha256": "05698fc4d902b32a11f41698971bd52de326bd6ee5c0a66f5604cb3bdcca722d"
+    },
+    {
+      "source": "include/roaring/utilasm.h",
+      "target": "include/roaring/utilasm.h",
+      "sha256": "919eb1184c7ba7f76c51bbf33ae07e9c74114bddba7d47ab1dde10d5f2de8971"
+    },
+    {
+      "source": "cpp/roaring.hh",
+      "target": "include/roaring/roaring.hh",
+      "sha256": "404f58775b867c6fe3eaf9c05f5bfb24c0300e0837b142ea2122dda2eb928403"
+    },
+    {
+      "source": "cpp/roaring64map.hh",
+      "target": "include/roaring/roaring64map.hh",
+      "sha256": "9807278671858b5c78c6a21e44807f782d793b58b7d9bdd6894a96dca715f4de"
+    },
+    {
+      "source": "LICENSE",
+      "target": "LICENSE",
+      "sha256": "f8e1f16a3f22e001b44ae9b12625420b9a0c4dbb7ec0e9f83b6a3d38a9525411"
+    },
+    {
+      "source": "AUTHORS",
+      "target": "AUTHORS",
+      "sha256": "fa6126381dc3b7a05dbbaa419ba20ca4661d2163da34713c1069cb31aec11436"
+    }
+  ]
+}

@@ -21,6 +21,28 @@ DeltaKey Key(uint32_t column = 1) {
 }
 } // namespace
 
+TEST_CASE("Migrated Delta positions retain compact portable Roaring encoding", "[rocks_position_migration]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	auto key = Key(0);
+	key.name_space.domain = KeyDomain::DELETE;
+	key.row_range = 0;
+	vector<DeltaPosition> positions;
+	for (uint32_t row = 0; row < 4096; ++row) {
+		positions.push_back({row, {9, row}, row});
+	}
+	auto encoded =
+	    EncodeDeltaRecord(key, MutationKind::DELETE, positions, std::nullopt, {4096, 4096}, allocator, RECORD_LIMIT);
+	const auto position_bytes =
+	    LoadStorageUInt<StorageByteOrder::BIG>(reinterpret_cast<const uint8_t *>(encoded.View().data()) + 12, 4);
+	REQUIRE(position_bytes <= 128);
+	auto decoded = DecodeDeltaRecord(key, encoded.View(), {4096, 4096}, RECORD_LIMIT);
+	REQUIRE(decoded.Count() == positions.size());
+	for (idx_t index = 0; index < positions.size(); ++index) {
+		REQUIRE(decoded.Position(index) == positions[index]);
+	}
+}
+
 TEST_CASE("Storage bounded byte primitives preserve endian goldens and reject invalid widths without consuming input",
           "[rocks_contracts]") {
 	const uint8_t bytes[] = {0x12, 0x34, 0x56, 0x78};
@@ -46,16 +68,20 @@ TEST_CASE("Delta system tombstones have fixed canonical bytes and bounded row in
 	const std::array<DeltaPosition, 1> positions {{{2, {9, 0}, 3}}};
 	auto encoded =
 	    EncodeDeltaRecord(key, MutationKind::DELETE, positions, std::nullopt, {8, 16}, allocator, RECORD_LIMIT);
-	std::array<uint8_t, 64> golden {};
+	std::array<uint8_t, 78> golden {};
 	memcpy(golden.data(), "YDV1", 4);
-	golden[5] = STORAGE_FORMAT_VERSION;
+	golden[5] = DELTA_FORMAT_VERSION;
 	golden[6] = 3;
 	golden[11] = 1;
-	golden[15] = 4;
+	golden[15] = 18;
 	golden[19] = 20;
-	golden[43] = 2;
-	golden[51] = 9;
-	golden[63] = 3;
+	golden[40] = 0x3a;
+	golden[41] = 0x30;
+	golden[44] = 1;
+	golden[52] = 16;
+	golden[56] = 2;
+	golden[65] = 9;
+	golden[77] = 3;
 	REQUIRE(encoded.View() == std::string_view(reinterpret_cast<const char *>(golden.data()), golden.size()));
 	auto decoded = DecodeDeltaRecord(key, encoded.View(), {8, 16}, RECORD_LIMIT);
 	REQUIRE(decoded.Kind() == MutationKind::DELETE);
@@ -149,10 +175,10 @@ TEST_CASE("Delta malformed envelopes fail closed on extra bytes lengths versions
 	const std::array<DeltaPosition, 1> positions {{{0, {9, 0}, 0}}};
 	auto encoded =
 	    EncodeDeltaRecord(Key(0), MutationKind::INSERT, positions, std::nullopt, {8, 16}, allocator, RECORD_LIMIT);
-	for (auto offset : {0, 5, 6, 7, 11, 15, 19, 27, 29, 30, 31, 39, 51}) {
+	for (auto offset : {0, 5, 6, 7, 11, 15, 19, 27, 29, 30, 31, 39, 65}) {
 		CAPTURE(offset);
 		std::string bytes(encoded.View());
-		if (offset == 51) {
+		if (offset == 65) {
 			bytes[offset] = 0;
 		} else {
 			bytes[offset] ^= 0x7f;
@@ -161,7 +187,7 @@ TEST_CASE("Delta malformed envelopes fail closed on extra bytes lengths versions
 	}
 	auto extra = std::string(encoded.View()) + "x";
 	REQUIRE_THROWS(DecodeDeltaRecord(Key(0), extra, {8, 16}, RECORD_LIMIT));
-	REQUIRE_THROWS(DecodeDeltaRecord(Key(0), encoded.View(), {8, 16}, 63));
-	REQUIRE_THROWS(EncodeDeltaRecord(Key(0), MutationKind::INSERT, positions, std::nullopt, {8, 16}, allocator, 63));
-	REQUIRE(DecodeDeltaRecord(Key(0), encoded.View(), {8, 16}, 64).Position(0) == positions[0]);
+	REQUIRE_THROWS(DecodeDeltaRecord(Key(0), encoded.View(), {8, 16}, 77));
+	REQUIRE_THROWS(EncodeDeltaRecord(Key(0), MutationKind::INSERT, positions, std::nullopt, {8, 16}, allocator, 77));
+	REQUIRE(DecodeDeltaRecord(Key(0), encoded.View(), {8, 16}, 78).Position(0) == positions[0]);
 }
