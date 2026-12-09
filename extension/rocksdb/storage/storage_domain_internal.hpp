@@ -9,6 +9,7 @@
 #include "primary_location.hpp"
 
 #include "duckdb/rocksdb/storage_domain.hpp"
+#include "duckdb/rocksdb/column_page_synopsis.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "duckdb/common/shared_ptr.hpp"
@@ -60,6 +61,24 @@ using Reservation = StorageReservation;
 
 inline string Key(KeyDomain domain, CatalogId catalog, TableId table = 0, TabletId tablet = 0) {
 	return EncodeNamespace({domain, catalog, table, tablet});
+}
+inline string SynopsisKey(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group, uint32_t column,
+                          uint32_t page) {
+	Require(group > 0 && group < UINT32_MAX, "Invalid synopsis group identity");
+	auto result = Key(KeyDomain::TABLET_METADATA, catalog, table, tablet);
+	result.push_back('Z');
+	UInt(result, group, 4);
+	UInt(result, column, 4);
+	UInt(result, page, 4);
+	return result;
+}
+inline KeyRange SynopsisGroupRange(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group) {
+	auto prefix = Key(KeyDomain::TABLET_METADATA, catalog, table, tablet);
+	prefix.push_back('Z');
+	auto lower = prefix, upper = prefix;
+	UInt(lower, group, 4);
+	UInt(upper, group + 1, 4);
+	return {std::move(lower), std::move(upper)};
 }
 inline string RowGroupKey(CatalogId catalog, TableId table, TabletId tablet, RowGroupId row_group) {
 	auto result = Key(KeyDomain::ROW_GROUP_INDEX, catalog, table, tablet);
@@ -310,7 +329,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\16", 6);
+		string identity("YHC1\0\17", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -691,6 +710,7 @@ struct MetadataChanges {
 		EncodedDeltaRecord record;
 	};
 	std::map<string, shared_ptr<const Delta>> deltas;
+	std::map<string, shared_ptr<const string>> synopses;
 	std::map<RowGroupCoordinate, vector<shared_ptr<const string>>> deleted;
 	std::map<string, std::optional<migration::codec::RowLocation>> primary;
 	std::set<string> statement_targets;
@@ -698,7 +718,8 @@ struct MetadataChanges {
 	std::map<RowGroupCoordinate, Compaction> compactions;
 	bool Empty() const {
 		return tables.empty() && row_groups.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
-		       primary.empty() && bases.empty() && compactions.empty() && deleted.empty() && tablet_policies.empty();
+		       synopses.empty() && primary.empty() && bases.empty() && compactions.empty() && deleted.empty() &&
+		       tablet_policies.empty();
 	}
 	void Merge(MetadataChanges &other) {
 		schema_changed = schema_changed || other.schema_changed;
@@ -716,6 +737,9 @@ struct MetadataChanges {
 		}
 		for (auto &entry : other.catalog_names) {
 			catalog_names.insert_or_assign(entry.first, entry.second);
+		}
+		for (auto &entry : other.synopses) {
+			synopses.insert_or_assign(entry.first, std::move(entry.second));
 		}
 		for (auto &entry : other.deltas) {
 			deltas.insert_or_assign(entry.first, std::move(entry.second));
@@ -880,6 +904,10 @@ struct ReadDataCache {
 	unique_ptr<State> state;
 };
 
+synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const MetadataChanges *overlay,
+                                      const MetadataChanges *pending, const StorageColumn &column, TableId table,
+                                      TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
+                                      optional_ptr<ScanReadMetrics> metrics = nullptr);
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,

@@ -466,6 +466,107 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 	                  {tablet, locations[0]->group_id, locations[0]->row_ordinal}};
 }
 
+synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const MetadataChanges *overlay,
+                                      const MetadataChanges *pending, const StorageColumn &column, TableId table,
+                                      TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
+                                      optional_ptr<ScanReadMetrics> metrics) {
+	const auto key = SynopsisKey(snapshot.domain->catalog, table, tablet, group, ordinal, page);
+	if (metrics) {
+		++metrics->synopsis_gets;
+	}
+	std::optional<string> native;
+	shared_ptr<const string> owned;
+	for (const auto *changes : {pending, overlay}) {
+		if (!changes) {
+			continue;
+		}
+		const auto found = changes->synopses.find(key);
+		if (found != changes->synopses.end()) {
+			owned = found->second;
+			break;
+		}
+	}
+	if (!owned) {
+		native = snapshot.domain->Get(snapshot.Reads(), key);
+	}
+	Require(owned || native, "Required column synopsis is missing");
+	const auto &bytes = owned ? *owned : *native;
+	if (metrics) {
+		metrics->synopsis_bytes += bytes.size();
+	}
+	auto result = synopsis::Decode(column, bytes, uint32_t(group), ordinal, page, rows,
+	                               snapshot.domain->manager.GetBufferAllocator());
+	if (metrics) {
+		++metrics->synopsis_decodes;
+	}
+	return result;
+}
+namespace {
+void StageSynopsis(TransactionCore &transaction, const StorageColumn &column, TableId table, TabletId tablet,
+                   const synopsis::ColumnSynopsis &summary) {
+	const auto key =
+	    SynopsisKey(transaction.snapshot->domain->catalog, table, tablet, summary.group, summary.column, summary.page);
+	idx_t bound = Add(768, key.size(), transaction.Budget());
+	for (const auto *endpoint :
+	     {&summary.minimum, &summary.maximum, &summary.max_page_minimum, &summary.min_page_maximum}) {
+		if (*endpoint && (*endpoint)->type().id() == LogicalTypeId::VARCHAR) {
+			const auto bytes = StringValue::Get(**endpoint).size();
+			Require(bytes <= transaction.Budget() / 2, "Synopsis endpoint exceeds transaction budget");
+			bound = Add(bound, bytes * 2, transaction.Budget());
+		}
+	}
+	transaction.Charge(bound);
+	auto bytes = synopsis::Encode(column, summary, transaction.snapshot->domain->manager.GetBufferAllocator());
+	transaction.pending.synopses.insert_or_assign(key, make_shared_ptr<const string>(std::move(bytes)));
+}
+void AppendSynopsis(TransactionCore &transaction, const StorageTableInfo &table, TabletId tablet,
+                    const StorageRowGroupInfo &group, const DataChunk &values) {
+	for (idx_t ordinal = 0; ordinal < table.definition.columns.size(); ++ordinal) {
+		const auto &column = table.definition.columns[ordinal];
+		auto page = synopsis::Build(column, uint32_t(group.row_group_id), uint32_t(ordinal), group.page_set_count,
+		                            values.data[ordinal]);
+		StageSynopsis(transaction, column, table.table_id, tablet, page);
+		synopsis::ColumnSynopsis previous {uint32_t(group.row_group_id), uint32_t(ordinal), synopsis::GROUP_PAGE, 0};
+		const auto old_rows = group.row_count - values.size();
+		if (old_rows) {
+			previous =
+			    ReadSynopsis(*transaction.snapshot, &transaction.finished, &transaction.pending, column, table.table_id,
+			                 tablet, group.row_group_id, uint32_t(ordinal), synopsis::GROUP_PAGE, uint32_t(old_rows));
+		}
+		StageSynopsis(transaction, column, table.table_id, tablet, synopsis::Union(column, previous, page));
+	}
+}
+void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, TabletId tablet,
+                   const StorageRowGroupInfo &group, std::span<const uint32_t> columns,
+                   std::span<const RowTarget> targets) {
+	for (auto logical : columns) {
+		if (logical == table.definition.primary_key_column) {
+			continue;
+		}
+		const auto found = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+		                                [&](const StorageColumn &column) { return column.column_id == logical; });
+		const auto ordinal = uint32_t(found - table.definition.columns.begin());
+		auto summary =
+		    ReadSynopsis(*transaction.snapshot, &transaction.finished, &transaction.pending, *found, table.table_id,
+		                 tablet, group.row_group_id, ordinal, synopsis::GROUP_PAGE, uint32_t(group.row_count));
+		synopsis::MarkDirty(summary);
+		StageSynopsis(transaction, *found, table.table_id, tablet, summary);
+		for (const auto &page : group.pages) {
+			if (page.column_id != ordinal || std::none_of(targets.begin(), targets.end(), [&](const RowTarget &target) {
+				    return target.location.ordinal >= page.first_row_ordinal &&
+				           target.location.ordinal - page.first_row_ordinal < page.row_count;
+			    })) {
+				continue;
+			}
+			auto previous =
+			    ReadSynopsis(*transaction.snapshot, &transaction.finished, &transaction.pending, *found, table.table_id,
+			                 tablet, group.row_group_id, ordinal, page.page_ordinal, page.row_count);
+			synopsis::MarkDirty(previous);
+			StageSynopsis(transaction, *found, table.table_id, tablet, previous);
+		}
+	}
+}
+} // namespace
 void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
                     MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
                     std::span<const RowTarget> targets, const TabletStoragePolicy &policy,
@@ -603,6 +704,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			Require(found != columns.end(), "Base INSERT omitted a required column");
 			base.data[index].Reference(input.data[found - columns.begin()]);
 		}
+		AppendSynopsis(transaction, table, tablet, row_group, base);
 		auto options = domain.BaseOptions(policy.page_max_bytes);
 		Require(transaction.private_base_bytes < domain.options.max_private_base_bytes,
 		        "Private Base file budget exhausted");
@@ -631,6 +733,9 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 		std::sort(entry.columns.begin(), entry.columns.end());
 		transaction.Charge(Add(EncodeBaseFileRef(entry.reference).size(), 512, transaction.Budget()));
 		transaction.pending.bases[{table_id, tablet, group_id}].push_back(std::move(entry));
+	}
+	if (kind == MutationKind::UPDATE) {
+		DirtySynopsis(transaction, table, tablet, row_group, columns, targets);
 	}
 	for (auto &entry : groups) {
 		auto &group = entry.second;
@@ -1563,7 +1668,14 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		}
 		result.SetChildCardinality(count);
 	};
+	std::map<uint32_t, synopsis::ColumnSynopsis> rebuilt_synopses;
 	auto write_fold = [&](const StoragePageEntry &page, DataChunk &values) {
+		const auto &column = table.definition.columns[page.column_id];
+		auto summary = synopsis::Build(column, uint32_t(source), page.column_id, page.page_ordinal, values.data[0]);
+		StageSynopsis(transaction, column, table_id, tablet, summary);
+		auto group_summary = rebuilt_synopses.try_emplace(
+		    page.column_id, synopsis::ColumnSynopsis {uint32_t(source), page.column_id, synopsis::GROUP_PAGE, 0});
+		group_summary.first->second = synopsis::Union(column, group_summary.first->second, summary);
 		const auto logical = table.definition.columns[page.column_id].column_id;
 		auto options = domain.BaseOptions(policy.page_max_bytes);
 		Require(transaction.private_base_bytes < domain.options.max_private_base_bytes &&
@@ -1613,6 +1725,9 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 			write_fold(page, values);
 		}
 		if (!rewrite) {
+			for (const auto &entry : rebuilt_synopses) {
+				StageSynopsis(transaction, table.definition.columns[entry.first], table_id, tablet, entry.second);
+			}
 			group.bytes = 0;
 			for (const auto &page : group.pages)
 				group.bytes = Add(group.bytes, page.page_bytes, UINT64_MAX);
@@ -1627,6 +1742,10 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 			return stats;
 		}
 		transaction.pending.bases.erase(coordinate);
+		const auto summary_range = SynopsisGroupRange(domain.catalog, table_id, tablet, source);
+		transaction.pending.synopses.erase(transaction.pending.synopses.lower_bound(summary_range.lower),
+		                                   transaction.pending.synopses.lower_bound(summary_range.upper));
+		rebuilt_synopses.clear();
 		transaction.private_base_bytes = 0;
 		transaction.logical_bytes = fold_logical;
 		transaction.reservation->used = fold_reserved;

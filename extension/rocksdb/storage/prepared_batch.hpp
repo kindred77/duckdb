@@ -207,6 +207,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		}
 	}
 
+	for (const auto &entry : core.finished.synopses) {
+		batch.PutRecord(entry.first, *entry.second);
+	}
 	for (const auto &entry : core.finished.deltas) {
 		batch.PutRecord(EncodeDeltaKey(entry.second->key), entry.second->record.View());
 	}
@@ -278,6 +281,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		const auto group = std::get<2>(entry.first);
 		batch.DeleteRangeRecords(DeltaGroupRange(domain.catalog, table, tablet, group));
 		if (entry.second.retired) {
+			batch.DeleteRangeRecords(SynopsisGroupRange(domain.catalog, table, tablet, group));
 			batch.DeleteRecord(RowGroupKey(domain.catalog, table, tablet, group));
 			batch.DeleteRecord(BitmapKey(domain.catalog, table, tablet, group));
 			batch.DeleteRecord(BitmapKey(domain.catalog, table, tablet, group, true));
