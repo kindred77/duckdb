@@ -349,5 +349,48 @@
     "Linux",
     "distributed",
     "real process crash/power loss"
-  ]
+  ],
+  "integration": {
+    "product_commit": "08ae4bab865",
+    "remote": "58cff28b61e",
+    "remote_products": [
+      "2ac3e7c0bea",
+      "58cff28b61e"
+    ],
+    "merge": "0302ab31de35fb531a457bdbe94472275693b708",
+    "review": "Scoped CBO Filter/inner Join statistics implementation, two optimizer headers, optimizer tests/docs only; no storage or policy overlap.",
+    "storage_diff_exit_code": 0,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 122.38304840005003
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "f220cac54a84d8d5cae73afbeec4ea35bc0f282e8ecf1416824bfe402a3e61b3",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "d4618abdbd44d249e74239aeaf7cf7a2bf1209599cbded6724bf2c95d922f310",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "53f34e042ec2e572da53d9320aea020f90c490e8e78d869575777f622b36e800"
+    },
+    "controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_primary_batch]",
+        "[rocks_primary_batch_preflight]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "767063aa59ce7b04724c3302cc79d961433c4b7b309d28f0b9a6f7abd2a67869",
+      "result_lines": [
+        "all tests passed in 26s",
+        "ran tests: 9 passed, 0 skipped in 26s"
+      ]
+    }
+  }
 }
