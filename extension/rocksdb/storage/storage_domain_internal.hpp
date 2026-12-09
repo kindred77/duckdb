@@ -329,7 +329,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\17", 6);
+		string identity("YHC1\0\20", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -552,13 +552,13 @@ struct SnapshotCore {
 		result.snapshot = snapshot;
 		return result;
 	}
-	TabletStoragePolicy Policy(TableId table, TabletId tablet) const {
+	TabletMetadata Head(TableId table, TabletId tablet) const {
 		rocksdb::PinnableSlice value;
 		const auto status = domain->db->Get(Reads(), domain->db->DefaultColumnFamily(),
 		                                    Key(KeyDomain::TABLET_METADATA, domain->catalog, table, tablet), &value);
 		Require(!status.IsNotFound(), "Required tablet policy is missing");
 		CheckRead(status);
-		return DecodeTabletPolicy(value.ToStringView());
+		return DecodeTabletMetadata(value.ToStringView());
 	}
 	vector<TableId> Tables() const {
 		Reservation scratch(domain->manager, domain->options.max_metadata_bytes);
@@ -619,7 +619,7 @@ struct SnapshotCore {
 			metadata.Take(Add(256,
 			                  Add(bytes.size() * 2, (bytes.size() / 20) * sizeof(StoragePageEntry) * 6, metadata.bytes),
 			                  metadata.bytes));
-			const auto row_group = DecodeRowGroup(bytes, row_group_id, Policy(table_id, tablet).delta_page_rows);
+			const auto row_group = DecodeRowGroup(bytes, row_group_id, Head(table_id, tablet).delta_page_rows);
 			const auto valid = migration::codec::ValidateGroup(table.definition.columns.size(), row_group);
 			Require(valid.ok(), valid.ok() ? "" : valid.error().message.c_str());
 			Require(row_group.row_group_id == row_group_id, "Storage row_group key mismatch");
@@ -702,7 +702,8 @@ struct MetadataChanges {
 	bool schema_changed = false;
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
 	std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
-	std::map<std::pair<TableId, TabletId>, TabletStoragePolicy> tablet_policies;
+	std::map<std::pair<TableId, TabletId>, TabletMetadata> tablet_heads;
+	std::set<std::pair<TableId, TabletId>> tablet_publications;
 	std::map<ObjectId, std::optional<string>> catalog;
 	std::map<string, std::optional<ObjectId>> catalog_names;
 	struct Delta {
@@ -719,7 +720,7 @@ struct MetadataChanges {
 	bool Empty() const {
 		return tables.empty() && row_groups.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
 		       synopses.empty() && primary.empty() && bases.empty() && compactions.empty() && deleted.empty() &&
-		       tablet_policies.empty();
+		       tablet_heads.empty() && tablet_publications.empty();
 	}
 	void Merge(MetadataChanges &other) {
 		schema_changed = schema_changed || other.schema_changed;
@@ -729,8 +730,8 @@ struct MetadataChanges {
 		for (auto &entry : other.row_groups) {
 			row_groups.insert_or_assign(entry.first, entry.second);
 		}
-		for (auto &entry : other.tablet_policies) {
-			tablet_policies.insert_or_assign(entry.first, entry.second);
+		for (auto &entry : other.tablet_heads) {
+			tablet_heads.insert_or_assign(entry.first, entry.second);
 		}
 		for (auto &entry : other.catalog) {
 			catalog.insert_or_assign(entry.first, std::move(entry.second));
@@ -767,15 +768,15 @@ struct MetadataChanges {
 	}
 };
 
-inline TabletStoragePolicy ReadTabletPolicy(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
-                                            TabletId tablet) {
+inline TabletMetadata ReadTabletHead(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
+                                     TabletId tablet) {
 	if (overlay) {
-		const auto found = overlay->tablet_policies.find({table, tablet});
-		if (found != overlay->tablet_policies.end()) {
+		const auto found = overlay->tablet_heads.find({table, tablet});
+		if (found != overlay->tablet_heads.end()) {
 			return found->second;
 		}
 	}
-	return snapshot.Policy(table, tablet);
+	return snapshot.Head(table, tablet);
 }
 
 struct TransactionCore {
@@ -789,14 +790,14 @@ struct TransactionCore {
 		const auto entry = finished.tables.find(table);
 		return entry != finished.tables.end() && !entry->second;
 	}
-	TabletStoragePolicy Policy(TableId table, TabletId tablet, bool include_pending = false) const {
+	TabletMetadata Head(TableId table, TabletId tablet, bool include_pending = false) const {
 		if (include_pending) {
-			const auto found = pending.tablet_policies.find({table, tablet});
-			if (found != pending.tablet_policies.end()) {
+			const auto found = pending.tablet_heads.find({table, tablet});
+			if (found != pending.tablet_heads.end()) {
 				return found->second;
 			}
 		}
-		return ReadTabletPolicy(*snapshot, &finished, table, tablet);
+		return ReadTabletHead(*snapshot, &finished, table, tablet);
 	}
 	void CheckStatement() const {
 		CheckActive();
@@ -833,6 +834,17 @@ struct TransactionCore {
 		}
 		reservation->Take(bytes);
 		logical_bytes = Add(logical_bytes, bytes, limit);
+	}
+	void TouchTablet(TableId table, TabletId tablet) {
+		const auto coordinate = std::make_pair(table, tablet);
+		if (!pending.tablet_heads.count(coordinate)) {
+			Charge(256);
+			pending.tablet_heads.emplace(coordinate, Head(table, tablet, true));
+		}
+		if (!pending.tablet_publications.count(coordinate)) {
+			Charge(128);
+			pending.tablet_publications.insert(coordinate);
+		}
 	}
 	void ChargeData(idx_t bytes) {
 		logical_bytes = Add(logical_bytes, bytes, Budget());

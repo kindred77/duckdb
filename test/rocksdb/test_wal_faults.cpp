@@ -399,7 +399,7 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			REQUIRE_THROWS(transaction->Commit(*prepared));
 			const auto receipt = domain.ResolveCommit(uncertain.transaction_id);
 			REQUIRE((receipt.state == CommitState::UNKNOWN || receipt.state == CommitState::COMMITTED));
-			REQUIRE(old->RowGroup(table, 1).row_count == 0);
+			REQUIRE(old->RowGroups(table, 1).empty());
 			REQUIRE_FALSE(old->CatalogRecord(table).has_value());
 			REQUIRE_FALSE(old->CatalogName(0, "faulttable").has_value());
 			transaction->Rollback();
@@ -413,8 +413,8 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 		if (mode == FaultMode::BEFORE_APPEND) {
 			REQUIRE(fault->blocked_appends.load() > 0);
 			REQUIRE(recovered.state == CommitState::REJECTED);
-			REQUIRE(snapshot->RowGroup(table, 1).row_count == 0);
-			REQUIRE(snapshot->RowGroup(table, 2).row_count == 0);
+			REQUIRE(snapshot->RowGroups(table, 1).empty());
+			REQUIRE(snapshot->RowGroups(table, 2).empty());
 			REQUIRE_FALSE(snapshot->CatalogRecord(table).has_value());
 			REQUIRE_FALSE(snapshot->CatalogName(0, "faulttable").has_value());
 		} else {

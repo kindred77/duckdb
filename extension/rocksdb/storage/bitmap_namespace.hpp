@@ -1,7 +1,7 @@
 #pragma once
 
 #include "bitmap_codec.h"
-#include "tablet_policy.hpp"
+#include "tablet_metadata.hpp"
 #include "bitmap_merge.h"
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/common/exception.hpp"

@@ -53,7 +53,7 @@ struct RowIdentity {
 	bool operator==(const RowIdentity &) const = default;
 };
 
-// Group IDs and ordinals are never rebound to another row.
+// Published group IDs and ordinals are never rebound to another row.
 struct RowLocation {
 	TabletId tablet_id;
 	RowGroupId row_group_id;

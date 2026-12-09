@@ -28,7 +28,10 @@ SQL Full扫描恢复原filter_prune/projection_ids合同：输入投影覆盖输
 
 外置Base回收先收集有界退休候选并释放iterator，再流式验证同表所有tablet/group的当前manifest，避免只检查退休记录声称的tablet而误删另一个tablet的活跃文件。合法整组退休允许源manifest缺失，但活表必须同时无源group描述符且write_version覆盖退休版本；仍要求无旧snapshot/pin、无当前引用及物理footer/scope一致，先删除文件并同步目录，再清理退休记录。跨tablet伪造退休记录已有真实失败反例及修复证据；UNKNOWN/未发布孤儿确认等C8其余范围继续活跃。
 
-catalog标记v15在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
+catalog标记v16在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
+
+原tablet head取代裁剪YTP1 policy：同TABLET_METADATA namespace主键保存72字节YHH1 magic 0x59484831/u32 LE format6；offset8/12为u32 next_group_id/active_group_id，16/24为u64 next_row_id/publication_revision，32为原schema标记1，36为u32 group_max_rows，40/48为u64 group/page_max_bytes，56/60为u32 bitmap_merge_max_operands/delta_page_rows，64为u64 bitmap_merge_max_bytes。默认next1/active0/row0/revision0，空tablet没有目录占位组；各tablet独立分配原u32 group，UINT32_MAX保留，全局catalog对象发号不再充当group发号。active非sealed且容得下整批才追加，超限封旧组后按head创建新组，整批在空组超阈值仍保持原整批并封存。next_row_id累计追加物理位置（含rewrite输出），不是可见row_count/count(*)；每完成一个非空写命令Finish推进一次revision，多DataChunk只一次，未完成语句不进入finished视图，最终与数据同批提交。rewrite临时清active，最终封存输出并恢复原active（源本身active则恢复0）；未发布head分配随原batch rollback，已发布组/ordinal不重绑定。Native事务的不可变私有head与旧native快照分别保留各自状态；临时目标跨视图生命周期仍归C7后续审计。catalog16拒绝旧裁剪head目录，不双读YTP1、不从目录/全局commit推算revision。
+
 
 原synopsis key复用TABLET_METADATA的(catalog,table,tablet) namespace，后接原`Z + u32 BE group + u32 BE physical column ordinal + u32 BE page`；UINT32_MAX page表示Group。value沿用YHZ3 magic 0x59485A33、u16 LE版本6、Coverage(1 supported/2 absent/3 unsupported/4 dirty)、Group/Page身份和物理rows、presence及可选Page交集，内含原YHP2 extrema列页并附SHA256，总长不超过1024字节。STRING端点上限256字节，Page候选端点按原181字节保守准入；未知/dirty不带端点。INSERT union保留dirty，UPDATE校验所涉Page/Group后清界限置dirty，DELETE保留保守旧范围，fold对受影响列各原Page重建并union，rewrite通过原append生成目标摘要并同批退休源范围；DROP由同namespace表范围删除。新必需元数据不双读旧开发catalog14，文件保留且attach在native open前拒绝。
 

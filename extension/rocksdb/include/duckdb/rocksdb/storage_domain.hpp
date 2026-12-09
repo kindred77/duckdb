@@ -67,6 +67,19 @@ public:
 	idx_t rows;
 };
 
+struct TabletMetadata {
+	uint32_t next_group_id = 1;
+	uint32_t active_group_id = 0;
+	uint64_t next_row_id = 0;
+	uint64_t publication_revision = 0;
+	uint32_t group_max_rows = 65536;
+	uint64_t group_max_bytes = 64ULL * 1024 * 1024;
+	uint64_t page_max_bytes = 4ULL * 1024 * 1024;
+	uint32_t bitmap_merge_max_operands = 32;
+	uint64_t bitmap_merge_max_bytes = 65536;
+	uint32_t delta_page_rows = 4096;
+};
+
 struct StoragePageEntry {
 	uint32_t column_id = 0;
 	uint32_t page_ordinal = 0;
@@ -222,6 +235,7 @@ public:
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
 	StorageTableInfo Table(TableId table) const;
+	TabletMetadata TabletHead(TableId table, TabletId tablet) const;
 	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
 	vector<RowGroupId> RowGroups(TableId table, TabletId tablet) const;
 	std::optional<string> CatalogRecord(ObjectId object) const;

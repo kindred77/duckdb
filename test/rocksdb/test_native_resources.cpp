@@ -92,7 +92,7 @@ TEST_CASE("Production commit refuses exhausted native write headroom before cons
 	REQUIRE(domain.Metrics().write_attempts == attempts);
 	REQUIRE_FALSE(domain.NeedsRecovery());
 	REQUIRE(fs.FileExists(path));
-	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
+	REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
 	held.clear();
 	SECTION("retry the same prepared commit after capacity returns") {
 		REQUIRE(transaction->Commit(*prepared).state == CommitState::COMMITTED);
