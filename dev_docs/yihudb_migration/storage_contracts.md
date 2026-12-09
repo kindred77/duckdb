@@ -1,5 +1,21 @@
 # 存储合同与复用审计
 
+## 2026-12-09用户确认：沿用tablet/rowgroup/ordinal
+
+本节为最新目标合同，覆盖下文S1—S6中将rowset作为独立布局层的设计。当前代码仍有`RowsetId/LayoutEpoch/RowsetIndex`和每tablet固定rowset=1的实现，尚未完成收敛；下文编码字节和验收记录描述原实现，不代表新合同已落地。改造列为主跟踪P0-1。
+
+- 物理定位沿用`TabletId + RowGroupId + ordinal`；catalog/table由完整存储命名空间确定。rowgroup定义共享稳定行位置的一组行，ordinal是组内槽位，不是文件offset、page编号或DataChunk行号。不再增加独立rowset层；文件内分批/页索引不得成为第二套行身份。
+- RowGroupId在所属table/tablet内持久分配且不复用；先可靠预留发号上界再使用，回滚/崩溃允许空洞。正ID、无效值保留及溢出拒绝统一由codec检查。沿用原模型不等于照搬旧32位编码，具体宽度与新格式在改造中统一落实。
+- 同一group内已分配ordinal永不重新绑定另一逻辑行；允许有界追加新槽位，删除保留墓碑。PK删除后重插产生新的RowIdentity和新槽位，不复活旧Delta；RowIdentity的PK+incarnation合同继续保留。追加/封存阈值属于有计数依据的策略，不属于行身份。
+- group状态为可追加、已封存、已退休；封存后不再追加，但允许已有行的Delta更新/删除及保持位置的列维护。达到阈值或主动封存后，新行进入新group；group分配、追加行数、封存及PK/Delta/Base引用在同一原子提交中发布，追加竞争按group状态/行数等写入版本校验，不能重叠分配槽位。
+- 只替换列文件、改变编码/压缩或吸收Delta且保持行位置时，保留RowGroupId/ordinal，只推进manifest版本及覆盖输入水位。rowgroup与Base文件独立，一个文件可含多个group，一个group的列可来自多个文件。
+- 排序重排、删除槽压紧、行组拆分/合并等改变位置的操作必须分配新RowGroupId；禁止原地复用旧ID解释新布局。此规则下无需独立LayoutEpoch标识行布局，schema/manifest/commit版本仍各自保留。当前列合并继续保留槽位，本条不自动扩大为立即实现重排功能。
+- 位置变更必须在同一提交中发布新group及文件引用、PK定位、受影响Delta/删除状态的转换或已吸收水位、旧group退休状态。输入快照之后的新写入必须保留、转换或使维护拒绝，禁止遗漏；不能仅切换PK而遗留旧位置更新。
+- Prepare记录输入group身份、存活状态、schema及相关manifest generation；提交门验证位置仍有效、无引用覆盖竞争。过期prepared写入拒绝或从最新快照重新准备，不能将旧ordinal套到新group；保持位置的纯Delta并发不应仅因manifest版本变化一概冲突。
+- 同一native snapshot固定group枚举、PK/Delta与manifest视图。旧snapshot和独立pin继续持有旧映射及文件；仅有完整退休/未提交证明且无活跃引用、满足恢复边界时回收。未来tablet迁移不能改变RowIdentity，本轮不实现split/RPC。
+- 收敛覆盖公共codec、PK/Delta/Delete键值、group元数据、Base目录/范围、manifest/generation、prepared fence、scan/lookup/DML、维护/退休/GC及恢复全部消费者；不能仅将rowset重命名为rowgroup。当前固定rowset=1不能证明已实现多group枚举/追加/封存。
+- 磁盘格式显式升级并在打开RocksDB前拒绝旧/未知目录，保留原文件；不双读旧开发格式、不自动升级/清库。新增反例覆盖多group同ordinal、ID不复用、重插隔离、保持位置的列替换、过期prepared拒绝、旧快照及UNKNOWN重开；未实现的重排不能凭合同宣称验收。
+
 2026-12-08；S1技术定稿及当前Windows验收已完成，证据见[验收记录](acceptance/storage_s1.json)。执行范围为Base选型、Delta/身份合同、最小依赖及合同测试；不把这些交付冒充S2文件读写、S3事务或SQL后端可用。
 
 ## 目标、退出与边界

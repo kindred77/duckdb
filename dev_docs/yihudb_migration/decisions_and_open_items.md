@@ -6,6 +6,7 @@
 
 ## 已确认，不再反复讨论
 
+- 2026-12-09用户确认沿用旧物理定位模型`tablet + rowgroup + ordinal`，不增加独立rowset层。group ID不复用、槽位不重新绑定；保持位置的列合并保留group，位置变化分配新group并原子更新定位；manifest版本与逻辑RowIdentity继续保留。规则见[存储合同最新修订](storage_contracts.md)。当前rowset/layout实现尚待收敛，不能视为已完成。
 - 基于当前D盘DuckDB仓库二次开发；不迁旧GPORCA/Velox/执行桥，不改另一优化器主线的职责和状态。
 - 迁移重构MySQL dbclient/dbserver、replxx/indicators源码及许可、通用开发规范；旧数据集和测试工具不搬。
 - 原生存储保留，独立后端完整接入DDL/DML/事务和原生DataChunk；首批BIGINT/DOUBLE/BOOLEAN/VARCHAR，单列BIGINT/VARCHAR显式PK，Rocks CTAS暂拒绝，使用建表加INSERT SELECT。
@@ -33,7 +34,7 @@
 | 顺序 | 技术事项 | 要形成的具体结果 |
 | --- | --- | --- |
 | 1 | Base文件容器/布局与DuckDB复用边界 | S1已审计选定独立不可变列page容器v1、按列目录和分层SHA256，复用FileSystem/allocator/BufferManager/LZ4/mbedTLS；具体合同见storage_contracts.md。实际读写/持久化/DataChunk边界在S2验证，不直接把原生数据库文件当可搬运segment |
-| 2 | Delta键值粒度与稳定行身份 | S1已确定按事务列批/行范围/提交次序写增量，逻辑身份为PK+创建事务/序号，物理rowset/layout/ordinal独立；namespace和描述符codec已验收。实际增量值读写、重定位、快照和PK生命周期消费在S3—S6继续实现 |
+| 2 | Delta键值粒度与稳定行身份 | 每事务列批/行范围/提交次序及PK+创建事务/序号继续保留；2026-12-09用户确认物理定位收敛为tablet/rowgroup/ordinal，取代独立rowset/layout层。旧codec有阶段证据，新模型全消费者改造与格式升级列P0-1，尚未验收 |
 | 3 | Base/Delta/本地catalog快照与事务协议 | SnapshotId/SchemaVersion/manifest/Delta可见水位、私有写集、statement固定overlay、防Halloween、DDL rollback、commit收据/UNKNOWN；先形成状态机与故障窗口表，再写代码 |
 | 4 | compaction与资源治理 | 按rowgroup/列债务与实际读合并成本调度，列段替换粒度、写放大、前后台份额、持续写入超过合并能力的背压、取消/关闭安全。目标有界债务，不每次Delta清零 |
 | 5 | 长快照/历史回收与大事务 | 最新可读Delta和历史保留分别计费；默认保留所有活跃快照所需版本，不静默过期；写集/历史硬边界资源不足在发布前明确失败。若要自动终止老查询或持久历史保留SLA，另给用户具体策略确认 |
