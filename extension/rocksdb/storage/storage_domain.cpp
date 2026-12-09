@@ -145,6 +145,7 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 		}
 	}
 	charge(core.finished.row_groups.size() * (sizeof(StorageRowGroupInfo) + 256));
+	charge(core.finished.tablet_policies.size() * 256);
 	for (const auto &entry : core.finished.catalog) {
 		charge(256 + (entry.second ? entry.second->size() : 0));
 	}
@@ -159,6 +160,9 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 		if (entry.second) {
 			charge(entry.second->identity.encoded_primary_key.size());
 		}
+	}
+	for (const auto &entry : core.finished.deleted) {
+		charge(256 + entry.second.size() * sizeof(shared_ptr<const string>) * 2);
 	}
 	for (const auto &entry : core.finished.bases) {
 		charge(256);
@@ -384,13 +388,16 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 		// Admit decoded ownership before validation sets and private schema copies allocate.
 		Add(metadata_cost, 256, limit);
 		core.Charge(
-		    Add(metadata_cost, definition.tablets.size() * 256, core.snapshot->domain->options.max_transaction_bytes));
+		    Add(metadata_cost, definition.tablets.size() * 512, core.snapshot->domain->options.max_transaction_bytes));
 		ValidateDefinition(definition);
 		const auto id = core.snapshot->domain->Allocate(false);
 		StorageTableInfo table {id, NextVersion(core.snapshot->descriptor.schema_version), 0, definition};
 		core.pending.tables.emplace(id, std::move(table));
 		core.pending.schema_changed = true;
 		for (auto tablet : definition.tablets) {
+			core.pending.tablet_policies.emplace(
+			    std::make_pair(id, tablet), BitmapMergePolicy {core.snapshot->domain->options.bitmap_merge_max_operands,
+			                                                   core.snapshot->domain->options.bitmap_merge_max_bytes});
 			core.pending.row_groups.emplace(
 			    RowGroupCoordinate {id, tablet, 1},
 			    StorageRowGroupInfo {1, 0, core.snapshot->domain->options.delta_rows_per_range});
@@ -653,7 +660,8 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 	Require(!core.statement && transaction.HasWrites(), "Preparing commit requires finished write statements");
 	Require(core.finished.compactions.empty() ||
 	            (core.finished.tables.empty() && core.finished.row_groups.empty() && core.finished.catalog.empty() &&
-	             core.finished.catalog_names.empty() && core.finished.deltas.empty() && core.finished.primary.empty()),
+	             core.finished.catalog_names.empty() && core.finished.deltas.empty() && core.finished.primary.empty() &&
+	             core.finished.deleted.empty() && core.finished.tablet_policies.empty()),
 	        "Compaction cannot mix with user writes");
 	core.Id();
 	state->core = transaction.state->core;

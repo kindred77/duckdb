@@ -1,0 +1,284 @@
+{
+  "date": "2026-12-09",
+  "status": "Persistent original bitmap consumer slice verified on Windows; C1/C5 and remaining C2-C8 active",
+  "base_commit": "c8577c21c2f1cbf8d935cfab8a5c4b71147207aa",
+  "original_yihudb_commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "original_delete_algorithm_sha256": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+  "platform": "Windows native MSVC Release; no sanitizer/Linux/distributed work",
+  "source_sha256": {
+    "extension/rocksdb/CMakeLists.txt": "54ba2d68902e9692dcd40f03880e09c61b210113e4d89e218abc350731aeb316",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "614132ba4ed26c2a78cc23eba9b282f7532d930251455252be3689368fbb5ff4",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "28631c20aab5fd5e5ecf229ec5f8a492a20a5efee594b8894713e9c9792b4ad8",
+    "extension/rocksdb/storage/bitmap_namespace.hpp": "62c30cb0c3c56139238a9af0e9dcb0eb323cc2b583cd1c0009a1af19451e4734",
+    "extension/rocksdb/storage/bitmap_store.cpp": "7a863f9a146fcca8a786d16ea7df571eb2c00d9982b2257a59c33e1f8fe61f47",
+    "extension/rocksdb/storage/delta_store.cpp": "81dc2289e49b2424017501a66f2e3114b2a1154d23f8fee6d18fe83f0d595d28",
+    "extension/rocksdb/storage/prepared_batch.hpp": "5badc9c8313766940c69770f87162fa384b9fce4a409ca7a6f850b47349fbcf1",
+    "extension/rocksdb/storage/storage_contracts.cpp": "4c80c7ef2d4139bd5356e9be0d5bc887c573575a6cb475e24e62aaaabe326e21",
+    "extension/rocksdb/storage/storage_data.cpp": "4b4e3403be8653b44a3511bddaff7cb197721e608eb7f3f2f4c0e33f87a8aa25",
+    "extension/rocksdb/storage/storage_domain.cpp": "fef1aa7fc8909165c8ba562086d2173c3f0f211fcb80edd8bdffe0ccd9e108a8",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "323f4d5bd6235d03e9f3e3dd9e6d60ae85013301d81c7da74cd041b5139fd66e",
+    "test/rocksdb/test_delta_records.cpp": "f6fb845778dc837750ce24434da952a81e0d52bcb05cc12df0f1cd69bc96fd32",
+    "test/rocksdb/test_delta_transaction.cpp": "5006858fe6570dd484534642c4cf34a6fe17b40853319d57d759981253512858",
+    "test/rocksdb/test_domain_metadata.cpp": "38fc8b0bfc8d185b78d8ff29e4797b6c2daaaf44b83e58a5dca421135321e218",
+    "test/rocksdb/test_native_resources.cpp": "ad1cd2c42c3adac57fc38e50f625e2796e315ae92c4ae36534fc8f996ada67b3",
+    "test/rocksdb/test_storage_contracts.cpp": "e4312d4937f7046c0ccf88a7f406f9cbf7dde717d894622c0827487476ace648"
+  },
+  "binary_sha256_for_final_66_only": {
+    "duckdb.exe": "d30a1cfdbabd84080bdd565a65fac8e0f630a1f8ede6fc39784a339886131126",
+    "src/duckdb.dll": "324f46b6e547b1200262746b04a5f2b50006172e532abeae5bebd90bf1e86164",
+    "extension/rocksdb/rocksdb.duckdb_extension": "381022565ff82eaa52cd1f9db52c2f63310dd206f3d4fdc1c26d6af043936fc9",
+    "extension/test/test.duckdb_extension": "b97aa3d2156326f1b83d615f58277812bd565a54ec2aa939cab14a1ec6a1a29a",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "858b313b1023775c3f3024777564d13b72554f3015da70aa0d931f4b32eb037b"
+  },
+  "runs": {
+    "c1-delete-consumer-red-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.71771019999869
+    },
+    "c1-delete-consumer-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 112.17312770010903
+    },
+    "c1-delete-host-closure-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 27.567794600035995
+    },
+    "c1-delete-debt-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.905870500020683
+    },
+    "c1-delete-policy-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 38.28990400000475
+    },
+    "c1-delete-bounds-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 18.5126410999801
+    },
+    "c1-delete-policy-reverse-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.780504599912092
+    },
+    "c1-delete-final-build": {
+      "exit_code": 0,
+      "elapsed_seconds": 21.53513849992305
+    },
+    "c1-delete-consumer-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_delete_bitmap_consumer]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "8b5ea2611fc330daa8c2ccba36eddb3574456df49f69ff9786422dd2eeeb9935"
+    },
+    "c1-delete-consumer-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_merge_migration]",
+        "[rocks_catalog_format]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "0502cb77d42968b362e9b7e334a1262f453432268500521f6b63f967697c7bd0"
+    },
+    "c1-delete-consumer-controls-v2": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_merge_migration]",
+        "[rocks_catalog_format]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "343129a8f96043385e11ec7bdd84175a98a2ba858ec5a15386e0da70c9fde2f3"
+    },
+    "c1-delete-adjacent-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_compaction]",
+        "[rocks_column_base]",
+        "[rocks_zero_projection]",
+        "[rocks_drop_reclamation]",
+        "[rocks_wal_fault]",
+        "[rocks_reclamation]",
+        "[rocks_contracts]",
+        "[rocks_catalog_format]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "650f7d9d89e5371f4b7648491dd1ff7da212ca3c28bb2be4acc7962a67245401"
+    },
+    "c1-delete-policy-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_delete_bitmap_consumer]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "d9ed4dee05dfdf10ba3a798c1a90fbc36ec13a7d0399866ab4ad3779c066389a"
+    },
+    "c1-delete-bounds-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_namespace]",
+        "[rocks_catalog_format]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "932759fc41a1f40c9508535f778a1c36195eb7fc26355c77c280b17ebb70c83e"
+    },
+    "c1-delete-policy-reverse": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "cpp:yihudb_rocks_tests:Committed deletes persist*"
+      ],
+      "exit_code": 1,
+      "log_sha256": "198863493d18d7024b50d0ee4c61106cf7d9e9a7f576f8a3088c8fe3d1b5b4da"
+    },
+    "c1-delete-final-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_bitmap_namespace]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_compaction]",
+        "[rocks_column_base]",
+        "[rocks_zero_projection]",
+        "[rocks_drop_reclamation]",
+        "[rocks_wal_fault]",
+        "[rocks_reclamation]",
+        "[rocks_contracts]",
+        "[rocks_catalog_format]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "log_sha256": "9aba6c79a2daf642e84b220e7a1276506b786d18868d0a3dd8fcf60ba8f8d695"
+    }
+  },
+  "outcomes": [
+    "Actual RED: committed deletes had no original V bitmap/M debt records",
+    "Initial controls did not execute due host/extension build marker mismatch after CMake source-list change; rebuilt all used host/extension/program targets",
+    "4 initial consumer/merge/format pass; 64 adjacent controls pass before later persisted-policy addition; prior binary hashes not captured, no final-source acceptance inferred",
+    "Policy and bounds 4 tests pass (corrupt/over-budget/wrong group sections included)",
+    "Actual policy reverse RED: ignore persisted tablet policy on reopen -> debt operands 2 instead of 0; exact correct source backup restored before formatting",
+    "Final formatted build exit0; 66 pass, 0 skip, 14s: real consumer, namespace, transaction/private snapshot/prepare, WAL UNKNOWN/reopen, compaction/column Base/zero projection, DROP/retirement, contracts/formats and real test/sql/rocksdb dml/upsert/rowgroups"
+  ],
+  "original_fidelity": [
+    "Original DeleteBitmap, position codec and full/partial merge algorithms unchanged in this slice",
+    "Baseline-vs-Merge predicate token-equivalent to original after mapping persisted policy field names",
+    "Original chain preflight, debt counters, baseline reset, portable bitmap values, 32 operands/64KiB defaults preserved",
+    "Merge callback only validates/strips approved catalog/table/tablet key prefix; original V+BE32 suffix and original value/debt encoding unchanged"
+  ],
+  "necessary_host_adaptations": [
+    "Immutable original encoded bitmap operands in the existing transaction private overlay; combine by group for one approved transaction commit",
+    "PK removal, original bitmap Merge/Put, debt and receipt in same PreparedWriteBatch; native Merge records recognized by publication stamp collector",
+    "Persist original tablet-head merge policy fields in existing TABLET_METADATA namespace with explicit YBP1 framing; reopen uses stored values. Other head state is not fabricated or claimed migrated",
+    "Existing shared catalog Rocks snapshot protects bitmap version; fixed private views share immutable operands and retain transaction charge",
+    "Original ProbeVisible for PK visibility and SelectVisible for scan/physical maintenance; checked uint32 group/row boundary without truncating existing uint64 fields",
+    "Catalog v5 rejects prior v4 before native open, preserves old files; no old Delta tombstone fallback"
+  ],
+  "cleanup": [
+    "Removed production Delta DELETE emission and tombstone range scan/absorption",
+    "Delta namespace/codec reject DELETE; canonical payload tests retained as INSERT-position tests and invalid-delete controls",
+    "DROP continues range-delete over bitmap/debt namespace; no parallel delete representation"
+  ],
+  "not_complete": [
+    "Production native write gate, iterator leases and foreground IO priorities; original C5 maintenance runtime constraints and DuckDB scheduling integration",
+    "C2-C8 including original rowgroup byte seals/defaults, MultiGet, selected reads/synopsis, fold/rewrite/parallel tasks, compact identity/receipt audit",
+    "Pending GC tablet-ownership counterexample remains isolated unverified patch"
+  ],
+  "limits": [
+    "No full-suite/performance/RSS claim",
+    "No whole C1/C5 or migration acceptance",
+    "Bitmap read/encoding transient and retained bytes admitted through existing host reservations and original resource preflight"
+  ],
+  "post_merge_control": {
+    "reviewed_remote_commit": "fd3de5916f5",
+    "scope": "3-line native LIST statistics propagation plus optimizer tests/docs only; no storage/policy overlap",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 60.833751300117
+    },
+    "controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]"
+      ],
+      "exit_code": 0
+    },
+    "log_sha256": "a6eb582ee7b8491010f69416aafbb05e22250919e637bfae12bd71f991df6d90",
+    "outcome": "4 pass, 0 skip, 26s: real bitmap consumers, nonempty default/CBO filters and SQL scan; 66 not mechanically repeated",
+    "binary_sha256_for_these_4_only": {
+      "duckdb.exe": "146ec8581ab8e72f06f1f0c23bf666ac57f4234b3b71c98ea85e7d9628e08ed6",
+      "src/duckdb.dll": "ac9aef029527191a7eefc2d1ae9a032e6ef10568097944ca54cc5a0f3deda7ea",
+      "extension/rocksdb/rocksdb.duckdb_extension": "096f95d0d49faf83ba9f8744150002ee022655c1c22db375754a3eb81807b07d",
+      "extension/test/test.duckdb_extension": "b5728c9346c2789b5e42193969807c9c28bca0986f5920ef4419eb62764cee32",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "f0e19a46d863497760b1a865ebbfeefd512da45faf4d8fdbf7ab9f65037b8620"
+    },
+    "storage_source": "unchanged hashes from final 66"
+  }
+}

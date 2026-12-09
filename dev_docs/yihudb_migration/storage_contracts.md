@@ -1,6 +1,8 @@
 # 存储合同与复用审计
 
-2026-12-09最新纠正：按[专项主文档](主跟踪文档.md)迁移原设计，禁止实施者擅自重构。C1a已从冻结源码迁回原DeleteBitmap/position_set_codec，原位置编码已接入Delta真实读写；DeleteBitmap的持久删除合并及资源依赖仍待接回，不算C1完成。当前Delta envelope为独立v3，positions字段改回原portable Roaring，identity/value字段暂未改变；catalog.identity为v4，旧目录打开前拒绝并保留。下文S1历史“不迁bitmap wrapper/使用u32列表”的决定已失效，不得据此恢复替代路径。证据见[原位置编码回迁检查点](acceptance/storage_original_positions_checkpoint.json)。
+2026-12-09补充：原DeleteBitmap持久删除、命名空间合并、链债务、每tablet持久策略及snapshot/private overlay消费者已接回，旧Delta tombstone生产路径删除，catalog v5拒绝旧v4并保留文件。生产write/iterator/前台IO准入及C2—C8仍按主跟踪文档推进；不将本切片记作整个C1/C5或专项完成。
+
+2026-12-09 C1a历史检查点（后续持久消费者进展见上段）：按[专项主文档](主跟踪文档.md)迁移原设计，禁止实施者擅自重构。C1a已从冻结源码迁回原DeleteBitmap/position_set_codec，原位置编码已接入Delta真实读写；DeleteBitmap的持久删除合并及资源依赖仍待接回，不算C1完成。当前Delta envelope为独立v3，positions字段改回原portable Roaring，identity/value字段暂未改变；catalog.identity为v4，旧目录打开前拒绝并保留。下文S1历史“不迁bitmap wrapper/使用u32列表”的决定已失效，不得据此恢复替代路径。证据见[原位置编码回迁检查点](acceptance/storage_original_positions_checkpoint.json)。
 
 ## 2026-12-09用户确认：沿用tablet/rowgroup/ordinal
 

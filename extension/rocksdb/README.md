@@ -4,7 +4,7 @@ Enable `BUILD_YIHUDB_ROCKS_STORAGE=ON` in a native DuckDB build. The default is 
 
 The extension registers the `rocksdb` SQL storage type. Each attached catalog owns one RocksDB Delta database and references independent immutable columnar Base files. Persistent catalog metadata, primary-key state, deletes, manifests and commit receipts share the Delta atomic domain. DuckDB provides SQL binding, expressions, joins and aggregation; this backend supplies native DataChunks.
 
-Active Rocks catalogs in one DuckDB instance share the original native cache, write-buffer manager and IO limiter. The original native provision is charged once through DuckDB's BufferManager and released with the last owner, including retained write leases. Restoring the persistent delete bitmap's SQL consumers and completing write/iterator/foreground IO admission remain active work in the [migration tracker](../../dev_docs/yihudb_migration/主跟踪文档.md).
+Active Rocks catalogs in one DuckDB instance share the original native cache, write-buffer manager and IO limiter. The original native provision is charged once through DuckDB's BufferManager and released with the last owner, including retained write leases. Persistent deletes use the original portable bitmap, merge operator and debt policy in the catalog transaction; scans and maintenance read its snapshot and fixed private overlay. Completing production write/iterator/foreground IO admission remains active work in the [migration tracker](../../dev_docs/yihudb_migration/主跟踪文档.md).
 
 ```sql
 LOAD '<build>/extension/rocksdb/rocksdb.duckdb_extension';
@@ -44,7 +44,7 @@ RocksDB production sources are pinned in `third_party/rocksdb/SOURCE_MANIFEST.js
 
 The native Parquet extension and this backend share the existing namespaced DuckDB LZ4 implementation. Fast/default/non-positive LZ4 compression levels are available. The absent HC encoder, including positive levels which select it, must be rejected rather than silently substituting uncompressed output; bottommost/per-level and builtin Blob settings use the same validation. Compatible LZ4 decoding remains available. No second LZ4 copy, OpenSSL wrapper, allocator, filesystem or test framework is introduced.
 
-The original portable Roaring position codec uses the original backend's CRoaring 4.3.5, built from the production sources under `third_party/roaring` with the host CRT. Its full Apache-2.0/MIT license and source hashes are retained there. This dependency is enabled only with the Rocks backend. The original delete bitmap module has been migrated; reconnecting its persistent merge and native resource dependencies remains in progress.
+The original portable Roaring position codec uses the original backend's CRoaring 4.3.5, built from the production sources under `third_party/roaring` with the host CRT. Its full Apache-2.0/MIT license and source hashes are retained there. This dependency is enabled only with the Rocks backend. The original delete bitmap's persistent consumers and per-tablet merge policy are connected; obsolete Delta tombstones are rejected. Catalog format v5 refuses previous development directories before native open and preserves their files.
 
 See [storage contracts and reuse audit](../../dev_docs/yihudb_migration/storage_contracts.md) for the current Base format, stable row incarnation, canonical binary keys, Delta range layout and future node boundaries. Native Windows evidence does not establish Linux or distributed support.
 

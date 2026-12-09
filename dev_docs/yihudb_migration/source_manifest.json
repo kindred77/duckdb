@@ -226,6 +226,43 @@
         "maintenance scheduling/cancellation/shutdown integration"
       ],
       "carrier_note": "single existing catalog namespace CF; preserve original five-CF numerical capacity baseline without reducing provision"
+    },
+    "persistent_bitmap_consumers": {
+      "source_delete_algorithm": {
+        "source": "storage/src/column_page_tablet.cpp",
+        "sha256": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+        "functions": "Tablet::Delete, original operand/chain/baseline/debt decision"
+      },
+      "source_tablet_head": {
+        "source": "storage/src/column_page_codec.cpp",
+        "sha256": "af8e5eaf2c8e96cb685ed8806acc8cda7111273f08a86fb139777bf314e88a2c",
+        "fields": "bitmap_merge_max_operands at56 and bitmap_merge_max_bytes at64; OpenExisting restores persisted values"
+      },
+      "mapping": {
+        "extension/rocksdb/storage/storage_data.cpp": "StageGroupData uses original bitmap operands; ReadData SelectVisible, LookupPrimary ProbeVisible and StageCompactionData bitmap visibility; remove Delta tombstones",
+        "extension/rocksdb/storage/prepared_batch.hpp": "Original baseline/merge and debt decision adapted to one shared catalog transaction; same batch PK/bitmap/debt/receipt, native Merge record stamp traversal",
+        "extension/rocksdb/storage/bitmap_namespace.hpp": "Validate approved namespace, pass original V+BE32 key and original encoded values to unchanged merge; YBP1 framing of extracted original tablet policy fields",
+        "extension/rocksdb/storage/bitmap_store.cpp": "Same Rocks snapshot plus fixed immutable private operands, original preflight/union and checked group/row bounds; transient/returned memory admitted through host reservations",
+        "extension/rocksdb/storage/storage_domain_internal.hpp": "Immutable encoded operands and tablet policy in existing private metadata changes; native original merge owner registered for catalog DB",
+        "extension/rocksdb/storage/storage_domain.cpp": "Publish per-tablet creation defaults atomically; retain fixed private overlay owner and policy on reopen"
+      },
+      "algorithm_changes": [],
+      "adaptations": [
+        "catalog/table/tablet prefix instead of separate tablet DB",
+        "immutable private original operands combined by group for approved transaction commit",
+        "two original policy fields extracted from old tablet head into approved TABLET_METADATA carrier, explicit framing instead of fabricated full head",
+        "checked uint32 boundary; existing wider identity model still under C7 audit"
+      ],
+      "cleanup": [
+        "Delta DELETE production encode/read/maintenance consumption removed",
+        "DELETE Delta key/record rejected; canonical portable-position tests retained as INSERT tests"
+      ],
+      "catalog_format": 5,
+      "not_complete": [
+        "native write/iterator/foreground IO consumption",
+        "C5 maintenance scheduling/cancel/shutdown",
+        "remaining C2-C8"
+      ]
     }
   }
 }

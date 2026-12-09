@@ -10,7 +10,7 @@ namespace duckdb {
 namespace rocks_storage {
 namespace {
 constexpr uint64_t RESERVED_ID = UINT64_MAX;
-constexpr size_t NAMESPACE_SIZE = 31;
+constexpr size_t NAMESPACE_SIZE = STORAGE_NAMESPACE_BYTES;
 
 void Require(bool valid, const char *message) {
 	if (!valid)
@@ -127,8 +127,7 @@ std::string Successor(std::string value) {
 }
 void DeltaCoordinates(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
 	NameSpace(value);
-	Require(value.domain == KeyDomain::DELTA || value.domain == KeyDomain::DELETE, "not a Delta namespace");
-	Require(value.domain != KeyDomain::DELETE || column == 0, "delete record must address the system column");
+	Require(value.domain == KeyDomain::DELTA, "not a Delta namespace");
 	Require(column != UINT32_MAX, "reserved column ID");
 	Id(row_group);
 	Version(range);

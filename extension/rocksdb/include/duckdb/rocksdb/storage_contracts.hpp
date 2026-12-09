@@ -19,6 +19,7 @@ using CommitVersion = uint64_t;
 
 constexpr uint16_t STORAGE_FORMAT_VERSION = 2;
 constexpr uint16_t BASE_FORMAT_VERSION = 2;
+constexpr uint32_t STORAGE_NAMESPACE_BYTES = 31;
 
 enum class KeyDomain : uint8_t {
 	CATALOG = 1,

@@ -25,14 +25,14 @@ TEST_CASE("Migrated Delta positions retain compact portable Roaring encoding", "
 	DuckDB db(nullptr);
 	auto &allocator = BufferAllocator::Get(*db.instance);
 	auto key = Key(0);
-	key.name_space.domain = KeyDomain::DELETE;
+	key.name_space.domain = KeyDomain::DELTA;
 	key.row_range = 0;
 	vector<DeltaPosition> positions;
 	for (uint32_t row = 0; row < 4096; ++row) {
 		positions.push_back({row, {9, row}, row});
 	}
 	auto encoded =
-	    EncodeDeltaRecord(key, MutationKind::DELETE, positions, std::nullopt, {4096, 4096}, allocator, RECORD_LIMIT);
+	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, {4096, 4096}, allocator, RECORD_LIMIT);
 	const auto position_bytes =
 	    LoadStorageUInt<StorageByteOrder::BIG>(reinterpret_cast<const uint8_t *>(encoded.View().data()) + 12, 4);
 	REQUIRE(position_bytes <= 128);
@@ -60,18 +60,18 @@ TEST_CASE("Storage bounded byte primitives preserve endian goldens and reject in
 	REQUIRE_THROWS_AS(AppendStorageUInt<StorageByteOrder::BIG>(encoded, 256, 1), std::invalid_argument);
 }
 
-TEST_CASE("Delta system tombstones have fixed canonical bytes and bounded row incarnations", "[rocks_transaction]") {
+TEST_CASE("Delta insert identities have fixed canonical bytes and bounded row incarnations", "[rocks_transaction]") {
 	DuckDB db(nullptr);
 	auto &allocator = BufferAllocator::Get(*db.instance);
 	auto key = Key(0);
-	key.name_space.domain = KeyDomain::DELETE;
+	key.name_space.domain = KeyDomain::DELTA;
 	const std::array<DeltaPosition, 1> positions {{{2, {9, 0}, 3}}};
 	auto encoded =
-	    EncodeDeltaRecord(key, MutationKind::DELETE, positions, std::nullopt, {8, 16}, allocator, RECORD_LIMIT);
+	    EncodeDeltaRecord(key, MutationKind::INSERT, positions, std::nullopt, {8, 16}, allocator, RECORD_LIMIT);
 	std::array<uint8_t, 78> golden {};
 	memcpy(golden.data(), "YDV1", 4);
 	golden[5] = DELTA_FORMAT_VERSION;
-	golden[6] = 3;
+	golden[6] = 1;
 	golden[11] = 1;
 	golden[15] = 18;
 	golden[19] = 20;
@@ -84,7 +84,7 @@ TEST_CASE("Delta system tombstones have fixed canonical bytes and bounded row in
 	golden[77] = 3;
 	REQUIRE(encoded.View() == std::string_view(reinterpret_cast<const char *>(golden.data()), golden.size()));
 	auto decoded = DecodeDeltaRecord(key, encoded.View(), {8, 16}, RECORD_LIMIT);
-	REQUIRE(decoded.Kind() == MutationKind::DELETE);
+	REQUIRE(decoded.Kind() == MutationKind::INSERT);
 	REQUIRE(decoded.Count() == 1);
 	REQUIRE(decoded.Position(0) == positions[0]);
 	REQUIRE_FALSE(decoded.Values().has_value());
