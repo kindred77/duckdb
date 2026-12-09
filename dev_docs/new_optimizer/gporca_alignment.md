@@ -69,7 +69,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进，A5.1 的一元、聚合及集合操作定价切片已验证，当前继续其余合同验收及全族审计；其余条目未实现/验收。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进，A5.1 的一元定价和聚合/集合操作 Task 2 已验收，当前推进 Task 3 其余算子及提前拒绝审计；其余条目未实现/验收。
 
 2026-12-09 后续复核以 `72a991d1305` 的 CBO 实现为基线，73 个冻结 GPORCA 参考文件指纹全部一致；当前分支随后快进至 `589d130ac49`，新增存储提交未改变本轮涉及的 CBO 文件。本轮为静态代码审查，未新增运行时 RED/GREEN，不能把 A4 的 510/510 外推为下列能力已完成。以下条目统一在本节跟踪，不重复开启已关闭的 R1–R7。
 
@@ -101,6 +101,8 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 受控选定统计空间已验收：[结果](acceptance/artifacts/alignment/a5_1_selected_space_v1/result.json)。SetOp 六种变体在零/可选预算及开关剪枝的 24 组合中，与两侧完整子统计的 3×3 穷举一致；核对了行数、分组、bag Window 物化及完整结果，每组固定执行两次，共 216 次定价对照。共享的 hash/perfect 聚合四组合也通过。该验收只关闭 Task 2 的受控空间条目，未知统计和资源/spill/取消边界继续推进。
 
 聚合未知统计、元数据失败及实际 spill 已补证：[结果](acceptance/artifacts/alignment/a5_1_resource_contracts_v1/result.json)。未知统计保留 nullable count 参数，严格内存模式不授予计划；第二个选定元数据表达式中的原生异常/取消不发布父成本、seed 或 winner，新查询可恢复。固定 500 万组 hash 图在 64MB 下两次执行均观测到实际 spill、完整结果正确，且不依赖 Memo/Binder 存活。此为聚合切片验收，Task 2 的 SetOp 未知统计和稳定核心集成检查、后续 A6 完整资源/取消矩阵仍未完成。
+
+Task 2 已按[逐项核对](gporca_alignment_a5_1b_audit.md)关闭：SetOp 未知统计 24 组合补证后，稳定完整 `[cbo]` 为 **520/520、0 跳过**，见[最终记录](acceptance/artifacts/alignment/a5_1_task2_closure_v1/result.json)。当前继续 Task 3 的其余已接纳实现和特殊入口；该结果不关闭 A5.1 或 A6。
 
 #### A5.2：规则 Promise、局部限额与有效进展
 

@@ -1,0 +1,73 @@
+{
+  "slice": "A5.1b Task2 closure",
+  "base_commit": "c47c03cf1df5b5d6ce33d840befe232898d4baab",
+  "production_core_commit": "6bb4ae582d1",
+  "new_test_changes": "Share unknown-source setup; six native SetOps x normal/strict known memory x0/100000budget; fixed nullable bag/distinct results and full statistics flags.",
+  "targeted": {
+    "commands": {
+      "setop": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a5_setop_unknown]"
+      ],
+      "aggregate": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a5_aggregate_unknown]"
+      ]
+    },
+    "passed": 2,
+    "skipped": 0,
+    "setop_generator_cases": 24,
+    "aggregate_fixture_cases": 4,
+    "accepted_setop_cases": 14,
+    "stateful_strict_rejections": 10,
+    "execution_repeats_per_admitted_case": 2,
+    "semantics": "Unknown rows cannot justify retained-state memory; stateless UNION_ALL remains feasible in strict mode. Accepted plans retain current/baseline unknown flags and bagWindow unknown rows, and fixed-root executions match actual SQL NULL/duplicate frequencies."
+  },
+  "stable_integration": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "passed": 520,
+    "skipped": 0,
+    "thermal_abort": false,
+    "seconds": 105,
+    "scope": "Current complete[cbo] C++ tag only; not default/config/fullSQL/performance gates.",
+    "pre_run_reason": "4aggregate+6SetOp migration and deferred eligibility affect native candidate/rule/client combinations beyond localtags; A4full510 predates changes. Run once at stableTask2 checkpoint."
+  },
+  "requirements_evidence": {
+    "selected_rows_groups_layouts": "a5_1_aggregate_cost_v1 + a5_1_setop_cost_v1; observed precision REDs then native reconstruction GREEN.",
+    "selected_metadata_and_eligibility": "a5_1_aggregate_eligibility_v1;4cases20RED failures -> native delayed eligibility GREEN.",
+    "controlled_space": "a5_1_selected_space_v1; aggregate2x3 and SetOp3x3,24SetOpcases216native prices; zero/optional budget and pruningoff/on.",
+    "unknown_statistics": "a5_1_resource_contracts_v1 aggregate cases plus current24SetOpcases.",
+    "resource_spill_cancel": "a5_1_resource_contracts_v1; actual5M64MB nativehash spill twice afterBinder/Memo destruction; secondselectedSUM/AVG callback fails/interrupts withoutparentpublication and freshCBOquery recovers. Existing256/64MB SQLpressure and smallmemory gates retain declared scopes.",
+    "all_native_variants": "Stable520CBO includes perfect, partitioned/sourcealias, grouped/ungrouped, DISTINCT/ALLbag, NULL/VARCHAR/nestedkey, fixedextraction and resource cases.",
+    "old_path_exit": "Aggregate preparation shared by provisional/fixed calls; all4aggregate+6SetOp implementations finalize from full selected pair; UNION_ALL no longer uses cost-row-only path."
+  },
+  "identity": {
+    "source_files": 73,
+    "runtime_files": 7,
+    "original_paths_preserved": 43,
+    "stable_during_final_gate": true
+  },
+  "remaining": "Task3 remaining-family/early-refusal audit, Task4\u20138 other A5 contracts/migration, and Task9\u201310 full A6 matrices/calibration/review remain open. No full A5/A6 completion claim.",
+  "raw_logs": "Ignored per-plan a51b_setop_unknown + a51b_full_cbo directories; no large logs committed."
+}

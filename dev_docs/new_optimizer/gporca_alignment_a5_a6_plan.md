@@ -35,6 +35,8 @@
 
 ## Task 2 — A5.1b：Aggregate 与去重/集合操作
 
+状态：完成。[逐项核对](gporca_alignment_a5_1b_audit.md)、[最终 520/520 集成证据](acceptance/artifacts/alignment/a5_1_task2_closure_v1/result.json)。下列切片段落保留当时的验收范围，最终状态以本行和逐项核对为准。
+
 **Files:** `physical_candidate.cpp`、现有 aggregate/layout 和 relation_statistics 服务、同族测试。
 
 **Interfaces:** 消费 Task 1 同一完整快照与固定 child 选择；扩展现有原生 hash/perfect/partitioned 聚合及 SetOp 内存描述调用。提供按所选输入重算的 groups/宽度/布局/成本，硬资源仍使用独立语义证明。
@@ -49,9 +51,11 @@
 
 聚合边界验收见 [结果](acceptance/artifacts/alignment/a5_1_resource_contracts_v1/result.json)：四组合未知统计保留 `count(k)` 的 NULL 语义并在严格内存模式拒绝；四组合在第二个选定 SUM/AVG 元数据回调中制造原生异常/取消，父成本/seed/winner 均未发布，失败引擎拒绝重用，同一连接的新 CBO 查询恢复。另在持久源、64MB、单线程条件下执行固定的 500 万组 hash 图两次；Memo/Binder 已销毁，每次查询的实际 spill 计数均大于零，四个结果值正确。现有 256MB/64MB SQL 压力用例也通过，但它本身不证明 spill，二者证据分别记录。生产核心未改；继续 SetOp 未知统计和稳定核心的候选工厂集成验收后再关闭 Task。
 
+收尾集成检查范围（启动前登记）：在稳定生产核心上运行一次完整 `[cbo]`，单 worker、最多两线程、零重试及既有温度保护。本批将四种聚合和六种 SetOp 接入选定统计定价，且延后资格描述会经过规则、客户端及配方消费者；局部标签不能排除这些组合入口的旧假设。A4 的完整 510 项结果早于本批生产改动，只能证明旧纪元；因此需要此次稳定检查，不因新增测试机械重复全量。该范围不代替 A6 的默认路径、配置、完整 SQL 产品门或性能校准；Task 3 后续工作仍有效。
+
 - [x] 用受控不同子估计、相同物理属性/资源与小空间穷举，先复现父层冻结 groups/rows/Window 物化成本的问题。
-- [ ] 在固定子组合后准备原生函数/布局及完整输入输出；覆盖 grouped/ungrouped/perfect/partitioned、DISTINCT/ALL bag 路径及未知统计。
-- [ ] 覆盖边界/NULL/字符串和嵌套类型、硬资源拒绝、spill/取消及固定执行；删除被替代的冻结成本路径，定向及必要相邻回归后提交/push。
+- [x] 在固定子组合后准备原生函数/布局及完整输入输出；覆盖 grouped/ungrouped/perfect/partitioned、DISTINCT/ALL bag 路径及未知统计。
+- [x] 覆盖边界/NULL/字符串和嵌套类型、硬资源拒绝、spill/取消及固定执行；删除被替代的冻结成本路径，定向及必要相邻回归后提交/push。
 
 ## Task 3 — A5.1c：其余算子一致性与提前拒绝审计
 

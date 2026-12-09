@@ -104,6 +104,25 @@ public:
 		}
 	}
 
+	static void UseUnknownSourceStatistics(LogicalOperator &plan) {
+		vector<reference<LogicalOperator>> nodes {plan};
+		while (!nodes.empty()) {
+			auto &node = nodes.back().get();
+			nodes.pop_back();
+			if (node.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = node.Cast<LogicalGet>();
+				get.function.statistics = nullptr;
+				get.function.statistics_extended = nullptr;
+				get.function.cardinality = [](ClientContext &, const FunctionData *) {
+					return make_uniq<NodeStatistics>();
+				};
+			}
+			for (auto &child : node.children) {
+				nodes.push_back(*child);
+			}
+		}
+	}
+
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
 		return Expand(NativePhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget));
@@ -5545,22 +5564,7 @@ TEST_CASE("Native aggregate unknown statistics retain nullable functions and str
 		auto child = std::move(planner.plan->children[0]);
 		planner.plan = std::move(child);
 	}
-	vector<reference<LogicalOperator>> nodes {*planner.plan};
-	while (!nodes.empty()) {
-		auto &node = nodes.back().get();
-		nodes.pop_back();
-		if (node.type == LogicalOperatorType::LOGICAL_GET) {
-			auto &get = node.Cast<LogicalGet>();
-			get.function.statistics = nullptr;
-			get.function.statistics_extended = nullptr;
-			get.function.cardinality = [](ClientContext &, const FunctionData *) {
-				return make_uniq<NodeStatistics>();
-			};
-		}
-		for (auto &child : node.children) {
-			nodes.push_back(*child);
-		}
-	}
+	NativeInputAlternatives::UseUnknownSourceStatistics(*planner.plan);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, limit);
@@ -5671,6 +5675,95 @@ TEST_CASE("Native selected aggregate metadata failures publish no executable par
 		CHECK(recovered->Collection().GetValue(1, row).ToString() == std::to_string(row * 2));
 		CHECK(recovered->Collection().GetValue(2, row).GetValue<double>() == double(row));
 	}
+}
+
+TEST_CASE("Native set operations preserve unknown statistics and nullable results", "[cbo][cbo_a5_setop_unknown]") {
+	const auto type = GENERATE(LogicalOperatorType::LOGICAL_UNION, LogicalOperatorType::LOGICAL_EXCEPT,
+	                           LogicalOperatorType::LOGICAL_INTERSECT);
+	const auto all = GENERATE(false, true);
+	const auto strict = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(type, all, strict, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE unknown_left(k INTEGER); INSERT INTO unknown_left VALUES(0),(0),(1),(NULL); "
+	              "CREATE TABLE unknown_right(k INTEGER); INSERT INTO unknown_right VALUES(0),(2),(NULL),(NULL)"));
+	const string operation = type == LogicalOperatorType::LOGICAL_UNION    ? "UNION"
+	                         : type == LogicalOperatorType::LOGICAL_EXCEPT ? "EXCEPT"
+	                                                                       : "INTERSECT";
+	const string sql =
+	    "SELECT k FROM unknown_left " + operation + string(all ? " ALL" : "") + " SELECT k FROM unknown_right";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k FROM unknown_left UNION ALL SELECT k FROM unknown_right");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &setop = planner.plan->Cast<LogicalSetOperation>();
+	setop.type = type;
+	setop.setop_all = all;
+	NativeInputAlternatives::UseUnknownSourceStatistics(*planner.plan);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEnvironment environment;
+	environment.resources.require_known_memory = strict;
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required, environment);
+	const bool stateless = all && type == LogicalOperatorType::LOGICAL_UNION;
+	if (strict && !stateless) {
+		CHECK_FALSE(result.best);
+		CHECK(result.outcome == (limit ? SearchOutcome::NO_FEASIBLE_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN));
+		con.Rollback();
+		return;
+	}
+	REQUIRE(result.best);
+	CHECK(result.best->cost.statistics_unknown);
+	CHECK(result.best->cost.memory_is_estimate == !stateless);
+	CHECK(result.best->input.output.has_unknown_rows);
+	for (idx_t i = 0; i < 2; i++) {
+		CHECK(result.best->input.inputs[i].has_unknown_rows);
+		CHECK_FALSE(result.best->children[i]->statistics->rows.IsValid());
+		CHECK_FALSE(result.best->children[i]->baseline_statistics->rows.IsValid());
+		if (all && type != LogicalOperatorType::LOGICAL_UNION) {
+			REQUIRE(result.best->input.window_inputs.size() == 2);
+			CHECK(result.best->input.window_inputs[i].grouping.has_unknown_rows);
+		}
+	}
+	auto selected = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.logical), selected.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto frequencies = [](QueryResult &result) {
+		std::map<string, idx_t> values;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			values[result.Collection().GetValue(0, row).ToString()]++;
+		}
+		return values;
+	};
+	auto expected_values = frequencies(*expected);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(actual->GetTypes() == expected->GetTypes());
+		CHECK(frequencies(*actual) == expected_values);
+	}
+	config.get_result_collector = nullptr;
 }
 
 TEST_CASE("Native fixed hash aggregation spills and reuses its selected plan", "[cbo][cbo_a5_aggregate_spill]") {
