@@ -1,0 +1,205 @@
+{
+  "slice": "Task6 / A5.4 native CTE OOM recovery and adaptive-mode transition cleanup",
+  "base_commit": "da1a79264b37ac7993af9bf4d0d2d72961302b27",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_runtime_memory]"
+    ],
+    "before_cpu_c": 30.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 33.0,
+    "tests_log_sha256": "751e2a8411577211092146c90f355a30fd245d85e2c617abd840182e1c92827a"
+  },
+  "red_failed_tests": 1,
+  "red_failed_checks": 4,
+  "red_reason": "After real STREAMING -> MATERIALIZED -> STREAMING selection, final stream executions retained200000rows in the previous working table, for both optional quotas and both repeats. Results, actual modes and all other checks passed.",
+  "fixture_correction": "Initial RANGE probe was rejected by the existing table-in-out scan snapshot trait guard. Use a supported four-row physical probe table; do not weaken the guard or claim RANGE support.",
+  "implementation": "Reset an existing working table before the execution-mode branch in CTEGlobalState::ResetState, so switching to stream releases dead prior materialization. Preserve the null-working-table stream case. No change to native fanout selection, cost model, or adaptive resource policy.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 34.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 43.0,
+    "build_log_sha256": "953f2d1ccb09e469106a2f4d016ee497e1fd60d4e13ad78594939eebec8db83c"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_runtime_memory]"
+    ],
+    "before_cpu_c": 38.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 35.0,
+    "tests_log_sha256": "a198fd3a89b3fdbf0ba1976906f0e3c3bcde370edff8410547e9f89f29a244eb"
+  },
+  "targeted_passed": 2,
+  "resource_controls": {
+    "source_rows": 200000,
+    "source_types": [
+      "BIGINT",
+      "VARCHAR"
+    ],
+    "payload_bytes": 64,
+    "null_every": 17,
+    "query_threads": 1,
+    "optional_work_quotas": [
+      0,
+      200000
+    ],
+    "modes": [
+      "STREAMING_FANOUT",
+      "MATERIALIZED",
+      "HYBRID_FANOUT"
+    ],
+    "fixed_graphs": 6,
+    "build_memory_bytes": 128000000,
+    "temporary_spilling": "disabled before construction and throughout execution",
+    "low_memory_bytes": 1000000,
+    "low_stream_successes": 2,
+    "low_native_oom_failures": 4,
+    "oom_witness": "OUT_OF_MEMORY from native allocation, positive incomplete producer output, source active count zero after error; no injected source fault.",
+    "recovery_memory_bytes": 128000000,
+    "normal_replays_per_graph": 3,
+    "recovery_executions": 18,
+    "executions_per_gate": 24,
+    "same_root_checked_by_every_collector": true,
+    "optimizer_binder_released_before_execution": true,
+    "source_initializations_per_graph": 4,
+    "complete_source_rows_per_normal_execution": 200000,
+    "all_returned_types_and_tuples_match_independent_oracle": true,
+    "source_active_after_each_execution": 0,
+    "mode_consumer_counts_and_working_table_populations_checked": true,
+    "buffer_memory_back_to_baseline_after_graph_teardown": true
+  },
+  "mode_switch_controls": {
+    "source_rows": 200000,
+    "producer_bigint_columns": 64,
+    "estimated_raw_schema_bytes": 102400000,
+    "actual_storage_bytes_claim": false,
+    "hash_join_consumers": 2,
+    "probe_table_rows": 4,
+    "query_threads": 1,
+    "optional_work_quotas": [
+      0,
+      200000
+    ],
+    "fixed_graphs": 2,
+    "memory_bytes": [
+      192000000,
+      512000000,
+      192000000
+    ],
+    "observed_modes": [
+      "STREAMING_FANOUT",
+      "MATERIALIZED",
+      "STREAMING_FANOUT"
+    ],
+    "repeats_per_stage": 2,
+    "executions_per_gate": 12,
+    "cardinality_or_mode_overrides": false,
+    "expected_result": [
+      [
+        4,
+        6
+      ],
+      [
+        4,
+        6
+      ]
+    ],
+    "result_types": [
+      "BIGINT",
+      "HUGEINT"
+    ],
+    "all_results_checked": true,
+    "source_initializations_per_graph": 6,
+    "source_rows_per_execution": 200000,
+    "registered_consumers": 2,
+    "unresolved_consumers": 0,
+    "working_table_rows": [
+      0,
+      200000,
+      0
+    ],
+    "same_root_through_all_stages": true,
+    "buffer_memory_back_to_baseline_after_graph_teardown": true
+  },
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 41.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "tests_log_sha256": "87a22d610ee4ac1864d66c8720e8674f14c1283d33e04f24b5d623fea2095fa6"
+  },
+  "full_cbo_passed": 586,
+  "native_regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "test/sql/cte/materialized/materialized_cte_prepared.test,test/sql/cte/materialized/cte_streaming_over_materialization.test,test/sql/cte/materialized/cte_buffered_consumer_cycle.test,test/sql/cte/materialized/cte_nested_buffered_consumer_cycle.test,test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test,test/sql/cte/materialized/cte_empty_direct_fanout.test,test/sql/cte/materialized/test_cte_hash_join_exchange.test,test/sql/cte/materialized/materialized_cte_order_preservation.test,test/sql/cte/materialized/cte_runtime_filter_modes.test,test/sql/cte/materialized/cte_runtime_filter_effects.test,test/sql/cte/materialized/cte_runtime_filter_sibling_dependencies.test,test/sql/cte/materialized/cte_runtime_filters.test,test/sql/cte/materialized/dml_materialized_cte.test,test/sql/cte/materialized_compact_payloads.test,test/sql/cte/materialized_compact_spill.test,Stream results from materialized CTE exchanges"
+    ],
+    "before_cpu_c": 33.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 35.0,
+    "tests_log_sha256": "46f7a1e5a8f6cd22f6d42892a61d2ceeb6917336cffea60c375fe97938a7ccac"
+  },
+  "native_regression_passed": 16,
+  "native_regression_scope": "15 SQL files covering prepared/streaming/buffered/cycle/empty fanout/hash join/order/runtime filters/DML/compact spill plus the stream-results API case.",
+  "skipped": 0,
+  "elapsed_seconds": 150,
+  "counts_overlap": true,
+  "scope_reason": "The new test-only resource coverage found and fixed a common native CTE state-reset bug. Run full current CBO plus focused native paths, rather than reuse the previous584gate or expand mechanically to full default/config/performance.",
+  "verification": {
+    "source_files": 156,
+    "runtime_files": 7,
+    "reference_files": 17,
+    "original_paths_preserved": 43,
+    "identity_stable_through_both_gates": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Same17 scoped GPORCA snapshots; add native buffer-pool budget code and15 native SQL test files to the source scope. No unified upstream or complete dependency-closure claim."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_runtime_memory.md",
+  "remaining": "Does not close concurrent resource rejection, all external-spill paths, arbitrary result formats, cross-rebind, complete mode cost calibration, independent consumer/full properties, rewind/materialization and unknown-statistics contracts. Main CTE entry remains closed; Task6-10/full A5/A6 remain active."
+}

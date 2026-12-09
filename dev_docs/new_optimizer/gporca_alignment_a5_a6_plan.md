@@ -121,6 +121,8 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 ## Task 6 — A5.4：相关输入、CTE 与重扫/物化
 
+下列切片段落保留各次验收范围；当前状态以最新切片及本节待办边界为准，不将历史段落的剩余项机械重做。
+
 **Interfaces:** 消费 Task 2/3 的完整统计与 Task 5 的次序；同一请求键及 Memo 拥有 producer/consumer 身份，实际派生服务消费 current/baseline 输入。原生物化能力继续作为权威。
 
 首个 Projection 外部统计切片已验证：[说明/能力边界](gporca_alignment_a5_4_outer_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_outer_statistics_v1/result.json)。显式快照按 lexical depth 与原始绑定解析，CostContext 分别派生 current/baseline；局部基数保持来自选定孩子，单次参数当前 NDV 至多 1，保留外层总体域/真实域上界并移除不可继承的唯一性。初始作用域元数据检查先 RED，收尾又复现唯一性/单次 NDV 的 26 处行为失败；最终定向 3 项及相邻 106 项通过、0 跳过（计数重叠），相关 89 源码、7 运行文件、9 参考在最终验证期间一致，原有 43 份工作文件保留。没有重复完整 CBO 门；旧 547 门只属于 A5.3 纪元。本切片尚无新增相关 SQL 固定物理执行，其他节点的外部统计、CTE 回推/重优化/等待、重扫物化及完整 Task 6 仍按以下待办推进。
@@ -146,6 +148,8 @@ CTE 选定参数与构造交接切片已验证：[说明](gporca_alignment_a5_4_
 CTE 基础生命周期切片已验证：[说明](gporca_alignment_a5_4_cte_lifecycle.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_lifecycle_v1/result.json)。测试既有原生实现，未修改生产逻辑：三模式、查询线程 1/2、零/正常预算与两种故障共 24 组合，48 次实际中断/异常；另 6 组合验证 12 次单线程执行中 Close。随后 60 次同图完整恢复执行，核对 NULL/非空字符串、源释放、consumer 注册及物化人口，销毁预备图后 buffer 回基线。最终 CTE 联动 17 项通过、0 跳过、8 秒。该项不代表阻塞 exchange、并发关闭、重绑定或严格资源准入全范围闭合；完整模式成本/资源及其余 Task 6 保持开放。
 
 CTE 条件物化与资源准入切片已验证：[说明](gporca_alignment_a5_4_cte_admission.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_admission_v1/result.json)。实际固定图在原生 4MB 流式执行成功，而四种预算/剪枝组合的 4MB 搜索原先全部误拒绝。现在独立记录必需/条件峰值，避免饱和相减丢失必需量；祖先硬额度与溢写只消费必需部分，保留条件估计及 deferred/estimate 标记，不给予虚假 spill credit。自身下界不强加可避免的完整 producer/物化开销，frontier 保留不同条件轮廓。严格已知及已知必需超限仍拒绝。定向 7 项、完整当前 CBO 584/584 通过、0 跳过、130 秒；139 源码、7 运行文件、17 参考及原有 43 文件保持。完整模式相关定价、运行时准入/拒绝组合和其余 Task 6–10 仍开放，主入口未开启。
+
+CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5_4_cte_runtime_memory.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_runtime_memory_v1/result.json)。三模式 × 两预算的六固定图，在 1MB 且禁用落盘时流式成功两次、物化/hybrid 真实 OOM 四次，随后提高额度同图完整恢复 18 次。另两个宽 producer/双 Hash Join 固定图随 192MB→512MB→192MB 原生重选 streaming→materialized→streaming，各阶段重复两次；失败回归发现最后流式阶段仍留 200000 行，已将 working table 的重置移到模式分支之前。保留原生策略，未伪造模式或估计。最终定向 2 项、完整当前 CBO 586/586、原生 CTE 16 项通过，0 跳过；156 相关源码/测试、7 运行文件、17 参考及原有 43 文件保持。其余并发/重绑定/外存与完整成本及属性范围继续开放，主入口未开启。
 
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。

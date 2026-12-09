@@ -1930,8 +1930,7 @@ unique_ptr<QueryResult> CTELifecycleExpected(Connection &con, CTEExecutionMode m
 	                 " n,i,s FROM (VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) t(i,s) ORDER BY i");
 }
 
-CTELifecyclePlan PrepareCTELifecyclePlan(Connection &con, CTEExecutionMode mode, idx_t quota) {
-	const auto sql = CTELifecycleQuery(mode);
+CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t quota) {
 	CTELifecyclePlan result;
 	result.prepared = con.Prepare(sql);
 	REQUIRE_FALSE(result.prepared->HasError());
@@ -2006,7 +2005,7 @@ TEST_CASE("CBO fixed CTE modes release an interrupted or failed producer and exe
 	REQUIRE_NO_FAIL(*expected);
 	auto &buffers = BufferManager::GetBufferManager(*con.context);
 	const auto baseline = buffers.GetUsedMemory();
-	auto plan = PrepareCTELifecyclePlan(con, mode, quota);
+	auto plan = PrepareFixedCTEPlan(con, CTELifecycleQuery(mode), quota);
 	CHECK(control->initialized == 0);
 	auto &config = ClientConfig::GetConfig(*con.context);
 	idx_t collections = 0;
@@ -2059,7 +2058,7 @@ TEST_CASE("CBO fixed CTE modes close during producer execution and reuse the sam
 	REQUIRE_NO_FAIL(*expected);
 	auto &buffers = BufferManager::GetBufferManager(*con.context);
 	const auto baseline = buffers.GetUsedMemory();
-	auto plan = PrepareCTELifecyclePlan(con, mode, quota);
+	auto plan = PrepareFixedCTEPlan(con, CTELifecycleQuery(mode), quota);
 	CHECK(control->initialized == 0);
 	auto &config = ClientConfig::GetConfig(*con.context);
 	idx_t collections = 0;
@@ -2190,4 +2189,133 @@ TEST_CASE("CBO adaptive CTE search retains a streamable fixed graph under its na
 		config.get_result_collector = nullptr;
 		CHECK(collections == 3);
 	}
+}
+
+TEST_CASE("CBO fixed CTE modes recover from native resource rejection without rebuilding the graph",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_runtime_memory]") {
+	const auto mode =
+	    GENERATE(CTEExecutionMode::STREAMING_FANOUT, CTEExecutionMode::MATERIALIZED, CTEExecutionMode::HYBRID_FANOUT);
+	const auto quota = GENERATE(0, 200000);
+	CAPTURE(mode, quota);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='128MB'; SET temp_directory=''"));
+	auto control = CTELifecycleSource::Register(con);
+	auto expected = CTELifecycleExpected(con, mode);
+	REQUIRE_NO_FAIL(*expected);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	auto plan = PrepareFixedCTEPlan(con, CTELifecycleQuery(mode), quota);
+	CHECK(control->initialized == 0);
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='1MB'"));
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == plan.root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	{
+		auto limited = plan.prepared->Execute();
+		if (mode == CTEExecutionMode::STREAMING_FANOUT) {
+			CheckCTELifecycleResult(*limited, *expected, *plan.root, mode);
+			CHECK(control->emitted == CTELifecycleSource::ROWS);
+		} else {
+			REQUIRE(limited->HasError());
+			CHECK(limited->GetErrorObject().Type() == ExceptionType::OUT_OF_MEMORY);
+			CHECK(control->emitted > 0);
+			CHECK(control->emitted < CTELifecycleSource::ROWS);
+			CHECK(plan.root->Cast<PhysicalCTE>().GetExecutionMode() == mode);
+		}
+	}
+	CHECK(control->active == 0);
+	config.get_result_collector = nullptr;
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='128MB'"));
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == plan.root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto recovered = plan.prepared->Execute();
+		CheckCTELifecycleResult(*recovered, *expected, *plan.root, mode);
+		CHECK(control->emitted == CTELifecycleSource::ROWS);
+		CHECK(control->active == 0);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 4);
+	CHECK(control->initialized == 4);
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("CBO fixed CTE fanout reselects native modes when the memory budget changes",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_runtime_memory]") {
+	const auto quota = GENERATE(0, 200000);
+	CAPTURE(quota);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='512MB'; CREATE TABLE cs_cte_mode_probe(k BIGINT); "
+	                          "INSERT INTO cs_cte_mode_probe VALUES(0),(1),(2),(3)"));
+	auto control = CTELifecycleSource::Register(con);
+	string columns;
+	for (idx_t col = 0; col < 64; col++) {
+		if (col) {
+			columns += ',';
+		}
+		columns += "i AS k" + std::to_string(col);
+	}
+	const string branch = "SELECT count(*) n,sum(p.k) s FROM cs_cte_mode_probe p "
+	                      "JOIN (SELECT k0 FROM q) c ON p.k=c.k0";
+	const string sql = "WITH q AS MATERIALIZED (SELECT " + columns + " FROM cbo_cte_lifecycle_source()) " + branch +
+	                   " UNION ALL " + branch;
+	auto expected = con.Query("SELECT * FROM (VALUES (4::BIGINT,6::HUGEINT),(4,6)) t(n,s)");
+	REQUIRE_NO_FAIL(*expected);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	auto plan = PrepareFixedCTEPlan(con, sql, quota);
+	CHECK(control->initialized == 0);
+	REQUIRE(SelectedPhysicalCount(*plan.root, PhysicalOperatorType::HASH_JOIN) == 2);
+	REQUIRE(plan.root->children[0].get().GetTypes().size() == 64);
+	REQUIRE(plan.root->children[0].get().estimated_cardinality == CTELifecycleSource::ROWS);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	for (idx_t stage = 0; stage < 3; stage++) {
+		CAPTURE(stage);
+		const bool high = stage == 1;
+		REQUIRE_NO_FAIL(con.Query(high ? "SET memory_limit='512MB'" : "SET memory_limit='192MB'"));
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			collections++;
+			REQUIRE(&data.physical_plan->Root() == plan.root.get());
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			CAPTURE(repeat);
+			auto result = plan.prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			CHECK(result->GetTypes() == expected->GetTypes());
+			REQUIRE(result->Collection().Count() == 2);
+			for (idx_t row = 0; row < 2; row++) {
+				for (idx_t col = 0; col < 2; col++) {
+					CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+					                             expected->Collection().GetValue(col, row)));
+				}
+			}
+			auto &cte = plan.root->Cast<PhysicalCTE>();
+			CHECK(cte.pipeline_selection_state == CTEPipelineSelectionState::RESOLVED);
+			CHECK(cte.GetExecutionMode() ==
+			      (high ? CTEExecutionMode::MATERIALIZED : CTEExecutionMode::STREAMING_FANOUT));
+			REQUIRE(cte.exchange);
+			CHECK(cte.exchange->RegisteredConsumerCount() == 2);
+			CHECK(cte.exchange->GetConsumerSummary().unresolved == 0);
+			CHECK(cte.working_table->Count() == (high ? CTELifecycleSource::ROWS : 0));
+			CHECK(control->emitted == CTELifecycleSource::ROWS);
+			CHECK(control->active == 0);
+		}
+		config.get_result_collector = nullptr;
+	}
+	CHECK(collections == 6);
+	CHECK(control->initialized == 6);
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedMemory() == baseline);
 }
