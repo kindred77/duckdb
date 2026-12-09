@@ -1,6 +1,9 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "catch.hpp"
@@ -2619,7 +2622,7 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 	auto initial = engine.CreateIncumbent(root, required);
 	REQUIRE(initial);
 	REQUIRE(initial->context.index > 0);
-	auto selected = engine.OptimizeStages(root, required, {SearchStageId(0), SearchStageId(1)});
+	auto selected = engine.OptimizeStages(root, required, {{SearchStageId(0)}, {SearchStageId(1)}});
 	REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(selected.best);
 	REQUIRE(selected.best->key.statistics == statistics.GetVersion());
@@ -2684,7 +2687,7 @@ TEST_CASE("CBO engine owns stage scheduling and records independent results", "[
 	FrameworkProvider provider(memo);
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
-	auto result = engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(4), SearchStageId(7)});
+	auto result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(4)}, {SearchStageId(7)}});
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best);
 	const auto &stages = engine.GetStageResults();
@@ -2731,7 +2734,7 @@ TEST_CASE("CBO stage budget stop retains a compatible earlier winner", "[cbo][cb
 		}
 	};
 	auto result =
-	    engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(0), SearchStageId(1), SearchStageId(2)});
+	    engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(0)}, {SearchStageId(1)}, {SearchStageId(2)}});
 	REQUIRE(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
 	REQUIRE(result.best);
 	REQUIRE(result.best->IsExecutable());
@@ -2756,7 +2759,8 @@ TEST_CASE("CBO engine rejects invalid stage sequences before scheduling", "[cbo]
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	for (auto stages : vector<vector<SearchStageId>> {{}, {SearchStageId()}, {SearchStageId(3), SearchStageId(3)}}) {
+	for (auto stages :
+	     vector<vector<SearchStage>> {{}, {{SearchStageId()}}, {{SearchStageId(3)}, {SearchStageId(3)}}}) {
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
 		SearchBudget budget(*con.context, 10000);
@@ -2788,9 +2792,9 @@ TEST_CASE("CBO engine freezes the accepted stage sequence before callbacks", "[c
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	FrameworkProvider provider(memo);
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
-	vector<SearchStageId> stages {SearchStageId(4), SearchStageId(7)};
+	vector<SearchStage> stages {{SearchStageId(4)}, {SearchStageId(7)}};
 	provider.on_templates = [&]() {
-		stages[1] = SearchStageId(99);
+		stages[1].id = SearchStageId(99);
 	};
 	SearchEngine engine(memo, statistics, budget, provider);
 	auto result = engine.OptimizeStages(root, FrameworkRequest(), stages);
@@ -2861,7 +2865,7 @@ TEST_CASE("CBO stage reentry preserves prior results and poisons the owner", "[c
 			if (incumbent) {
 				engine.CreateIncumbent(root, FrameworkRequest());
 			} else {
-				engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(99)});
+				engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(99)}});
 			}
 		} catch (const InternalException &) {
 			rejected = true;
@@ -2870,7 +2874,7 @@ TEST_CASE("CBO stage reentry preserves prior results and poisons the owner", "[c
 		REQUIRE(engine.GetStageResults()[0].stage == SearchStageId(4));
 		REQUIRE(engine.GetStageResults()[0].result.best->IsExecutable());
 	};
-	REQUIRE_THROWS_WITH(engine.OptimizeStages(root, FrameworkRequest(), {SearchStageId(4), SearchStageId(7)}),
+	REQUIRE_THROWS_WITH(engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(4)}, {SearchStageId(7)}}),
 	                    Catch::Contains("failed CBO search"));
 	REQUIRE(rejected);
 	REQUIRE(engine.GetStageResults().size() == 1);
@@ -3731,5 +3735,116 @@ TEST_CASE("CBO frontier retains a larger conditional estimate with a smaller req
 	CHECK(result.best->children[0]->implementation == ImplementationId(4));
 	CHECK(result.best->cost.GetRequiredPeakMemory() == 70);
 	CHECK(result.best->cost.peak_memory_bytes == 170);
+	con.Rollback();
+}
+
+TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retaining complete implementations",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_rules]") {
+	const auto pruning = GENERATE(false, true);
+	const auto disabled = GENERATE(false, true);
+	CAPTURE(pruning, disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE st_a(k INTEGER); INSERT INTO st_a VALUES(1),(2),(NULL); "
+	                          "CREATE TABLE st_b(k INTEGER); INSERT INTO st_b VALUES(1),(1),(2); "
+	                          "CREATE TABLE st_c(k INTEGER); INSERT INTO st_c VALUES(1),(2)"));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order'"));
+	}
+
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a.k,b.k,c.k FROM st_a a JOIN st_b b ON a.k=b.k JOIN st_c c ON b.k=c.k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	SearchBudget budget(*con.context, 1000000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.GetEnabledExplorationRules().size() == 1);
+	SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, &rules, true);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	vector<SearchStage> stages {{SearchStageId(10), vector<RuleId> {}},
+	                            {SearchStageId(20), vector<RuleId> {RuleId(0)}}};
+	auto result = engine.OptimizeStages(root, required, stages);
+	REQUIRE(result.best);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(engine.GetStageResults().size() == 2);
+	REQUIRE(engine.GetStageResults()[0].result.best);
+	CHECK(engine.GetStageResults()[0].result.best->IsExecutable());
+	bool early_transform = false;
+	bool late_transform = false;
+	bool early_implementation = false;
+	for (auto &event : engine.GetJobEvents()) {
+		if (event.type != SearchEventType::CREATED) {
+			continue;
+		}
+		early_transform |= event.stage == 10 && event.key.type == SearchTaskType::TRANSFORM;
+		late_transform |= event.stage == 20 && event.key.type == SearchTaskType::TRANSFORM;
+		early_implementation |= event.stage == 10 && event.key.type == SearchTaskType::IMPLEMENT_EXPRESSION;
+	}
+	CHECK_FALSE(early_transform);
+	CHECK(late_transform == !disabled);
+	CHECK(early_implementation);
+	CHECK(rules.GetCandidateRecords().empty() == disabled);
+	CHECK(engine.GetStageResults()[0].exploration_rules == vector<bool> {false});
+	CHECK(engine.GetStageResults()[1].exploration_rules == vector<bool> {!disabled});
+	CHECK(result.best->key.statistics == statistics.GetVersion());
+	CHECK(budget.GetConsumedWork() > 0);
+	CHECK_FALSE(budget.IsExhausted());
+	con.Rollback();
+}
+
+TEST_CASE("CBO stage rule policies reject invalid IDs and changes to a frozen identity",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_rules]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SECTION("unknown rule") {
+		CHECK_THROWS_MATCHES(engine.OptimizeStages(root, required,
+		                                           {{SearchStageId(1), vector<RuleId> {}},
+		                                            {SearchStageId(2), vector<RuleId> {RuleId(9)}}}),
+		                     std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("rule")));
+		CHECK(engine.GetJobEvents().empty());
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	SECTION("invalid rule identity") {
+		CHECK_THROWS_MATCHES(engine.OptimizeStages(root, required, {{SearchStageId(1), vector<RuleId> {RuleId()}}}),
+		                     std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("rule")));
+		CHECK(engine.GetJobEvents().empty());
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+
+	SECTION("duplicate rule") {
+		CHECK_THROWS_MATCHES(
+		    engine.OptimizeStages(root, required, {{SearchStageId(1), vector<RuleId> {RuleId(0), RuleId(0)}}}),
+		    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("rule")));
+		CHECK(engine.GetJobEvents().empty());
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	SECTION("same identity with a different policy") {
+		REQUIRE(engine.OptimizeStages(root, required, {{SearchStageId(1), vector<RuleId> {}}}).best);
+		CHECK_THROWS_MATCHES(engine.OptimizeStages(root, required, {{SearchStageId(1), vector<RuleId> {RuleId(0)}}}),
+		                     std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("stage")));
+	}
 	con.Rollback();
 }

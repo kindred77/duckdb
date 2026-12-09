@@ -170,6 +170,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [ ] 接入阶段策略与停止条件，保证实现能力不会因配置遗漏而静默消失；保留结果和合法 winner，清理失效请求/统计/配方。
 - [ ] 覆盖阶段切换、取消、重入及旧 winner 失效，验证后提交/push。
 
+首个阶段规则集合切片已验证：[说明](gporca_alignment_a5_5_stage_rules.md)、[结果](acceptance/artifacts/alignment/a5_5_stage_rules_v1/result.json)。新 SearchStage 替代 ID-only 阶段序列，Engine 在回调前冻结查询级启用规则与阶段集合的交集，并将有效位图绑定阶段身份；MemoSearch 与实际探索 Job 消费，结果记录有效位图，原生实现工厂不受探索集合裁剪。真实三表 Join × 剪枝/查询禁用四组合验证先完整方案、后开放 Join 探索；非法/重复规则及同一身份改换策略拒绝。初始两测试九处 RED，最终定向 2 项、完整当前 CBO 594/594 通过、0 跳过；156 源码/测试、7 运行、20 参考及原有 43 文件保持。旧 ID-only 序列接口及调用已同步替换。阶段局部额度/停止、完整策略/产品入口及新策略生命周期仍未完成，本切片不关闭 Task 7；Task 6 的剩余范围及 Task 8–10 不变。
+
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
 - [ ] 依主覆盖矩阵迁完 Join、Aggregate、Order/TopN、SetOp、Window、Sample、TopKey，以及相关/CTE/递归/共享状态和原生扩展/特殊入口的既定能力；逐项消费所需合同，不按单个成功 SQL 关闭一族。

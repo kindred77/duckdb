@@ -15,6 +15,12 @@ struct SearchStageId : public TypedIndex<SearchStageId> {
 	using TypedIndex::TypedIndex;
 };
 
+struct SearchStage {
+	SearchStageId id;
+	//! Unset selects all query-enabled exploration rules; an empty set selects none.
+	optional<vector<RuleId>> exploration_rules;
+};
+
 enum class OptimizationContextState : uint8_t { UNOPTIMIZED, OPTIMIZING, OPTIMIZED };
 enum class CostContextState : uint8_t { UNCOSTED, COSTING, COSTED };
 
@@ -235,6 +241,7 @@ struct SearchResult {
 struct SearchStageResult {
 	SearchStageId stage;
 	SearchResult result;
+	vector<bool> exploration_rules;
 };
 
 class SearchEngine {
@@ -252,7 +259,7 @@ public:
 	                                              OptimizationInputs inputs = {});
 	SearchResult Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment = {},
 	                      SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
-	SearchResult OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStageId> &stages,
+	SearchResult OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStage> &stages,
 	                            SearchEnvironment environment = {}, OptimizationInputs inputs = {});
 	const vector<SearchStageResult> &GetStageResults() const;
 	const OptimizationContext &GetOptimizationContext(OptimizationContextId id) const;
@@ -264,7 +271,8 @@ public:
 
 private:
 	SearchResult OptimizeStage(GroupId group, RequiredProperties required, SearchEnvironment environment,
-	                           SearchStageId stage, OptimizationInputs inputs);
+	                           const SearchStage &stage, const vector<bool> &exploration_rules,
+	                           OptimizationInputs inputs);
 	struct State;
 	unique_ptr<State> state;
 };

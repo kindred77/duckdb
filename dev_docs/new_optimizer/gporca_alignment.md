@@ -133,7 +133,7 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 
 #### A5.5：阶段持有实际搜索策略
 
-当前 [MemoSearch::Prepare](../../src/optimizer/cbo/memo_search.cpp#L389)按 stage ID 隔离/清理生命周期，规则启用接口仍是查询级设置。参考 `CSearchStage` 与探索/实现 Job 对当前阶段规则集合的消费；保留已有 Engine 阶段序列和查询总预算。
+[阶段规则集合切片](gporca_alignment_a5_5_stage_rules.md)已将 ID 序列替换为 SearchStage 策略描述：Engine 在回调前冻结全部阶段有效探索集合，MemoSearch/探索 Job 实际消费，查询级禁用仍为交集约束；同一阶段身份改换有效策略拒绝。空探索阶段仍保留原生实现工厂与完整 winner，真实 Join 探索可延后到下一阶段。定向 2 项、完整 CBO 594/594 通过，0 跳过。参考 `CSearchStage` 与探索/实现 Job 的集合求交流程；局部额度/停止条件、完整策略及实际产品接入继续待办，A5.5 未关闭。
 
 - [ ] 阶段持有冻结的规则集合、局部工作额度与结束条件，探索/实现 Job 实际消费策略；实现能力不能因阶段配置缺失而被静默遗漏。
 - [ ] 支持先取得廉价完整方案、再开放昂贵变换，保留各阶段结果和有效 incumbent；阶段切换不重置查询总预算，不复用失效 context/统计/配方。
