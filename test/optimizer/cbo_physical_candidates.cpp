@@ -1345,6 +1345,11 @@ struct WindowPartitionSourceFunction {
 		result->columns = input.column_ids;
 		return std::move(result);
 	}
+	static unique_ptr<GlobalTableFunctionState> InitAllColumns(ClientContext &, TableFunctionInitInput &) {
+		auto result = make_uniq<ScanState>();
+		result->columns = {0, 1, 2};
+		return std::move(result);
+	}
 	static void Scan(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 		auto &state = input.global_state->Cast<ScanState>();
 		if (state.batch == 4) {
@@ -1384,7 +1389,7 @@ struct WindowPartitionSourceFunction {
 		function.order_preservation_type = order;
 		function.projection_pushdown = pushdown;
 		function.get_partition_info = Info;
-		function.init_global = Init;
+		function.init_global = pushdown ? Init : InitAllColumns;
 		function.get_partition_data = batch ? PartitionData : nullptr;
 		function.cardinality = [](ClientContext &, const FunctionData *) {
 			return make_uniq<NodeStatistics>(12);
@@ -1395,6 +1400,133 @@ struct WindowPartitionSourceFunction {
 	}
 };
 } // namespace
+
+TEST_CASE("Partitioned aggregate eligibility follows prepared native function metadata",
+          "[cbo][cbo_a5_partitioned_metadata]") {
+	const auto pushdown = GENERATE(false, true);
+	const auto known_nonnull = GENERATE(false, true);
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	CAPTURE(pushdown, known_nonnull, limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=false"));
+	WindowPartitionSourceFunction::Register(con, pushdown);
+	const string sql =
+	    string("SELECT y,count(z) FROM ") + (pushdown ? "window_part_pp()" : "window_part_np()") + " GROUP BY y";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->Collection().Count() == 4);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(planner.plan->children.size() == 1);
+	auto aggregate_plan = std::move(planner.plan->children[0]);
+	planner.plan = std::move(aggregate_plan);
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	REQUIRE(planner.plan->expressions.size() == 1);
+	auto &aggregate = planner.plan->expressions[0]->Cast<BoundAggregateExpression>();
+	// The optional clustered kernel may be absent; native COUNT statistics can replace it with COUNT(*).
+	aggregate.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+	REQUIRE(aggregate.Function().HasStateUpdateCallback());
+	REQUIRE(aggregate.Function().HasStatisticsCallback());
+	REQUIRE_FALSE(aggregate.Function().HasStateClusterUpdateCallback());
+	if (known_nonnull) {
+		vector<reference<LogicalOperator>> pending {*planner.plan};
+		while (!pending.empty()) {
+			auto &node = pending.back().get();
+			pending.pop_back();
+			if (node.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = node.Cast<LogicalGet>();
+				get.function.statistics_extended = nullptr;
+				get.function.statistics = [](ClientContext &, const FunctionData *, column_t) {
+					auto stats = make_uniq<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::BIGINT));
+					stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+					return stats;
+				};
+			}
+			for (auto &child : node.children) {
+				pending.emplace_back(*child);
+			}
+		}
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchBudget preparation_budget(*con.context, 100000);
+	auto candidates = CollectCandidatesForTest(provider, memo, root, required, {}, preparation_budget);
+	REQUIRE(candidates.complete);
+	idx_t descriptors = 0;
+	for (const auto &candidate : candidates.candidates) {
+		descriptors += provider.GetRecipe(candidate.implementation).implementation ==
+		               NativePhysicalImplementation::PARTITIONED_AGGREGATE;
+	}
+	CHECK(descriptors == 1);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	const auto &context = engine.GetOptimizationContext(OptimizationContextId(0));
+	REQUIRE(context.key.group == root);
+	shared_ptr<const CostContext> partitioned;
+	for (const auto &record : context.cost_contexts) {
+		if (provider.GetRecipe(record->implementation).implementation ==
+		        NativePhysicalImplementation::PARTITIONED_AGGREGATE &&
+		    record->IsExecutable()) {
+			partitioned = record;
+		}
+	}
+	CHECK(bool(partitioned) == (known_nonnull && limit));
+	auto chosen = partitioned ? partitioned : selected.best;
+	if (partitioned) {
+		CHECK(selected.best->cost.total <= partitioned->cost.total);
+	}
+	const auto &recipe = provider.GetRecipe(chosen->implementation);
+	REQUIRE(recipe.aggregate_program);
+	auto program = recipe.aggregate_program->Copy();
+	REQUIRE(program.size() == 1);
+	const auto &function = program[0]->Cast<BoundAggregateExpression>().Function();
+	CHECK(function.GetName() == Identifier(known_nonnull ? "count_star" : "count"));
+	CHECK(function.HasStateClusterUpdateCallback() == known_nonnull);
+	if (!limit) {
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	auto artifact = NativePlanSelection::Extract(memo, root, *chosen, provider, budget, *planner.binder);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	owner.properties.always_require_rebind = false;
+	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
+	con.Commit();
+	auto tuples = [](QueryResult &result) {
+		vector<string> rows;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			CHECK(result.Collection().GetValue(1, row) == Value::BIGINT(3));
+			rows.push_back(result.Collection().GetValue(0, row).ToString() + ":" +
+			               result.Collection().GetValue(1, row).ToString());
+		}
+		std::sort(rows.begin(), rows.end());
+		return rows;
+	};
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == physical_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	const auto expected_rows = tuples(*expected);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		CHECK(tuples(*actual) == expected_rows);
+	}
+	config.get_result_collector = nullptr;
+}
 
 TEST_CASE("Native logical partition metadata matches physical source column normalization",
           "[cbo][cbo_window_partition_source]") {

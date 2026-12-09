@@ -73,6 +73,8 @@ Sample 配方切片已验证：[结果](acceptance/artifacts/alignment/a5_1_samp
 
 UNNEST 扫描来源切片已验证：[结果](acceptance/artifacts/alignment/a5_1_unnest_source_v1/result.json)。原生 LIST_STATS 接入现有关系统计，保留原生保守估计/复制策略和未知总长度降级，不增加倍数公式。十六组合固定图各执行两次，新增、相邻及三份原生 SQL 共 51 项通过、0 跳过。继续其余实现/入口与提前资格、失败发布审计，不关闭 Task 3。
 
+分区聚合提前资格切片已验证：[结果](acceptance/artifacts/alignment/a5_1_partitioned_metadata_v1/result.json)。实际 COUNT 统计改写证明原 clustered 回调门过早；移除早期重复准备，保留选定统计后的原生最终校验。八组合固定图各执行两次，未知统计仍拒绝无内核方案；新增及相邻 47 项通过、0 跳过。Task 3 的通用实现/入口与拒绝、失败发布收尾仍有效。
+
 ## Task 4 — A5.2：有界变换与有效进展
 
 **Files:** rule_registry、native_rule_adapter、memo_search、native_join_rules 与现有规则测试。

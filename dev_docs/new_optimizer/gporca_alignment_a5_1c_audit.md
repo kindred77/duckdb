@@ -12,7 +12,7 @@
 | UNNEST | Task 1 保留原生派生服务；本切片补齐扫描 LIST_STATS 进入关系统计的通路 | 来源、保守保留/复制及未知总长度已验证；全族提前拒绝/失败发布和剩余原生类型行为继续核对 |
 | ORDER | `FinalizePlanCost`；排序布局来自原生服务 | 固定子统计与原生排序状态/资源拒绝一致性 |
 | CROSS_PRODUCT、HASH_JOIN、NESTED_LOOP_JOIN | `FinalizePlanCost`，固定全部子统计 | 方向、域/宽度、算法准备和提前拒绝依赖 |
-| HASH_AGGREGATE、PERFECT_HASH_AGGREGATE、PARTITIONED_AGGREGATE、UNGROUPED_AGGREGATE | Task 2 已验收完整统计、元数据/资格重准备及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
+| HASH_AGGREGATE、PERFECT_HASH_AGGREGATE、PARTITIONED_AGGREGATE、UNGROUPED_AGGREGATE | Task 2 已验收完整统计、元数据/资格重准备及受控空间；本切片移除分区聚合的额外提前资格门 | 本切片已验证；完整产品域迁移和 A6 门仍待后续 Task 8–10 |
 | UNION_ALL、UNION_DISTINCT、EXCEPT_ALL、EXCEPT_DISTINCT、INTERSECT_ALL、INTERSECT_DISTINCT | Task 2 已验收原生布局、定价、未知统计及受控空间 | 完整产品域迁移和 A6 门仍待后续 Task 8–10 |
 | WINDOW | 本切片改为完整选定输入；强制派生输出对；保留原生分阶段布局 | 本切片已验证；全部提前拒绝和失败发布审计仍待完成 |
 | SAMPLE、SAMPLE_SCAN | 独立 finalizer 原子准备 current/baseline，再消费完整快照定价 | 本切片已修复输出配方基数；原生采样程序的 cardinality 合同独立于成本点估计。剩余下界/失败发布审计继续推进 |
@@ -59,3 +59,13 @@
 原生点估计与实际行数保持分离：五行两元素来源估计 10；50% Sample 输入为 2.5，原生减少行数策略仍保留总长度 10；两行 CROSS 将总长度扩为 20；无列统计仍以五行降级，不假定两倍。当前存储更新后累计总长度为 11、实际元素为 9，仍按原生估计传递，不新授予语义行数上界或硬资源准入。
 
 新增、相邻 C++ 和三份相关 SQL 共 **51 项通过、0 跳过**。79 个源码、7 个运行文件身份在声明范围内稳定，原有 43 个路径保留。Task 3 的其余实现/入口、提前资格与失败发布审计继续有效。
+
+## 分区聚合的元数据资格切片
+
+[结果](acceptance/artifacts/alignment/a5_1_partitioned_metadata_v1/result.json)。原 `Build` 在原生函数统计准备前调用 `CanUsePartitionedAggregate`，按未准备函数的可选 clustered-update 回调提前丢弃候选。合法的原生 COUNT 保留普通更新内核、缺少可选 clustered 内核时，非 NULL 列统计仍可经实际 `CountPropagateStats` 改写为具备该内核的 COUNT(*)；提前检查遮蔽了这条路径。
+
+八组合使用真实分区源，覆盖列下推开关、非 NULL/未知列统计和零/正常预算。修正测试源非下推的全列初始化后，原代码复现 10 个行为失败检查，无入口异常。移除重复的早期复制、排序绑定和资格门，保持原分区键请求；资格仍由公共 `PrepareAggregateCost` 在原生元数据准备后最终校验。未知列统计下缺少内核的方案继续被拒绝，不发布分区聚合成本记录。
+
+新增及相邻 **47 项通过、0 跳过**。每组合实际固定图执行两次；正常预算且有非 NULL 证明时，执行的是搜索引擎实际定价的分区候选，胜者成本不高于该参考候选；其他情况保持合法方案。结果与 SQL oracle 完整元组一致，各组计数 3 独立断言。未使用 mock 成本或替代元数据改写。测试源只补齐非下推必须输出完整声明列的初始化，原 Window 分区/固定执行检查也通过。
+
+Task 3 尚待通用实现、语句入口、其余提前拒绝和失败发布的逐项收尾，以及有明确影响理由的稳定集成检查。

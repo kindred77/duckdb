@@ -1,0 +1,75 @@
+{
+  "slice": "A5.1c partitioned eligibility after native function metadata",
+  "base_commit": "fd3de5916f5f92b68d123a66eb0477cf6bfcc479",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_partitioned_metadata]"
+    ],
+    "generated_cases": 8,
+    "failed_checks": 10,
+    "scope": "8 prematurely absent descriptors and2 missing prepared nonnull optional partitioned cost records; no fixture errors.",
+    "log_sha256": "5bc8c625c26e6ff0f8e260fe3c8ea95b28a3bceb11a1336bd99d2967ae91ddbf",
+    "fixture_corrections": "Initial build not executed until parent unique_ptr move used a temporary. First executedRED9 included5behavior failures and4 nonpushdown test-source oracle errors. Nonpushdown initialization now emits all3 declared base columns; correctedREDv2 is authoritative."
+  },
+  "changes": [
+    "Remove redundant preselected aggregate copy/sorted binding/CanUsePartitionedAggregate gate; original group keys still form the partition request.",
+    "Keep shared PrepareAggregateCost authoritative after full selected statistics and native function metadata; unknown/no-cluster remains rejected.",
+    "Test-only nonpushdown partition source uses full declared schema, while pushdown source retains requested columns."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a5_partitioned_metadata]"
+    ],
+    "passed": 1,
+    "generated_cases": 8,
+    "skipped": 0,
+    "fixed_execution_repeats": 2,
+    "input": "Real12row native single-value-partition source,4groups of3; pushdown on/off x nonnull/unknown source metadata x budget0/100000.",
+    "metadata": "Bound native COUNT keeps its ordinary update/statistics callbacks but omits optional cluster callback. Native CountPropagateStats replaces COUNT with native COUNT_STAR when supplied nonnull proof, restoring cluster callback; no custom rewrite or mock cost.",
+    "execution": "Execute actual priced engine partitioned record when eligible, otherwise valid root winner; complete tuple multiset matches SQL oracle twice and group count3 is literal. Winner native cost is no greater than eligible reference record. Unknown final eligibility publishes no partitioned record; zero budget consumes no optional work."
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_window_partition_source],[cbo_window_partition_fixed],[cbo_partitioned_aggregate],[cbo_partition_aggregate],[cbo_aggregate_memory],[cbo_aggregate_metadata_local],[cbo_a5_aggregate_cost],[cbo_a5_aggregate_metadata],[cbo_a5_aggregate_eligibility],[cbo_a5_aggregate_unknown],[cbo_a5_aggregate_failure],[cbo_physical_candidates],[cbo_extraction],[cbo_review_r1]"
+    ],
+    "passed": 46,
+    "skipped": 0,
+    "scope": "Window partition source/fixed helper; native Hive/range partitioned aggregates; aggregate metadata, eligibility, unknown/failure/memory; candidates, extraction and full-stat frontier. No full CBO/default/config/performance claim."
+  },
+  "verification": {
+    "source_files": 82,
+    "runtime_files": 7,
+    "original_paths_preserved": 43,
+    "source_stable_build_through_tests": true,
+    "runtime_stable_during_tests": true,
+    "reference_files_match_a0": 2,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "thermal_abort": false,
+    "build_max_cpu_c": 69.0,
+    "no_sanitizers": true
+  },
+  "raw_logs": "Ignored per-plan a51c_partitioned_metadata directory; initial and corrected fixture runs retained separately.",
+  "remaining": "Task3 generic implementations/statement wrappers, final early-rejection/failure-publication audit and justified stable integration; Tasks4-10/allA5/A6 remain active."
+}

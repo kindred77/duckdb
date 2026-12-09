@@ -2067,18 +2067,7 @@ struct NativePhysicalCandidateProvider::State {
 			child_requests[0].single_value_partitions = partition_input;
 		}
 		if (partitioned) {
-			auto copy = snapshot.CopyOperatorWithoutChildren();
-			auto &aggregate = copy->Cast<LogicalAggregate>();
-			for (auto &item : aggregate.expressions) {
-				work.Step();
-				auto &bound = item->Cast<BoundAggregateExpression>();
-				if (bound.GetOrderBys()) {
-					FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
-				}
-			}
-			if (!PhysicalPlanGenerator::CanUsePartitionedAggregate(aggregate)) {
-				return nullopt;
-			}
+			const auto &aggregate = op.Cast<LogicalAggregate>();
 			for (auto &key : aggregate.groups) {
 				auto slot = InputSlot(input_slots, *key, work);
 				if (!slot.IsValid()) {

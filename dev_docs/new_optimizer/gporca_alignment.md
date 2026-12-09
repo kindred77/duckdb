@@ -112,6 +112,8 @@ Sample 输出配方现使用完整快照的原生计划基数，原生采样程�
 
 UNNEST 扫描 LIST 统计来源已补齐，见[结果](acceptance/artifacts/alignment/a5_1_unnest_source_v1/result.json)。十六组合验证原生总长度、保守减少行数、行复制和未知统计行为，固定图各执行两次；新增及相邻 51 项通过、0 跳过。其余 Task 3 审计继续推进。
 
+分区聚合的额外提前资格门已移除，见[结果](acceptance/artifacts/alignment/a5_1_partitioned_metadata_v1/result.json)。原生 COUNT→COUNT(*) 改写后的 clustered 能力现在进入实际搜索，未知统计仍拒绝无内核候选；八组合固定执行，新增及相邻 47 项通过、0 跳过。Task 3 的其余收尾未关闭。
+
 #### A5.2：规则 Promise、局部限额与有效进展
 
 当前 [ApplyRule](../../src/optimizer/cbo/rule_registry.cpp#L148)在完整 binding 后判断 legal，枚举未完成时不提交暂存结果；[Join 枚举](../../src/optimizer/cbo/native_join_rules.cpp#L93)先构建形状再发射候选。参考 `CGroupExpression::Transform` 的绑定前 Promise、规则 binding 限额与停止条件，以及 `CJobTransformation` 对正常截断结果的发布；具体阈值按本项目工作量制定。
