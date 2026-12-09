@@ -55,6 +55,7 @@ public:
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
 	                                      const SearchEnvironment &environment, SearchBudget &budget) override;
 	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override;
+	optional<RequiredProperties> GetCTEProducerRequest(const CostContext &selected, SearchBudget &budget) override;
 
 private:
 	struct State;

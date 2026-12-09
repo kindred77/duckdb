@@ -1791,6 +1791,163 @@ struct NativePhysicalCandidateProvider::State {
 		return candidate;
 	}
 
+	bool CTEReorderSafe(const CostContext &plan, bool query, NativeCandidateWork &work, idx_t depth, idx_t &nodes) {
+		work.Step();
+		if (depth >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("Native CTE requirement graph exceeds its limit");
+		}
+		auto &op = memo.GetOperatorSnapshot(plan.expression).GetOperator();
+		if (op.HasLocalSideEffects() || (op.type == LogicalOperatorType::LOGICAL_GET &&
+		                                 op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
+			return false;
+		}
+		if (query &&
+		    (op.type == LogicalOperatorType::LOGICAL_LIMIT || op.type == LogicalOperatorType::LOGICAL_TOP_N ||
+		     op.type == LogicalOperatorType::LOGICAL_SAMPLE || op.type == LogicalOperatorType::LOGICAL_WINDOW ||
+		     op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
+		     op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)) {
+			return false;
+		}
+		idx_t expressions = 0;
+		bool consistent = true;
+		if (!InspectExpressions(op, work, expressions, consistent) || !consistent) {
+			return false;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto producer = CTEProducer(plan);
+			if (!producer || !CTEReorderSafe(*producer, false, work, depth + 1, nodes)) {
+				return false;
+			}
+		}
+		for (auto &child : plan.children) {
+			if (!child || !CTEReorderSafe(*child, query, work, depth + 1, nodes)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	vector<optional_idx> CTEOutputColumns(const CostContext &plan, TableIndex cte, NativeCandidateWork &work,
+	                                      idx_t depth, idx_t &nodes) {
+		work.Step();
+		if (depth >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("Native CTE column mapping exceeds its limit");
+		}
+		if (plan.enforcer) {
+			if (plan.children.size() != 1 || plan.children[0]->key.group != plan.key.group) {
+				throw InternalException("Native CTE order mapping has an invalid enforcer");
+			}
+			return CTEOutputColumns(*plan.children[0], cte, work, depth + 1, nodes);
+		}
+		auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
+		auto &op = snapshot.GetOperator();
+		auto outputs = Slots(memo.GetExpressionGroup(plan.expression), plan.key.group, work);
+		vector<optional_idx> result(outputs.size());
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			if (op.Cast<LogicalCTERef>().cte_index == cte) {
+				for (idx_t i = 0; i < outputs.size(); i++) {
+					work.Step();
+					result[outputs[i]] = i;
+				}
+			}
+			return result;
+		}
+		auto &groups = memo.GetChildGroups(plan.expression);
+		if (groups.size() != plan.children.size()) {
+			throw InternalException("Native CTE order mapping has an invalid child graph");
+		}
+		column_binding_map_t<optional_idx> columns;
+		for (idx_t i = 0; i < plan.children.size(); i++) {
+			auto child = CTEOutputColumns(*plan.children[i], cte, work, depth + 1, nodes);
+			auto slots = Slots(groups[i], plan.children[i]->key.group, work);
+			auto &bindings = snapshot.GetChildOutputBindings()[i];
+			for (idx_t j = 0; j < bindings.size(); j++) {
+				work.Step();
+				auto value = child[slots[j]];
+				auto inserted = columns.emplace(bindings[j], value);
+				auto &previous = inserted.first->second;
+				if (!inserted.second && (previous.IsValid() != value.IsValid() ||
+				                         (previous.IsValid() && previous.GetIndex() != value.GetIndex()))) {
+					previous = optional_idx();
+				}
+			}
+		}
+		for (idx_t i = 0; i < outputs.size(); i++) {
+			work.Step();
+			auto binding = snapshot.GetOutputBindings()[i];
+			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				auto &expression = *op.expressions[i];
+				if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+				    expression.Cast<BoundColumnRefExpression>().Depth()) {
+					continue;
+				}
+				binding = expression.Cast<BoundColumnRefExpression>().Binding();
+			}
+			auto found = columns.find(binding);
+			if (found != columns.end()) {
+				result[outputs[i]] = found->second;
+			}
+		}
+		return result;
+	}
+
+	optional<RequiredProperties> CTEProducerRequest(const CostContext &selected, NativeCandidateWork &work) {
+		work.Step();
+		if (selected.children.size() != 2 || !selected.IsExecutable()) {
+			throw InternalException("Native CTE reoptimization requires a complete selected sequence");
+		}
+		auto &producer = *selected.children[0];
+		auto &query = *selected.children[1];
+		if (query.properties.order.keys.empty()) {
+			return nullopt;
+		}
+		idx_t nodes = 0;
+		if (!CTEReorderSafe(producer, false, work, 0, nodes) || !CTEReorderSafe(query, true, work, 0, nodes)) {
+			return nullopt;
+		}
+		auto &op = memo.GetOperatorSnapshot(selected.expression).GetOperator().Cast<LogicalMaterializedCTE>();
+		nodes = 0;
+		auto columns = CTEOutputColumns(query, op.table_index, work, 0, nodes);
+		auto physical_child = memo.GetChildGroups(selected.physical_expression)[0];
+		auto declared = memo.GetChildGroups(selected.expression)[0];
+		auto output = Slots(declared, physical_child, work);
+		auto remap = Slots(producer.key.group, physical_child, work);
+		auto required = producer.key.required;
+		for (auto &column : required.columns) {
+			work.Step();
+			column.slot = remap[column.slot];
+		}
+		for (auto &key : required.distribution.keys) {
+			work.Step();
+			key = remap[key];
+		}
+		for (auto &key : required.single_value_partitions) {
+			work.Step();
+			key = remap[key];
+		}
+		for (auto &key : required.order.keys) {
+			work.Step();
+			key.slot = remap[key.slot];
+		}
+		auto previous = required;
+		required.order = OrderSpec();
+		required.order.scope = query.properties.order.scope;
+		for (auto key : query.properties.order.keys) {
+			work.Step();
+			if (key.slot >= columns.size() || !columns[key.slot].IsValid()) {
+				break;
+			}
+			auto source = columns[key.slot].GetIndex();
+			if (source >= output.size()) {
+				throw InternalException("Native CTE order mapping changes producer arity");
+			}
+			key.slot = output[source];
+			required.order.keys.push_back(std::move(key));
+		}
+		return required.order.keys.empty() || required == previous ? nullopt
+		                                                           : optional<RequiredProperties>(std::move(required));
+	}
+
 	NativePhysicalSourceCapabilities CTESourceCapabilities(const NativePhysicalSourceCapabilities &producer) const {
 		const bool preserve =
 		    producer.source_order == OrderPreservationType::FIXED_ORDER ||
@@ -3170,4 +3327,21 @@ NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapab
 	return result;
 }
 
+} // namespace duckdb
+
+namespace duckdb {
+optional<RequiredProperties> NativePhysicalCandidateProvider::GetCTEProducerRequest(const CostContext &selected,
+                                                                                    SearchBudget &budget) {
+	if (selected.enforcer || state->memo.GetOperatorSnapshot(selected.expression).GetOperator().type !=
+	                             LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		return nullopt;
+	}
+	NativeCandidateWork work {budget, false};
+	try {
+		state->GetVersion();
+		return state->CTEProducerRequest(selected, work);
+	} catch (const NativeCandidateBudgetExhausted &) {
+		return nullopt;
+	}
+}
 } // namespace duckdb
