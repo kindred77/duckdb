@@ -1,0 +1,99 @@
+{
+  "slice": "A5.3 native Hash Join child optimization order",
+  "task_base_commit": "d8972537af8691acff6383f38310ba47b7c58688",
+  "slice_base_commit": "e168f59f10c31f900d6e23a4a5bcc7de3cc9e16e",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a53_native_order]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 39.0,
+    "tests_log_sha256": "836e95b121a847e972fa7c1685c41b97e51b7e9fed8029985f0e1ee00dbea03a"
+  },
+  "red_failed_tests": 1,
+  "red_behavior": "Native HASH_JOIN returned physical traversal {0,1}, expected {1,0}; candidate construction and legality checks otherwise succeeded.",
+  "changes": [
+    "Native HASH_JOIN declares child optimization order {1,0}; NESTED_LOOP_JOIN and other existing operators retain default natural order. Physical child groups, build_child=1, recipes and output columns retain original coordinates.",
+    "Observer wraps actual native seed and prepared optional candidate child_request callbacks without changing requests, algorithms, statistics or costs. It checks current slot null, preceding physical slot/group and full current/baseline pair for both native traversal directions.",
+    "Manual child_request inspection tests now supply full physical-slot-sized null vectors; original source/property/statistics assertions retained.",
+    "Existing fixed native Join execution matrix now counts actual HASH_JOIN operators for all7 zero-budget cases; each must equal relation count minus1."
+  ],
+  "targeted_initial": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a53_native_order]"
+    ],
+    "before_cpu_c": 42.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 44.0,
+    "tests_log_sha256": "3900523f9c07ae77fe51cb1f56847037c2cb16b67409418296b72f2f212c4492"
+  },
+  "targeted_tests": 2,
+  "native_engine_generated_cases": 4,
+  "targeted_note": "Initial targeted run preceded test-only callback migration, additional fixed-root assertions and formatting; final regression includes both targeted tests on final frozen files.",
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_statistics],[cbo_physical_candidates],[cbo_plan_selection],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed],[cbo_partitioned_aggregate]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "tests_log_sha256": "750d299490625188f62f16654662b8e0da3a22ef6361a61a66c6ee8877540e32"
+  },
+  "regression_passed": 94,
+  "skipped": 0,
+  "fixed_execution": {
+    "generated_cases": 21,
+    "executions": 42,
+    "relations": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "optional_work_limits": [
+      0,
+      4096,
+      300000
+    ],
+    "proof": "Priced fixed physical root pointer remains installed; two executions compare full typed tuple multisets from distinct table sources and payloads. Zero-budget7 cases additionally assert actual HASH_JOIN count=relations-1."
+  },
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 6,
+    "original_paths_preserved": 43,
+    "identity_stable_through_final_regression": true,
+    "reference_note": "4 entries match A0;2 added actual reads frozen by preceding A5.3 slice, not part of A0 original73. This is a scoped identity manifest, not the entire project dependency closure.",
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "remaining": "Task5 remains open for reverse selected current/baseline request dependencies, shared requests/wait/resume, cancellation and final task audit. Ordinary native Hash Join has no new prior-child statistics request service here; actual correlated/CTE services belong to Task6. Tasks6-10/allA5A6 goal remain active; no full CBO/default/config/allSQL/performance claim."
+}

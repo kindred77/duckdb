@@ -964,7 +964,9 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 							INFO("partitioned input=" << candidate.cost.inputs[0].local_rows
 							                          << " output=" << candidate.cost.output.local_rows
 							                          << " extra=" << candidate.cost.extra_cpu_work);
-							auto child = candidate.child_request(0, OptimizationContextKey {GroupId(), required}, {});
+							auto child = candidate.child_request(
+							    0, OptimizationContextKey {GroupId(), required},
+							    vector<shared_ptr<const CostContext>>(candidate.children.size()));
 							REQUIRE_FALSE(child.required.single_value_partitions.empty());
 							auto seed = provider.GetSeedCandidate(candidate.children[0], child.required, {}, budget);
 							REQUIRE(seed);

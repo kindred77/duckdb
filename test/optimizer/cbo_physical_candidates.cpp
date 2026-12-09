@@ -485,7 +485,8 @@ TEST_CASE("CBO projection costs distinguish vector metadata from computed values
 	con.Rollback();
 }
 
-TEST_CASE("CBO native candidate legality agrees with fixed construction", "[cbo][cbo_physical_candidates]") {
+TEST_CASE("CBO native candidate legality agrees with fixed construction",
+          "[cbo][cbo_physical_candidates][cbo_a53_native_order]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_left(k INTEGER); CREATE TABLE cp_right(k INTEGER)"));
@@ -512,11 +513,17 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction", "[cbo]
 			REQUIRE(recipe.expression == candidate.expression);
 			REQUIRE(candidate.children.size() == 2);
 			REQUIRE(candidate.cost.build_child == 1);
+			auto expected_order = recipe.implementation == NativePhysicalImplementation::HASH_JOIN
+			                          ? vector<idx_t> {1, 0}
+			                          : vector<idx_t> {0, 1};
+			CHECK(candidate.GetChildOptimizationOrder() == expected_order);
 			auto properties = candidate.derive(required, {});
 			REQUIRE(properties.Satisfies(required, LocalTopology()));
 			REQUIRE(properties.order.keys.empty());
 			for (idx_t child = 0; child < 2; child++) {
-				auto request = candidate.child_request(child, OptimizationContextKey {GroupId(), required}, {});
+				auto request =
+				    candidate.child_request(child, OptimizationContextKey {GroupId(), required},
+				                            vector<shared_ptr<const CostContext>>(candidate.children.size()));
 				REQUIRE(request.required.columns.size() == 1);
 				REQUIRE(request.required.order.keys.empty());
 			}
@@ -524,6 +531,101 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction", "[cbo]
 		REQUIRE(hash == (comparison == "="));
 		REQUIRE(nested);
 	}
+	con.Rollback();
+}
+
+namespace {
+class NativeJoinOrderProvider : public NativePhysicalCandidateProvider {
+public:
+	NativeJoinOrderProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
+	    : NativePhysicalCandidateProvider(context, memo, statistics) {
+	}
+
+	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
+		return Observe(NativePhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget), true);
+	}
+
+	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto batch = NativePhysicalCandidateProvider::PrepareCandidate(physical, required, environment, budget);
+		batch.candidates = Observe(std::move(batch.candidates), false);
+		return batch;
+	}
+
+	idx_t seed_hash = 0;
+	idx_t optional_hash = 0;
+	idx_t optional_nested = 0;
+
+private:
+	vector<SearchCandidate> Observe(vector<SearchCandidate> candidates, bool initial) {
+		for (auto &candidate : candidates) {
+			auto kind = GetRecipe(candidate.implementation).implementation;
+			if (kind != NativePhysicalImplementation::HASH_JOIN &&
+			    kind != NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+				continue;
+			}
+			auto request = std::move(candidate.child_request);
+			candidate.child_request = [this, request, initial, kind, groups = candidate.children](
+			                              idx_t child, const OptimizationContextKey &key,
+			                              const vector<shared_ptr<const CostContext>> &selected) {
+				REQUIRE(selected.size() == 2);
+				REQUIRE(child < 2);
+				REQUIRE_FALSE(selected[child]);
+				const idx_t first = kind == NativePhysicalImplementation::HASH_JOIN ? 1 : 0;
+				if (child == first) {
+					REQUIRE_FALSE(selected[1 - child]);
+				} else {
+					REQUIRE(selected[first]);
+					CHECK(selected[first]->key.group == groups[first]);
+					REQUIRE(selected[first]->statistics);
+					REQUIRE(selected[first]->baseline_statistics);
+				}
+				if (kind == NativePhysicalImplementation::HASH_JOIN) {
+					(initial ? seed_hash : optional_hash)++;
+				} else if (!initial) {
+					optional_nested++;
+				}
+				return request(child, key, selected);
+			};
+		}
+		return candidates;
+	}
+};
+} // namespace
+
+TEST_CASE("CBO native Join requests use build-first optimization and physical child slots",
+          "[cbo][cbo_physical_candidates][cbo_a53_native_order]") {
+	const auto limit = GENERATE(idx_t(0), idx_t(100000));
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(limit, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_order_left(k INTEGER,v VARCHAR); "
+	                          "INSERT INTO cp_order_left VALUES (1,'left-a'),(1,'left-b'),(2,'left-c'); "
+	                          "CREATE TABLE cp_order_right(k INTEGER,v VARCHAR); "
+	                          "INSERT INTO cp_order_right VALUES (1,'right-a'),(NULL,'right-null')"));
+	con.BeginTransaction();
+	Memo memo;
+	BindCandidateQuery(con, memo, "SELECT * FROM cp_order_left l JOIN cp_order_right r ON l.k=r.k");
+	auto root = FindCandidateJoin(memo);
+	auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	SearchBudget budget(*con.context, limit);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativeJoinOrderProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	REQUIRE(result.best->IsExecutable());
+	REQUIRE(result.best->children.size() == 2);
+	CHECK(result.best->children[0]->key.group == children[0]);
+	CHECK(result.best->children[1]->key.group == children[1]);
+	CHECK(provider.seed_hash > 0);
+	CHECK((provider.optional_hash > 0) == (limit > 0));
+	CHECK((provider.optional_nested > 0) == (limit > 0));
+	CHECK(budget.GetConsumedWork() <= limit);
 	con.Rollback();
 }
 
@@ -771,7 +873,8 @@ TEST_CASE("CBO native ordered child requests map projection output slots", "[cbo
 		if (provider.GetRecipe(candidate.implementation).implementation != NativePhysicalImplementation::PROJECTION) {
 			continue;
 		}
-		auto child_request = candidate.child_request(0, OptimizationContextKey {GroupId(), required}, {});
+		auto child_request = candidate.child_request(0, OptimizationContextKey {GroupId(), required},
+		                                             vector<shared_ptr<const CostContext>>(candidate.children.size()));
 		REQUIRE(child_request.required.order.keys.size() == 1);
 		REQUIRE(child_request.required.order.keys[0].slot == 1);
 		DerivedProperties child;
@@ -996,7 +1099,8 @@ TEST_CASE("CBO native projection registration work grows linearly with column co
 		REQUIRE(candidates.complete);
 		REQUIRE(candidates.candidates.size() == 1);
 		REQUIRE(candidates.candidates[0]
-		            .child_request(0, OptimizationContextKey {GroupId(), required}, {})
+		            .child_request(0, OptimizationContextKey {GroupId(), required},
+		                           vector<shared_ptr<const CostContext>>(candidates.candidates[0].children.size()))
 		            .required.columns.size() == columns);
 		work.push_back(budget.GetConsumedWork());
 	}
@@ -1141,10 +1245,14 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 		for (auto &candidate : constrained.candidates) {
 			REQUIRE(provider.GetRecipe(candidate.implementation).implementation ==
 			        NativePhysicalImplementation::NESTED_LOOP_JOIN);
-			REQUIRE(
-			    candidate.child_request(0, OptimizationContextKey {GroupId(), required}, {}).required.single_source);
-			REQUIRE_FALSE(
-			    candidate.child_request(1, OptimizationContextKey {GroupId(), required}, {}).required.single_source);
+			REQUIRE(candidate
+			            .child_request(0, OptimizationContextKey {GroupId(), required},
+			                           vector<shared_ptr<const CostContext>>(candidate.children.size()))
+			            .required.single_source);
+			REQUIRE_FALSE(candidate
+			                  .child_request(1, OptimizationContextKey {GroupId(), required},
+			                                 vector<shared_ptr<const CostContext>>(candidate.children.size()))
+			                  .required.single_source);
 		}
 	}
 	con.Rollback();

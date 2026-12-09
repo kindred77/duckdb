@@ -1966,6 +1966,9 @@ struct NativePhysicalCandidateProvider::State {
 		result.physical_operator = PhysicalOperatorId(static_cast<idx_t>(implementation) * 2);
 		result.expression = expression;
 		result.children = children;
+		if (implementation == NativePhysicalImplementation::HASH_JOIN) {
+			result.child_optimization_order = {1, 0};
+		}
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 		auto output_slots = Slots(memo.GetExpressionGroup(expression), canonical, work);
 		auto properties = NativeCandidateProperties(Columns(canonical, work));
