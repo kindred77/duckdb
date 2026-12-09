@@ -15,6 +15,7 @@
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -1634,5 +1635,144 @@ TEST_CASE("CBO scoped Filter derives local conditions before parameter condition
 	CHECK(result->columns[0].distinct_count == optional_idx(1));
 	CHECK(result->columns[1].distinct_count == optional_idx(2));
 	CHECK(input->estimated_rows == 12);
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped INNER Join statistics condition selected children without moving output slots",
+          "[cbo][cbo_statistics][cbo_a54_outer_join]") {
+	const auto local_condition = GENERATE(false, true);
+	const auto projected = GENERATE(false, true);
+	const auto parameter_right = GENERATE(false, true);
+	const auto flipped = GENERATE(false, true);
+	CAPTURE(local_condition, projected, parameter_right, flipped);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+	auto reference = [](idx_t table, idx_t depth = 0) -> unique_ptr<Expression> {
+		return make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+		                                           ColumnBinding(TableIndex(table), ProjectionIndex(0)), depth);
+	};
+	auto local_reference = reference(parameter_right ? 2 : 1);
+	auto parameter_reference = reference(1, 1);
+	join->conditions.emplace_back(flipped ? std::move(parameter_reference) : std::move(local_reference),
+	                              flipped ? std::move(local_reference) : std::move(parameter_reference),
+	                              ExpressionType::COMPARE_EQUAL);
+	join->left_projection_map = projected ? vector<ProjectionIndex> {ProjectionIndex(1)}
+	                                      : vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)};
+	if (local_condition) {
+		join->conditions.emplace_back(reference(1), reference(2), ExpressionType::COMPARE_EQUAL);
+	}
+	join->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true, LogicalType::INTEGER, 2));
+	auto right = StatisticsScan(make_shared_ptr<idx_t>(0), true);
+	right->table_index = TableIndex(2);
+	right->bind_data.write().Cast<StatisticsBindData>().rows = 5;
+	join->children.push_back(std::move(right));
+	auto root = memo.InsertLogicalPlan(std::move(join));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> children;
+	for (idx_t i = 0; i < 2; i++) {
+		auto view = provider.GetGroupStatistics(groups[i]);
+		const idx_t values = i == 0 ? 4 : 5;
+		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
+		metadata->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+		NumericStats::SetMin(*metadata, Value::INTEGER(0));
+		NumericStats::SetMax(*metadata, Value::INTEGER(values - 1));
+		for (idx_t column_index = 0; column_index < view.columns.size(); column_index++) {
+			view.columns[column_index].statistics = metadata;
+			view.columns[column_index].distinct_count = optional_idx(values);
+			auto &column = view.relation.columns[column_index];
+			column.total_domain = column.current_domain = DistinctCount(values, DistinctCountSource::EXACT);
+			column.base_stats = metadata;
+			column.value_bounds = metadata;
+		}
+		children.push_back(
+		    make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), groups[i], view, budget));
+	}
+	for (int32_t value : {1, 9}) {
+		CAPTURE(value);
+		auto view = children[0]->CopyStatistics(budget);
+		RelationStatisticsHelper::ApplyCardinality(view.relation, 1);
+		view.rows = 1;
+		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(value)));
+		view.columns[0].statistics = metadata;
+		view.columns[0].distinct_count = optional_idx(1);
+		view.relation.columns[0].total_domain = view.relation.columns[0].current_domain =
+		    DistinctCount(1, DistinctCountSource::EXACT);
+		view.relation.columns[0].base_stats = metadata;
+		view.relation.columns[0].value_bounds = metadata;
+		auto scope = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), groups[0], view, budget);
+		shared_ptr<const NativeStatisticsSnapshot> result;
+		CHECK_NOTHROW(result = provider.GetPlanStatisticsSnapshot(expression, root, children, {{scope, 1}}));
+		if (result) {
+			CHECK(result->estimated_rows == (value == 9 ? 0 : local_condition ? 3 : parameter_right ? 12 : 15));
+			CHECK(result->bindings == memo.GetOriginalOutputBindings(root));
+			REQUIRE(result->columns.size() == (projected ? 2 : 3));
+			CHECK(result->bindings[0] == ColumnBinding(TableIndex(1), ProjectionIndex(projected ? 1 : 0)));
+			if (value == 9) {
+				CHECK(result->max_cardinality == optional_idx(0));
+			} else {
+				if (parameter_right || !projected) {
+					CHECK(result->columns[parameter_right ? result->columns.size() - 1 : 0].distinct_count ==
+					      optional_idx(1));
+				}
+				REQUIRE(result->columns.back().statistics);
+				CHECK(NumericStats::Max(*result->columns.back().statistics) == Value::INTEGER(4));
+			}
+		}
+	}
+	CHECK_THROWS(provider.GetPlanStatisticsSnapshot(expression, root, children));
+	CHECK(memo.GetOperatorSnapshot(expression)
+	          .GetOperator()
+	          .Cast<LogicalComparisonJoin>()
+	          .conditions[0]
+	          .GetLHS()
+	          .Cast<BoundColumnRefExpression>()
+	          .Depth() == (flipped ? 1 : 0));
+	CHECK(children[0]->estimated_rows == 12);
+	CHECK(children[1]->estimated_rows == 5);
+	for (idx_t i = 0; i < children.size(); i++) {
+		REQUIRE(children[i]->columns[0].statistics);
+		CHECK(NumericStats::Min(*children[i]->columns[0].statistics) == Value::INTEGER(0));
+		CHECK(NumericStats::Max(*children[i]->columns[0].statistics) == Value::INTEGER(i == 0 ? 3 : 4));
+		CHECK(children[i]->columns[0].distinct_count == optional_idx(i == 0 ? 4 : 5));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped Join statistics preserve unsupported join semantics at admission",
+          "[cbo][cbo_statistics][cbo_a54_outer_join]") {
+	const auto type = GENERATE(JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::SEMI, JoinType::ANTI,
+	                           JoinType::RIGHT_SEMI, JoinType::RIGHT_ANTI, JoinType::MARK, JoinType::SINGLE);
+	CAPTURE(type);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto join = make_uniq<LogicalComparisonJoin>(type);
+	join->mark_index = TableIndex(3);
+	join->conditions.emplace_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)), 1),
+	    ExpressionType::COMPARE_EQUAL);
+	join->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true));
+	auto right = StatisticsScan(make_shared_ptr<idx_t>(0), true);
+	right->table_index = TableIndex(2);
+	join->children.push_back(std::move(right));
+	auto root = memo.InsertLogicalPlan(std::move(join));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> children;
+	for (auto child : memo.GetChildGroups(expression)) {
+		children.push_back(provider.GetGroupStatisticsSnapshot(child));
+	}
+	CHECK_THROWS_MATCHES(provider.GetPlanStatisticsSnapshot(expression, root, children, {{children[0], 1}}),
+	                     std::exception,
+	                     ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("outer statistics")));
 	con.Rollback();
 }

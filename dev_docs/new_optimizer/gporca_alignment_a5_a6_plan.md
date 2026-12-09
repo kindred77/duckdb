@@ -127,6 +127,8 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 后续 Filter 外部统计切片已验证：[说明](gporca_alignment_a5_4_filter_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_filter_statistics_v1/result.json)。本地条件先派生，参数条件消费更新后的局部域；复用原生 NDV、范围/NULL 与 distinct 归一化规则，保留原始输出坐标及真实域上界。初始服务、NULL、null-safe 域外路径分别复现 4 处行为失败后修复；最终定向 3 项及相邻 222 项通过、0 跳过（计数重叠），冻结 96 源码、7 运行文件、11 参考，原有 43 份工作文件保留。相邻门包含原生关系统计及 CBO 消费者，不代替完整产品或 A6；Task 6 继续推进 Join/实际相关执行、CTE 回推/重优化/等待及重扫物化。
 
+后续 INNER Join 统计切片已验证：[说明](gporca_alignment_a5_4_join_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_join_statistics_v1/result.json)。本地 Join（无本地条件时为原生 CrossProduct）先派生，再消费外部条件；隐藏谓词列保留在统计查找布局，输出保持原始槽位。定向 3 项及相邻 112 项通过、0 跳过（计数重叠），104 源码、7 运行文件、11 参考身份一致，原有 43 份工作文件保留。未改动原生 helper，核对指纹后复用前一切片 113 项原生统计证据。非 INNER 外部条件、真实相关固定执行/rebind、CTE 及重扫/物化仍未完成。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

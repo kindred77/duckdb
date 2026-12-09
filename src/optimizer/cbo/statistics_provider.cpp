@@ -21,6 +21,7 @@
 #include "duckdb/storage/statistics/bignum_stats.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -510,6 +511,94 @@ static shared_ptr<const BaseStatistics> ScaleOuterMetadata(const shared_ptr<cons
 	return RelationStatisticsHelper::ScaleListStats(copy, from, to);
 }
 
+static bool HasOuterStatisticsReference(const Expression &expression, const Memo &memo, SearchBudget &budget) {
+	vector<reference<const Expression>> pending {expression};
+	bool result = false;
+	for (idx_t i = 0; i < pending.size(); i++) {
+		budget.RecordMandatoryWork();
+		if (pending.size() > memo.GetMaximumNodes()) {
+			throw InvalidInputException("Native outer statistics exceeded expression limit");
+		}
+		auto &current = pending[i].get();
+		if (current.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		    current.Cast<BoundColumnRefExpression>().Depth()) {
+			result = true;
+		}
+		ExpressionIterator::EnumerateChildren(current, [&](const Expression &child) { pending.emplace_back(child); });
+	}
+	return result;
+}
+
+static optional<NativeStatisticsView> PrepareOuterJoinStatistics(LogicalComparisonJoin &join,
+                                                                 const vector<NativeStatisticsView> &children,
+                                                                 ClientContext &context, const Memo &memo,
+                                                                 SearchBudget &budget,
+                                                                 vector<unique_ptr<Expression>> &predicates) {
+	LogicalComparisonJoin local(JoinType::INNER);
+	for (auto &condition : join.conditions) {
+		budget.RecordMandatoryWork();
+		auto predicate = JoinCondition::CreateExpression(condition.Copy());
+		if (HasOuterStatisticsReference(*predicate, memo, budget)) {
+			predicates.push_back(std::move(predicate));
+		} else {
+			local.conditions.push_back(condition.Copy());
+		}
+	}
+	if (predicates.empty()) {
+		return {};
+	}
+	if (join.join_type != JoinType::INNER || children.size() != 2 || !join.expressions.empty() ||
+	    !join.duplicate_eliminated_columns.empty()) {
+		throw NotImplementedException("No native outer statistics service for this Join shape");
+	}
+	vector<reference<const RelationStats>> child_stats;
+	vector<ColumnBinding> bindings;
+	for (auto &child : children) {
+		vector<LogicalType> types;
+		vector<ColumnBinding> child_bindings;
+		for (idx_t i = 0; i < child.columns.size(); i++) {
+			budget.RecordMandatoryWork();
+			types.push_back(child.columns[i].type);
+			child_bindings.push_back(child.relation.columns[i].binding);
+			bindings.push_back(child.relation.columns[i].binding);
+		}
+		local.children.push_back(make_uniq<LogicalEmptyResult>(std::move(types), std::move(child_bindings)));
+		child_stats.push_back(child.relation);
+	}
+	optional<RelationStats> relation;
+	if (local.conditions.empty()) {
+		LogicalCrossProduct cross(std::move(local.children[0]), std::move(local.children[1]));
+		relation = RelationStatisticsHelper::ExtractOperatorStats(cross, context, child_stats, bindings);
+	} else {
+		relation = RelationStatisticsHelper::ExtractOperatorStats(local, context, child_stats, bindings);
+	}
+	if (!relation) {
+		throw NotImplementedException("No native local Join statistics for scoped conditions");
+	}
+	NativeStatisticsView result;
+	result.relation = std::move(*relation);
+	for (auto &child : children) {
+		for (idx_t i = 0; i < child.columns.size(); i++) {
+			budget.RecordMandatoryWork();
+			auto metadata = child.columns[i];
+			auto from = child.relation.cardinality;
+			auto to = result.relation.cardinality;
+			metadata.statistics = ScaleOuterMetadata(metadata.statistics, from, to);
+			auto &column = result.relation.columns[result.columns.size()];
+			auto &source = child.relation.columns[i];
+			column.base_stats = RelationStatisticsHelper::ScaleListStats(source.base_stats, from, to);
+			column.value_bounds = ScaleOuterMetadata(source.value_bounds, from, to);
+			// A join can duplicate either input; only genuine domain bounds survive.
+			auto domain_bound = source.semi_anti_join_domain_evidence.GetDomainBound();
+			if (domain_bound.IsValid()) {
+				column.semi_anti_join_domain_evidence.TightenDomainBound(domain_bound.GetIndex());
+			}
+			result.columns.push_back(std::move(metadata));
+		}
+	}
+	return result;
+}
+
 static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsView> &children,
                                 optional_ptr<const vector<NativeStatisticsScope>> outer, const NativeScopeIndex &index,
                                 const Memo &memo, SearchBudget &budget, column_binding_set_t &parameters) {
@@ -691,7 +780,30 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	node->ResolveOperatorTypes();
 	column_binding_set_t parameters;
-	auto bound_outer = BindOuterStatistics(*node, children, outer, scope_index, memo, budget, parameters);
+	LogicalFilter scoped_join;
+	bool bound_outer;
+	if (node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		auto input = PrepareOuterJoinStatistics(node->Cast<LogicalComparisonJoin>(), children, context, memo, budget,
+		                                        scoped_join.expressions);
+		if (input) {
+			child_stats.clear();
+			children.clear();
+			children.push_back(std::move(*input));
+			child_stats.push_back(children[0].relation);
+			vector<LogicalType> types;
+			for (auto &column : children[0].columns) {
+				budget.RecordMandatoryWork();
+				types.push_back(column.type);
+			}
+			scoped_join.children.push_back(
+			    make_uniq<LogicalEmptyResult>(std::move(types), SnapshotBindings(children[0], budget)));
+		}
+	}
+	if (!scoped_join.expressions.empty()) {
+		bound_outer = BindOuterStatistics(scoped_join, children, outer, scope_index, memo, budget, parameters);
+	} else {
+		bound_outer = BindOuterStatistics(*node, children, outer, scope_index, memo, budget, parameters);
+	}
 	NativeStatisticsView result;
 	auto partition = memo.GetPartitionEstimate(expression);
 	optional_idx partition_rows;
@@ -728,14 +840,15 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		relation = RelationStatisticsHelper::ExtractGetStats(get, context, known_rows ? result.rows.GetIndex() : 1,
 		                                                     partition_rows);
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
-	} else if (bound_outer && node->type == LogicalOperatorType::LOGICAL_FILTER) {
+	} else if (bound_outer && (node->type == LogicalOperatorType::LOGICAL_FILTER || !scoped_join.expressions.empty())) {
 		vector<optional_ptr<const BaseStatistics>> metadata;
 		for (auto &column : children[0].columns) {
 			budget.RecordMandatoryWork();
 			metadata.push_back(column.statistics.get());
 		}
 		relation = RelationStatisticsHelper::ExtractParameterFilterStats(
-		    context, child_stats[0], node->expressions, snapshot.GetOutputBindings(), parameters, metadata);
+		    context, child_stats[0], scoped_join.expressions.empty() ? node->expressions : scoped_join.expressions,
+		    snapshot.GetOutputBindings(), parameters, metadata);
 	} else if (bound_outer) {
 		relation =
 		    RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats, snapshot.GetOutputBindings());

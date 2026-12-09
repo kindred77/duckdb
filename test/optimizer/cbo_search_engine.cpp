@@ -11,6 +11,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -3570,6 +3571,68 @@ TEST_CASE("CBO scoped Filter publishes selected and baseline estimates as one pa
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(dummy), 1, 1),
 	                       FrameworkParent(child_expression, 2, {dummy}), parent};
 	provider.seeds = {1, 2, 3};
+	auto frame = [&](int32_t value) {
+		auto view = statistics.GetGroupStatistics(outer);
+		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(value)));
+		view.columns[0].statistics = metadata;
+		view.relation.columns[0].base_stats = metadata;
+		view.relation.columns[0].value_bounds = metadata;
+		return make_shared_ptr<const NativeStatisticsSnapshot>(statistics.GetVersion(), outer, view, budget);
+	};
+	OptimizationInputs inputs;
+	inputs.outer_statistics = {{frame(9), frame(7), 1}};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required, {}, SearchStageId(0), inputs);
+	REQUIRE(result.best);
+	CHECK(result.best->statistics->estimated_rows == 0);
+	CHECK(result.best->statistics->max_cardinality == optional_idx(0));
+	CHECK(result.best->baseline_statistics->estimated_rows == 1);
+	CHECK(result.best->baseline_statistics->max_cardinality == optional_idx(1));
+	CHECK(result.best->statistics->bindings == memo.GetOriginalOutputBindings(root));
+	CHECK(result.best->baseline_statistics->bindings == result.best->statistics->bindings);
+	CHECK(result.best->key.inputs == inputs);
+	CHECK(result.best->OwnsStatistics());
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped INNER Join publishes selected and baseline estimates as one pair",
+          "[cbo][cbo_input_contexts][cbo_a54_outer_join]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto outer = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(77)));
+	auto plan = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+	plan->conditions.emplace_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1),
+	    ExpressionType::COMPARE_EQUAL);
+	plan->children.push_back(FrameworkProjection(1, 7));
+	plan->children.push_back(FrameworkProjection(2, 8));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto children = memo.GetChildGroups(expression);
+	auto child = children[0];
+	auto child_expression = memo.GetRepresentativeExpressionId(child);
+	auto dummy = memo.GetChildGroups(child_expression)[0];
+	auto right_expression = memo.GetRepresentativeExpressionId(children[1]);
+	auto right_dummy = memo.GetChildGroups(right_expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto required = FrameworkRequest();
+	required.correlations = {{ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1, LogicalType::INTEGER}};
+	auto parent = FrameworkParent(expression, 3, children);
+	parent.derive = [required](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		DerivedProperties result;
+		static_cast<PlanProperties &>(result) = required;
+		return result;
+	};
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(dummy), 1, 1),
+	                       FrameworkParent(child_expression, 2, {dummy}),
+	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(right_dummy), 4, 1),
+	                       FrameworkParent(right_expression, 5, {right_dummy}), parent};
+	provider.seeds = {1, 2, 3, 4, 5};
 	auto frame = [&](int32_t value) {
 		auto view = statistics.GetGroupStatistics(outer);
 		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(value)));

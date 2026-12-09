@@ -1,0 +1,127 @@
+{
+  "slice": "Task6 / A5.4 INNER Join native scoped statistics",
+  "base_commit": "56e2a922c9ba9360598d8f4696217f9b0b1d333e",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_join]"
+    ],
+    "before_cpu_c": 32.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 32.0,
+    "tests_log_sha256": "ad93c4505aee673526a1559fa38efe8adaee809813c03e1b4857792ade6d9517"
+  },
+  "red_failed_tests": 1,
+  "red_failed_checks": 4,
+  "red_fixture_exceptions": 0,
+  "implementation": [
+    "Separate local Join conditions from outer-reference conditions on private copies. Use the existing native Join statistics service, or native CrossProduct when no local conditions remain, then reuse the native parameter Filter service.",
+    "Keep all local predicate fields in a temporary statistics lookup, including fields hidden by Join output projection maps. Freeze only original output coordinates; leave Memo, physical child positions and source snapshots unchanged.",
+    "Preserve source metadata and genuine domain bounds using existing native scaling; do not inherit input uniqueness through duplication. External scopes use the existing full identity/depth/binding/type validation and single-value invocation normalization.",
+    "Retain explicit rejection for scoped non-INNER/Delim shapes and actual unsupported correlated physical admission."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_join]"
+    ],
+    "before_cpu_c": 66.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 54.0,
+    "tests_log_sha256": "f32efea1bab6ce20f82383f20b41bc698fd11db4e7d26fae0c26b79702e19904"
+  },
+  "targeted_passed": 3,
+  "controls": {
+    "main_generated_cases": 16,
+    "parameter_values": [
+      1,
+      9
+    ],
+    "local_Join_condition": [
+      false,
+      true
+    ],
+    "output_hides_predicate_field": [
+      false,
+      true
+    ],
+    "parameter_local_side": [
+      "left",
+      "right"
+    ],
+    "comparison_operand_orders": 2,
+    "non_inner_rejections": [
+      "LEFT",
+      "RIGHT",
+      "OUTER",
+      "SEMI",
+      "ANTI",
+      "RIGHT_SEMI",
+      "RIGHT_ANTI",
+      "MARK",
+      "SINGLE"
+    ],
+    "paired_current_baseline_rows": [
+      0,
+      1
+    ]
+  },
+  "independent_expectations": [
+    "Source populations12 and5 with NDV4 and5; external equality after native CrossProduct60 yields15 or12 depending on local side. Existing native local Join heuristic yields12; external equality then estimates3.",
+    "Disjoint parameter gives zero with semantic upper bound0; output projection hiding a predicate column does not hide it from statistics lookup; original source bounds/NDV and copied node depth remain unchanged.",
+    "Actual CostContext publishes current0/baseline1 with matching output layouts and original input identity. This framework fixture does not prove correlated SQL execution."
+  ],
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_search_engine],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_physical_candidates],[cbo_plan_selection],[cbo_extraction],[cbo_client],[cbo_lifecycle_audit],[cbo_a52_join_fixed],[cbo_a5_plan_cost]"
+    ],
+    "before_cpu_c": 49.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 71.0,
+    "tests_log_sha256": "cce504b4a0b1043d78d071f64f39f3a67bd91c92149a77958592b2b645a22d17"
+  },
+  "regression_passed": 112,
+  "skipped": 0,
+  "elapsed_seconds": 16,
+  "regression_scope": "CBO statistics, selected child statistics, input contexts, search/jobs, physical candidates, selection/extraction/client/lifecycle, fixed Join roots and A5 plan cost. Targeted tests included. No full CBO rerun.",
+  "reused_evidence": {
+    "native_helper_tests": 113,
+    "from": "dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_filter_statistics_v1/result.json",
+    "reason": "No native helper changes in this slice; relevant native source fingerprints checked equal to that evidence. This does not extend that evidence to new CBO adapter behavior."
+  },
+  "verification": {
+    "source_files": 104,
+    "runtime_files": 7,
+    "reference_files": 11,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "reference_note": "Same11 scoped references as Filter evidence; reread CJoinStatsProcessor local-then-outer flow. Eight native Join/layout dependencies added to source identity, not a full dependency closure."
+  },
+  "build_notes": "Compile-only failures for pointer constness, missing Join test include and repository-required DuckDB exception matcher were corrected; they are not behavior RED evidence.",
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_join_statistics.md",
+  "remaining": "Task6 remains open for other needed scoped operators/Join semantics, actual correlated fixed execution and rebind, CTE producer/consumer requirements/statistics/backprop/reoptimization/wait-resume, native rescan/materialization cost and owners, side-effects/unknown-statistics/resource/cancel/close. Tasks7-10 and full A5/A6 remain incomplete."
+}
