@@ -85,8 +85,147 @@
           "replace whole tablet API include with extracted original Error/Result declarations"
         ],
         "algorithm_changes": []
+      },
+      {
+        "source": "storage_common/include/yihudb/storage_common/operation_context.h",
+        "source_sha256": "50f61219df20328f3c0060b664588fa208bc97feb6141c57cb8beb1df1e16ebb",
+        "target": "extension\\rocksdb\\storage\\storage_common\\operation_context.h",
+        "adaptations": [
+          "namespace and include relocation only"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage_common/include/yihudb/storage_common/status.h",
+        "source_sha256": "27eb7e88b52d1bd8c7ed85a2b88ad6d82ec720ad8185fb989eafe06661d59f72",
+        "target": "extension\\rocksdb\\storage\\storage_common\\status.h",
+        "adaptations": [
+          "namespace and include relocation only"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage_common/include/yihudb/storage_common/memory_admission.h",
+        "source_sha256": "b892e27e4ce2f681b30ae6c0f39e603f0147f14a5e351e6ce7bd8965e254123c",
+        "target": "extension\\rocksdb\\storage\\storage_common\\memory_admission.h",
+        "adaptations": [
+          "namespace and include relocation only"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage_common/include/yihudb/storage_common/memory_reservation.h",
+        "source_sha256": "fc53fc263022eccc5d4bebe0e97558441a77cd36cc749781a700adddddf8a860",
+        "target": "extension\\rocksdb\\storage\\storage_common\\memory_reservation.h",
+        "adaptations": [
+          "namespace and include relocation only"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage_common/include/yihudb/storage_common/workspace_reservation_builder.h",
+        "source_sha256": "e9976fb944f59a05ee06ae2699e1ff3bca6e54b1faafa64841dbd5c14393bf53",
+        "target": "extension\\rocksdb\\storage\\storage_common\\workspace_reservation_builder.h",
+        "adaptations": [
+          "namespace and include relocation only"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage_common/src/memory_admission.cpp",
+        "source_sha256": "00f75ad7fef3362057651166130a1f0d775d276d8988ee82f0509f3bfcaef002",
+        "target": "extension\\rocksdb\\storage\\memory_admission.cpp",
+        "adaptations": [
+          "namespace and include relocation only"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/include/yihudb/rocks_storage/column_page_tablet.h",
+        "source_sha256": "3d16d05b800d19222d06080c0ff0911d42dd4d1058fa8e6a409e8791b5451167",
+        "target": "extension\\rocksdb\\storage\\native_resource_options.h",
+        "adaptations": [
+          "extract NativeResourceOptions declaration unchanged"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/native_resources.h",
+        "source_sha256": "d73e1486e138bf004c2fa4abe0533dbf4a685de46bf59eb6639047f7783f4d3b",
+        "target": "extension\\rocksdb\\storage\\native_resources.h",
+        "adaptations": [
+          "namespace/include relocation",
+          "extract original options/result declarations",
+          "move environment injection seam from legacy TabletTestAccess to native owner; preserve freeze/swap/destruction semantics",
+          "remove obsolete legacy TabletTestAccess friend after relocating environment seam"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/native_resources.cpp",
+        "source_sha256": "03650a276e47cd187993d4fe593ac294ace37b2d752cb6b2d4cb914f10748341",
+        "target": "extension\\rocksdb\\storage\\native_resources.cpp",
+        "adaptations": [
+          "namespace/include relocation",
+          "move environment injection seam from legacy TabletTestAccess to native owner; preserve freeze/swap/destruction semantics",
+          "explicit array include previously provided transitively by legacy tablet header"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/column_page_codec.h",
+        "source_sha256": "61aa2f55158014c376443e957354be502835021816f0e91cd686b481b0fab777",
+        "target": "extension\\rocksdb\\storage\\bitmap_codec.h",
+        "adaptations": [
+          "extract original bitmap/debt declarations, constants, CF indices and endian/key helpers unchanged"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/column_page_codec.cpp",
+        "source_sha256": "af8e5eaf2c8e96cb685ed8806acc8cda7111273f08a86fb139777bf314e88a2c",
+        "target": "extension\\rocksdb\\storage\\bitmap_codec.cpp",
+        "adaptations": [
+          "extract original bitmap envelope and merge-debt functions unchanged"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/bitmap_merge.h",
+        "source_sha256": "483ef6fe878c6f92f73412cee18ec3628805fe91b98cb0278de9b5aa346e2380",
+        "target": "extension\\rocksdb\\storage\\bitmap_merge.h",
+        "adaptations": [
+          "namespace/include relocation",
+          "relocate original ColumnFamilyDescriptors declaration from rocks_store.h"
+        ],
+        "algorithm_changes": []
+      },
+      {
+        "source": "storage/src/bitmap_merge.cpp",
+        "source_sha256": "36064e3b071cd3e00cb7b3f1cbc8a941ab789d55ee913e0d2b30b9e0d644188f",
+        "target": "extension\\rocksdb\\storage\\bitmap_merge.cpp",
+        "adaptations": [
+          "namespace/include relocation only; merge/lease/preflight/partial/full algorithms unchanged"
+        ],
+        "algorithm_changes": []
       }
     ],
-    "result_boundary": "Error/Result declarations extracted unchanged from the original tablet API; no full legacy execution or schema header dependency"
+    "result_boundary": "Error/Result declarations extracted unchanged from the original tablet API; no full legacy execution or schema header dependency",
+    "host_resource_adaptation": {
+      "host_authority": "existing StorageReservation and DuckDB BufferManager/BufferPool",
+      "shared_owner": "existing StorageExtensionInfo weak entry, active catalogs hold shared native owner; optional explicit owner for standalone API",
+      "child_admission": "original bounded concurrent-write child ledger under already-provisioned headroom; no second host charge",
+      "removed": [
+        "per-catalog cache/WBM creation",
+        "StorageOptions native_cache_bytes/native_write_buffer_bytes/native_headroom_bytes",
+        "per-catalog native_reservation"
+      ],
+      "not_complete": [
+        "persistent bitmap SQL consumer",
+        "production write gate and iterator/foreground IO-priority consumers",
+        "maintenance scheduling/cancellation/shutdown integration"
+      ],
+      "carrier_note": "single existing catalog namespace CF; preserve original five-CF numerical capacity baseline without reducing provision"
+    }
   }
 }

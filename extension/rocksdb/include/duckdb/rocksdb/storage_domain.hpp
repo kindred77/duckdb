@@ -19,9 +19,6 @@ struct StorageOptions {
 	idx_t max_metadata_bytes = 4 * 1024 * 1024;
 	idx_t max_record_bytes = 8 * 1024 * 1024;
 	idx_t max_private_base_bytes = 256 * 1024 * 1024;
-	idx_t native_cache_bytes = 8 * 1024 * 1024;
-	idx_t native_write_buffer_bytes = 8 * 1024 * 1024;
-	idx_t native_headroom_bytes = 4 * 1024 * 1024;
 	uint32_t delta_rows_per_range = STANDARD_VECTOR_SIZE;
 	idx_t rowgroup_max_rows = 65536;
 	uint32_t id_reservation_size = 1024;
@@ -83,7 +80,7 @@ struct StorageReadMetrics {
 struct StorageDomainMetrics {
 	uint64_t native_sequence;
 	uint64_t write_attempts;
-	idx_t native_reserved_bytes;
+	idx_t native_reserved_bytes; // Shared owner sample; do not sum across catalogs.
 };
 
 struct StorageWriteMetrics {

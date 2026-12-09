@@ -1,0 +1,21 @@
+#pragma once
+#include <cstdint>
+
+namespace duckdb::rocks_storage::migration {
+struct NativeResourceOptions {
+  std::uint64_t cache_bytes = 64ULL << 20;
+  std::uint64_t write_buffer_bytes = 64ULL << 20;  // soft flush/stall threshold
+  std::uint64_t write_headroom_bytes =
+      128ULL << 20;  // admitted native-write expansion (aggregate in concurrent mode)
+  std::uint64_t iterator_reserved_bytes = 16ULL
+                                          << 20;  // estimate, not hard byte cap
+  std::uint32_t max_iterators = 64;
+  std::uint32_t merge_lanes = 1;  // each lane provisions the v4 1GiB capability
+  std::uint64_t io_bytes_per_second = 128ULL << 20;
+  // Fixed node Env pools; each DB's limits must fit the corresponding pool.
+  std::uint32_t background_flush_threads = 1;
+  std::uint32_t background_compaction_threads = 1;
+  std::uint32_t max_background_flushes_per_db = 1;
+  std::uint32_t max_background_compactions_per_db = 1;
+};
+}
