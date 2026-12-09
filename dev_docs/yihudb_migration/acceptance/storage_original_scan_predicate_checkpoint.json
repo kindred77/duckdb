@@ -234,56 +234,184 @@
         "exit_code": 0,
         "elapsed_seconds": 21.27525469986722
       },
-      "native_log_sha256": "75ba8cad2fc9cddf11b5559bed0154d4cf7cde5e8766ebfd322854b97c06567e"
+      "native_log_sha256": "75ba8cad2fc9cddf11b5559bed0154d4cf7cde5e8766ebfd322854b97c06567e",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ]
     },
     "c4-predicate-final-build": {
       "result": {
         "exit_code": 0,
         "elapsed_seconds": 24.034571300027892
       },
-      "native_log_sha256": "128cf2bc2e451cb23fe873bffbdb3c3a25bb643569132e106f8c216d4c8f96fb"
+      "native_log_sha256": "128cf2bc2e451cb23fe873bffbdb3c3a25bb643569132e106f8c216d4c8f96fb",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ]
     },
     "c4-predicate-native-build": {
       "result": {
         "exit_code": 0,
         "elapsed_seconds": 51.74627209990285
       },
-      "native_log_sha256": "340edfc49fee2ab14a34191a98bd99a5e235d8e833a622e687394d7f9e9bbe8d"
+      "native_log_sha256": "340edfc49fee2ab14a34191a98bd99a5e235d8e833a622e687394d7f9e9bbe8d",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ]
     },
     "c4-predicate-null-sql-red-build": {
       "result": {
         "exit_code": 0,
         "elapsed_seconds": 18.311712800059468
       },
-      "native_log_sha256": "e0b56c75204a4b8aeb5ed5769a11d56dfbe0d44ebaa6091c20707484acf40bd1"
+      "native_log_sha256": "e0b56c75204a4b8aeb5ed5769a11d56dfbe0d44ebaa6091c20707484acf40bd1",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ]
     },
     "c4-predicate-red-build": {
       "result": {
         "exit_code": 0,
         "elapsed_seconds": 98.22256060014479
       },
-      "native_log_sha256": "759fd1a2a2035ab05b8b07b65038ad30f74aaf67bbfb82cc4a9e652c5a66465b"
+      "native_log_sha256": "759fd1a2a2035ab05b8b07b65038ad30f74aaf67bbfb82cc4a9e652c5a66465b",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ]
     },
     "c4-predicate-sql-build": {
       "result": {
         "exit_code": 0,
         "elapsed_seconds": 17.170119400136173
       },
-      "native_log_sha256": "74f0a57ff22c3f82b1f4e1497a387d65289a257288d1aae4eab59f692aac2851"
+      "native_log_sha256": "74f0a57ff22c3f82b1f4e1497a387d65289a257288d1aae4eab59f692aac2851",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ]
     },
     "c4-predicate-validated-build": {
       "result": {
         "exit_code": 0,
         "elapsed_seconds": 17.929274199996144
       },
-      "native_log_sha256": "2da2be63c39e5544934e7fa3848ee981d96dddb39a096768ca103c0eb8fcc205"
+      "native_log_sha256": "2da2be63c39e5544934e7fa3848ee981d96dddb39a096768ca103c0eb8fcc205",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ]
     },
     "c4-predicate-validation-red-build": {
       "result": {
         "exit_code": 0,
         "elapsed_seconds": 15.8519791001454
       },
-      "native_log_sha256": "6eb50beb82ed7ee46e8111e24f7c912814dc1eb2a5c161856328a1c64ad862a1"
+      "native_log_sha256": "6eb50beb82ed7ee46e8111e24f7c912814dc1eb2a5c161856328a1c64ad862a1",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ]
     }
   },
   "pending": [
@@ -310,5 +438,85 @@
     "native_selection": "Initial native selection wiring failed; input slicing before select corrected it",
     "source_validation": "Nonnullable-source NULL rejection was a real RED. Invalid UTF8 Value construction outside assertion was a fixture error, not product RED.",
     "collated_null": "Initial SQL eligibility rejected collation-independent NULL tests; real RED corrected."
+  },
+  "public_header_dependency_evidence": {
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "storage_domain_hpp_present": true,
+      "deps_sha256": "b91b263dc6b1f1aa36518c5581f1240edb2bc297332352838e081980e9117bee",
+      "object_sha256": "67085a6b95f87b03ed575aefbf0a0049ce1cc5077eadaac2bcef5e38c28dc6ed",
+      "object_mtime_utc": "2026-12-09T21:30:34.241326+00:00"
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan.cpp.obj": {
+      "storage_domain_hpp_present": true,
+      "deps_sha256": "0a9416c38e952586d525d416596a326b500678940e57efe965ac716ecf338b59",
+      "object_sha256": "2a64f6d9d0a947effbbb36174f02936048232b06350e99fa89598581bb9fa6c1",
+      "object_mtime_utc": "2026-12-09T21:30:27.796833+00:00"
+    }
+  },
+  "integration": {
+    "product_commit": "a958acb1f42",
+    "merge_commit": "e907fa6f2a8c82adf44b6f24dde0281f874adf0a",
+    "reviewed_remote": "bb21a379565e7b26edabdafdb4074e00cc243281",
+    "storage_and_tests_unchanged_from_product_commit": true,
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 78.03672969993204
+      },
+      "log_sha256": "68bee3504155347c974402d308e774b56725751d1a17beeeff21f18c69db2cec"
+    },
+    "tests": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_lookup_columns_large]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/predicates.test"
+      ],
+      "exit_code": 0,
+      "passed": 16,
+      "skipped": 0,
+      "seconds": 14,
+      "log_sha256": "653eb59042ef570825bb1fb6212597214bdc70a4ec32974b2197284a29c71590"
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "33d4a41be3aefd76359c4f67df653513bec1264c3a9e90a083870c217408e26a",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "0464617eab7d7aa39ca3f5164dabdc5ee4de7218827f25cb192387a7efd47e7f",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "3cc089c73c7d8e6929efb0ac74ef1146f04231d2b6b240129a60f785ff9807cb"
+    }
   }
 }
