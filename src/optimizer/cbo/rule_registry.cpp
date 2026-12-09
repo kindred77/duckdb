@@ -58,6 +58,9 @@ RuleId NativeRuleRegistry::RegisterRule(NativeRuleDefinition rule) {
 	if (!rule.legal || !rule.generate) {
 		throw InvalidInputException("Native rule requires legality and generation callbacks");
 	}
+	if (rule.remaining_work_divisor && *rule.remaining_work_divisor < 2) {
+		throw InvalidInputException("Native rule work share requires a divisor of at least two");
+	}
 	if (rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS && !rule.pattern.IsFullySpecified()) {
 		throw InvalidInputException("Binding-only rules require a fully specified pattern");
 	}
@@ -155,9 +158,21 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
 	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
 	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS;
+	auto work_limit = rule.work_limit;
+	auto bound_work = [&](idx_t limit) {
+		if (!work_limit || limit < *work_limit) {
+			work_limit = limit;
+		}
+	};
+	if (policy && policy->work_limit) {
+		bound_work(*policy->work_limit);
+	}
+	if (rule.remaining_work_divisor) {
+		bound_work(budget.GetRemainingWork() / *rule.remaining_work_divisor);
+	}
 	NativeRuleResult stop = NativeRuleResult::COMPLETED;
 	{
-		SearchBudget::WorkScope work(budget, rule.work_limit);
+		SearchBudget::WorkScope work(budget, work_limit);
 		auto apply_binding = [&](const MemoBinding &binding) {
 			vector<idx_t> binding_key {rule_id.index};
 			if (once) {

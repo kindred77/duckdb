@@ -113,6 +113,8 @@ Promise 首切片已接入并验证，见 [A5.2 证据](acceptance/artifacts/ali
 
 共享预算上的工作量限额及生成中途停止已验证，见 [工作量限额证据](acceptance/artifacts/alignment/a5_2_work_limit_v1/result.json)。完整候选保留、不完整绑定可重试，未完成片段和提交中途的多节点候选不进入 Memo；异常、取消与全局耗尽保持独立。定向及相邻共 81 项通过、0 跳过。生产规则阈值、递增 Join/穷举及策略消费者清理仍未关闭。
 
+生产 Join 已接入绝对额度和剩余预算比例上限，并移除整批根树形缓冲，见 [Join 有界枚举证据](acceptance/artifacts/alignment/a5_2_join_bound_v1/result.json)。14 组递增规模、独立小空间 2/8/40 对照及 21 组固定根两次执行通过；同生产源码 116 项相邻回归通过，加强映射夹具后最终 16 项相关检查通过。A5.2 的多绑定/策略消费者核对和无用分类清理尚未收尾，不据此关闭 A5/A6。
+
 #### A5.3：子优化顺序与前序选择
 
 当前 [ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp#L934)与 seed 路径按物理孩子序号依次选择，通用原生 `child_request` 尚未消费前序固定选择。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置；此项不把当前普通 Join 路径判为错误。

@@ -1,0 +1,115 @@
+{
+  "slice": "A5.2 bounded production native Join enumeration",
+  "base_commit": "421e5c8d1a49eca6aec1d66539dedb0c6eef5d89",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a52_join_growth],[cbo_a52_join_exhaustive]"
+    ],
+    "before_cpu_c": 56.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 39.0,
+    "tests_log_sha256": "c6d0220ebb6ec66b60764272a4b4455a3f335c8b3724bf78bc57b3f48077a27e"
+  },
+  "red_passed": 1,
+  "red_failed": 1,
+  "red_source_failed_checks": 52,
+  "red_scope": "14 growing cases N2..8 x query4096/300000 expose single-rule exhaustion; independent2/3/4 Memo-space enumeration already passes exactly2/8/40. No fixture exceptions in authoritativeREDv2.",
+  "fixture_corrections": [
+    "Initial small-space test tried original table IDs after logical extraction, which intentionally rebinds them, causing map::at. Corrected oracle walks immutable Memo expressions and child alternative products directly. Original failed logs retained.",
+    "First GREEN build failed only because Catch CHECK requires parentheses around chained|| comparisons. Corrected assertion; no production change.",
+    "Final fixed-execution fixture uses separate sources with distinct a0/b0/x0 through a7/b7/x7 payloads, so alias output-column permutation changes the tuple multiset. The initial shared-table fixture could not detect all such permutations; its earlierGREEN is not the final mapping proof."
+  ],
+  "changes": [
+    "Native Join gets32-binding and65536-work bounds plus at most a quarter of current remaining query work. Frozen NativeRulePolicy may further lower work. All work is charged by the same SearchBudget; no reset or new search controller.",
+    "Full-root recipes are emitted/staged immediately when complete and then released; remove the old full-root shape buffer and delayed emission loop. Subtree DP, native graph legality and native output mapping remain authoritative.",
+    "GetRemainingWork exposes the existing monotonic remaining total; relative work divisor must be at least2. Completed plans publish atomically outside matching/local scope while still consuming total budget."
+  ],
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a52_join_growth],[cbo_a52_join_exhaustive],[cbo_a52_join_fixed]"
+    ],
+    "before_cpu_c": 48.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 36.0,
+    "tests_log_sha256": "236199afd03fcd2404c0d5fa55ce50af5a6ecdf369c6d9cbf5b655ef9e8c7bfe"
+  },
+  "targeted_passed": 3,
+  "generated_cases": {
+    "growth": 14,
+    "exhaustive": 3,
+    "fixed_execution": 21
+  },
+  "growth_scope": "Final policy cap strengthened from RED16384 to8192. Per-application work <=min(8192,total/4)+whole-candidate insertion allowance; later shared-budget work succeeds in all14 cases. N2..7 at large query budget retains completed candidates. N8 is bounded but candidate progress is not assumed if preparation alone consumes the local share.",
+  "exhaustive_scope": "Independent recursive connected-bipartition enumeration compares all representable Memo Join shapes for chain inputs N2/3/4:2/8/40. Does not compare arbitrary costs or claim allN8 candidates.",
+  "fixed_scope": "Public CostBasedOptimizer, N2..8 x budgets0/4096/300000, real distinct-source duplicate/NULL/string input. Native fixed root reused twice (42executions), type vectors and complete tuple multisets5..257rows match independent native SQL. Collector asserts the exact priced physical root; no mock cost/forced algorithm/replanning. Valid incumbent and optional-work bound checked.",
+  "regression_same_production_before_fixture_strengthening": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_rules],[cbo_native_rules],[cbo_join_rules],[cbo_setop_aggregate],[cbo_lifecycle_audit],[cbo_scheduler],[cbo_job_lifetime],[cbo_optimization_jobs],[cbo_implementation_jobs],[cbo_candidate_plan],[cbo_fragments],[cbo_client],[cbo_join_types],[cbo_optimizer]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 42.0,
+    "tests_log_sha256": "9d1d74d114423388078bb94fbc87c294ce7724c2787cd66ef38aae9c87819183"
+  },
+  "regression_same_production_passed": 116,
+  "final_affected_regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_join_rules],[cbo_client]"
+    ],
+    "before_cpu_c": 41.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 33.0,
+    "tests_log_sha256": "d45e35166f127dc7b529ee6e98c61d9e188311841377b49a26cda6f57b95adcd"
+  },
+  "final_affected_passed": 16,
+  "verification": {
+    "source_files": 84,
+    "runtime_files": 7,
+    "reference_files": 3,
+    "original_paths_preserved": 43,
+    "final_identity_stable_during_tests": true,
+    "production_identical_to_116_gate": true,
+    "source_delta_after_116": [
+      "test/optimizer/cbo_join_rules.cpp"
+    ],
+    "runtime_delta_after_116": [
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ],
+    "count_note": "16 affected checks include final3 targeted; they overlap the116 same-production checks. Never add these counts.",
+    "format_check": "passed",
+    "diff_check": "passed"
+  },
+  "remaining": "Task4 stays open for actual multi-binding policy/source/implementation consumer audit and unused NativeRuleClass/category removal, then closure gate. All A5.3-A5.5/Task8/A6 remain. No full CBO/default/config/performance claim."
+}
