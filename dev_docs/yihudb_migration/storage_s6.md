@@ -70,3 +70,5 @@ manifest generation键集中构造为该rowset的ManifestKey后接字节`G`，�
 最终相邻验证范围：reclamation、compaction、列覆盖、合同/旧格式、事务/快照/prepare、WAL、catalog名称、只读/实际扫描和DML/upsert。退休改变manifest列表/提交stamp并新增CATALOG键消费，scratch复制准入也影响普通Base准备；此前61项早于这些机制，10项定向不覆盖catalog名称及真实SQL直接消费者。因此在稳定格式化源码与合入远端CBO聚合成本修正54ce9c0297c后构建所用host/扩展/程序闭包，再跑上述精确组合；不做全领域清单或性能ABBA，不因文档收尾重复旧范围。
 
 最终结果：`s6-reclamation-final-merged-build`退出0，`s6-reclamation-final-controls`68项通过、0失败、0跳过，40秒。来源、二进制哈希、RED/恢复及WAL证据见[回收检查点](acceptance/storage_s6_reclamation_checkpoint.json)。下一步继续DROP的namespace/文件退休、未发布与UNKNOWN孤儿确认回收，再推进有界维护债务/子配额/背压/取消/shutdown及真实进程退出恢复；不据本切片勾选整个S6。
+
+提交67512dced8d后，推送前fetch发现c984b0850f3：仅CBO集合运算成本、优化器测试及证据/计划文档，无政策或存储重叠，已合并为a071cb81353。存储源码与68项证据身份不变；原生host改变后重建所用依赖闭包，补`[rocks_reclamation]`、`[rocks_filters]`、`[rocks_sql_scan]`及dml/upsert SQL。理由是实际过滤对照包含EXCEPT ALL、默认/CBO及真实供数，而独立GC控制检查合入后的使用链；不机械重跑68项或冒称其是在新host上一批全绿。`s6-reclamation-setop-merge-build`退出0，`s6-reclamation-setop-merge-controls`7项通过、0跳过、27秒；新host哈希及命令已补入同一检查点，原68项身份保留。

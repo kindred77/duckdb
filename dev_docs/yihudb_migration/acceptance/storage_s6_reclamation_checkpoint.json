@@ -230,5 +230,47 @@
     "WAL fault injection and normal reopen do not prove process-crash or hardware power-loss recovery.",
     "S7 parallel/performance and Windows formal delivery/real terminal remain open.",
     "No sanitizers, Linux validation, distributed or high-risk operations."
-  ]
+  ],
+  "post_merge": {
+    "upstream_commit": "c984b0850f3",
+    "merge_commit": "a071cb81353c52770ba9387ceefa1028910c0c63",
+    "storage_source_unchanged": true,
+    "native_source_sha256": {
+      "src/optimizer/cbo/physical_candidate.cpp": "9cef4dc1eb479c180208f480fe04452b321e28374f3dc8130f77b1e28ec53a6b"
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "9dcdc5268dcb961edb55fedfed46db5a87f154f580c205a5f7547de49b244b51",
+      "build/yihudb-migration-release/src/duckdb.dll": "da87a42613363d1c08ff4fd7dade5f74c3d6c0e2be46426572674085157e4a66",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "423ee777abdb15bb98c5b680d444a557ac43b02df1d170e2e5db02911dbca8d5",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "26f82c527575eea15c00b3d783f74bdae1e3530f42e0abac9612f772e55b5f40"
+    },
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 68.86097120004706
+    },
+    "controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "60",
+        "--fail-require-skip",
+        "[rocks_reclamation]",
+        "[rocks_filters]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0
+    },
+    "result": {
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "elapsed_seconds_reported": 27
+    },
+    "scope_reason": "Remote change affects CBO set-operation cost preparation; existing Rocks filters compare actual default/CBO results with EXCEPT ALL. Reclamation, SQL scan and DML/upsert controls cover the merged usage chain. Original 68-test evidence remains pinned to its prior host."
+  }
 }
