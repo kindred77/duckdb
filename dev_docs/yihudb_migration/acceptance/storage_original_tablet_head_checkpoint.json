@@ -512,5 +512,75 @@
   ],
   "diagnostics": [
     "Initial native build had one missed unqualified Policy call in SnapshotCore::RowGroup; corrected to Head. No compilation error is counted as runtime RED."
-  ]
+  ],
+  "integration": {
+    "product_commit": "df634387d77",
+    "merge_commit": "41331f6485632fc9501c2b6bf611a1b7b7ee3051",
+    "reviewed_remote": "a8b61618651b29a5b07cf83b29f3b837e551dfef",
+    "reviewed_change": "49fe4342b0d bounds stage optional work without resetting query work; two CBO headers, engine/scheduler, tests/docs. No storage, migration document or policy overlap.",
+    "storage_and_tests_unchanged_from_product": true,
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 76.01839819992892
+      },
+      "native_log_sha256": "fab2c5aa982d98e23ab8140f034154c918e28e5811be3794901e6f2c378fdb49"
+    },
+    "tests": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]",
+        "[rocks_tablet_head_codec]",
+        "[rocks_tablet_head_revision]",
+        "[rocks_tablet_head_capacity]",
+        "[rocks_tablet_head_reopen]",
+        "[rocks_rowgroups]",
+        "[rocks_zero_projection]",
+        "[rocks_snapshot]",
+        "[rocks_metadata_scale]",
+        "[rocks_native_transaction]",
+        "[rocks_maintenance_abort]",
+        "[rocks_catalog_format]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection_sql]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/predicates.test"
+      ],
+      "exit_code": 0,
+      "passed": 35,
+      "skipped": 0,
+      "seconds": 5,
+      "log_sha256": "7495f666e47fd8b9054e149360198cf32e7f075fd3ac29b16d89bd046d4de953"
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "638c886f12fbbdfe2bb109d33a108628b2834215d7069aef36a773a1a4acaf44",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "fc612cac4889deec3b2edd77bdfe6d2ad624a347da8d101d094e3925febc1d5d",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "dfbda8060c5cf7b181808a455f0e84cf258c6836faceb01d62ebc698c4f7dd5f"
+    },
+    "scope_limit": "Build disables full DuckDB C++ unit tests; incoming optimizer C++ cases were not run and are not claimed."
+  }
 }
