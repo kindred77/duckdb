@@ -382,5 +382,67 @@
     "Retained late Base/Delta source overlay, lazy decoding, and original one-time eviction/retry under slice pressure. The observed late 32-decode reproduction is still open.",
     "Original predicate/allow_pruning/collect_metrics, synopsis and scanning mode cost selection.",
     "Complete C5/C6 tasks, snapshot accumulated metadata cache boundary and remaining C1-C8 audit; no stage/goal completion claim."
-  ]
+  ],
+  "integration": {
+    "product_commit": "337c456fef4d8bc6104cde14f03070138e8fc6a1",
+    "reviewed_remote": [
+      "4edb0bcc9dbe41a122fb6288fe1d33a01e06db32",
+      "85aa17552b1"
+    ],
+    "merge_commit": "213ebc5a1db0b18bf4ec626f4d5786bfc839a355",
+    "review": "CTE producer order requirement reoptimization and selected-producer identity checks, three public CBO headers, optimizer tests and docs. No storage/policy overlap. No claim that remote optimizer C++ tests ran in this minimal storage build.",
+    "storage_and_test_tree_unchanged": true,
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 75.99472269997932,
+      "log_sha256": "cb58cc791bb7ce171509b8c82ece661d31b9c122616afa458fa10bff40e0e90f"
+    },
+    "test": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_sql_scan]",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/rowgroups.test"
+      ],
+      "exit_code": 0,
+      "summary": "11 passed, 0 skipped, 14 seconds",
+      "log_sha256": "2fa4f620e67c7f2eb7a961a4f3a90f4157583975b5d610f5a1b0f1e6de84c98e"
+    },
+    "binaries_sha256": {
+      "duckdb.exe": "a3cd56ce27874015f4e2d183a3b5650c6f3b0e7b195dfcb7a25a7d93a15b0ee3",
+      "extension/rocksdb/rocksdb.duckdb_extension": "69b7ef9a64422deb18ec804b43deacad1fb0a64b99606385874bec0ed1c594f5",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "8089ec6e5313c6fc458571e26b12ef8deffbcfe4e5d64586a3251e8094d5f454"
+    },
+    "counts": "Final pre-merge 25 and post-merge 11 are separate overlapping runs, never summed."
+  }
 }
