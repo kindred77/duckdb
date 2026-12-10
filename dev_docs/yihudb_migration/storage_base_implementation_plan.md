@@ -6,6 +6,7 @@
 
 ### 当前实施记录
 
+- 合入远端后实际host/扩展/program闭包构建完成，pending/native容量、compaction/WAL/私有游标和SQL scan/transactions独立集成14项通过、0跳过、5秒，与前批89项按不同源码/二进制阶段记录、不合计。单RG原始Base落地切片可提交push；Native新增载荷准入确认、生产INSERT/后台多RG聚合和P0/P1其余任务继续，未暂停目标。
 - T4 原始Base落地操作最终预定相邻89项通过、0跳过、41秒；[证据](acceptance/storage_base_flush_checkpoint.json)绑定API缺失编译RED、两份真实行为RED→GREEN、原Native8 MiB容量拒绝控制、实际依赖闭包及源码/二进制。fetch审查远端22e9fc1e82a：Native统计传播递归checkpoint修复、其共享头/实现及优化器测试证据，无存储/规范冲突；正常合入后重建实际闭包，并独立补pending/native容量、compaction/WAL/私有游标及SQL scan/transactions集成，不重复89项或全CBO。Native新增载荷准入仍待用户确认，单RG落地能力不代表生产持久攒批/后台任务整体完成。
 - T4 定向与真实反例：原Native准入对8 MiB payload在submit前返回容量错误，write_attempts/UNKNOWN/租约均未改变。StageBaseFlush API缺失编译RED→接入后普通读取、私有视图/Delta统计、未吸收的raw Base值、UPDATE/bitmap、封口与PK定位、旧快照以及pending范围当前键删除控制通过；输入/输出/workspace超限、初始取消和并发更新REJECTED/私有文件清理、已落地后no-op均已覆盖。
 - 两个新增真实行为RED已修复：合法原81字节页（含64字节头）误按文件17字节值区上限拒绝，pending reader恢复原封装上限；同RG多个原page set聚合成整RG Base后旧校验仍要求一个Base项严格等于一个page set，导致私有读拒绝。Base覆盖改为包含完整原页范围并逐原页校验长度/身份、连续性和最新覆盖，原页边界/行位置不变；输出按原page set边界追加以保持物理页对齐，不放宽坏目录校验。最终前定向8项通过、0跳过、4秒，与此前阶段不合计。
