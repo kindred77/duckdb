@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "rocks_scan_work.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/windows.hpp"
@@ -711,6 +712,18 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	};
 	function.get_metrics = GetMetrics;
 	function.cardinality = GetCardinality;
+	function.get_scan_work = [](ClientContext &context, const LogicalGet &get, shared_ptr<TableFunctionInfo> &state) {
+		const auto &binding = get.bind_data->Cast<RocksScanBind>();
+		if (binding.storage_filtering && !binding.storage_predicates && get.table_filters.ColumnFilterCount()) {
+			return unique_ptr<TableScanWork>();
+		}
+		optional_ptr<const vector<ColumnPredicate>> predicates;
+		if (binding.storage_predicates) {
+			predicates = &binding.storage_predicates->values;
+		}
+		return EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
+		                             predicates);
+	};
 	function.pushdown_complex_filter = CaptureStoragePredicates;
 	function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {
 		return true;

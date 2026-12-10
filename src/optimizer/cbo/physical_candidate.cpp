@@ -351,6 +351,7 @@ struct NativePhysicalCandidateProvider::State {
 	const Memo &memo;
 	NativeStatisticsProvider &statistics;
 	vector<unique_ptr<const NativePhysicalCandidateRecipe>> recipes;
+	unordered_map<table_function_get_scan_work_t, shared_ptr<TableFunctionInfo>> scan_work_states;
 	unordered_map<hash_t, vector<ImplementationId>> recipe_index;
 	mutable idx_t observed_memo_version;
 	mutable idx_t provider_version;
@@ -2514,8 +2515,20 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.operation = CostOperation::CTE;
 			result.cost.memory_check_deferred = true;
 			break;
+		case NativePhysicalImplementation::TABLE_SCAN: {
+			result.cost.operation = CostOperation::SCAN;
+			const auto &get = op.Cast<LogicalGet>();
+			if (environment.topology.hosts == 1 && get.function.get_scan_work && get.bind_data) {
+				work.budget.CheckInterrupt();
+				auto observed = get.function.get_scan_work(context, get, scan_work_states[get.function.get_scan_work]);
+				work.budget.CheckInterrupt();
+				if (observed) {
+					result.cost.scan_work = *observed;
+				}
+			}
+			break;
+		}
 		case NativePhysicalImplementation::COLUMN_DATA_SCAN:
-		case NativePhysicalImplementation::TABLE_SCAN:
 		case NativePhysicalImplementation::DUMMY_SCAN:
 		case NativePhysicalImplementation::EMPTY_RESULT:
 			result.cost.operation = CostOperation::SCAN;

@@ -237,6 +237,8 @@ public:
 	vector<TableId> Tables() const;
 	StorageTableInfo Table(TableId table) const;
 	TabletMetadata TabletHead(TableId table, TabletId tablet) const;
+	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
+	CreateReadWorkspace(const ReadRequestOptions &options = {}) const;
 	TabletStats
 	GetStats(TableId table, TabletId tablet, const StatsOptions &options = {},
 	         const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;

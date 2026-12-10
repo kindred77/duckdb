@@ -150,6 +150,16 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	     input.can_spill_while_scanning)) {
 		throw InvalidInputException("Native TopKey cost requires bounded key state without spill");
 	}
+	if (input.scan_work) {
+		if (input.operation != CostOperation::SCAN || input.topology.hosts != 1) {
+			throw InvalidInputException("Local scan work requires a local scan cost");
+		}
+		const auto &scan = *input.scan_work;
+		for (auto value : {scan.base_gets, scan.delta_gets, scan.base_bytes, scan.delta_bytes, scan.synopsis_gets,
+		                   scan.storage_predicate_evaluations, scan.native_filter_rows, scan.candidate_batches}) {
+			ValidateCostNumber(value);
+		}
+	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
 	ValidateCostNumber(input.executions);
@@ -389,7 +399,16 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	case CostOperation::SCAN:
 		cpu = AddCost(cpu, input.output.local_rows);
-		read_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
+		if (input.scan_work) {
+			const auto &scan = *input.scan_work;
+			read_bytes = AddCost(scan.base_bytes, scan.delta_bytes);
+			for (auto work : {scan.base_gets, scan.delta_gets, scan.synopsis_gets, scan.storage_predicate_evaluations,
+			                  scan.native_filter_rows, scan.candidate_batches}) {
+				cpu = AddCost(cpu, work);
+			}
+		} else {
+			read_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
+		}
 		break;
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:

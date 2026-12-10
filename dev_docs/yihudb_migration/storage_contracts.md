@@ -1,4 +1,6 @@
 # 存储合同与复用审计
+Full规划工作量沿用原CTabletScanCost的普通扫描子集：从同一绑定view完整采集Base/Delta/visible/synopsis布局，验证共同page-set，固定chunk缺失键探测也计入，不按谓词匹配率缩小IO。无删除按原模型计两遍读取，有删除只计必需预检的一遍下界；逻辑编码字节是相对工作代理，不是外置Base设备IO实测或统一上界。通过TableFunction可选get_scan_work交给现有NativePhysicalCandidateProvider/NativeCostModel；缺事实保持原合法SCAN估计，不改变候选资格。仅H=1；无回调的普通Native源保持既有估计。输入和索引按原16MiB/65536条事实及128MiB请求workspace有界，64组覆盖全源；缓存归单次CBO provider，按entry/捕获view/策略复用并在规划结束释放，不挂执行绑定。容量保守unknown，损坏/IO/取消传播；未捕获完整谓词决定的automatic源不擅自重推导。early/late候选、依赖、计划捕获和成本竞争继续迁移，Full切片不构成C4完成。见[证据](acceptance/storage_original_full_scan_work_checkpoint.json)。
+
 
 ## 当前纠正合同（2026-12-09，覆盖下方历史实现）
 

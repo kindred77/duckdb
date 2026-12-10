@@ -4182,3 +4182,57 @@ TEST_CASE("Original optional statistics distinguish capacity from invalid input 
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	REQUIRE(view->GetStats(table, 1).row_count == 2);
 }
+
+TEST_CASE("Original layout observations share one native request workspace through retained owners",
+          "[rocks_stats_shared_workspace]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("original-stats-shared-workspace"), 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto view = domain.CaptureSnapshot();
+	ReadRequestOptions request;
+	request.max_workspace_bytes = 80 * 1024;
+	auto shared = view->CreateReadWorkspace(request);
+	StatsOptions options;
+	options.collect_base_layout = true;
+	vector<TabletStats> held;
+	bool rejected = false;
+	for (idx_t i = 0; i < 128; ++i) {
+		try {
+			held.push_back(view->GetStats(table, 1, options, shared));
+		} catch (const std::exception &error) {
+			REQUIRE(ErrorData(error).Type() == ExceptionType::OUT_OF_MEMORY);
+			rejected = true;
+			break;
+		}
+	}
+	REQUIRE(rejected);
+	REQUIRE_FALSE(held.empty());
+	REQUIRE(shared->workspaceMemoryBytes() > 0);
+	REQUIRE(shared->workspaceMemoryBytes() <= request.max_workspace_bytes);
+	for (const auto &stats : held) {
+		REQUIRE(stats.row_count == 2);
+	}
+	held.clear();
+	REQUIRE(shared->workspaceMemoryBytes() == 0);
+	REQUIRE(view->GetStats(table, 1, options, shared).row_count == 2);
+	request.max_workspace_bytes = 0;
+	REQUIRE_THROWS_MATCHES(view->CreateReadWorkspace(request), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("limit")));
+	std::stop_source stop;
+	stop.request_stop();
+	request.max_workspace_bytes = 80 * 1024;
+	request.stop_token = stop.get_token();
+	REQUIRE_THROWS_MATCHES(view->CreateReadWorkspace(request), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+}
