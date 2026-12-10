@@ -6,7 +6,10 @@
 
 ### 当前实施记录
 
-- 多RG聚合合入远端后的实际host/扩展/program闭包构建完成，size/packing/live节点配置、原pending来源/共享退役及SQL scan/transactions独立集成8项通过、0跳过、4秒，与前批94项按不同源码/二进制阶段记录、不相加。此切片可提交push；Native新载荷准入未收到答复，相关原规则保持，后台触发、生产INSERT及其他P0/P1任务继续，目标不暂停。
+- 2026-12-11 用户已确认 Native 新增 Base 载荷准入适配建议：普通记录的原准入算法、默认 write_headroom_bytes=128 MiB 及其容量合同保持不变；新增 Base 载荷在同一 NativeResources 内按需扩展准入，继续受既有宿主内存、共享 WBM 和已确认载荷上限约束，不新增固定预留或资源权威。外置私有 Base 与待落地载荷共用原 256 MiB 容量，普通事务默认 16 MiB、大小批路径分界 128 MiB 均保持。本项从待确认转为实施，不以确认代替实现或验收，以下相反等待记录仅为历史。P0/P1 持续推进。
+- T3 下一实施切片：复用 PreparedWriteBatch 已有普通/载荷精确计量，将载荷分类传递给原 NativeResources 准入；普通调用维持原算法，含载荷调用在同一权威内取得按需租约。先验证 8 MiB 真实载荷可在足额资源下提交及同步 WAL 重开，再验证普通容量拒绝、宿主/WBM 背压、并发准入、取消/失败和租约释放；计量与载荷边界不可绕过。通过后再接普通 INSERT 私有 owner 与大小批分流，不把测试安装 pending 来源当生产启用。后台触发、T5 维护预算及其他 T1—T8 任务继续。
+
+- 多RG聚合合入远端后的实际host/扩展/program闭包构建完成，size/packing/live节点配置、原pending来源/共享退役及SQL scan/transactions独立集成8项通过、0跳过、4秒，与前批94项按不同源码/二进制阶段记录、不相加。此切片可提交push；该阶段Native新载荷准入尚待答复，现已获顶部记录确认；后台触发、生产INSERT及其他P0/P1任务继续，目标不暂停。
 - T4 多RG任务输出最新预定相邻94项通过、0跳过、19秒；[证据](acceptance/storage_base_flush_packing_checkpoint.json)固定API缺失编译RED、live配置真实RED→GREEN、原92项与新94项独立纪元、实际依赖闭包及源码/二进制。已审查远端1736408100b为Native unused aggregate候选、共享pruner默认空checkpoint及优化器证据，无存储/规范冲突；正常合入后重建实际闭包，并补size/packing/live节点配置、原pending source/共享退役和SQL scan/transactions独立集成，不重复94项或全CBO。
 - 首轮预定相邻92项通过、0跳过、18秒后，核对到新文件的live节点默认消费遗漏：任务只在开始读取一次配置，后续文件未刷新。新增真实运行RED为应生成2文件却生成3文件；改为每次启动新文件读取同一既有来源/表覆盖，已打开文件保留其捕获的target/hard cap，未增缓存、锁或版本协议。最终在原预定集合增加rocks_base_flush_live_policy及rocks_base_node_policy直接消费者，重建实际闭包并仅补测试格式化后bundle，不将前批92项当作新修复已验证。
 - T4 多RG任务输出切片：复用现有BaseSegmentWriter::StartRowGroup、原目录serializer、原维护事务/原子批及F引用计数；StageBaseFlush增加同表同tablet的RG选择span，单RG入口委托同一实现。整个选择先作有界元数据/输入校验，按原页写出，多RG可共用本任务文件；达到L0目标在RG边界封口，严格硬上限/原私有及维护输出额度继续叠加，后续任务独立新文件。无新schema同版约束/格式/事务或资源权威。
