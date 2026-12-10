@@ -180,3 +180,15 @@ SELECT g,count(*),avg(v) FROM aggregate_context_rewrites GROUP BY g;
 ----
 1	2	3
 2	1	9
+
+query IRI rowsort
+SELECT k,avg(v),count(v) FROM aggregate_rewrites GROUP BY k;
+----
+1	10	2
+2	25	2
+NULL	NULL	0
+
+query IRI
+SELECT count(v),avg(v),count(v) FROM aggregate_rewrites;
+----
+4	17.5	4

@@ -7,6 +7,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -230,6 +231,58 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	};
 	registry.RegisterRule(std::move(distinct));
 	registry.RegisterRule(std::move(input_functions));
+
+	NativeRuleDefinition common;
+	common.name = "native_common_aggregate";
+	common.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	common.option = OptimizerType::COMMON_AGGREGATE;
+	common.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                    {MemoPattern::CreateProjectionAggregatePattern()});
+	common.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		vector<reference<const MemoBinding>> pending {binding};
+		while (!pending.empty()) {
+			if (!context.budget.TryConsumeWork(SearchWork::MATCH)) {
+				return false;
+			}
+			auto &node = pending.back().get();
+			pending.pop_back();
+			if (node.expression.IsValid() &&
+			    context.memo.GetOperatorSnapshot(node.expression).RequiresSeparateEvaluation()) {
+				return false;
+			}
+			for (auto &child : node.children) {
+				pending.push_back(child);
+			}
+		}
+		return true;
+	};
+	common.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
+		if (!fragment) {
+			return;
+		}
+		auto checkpoint = [&]() {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw AggregateGenerationExhausted();
+			}
+		};
+		try {
+			CommonAggregateOptimizer generator(checkpoint);
+			generator.VisitOperator(*fragment->GetPlan());
+			if (!generator.WasChanged()) {
+				return;
+			}
+			ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint);
+			fragment->GetPlan()->ResolveOperatorTypes();
+			auto plan = fragment->CreateCandidatePlan();
+			if (plan) {
+				emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
+			}
+		} catch (const AggregateGenerationExhausted &) {
+		}
+	};
+	registry.RegisterRule(std::move(common));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
