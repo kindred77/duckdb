@@ -24,13 +24,15 @@ class MultiStageAggregateRewriter : public LogicalOperatorVisitor {
 public:
 	MultiStageAggregateRewriter(
 	    Optimizer &optimizer, AggregateRewritePolicy policy, bool rewrite_distinct = false,
-	    optional_ptr<const column_binding_map_t<unique_ptr<BaseStatistics>>> statistics = nullptr);
+	    optional_ptr<const column_binding_map_t<unique_ptr<BaseStatistics>>> statistics = nullptr,
+	    std::function<void()> checkpoint = {}, std::function<void(const LogicalOperator &)> validate = {});
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 	bool WasChanged() const;
 	bool HasNewFilters() const;
 
 private:
+	void Checkpoint() const;
 	bool TryRewrite(unique_ptr<LogicalOperator> &op);
 	bool ShouldRewrite(const BoundAggregateExpression &aggregate, const LogicalAggregate &op) const;
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override;
@@ -40,6 +42,8 @@ private:
 	AggregateRewritePolicy policy;
 	bool rewrite_distinct;
 	optional_ptr<const column_binding_map_t<unique_ptr<BaseStatistics>>> statistics;
+	std::function<void()> checkpoint;
+	std::function<void(const LogicalOperator &)> validate;
 	bool changed = false;
 	bool has_new_filters = false;
 	column_binding_map_t<ColumnBinding> replacement_map;

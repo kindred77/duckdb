@@ -1,0 +1,78 @@
+--- a/test/optimizer/cbo_native_rules.cpp
++++ b/test/optimizer/cbo_native_rules.cpp
+@@ -1005 +1005 @@
+-		for (idx_t kind = 0; kind < 7; kind++) {
++		for (idx_t kind = 0; kind < 8; kind++) {
+@@ -1023 +1023,2 @@
+-			    "SELECT count(DISTINCT nextval('aggregate_public_seq')),sum(v) FROM aggregate_public WHERE false"};
++			    "SELECT count(DISTINCT nextval('aggregate_public_seq')),sum(v) FROM aggregate_public WHERE false",
++			    "SELECT count(DISTINCT nextval('aggregate_public_seq')) FILTER (WHERE false) FROM aggregate_public"};
+@@ -1025,4 +1026,4 @@
+-			    {Value::BIGINT(5), Value::HUGEINT(70)},         {Value::BIGINT(5), Value::HUGEINT(20)},
+-			    {Value::BIGINT(3), Value::HUGEINT(70)},         {Value::BIGINT(0), Value::HUGEINT(70)},
+-			    {Value::INTEGER(10), Value::BIGINT(3)},         {Value::BIGINT(2), Value::HUGEINT(70)},
+-			    {Value::BIGINT(0), Value(LogicalType::HUGEINT)}};
++			    {Value::BIGINT(5), Value::HUGEINT(70)},          {Value::BIGINT(5), Value::HUGEINT(20)},
++			    {Value::BIGINT(3), Value::HUGEINT(70)},          {Value::BIGINT(0), Value::HUGEINT(70)},
++			    {Value::INTEGER(10), Value::BIGINT(3)},          {Value::BIGINT(2), Value::HUGEINT(70)},
++			    {Value::BIGINT(0), Value(LogicalType::HUGEINT)}, {Value::BIGINT(0)}};
+@@ -1052,2 +1053,2 @@
+-				REQUIRE(actual->ColumnCount() == 2);
+-				for (idx_t col = 0; col < 2; col++) {
++				REQUIRE(actual->ColumnCount() == expected[kind].size());
++				for (idx_t col = 0; col < expected[kind].size(); col++) {
+@@ -1129,0 +1131,54 @@
++
++TEST_CASE("CBO wide native DISTINCT alternatives preserve valid query execution",
++          "[cbo][cbo_native_rules][cbo_a58_aggregate_width]") {
++	for (idx_t width : {idx_t(8), idx_t(64)}) {
++		INFO(width);
++		DuckDB db(nullptr);
++		Connection con(db);
++		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_width(i BIGINT); "
++		                          "INSERT INTO aggregate_width VALUES (0),(1),(2),(3),(4)"));
++		string sql = "SELECT ";
++		for (idx_t i = 0; i < width; i++) {
++			if (i) {
++				sql += ",";
++			}
++			sql += "count(DISTINCT (i%" + std::to_string(i + 10) + "))";
++		}
++		sql += " FROM aggregate_width";
++		auto check = [&](QueryResult &result) {
++			REQUIRE_NO_FAIL(result);
++			REQUIRE(result.RowCount() == 1);
++			REQUIRE(result.ColumnCount() == width);
++			for (idx_t col = 0; col < width; col++) {
++				REQUIRE(result.GetTypes()[col] == LogicalType::BIGINT);
++				REQUIRE(result.Collection().GetValue(col, 0) == Value::BIGINT(5));
++			}
++		};
++		con.BeginTransaction();
++		Parser parser(*con.context);
++		parser.ParseQuery(sql);
++		Planner planner(*con.context);
++		planner.CreatePlan(std::move(parser.statements[0]));
++		Optimizer native(*planner.binder, *con.context);
++		auto control = planner.plan->Copy(*con.context);
++		MultiStageAggregateRewriter generator(native, AggregateRewritePolicy::UNCONDITIONAL, true);
++		generator.VisitOperator(control);
++		REQUIRE(generator.WasChanged());
++		control->ResolveOperatorTypes();
++		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
++		auto positive = con.Query(make_uniq<LogicalPlanStatement>(std::move(control)));
++		check(*positive);
++		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true; SET debug_enable_cbo=true"));
++		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
++		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
++		CostBasedOptimizer optimizer(*planner.binder, *con.context);
++		auto physical = optimizer.Optimize(std::move(planner.plan));
++		REQUIRE(physical);
++		REQUIRE(optimizer.GetInfo().had_incumbent);
++		REQUIRE(optimizer.GetInfo().physical_built);
++		REQUIRE(optimizer.GetInfo().aggregate_candidates > 0);
++		con.Commit();
++		auto actual = con.Query(sql);
++		check(*actual);
++	}
++}
