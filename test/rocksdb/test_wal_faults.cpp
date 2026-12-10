@@ -131,7 +131,7 @@ TEST_CASE("DROP WAL faults recover range tombstones and table retirement atomica
 		const auto root = TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "drop-wal-before" : "drop-wal-after");
 		TableId table;
 		CommitOutcome uncertain;
-		BaseFileRef file, private_file;
+		BaseFileRef file;
 		{
 			StorageDomain domain(fs, manager, root, 1, {}, native);
 			table = Seed(domain);
@@ -144,6 +144,7 @@ TEST_CASE("DROP WAL faults recover range tombstones and table retirement atomica
 				insert->FinishStatement();
 				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			}
+			FlushBase(domain, table);
 			file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
 			auto old = domain.CaptureSnapshot();
 			auto dropping = domain.Begin();
@@ -152,7 +153,7 @@ TEST_CASE("DROP WAL faults recover range tombstones and table retirement atomica
 			Rows(extra, manager.GetBufferAllocator(), {{3, 30}});
 			dropping->Stage(table, 1, MutationKind::INSERT, extra, BOTH);
 			dropping->FinishStatement();
-			private_file = dropping->BaseFiles(table, 1).back();
+			REQUIRE(dropping->BaseFiles(table, 1, 2).empty());
 			auto private_view = make_uniq<StorageSnapshot>(*dropping);
 			dropping->BeginStatement();
 			dropping->DropTable(table);
@@ -163,9 +164,9 @@ TEST_CASE("DROP WAL faults recover range tombstones and table retirement atomica
 			REQUIRE(uncertain.state == CommitState::UNKNOWN);
 			REQUIRE(domain.NeedsRecovery());
 			REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
-			REQUIRE(private_view->Read(table, 1, 1, 0, 3, BOTH).data.size() == 3);
+			REQUIRE(private_view->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+			REQUIRE(private_view->Read(table, 1, 2, 0, 1, BOTH).data.size() == 1);
 		}
-		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, private_file.relative_locator)));
 		fault->mode = FaultMode::NONE;
 		StorageDomain reopened(fs, manager, root, 1, {}, native);
 		const auto outcome = reopened.ResolveCommit(uncertain.transaction_id);
@@ -207,6 +208,7 @@ TEST_CASE("Dropped manifest queue conversion recovers from uncertain WAL cleanup
 				insert->FinishStatement();
 				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			}
+			FlushBase(domain, table);
 			file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
 			{
 				auto dropping = domain.Begin();
@@ -254,6 +256,7 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 			insert->FinishStatement();
 			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			FlushBase(domain, table);
 			old_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
 			const auto target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
 			auto update = domain.Begin();
@@ -330,6 +333,7 @@ TEST_CASE("Reclamation WAL cleanup failures replay without losing the live Base"
 				insert->FinishStatement();
 				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			}
+			FlushBase(domain, table);
 			old_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
 			{
 				auto maintenance = domain.Begin();
@@ -358,7 +362,7 @@ TEST_CASE("Reclamation WAL cleanup failures replay without losing the live Base"
 	}
 }
 
-TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic Base Delta catalog receipts",
+TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic pending Base Delta catalog receipts",
           "[rocks_wal_fault][rocks_snapshot]") {
 	for (const auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
 		DuckDB db(nullptr);
@@ -370,7 +374,6 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 		const auto root = TestCreatePath(name);
 		TableId table;
 		CommitOutcome uncertain;
-		BaseFileRef file;
 		{
 			StorageDomain domain(fs, manager, root, 1, {}, options);
 			table = Seed(domain, true);
@@ -386,7 +389,7 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			transaction->SetCatalogRecord(table, string("atomic catalog payload"));
 			transaction->SetCatalogName(0, "FaultTable", table);
 			transaction->FinishStatement();
-			file = transaction->BaseFiles(table, 1)[0];
+			REQUIRE(transaction->BaseFiles(table, 1).empty());
 			auto prepared = transaction->PrepareCommit();
 			fault->mode = mode;
 			uncertain = transaction->Commit(*prepared);
@@ -403,7 +406,6 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			REQUIRE_FALSE(old->CatalogRecord(table).has_value());
 			REQUIRE_FALSE(old->CatalogName(0, "faulttable").has_value());
 			transaction->Rollback();
-			REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
 		}
 		// Keep the fault armed through Close: a failed buffered append must not be retried successfully on shutdown.
 		fault->mode = FaultMode::NONE;
@@ -429,9 +431,8 @@ TEST_CASE("Storage actual WAL faults fence uncertain commits and reopen atomic B
 			REQUIRE(base.data.GetValue(1, 0).GetValue<int64_t>() == 10);
 			REQUIRE(base.data.GetValue(1, 1).IsNull());
 			REQUIRE(snapshot->Read(table, 2, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 30);
-			REQUIRE(snapshot->BaseFiles(table, 1)[0] == file);
+			REQUIRE(snapshot->BaseFiles(table, 1).empty());
 		}
-		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
 		SaveProof(fs, string(name) + "-proof.csv", *fault, recovered);
 	}
 }

@@ -63,6 +63,7 @@ inline void UInt(string &output, uint64_t value, idx_t width = 8) {
 using Reader = detail::StorageRecordReader<detail::StorageByteOrder::BIG>;
 
 using Reservation = StorageReservation;
+inline constexpr uint64_t DIRECT_INSERT_BASE_BYTES = 128ULL << 20;
 
 inline string Key(KeyDomain domain, CatalogId catalog, TableId table = 0, TabletId tablet = 0) {
 	return EncodeNamespace({domain, catalog, table, tablet});
@@ -949,10 +950,11 @@ struct MetadataChanges {
 	std::set<string> statement_targets;
 	std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
 	std::map<RowGroupCoordinate, Compaction> compactions;
+	std::set<RowGroupCoordinate> base_replacements;
 	bool Empty() const {
 		return tables.empty() && row_groups.empty() && catalog.empty() && catalog_names.empty() && deltas.empty() &&
 		       synopses.empty() && primary.empty() && bases.empty() && compactions.empty() && deleted.empty() &&
-		       tablet_heads.empty() && tablet_publications.empty();
+		       tablet_heads.empty() && tablet_publications.empty() && base_replacements.empty();
 	}
 	void Merge(MetadataChanges &other) {
 		schema_changed = schema_changed || other.schema_changed;
@@ -986,6 +988,9 @@ struct MetadataChanges {
 				target.push_back(std::move(operand));
 			}
 		}
+		for (const auto &coordinate : other.base_replacements) {
+			bases.erase(coordinate);
+		}
 		for (auto &entry : other.bases) {
 			auto &target = bases[entry.first];
 			for (auto &base : entry.second) {
@@ -996,6 +1001,7 @@ struct MetadataChanges {
 			Require(compactions.emplace(entry.first, std::move(entry.second)).second,
 			        "Duplicate compaction row_group in a transaction");
 		}
+		base_replacements.insert(other.base_replacements.begin(), other.base_replacements.end());
 		other = {};
 	}
 };
@@ -1050,6 +1056,23 @@ struct TransactionCore {
 	idx_t Budget() const {
 		return compaction_options ? compaction_options->max_workspace_bytes
 		                          : snapshot->domain->options.max_transaction_bytes;
+	}
+	idx_t PrivateBaseBytes() const {
+		const auto limit = snapshot->domain->options.max_private_base_bytes;
+		idx_t bytes = private_base_bytes;
+		for (const auto *changes : {&finished, &pending}) {
+			for (const auto &entry : changes->bases) {
+				if (changes == &finished && pending.base_replacements.count(entry.first)) {
+					continue;
+				}
+				for (const auto &base : entry.second) {
+					if (base.pending_data) {
+						bytes = Add(bytes, base.pending_data->DataBytes(), limit);
+					}
+				}
+			}
+		}
+		return bytes;
 	}
 	idx_t BatchLimit() const {
 		return compaction_options ? compaction_options->max_write_batch_bytes
@@ -1127,6 +1150,7 @@ struct TransactionCore {
 	uint32_t next_piece = 0;
 	idx_t logical_bytes = 0;
 	idx_t private_base_bytes = 0;
+	std::map<std::pair<TableId, TabletId>, uint64_t> statement_base_bytes;
 	StorageWriteMetrics write_metrics;
 	std::optional<CompactionOptions> compaction_options;
 	bool statement = false;
@@ -1138,6 +1162,7 @@ struct TransactionCore {
 std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const MetadataChanges *finished,
                                        const MetadataChanges *pending, TableId table, TabletId tablet,
                                        std::string_view encoded_key);
+void FinishInsertSources(TransactionCore &transaction);
 void StageData(TransactionCore &transaction, TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
                std::span<const uint32_t> columns, std::span<const RowTarget> targets);
 // Execution-local prepared sources for one immutable logical page and projection.

@@ -88,7 +88,7 @@ TEST_CASE("Base storage policy inherits node defaults and publishes table overri
 
 TEST_CASE("Base policy changes constrain new outputs while published data remains readable", "[rocks_base_policy]") {
 	uint32_t mode = 0;
-	SECTION("new INSERT output uses the L0 hard limit") {
+	SECTION("small INSERT remains durable when the L0 flush hard limit rejects its file") {
 	}
 	SECTION("new rewrite output uses the L1 hard limit") {
 		mode = 1;
@@ -113,6 +113,7 @@ TEST_CASE("Base policy changes constrain new outputs while published data remain
 		insert->FinishStatement();
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	}
+	FlushBase(domain, table);
 	const auto original = domain.CaptureSnapshot()->BaseFiles(table, 1, 1)[0];
 	REQUIRE(original.file_size > 256);
 	if (mode == 2) {
@@ -152,7 +153,12 @@ TEST_CASE("Base policy changes constrain new outputs while published data remain
 		} else {
 			DataChunk input;
 			Rows(input, manager.GetBufferAllocator(), {{3, 30}});
-			REQUIRE_THROWS(rejected->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+			rejected->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			rejected->FinishStatement();
+			REQUIRE(Commit(*rejected).state == CommitState::COMMITTED);
+			rejected = domain.Begin();
+			rejected->BeginStatement();
+			REQUIRE_THROWS(rejected->StageBaseFlush(table, 1, 2));
 		}
 		REQUIRE_THROWS(rejected->FinishStatement());
 		rejected->Rollback();
@@ -160,7 +166,11 @@ TEST_CASE("Base policy changes constrain new outputs while published data remain
 	const auto after = domain.CaptureSnapshot();
 	REQUIRE(after->BaseFiles(table, 1, 1)[0] == original);
 	REQUIRE(after->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 20);
-	REQUIRE_FALSE(after->Lookup(table, 1, EncodePrimaryKey(int64_t(3))));
+	REQUIRE(bool(after->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))) == (mode == 0));
+	if (mode == 0) {
+		REQUIRE(after->BaseFiles(table, 1, 2).empty());
+		REQUIRE(after->Read(table, 1, 2, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 30);
+	}
 	REQUIRE(fs.FileExists(fs.JoinPath(root, original.relative_locator)));
 }
 

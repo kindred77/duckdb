@@ -463,13 +463,22 @@ TEST_CASE("Production commit refuses exhausted native write headroom before cons
 	const auto root = TestCreatePath("native-commit-admission");
 	StorageDomain domain(fs, manager, root, 1, {}, backend);
 	const auto table = Seed(domain);
+	{
+		auto seed = domain.Begin();
+		seed->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+		seed->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		seed->FinishStatement();
+		REQUIRE(Commit(*seed).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
 	auto transaction = domain.Begin();
 	transaction->BeginStatement();
-	DataChunk input;
-	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
-	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	transaction->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
 	transaction->FinishStatement();
-	const auto file = transaction->BaseFiles(table, 1).at(0);
+	const auto group = transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
+	const auto file = transaction->BaseFiles(table, 1, group).back();
 	const auto path = fs.JoinPath(root, file.relative_locator);
 	auto prepared = transaction->PrepareCommit();
 	const auto attempts = domain.Metrics().write_attempts;
@@ -484,11 +493,11 @@ TEST_CASE("Production commit refuses exhausted native write headroom before cons
 	REQUIRE(domain.Metrics().write_attempts == attempts);
 	REQUIRE_FALSE(domain.NeedsRecovery());
 	REQUIRE(fs.FileExists(path));
-	REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
+	REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1) == vector<RowGroupId> {1});
 	held.clear();
 	SECTION("retry the same prepared commit after capacity returns") {
 		REQUIRE(transaction->Commit(*prepared).state == CommitState::COMMITTED);
-		REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 1);
+		REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1, group).row_count == 1);
 		REQUIRE(fs.FileExists(path));
 	}
 	SECTION("rollback releases the unpublished Base file") {

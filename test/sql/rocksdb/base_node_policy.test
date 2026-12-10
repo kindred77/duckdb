@@ -23,10 +23,14 @@ SELECT count(*) FROM rocks.main.t
 ----
 1
 
-statement error
+statement ok
+BEGIN
+
+statement ok
 INSERT INTO rocks.main.t VALUES (2, 'rejected new output')
-----
-Base
+
+statement ok
+ROLLBACK
 
 statement ok
 ALTER TABLE rocks.main.t SET (base_l0_target_bytes=524288, base_l0_max_bytes=1048576)
@@ -37,18 +41,26 @@ INSERT INTO rocks.main.t VALUES (2, 'table override')
 statement ok
 CREATE TABLE rocks.main.other(id BIGINT PRIMARY KEY)
 
-statement error
+statement ok
+BEGIN
+
+statement ok
 INSERT INTO rocks.main.other VALUES (9)
-----
-Base
+
+statement ok
+ROLLBACK
 
 statement ok
 ALTER TABLE rocks.main.t RESET (base_l0_target_bytes, base_l0_max_bytes)
 
-statement error
+statement ok
+BEGIN
+
+statement ok
 INSERT INTO rocks.main.t VALUES (3, 'inherits node again')
-----
-Base
+
+statement ok
+ROLLBACK
 
 statement error
 SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':1024, 'base_l0_max_bytes':256}
@@ -110,10 +122,14 @@ ATTACH '{TEST_DIR}/rocks_base_node_policy' AS rocks (TYPE rocksdb)
 statement ok
 SET rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256}
 
-statement error
+statement ok
+BEGIN
+
+statement ok
 INSERT INTO rocks.main.other VALUES (10)
-----
-Base
+
+statement ok
+ROLLBACK
 
 query I
 SELECT count(*) FROM rocks.main.other

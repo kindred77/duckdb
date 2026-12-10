@@ -711,8 +711,8 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 	return result;
 }
 namespace {
-RowGroupId SelectAppendGroup(TransactionCore &transaction, TableId table, TabletId tablet, idx_t count,
-                             uint64_t bytes) {
+RowGroupId SelectAppendGroup(TransactionCore &transaction, TableId table, TabletId tablet, idx_t count, uint64_t bytes,
+                             bool force_new = false) {
 	auto head = transaction.Head(table, tablet, true);
 	Require(count <= UINT64_MAX - head.next_row_id, "Original row position capacity exceeded");
 	StorageRowGroupInfo group;
@@ -721,7 +721,7 @@ RowGroupId SelectAppendGroup(TransactionCore &transaction, TableId table, Tablet
 		Require(!group.sealed, "Original active group is sealed");
 		const bool exceeds_rows = count > head.group_max_rows || group.row_count > head.group_max_rows - count;
 		const bool exceeds_bytes = bytes > head.group_max_bytes || group.bytes > head.group_max_bytes - bytes;
-		if (group.row_count && (exceeds_rows || exceeds_bytes)) {
+		if (group.row_count && (force_new || exceeds_rows || exceeds_bytes)) {
 			group.sealed = true;
 			transaction.pending.row_groups.insert_or_assign({table, tablet, group.row_group_id}, group);
 			head.active_group_id = 0;
@@ -942,36 +942,74 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			base.data[index].Reference(input.data[found - columns.begin()]);
 		}
 		AppendSynopsis(transaction, table, tablet, row_group, base);
-		auto options = domain.BaseOptions(policy.page_max_bytes);
-		const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
-		options.max_file_bytes = MinValue<idx_t>(
-		    options.max_file_bytes, transaction.compaction_options ? files.l1_max_bytes : files.l0_max_bytes);
-		Require(transaction.private_base_bytes < domain.options.max_private_base_bytes,
-		        "Private Base file budget exhausted");
-		options.max_file_bytes =
-		    MinValue(options.max_file_bytes, domain.options.max_private_base_bytes - transaction.private_base_bytes);
-		if (transaction.compaction_options) {
-			Require(transaction.private_base_bytes < transaction.BatchLimit(), "Compaction output budget exhausted");
-			options.max_file_bytes =
-			    MinValue(options.max_file_bytes, transaction.BatchLimit() - transaction.private_base_bytes);
-		}
 		const auto first = row_group.row_count - count;
-		BaseSegmentWriter writer(
-		    domain.fs, domain.manager, domain.root,
-		    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, group_id, first}, std::move(specs),
-		    options);
-		writer.Append(base);
-		auto prepared = writer.Finish();
-		transaction.private_base_bytes =
-		    Add(transaction.private_base_bytes, prepared.Reference().file_size, domain.options.max_private_base_bytes);
-		BaseEntry entry {prepared.Reference(), {group_id, count, first}, 0, transaction.statement_ordinal, piece};
-		entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+		BaseEntry entry {{}, {group_id, count, first}, 0, transaction.statement_ordinal, piece};
 		transaction.Charge(table.definition.columns.size() * sizeof(uint32_t) * 2);
 		for (const auto &column : table.definition.columns) {
 			entry.columns.push_back(column.column_id);
 		}
 		std::sort(entry.columns.begin(), entry.columns.end());
-		transaction.Charge(Add(EncodeBaseFileRef(entry.reference).size(), 512, transaction.Budget()));
+		if (!transaction.compaction_options && append_bytes < DIRECT_INSERT_BASE_BYTES) {
+			const auto used = transaction.PrivateBaseBytes();
+			Require(used <= domain.options.max_private_base_bytes &&
+			            append_bytes <= domain.options.max_private_base_bytes - used,
+			        "Private Base payload budget exhausted");
+			PendingBaseRef source {domain.catalog, table_id, domain.Allocate(false), table.schema_version};
+			Reservation scratch(domain.manager, Add(Add(append_bytes, append_bytes, UINT64_MAX),
+			                                        1024 + columns.size() * 256, UINT64_MAX));
+			vector<string> pages;
+			vector<std::string_view> views;
+			pages.reserve(columns.size());
+			for (auto id : entry.columns) {
+				const auto column = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+				                                 [&](const StorageColumn &spec) { return spec.column_id == id; });
+				const auto ordinal = uint32_t(column - table.definition.columns.begin());
+				auto encoded = EncodeColumnPage(base.data[ordinal], 0, count, domain.manager.GetBufferAllocator(),
+				                                policy.page_max_bytes - 64, false);
+				pages.emplace_back(64 + encoded.decoded_length, '\0');
+				WriteOriginalColumnPage({pages.back().data(), pages.back().size()}, uint32_t(group_id), ordinal,
+				                        row_group.page_set_count, encoded);
+				source.pages.push_back({id, ordinal, row_group.page_set_count, pages.back().size()});
+			}
+			for (const auto &page : pages) {
+				views.push_back(page);
+			}
+			entry.pending_data = make_shared_ptr<const PendingBaseData>(domain.manager, views,
+			                                                            domain.options.max_private_base_bytes - used);
+			Require(entry.pending_data->DataBytes() == append_bytes,
+			        "Private Base bytes differ from original page sizes");
+			entry.pending = std::move(source);
+		} else {
+			auto options = domain.BaseOptions(policy.page_max_bytes);
+			const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
+			Require(transaction.compaction_options || first == 0, "Direct Base INSERT requires a complete new RG");
+			options.max_file_bytes = MinValue<idx_t>(
+			    options.max_file_bytes, transaction.compaction_options ? files.l1_max_bytes : files.l0_max_bytes);
+			Require(transaction.PrivateBaseBytes() < domain.options.max_private_base_bytes,
+			        "Private Base file budget exhausted");
+			options.max_file_bytes = MinValue(options.max_file_bytes,
+			                                  domain.options.max_private_base_bytes - transaction.PrivateBaseBytes());
+			if (transaction.compaction_options) {
+				Require(transaction.private_base_bytes < transaction.BatchLimit(),
+				        "Compaction output budget exhausted");
+				options.max_file_bytes =
+				    MinValue(options.max_file_bytes, transaction.BatchLimit() - transaction.private_base_bytes);
+			}
+			BaseSegmentWriter writer(
+			    domain.fs, domain.manager, domain.root,
+			    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, group_id, first},
+			    std::move(specs), options);
+			writer.Append(base);
+			auto prepared = writer.Finish();
+			transaction.private_base_bytes = Add(transaction.private_base_bytes, prepared.Reference().file_size,
+			                                     domain.options.max_private_base_bytes);
+			entry.reference = prepared.Reference();
+			entry.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+			if (!transaction.compaction_options) {
+				row_group.sealed = true;
+			}
+		}
+		transaction.Charge(Add(EncodeBaseSource(entry).size(), 512, transaction.Budget()));
 		transaction.pending.bases[{table_id, tablet, group_id}].push_back(std::move(entry));
 	}
 	if (kind == MutationKind::UPDATE) {
@@ -1129,6 +1167,17 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		// Original page admission precedes compression and any range/group partitioning.
 		transaction.Charge(input.ColumnCount() * sizeof(uint32_t) * 4);
 		page_bytes = OriginalPageBytes(input, policy, page_sizes);
+		if (!transaction.compaction_options) {
+			const auto coordinate = std::make_pair(table, tablet);
+			if (!transaction.statement_base_bytes.count(coordinate)) {
+				transaction.Charge(256);
+			}
+			auto &bytes = transaction.statement_base_bytes[coordinate];
+			bytes = Add(bytes, page_bytes, UINT64_MAX);
+			if (page_bytes > domain.options.max_private_base_bytes - transaction.PrivateBaseBytes()) {
+				FinishInsertSources(transaction);
+			}
+		}
 	}
 	if (!count) {
 		return;
@@ -1178,7 +1227,8 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		RowGroupId id = kind == MutationKind::INSERT ? 0 : targets[offset].location.row_group_id;
 		idx_t length = count - offset;
 		if (kind == MutationKind::INSERT) {
-			id = SelectAppendGroup(transaction, table, tablet, count, page_bytes);
+			id = SelectAppendGroup(transaction, table, tablet, count, page_bytes,
+			                       page_bytes >= DIRECT_INSERT_BASE_BYTES);
 		} else {
 			length = 1;
 			while (length < count - offset && targets[offset + length].location.row_group_id == id) {
@@ -1741,10 +1791,9 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	retained.Resize(Add(planning, output_header, limit));
 }
 
-BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id, TabletId tablet,
-                                  std::span<const RowGroupId> sources, const CompactionOptions &limits) {
-	transaction.CheckMutation();
-	Require(transaction.finished.Empty() && transaction.pending.Empty(), "Base flush cannot mix with other writes");
+namespace {
+BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, TabletId tablet,
+                               std::span<const RowGroupId> sources, const CompactionOptions &limits, bool inserts) {
 	Require(limits.mode == CompactionMode::kAutomatic && !sources.empty() && sources.size() <= limits.max_groups &&
 	            limits.rewrite_batch_rows && limits.max_input_bytes && limits.max_write_batch_bytes &&
 	            limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
@@ -1758,8 +1807,12 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 	stop();
 	auto &snapshot = *transaction.snapshot;
 	auto &domain = *snapshot.domain;
-	const auto table = snapshot.Table(table_id);
-	const auto policy = snapshot.Head(table_id, tablet);
+	const auto table = inserts ? transaction.Table(table_id, true) : snapshot.Table(table_id);
+	const auto policy = inserts ? transaction.Head(table_id, tablet, true) : snapshot.Head(table_id, tablet);
+	MetadataChanges private_sources;
+	if (inserts) {
+		private_sources.tablet_heads.emplace(std::make_pair(table_id, tablet), policy);
+	}
 	auto options = domain.BaseOptions(policy.page_max_bytes);
 	Require(options.max_metadata_bytes <=
 	            (limits.max_workspace_bytes - MinValue<uint64_t>(65536, limits.max_workspace_bytes)) / 2,
@@ -1782,13 +1835,34 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 		specs.push_back({column.column_id, column.type});
 	}
 	BaseFlushStats stats;
+	uint64_t cold_input = 0;
+	auto input = [&](idx_t bytes, bool owned) {
+		stats.input_bytes = Add(stats.input_bytes, bytes, UINT64_MAX);
+		if (!inserts || !owned) {
+			cold_input = Add(cold_input, bytes, limits.max_input_bytes);
+		}
+	};
 	for (auto source : sources) {
 		stop();
 		Require(seen.insert(source).second, "Duplicate Base flush RG");
-		auto original = snapshot.RowGroup(table_id, tablet, source);
-		stats.input_bytes = Add(stats.input_bytes, EncodeRowGroup(original).size(), limits.max_input_bytes);
+		auto original = inserts ? transaction.RowGroup(table_id, tablet, source, true)
+		                        : snapshot.RowGroup(table_id, tablet, source);
+		input(EncodeRowGroup(original).size(), inserts);
 		Reservation scratch(domain.manager, 0);
-		const auto bases = snapshot.Bases({table_id, tablet, source}, scratch);
+		auto bases = snapshot.Bases({table_id, tablet, source}, scratch);
+		if (inserts) {
+			const RowGroupCoordinate coordinate {table_id, tablet, source};
+			for (const auto *changes : {&transaction.finished, &transaction.pending}) {
+				const auto found = changes->bases.find(coordinate);
+				if (found != changes->bases.end()) {
+					transaction.Charge(BaseScratchBytes(found->second, transaction.Budget()));
+					for (const auto &base : found->second) {
+						private_sources.bases[coordinate].push_back(base);
+						bases.push_back(base);
+					}
+				}
+			}
+		}
 		idx_t pending = 0;
 		for (const auto &base : bases) {
 			pending += base.pending.has_value();
@@ -1805,12 +1879,14 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 			}
 			StorageBaseReader reader(snapshot, tablet, base, std::move(projection),
 			                         domain.BaseOptions(policy.page_max_bytes));
-			stats.input_bytes = Add(stats.input_bytes, reader.EncodedScopeBytes(), limits.max_input_bytes);
+			input(reader.EncodedScopeBytes(), bool(base.pending_data));
 			for (auto id : base.columns) {
 				CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
 			}
 		}
-		transaction.compaction_options = limits;
+		if (!inserts) {
+			transaction.compaction_options = limits;
+		}
 		transaction.Charge(Add(1024, EncodeRowGroup(original).size() * 16, limits.max_workspace_bytes));
 		idx_t pages = 0, payload = 0;
 		for (const auto &page : original.pages) {
@@ -1830,6 +1906,14 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 	if (plans.empty()) {
 		return stats;
 	}
+	if (inserts) {
+		// Input owners remain in this bounded operation until their replacement is complete.
+		for (const auto &plan : plans) {
+			const RowGroupCoordinate coordinate {table_id, tablet, plan.group.row_group_id};
+			transaction.pending.bases.erase(coordinate);
+			transaction.pending.base_replacements.insert(coordinate);
+		}
+	}
 	transaction.Charge(65536);
 	auto visit = [&](const StorageRowGroupInfo &group, auto consume) {
 		idx_t next = 0;
@@ -1847,8 +1931,9 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 				                                         1, limits.max_workspace_bytes - fixed);
 				Reservation workspace(domain.manager, work);
 				StorageReadBatch batch;
-				ReadData(snapshot, nullptr, table, tablet, group, page.first_row_ordinal + offset, length, columns,
-				         false, batch, workspace, true, std::nullopt, {}, false, false, nullptr, nullptr, true);
+				ReadData(snapshot, inserts ? &private_sources : nullptr, table, tablet, group,
+				         page.first_row_ordinal + offset, length, columns, false, batch, workspace, true, std::nullopt,
+				         {}, false, false, nullptr, nullptr, true);
 				Require(batch.data.size() == length, "Base flush lost original row positions");
 				consume(batch.data);
 				offset += length;
@@ -1894,8 +1979,13 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 			transaction.pending.bases[coordinate].push_back(std::move(output));
 			auto group = plan->group;
 			group.sealed = true;
-			transaction.pending.compactions.emplace(coordinate,
-			                                        MetadataChanges::Compaction {std::move(group), false, true});
+			if (inserts) {
+				transaction.pending.row_groups.insert_or_assign(coordinate, std::move(group));
+				transaction.pending.base_replacements.insert(coordinate);
+			} else {
+				transaction.pending.compactions.emplace(coordinate,
+				                                        MetadataChanges::Compaction {std::move(group), false, true});
+			}
 			stats.rows = Add(stats.rows, plan->group.row_count, UINT64_MAX);
 			++stats.row_groups;
 		}
@@ -1919,7 +2009,7 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 			const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
 			target_bytes = files.l0_target_bytes;
 			cap = MinValue<idx_t>(options.max_file_bytes, files.l0_max_bytes);
-			cap = MinValue(cap, domain.options.max_private_base_bytes - transaction.private_base_bytes);
+			cap = MinValue(cap, domain.options.max_private_base_bytes - transaction.PrivateBaseBytes());
 			cap = MinValue<idx_t>(cap, limits.max_write_batch_bytes - stats.output_bytes);
 			if (cap < 112 || increment > cap - 112) {
 				if (!exact) {
@@ -1955,6 +2045,43 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 		}
 	}
 	return stats;
+}
+
+} // namespace
+
+BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id, TabletId tablet,
+                                  std::span<const RowGroupId> sources, const CompactionOptions &limits) {
+	transaction.CheckMutation();
+	Require(transaction.finished.Empty() && transaction.pending.Empty(), "Base flush cannot mix with other writes");
+	return WriteBaseGroups(transaction, table_id, tablet, sources, limits, false);
+}
+
+void FinishInsertSources(TransactionCore &transaction) {
+	for (const auto &entry : transaction.statement_base_bytes) {
+		if (entry.second < DIRECT_INSERT_BASE_BYTES) {
+			continue;
+		}
+		const auto table = entry.first.first, tablet = entry.first.second;
+		const auto dropped = transaction.pending.tables.find(table);
+		if (dropped != transaction.pending.tables.end() && !dropped->second) {
+			continue;
+		}
+		vector<RowGroupId> groups;
+		for (const auto &base : transaction.pending.bases) {
+			if (std::get<0>(base.first) == table && std::get<1>(base.first) == tablet &&
+			    std::any_of(base.second.begin(), base.second.end(),
+			                [](const BaseEntry &entry) { return bool(entry.pending_data); })) {
+				groups.push_back(std::get<2>(base.first));
+			}
+		}
+		Require(groups.size() <= UINT32_MAX, "Direct Base RG selection exceeds original capacity");
+		CompactionOptions limits;
+		limits.max_groups = uint32_t(groups.size());
+		limits.max_write_batch_bytes = transaction.snapshot->domain->options.max_private_base_bytes;
+		if (!groups.empty()) {
+			WriteBaseGroups(transaction, table, tablet, groups, limits, true);
+		}
+	}
 }
 
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId source,

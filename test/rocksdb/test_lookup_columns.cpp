@@ -285,7 +285,7 @@ TEST_CASE("Column lookup selects more than a vector from one original 65536 row 
 	const auto result = snapshot->LookupColumns(table, 1, probes, VALUE_ONLY);
 	REQUIRE(result.batch.size() == 4098);
 	REQUIRE(result.metrics.base_ranges == 1);
-	REQUIRE(result.metrics.base_decoded_pages == 2 * ((65536 + options.base.page_rows - 1) / options.base.page_rows));
+	REQUIRE(result.metrics.base_decoded_pages == 2);
 	REQUIRE(result.metrics.base_payload_bytes > 0);
 	for (idx_t row = 0; row < 4098; ++row) {
 		const auto id = row < 4096 ? int64_t((row * 17) % 65536 + 1) : row == 4096 ? 1 : 65536;
@@ -330,7 +330,7 @@ TEST_CASE("Column lookup selects more than a vector from one original 65536 row 
 	REQUIRE(first_selected.data.GetValue(0, 0).GetValue<int64_t>() == -1);
 	REQUIRE(first_selected.data.GetValue(0, 6).IsNull());
 	REQUIRE(first_selected.data.GetValue(0, 4095).GetValue<int64_t>() == -4096);
-	REQUIRE(first_selected.metrics.base_decoded_pages == 4096 / options.base.page_rows);
+	REQUIRE(first_selected.metrics.base_decoded_pages == 1);
 	REQUIRE(first_selected.metrics.delta_ranges ==
 	        (65536 + options.delta_rows_per_range - 1) / options.delta_rows_per_range);
 	auto second_candidate = late_cursor->NextCandidates();
@@ -338,7 +338,7 @@ TEST_CASE("Column lookup selects more than a vector from one original 65536 row 
 	REQUIRE(second_candidate->row_ordinals.front() == 4096);
 	auto second_selected = late_cursor->ReadSelected(second_candidate->token, second_candidate->row_ordinals);
 	REQUIRE(second_selected.data.size() == 4096);
-	REQUIRE(second_selected.metrics.base_decoded_pages == 4096 / options.base.page_rows);
+	REQUIRE(second_selected.metrics.base_decoded_pages == 0);
 	REQUIRE(second_selected.metrics.delta_ranges == 0);
 	late_cursor.reset();
 	REQUIRE(second_selected.data.GetValue(0, 0).GetValue<int64_t>() == -4097);

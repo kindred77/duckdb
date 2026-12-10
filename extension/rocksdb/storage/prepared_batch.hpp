@@ -198,7 +198,7 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 			continue;
 		}
 		count = Add(count, entry.second.size() + 1, limit);
-		if (core.finished.compactions.count(entry.first)) {
+		if (core.finished.compactions.count(entry.first) || core.finished.base_replacements.count(entry.first)) {
 			count = Add(count, core.snapshot->Bases(entry.first, scratch).size(), limit);
 		}
 	}
@@ -382,7 +382,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			base.commit_version = 0;
 			bases.push_back(std::move(base));
 		}
-		if (core.finished.compactions.count(entry.first)) {
+		if (core.finished.compactions.count(entry.first) || core.finished.base_replacements.count(entry.first)) {
 			RetireCoveredBases(bases, old_count, [&](const BaseEntry &base) {
 				if (base.pending) {
 					batch.DeleteRangeRecords(PendingBaseRange(domain.catalog, std::get<0>(entry.first),

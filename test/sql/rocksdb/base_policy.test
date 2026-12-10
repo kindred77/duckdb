@@ -16,10 +16,14 @@ statement ok
 CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value VARCHAR)
 WITH (base_l0_target_bytes=128, base_l0_max_bytes=256, base_flush_wait_ms=getvariable('policy_wait'))
 
-statement error
+statement ok
+BEGIN
+
+statement ok
 INSERT INTO rocks.main.t VALUES (1, 'first')
-----
-Base
+
+statement ok
+ROLLBACK
 
 query I
 SELECT count(*) FROM rocks.main.t
@@ -52,10 +56,8 @@ EXECUTE old_query
 ----
 1	first
 
-statement error
+statement ok
 INSERT INTO rocks.main.t VALUES (2, 'second')
-----
-Base
 
 statement ok
 ROLLBACK

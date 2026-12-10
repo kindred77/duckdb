@@ -248,6 +248,7 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 			}
 		}
 	}
+	charge(core.finished.base_replacements.size() * (sizeof(RowGroupCoordinate) * 2 + 128));
 	for (const auto &entry : core.finished.compactions) {
 		charge(256 + sizeof(MetadataChanges::Compaction) +
 		       entry.second.group.pages.size() * sizeof(StoragePageEntry) * 6);
@@ -1855,6 +1856,7 @@ void StorageTransaction::BeginStatement() {
 	core.statement_ordinal = core.next_statement;
 	core.next_statement = NextOrdinal(core.next_statement);
 	core.next_piece = 0;
+	core.statement_base_bytes.clear();
 	core.statement = true;
 }
 TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition) {
@@ -1961,6 +1963,8 @@ void StorageTransaction::FinishStatement() {
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
+		FinishInsertSources(core);
+		core.statement_base_bytes.clear();
 		for (const auto &tablet : core.pending.tablet_publications) {
 			auto &head = core.pending.tablet_heads.at(tablet);
 			Require(head.publication_revision != UINT64_MAX, "Tablet publication revision capacity exceeded");
@@ -1978,6 +1982,7 @@ void StorageTransaction::AbortStatement() {
 	auto &core = *state->core;
 	core.CheckStatement();
 	core.pending = {};
+	core.statement_base_bytes.clear();
 	if (core.compaction_options && core.finished.Empty()) {
 		core.compaction_options.reset();
 		core.reservation.reset();

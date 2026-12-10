@@ -530,7 +530,7 @@ TEST_CASE("Original scan pages decode one immutable Delta once across output bat
 	}
 	REQUIRE(decoded == 1);
 	REQUIRE(gets == 1);
-	REQUIRE(base_decoded == 16);
+	REQUIRE(base_decoded == 1);
 }
 
 TEST_CASE("Original selected pages expose corrupted unselected Delta values", "[rocks_scan_unselected_delta]") {
@@ -745,7 +745,7 @@ TEST_CASE("Prepared late typed sources and copied results preserve a private fro
 	}
 	REQUIRE(held.size() == 64);
 	REQUIRE(decoded == 1);
-	REQUIRE(base_decoded == 24);
+	REQUIRE(base_decoded == 3);
 	REQUIRE(gets == 3);
 	cursor.reset();
 	for (idx_t row = 0; row < held.size(); ++row) {
@@ -842,7 +842,7 @@ TEST_CASE("Prepared late sources reset at original logical page boundaries withi
 	REQUIRE(batches == 8);
 	REQUIRE(decoded == 2);
 	REQUIRE(gets == 2);
-	REQUIRE(base_decoded == 4);
+	REQUIRE(base_decoded == 2);
 	cursor.reset();
 	view.reset();
 	REQUIRE(held.front().data.GetValue(0, 0).GetValue<int64_t>() == 1001);
