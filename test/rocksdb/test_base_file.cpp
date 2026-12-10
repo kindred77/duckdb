@@ -198,7 +198,7 @@ TEST_CASE("Base file packs distinct immutable rowgroups with independent physica
 	}
 	{
 		BaseSegmentReader second(fs, manager, root, ref, {7, 6, 100}, {{4, LogicalType::VARCHAR}}, options);
-		REQUIRE(second.Metrics().directories_read == 2);
+		REQUIRE(second.Metrics().directories_read == 1);
 		second.ReadRange(102, 3, output);
 		REQUIRE(output.GetValue(0, 0).GetValue<string>().empty());
 		REQUIRE(output.GetValue(0, 1).GetValue<string>() == string("a\0z", 3));
@@ -235,6 +235,115 @@ TEST_CASE("Base file packs distinct immutable rowgroups with independent physica
 	unaffected.ReadRange(0, 3, output);
 	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
 	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {11, 2}, {{1, LogicalType::VARCHAR}}, options));
+}
+
+TEST_CASE("Base writer bounds metadata across many small appends and sealed rowgroups", "[rocks_base_group_scale]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-group-directory-scale");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.max_metadata_bytes = 64 * 1024;
+	options.page_rows = 3;
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	{
+		auto values = FlatVector::Writer<int64_t>(input.data[0], 3);
+		values.WriteValue(1);
+		values.WriteValue(2);
+		values.WriteValue(3);
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 1}, {{1, LogicalType::BIGINT}}, options);
+	for (RowGroupId group = 1; group <= 32; ++group) {
+		if (group != 1) {
+			writer.StartRowGroup(group, {{1, LogicalType::BIGINT}});
+		}
+		for (idx_t batch = 0; batch < 16; ++batch) {
+			writer.Append(input);
+		}
+	}
+	auto prepared = writer.Finish();
+	for (RowGroupId group = 1; group <= 32; ++group) {
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {group, 48}, {{1, LogicalType::BIGINT}},
+		                         options);
+		REQUIRE(reader.Metrics().directories_read == 1);
+		DataChunk output;
+		reader.ReadRange(0, 48, output);
+		for (idx_t row = 0; row < 48; ++row) {
+			REQUIRE(output.GetValue(0, row).GetValue<int64_t>() == int64_t(row % 3 + 1));
+		}
+	}
+}
+
+TEST_CASE("Base writer releases sealed pages before admitting the next schema", "[rocks_base_group_admission]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-group-release-admission");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.max_metadata_bytes = 64 * 1024;
+	options.page_rows = 3;
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	{
+		auto values = FlatVector::Writer<int64_t>(input.data[0], 3);
+		values.WriteValue(1);
+		values.WriteValue(2);
+		values.WriteValue(3);
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 1}, {{1, LogicalType::BIGINT}}, options);
+	for (idx_t batch = 0; batch < 123; ++batch) {
+		writer.Append(input);
+	}
+	writer.StartRowGroup(2, {{1, LogicalType::BIGINT}});
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {2, 3}, {{1, LogicalType::BIGINT}}, options);
+	DataChunk output;
+	reader.ReadRange(0, 3, output);
+	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 3);
+}
+
+TEST_CASE("Interleaved Base page ranges cannot overlap any rowgroup metadata", "[rocks_base_groups]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-interleaved-range-proof");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	{
+		auto values = FlatVector::Writer<int64_t>(input.data[0], 3);
+		values.WriteValue(1);
+		values.WriteValue(2);
+		values.WriteValue(3);
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 1}, {{1, LogicalType::BIGINT}});
+	writer.Append(input);
+	writer.StartRowGroup(2, {{1, LogicalType::BIGINT}});
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	auto reference = prepared.Reference();
+	{
+		auto file = fs.OpenFile(fs.JoinPath(root, reference.relative_locator),
+		                        FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+		const auto footer = ReadLE(fs, *file, reference.file_size - 32, 8);
+		const auto footer_length = ReadLE(fs, *file, reference.file_size - 24, 8);
+		const auto first_directory = ReadLE(fs, *file, footer + 16 + 24, 8);
+		const auto second = footer + 16 + 80;
+		const auto directory = ReadLE(fs, *file, second + 24, 8);
+		const auto length = ReadLE(fs, *file, second + 32, 8);
+		WriteLE(fs, *file, directory + 16 + 16, first_directory, 8);
+		auto hash = RangeHash(fs, *file, directory, length);
+		fs.Write(*file, hash.data(), hash.size(), second + 48);
+		reference.footer_sha256 = RangeHash(fs, *file, footer, footer_length);
+		file->Sync();
+	}
+	REQUIRE_THROWS_MATCHES(
+	    BaseSegmentReader(fs, manager, root, reference, {2, 3}, {{1, LogicalType::BIGINT}}), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("overlaps a column directory")));
 }
 
 TEST_CASE("Base group transitions preserve failure fences file limits and private ownership", "[rocks_base_groups]") {
@@ -303,7 +412,7 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 		BaseSegmentReader reader(fs, manager, root, ref, {7, 6}, {{4, LogicalType::VARCHAR}, {1, LogicalType::BIGINT}},
 		                         options);
 		REQUIRE(reader.RowCount() == 6);
-		REQUIRE(reader.Metrics().directories_read == 4);
+		REQUIRE(reader.Metrics().directories_read == 2);
 		reader.ReadRange(1, 4, output);
 		REQUIRE(reader.Metrics().rows_returned == 4);
 		REQUIRE(reader.Metrics().pages_decoded == 6);

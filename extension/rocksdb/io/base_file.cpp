@@ -131,6 +131,7 @@ struct ColumnDirectory {
 	idx_t length = 0;
 	Hash digest {};
 	vector<Page> pages;
+	uint32_t page_count = 0;
 };
 
 string SerializeDirectory(const ColumnDirectory &column) {
@@ -207,6 +208,7 @@ struct BaseSegmentWriter::State {
 		        "Base schema exceeds its metadata budget");
 		CheckColumns(this->columns);
 		budget.Take(Add(1024, this->columns.size() * 256));
+		active_directories.assign(this->columns.size(), DConstants::INVALID_INDEX);
 		EncodeRowLocation({1, layout.row_group_id, 0});
 		row_groups.push_back(layout.row_group_id);
 		Add(layout.first_row, 0, UINT64_MAX - 1);
@@ -248,6 +250,25 @@ struct BaseSegmentWriter::State {
 	void Write(string &bytes) {
 		Write(bytes.data(), bytes.size());
 	}
+	void FlushRowGroup() {
+		for (auto index : active_directories) {
+			if (index == DConstants::INVALID_INDEX) {
+				continue;
+			}
+			auto &directory = directories[index];
+			Require(directory.pages.size() <= UINT32_MAX, "Base directory page count overflow");
+			auto bytes = SerializeDirectory(directory);
+			directory.offset = position;
+			directory.length = bytes.size();
+			directory.digest = Digest(bytes);
+			directory.page_count = uint32_t(directory.pages.size());
+			Write(bytes);
+			const auto released = directory.pages.size() * 512;
+			vector<Page>().swap(directory.pages);
+			budget.used -= released;
+		}
+		active_directories.assign(columns.size(), DConstants::INVALID_INDEX);
+	}
 
 	FileSystem &fs;
 	Allocator &allocator;
@@ -259,10 +280,10 @@ struct BaseSegmentWriter::State {
 	MetadataBudget budget;
 	unique_ptr<PreparedBaseFile::State> owner;
 	vector<ColumnDirectory> directories;
+	vector<idx_t> active_directories;
 	vector<RowGroupId> row_groups;
 	idx_t position = 0;
 	idx_t row_count = 0;
-	uint64_t batch_index = 0;
 	bool failed = false;
 };
 
@@ -283,13 +304,14 @@ void BaseSegmentWriter::StartRowGroup(RowGroupId group, vector<BaseColumnSpec> c
 		        "Base rowgroup cannot be reopened in the same file");
 		Require(columns.size() <= s.options.max_metadata_bytes / 256, "Base schema exceeds its metadata budget");
 		CheckColumns(columns);
+		s.FlushRowGroup();
 		s.budget.Take(Add(128, columns.size() * 256));
 		s.row_groups.push_back(group);
 		s.columns = std::move(columns);
+		s.active_directories.assign(s.columns.size(), DConstants::INVALID_INDEX);
 		s.layout.row_group_id = group;
 		s.layout.first_row = first_row;
 		s.row_count = 0;
-		s.batch_index = 0;
 	} catch (...) {
 		s.failed = true;
 		throw;
@@ -309,11 +331,14 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 		}
 		const auto next_rows = Add(s.row_count, input.size(), UINT64_MAX - 1);
 		Add(s.layout.first_row, next_rows, UINT64_MAX - 1);
-		const auto group = NextVersion(s.batch_index);
 		for (idx_t i = 0; i < s.columns.size(); ++i) {
-			s.budget.Take(1024);
-			ColumnDirectory directory {s.layout.row_group_id, group, s.columns[i].column_id,
-			                           StoragePhysicalType(s.columns[i].type)};
+			if (s.active_directories[i] == DConstants::INVALID_INDEX) {
+				s.budget.Take(1024);
+				s.active_directories[i] = s.directories.size();
+				s.directories.push_back(
+				    {s.layout.row_group_id, 1, s.columns[i].column_id, StoragePhysicalType(s.columns[i].type)});
+			}
+			auto &directory = s.directories[s.active_directories[i]];
 			for (idx_t offset = 0; offset < input.size();) {
 				s.budget.Take(512);
 				const auto count = MinValue<idx_t>(s.options.page_rows, input.size() - offset);
@@ -326,10 +351,8 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 				s.Write(encoded.bytes.get(), encoded.byte_count);
 				offset += count;
 			}
-			s.directories.push_back(std::move(directory));
 		}
 		s.row_count = next_rows;
-		s.batch_index = group;
 	} catch (...) {
 		s.failed = true;
 		throw;
@@ -340,17 +363,11 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 	Require(state && !state->failed, "Base writer is closed or failed");
 	auto &s = *state;
 	try {
+		s.FlushRowGroup();
 		std::sort(s.directories.begin(), s.directories.end(), [](const ColumnDirectory &a, const ColumnDirectory &b) {
 			return std::tie(a.row_group, a.batch_index, a.column_id) <
 			       std::tie(b.row_group, b.batch_index, b.column_id);
 		});
-		for (auto &directory : s.directories) {
-			auto bytes = SerializeDirectory(directory);
-			directory.offset = s.position;
-			directory.length = bytes.size();
-			directory.digest = Digest(bytes);
-			s.Write(bytes);
-		}
 		string root("YHBDIR01", 8);
 		UInt(root, BASE_FORMAT_VERSION, 2);
 		UInt(root, 0, 2);
@@ -363,7 +380,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 			UInt(root, 0, 3);
 			UInt(root, directory.offset, 8);
 			UInt(root, directory.length, 8);
-			UInt(root, directory.pages.size(), 4);
+			UInt(root, directory.page_count, 4);
 			UInt(root, 0, 4);
 			PutHash(root, directory.digest);
 		}
@@ -443,7 +460,6 @@ struct BaseSegmentReader::State {
 		columns.resize(this->projection.size());
 		vector<std::pair<idx_t, idx_t>> directory_ranges;
 		std::tuple<uint64_t, uint64_t, uint32_t> previous {};
-		idx_t payload_end = root_offset;
 		bool group_found = count == 0;
 		for (idx_t i = 0; i < count; ++i) {
 			budget.Take(1024);
@@ -466,7 +482,6 @@ struct BaseSegmentReader::State {
 			auto digest = cursor.ReadHash();
 			Range(offset, length, root_offset);
 			directory_ranges.emplace_back(offset, offset + length);
-			payload_end = MinValue(payload_end, offset);
 			if (row_group != scope.row_group_id) {
 				continue;
 			}
@@ -528,7 +543,12 @@ struct BaseSegmentReader::State {
 			for (const auto &page : column) {
 				Require(page.first_row == next, "Incomplete or overlapping Base projected row coverage");
 				next = Add(next, page.row_count, row_end);
-				Range(page.offset, page.stored_length, payload_end);
+				Range(page.offset, page.stored_length, root_offset);
+				const auto directory = std::lower_bound(
+				    directory_ranges.begin(), directory_ranges.end(), page.offset,
+				    [](const std::pair<idx_t, idx_t> &range, idx_t offset) { return range.second <= offset; });
+				Require(directory == directory_ranges.end() || page.offset + page.stored_length <= directory->first,
+				        "Base page overlaps a column directory");
 				page_ranges.emplace_back(page.offset, page.offset + page.stored_length);
 			}
 			Require(next == row_end, "Base projected column missing rows");
