@@ -917,25 +917,16 @@ TEST_CASE("CBO native sort enforcers pass through the selected statistics pair",
 }
 
 namespace {
-CostContext StatisticsParent(Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget,
-                             GroupExpressionId expression, idx_t rows) {
-	auto group = memo.GetChildGroups(expression)[0];
-	auto view = provider.GetGroupStatistics(group);
-	auto child = make_shared_ptr<CostContext>();
-	child->state = CostContextState::COSTED;
-	child->key.group = group;
-	child->key.statistics = provider.GetVersion();
-	child->baseline_statistics =
-	    make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
-	RelationStatisticsHelper::ApplyCardinality(view.relation, rows);
-	view.rows = view.GetEstimatedRows();
-	child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
-	child->cost.global_rows = double(rows);
-	child->cost.local_rows = double(rows);
+CostContext StatisticsParent(Memo &memo, NativeStatisticsProvider &provider, GroupExpressionId expression,
+                             const vector<shared_ptr<const NativeStatisticsSnapshot>> &current,
+                             const vector<shared_ptr<const NativeStatisticsSnapshot>> &baseline) {
+	auto groups = memo.GetChildGroups(expression);
+	REQUIRE(current.size() == groups.size());
+	REQUIRE(baseline.size() == groups.size());
 	PhysicalExpressionDescriptor physical;
 	physical.origin = expression;
 	physical.implementation = PhysicalOperatorId(0);
-	auto insertion = memo.InsertPhysicalExpression(physical, {group});
+	auto insertion = memo.InsertPhysicalExpression(physical, groups);
 	CostContext parent;
 	parent.state = CostContextState::COSTING;
 	parent.derive_plan_statistics = true;
@@ -943,8 +934,29 @@ CostContext StatisticsParent(Memo &memo, NativeStatisticsProvider &provider, Sea
 	parent.physical_expression = insertion->expression;
 	parent.key.group = memo.GetExpressionGroup(expression);
 	parent.key.statistics = provider.GetVersion();
-	parent.children = {child};
+	for (idx_t i = 0; i < groups.size(); i++) {
+		auto child = make_shared_ptr<CostContext>();
+		child->state = CostContextState::COSTED;
+		child->key.group = groups[i];
+		child->key.statistics = provider.GetVersion();
+		child->statistics = current[i];
+		child->baseline_statistics = baseline[i];
+		child->cost.global_rows = double(current[i]->estimated_rows);
+		child->cost.local_rows = double(current[i]->estimated_rows);
+		parent.children.push_back(std::move(child));
+	}
 	return parent;
+}
+
+CostContext StatisticsParent(Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget,
+                             GroupExpressionId expression, idx_t rows) {
+	auto group = memo.GetChildGroups(expression)[0];
+	auto view = provider.GetGroupStatistics(group);
+	auto baseline = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
+	RelationStatisticsHelper::ApplyCardinality(view.relation, rows);
+	view.rows = view.GetEstimatedRows();
+	auto current = make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), group, view, budget);
+	return StatisticsParent(memo, provider, expression, {current}, {baseline});
 }
 } // namespace
 
@@ -1750,10 +1762,12 @@ TEST_CASE("CBO scoped INNER Join statistics condition selected children without 
 	con.Rollback();
 }
 
-TEST_CASE("CBO scoped Join statistics preserve unsupported join semantics at admission",
+TEST_CASE("CBO scoped Join statistics reject duplicate-eliminated and extra-expression shapes",
           "[cbo][cbo_statistics][cbo_a54_outer_join]") {
-	const auto type = GENERATE(JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::MARK, JoinType::SINGLE);
-	CAPTURE(type);
+	const auto type = GENERATE(JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::SEMI, JoinType::ANTI,
+	                           JoinType::RIGHT_SEMI, JoinType::RIGHT_ANTI, JoinType::MARK, JoinType::SINGLE);
+	const auto duplicate_elimination = GENERATE(false, true);
+	CAPTURE(type, duplicate_elimination);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -1764,6 +1778,12 @@ TEST_CASE("CBO scoped Join statistics preserve unsupported join semantics at adm
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)), 1),
 	    ExpressionType::COMPARE_EQUAL);
+	if (duplicate_elimination) {
+		join->duplicate_eliminated_columns.push_back(make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+	} else {
+		join->expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	}
 	join->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true));
 	auto right = StatisticsScan(make_shared_ptr<idx_t>(0), true);
 	right->table_index = TableIndex(2);
@@ -2207,27 +2227,8 @@ TEST_CASE("CBO scoped semi and anti joins bind parameters on the preserved side 
 	                  provider.GetPlanStatisticsSnapshot(expression, root, current, {{outer_current, idx_t(depth)}}));
 	CHECK_NOTHROW(reference =
 	                  provider.GetPlanStatisticsSnapshot(expression, root, baseline, {{outer_baseline, idx_t(depth)}}));
-	PhysicalExpressionDescriptor physical;
-	physical.origin = expression;
-	physical.implementation = PhysicalOperatorId(0);
-	auto insertion = memo.InsertPhysicalExpression(physical, groups);
-	CostContext cost;
-	cost.state = CostContextState::COSTING;
-	cost.derive_plan_statistics = true;
-	cost.expression = expression;
-	cost.physical_expression = insertion->expression;
-	cost.key.group = root;
-	cost.key.statistics = provider.GetVersion();
+	auto cost = StatisticsParent(memo, provider, expression, current, baseline);
 	cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
-	for (idx_t i = 0; i < groups.size(); i++) {
-		auto child = make_shared_ptr<CostContext>();
-		child->state = CostContextState::COSTED;
-		child->key.group = groups[i];
-		child->key.statistics = provider.GetVersion();
-		child->statistics = current[i];
-		child->baseline_statistics = baseline[i];
-		cost.children.push_back(std::move(child));
-	}
 	CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
 	if (selected && reference && cost.statistics && cost.baseline_statistics) {
 		CHECK(selected->estimated_rows == (empty_rhs ? (anti ? 60 : 0) : (anti ? 54 : 6)));
@@ -2247,6 +2248,92 @@ TEST_CASE("CBO scoped semi and anti joins bind parameters on the preserved side 
 	}
 	CHECK(current[preserved]->estimated_rows == 60);
 	CHECK(current[rhs]->estimated_rows == (empty_rhs ? 0 : 10));
+	CHECK(outer_current->estimated_rows == 100);
+	CHECK(outer_current->columns[0].distinct_count == optional_idx(7));
+	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));
+	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and null extension",
+          "[cbo][cbo_statistics][cbo_a54_outer_preserved_join]") {
+	const auto type = GENERATE(JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::MARK, JoinType::SINGLE);
+	const auto depth = GENERATE(1, 2);
+	const auto empty = GENERATE(0, 1, 2, 3);
+	CAPTURE(type, depth, empty);
+	const bool empty_left = empty == 1 || empty == 3;
+	const bool empty_right = empty == 2 || empty == 3;
+	const bool left_only = type == JoinType::MARK || type == JoinType::SINGLE;
+	const bool hard_empty = (empty_left && (left_only || type == JoinType::LEFT)) ||
+	                        (empty_right && type == JoinType::RIGHT) || (empty_left && empty_right);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto join = make_uniq<LogicalComparisonJoin>(type);
+	join->mark_index = TableIndex(3);
+	join->conditions.emplace_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)),
+	                                        depth),
+	    ExpressionType::COMPARE_EQUAL);
+	join->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true));
+	auto right = StatisticsScan(make_shared_ptr<idx_t>(0), true);
+	right->table_index = TableIndex(2);
+	join->children.push_back(std::move(right));
+	auto root = memo.InsertLogicalPlan(std::move(join));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> current {
+	    ScopedAggregateFrame(provider, groups[0], budget, empty_left ? 0 : 3, empty_left ? 0 : 2, 4, empty_left),
+	    ScopedAggregateFrame(provider, groups[1], budget, empty_right ? 0 : 9, empty_right ? 0 : 3, 8, empty_right)};
+	vector<shared_ptr<const NativeStatisticsSnapshot>> baseline {
+	    ScopedAggregateFrame(provider, groups[0], budget, 7, 4, 4),
+	    ScopedAggregateFrame(provider, groups[1], budget, 2, 2, 8)};
+	auto outer_current = ScopedAggregateFrame(provider, groups[0], budget, 100, 7, 50);
+	auto outer_baseline = ScopedAggregateFrame(provider, groups[0], budget, 200, 20, 50);
+	shared_ptr<const NativeStatisticsSnapshot> selected;
+	shared_ptr<const NativeStatisticsSnapshot> reference;
+	CHECK_NOTHROW(selected =
+	                  provider.GetPlanStatisticsSnapshot(expression, root, current, {{outer_current, idx_t(depth)}}));
+	CHECK_NOTHROW(reference =
+	                  provider.GetPlanStatisticsSnapshot(expression, root, baseline, {{outer_baseline, idx_t(depth)}}));
+	auto cost = StatisticsParent(memo, provider, expression, current, baseline);
+	cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+	CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+	if (selected && reference && cost.statistics && cost.baseline_statistics) {
+		const idx_t estimate = hard_empty ? 0 : left_only ? 3 : (empty_right ? 3 : 9);
+		CHECK(selected->estimated_rows == estimate);
+		CHECK(reference->estimated_rows == 7);
+		CHECK(selected->GetCardinalityForPlan() == (hard_empty ? 0 : estimate));
+		CHECK(selected->bindings == memo.GetOriginalOutputBindings(root));
+		CHECK(selected->columns.size() == 2);
+		CHECK(*cost.statistics == *selected);
+		CHECK(*cost.baseline_statistics == *reference);
+		CHECK(cost.OwnsStatistics());
+		CHECK_FALSE(reference->max_cardinality.IsValid());
+		if (hard_empty) {
+			CHECK(selected->max_cardinality == optional_idx(0));
+			CHECK(selected->GetCardinalityForCost().IsZero());
+		} else {
+			CHECK_FALSE(selected->max_cardinality.IsValid());
+		}
+		auto view = selected->CopyStatistics(budget);
+		CHECK(bool(view.relation.columns[0].base_stats) == (type != JoinType::RIGHT && type != JoinType::OUTER));
+		CHECK(bool(view.relation.columns[1].base_stats) == (type == JoinType::RIGHT));
+		if (type == JoinType::MARK) {
+			CHECK(selected->columns[1].type == LogicalType::BOOLEAN);
+		} else {
+			CHECK(selected->columns[1].type == LogicalType::INTEGER);
+		}
+	}
+	CHECK_THROWS_MATCHES(
+	    provider.GetPlanStatisticsSnapshot(expression, root, current, {{outer_current, idx_t(depth + 1)}}),
+	    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("outer")));
+	CHECK(current[0]->estimated_rows == (empty_left ? 0 : 3));
+	CHECK(current[1]->estimated_rows == (empty_right ? 0 : 9));
 	CHECK(outer_current->estimated_rows == 100);
 	CHECK(outer_current->columns[0].distinct_count == optional_idx(7));
 	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));

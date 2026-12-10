@@ -639,7 +639,7 @@ static bool HasOuterStatisticsReference(const Expression &expression, const Memo
 	return result;
 }
 
-static optional_idx GetSemiAntiStatisticsInput(const LogicalOperator &node) {
+static optional_idx GetScopedJoinStatisticsInput(const LogicalOperator &node) {
 	if (node.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		return {};
 	}
@@ -648,9 +648,14 @@ static optional_idx GetSemiAntiStatisticsInput(const LogicalOperator &node) {
 		return {};
 	}
 	switch (join.join_type) {
+	case JoinType::LEFT:
+	case JoinType::OUTER:
 	case JoinType::SEMI:
 	case JoinType::ANTI:
+	case JoinType::MARK:
+	case JoinType::SINGLE:
 		return optional_idx(0);
+	case JoinType::RIGHT:
 	case JoinType::RIGHT_SEMI:
 	case JoinType::RIGHT_ANTI:
 		return optional_idx(1);
@@ -677,7 +682,7 @@ static optional<NativeStatisticsView> PrepareOuterJoinStatistics(LogicalComparis
 	if (predicates.empty()) {
 		return {};
 	}
-	if (GetSemiAntiStatisticsInput(join).IsValid() && children.size() == 2) {
+	if (GetScopedJoinStatisticsInput(join).IsValid() && children.size() == 2) {
 		predicates.clear();
 		return {};
 	}
@@ -770,14 +775,14 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	if (correlated.empty()) {
 		return false;
 	}
-	auto preserved = GetSemiAntiStatisticsInput(node);
-	if ((!preserved.IsValid() && node.type != LogicalOperatorType::LOGICAL_PROJECTION &&
+	auto join_input = GetScopedJoinStatisticsInput(node);
+	if ((!join_input.IsValid() && node.type != LogicalOperatorType::LOGICAL_PROJECTION &&
 	     node.type != LogicalOperatorType::LOGICAL_FILTER &&
 	     node.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) ||
-	    children.size() != (preserved.IsValid() ? 2 : 1)) {
+	    children.size() != (join_input.IsValid() ? 2 : 1)) {
 		throw NotImplementedException("No native outer statistics service for %s", node.GetName());
 	}
-	auto &input = children[preserved.IsValid() ? preserved.GetIndex() : 0];
+	auto &input = children[join_input.IsValid() ? join_input.GetIndex() : 0];
 	idx_t table = 0;
 	while (used.count(TableIndex(table))) {
 		budget.RecordMandatoryWork();

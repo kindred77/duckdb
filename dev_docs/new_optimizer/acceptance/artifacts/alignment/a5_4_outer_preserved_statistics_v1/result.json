@@ -1,0 +1,168 @@
+{
+  "slice": "A5.4 native scoped LEFT/RIGHT/OUTER/MARK/SINGLE statistics",
+  "base_commit": "e458b964120a12c2bee86e7280e79d031d4c8e47",
+  "red_build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 35.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 39.0,
+    "log_sha256": "593a0f16cc59704fbfa650e33d9c9554dc71a3d6a6633d07b1451454f8f28b1b"
+  },
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_preserved_join]"
+    ],
+    "before_cpu_c": 35.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 36.0,
+    "log_sha256": "c193a96583f92385711c6b7f91d1298b8b52a8bc0fca1e073eb73d4ea9b77d05"
+  },
+  "red_failed_tests": 1,
+  "red_failed_checks": 160,
+  "red_reason": "40 controls each fail three native/CostContext acceptance checks plus a missing-depth rejection check (wrong NotImplemented instead of InvalidInput).",
+  "first_green_fixture_failure": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_preserved_join]"
+    ],
+    "before_cpu_c": 50.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 39.0,
+    "log_sha256": "d995ccc8d860d9623fb4fa5e83254070532e0adfdc011218d5c6ced6b7934d70"
+  },
+  "fixture_correction": "Four empty-preserved LEFT/RIGHT estimates expected raw9/3, but native CapCurrentDomainsToCardinality already normalizes to semantic zero. Corrected literal expectation to0, no native helper modification or extra production RED claim.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 36.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "log_sha256": "593a0f16cc59704fbfa650e33d9c9554dc71a3d6a6633d07b1451454f8f28b1b"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_preserved_join],[cbo_a54_outer_join]"
+    ],
+    "before_cpu_c": 44.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 41.0,
+    "log_sha256": "859957d69caf0eb6be8d3ddea2fd14e3b443065a36e40c7a47f5218fdbad7066"
+  },
+  "targeted_passed": 4,
+  "controls": {
+    "join_types": [
+      "LEFT",
+      "RIGHT",
+      "OUTER",
+      "MARK",
+      "SINGLE"
+    ],
+    "depths": [
+      1,
+      2
+    ],
+    "current_empty_sides": [
+      "none",
+      "left",
+      "right",
+      "both"
+    ],
+    "count": 40,
+    "current_child_rows": [
+      3,
+      9
+    ],
+    "baseline_child_rows": [
+      7,
+      2
+    ],
+    "outer_rows": [
+      100,
+      200
+    ],
+    "optional_budget": 0,
+    "special_shape_rejections": 18
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_statistics],[cbo_complete_statistics],[cbo_plan_statistics],[cbo_cost_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_aggregate],[relation_statistics],[cbo_physical_candidates],[cbo_cost_search],[cbo_child_order]"
+    ],
+    "before_cpu_c": 45.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 38.0,
+    "log_sha256": "6409e1956fc4a6342728750d11cddd33a2b88525ad2d9c86aefeaff3b9301aa6"
+  },
+  "regression_passed": 207,
+  "regression_skipped": 0,
+  "regression_seconds": 30,
+  "counts_overlap": true,
+  "source_runtime_reference_stable": true,
+  "identity_counts": {
+    "source": 160,
+    "runtime": 7,
+    "reference": 26
+  },
+  "original_work_files_preserved": 43,
+  "format_check": "Scoped scripts/format.py --check and git diff --check passed.",
+  "implementation": "Extend whole native Join scoped binding to plain remaining five types. RIGHT uses stat-only right input alias carrier; others left. FULL carrier does not assert only one preserved side. Existing native conservative estimates, null-extension and bounds remain authoritative; no INNER postfilter or new estimator.",
+  "test_fixture_cleanup": "Share fixed complete child-pair CostContext construction for unary/binary cases, remove Semi/Anti duplicate fixture.",
+  "scope": "Provider and actual CostContext proof only; no new correlated SQL admission, physical execution or parameter-selectivity model claim.",
+  "remote_pending_integration": "origin8b4b838978d changes8disabledRocks/docs/tests paths, disjoint from frozen/preserved scope; BUILD_YIHUDB_ROCKS_STORAGE=OFF. Confirm frozen identity again after merge.",
+  "remaining": [
+    "Remaining necessary correlated/native shape audit",
+    "Native rewind/materialization ownership and remaining Task6 lifecycle boundary audit",
+    "Task8 all-family/rule/entry migration and obsolete interface exit",
+    "Task9-10 full A6 gates/calibration/review"
+  ],
+  "reference_note": "Two separately frozen LeftOuterJoin/FullOuterJoin max-cardinality/empty branches; native DuckDB formulas retained, no dependencies imported."
+}

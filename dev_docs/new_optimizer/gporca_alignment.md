@@ -127,6 +127,8 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 [固定图空人口](gporca_alignment_a5_4_cte_empty_population.md)已补空→2051 行→再空的重复执行：24 图共 144 次固定根和 24 次正常客户端查询，验证三模式、已知/未知统计、两预算/线程、完整结果与最终 owner 释放；定向 1 项及既有 CTE 联动 37 项通过、0 跳过，无生产修改。该边界不关闭 Task 6，也不重新开启已验收的 A5.5。 合并通用 profiler 布局更新后，86 个目标重新构建并完成[613/613 集成验证](gporca_alignment_a5_4_cte_empty_integration.md)，0 跳过。
 [Aggregate 外部统计](gporca_alignment_a5_4_outer_aggregate_statistics.md)已接入原生分组、grouping sets 与无分组 first 的选定孩子派生，验证深度 1/2、NULL/空输入及独立 current/baseline；两项测试含 40 个组合，定向和相邻统计/定价门共 163 项通过、0 跳过（计数重叠）。这是统计服务与 CostContext 合同，不新增相关 SQL 准入或物理执行证明；非 INNER 外部 Join、原生重扫/物化与其余 Task 6 边界仍开放。
 [SEMI/ANTI 外部统计](gporca_alignment_a5_4_outer_semi_statistics.md)已覆盖左右保留侧，直接复用完整原生 Join 域覆盖及空匹配侧语义；16 个控制组合验证实际双孩子 CostContext 的 current/baseline，定向与相邻共 206 项通过、0 跳过（计数重叠）。不套用 INNER 后置 Filter，不新增 SQL 准入或物理执行证明。LEFT/RIGHT/OUTER/MARK/SINGLE 外部条件及其余 Task 6 边界仍开放。
+[Outer/MARK/SINGLE 外部统计](gporca_alignment_a5_4_outer_preserved_statistics.md)已接入其完整原生 Join 服务，40 组合验证深度、双侧空输入、NULL 扩展、输出类型及 CostContext 统计对；定向 4 项、相邻 207 项通过、0 跳过（计数重叠）。普通比较 Join 的十种类型现有统计服务，额外表达式/duplicate-elimination 特殊形态继续拒绝；原生保守估计不冒充精细参数选择率或新增 SQL 准入。Task 6 其余形态与生命周期边界继续审计。
+
 参考 `CStatsContext` 的统计对传播，以及 `FScheduleCTEOptimization` 与 `PrppCTEProducer` 的要求映射、重优化及等待流程。
 
 - [ ] 接入实际相关输入的 current/baseline 原生派生服务，验证深度、绑定、参数和发生身份，不以 canonical group 统计代替必要输入。
