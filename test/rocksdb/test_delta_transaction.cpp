@@ -16,7 +16,8 @@ using namespace duckdb::rocks_storage::test_support;
 TEST_CASE("Pending Base sources feed original reads mutations maintenance and snapshot retirement",
           "[rocks_pending_source]") {
 	using namespace domain_detail;
-	bool rewrite = false, drop = false;
+	bool rewrite = false, drop = false, flush = false;
+	bool conflict = false, tight_page = false, split_pages = false;
 	uint32_t damage = 0;
 	SECTION("column fold retains original row locations") {
 	}
@@ -25,6 +26,20 @@ TEST_CASE("Pending Base sources feed original reads mutations maintenance and sn
 	}
 	SECTION("DROP preserves the old pending snapshot") {
 		drop = true;
+	}
+	SECTION("Base flush preserves RG positions Delta and bitmap") {
+		flush = true;
+	}
+	SECTION("Base flush aggregates multiple committed page sets in the same RG") {
+		flush = true;
+		split_pages = true;
+	}
+	SECTION("Base flush rejects a concurrent update through the original fence") {
+		flush = true;
+		conflict = true;
+	}
+	SECTION("pending page headers count inside the original page limit") {
+		tight_page = true;
 	}
 	SECTION("a missing pending page fails closed") {
 		damage = 1;
@@ -38,24 +53,42 @@ TEST_CASE("Pending Base sources feed original reads mutations maintenance and sn
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
-	const auto root = TestCreatePath(damage    ? "pending-source-damaged-" + std::to_string(damage)
-	                                 : drop    ? "pending-source-drop"
-	                                 : rewrite ? "pending-source-rewrite"
-	                                           : "pending-source-fold");
+	const auto root = TestCreatePath(damage        ? "pending-source-damaged-" + std::to_string(damage)
+	                                 : conflict    ? "pending-source-flush-conflict"
+	                                 : split_pages ? "pending-source-flush-split"
+	                                 : tight_page  ? "pending-source-page-cap"
+	                                 : flush       ? "pending-source-flush"
+	                                 : drop        ? "pending-source-drop"
+	                                 : rewrite     ? "pending-source-rewrite"
+	                                               : "pending-source-fold");
 	TableId table;
 	ObjectId object;
 	BaseFileRef original;
+	vector<BaseFileRef> originals;
+	vector<ObjectId> pending_objects;
 	{
-		StorageDomain domain(fs, manager, root, 1);
+		StorageOptions options;
+		if (tight_page) {
+			options.base.max_page_bytes = 81;
+		}
+		StorageDomain domain(fs, manager, root, 1, options);
 		table = Seed(domain);
 		auto insert = domain.Begin();
 		insert->BeginStatement();
 		DataChunk data;
-		Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		Rows(data, manager.GetBufferAllocator(),
+		     split_pages ? std::initializer_list<std::pair<int64_t, std::optional<int64_t>>> {{1, 10}}
+		                 : std::initializer_list<std::pair<int64_t, std::optional<int64_t>>> {{1, 10}, {2, 20}});
 		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		if (split_pages) {
+			DataChunk second;
+			Rows(second, manager.GetBufferAllocator(), {{2, 20}});
+			insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+		}
 		insert->FinishStatement();
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
-		original = domain.CaptureSnapshot()->BaseFiles(table, 1, 1)[0];
+		originals = domain.CaptureSnapshot()->BaseFiles(table, 1, 1);
+		original = originals[0];
 		auto ids = domain.Begin();
 		ids->BeginStatement();
 		object = ids->AllocateObjectId();
@@ -65,107 +98,202 @@ TEST_CASE("Pending Base sources feed original reads mutations maintenance and sn
 		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
 		auto entries =
 		    DecodeManifest(core->GetRequired(migration::ForegroundReadOptions(), ManifestKey(1, table, 1, 1)));
-		REQUIRE(entries.size() == 1);
-		PendingBaseRef pending {1, table, object, original.schema_version};
+		REQUIRE(entries.size() == (split_pages ? 2 : 1));
+		SnapshotCore source(core);
+		const auto group = source.RowGroup(table, 1, 1);
 		DataChunk data;
 		Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
 		Reservation buffer(manager, 0), metadata(manager, 0);
 		PreparedWriteBatch batch(buffer, metadata, 0, 65536, 65536);
-		for (idx_t column = 0; column < data.ColumnCount(); ++column) {
-			auto encoded =
-			    EncodeColumnPage(data.data[column], 0, data.size(), manager.GetBufferAllocator(), 65536, false);
-			string page(64 + encoded.decoded_length, '\0');
-			WriteOriginalColumnPage(std::span<char>(page.data(), page.size()), damage == 3 && column == 1 ? 2 : 1,
-			                        uint32_t(column), 0, encoded);
-			pending.pages.push_back({uint32_t(column + 1), uint32_t(column), 0, page.size()});
-			if (damage == 2 && column == 1) {
-				page.pop_back();
+		for (auto &entry : entries) {
+			const auto id = pending_objects.empty() ? object : core->Allocate(false);
+			pending_objects.push_back(id);
+			PendingBaseRef pending {1, table, id, original.schema_version};
+			const auto first = std::find_if(group.pages.begin(), group.pages.end(), [&](const StoragePageEntry &page) {
+				return page.column_id == 0 && page.first_row_ordinal == entry.scope.first_row;
+			});
+			REQUIRE(first != group.pages.end());
+			for (idx_t column = 0; column < data.ColumnCount(); ++column) {
+				auto encoded = EncodeColumnPage(data.data[column], entry.scope.first_row, entry.scope.row_count,
+				                                manager.GetBufferAllocator(), 65536, false);
+				string page(64 + encoded.decoded_length, '\0');
+				WriteOriginalColumnPage(std::span<char>(page.data(), page.size()), damage == 3 && column == 1 ? 2 : 1,
+				                        uint32_t(column), first->page_ordinal, encoded);
+				pending.pages.push_back({uint32_t(column + 1), uint32_t(column), first->page_ordinal, page.size()});
+				if (damage == 2 && column == 1) {
+					page.pop_back();
+				}
+				if (damage != 1 || column != 1) {
+					batch.PutPayloadRecord(PendingBaseKey(1, table, 1, 1, id, uint32_t(column + 1)), page);
+				}
 			}
-			if (damage != 1 || column != 1) {
-				batch.PutPayloadRecord(PendingBaseKey(1, table, 1, 1, object, uint32_t(column + 1)), page);
-			}
+			entry.reference = {};
+			entry.pending = std::move(pending);
 		}
-		entries[0].reference = {};
-		entries[0].pending = std::move(pending);
 		batch.PutRecord(ManifestKey(1, table, 1, 1), EncodeManifest(entries));
-		batch.DeleteRecord(BaseReferenceKey(1, original.object_id));
+		for (const auto &file : originals) {
+			batch.DeleteRecord(BaseReferenceKey(1, file.object_id));
+		}
 		batch.Freeze();
 		Check(core->Write(batch));
 	}
 	// The fixture installs a real pending source; no filesystem fallback can satisfy the reads.
-	fs.RemoveFile(fs.JoinPath(root, original.relative_locator));
-	StorageDomain domain(fs, manager, root, 1);
-	auto old = domain.CaptureSnapshot();
-	REQUIRE(old->BaseFiles(table, 1, 1).empty());
-	if (damage) {
-		const std::array<uint32_t, 1> primary {1};
-		auto valid = old->Read(table, 1, 1, 0, 2, primary);
-		REQUIRE(valid.data.GetValue(0, 1).GetValue<int64_t>() == 2);
-		REQUIRE_THROWS(old->Read(table, 1, 1, 0, 2, BOTH));
-		REQUIRE(valid.data.GetValue(0, 1).GetValue<int64_t>() == 2);
-		return;
+	for (const auto &file : originals) {
+		fs.RemoveFile(fs.JoinPath(root, file.relative_locator));
 	}
-	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 20);
-	Vector probes(LogicalType::BIGINT);
 	{
-		auto writer = FlatVector::Writer<int64_t>(probes, 3);
-		for (auto value : {2, 1, 2}) {
-			writer.WriteValue(value);
+		StorageDomain domain(fs, manager, root, 1);
+		auto old = domain.CaptureSnapshot();
+		REQUIRE(old->BaseFiles(table, 1, 1).empty());
+		if (damage) {
+			const std::array<uint32_t, 1> primary {1};
+			auto valid = old->Read(table, 1, 1, 0, 2, primary);
+			REQUIRE(valid.data.GetValue(0, 1).GetValue<int64_t>() == 2);
+			REQUIRE_THROWS(old->Read(table, 1, 1, 0, 2, BOTH));
+			REQUIRE(valid.data.GetValue(0, 1).GetValue<int64_t>() == 2);
+			return;
+		}
+		REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 20);
+		if (tight_page) {
+			return;
+		}
+		Vector probes(LogicalType::BIGINT);
+		{
+			auto writer = FlatVector::Writer<int64_t>(probes, 3);
+			for (auto value : {2, 1, 2}) {
+				writer.WriteValue(value);
+			}
+		}
+		{
+			auto found = old->LookupColumns(table, 1, probes, VALUE_ONLY);
+			REQUIRE(found.positions == vector<idx_t> {0, 1, 2});
+			REQUIRE(found.batch.GetValue(1, 0).GetValue<int64_t>() == 20);
+			REQUIRE(found.batch.GetValue(1, 1).GetValue<int64_t>() == 10);
+			REQUIRE(found.batch.GetValue(1, 2).GetValue<int64_t>() == 20);
+		}
+		{
+			ScanReadPlan plan;
+			plan.output_columns = {2};
+			plan.early_columns = {1};
+			plan.batch_rows = 1;
+			auto cursor = old->OpenColumnScan(table, 1, plan);
+			auto candidates = cursor->NextCandidates();
+			REQUIRE(candidates);
+			const std::array<uint32_t, 1> selected {0};
+			auto data = cursor->ReadSelected(candidates->token, selected);
+			REQUIRE(data.data.GetValue(0, 0).GetValue<int64_t>() == 10);
+		}
+		auto update = domain.Begin();
+		const auto first = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		const auto second = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		update->BeginStatement();
+		DataChunk values;
+		values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(values.data[0], 1).WriteValue(99);
+		update->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&first, 1});
+		update->FinishStatement();
+		if (rewrite || drop || flush) {
+			update->BeginStatement();
+			DataChunk empty;
+			update->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+			update->FinishStatement();
+		}
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+		REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+		if (flush) {
+			std::array<CompactionOptions, 4> rejected;
+			rejected[0].max_input_bytes = 1;
+			rejected[1].max_write_batch_bytes = 64;
+			rejected[2].max_workspace_bytes = 65536;
+			std::stop_source cancelled;
+			cancelled.request_stop();
+			rejected[3].stop_token = cancelled.get_token();
+			for (const auto &limits : rejected) {
+				auto failed = domain.Begin();
+				failed->BeginStatement();
+				REQUIRE_THROWS(failed->StageBaseFlush(table, 1, 1, limits));
+				failed->Rollback();
+				REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+			}
+		}
+		auto maintenance = domain.Begin();
+		maintenance->BeginStatement();
+		if (drop) {
+			maintenance->DropTable(table);
+		} else if (flush) {
+			const auto stats = maintenance->StageBaseFlush(table, 1, 1);
+			REQUIRE(stats.pending_sources == (split_pages ? 2 : 1));
+			REQUIRE(stats.rows == 2);
+		} else {
+			const auto stats = maintenance->StageCompaction(
+			    table, 1, 1, CompactionOptions {rewrite ? CompactionMode::kRewriteRows : CompactionMode::kAutomatic});
+			REQUIRE(stats.column_folds == (rewrite ? 0 : 1));
+			REQUIRE(stats.row_rewrites == (rewrite ? 1 : 0));
+		}
+		maintenance->FinishStatement();
+		if (flush) {
+			REQUIRE(maintenance->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+			REQUIRE(maintenance->Read(table, 1, 1, 0, 2, BOTH).data.size() == 1);
+			const auto file = maintenance->BaseFiles(table, 1, 1).at(0);
+			BaseSegmentReader raw(fs, manager, root, file, {1, 2},
+			                      {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}});
+			DataChunk original_values;
+			raw.ReadRange(0, 2, original_values);
+			REQUIRE(original_values.GetValue(1, 0).GetValue<int64_t>() == 10);
+			REQUIRE(original_values.GetValue(1, 1).GetValue<int64_t>() == 20);
+			StorageSnapshot view(*maintenance);
+			StatsOptions stats_options;
+			stats_options.collect_delta_layout = true;
+			stats_options.collect_visible_rows = true;
+			const auto stats = view.GetStats(table, 1, stats_options);
+			REQUIRE(stats.delta_layout);
+			REQUIRE(stats.delta_layout->chunks.size() == 1);
+			REQUIRE(stats.visible_row_count == 1);
+		}
+		if (conflict) {
+			const auto unpublished = maintenance->BaseFiles(table, 1, 1).at(0);
+			auto prepared = maintenance->PrepareCommit();
+			auto changed = domain.Begin();
+			changed->BeginStatement();
+			FlatVector::Writer<int64_t>(values.data[0], 1).WriteValue(777);
+			changed->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&first, 1});
+			changed->FinishStatement();
+			REQUIRE(Commit(*changed).state == CommitState::COMMITTED);
+			REQUIRE(maintenance->Commit(*prepared).state == CommitState::REJECTED);
+			maintenance->Rollback();
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, unpublished.relative_locator)));
+			REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+			REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+			        777);
+			return;
+		}
+		REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+		REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		if (!drop) {
+			auto current = domain.CaptureSnapshot();
+			const auto group = current->RowGroups(table, 1)[0];
+			REQUIRE(current->Read(table, 1, group, 0, rewrite ? 1 : 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() ==
+			        99);
+			if (flush) {
+				REQUIRE(group == 1);
+				REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == first.location);
+				REQUIRE(current->RowGroup(table, 1, 1).sealed);
+				REQUIRE(current->TabletHead(table, 1).active_group_id == 0);
+				auto repeated = domain.Begin();
+				repeated->BeginStatement();
+				REQUIRE(repeated->StageBaseFlush(table, 1, 1).pending_sources == 0);
+				repeated->FinishStatement();
+				REQUIRE_FALSE(repeated->HasWrites());
+				repeated->Rollback();
+			}
 		}
 	}
-	{
-		auto found = old->LookupColumns(table, 1, probes, VALUE_ONLY);
-		REQUIRE(found.positions == vector<idx_t> {0, 1, 2});
-		REQUIRE(found.batch.GetValue(1, 0).GetValue<int64_t>() == 20);
-		REQUIRE(found.batch.GetValue(1, 1).GetValue<int64_t>() == 10);
-		REQUIRE(found.batch.GetValue(1, 2).GetValue<int64_t>() == 20);
-	}
-	{
-		ScanReadPlan plan;
-		plan.output_columns = {2};
-		plan.early_columns = {1};
-		plan.batch_rows = 1;
-		auto cursor = old->OpenColumnScan(table, 1, plan);
-		auto candidates = cursor->NextCandidates();
-		REQUIRE(candidates);
-		const std::array<uint32_t, 1> selected {0};
-		auto data = cursor->ReadSelected(candidates->token, selected);
-		REQUIRE(data.data.GetValue(0, 0).GetValue<int64_t>() == 10);
-	}
-	auto update = domain.Begin();
-	const auto first = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
-	const auto second = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
-	update->BeginStatement();
-	DataChunk values;
-	values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
-	FlatVector::Writer<int64_t>(values.data[0], 1).WriteValue(99);
-	update->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&first, 1});
-	update->FinishStatement();
-	if (rewrite || drop) {
-		update->BeginStatement();
-		DataChunk empty;
-		update->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
-		update->FinishStatement();
-	}
-	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
-	REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
-	auto maintenance = domain.Begin();
-	maintenance->BeginStatement();
-	if (drop) {
-		maintenance->DropTable(table);
-	} else {
-		const auto stats = maintenance->StageCompaction(
-		    table, 1, 1, CompactionOptions {rewrite ? CompactionMode::kRewriteRows : CompactionMode::kAutomatic});
-		REQUIRE(stats.column_folds == (rewrite ? 0 : 1));
-		REQUIRE(stats.row_rewrites == (rewrite ? 1 : 0));
-	}
-	maintenance->FinishStatement();
-	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
-	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
-	if (!drop) {
-		auto current = domain.CaptureSnapshot();
-		const auto group = current->RowGroups(table, 1)[0];
-		REQUIRE(current->Read(table, 1, group, 0, rewrite ? 1 : 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	if (flush) {
+		DomainCore core(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		for (auto id : pending_objects) {
+			REQUIRE_FALSE(core.Get(migration::ForegroundReadOptions(), PendingBaseKey(1, table, 1, 1, id, 1)));
+			REQUIRE_FALSE(core.Get(migration::ForegroundReadOptions(), PendingBaseKey(1, table, 1, 1, id, 2)));
+		}
 	}
 }
 

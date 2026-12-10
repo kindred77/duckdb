@@ -261,6 +261,13 @@ struct PreparedCommitMetrics {
 	idx_t reserved_bytes;
 };
 
+struct BaseFlushStats {
+	idx_t pending_sources = 0;
+	uint64_t rows = 0;
+	uint64_t input_bytes = 0;
+	uint64_t output_bytes = 0;
+};
+
 class StorageSnapshot {
 public:
 	explicit StorageSnapshot(StorageDomain &domain);
@@ -333,6 +340,8 @@ public:
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {});
 	CompactionStats StageCompaction(TableId table, TabletId tablet, RowGroupId row_group,
 	                                const CompactionOptions &options = {});
+	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, RowGroupId row_group,
+	                              const CompactionOptions &options = {});
 	void FinishStatement();
 	void AbortStatement();
 	bool HasWrites() const;
