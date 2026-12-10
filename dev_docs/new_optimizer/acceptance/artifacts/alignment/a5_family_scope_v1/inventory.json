@@ -1,0 +1,300 @@
+{
+  "kind": "Source-bound static inventory; no runtime admission or acceptance claim",
+  "source_commit": "d77c3b55a16a9d362e7e6505f0663212e62f5356",
+  "native_dispatch_cases": [
+    "LOGICAL_GET",
+    "LOGICAL_PROJECTION",
+    "LOGICAL_EMPTY_RESULT",
+    "LOGICAL_FILTER",
+    "LOGICAL_AGGREGATE_AND_GROUP_BY",
+    "LOGICAL_WINDOW",
+    "LOGICAL_UNNEST",
+    "LOGICAL_LIMIT",
+    "LOGICAL_SAMPLE",
+    "LOGICAL_ORDER_BY",
+    "LOGICAL_TOP_N",
+    "LOGICAL_TOP_KEY_FILTER",
+    "LOGICAL_COPY_TO_FILE",
+    "LOGICAL_DUMMY_SCAN",
+    "LOGICAL_ANY_JOIN",
+    "LOGICAL_ASOF_JOIN",
+    "LOGICAL_DELIM_JOIN",
+    "LOGICAL_COMPARISON_JOIN",
+    "LOGICAL_CROSS_PRODUCT",
+    "LOGICAL_POSITIONAL_JOIN",
+    "LOGICAL_UNION",
+    "LOGICAL_EXCEPT",
+    "LOGICAL_INTERSECT",
+    "LOGICAL_INSERT",
+    "LOGICAL_DELETE",
+    "LOGICAL_CHUNK_GET",
+    "LOGICAL_DELIM_GET",
+    "LOGICAL_EXPRESSION_GET",
+    "LOGICAL_UPDATE",
+    "LOGICAL_MERGE_INTO",
+    "LOGICAL_TRIGGER",
+    "LOGICAL_CREATE_TABLE",
+    "LOGICAL_CREATE_INDEX",
+    "LOGICAL_CREATE_SECRET",
+    "LOGICAL_EXPLAIN",
+    "LOGICAL_DISTINCT",
+    "LOGICAL_PREPARE",
+    "LOGICAL_CREATE_VIEW",
+    "LOGICAL_CREATE_SEQUENCE",
+    "LOGICAL_CREATE_SCHEMA",
+    "LOGICAL_CREATE_MACRO",
+    "LOGICAL_CREATE_TYPE",
+    "LOGICAL_CREATE_TRIGGER",
+    "LOGICAL_PRAGMA",
+    "LOGICAL_VACUUM",
+    "LOGICAL_TRANSACTION",
+    "LOGICAL_ALTER",
+    "LOGICAL_DROP",
+    "LOGICAL_LOAD",
+    "LOGICAL_ATTACH",
+    "LOGICAL_DETACH",
+    "LOGICAL_CONNECT",
+    "LOGICAL_DISCONNECT",
+    "LOGICAL_EXTERNAL_RESOURCE",
+    "LOGICAL_RECURSIVE_CTE",
+    "LOGICAL_MATERIALIZED_CTE",
+    "LOGICAL_CTE_REF",
+    "LOGICAL_EXPORT",
+    "LOGICAL_SET",
+    "LOGICAL_RESET",
+    "LOGICAL_PIVOT",
+    "LOGICAL_COPY_DATABASE",
+    "LOGICAL_SECURE_VIEW",
+    "LOGICAL_UPDATE_EXTENSIONS",
+    "LOGICAL_EXTENSION_OPERATOR",
+    "LOGICAL_JOIN",
+    "LOGICAL_DEPENDENT_JOIN",
+    "LOGICAL_INVALID"
+  ],
+  "native_plan_files": [
+    "src/execution/physical_plan/plan_aggregate.cpp",
+    "src/execution/physical_plan/plan_alter.cpp",
+    "src/execution/physical_plan/plan_any_join.cpp",
+    "src/execution/physical_plan/plan_asof_join.cpp",
+    "src/execution/physical_plan/plan_attach.cpp",
+    "src/execution/physical_plan/plan_column_data_get.cpp",
+    "src/execution/physical_plan/plan_comparison_join.cpp",
+    "src/execution/physical_plan/plan_connect.cpp",
+    "src/execution/physical_plan/plan_copy_database.cpp",
+    "src/execution/physical_plan/plan_copy_to_file.cpp",
+    "src/execution/physical_plan/plan_create.cpp",
+    "src/execution/physical_plan/plan_create_index.cpp",
+    "src/execution/physical_plan/plan_create_secret.cpp",
+    "src/execution/physical_plan/plan_create_table.cpp",
+    "src/execution/physical_plan/plan_cross_product.cpp",
+    "src/execution/physical_plan/plan_cte.cpp",
+    "src/execution/physical_plan/plan_delete.cpp",
+    "src/execution/physical_plan/plan_delim_get.cpp",
+    "src/execution/physical_plan/plan_delim_join.cpp",
+    "src/execution/physical_plan/plan_detach.cpp",
+    "src/execution/physical_plan/plan_disconnect.cpp",
+    "src/execution/physical_plan/plan_distinct.cpp",
+    "src/execution/physical_plan/plan_drop.cpp",
+    "src/execution/physical_plan/plan_dummy_scan.cpp",
+    "src/execution/physical_plan/plan_empty_result.cpp",
+    "src/execution/physical_plan/plan_explain.cpp",
+    "src/execution/physical_plan/plan_export.cpp",
+    "src/execution/physical_plan/plan_expression_get.cpp",
+    "src/execution/physical_plan/plan_external_resource.cpp",
+    "src/execution/physical_plan/plan_filter.cpp",
+    "src/execution/physical_plan/plan_get.cpp",
+    "src/execution/physical_plan/plan_insert.cpp",
+    "src/execution/physical_plan/plan_limit.cpp",
+    "src/execution/physical_plan/plan_load.cpp",
+    "src/execution/physical_plan/plan_merge_into.cpp",
+    "src/execution/physical_plan/plan_order.cpp",
+    "src/execution/physical_plan/plan_pivot.cpp",
+    "src/execution/physical_plan/plan_positional_join.cpp",
+    "src/execution/physical_plan/plan_pragma.cpp",
+    "src/execution/physical_plan/plan_prepare.cpp",
+    "src/execution/physical_plan/plan_projection.cpp",
+    "src/execution/physical_plan/plan_recursive_cte.cpp",
+    "src/execution/physical_plan/plan_reset.cpp",
+    "src/execution/physical_plan/plan_sample.cpp",
+    "src/execution/physical_plan/plan_secure_view.cpp",
+    "src/execution/physical_plan/plan_set.cpp",
+    "src/execution/physical_plan/plan_set_operation.cpp",
+    "src/execution/physical_plan/plan_top_key_filter.cpp",
+    "src/execution/physical_plan/plan_top_n.cpp",
+    "src/execution/physical_plan/plan_transaction.cpp",
+    "src/execution/physical_plan/plan_unnest.cpp",
+    "src/execution/physical_plan/plan_update.cpp",
+    "src/execution/physical_plan/plan_update_extensions.cpp",
+    "src/execution/physical_plan/plan_vacuum.cpp",
+    "src/execution/physical_plan/plan_window.cpp"
+  ],
+  "direct_factories": {
+    "LOGICAL_MATERIALIZED_CTE": [
+      "MATERIALIZED_CTE"
+    ],
+    "LOGICAL_CTE_REF": [
+      "COLUMN_DATA_SCAN"
+    ],
+    "LOGICAL_GET": [
+      "TABLE_SCAN"
+    ],
+    "LOGICAL_DUMMY_SCAN": [
+      "DUMMY_SCAN"
+    ],
+    "LOGICAL_FILTER": [
+      "FILTER"
+    ],
+    "LOGICAL_PROJECTION": [
+      "PROJECTION"
+    ],
+    "LOGICAL_SAMPLE": [
+      "SAMPLE_SCAN",
+      "SAMPLE"
+    ],
+    "LOGICAL_WINDOW": [
+      "WINDOW"
+    ],
+    "LOGICAL_COMPARISON_JOIN": [
+      "HASH_JOIN",
+      "NESTED_LOOP_JOIN"
+    ],
+    "LOGICAL_AGGREGATE_AND_GROUP_BY": [
+      "HASH_AGGREGATE",
+      "UNGROUPED_AGGREGATE",
+      "PERFECT_HASH_AGGREGATE",
+      "PARTITIONED_AGGREGATE"
+    ],
+    "LOGICAL_ORDER_BY": [
+      "ORDER"
+    ],
+    "LOGICAL_TOP_KEY_FILTER": [
+      "TOP_KEY_FILTER"
+    ],
+    "LOGICAL_TOP_N": [
+      "TOP_N"
+    ],
+    "LOGICAL_CROSS_PRODUCT": [
+      "CROSS_PRODUCT"
+    ],
+    "LOGICAL_EMPTY_RESULT": [
+      "EMPTY_RESULT"
+    ],
+    "LOGICAL_UNNEST": [
+      "UNNEST"
+    ],
+    "LOGICAL_UNION": [
+      "UNION_ALL",
+      "UNION_DISTINCT"
+    ],
+    "LOGICAL_EXCEPT": [
+      "EXCEPT_ALL",
+      "EXCEPT_DISTINCT"
+    ],
+    "LOGICAL_INTERSECT": [
+      "INTERSECT_ALL",
+      "INTERSECT_DISTINCT"
+    ],
+    "LOGICAL_LIMIT": [
+      "STREAMING_LIMIT"
+    ]
+  },
+  "implementation_enum": [
+    "TABLE_SCAN",
+    "DUMMY_SCAN",
+    "FILTER",
+    "PROJECTION",
+    "HASH_JOIN",
+    "NESTED_LOOP_JOIN",
+    "HASH_AGGREGATE",
+    "PERFECT_HASH_AGGREGATE",
+    "PARTITIONED_AGGREGATE",
+    "UNGROUPED_AGGREGATE",
+    "ORDER",
+    "EXPLAIN",
+    "PREPARE",
+    "COLUMN_DATA_SCAN",
+    "STREAMING_LIMIT",
+    "TOP_N",
+    "CROSS_PRODUCT",
+    "EMPTY_RESULT",
+    "UNNEST",
+    "UNION_ALL",
+    "UNION_DISTINCT",
+    "EXCEPT_ALL",
+    "EXCEPT_DISTINCT",
+    "INTERSECT_ALL",
+    "INTERSECT_DISTINCT",
+    "WINDOW",
+    "SAMPLE",
+    "SAMPLE_SCAN",
+    "TOP_KEY_FILTER",
+    "MATERIALIZED_CTE"
+  ],
+  "registration_entrypoints": [
+    "RegisterNativeRowNumberRules",
+    "RegisterNativeAggregateRules",
+    "RegisterNativeSetOperationRules",
+    "RegisterNativeJoinRules",
+    "RegisterNativeTopNRules",
+    "RegisterNativeScanRules",
+    "RegisterNativeFilterRules",
+    "RegisterNativeCompressionRules",
+    "RegisterNativePartitionedExecutionRules"
+  ],
+  "counts": {
+    "native_dispatch_cases": 68,
+    "native_plan_files": 55,
+    "direct_factory_types": 20,
+    "direct_implementations": 28,
+    "implementation_enum": 30,
+    "registration_entrypoints": 9
+  },
+  "interpretation": [
+    "Factory registration does not prove full SQL/trait/algorithm/entry coverage",
+    "EXPLAIN/PREPARE are statement wrappers, not direct factories",
+    "Native explicit rejection/mandatory lowering cases must be classified separately",
+    "The build and merged-source runtime gates remain live and pending"
+  ],
+  "sources": [
+    {
+      "path": "src/execution/physical_plan_generator.cpp",
+      "sha256": "b6aa0c27b8ae2f82b9aca255948c26ea727a9b5c5bcdb7ace657376cda97dc96"
+    },
+    {
+      "path": "src/include/duckdb/execution/native_physical_plan_builder.hpp",
+      "sha256": "51ea492257e4a495a162dd24d1cdfbc8aad61c27779662f1b81f47922ec1ce8e"
+    },
+    {
+      "path": "src/optimizer/cbo/physical_candidate.cpp",
+      "sha256": "725953ea28ae244fc93dfa599c8a0139ae32ab03b5c67453a756cda64d475fd0"
+    },
+    {
+      "path": "src/optimizer/cbo/native_operator_view.cpp",
+      "sha256": "88d737dffca6761d752681a98c69e0a4e52070e833eb7d797970e54251e5614c"
+    },
+    {
+      "path": "src/optimizer/cbo/cost_based_optimizer.cpp",
+      "sha256": "0628cd1723f0fe0812a4ff12093345555e9de5d8ab4e833eba6cd8c95701a712"
+    },
+    {
+      "path": "src/optimizer/cbo/native_rule_adapter.cpp",
+      "sha256": "4cba750ff39d745d8d207260b2ec0a34d4dde725fd4c078644f5133dbc7d56f0"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_distinct.cpp",
+      "sha256": "1d2af13bd10f314b9f59c591d6215805fcac29151bab1c9a5c49c851209191c9"
+    },
+    {
+      "path": "src/main/client_context.cpp",
+      "sha256": "f1bad613672b1c2d04b67de95fbab2fef3673e4babde97c64d55a8ba5f7e2cf8"
+    },
+    {
+      "path": "src/optimizer/optimizer.cpp",
+      "sha256": "c9a37a678de6e60f76ac8675a7165939d9163a280fc8b33e05fdf040658fc5cd"
+    },
+    {
+      "path": "src/planner/planner.cpp",
+      "sha256": "2ae240f2d36f291cf61cf08a2e3474dbdc51ab42d13bfdea4e7acb377f952506"
+    }
+  ]
+}
