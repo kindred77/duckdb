@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> [COUNT 统计规范化/状态共享](gporca_alignment_a5_count_statistics.md)已验证，完整 CBO 654/654、0 跳过；递归统计回调预算/取消粒度待补针对性验证。原 AVG 盈利性和 DISTINCT 计划门继续开放；完整 Task 8/A6 未关闭。
+> [递归统计表达式 checkpoint](gporca_alignment_a5_count_statistics_bounds.md)已按实际 RED→GREEN 验证，完整 CBO 655/655、0 跳过。下一项未使用聚合状态清理；原 AVG/DISTINCT 计划门及完整 Task 8/A6 继续开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -206,7 +206,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
-[COUNT 统计规范化/状态共享](gporca_alignment_a5_count_statistics.md)已复用原生回调接入独立统计传播规则；真实固定物理图确认单状态、重复执行和完整输出，44 定向/相邻与完整 CBO 654/654 通过。原生 metadata-only 回调结果不发布逻辑候选，旧溢出断言保持不变。下一步先补复杂表达式递归回调的预算/取消粒度门，再推进未使用状态清理及其余函数/类型/上下文；不以三个局部额度用例关闭全部预算路径。
+[递归统计表达式 checkpoint](gporca_alignment_a5_count_statistics_bounds.md)已补齐：实际 COALESCE 512 子表达式在局部额度 128 下从错误完成/插入候选改为原子停止，同预算重试、真实第 100 个 checkpoint 中断/恢复及默认原生统计 14 项通过。最新完整 CBO 655/655；本门不代表所有内建回调自身计算均已获得硬额度，完整资源/规则边界审计仍保留。下一项为未使用聚合状态清理。
+
+[COUNT 统计规范化/状态共享](gporca_alignment_a5_count_statistics.md)已复用原生回调接入独立统计传播规则；真实固定物理图确认单状态、重复执行和完整输出，44 定向/相邻与完整 CBO 654/654 通过。原生 metadata-only 回调结果不发布逻辑候选，旧溢出断言保持不变。递归表达式粒度已由上述后续切片补验证；继续未使用状态清理及其余函数/类型/上下文，不以三个局部额度用例关闭全部预算路径。
 
 [AVG+SUM 实际成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)确认共享候选已进入真实定价并通过固定图执行，当前模型以 45.01953125 对 61.033203125 选择原始方案；未改系数或强选赢家。该成本审计纪元完整 CBO 649/649。盈利性计划断言继续开放，后续按 COUNT 统计准备及真实成本/资源校准推进。
 

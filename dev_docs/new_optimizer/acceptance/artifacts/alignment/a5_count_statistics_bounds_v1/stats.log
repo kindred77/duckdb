@@ -1,0 +1,5 @@
+config: test_flags=--max-threads 2, patterns=['test/sql/optimizer/statistics/distinct_on_stats_propagation.test,test/sql/optimizer/statistics/list_aggregate_stats_propagation.test,test/sql/optimizer/statistics/list_length_stats_functions.test,test/sql/optimizer/statistics/list_length_stats_propagation.test,test/sql/optimizer/statistics/timestamp_to_time_ns_stats.test,test/sql/optimizer/statistics/unnest_element_stats_propagation.test,test/optimizer/cte_statistics_propagation.test,test/optimizer/constant_folding.test,test/optimizer/constant_argument_errors.test,test/optimizer/constant_argument_errors_case.test,test/optimizer/constant_argument_errors_like_regex.test,test/optimizer/case_to_filter_aggregate_statistics.test,test/optimizer/correlated_aggregate_recovery_statistics.test,test/optimizer/pushdown/pushdown_after_statistics.test'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 2s
+ran tests: 14 passed, 0 skipped in 2s
