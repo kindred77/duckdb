@@ -1,0 +1,59 @@
+{
+  "date": "2026-12-10",
+  "status": "Source audit only; planning archive and analyzed column statistics not migrated",
+  "base_head": "dfdf22a62e01c071fc1d1086f8e2ed8c822cdc59",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "original_sources": {
+    "optimizer/libgpopt/include/gpopt/metadata/CPlanningFacts.h": {
+      "git_blob_sha256": "0dd498cc379f426df9a1fe9519d69dc9c9f1d9586ae2956a29d30d9633402ac1",
+      "normalized_working_tree_matches": true
+    },
+    "optimizer/libgpopt/src/metadata/CPlanningFacts.cpp": {
+      "git_blob_sha256": "7a25c384416e98d2ec249638587991bb92d17d5eb562921461f1c2d1450dfde5",
+      "normalized_working_tree_matches": true
+    },
+    "translator_duckdb/src/RocksCatalogSession.cpp": {
+      "git_blob_sha256": "0b567ff72b3a2f24e3b3d5aa6dad2b6f9b519d38a5964e3dcb6afe47dd0fde8a",
+      "normalized_working_tree_matches": true
+    },
+    "storage/src/column_statistics.h": {
+      "git_blob_sha256": "46bbe81b32104817130ec777e6ace486b8f400e715d093d62ce9561a01259d38",
+      "normalized_working_tree_matches": true
+    },
+    "storage/src/column_statistics.cpp": {
+      "git_blob_sha256": "969b10cf232d56c154bce85d1ca7c7ff61e9bb002a6f2609c9ea57af84270b65",
+      "normalized_working_tree_matches": true
+    },
+    "storage/src/column_page_tablet.cpp": {
+      "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+      "normalized_working_tree_matches": true
+    },
+    "storage/include/yihudb/rocks_storage/column_page_tablet.h": {
+      "git_blob_sha256": "e60ccfcea623f9039efb51ec91ade0d51891ef50fd601594d198874e36d5300f",
+      "normalized_working_tree_matches": true
+    }
+  },
+  "current_source_sha256": {
+    "extension/rocksdb/execution/rocks_scan_work.cpp": "1d35055948473b4294fb60df5745364b9990cd4d1939a77f1cbed343b4bf4a42",
+    "extension/rocksdb/execution/rocks_scan.cpp": "d8b11778c37420a6cf5a38ee75e5908baa7613e5a7e9912667bf6f9cacb412a1",
+    "extension/rocksdb/catalog/rocks_catalog.cpp": "61c9bba121fc988e996c37870d5cab67bb09632875845e7e95dea4dead96eb86",
+    "extension/rocksdb/include/duckdb/rocksdb/tablet_statistics.hpp": "2810ecfc0583fa5bbb700e1376429e0db4a4fe3547adbc0785565afc6cdc5cc6",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "560631403ba82b798dee8767e629dd49ebf93aef7f28ca0ae741e5029d9a9982",
+    "src/include/duckdb/function/table_scan_work.hpp": "eba8d447b63e1893513077597a728933bfa67d2f11cbb25b0223b77ed90c07b8",
+    "src/include/duckdb/function/table_function.hpp": "1aa4cfcf171391366102a1156a7abef77950035342a881e4557b161b1541a333",
+    "src/optimizer/cbo/native_operator_view.cpp": "4f6afb859372a451e79757b0f2837fd65382d25116180123203788f7a1f90873"
+  },
+  "findings": [
+    {
+      "original": "CPlanningFacts Live/Capture/Archive, bounded SRecords, explicit unavailable facts, fail-closed missing archive key, source identity and dependencies validation",
+      "current": "ScanWorkState local capture and shared_ptr TableScanPlan only; no equivalent source-fact archive load/export/replay path",
+      "status": "open"
+    },
+    {
+      "original": "Tablet::Analyze, GetColumnStatistics, statistics::Accumulator/Encode/Decode; persisted sequence/revision freshness and bounded exact NDV",
+      "current": "GetCardinality observes visible slots; RocksTableEntry::GetStatistics returns nullptr and rocks_scan registers no column-statistics callback; no Analyze/GetColumnStatistics in storage facade",
+      "status": "open"
+    }
+  ],
+  "validation": "Read-only code and git-blob audit; no runtime tests or completion claim. Source and Native API paths inspected, not inferred solely from symbol absence."
+}
