@@ -1,0 +1,41 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_native_rules],[cbo_fragments]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO distinct aggregate staging preserves volatile evaluation occurrences
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:949
+    [90m946[0m  RegisterNativeAggregateRules(registry);
+    [90m947[0m  SearchBudget budget(*con.context, 100000);
+    [90m948[0m  NativeRuleSearch search(optimizer, memo, budget, registry);
+  [31m>[0m [90m949[0m  REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+    [90m950[0m  REQUIRE_FALSE(search.GetCandidateRecords().empty());
+    [90m951[0m  auto after = con.Query("SELECT currval('aggregate_occurrence')");
+    [90m952[0m  REQUIRE_NO_FAIL(*after);
+search.Explore() == SchedulerResult::COMPLETED
+{"exception_type":"Invalid Input","exception_message":"Memo merge changes evaluation occurrences"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction
+[1/10] (10%): CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction took 0.058s
+[2/10] (20%): CBO opaque fragment layouts preserve permuted group aliases took 0.095s
+[3/10] (30%): CBO fragment roots report mappings in requested group coordinates took 0.110s
+[4/10] (40%): CBO generated CTE fragments validate consumer ownership and layout took 0.683s
+[5/10] (50%): CBO aggregate promise rejects ordered input before enumerating bindings took 0.071s
+[6/10] (60%): CBO aggregate rules preserve correlated expression scope took 0.026s
+[7/10] (70%): CBO aggregate generation does not expose overflow from rows discarded by the join took 0.249s
+[8/10] (80%): CBO aggregate generation preserves inequality and null-safe join predicates took 0.262s
+[9/10] (90%): CBO native aggregate alternatives respect disabling and atomic budget exhaustion took 1.204s
+[10/10] (100%): CBO distinct aggregate staging preserves volatile evaluation occurrences took 0.142s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO aggregate generation does not expose overflow from rows discarded by the join","cpp:duckdb_tests:CBO aggregate generation preserves inequality and null-safe join predicates","cpp:duckdb_tests:CBO aggregate promise rejects ordered input before enumerating bindings","cpp:duckdb_tests:CBO aggregate rules preserve correlated expression scope","cpp:duckdb_tests:CBO distinct aggregate staging preserves volatile evaluation occurrences","cpp:duckdb_tests:CBO fragment roots report mappings in requested group coordinates","cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout","cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion","cpp:duckdb_tests:CBO opaque fragment layouts preserve permuted group aliases","cpp:duckdb_tests:CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 17 passed, 1 failed, 0 skipped in 5s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO distinct aggregate staging preserves volatile evaluation occurrences"'

@@ -53,7 +53,7 @@ private:
 	void ConsumeWork();
 	CopiedNode CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes);
 	NativeCandidateInput CaptureNode(unique_ptr<LogicalOperator> node, NativeCandidatePlan &candidate, idx_t depth,
-	                                 idx_t &nodes);
+	                                 idx_t &nodes, unordered_map<TableIndex, vector<LogicalType>> &generated_ctes);
 
 private:
 	const Memo &memo;

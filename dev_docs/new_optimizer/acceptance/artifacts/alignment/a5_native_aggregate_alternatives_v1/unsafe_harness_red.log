@@ -1,0 +1,18 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_a58_aggregate_alternatives],[cbo_a58_aggregate_cte_scope],[cbo_a58_aggregate_policy]'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+run_tests process exited with return code -6
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+terminate called after throwing an instance of 'std::system_error'
+  what():  Invalid argument
+incomplete tests:
+- cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion
+- cpp:duckdb_tests:CBO registers native aggregate function and distinct stage alternatives
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout","cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion","cpp:duckdb_tests:CBO registers native aggregate function and distinct stage alternatives"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 1 passed, 0 failed, 0 skipped, 2 not run in 2s

@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> [原生冗余排序接入](gporca_alignment_a5_redundant_order.md)已验证：完整 CBO 625/625、0 跳过。额外 DISTINCT CBO SQL 门剩 2 个聚合计划断言失败；更广排序门还缺 AVG 前置改写。全族与 A6 未关闭。
+> [原生聚合等价候选与输入准备](gporca_alignment_a5_aggregate_alternatives.md)基础接入已验证：完整 CBO 632/632、0 跳过。原 DISTINCT 门仍有 2 个计划断言失败；排序上下文、完整族/规则/入口和 A6 继续开放。
 > [Task 8 mandatory 准备入口](gporca_alignment_a5_mandatory_entry.md)已验证：默认/API/配置门及完整 CBO 622/622 通过，三个原生条件跳过明确保留。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
 
 

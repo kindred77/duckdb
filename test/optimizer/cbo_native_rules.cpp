@@ -11,6 +11,17 @@
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/executor.hpp"
+#include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/main/prepared_statement_data.hpp"
+#include <chrono>
+#include <cmath>
+#include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/planner.hpp"
@@ -125,7 +136,7 @@ TEST_CASE("CBO aggregate promise rejects ordered input before enumerating bindin
 	con.Rollback();
 }
 
-TEST_CASE("CBO registered aggregates preserve semantic barriers", "[cbo][cbo_native_rules]") {
+TEST_CASE("CBO single-side aggregate pushdown preserves semantic barriers", "[cbo][cbo_native_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	NativeAggregateTables(con);
@@ -141,14 +152,14 @@ TEST_CASE("CBO registered aggregates preserve semantic barriers", "[cbo][cbo_nat
 		RegisterNativeAggregateRules(registry);
 		SearchBudget budget(*con.context, 20000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
-		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+		REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(0)) == NativeRuleResult::COMPLETED);
 		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 		REQUIRE(search.GetCandidateRecords().empty());
 	}
 	con.Rollback();
 }
 
-TEST_CASE("CBO registered aggregate generation obeys native disabled options at zero quota",
+TEST_CASE("CBO single-side aggregate pushdown obeys its native disabled option at zero quota",
           "[cbo][cbo_native_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -163,7 +174,7 @@ TEST_CASE("CBO registered aggregate generation obeys native disabled options at 
 	RegisterNativeAggregateRules(registry);
 	SearchBudget budget(*con.context, 0);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
-	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(0)) == NativeRuleResult::COMPLETED);
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
 	REQUIRE(search.GetCandidateRecords().empty());
 	REQUIRE(budget.GetConsumedWork() == 0);
@@ -612,4 +623,507 @@ TEST_CASE("CBO row-number rule maps three-cycle output aliases in candidate-to-t
 	REQUIRE(CHECK_COLUMN(result, 1, {1, 2, 3}));
 	REQUIRE(CHECK_COLUMN(result, 2, {7, Value(), 9}));
 	con.Rollback();
+}
+
+namespace {
+struct AggregateCandidateRows : GlobalSinkState {
+	mutex lock;
+	vector<vector<Value>> rows;
+};
+
+class AggregateCandidateExecutor final : public Executor {
+public:
+	explicit AggregateCandidateExecutor(ClientContext &context) : Executor(context) {
+	}
+	~AggregateCandidateExecutor() {
+		CancelTasks();
+	}
+};
+
+class AggregateCandidateCollector final : public PhysicalResultCollector {
+public:
+	explicit AggregateCandidateCollector(PreparedStatementData &data)
+	    : PhysicalResultCollector(*data.physical_plan, data) {
+	}
+	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &) const override {
+		return make_uniq<AggregateCandidateRows>();
+	}
+	SinkResultType Sink(ExecutionContext &, DataChunk &chunk, OperatorSinkInput &input) const override {
+		auto &state = input.global_state.Cast<AggregateCandidateRows>();
+		lock_guard<mutex> guard(state.lock);
+		for (idx_t row = 0; row < chunk.size(); row++) {
+			vector<Value> values;
+			for (idx_t col = 0; col < chunk.ColumnCount(); col++) {
+				values.push_back(chunk.GetValue(col, row));
+			}
+			state.rows.push_back(std::move(values));
+		}
+		return SinkResultType::NEED_MORE_INPUT;
+	}
+	unique_ptr<QueryResult> GetResult(GlobalSinkState &) const override {
+		throw InternalException("Fixed aggregate candidate tests inspect typed sink rows directly");
+	}
+};
+} // namespace
+
+TEST_CASE("CBO registers native aggregate function and distinct stage alternatives",
+          "[cbo][cbo_native_rules][cbo_a58_aggregate_alternatives]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rule_aggregate(k INTEGER,v INTEGER,w INTEGER,s VARCHAR); "
+	                          "INSERT INTO rule_aggregate VALUES "
+	                          "(1,10,1,'A'),(1,10,2,'a'),(2,20,2,'B'),(NULL,NULL,3,NULL),(2,30,NULL,'b')"));
+	struct Profile {
+		string query;
+		bool distinct;
+		vector<vector<Value>> rows;
+	};
+	vector<Profile> profiles {
+	    {"SELECT avg(v),count(v) FROM rule_aggregate", false, {{Value::DOUBLE(17.5), Value::BIGINT(4)}}},
+	    {"SELECT sum(v+5) FROM rule_aggregate", false, {{Value::HUGEINT(90)}}},
+	    {"SELECT list(v ORDER BY v DESC) FROM rule_aggregate",
+	     false,
+	     {{Value::LIST(LogicalType::INTEGER, {Value::INTEGER(30), Value::INTEGER(20), Value::INTEGER(10),
+	                                          Value::INTEGER(10), Value(LogicalType::INTEGER)})}}},
+	    {"SELECT count(DISTINCT v) FROM rule_aggregate", true, {{Value::BIGINT(3)}}},
+	    {"SELECT count(DISTINCT v),count(DISTINCT w),sum(v) FROM rule_aggregate",
+	     true,
+	     {{Value::BIGINT(3), Value::BIGINT(3), Value::HUGEINT(70)}}},
+	    {"SELECT count(DISTINCT v) FILTER (WHERE v>10) FROM rule_aggregate", true, {{Value::BIGINT(2)}}},
+	    {"SELECT count(DISTINCT s COLLATE nocase) FROM rule_aggregate", true, {{Value::BIGINT(2)}}},
+	    {"SELECT count(DISTINCT v),sum(DISTINCT w) FROM rule_aggregate WHERE false",
+	     true,
+	     {{Value::BIGINT(0), Value(LogicalType::HUGEINT)}}},
+	    {"SELECT k,count(DISTINCT v),count(DISTINCT w),sum(v) FROM rule_aggregate GROUP BY k",
+	     true,
+	     {{Value::INTEGER(1), Value::BIGINT(1), Value::BIGINT(2), Value::HUGEINT(20)},
+	      {Value::INTEGER(2), Value::BIGINT(2), Value::BIGINT(1), Value::HUGEINT(50)},
+	      {Value(LogicalType::INTEGER), Value::BIGINT(0), Value::BIGINT(1), Value(LogicalType::HUGEINT)}}}};
+	auto check_rows = [](QueryResult &result, const vector<vector<Value>> &expected) {
+		REQUIRE_NO_FAIL(result);
+		REQUIRE(result.RowCount() == expected.size());
+		vector<bool> matched(expected.size(), false);
+		for (idx_t row = 0; row < result.RowCount(); row++) {
+			bool found = false;
+			for (idx_t target = 0; target < expected.size(); target++) {
+				if (matched[target]) {
+					continue;
+				}
+				REQUIRE(result.ColumnCount() == expected[target].size());
+				bool same = true;
+				for (idx_t col = 0; col < result.ColumnCount(); col++) {
+					REQUIRE(result.GetTypes()[col] == expected[target][col].type());
+					same =
+					    same && Value::NotDistinctFrom(result.Collection().GetValue(col, row), expected[target][col]);
+				}
+				if (same) {
+					matched[target] = true;
+					found = true;
+					break;
+				}
+			}
+			REQUIRE(found);
+		}
+	};
+	con.BeginTransaction();
+	for (auto &profile : profiles) {
+		INFO(profile.query);
+		Parser parser(*con.context);
+		parser.ParseQuery(profile.query);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto input = std::move(planner.plan);
+		while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			REQUIRE(input->children.size() == 1);
+			auto child = std::move(input->children[0]);
+			input = std::move(child);
+		}
+		Optimizer optimizer(*planner.binder, *con.context);
+		auto control = input->Copy(*con.context);
+		if (profile.distinct) {
+			MultiStageAggregateRewriter generator(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true);
+			generator.VisitOperator(control);
+			REQUIRE(generator.WasChanged());
+		} else {
+			AggregateFunctionRewriter generator(optimizer);
+			generator.Optimize(control);
+			REQUIRE(control->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		}
+		control->ResolveOperatorTypes();
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto native = con.Query(make_uniq<LogicalPlanStatement>(std::move(control)));
+		check_rows(*native, profile.rows);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(input));
+		auto original = memo.GetLogicalGroupExpressions(root)[0];
+		NativeRuleRegistry registry;
+		RegisterNativeAggregateRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+		CHECK_FALSE(search.GetCandidateRecords().empty());
+		REQUIRE(memo.GetLogicalGroupExpressions(root)[0] == original);
+		idx_t root_candidates = 0;
+		for (const auto &record : search.GetCandidateRecords()) {
+			if (memo.ResolveGroup(record.target) != memo.ResolveGroup(root)) {
+				continue;
+			}
+			root_candidates++;
+			auto candidate = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
+			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
+			check_rows(*result, profile.rows);
+			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
+		}
+		CHECK(root_candidates > 0);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, false);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto selected = engine.Optimize(root, required);
+		REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(selected.best);
+		const auto &context = engine.GetOptimizationContext(selected.best->context);
+		bool costed_original = false;
+		bool costed_alternative = false;
+		for (const auto &cost : context.cost_contexts) {
+			if (!cost->IsExecutable()) {
+				continue;
+			}
+			REQUIRE(cost->statistics);
+			REQUIRE(cost->baseline_statistics);
+			REQUIRE(std::isfinite(cost->cost.total));
+			REQUIRE(selected.best->cost.total <= cost->cost.total);
+			costed_original |= cost->expression == original;
+			costed_alternative |= cost->expression != original;
+			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
+			PreparedStatementData data(StatementType::SELECT_STATEMENT);
+			data.types = fixed.logical->types;
+			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+			AggregateCandidateCollector collector(data);
+			AggregateCandidateExecutor executor(*con.context);
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				executor.Initialize(collector);
+				auto start = std::chrono::steady_clock::now();
+				for (;;) {
+					auto state = executor.ExecuteTask();
+					if (IsTerminal(state)) {
+						REQUIRE(state == QueryResultState::FINISHED);
+						break;
+					}
+					REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+					if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+						executor.WaitForTask();
+					}
+				}
+				executor.CancelTasks();
+				const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+				REQUIRE(rows.size() == profile.rows.size());
+				vector<bool> matched(profile.rows.size(), false);
+				for (const auto &row : rows) {
+					bool found = false;
+					for (idx_t i = 0; i < profile.rows.size(); i++) {
+						if (matched[i] || row.size() != profile.rows[i].size()) {
+							continue;
+						}
+						bool same = true;
+						for (idx_t col = 0; col < row.size(); col++) {
+							same = same && row[col].type() == profile.rows[i][col].type() &&
+							       Value::NotDistinctFrom(row[col], profile.rows[i][col]);
+						}
+						if (same) {
+							matched[i] = true;
+							found = true;
+							break;
+						}
+					}
+					REQUIRE(found);
+				}
+				executor.Reset();
+			}
+		}
+		REQUIRE(costed_original);
+		REQUIRE(costed_alternative);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO native aggregate alternatives respect disabling and atomic budget exhaustion",
+          "[cbo][cbo_native_rules][cbo_a58_aggregate_policy]") {
+	for (bool distinct : {false, true}) {
+		for (idx_t mode = 0; mode < 5; mode++) {
+			INFO("distinct " << distinct << " mode " << mode);
+			DuckDB db(nullptr);
+			Connection con(db);
+			REQUIRE_NO_FAIL(
+			    con.Query("CREATE TABLE aggregate_policy(v INTEGER); INSERT INTO aggregate_policy VALUES(1)"));
+			if (mode == 0) {
+				REQUIRE_NO_FAIL(con.Query(distinct ? "SET disabled_optimizers='distinct_aggregate_rewrite'"
+				                                   : "SET disabled_optimizers='aggregate_function_rewriter'"));
+			} else if (mode == 2) {
+				REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+			}
+			con.BeginTransaction();
+			Parser parser(*con.context);
+			parser.ParseQuery(distinct ? "SELECT count(DISTINCT v) FROM aggregate_policy"
+			                           : "SELECT avg(v) FROM aggregate_policy");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			auto input = std::move(planner.plan);
+			while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				auto child = std::move(input->children[0]);
+				input = std::move(child);
+			}
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(input));
+			auto version = memo.GetVersion();
+			Optimizer optimizer(*planner.binder, *con.context);
+			NativeRuleRegistry registry;
+			RegisterNativeAggregateRules(registry);
+			SearchBudget budget(*con.context, mode < 3 ? 10000 : mode - 3);
+			optional<NativeRulePolicy> policy;
+			if (mode == 1) {
+				policy = NativeRulePolicy();
+				policy->disabled.insert(distinct ? OptimizerType::DISTINCT_AGGREGATE_REWRITE
+				                                 : OptimizerType::AGGREGATE_FUNCTION_REWRITER);
+			}
+			NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+			if (mode < 3) {
+				REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(distinct ? 2 : 1)) ==
+				        NativeRuleResult::COMPLETED);
+				REQUIRE(budget.GetConsumedWork() == 0);
+			}
+			REQUIRE(search.Explore() == (mode < 3 ? SchedulerResult::COMPLETED : SchedulerResult::BUDGET_EXHAUSTED));
+			REQUIRE(search.GetCandidateRecords().empty());
+			REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+			REQUIRE(memo.GetVersion() == version);
+			if (mode == 2) {
+				REQUIRE(budget.GetConsumedWork() == 0);
+			}
+			con.Rollback();
+		}
+	}
+}
+
+TEST_CASE("CBO distinct aggregate staging preserves volatile evaluation occurrences",
+          "[cbo][cbo_native_rules][cbo_a58_aggregate_volatile]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE aggregate_occurrence; "
+	                          "CREATE TABLE aggregate_occurrence_input(v INTEGER); "
+	                          "INSERT INTO aggregate_occurrence_input VALUES(10),(10),(20),(NULL),(30)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT count(DISTINCT nextval('aggregate_occurrence')),sum(v) FROM aggregate_occurrence_input");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto input = std::move(planner.plan);
+	while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		auto child = std::move(input->children[0]);
+		input = std::move(child);
+	}
+	input->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	auto control = input->Copy(*con.context);
+	MultiStageAggregateRewriter generator(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true);
+	generator.VisitOperator(control);
+	REQUIRE(generator.WasChanged());
+	control->ResolveOperatorTypes();
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto native = con.Query(make_uniq<LogicalPlanStatement>(std::move(control)));
+	REQUIRE_NO_FAIL(*native);
+	REQUIRE(native->RowCount() == 1);
+	REQUIRE((native->GetTypes() == vector<LogicalType> {LogicalType::BIGINT, LogicalType::HUGEINT}));
+	REQUIRE(native->Collection().GetValue(0, 0) == Value::BIGINT(5));
+	REQUIRE(native->Collection().GetValue(1, 0) == Value::HUGEINT(70));
+	auto before = con.Query("SELECT currval('aggregate_occurrence')");
+	REQUIRE_NO_FAIL(*before);
+	REQUIRE(before->Collection().GetValue(0, 0) == Value::BIGINT(5));
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
+	{
+		Memo raw;
+		auto raw_root = raw.InsertLogicalPlan(input->Copy(*con.context));
+		auto version = raw.GetVersion();
+		NativeRuleRegistry registry;
+		RegisterNativeAggregateRules(registry);
+		SearchBudget raw_budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, raw, raw_budget, registry);
+		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+		REQUIRE(search.GetCandidateRecords().empty());
+		REQUIRE(raw.GetVersion() == version);
+		REQUIRE(raw.GetLogicalGroupExpressions(raw_root).size() == 1);
+	}
+	SearchBudget budget(*con.context, 100000);
+	auto types = input->types;
+	auto bindings = input->GetColumnBindings();
+	input = NativeRuleAdapter::NormalizeInput(optimizer, std::move(input), budget);
+	REQUIRE_FALSE(input->expressions[0]->IsVolatile());
+	REQUIRE(input->types == types);
+	REQUIRE(input->GetColumnBindings() == bindings);
+	REQUIRE(input->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(input->children[0]->HasVolatileExpressions());
+	auto projection_bindings = input->children[0]->GetColumnBindings();
+	input = NativeRuleAdapter::NormalizeInput(optimizer, std::move(input), budget);
+	REQUIRE(input->children[0]->GetColumnBindings() == projection_bindings);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	REQUIRE_FALSE(search.GetCandidateRecords().empty());
+	auto after = con.Query("SELECT currval('aggregate_occurrence')");
+	REQUIRE_NO_FAIL(*after);
+	REQUIRE(after->Collection().GetValue(0, 0) == Value::BIGINT(5));
+	idx_t executions = 0;
+	for (const auto &record : search.GetCandidateRecords()) {
+		if (memo.ResolveGroup(record.target) != memo.ResolveGroup(root)) {
+			continue;
+		}
+		auto candidate = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->RowCount() == 1);
+		REQUIRE(actual->Collection().GetValue(0, 0) == Value::BIGINT(5));
+		REQUIRE(actual->Collection().GetValue(1, 0) == Value::HUGEINT(70));
+		executions++;
+		auto sequence = con.Query("SELECT currval('aggregate_occurrence')");
+		REQUIRE_NO_FAIL(*sequence);
+		REQUIRE(sequence->Collection().GetValue(0, 0) == Value::BIGINT(5 * (1 + executions)));
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
+	}
+	REQUIRE(executions > 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO public aggregate staging preserves argument order filter and empty evaluation counts",
+          "[cbo][cbo_client][cbo_a58_aggregate_public]") {
+	for (idx_t quota : {idx_t(0), idx_t(300000)}) {
+		for (idx_t kind = 0; kind < 7; kind++) {
+			INFO("quota " << quota << " kind " << kind);
+			DuckDB db(nullptr);
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_public(v INTEGER); "
+			                          "INSERT INTO aggregate_public VALUES(10),(10),(20),(NULL),(30); "
+			                          "CREATE SEQUENCE aggregate_public_seq; CREATE SEQUENCE aggregate_public_seq2; "
+			                          "SELECT nextval('aggregate_public_seq'),nextval('aggregate_public_seq2')"));
+			vector<string> queries {
+			    "SELECT count(DISTINCT nextval('aggregate_public_seq')),sum(v) FROM aggregate_public",
+			    "SELECT count(DISTINCT nextval('aggregate_public_seq')),"
+			    "sum(DISTINCT nextval('aggregate_public_seq2')) FROM aggregate_public",
+			    "SELECT count(DISTINCT v) FILTER (WHERE nextval('aggregate_public_seq')%2=0),sum(v) "
+			    "FROM aggregate_public",
+			    "SELECT count(DISTINCT nextval('aggregate_public_seq')) FILTER (WHERE false),sum(v) "
+			    "FROM aggregate_public",
+			    "SELECT first(v ORDER BY nextval('aggregate_public_seq')),count(DISTINCT v) FROM aggregate_public",
+			    "SELECT count(DISTINCT (nextval('aggregate_public_seq')%2)),sum(v) FROM aggregate_public",
+			    "SELECT count(DISTINCT nextval('aggregate_public_seq')),sum(v) FROM aggregate_public WHERE false"};
+			vector<vector<Value>> expected {
+			    {Value::BIGINT(5), Value::HUGEINT(70)},         {Value::BIGINT(5), Value::HUGEINT(20)},
+			    {Value::BIGINT(3), Value::HUGEINT(70)},         {Value::BIGINT(0), Value::HUGEINT(70)},
+			    {Value::INTEGER(10), Value::BIGINT(3)},         {Value::BIGINT(2), Value::HUGEINT(70)},
+			    {Value::BIGINT(0), Value(LogicalType::HUGEINT)}};
+			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+			con.context->RunFunctionInTransaction([&]() {
+				Parser parser(*con.context);
+				parser.ParseQuery(queries[kind]);
+				Planner planner(*con.context);
+				planner.CreatePlan(std::move(parser.statements[0]));
+				REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+				REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+				CostBasedOptimizerOptions options;
+				options.optional_work_limit = quota;
+				CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+				auto physical = optimizer.Optimize(std::move(planner.plan));
+				REQUIRE(physical);
+				REQUIRE(optimizer.GetInfo().had_incumbent);
+				REQUIRE(optimizer.GetInfo().physical_built);
+			});
+			auto prepared = con.Prepare(queries[kind]);
+			REQUIRE_FALSE(prepared->HasError());
+			REQUIRE(prepared->GetStatementProperties().always_require_rebind);
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto actual = prepared->Execute();
+				REQUIRE_NO_FAIL(*actual);
+				REQUIRE(actual->RowCount() == 1);
+				REQUIRE(actual->ColumnCount() == 2);
+				for (idx_t col = 0; col < 2; col++) {
+					auto value = expected[kind][col];
+					if (repeat && kind == 1 && col == 1) {
+						value = Value::HUGEINT(45);
+					} else if (repeat && kind == 2 && col == 0) {
+						value = Value::BIGINT(1);
+					}
+					REQUIRE(actual->GetTypes()[col] == value.type());
+					REQUIRE(Value::NotDistinctFrom(actual->Collection().GetValue(col, 0), value));
+				}
+				auto sequence = con.Query("SELECT currval('aggregate_public_seq'),currval('aggregate_public_seq2')");
+				REQUIRE_NO_FAIL(*sequence);
+				REQUIRE(sequence->Collection().GetValue(0, 0) == Value::BIGINT(1 + (kind == 6 ? 0 : 5 * (repeat + 1))));
+				REQUIRE(sequence->Collection().GetValue(1, 0) == Value::BIGINT(1 + (kind == 1 ? 5 * (repeat + 1) : 0)));
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO aggregate scalar preparation respects options without evaluating inputs",
+          "[cbo][cbo_normalize][cbo_a58_aggregate_staging_options]") {
+	for (idx_t mode = 0; mode < 5; mode++) {
+		INFO(mode);
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE SEQUENCE aggregate_staging_option; "
+		                          "SELECT nextval('aggregate_staging_option'); "
+		                          "CREATE TABLE aggregate_staging_option_input(v INTEGER); "
+		                          "INSERT INTO aggregate_staging_option_input VALUES(10),(NULL)"));
+		if (mode == 1) {
+			REQUIRE_NO_FAIL(
+			    con.Query("SET disabled_optimizers='aggregate_function_rewriter,distinct_aggregate_rewrite'"));
+		} else if (mode == 2) {
+			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		} else if (mode == 3) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='distinct_aggregate_rewrite'"));
+		} else if (mode == 4) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='aggregate_function_rewriter'"));
+		}
+		const string sql = "SELECT count(DISTINCT nextval('aggregate_staging_option')),sum(v) "
+		                   "FROM aggregate_staging_option_input";
+		con.context->RunFunctionInTransaction([&]() {
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			auto input = std::move(planner.plan);
+			while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				auto child = std::move(input->children[0]);
+				input = std::move(child);
+			}
+			input->ResolveOperatorTypes();
+			auto types = input->types;
+			auto bindings = input->GetColumnBindings();
+			Optimizer optimizer(*planner.binder, *con.context);
+			SearchBudget budget(*con.context, 0);
+			input = NativeRuleAdapter::NormalizeInput(optimizer, std::move(input), budget);
+			REQUIRE(input->expressions[0]->IsVolatile() == (mode == 1 || mode == 2));
+			REQUIRE(input->types == types);
+			REQUIRE(input->GetColumnBindings() == bindings);
+			REQUIRE(budget.GetConsumedWork() == 0);
+			REQUIRE_FALSE(budget.IsExhausted());
+		});
+		auto before = con.Query("SELECT currval('aggregate_staging_option')");
+		REQUIRE_NO_FAIL(*before);
+		REQUIRE(before->Collection().GetValue(0, 0) == Value::BIGINT(1));
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto actual = con.Query(sql);
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->RowCount() == 1);
+		REQUIRE(actual->Collection().GetValue(0, 0) == Value::BIGINT(2));
+		REQUIRE(actual->Collection().GetValue(1, 0) == Value::HUGEINT(10));
+		auto after = con.Query("SELECT currval('aggregate_staging_option')");
+		REQUIRE_NO_FAIL(*after);
+		REQUIRE(after->Collection().GetValue(0, 0) == Value::BIGINT(3));
+	}
 }

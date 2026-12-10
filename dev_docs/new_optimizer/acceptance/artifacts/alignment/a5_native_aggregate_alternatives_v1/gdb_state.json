@@ -1,0 +1,27 @@
+[
+  {
+    "test_id": "cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout",
+    "status": "passed",
+    "assertion_count": "55",
+    "failures": []
+  },
+  {
+    "test_id": "cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion",
+    "status": "failed",
+    "assertion_count": "7",
+    "failures": [
+      {
+        "file": "/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp",
+        "line": 886,
+        "expression": "31 == 0",
+        "message": "distinct 0 mode 0"
+      }
+    ]
+  },
+  {
+    "test_id": "cpp:duckdb_tests:CBO registers native aggregate function and distinct stage alternatives",
+    "status": "passed",
+    "assertion_count": "1014",
+    "failures": []
+  }
+]

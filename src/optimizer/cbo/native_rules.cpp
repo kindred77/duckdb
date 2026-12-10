@@ -6,6 +6,9 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
+#include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/optimizer/set_operation_aggregate.hpp"
@@ -82,6 +85,92 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(rule));
+
+	NativeRuleDefinition functions;
+	functions.name = "native_aggregate_functions";
+	functions.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	functions.option = OptimizerType::AGGREGATE_FUNCTION_REWRITER;
+	functions.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                       {MemoPattern::CreateGroupPattern()});
+	functions.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
+		auto &op = context.memo.GetOperatorSnapshot(expression).GetOperator();
+		if (op.HasVolatileExpressions() || op.HasLocalSideEffects()) {
+			return false;
+		}
+		for (auto &expr : op.expressions) {
+			auto &aggregate = expr->Cast<BoundAggregateExpression>();
+			auto &function = aggregate.Function();
+			if (function.HasDirectRewriteCallback() || function.GetName() == "avg" ||
+			    (function.GetName() == "list" && aggregate.GetOrderBys())) {
+				return true;
+			}
+			if (function.GetName() == "sum" && aggregate.GetChildren().size() == 1 &&
+			    aggregate.GetChildren()[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+				return true;
+			}
+		}
+		return false;
+	};
+	functions.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	functions.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto fragment =
+		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
+		if (!fragment) {
+			return;
+		}
+		AggregateFunctionRewriter generator(context.optimizer);
+		generator.Optimize(fragment->GetPlan());
+		context.budget.CheckInterrupt();
+		fragment->GetPlan()->ResolveOperatorTypes();
+		auto plan = fragment->CreateCandidatePlan();
+		if (plan) {
+			emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
+		}
+	};
+	registry.RegisterRule(std::move(functions));
+
+	NativeRuleDefinition distinct;
+	distinct.name = "native_distinct_aggregate_stages";
+	distinct.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	distinct.option = OptimizerType::DISTINCT_AGGREGATE_REWRITE;
+	distinct.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                      {MemoPattern::CreateGroupPattern()});
+	distinct.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
+		auto &op = context.memo.GetOperatorSnapshot(expression).GetOperator();
+		if (op.HasVolatileExpressions() || op.HasLocalSideEffects()) {
+			return false;
+		}
+		for (auto &expr : op.expressions) {
+			if (expr->Cast<BoundAggregateExpression>().IsDistinct()) {
+				return true;
+			}
+		}
+		return false;
+	};
+	distinct.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	distinct.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto fragment =
+		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
+		if (!fragment) {
+			return;
+		}
+		MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true);
+		generator.VisitOperator(fragment->GetPlan());
+		context.budget.CheckInterrupt();
+		if (!generator.WasChanged()) {
+			return;
+		}
+		fragment->GetPlan()->ResolveOperatorTypes();
+		auto plan = fragment->CreateCandidatePlan();
+		if (plan) {
+			emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
+		}
+	};
+	registry.RegisterRule(std::move(distinct));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

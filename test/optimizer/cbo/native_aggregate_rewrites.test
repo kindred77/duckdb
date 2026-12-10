@@ -1,0 +1,143 @@
+# name: test/optimizer/cbo/native_aggregate_rewrites.test
+# description: Native aggregate alternatives retain values and volatile input evaluation through CBO configuration gates
+# group: [optimizer]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE aggregate_rewrites(k INTEGER,v INTEGER,w INTEGER,s VARCHAR);
+
+statement ok
+INSERT INTO aggregate_rewrites VALUES
+(1,10,1,'A'),(1,10,2,'a'),(2,20,2,'B'),(NULL,NULL,3,NULL),(2,30,NULL,'b');
+
+query RI
+SELECT avg(v),count(v) FROM aggregate_rewrites;
+----
+17.5	4
+
+query I
+SELECT sum(v+5) FROM aggregate_rewrites;
+----
+90
+
+query T
+SELECT list(v ORDER BY v DESC) FROM aggregate_rewrites;
+----
+[30, 20, 10, 10, NULL]
+
+query III
+SELECT count(DISTINCT v),count(DISTINCT w),sum(v) FROM aggregate_rewrites;
+----
+3	3	70
+
+query IIII
+SELECT k,count(DISTINCT v),count(DISTINCT w),sum(v) FROM aggregate_rewrites GROUP BY k ORDER BY k NULLS LAST;
+----
+1	1	2	20
+2	2	1	50
+NULL	0	1	NULL
+
+query I
+SELECT count(DISTINCT s COLLATE nocase) FROM aggregate_rewrites;
+----
+2
+
+query I
+SELECT count(DISTINCT v) FILTER (WHERE v>10) FROM aggregate_rewrites;
+----
+2
+
+statement ok
+CREATE SEQUENCE aggregate_rewrites_args;
+
+statement ok
+CREATE SEQUENCE aggregate_rewrites_args2;
+
+query II
+SELECT count(DISTINCT nextval('aggregate_rewrites_args')),
+       sum(DISTINCT nextval('aggregate_rewrites_args2')) FROM aggregate_rewrites;
+----
+5	15
+
+query II
+SELECT currval('aggregate_rewrites_args'),currval('aggregate_rewrites_args2');
+----
+5	5
+
+statement ok
+CREATE SEQUENCE aggregate_rewrites_filter;
+
+query II
+SELECT count(DISTINCT v) FILTER (WHERE nextval('aggregate_rewrites_filter')%2=0),sum(v) FROM aggregate_rewrites;
+----
+1	70
+
+query I
+SELECT currval('aggregate_rewrites_filter');
+----
+5
+
+statement ok
+CREATE SEQUENCE aggregate_rewrites_false_filter;
+
+query II
+SELECT count(DISTINCT nextval('aggregate_rewrites_false_filter')) FILTER (WHERE false),sum(v) FROM aggregate_rewrites;
+----
+0	70
+
+query I
+SELECT currval('aggregate_rewrites_false_filter');
+----
+5
+
+statement ok
+CREATE SEQUENCE aggregate_rewrites_order;
+
+query II
+SELECT first(v ORDER BY nextval('aggregate_rewrites_order')),count(DISTINCT v) FROM aggregate_rewrites;
+----
+10	3
+
+query I
+SELECT currval('aggregate_rewrites_order');
+----
+5
+
+statement ok
+CREATE SEQUENCE aggregate_rewrites_empty;
+
+query I
+SELECT nextval('aggregate_rewrites_empty');
+----
+1
+
+query II
+SELECT count(DISTINCT nextval('aggregate_rewrites_empty')),sum(v) FROM aggregate_rewrites WHERE false;
+----
+0	NULL
+
+query I
+SELECT currval('aggregate_rewrites_empty');
+----
+1
+
+statement ok
+SET debug_cbo_budget=0;
+
+statement ok
+CREATE SEQUENCE aggregate_rewrites_zero;
+
+query II
+SELECT count(DISTINCT nextval('aggregate_rewrites_zero')%2),sum(v) FROM aggregate_rewrites;
+----
+2	70
+
+query I
+SELECT currval('aggregate_rewrites_zero');
+----
+5

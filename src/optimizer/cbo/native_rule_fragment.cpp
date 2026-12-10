@@ -457,7 +457,8 @@ const vector<idx_t> &NativeRuleFragment::GetOutputMapping() const {
 }
 
 NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator> node, NativeCandidatePlan &candidate,
-                                                     idx_t depth, idx_t &nodes) {
+                                                     idx_t depth, idx_t &nodes,
+                                                     unordered_map<TableIndex, vector<LogicalType>> &generated_ctes) {
 	ConsumeWork();
 	if (!node || depth >= maximum_depth || ++nodes > maximum_nodes * 4) {
 		throw InvalidInputException("Native rule fragment result limit exceeded");
@@ -495,6 +496,22 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 			return NativeCandidateInput::ExistingGroup(boundary.group);
 		}
 	}
+	if (node->children.empty() && node->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto &ref = node->Cast<LogicalCTERef>();
+		auto producer = generated_ctes.find(ref.cte_index);
+		if (producer == generated_ctes.end() || ref.is_recurring || ref.correlated_columns ||
+		    ref.chunk_types.size() != producer->second.size() || ref.bound_columns.size() != ref.chunk_types.size()) {
+			throw InternalException("Native fragment CTE consumer has no compatible generated producer");
+		}
+		for (idx_t i = 0; i < ref.chunk_types.size(); i++) {
+			ConsumeWork();
+			if (!ref.chunk_types[i].EqualsIncludingCollation(producer->second[i])) {
+				throw InternalException("Native fragment CTE consumer differs from its generated producer layout");
+			}
+		}
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
+		return NativeCandidateInput::NewExpression(candidate.AddExpression(std::move(captured.snapshot), {}));
+	}
 	if (node->children.empty()) {
 		throw InternalException("Native pass created an unregistered fragment boundary");
 	}
@@ -505,10 +522,26 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 	}
 	optional_ptr<LogicalOperator> original = *node;
 	auto type = node->type;
+	TableIndex cte_index;
+	vector<LogicalType> cte_types;
+	if (type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		auto &cte = node->Cast<LogicalMaterializedCTE>();
+		if (node->children.size() != 2 || cte.column_count != node->children[0]->types.size()) {
+			throw InternalException("Native fragment generated CTE has an invalid producer layout");
+		}
+		cte_index = cte.table_index;
+		cte_types = node->children[0]->types;
+	}
 	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
 	vector<NativeCandidateInput> children;
-	for (auto &child : captured.children) {
-		children.push_back(CaptureNode(std::move(child), candidate, depth + 1, nodes));
+	for (idx_t i = 0; i < captured.children.size(); i++) {
+		if (cte_index.IsValid() && i == 1 && !generated_ctes.emplace(cte_index, cte_types).second) {
+			throw InternalException("Native fragment generated CTE has an ambiguous producer identity");
+		}
+		children.push_back(CaptureNode(std::move(captured.children[i]), candidate, depth + 1, nodes, generated_ctes));
+		if (cte_index.IsValid() && i == 1) {
+			generated_ctes.erase(cte_index);
+		}
 	}
 	return inherit_estimate(candidate.AddExpression(std::move(captured.snapshot), std::move(children)), original, type);
 }
@@ -527,7 +560,8 @@ optional<NativeCandidatePlan> NativeRuleFragment::CreateCandidatePlan() {
 			    current->type == LogicalOperatorType::LOGICAL_GET && current->children.empty();
 		}
 		idx_t nodes = 0;
-		auto root = CaptureNode(std::move(plan), result, 0, nodes);
+		unordered_map<TableIndex, vector<LogicalType>> generated_ctes;
+		auto root = CaptureNode(std::move(plan), result, 0, nodes, generated_ctes);
 		if (!root.expression.IsValid()) {
 			throw InternalException("A fragment candidate root must contain a new expression");
 		}

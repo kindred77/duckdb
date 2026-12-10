@@ -1,0 +1,43 @@
+# Task 8：原生聚合等价候选与共享输入准备
+
+状态：**基础候选接入切片已验证；完整聚合族、Task 8、A5/A6 未关闭**。
+基线 `3e2611a06ba`；[验收结果](acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/result.json)、[源码/运行/参考身份](acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/identity.json)。
+
+## 框架与原生职责
+
+保留现有 single-side aggregate pushdown，追加 `native_aggregate_functions` 和 `native_distinct_aggregate_stages`。
+有界 Binding/NativeRuleFragment 复制匹配区域，分别调用原生 AggregateFunctionRewriter 和 MultiStageAggregateRewriter，再按原输出槽映射发布完整等价候选；原始表达式继续留在 Group。
+阶段策略、原生禁用选项、共享预算及原子候选发布仍由原有 Job/搜索框架处理。实际选定子统计、current/baseline、成本及固定配方继续经过同一 SearchEngine 和原生构造器，不强选原 RBO 算法。
+
+原生多阶段 DISTINCT 可产生共享 CTE。候选捕获现在允许由该候选实际 producer 拥有的非递归 consumer：producer 输入的完整类型/列数必须匹配，consumer 只能在 query 孩子作用域引用该 owner，类型含 collation 校验，且列名数量正确。
+producer 自身不获得对自己的可见性；不同 owner、越界作用域、递归/不兼容 consumer 均拒绝。
+这不放宽原有输入边界：任意新 GET、替换的 dummy/empty 边界仍拒绝。
+
+## volatile 输入与求值身份
+
+原生 StageVolatileAggregateInputs 把 group key、参数、ORDER BY 和 FILTER 的 volatile 表达式移入一次求值的输入投影。
+若等到 Memo 内才搬移，原聚合节点的求值 token 会变为新 producer 投影的 token，严格的 occurrence 比较会拒绝该变换。
+
+本次在已有 NormalizeInput、进入 Memo **之前**调用同一原生 helper；原始候选和改写候选由此共享相同输入 Group 和求值身份。
+准备遍历受节点/深度与中断检查约束，计入 mandatory work，不消耗可选额度；尊重全局与原生聚合改写开关，保持结果类型/绑定，重复准备不再建立新暂存投影。
+Memo 的 occurrence 检查、token 和等价合并限制均未修改，也没有新增证明豁免。
+直接向底层 Memo 填入未准备的 volatile 聚合时，新规则安全拒绝变换，原始表达式保持可用；标准 SQL/CBO/SQL driver 使用既有 NormalizeInput 入口。
+聚合函数自身被声明为 VOLATILE 的情况不同于 volatile 标量输入，仍须继续审计，不以该准备步骤声称已全部迁移。
+
+## 验证及范围
+
+- 功能 RED：九组原生改写阳性对照的完整类型/元组正确，但注册候选缺失共 18 处检查失败；另一个真实序列对照得到 count=5、sum=70、currval=5 后，Memo 内暂存触发 occurrence 拒绝。原始失败证据保留。
+- 九组包括 AVG/COUNT、SUM 常量项、排序 LIST、单/多 DISTINCT、FILTER、NOCASE、空输入、NULL group key。完整搜索保留并实际定价原始和改写根，校验 current/baseline、有限成本及胜者比较；每个可行根以 NativePlanSelection/NativePhysicalPlanBuilder 构造，同一固定图执行两次，按独立类型/元组集合检查。
+- 固定图通过测试专用 typed sink 和真实 Executor 执行，遵循 CancelTasks 排空后 Reset/析构的原生生命周期；没有 SQL 重规划或改动公共 PREPARE 的重绑定标志。首次夹具漏排空导致的一次异常终止、隔离诊断、后续正常回归均保留，不能用调试器运行替代正常门。
+- CTE 正例及五个所有权/布局反例、十组规则禁用/预算控制、五组准备开关/零可选额度/不求值控制通过。
+- 七种公共 SQL × 零/正常预算，共 14 组真实完整 Planner 的 Can/Should/CBO 物理构造检查，以及 28 次正常 PREPARE/Execute。覆盖独立序列、volatile FILTER、恒假 FILTER、有序 FIRST、计算键和空输入；校验完整结果及精确序列调用次数，保留表查询正常重绑定。
+- 定向及相邻 **23/23、0 跳过**；完整当前 CBO **632/632、0 跳过，132 秒**。新增 SQL 文件单独通过，disable_optimizer、warnings_as_errors、verify_serializer 各 **1/1、0 跳过**。配置门使用真正 SQL 文件，不能以被配置排除的 C++ 测试代替。
+- 所有最终门和附加排序复核匹配 728 源码/测试/配置、8 运行文件、26 参考文件。原有 42 文件字节保持，另一个头文件的原用户差异仍可经三次远程合并逆向恢复。RED 与最终 C++ 纪元的身份可从结果中的差异重建。
+- 本次只修改 CBO 接入及其测试；未重跑不受影响的完整 API/默认产品门，不把旧纪元结果当成本纪元完整 A6 证据。
+
+## 继续保持的待办与失败
+
+1. 原 DISTINCT SQL 在额外 CBO 配置下仍为 **21 通过、2 个计划断言失败**：`distinct_aggregate_rewrite.test:36` 的 CTE/direct fanout 和 `distinct_ungrouped_filter_plan.test:13` 的过滤/去重形态。基础候选已接入，后续仍需完整上下文/策略覆盖及真实成本、资源与留出校准；不能以强选 RBO 胜者满足同形断言。失败后的其余语句尚未全部执行，不能声称原文件全通过。
+2. 当前 `remove_redundant_order.test:29` 仍失败，CBO 选择的 COUNT/AVG 图保留子排序。AVG 等价候选已存在；其输入目前是 opaque Group，尚缺可匹配排序上下文及相应原生处理，不能据函数候选注册关闭该门。
+3. grouped AVG 共享 COUNT(*) 所需的原生非空性证明、其余函数/类型/策略、grouping/相关形态、聚合函数自身的 VOLATILE、全部顶层/表达式规则及旧接口退出，继续按完整矩阵迁移。opaque layout 不能伪造非空性或代表统计。
+4. Task 8 的其他 Join、表输入、递归/共享状态、动作/扩展和全部入口不缩减；Task 9–10 完整 A6 仍须框架穷举/剪枝、完整产品/配置、资源/并行/取消/重绑定/恢复及性能校准，最终全分支独立审查另行完成。

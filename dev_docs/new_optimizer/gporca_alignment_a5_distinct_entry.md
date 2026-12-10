@@ -2,6 +2,7 @@
 
 状态：当前入口切片已验证；**DISTINCT 全族、Task 8、完整 A5/A6 未关闭**。
 后续[冗余排序规则接入](gporca_alignment_a5_redundant_order.md)已修复下文第一项历史失败；最新 DISTINCT CBO SQL 门为 21 通过/2 个聚合计划断言失败。本文其余计数保持原入口切片纪元。
+[后续聚合基础候选](gporca_alignment_a5_aggregate_alternatives.md)已验证共享 CTE 及 volatile 输入准备，原 DISTINCT 全门仍保留上述两个失败。
 基线为 `d948e7849bc`，结果及身份见[验收记录](acceptance/artifacts/alignment/a5_family_distinct_entry_v1/result.json)。
 
 ## 原生流程与修改

@@ -2,10 +2,58 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
+#include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/main/settings.hpp"
 
 namespace duckdb {
+
+namespace {
+void PrepareAggregateInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget) {
+	if (optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER) &&
+	    optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE)) {
+		return;
+	}
+	vector<pair<reference<LogicalOperator>, idx_t>> pending {{root, 0}};
+	idx_t nodes = 0;
+	bool changed = false;
+	while (!pending.empty()) {
+		auto entry = pending.back();
+		pending.pop_back();
+		budget.RecordMandatoryWork();
+		if (entry.second >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("CBO aggregate input preparation traversal limit exceeded");
+		}
+		auto &op = entry.first.get();
+		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			auto &aggregate = op.Cast<LogicalAggregate>();
+			bool volatile_inputs = false;
+			for (auto &group : aggregate.groups) {
+				volatile_inputs |= group->IsVolatile();
+			}
+			for (auto &expr : aggregate.expressions) {
+				ExpressionIterator::EnumerateChildren(
+				    *expr, [&](const Expression &child) { volatile_inputs |= child.IsVolatile(); });
+			}
+			if (volatile_inputs) {
+				if (op.children.size() != 1) {
+					throw InternalException("Native aggregate input preparation requires one child");
+				}
+				AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggregate, op.children[0]);
+				changed = true;
+			}
+		}
+		for (auto &child : op.children) {
+			pending.emplace_back(*child, entry.second + 1);
+		}
+	}
+	if (changed) {
+		root.ResolveOperatorTypes();
+	}
+}
+} // namespace
 
 unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimizer, unique_ptr<LogicalOperator> plan,
                                                               SearchBudget &budget) {
@@ -36,6 +84,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		ConstantOrNullSimplification simplifier(optimizer.context);
 		plan = simplifier.Optimize(std::move(plan));
 	}
+	PrepareAggregateInputs(optimizer, *plan, budget);
 	budget.CheckInterrupt();
 	if (!optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
 		RemoveRedundantOrder remove_redundant_order;

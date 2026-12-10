@@ -11,6 +11,9 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/optimizer/projection_pullup.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -523,5 +526,82 @@ TEST_CASE("CBO Window extraction restores the frozen input layout after group al
 	}
 	REQUIRE(CHECK_COLUMN(result, 1, {7}));
 	REQUIRE(CHECK_COLUMN(result, 2, {7}));
+	con.Rollback();
+}
+
+TEST_CASE("CBO generated CTE fragments validate consumer ownership and layout",
+          "[cbo][cbo_fragments][cbo_a58_aggregate_cte_scope]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fragment_distinct(v INTEGER,w INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT count(DISTINCT v),count(DISTINCT w) FROM fragment_distinct");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto input = std::move(planner.plan);
+	while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		auto child = std::move(input->children[0]);
+		input = std::move(child);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	SearchBudget budget(*con.context, 10000);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	REQUIRE(bindings.size() == 1);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *planner.binder);
+	REQUIRE(fragment);
+	Optimizer optimizer(*planner.binder, *con.context);
+	MultiStageAggregateRewriter generator(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true);
+	generator.VisitOperator(fragment->GetPlan());
+	REQUIRE(generator.WasChanged());
+	fragment->GetPlan()->ResolveOperatorTypes();
+	REQUIRE(fragment->GetPlan()->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	auto &cte = fragment->GetPlan()->Cast<LogicalMaterializedCTE>();
+	vector<reference<LogicalCTERef>> consumers;
+	vector<reference<LogicalOperator>> pending {*cte.children[1]};
+	while (!pending.empty()) {
+		auto &op = pending.back().get();
+		pending.pop_back();
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			consumers.emplace_back(op.Cast<LogicalCTERef>());
+		}
+		for (auto &child : op.children) {
+			pending.emplace_back(*child);
+		}
+	}
+	REQUIRE(consumers.size() == 2);
+	bool valid = false;
+	SECTION("owned consumers") {
+		valid = true;
+	}
+	SECTION("consumer has a different owner") {
+		consumers[0].get().cte_index = planner.binder->GenerateTableIndex();
+	}
+	SECTION("consumer has incompatible column types") {
+		consumers[0].get().chunk_types[0] = LogicalType::VARCHAR;
+	}
+	SECTION("recurring consumer") {
+		consumers[0].get().is_recurring = true;
+	}
+	SECTION("producer is outside the fragment") {
+		auto query = std::move(cte.children[1]);
+		fragment->GetPlan() = std::move(query);
+	}
+	SECTION("consumer is in its own producer") {
+		std::swap(cte.children[0], cte.children[1]);
+	}
+	auto version = memo.GetVersion();
+	if (valid) {
+		auto candidate = fragment->CreateCandidatePlan();
+		REQUIRE(candidate);
+		REQUIRE(memo.InsertEquivalentPlan(root, std::move(*candidate)));
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	} else {
+		REQUIRE_THROWS_WITH(fragment->CreateCandidatePlan(), Catch::Contains("generated producer"));
+		REQUIRE(memo.GetVersion() == version);
+	}
 	con.Rollback();
 }

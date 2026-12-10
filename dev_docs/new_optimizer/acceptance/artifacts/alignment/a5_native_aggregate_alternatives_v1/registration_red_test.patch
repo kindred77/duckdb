@@ -1,0 +1,121 @@
+--- a/test/optimizer/cbo_native_rules.cpp
++++ b/test/optimizer/cbo_native_rules.cpp
+@@ -13,0 +14,2 @@
++#include "duckdb/optimizer/aggregate_function_rewriter.hpp"
++#include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
+@@ -615,0 +618,115 @@
++
++TEST_CASE("CBO registers native aggregate function and distinct stage alternatives",
++          "[cbo][cbo_native_rules][cbo_a58_aggregate_alternatives]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rule_aggregate(k INTEGER,v INTEGER,w INTEGER,s VARCHAR); "
++	                          "INSERT INTO rule_aggregate VALUES "
++	                          "(1,10,1,'A'),(1,10,2,'a'),(2,20,2,'B'),(NULL,NULL,3,NULL),(2,30,NULL,'b')"));
++	struct Profile {
++		string query;
++		bool distinct;
++		vector<vector<Value>> rows;
++	};
++	vector<Profile> profiles {
++	    {"SELECT avg(v),count(v) FROM rule_aggregate", false, {{Value::DOUBLE(17.5), Value::BIGINT(4)}}},
++	    {"SELECT sum(v+5) FROM rule_aggregate", false, {{Value::HUGEINT(90)}}},
++	    {"SELECT list(v ORDER BY v DESC) FROM rule_aggregate",
++	     false,
++	     {{Value::LIST(LogicalType::INTEGER, {Value::INTEGER(30), Value::INTEGER(20), Value::INTEGER(10),
++	                                          Value::INTEGER(10), Value(LogicalType::INTEGER)})}}},
++	    {"SELECT count(DISTINCT v) FROM rule_aggregate", true, {{Value::BIGINT(3)}}},
++	    {"SELECT count(DISTINCT v),count(DISTINCT w),sum(v) FROM rule_aggregate",
++	     true,
++	     {{Value::BIGINT(3), Value::BIGINT(3), Value::HUGEINT(70)}}},
++	    {"SELECT count(DISTINCT v) FILTER (WHERE v>10) FROM rule_aggregate", true, {{Value::BIGINT(2)}}},
++	    {"SELECT count(DISTINCT s COLLATE nocase) FROM rule_aggregate", true, {{Value::BIGINT(2)}}},
++	    {"SELECT count(DISTINCT v),sum(DISTINCT w) FROM rule_aggregate WHERE false",
++	     true,
++	     {{Value::BIGINT(0), Value(LogicalType::HUGEINT)}}},
++	    {"SELECT k,count(DISTINCT v),count(DISTINCT w),sum(v) FROM rule_aggregate GROUP BY k",
++	     true,
++	     {{Value::INTEGER(1), Value::BIGINT(1), Value::BIGINT(2), Value::HUGEINT(20)},
++	      {Value::INTEGER(2), Value::BIGINT(2), Value::BIGINT(1), Value::HUGEINT(50)},
++	      {Value(LogicalType::INTEGER), Value::BIGINT(0), Value::BIGINT(1), Value(LogicalType::HUGEINT)}}}};
++	auto check_rows = [](QueryResult &result, const vector<vector<Value>> &expected) {
++		REQUIRE_NO_FAIL(result);
++		REQUIRE(result.RowCount() == expected.size());
++		vector<bool> matched(expected.size(), false);
++		for (idx_t row = 0; row < result.RowCount(); row++) {
++			bool found = false;
++			for (idx_t target = 0; target < expected.size(); target++) {
++				if (matched[target]) {
++					continue;
++				}
++				REQUIRE(result.ColumnCount() == expected[target].size());
++				bool same = true;
++				for (idx_t col = 0; col < result.ColumnCount(); col++) {
++					REQUIRE(result.GetTypes()[col] == expected[target][col].type());
++					same =
++					    same && Value::NotDistinctFrom(result.Collection().GetValue(col, row), expected[target][col]);
++				}
++				if (same) {
++					matched[target] = true;
++					found = true;
++					break;
++				}
++			}
++			REQUIRE(found);
++		}
++	};
++	con.BeginTransaction();
++	for (auto &profile : profiles) {
++		INFO(profile.query);
++		Parser parser(*con.context);
++		parser.ParseQuery(profile.query);
++		Planner planner(*con.context);
++		planner.CreatePlan(std::move(parser.statements[0]));
++		auto input = std::move(planner.plan);
++		while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
++			REQUIRE(input->children.size() == 1);
++			auto child = std::move(input->children[0]);
++			input = std::move(child);
++		}
++		Optimizer optimizer(*planner.binder, *con.context);
++		auto control = input->Copy(*con.context);
++		if (profile.distinct) {
++			MultiStageAggregateRewriter generator(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true);
++			generator.VisitOperator(control);
++			REQUIRE(generator.WasChanged());
++		} else {
++			AggregateFunctionRewriter generator(optimizer);
++			generator.Optimize(control);
++			REQUIRE(control->type == LogicalOperatorType::LOGICAL_PROJECTION);
++		}
++		control->ResolveOperatorTypes();
++		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
++		auto native = con.Query(make_uniq<LogicalPlanStatement>(std::move(control)));
++		check_rows(*native, profile.rows);
++		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
++		Memo memo;
++		auto root = memo.InsertLogicalPlan(std::move(input));
++		auto original = memo.GetLogicalGroupExpressions(root)[0];
++		NativeRuleRegistry registry;
++		RegisterNativeAggregateRules(registry);
++		SearchBudget budget(*con.context, 100000);
++		NativeRuleSearch search(optimizer, memo, budget, registry);
++		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
++		CHECK_FALSE(search.GetCandidateRecords().empty());
++		REQUIRE(memo.GetLogicalGroupExpressions(root)[0] == original);
++		idx_t root_candidates = 0;
++		for (const auto &record : search.GetCandidateRecords()) {
++			if (memo.ResolveGroup(record.target) != memo.ResolveGroup(root)) {
++				continue;
++			}
++			root_candidates++;
++			auto candidate = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
++			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
++			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
++			check_rows(*result, profile.rows);
++			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
++		}
++		CHECK(root_candidates > 0);
++	}
++	con.Rollback();
++}
