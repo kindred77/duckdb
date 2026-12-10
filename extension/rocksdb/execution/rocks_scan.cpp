@@ -138,6 +138,31 @@ struct RocksScanBind final : public FunctionData {
 	const shared_ptr<const FrozenScanFilters> native_filters;
 };
 
+bool StagedSourceInputsValid(const LogicalGet &get, const RocksScanBind &binding) {
+	if (!get.parameters.empty() || !get.named_parameters.empty()) {
+		return false;
+	}
+	for (const auto &column : get.GetColumnIds()) {
+		const auto id = column.GetPrimaryIndex();
+		if (column.HasChildren() || id == COLUMN_IDENTIFIER_ROW_ID) {
+			return false;
+		}
+		if (id == COLUMN_IDENTIFIER_EMPTY) {
+			auto found = get.virtual_columns.find(id);
+			if (found == get.virtual_columns.end() || found->second.type != LogicalType::BOOLEAN) {
+				return false;
+			}
+		} else {
+			const auto &columns = binding.entry->GetColumns();
+			if (id >= get.returned_types.size() || id >= columns.PhysicalColumnCount() ||
+			    !get.GetColumnType(column).EqualsIncludingCollation(columns.GetColumn(PhysicalIndex(id)).Type())) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 struct StagedSourcePlan final : public TableScanPlan {
 	StagedSourcePlan(ClientContext &context, const LogicalGet &get, idx_t bytes, idx_t batch_rows,
 	                 shared_ptr<const FrozenScanPredicate> predicate = nullptr,
@@ -156,9 +181,11 @@ struct StagedSourcePlan final : public TableScanPlan {
 		}
 		auto &get = op.Cast<LogicalGet>();
 		context.InterruptCheck();
+		const auto &binding = original->Cast<RocksScanBind>();
 		if (!(function == get.function) || !get.bind_data || !original->Equals(*get.bind_data) ||
 		    columns != get.GetColumnIds() || projection != get.projection_ids || types != get.returned_types ||
-		    get.dynamic_filters || filters->filters->ColumnFilterCount() != get.table_filters.ColumnFilterCount() ||
+		    !StagedSourceInputsValid(get, binding) || get.dynamic_filters ||
+		    filters->filters->ColumnFilterCount() != get.table_filters.ColumnFilterCount() ||
 		    filters->filters->GetMultiColumnFilters().size() != get.table_filters.GetMultiColumnFilters().size()) {
 			throw InvalidInputException("Staged Rocks source differs from its frozen plan");
 		}
@@ -177,7 +204,6 @@ struct StagedSourcePlan final : public TableScanPlan {
 			throw InvalidInputException("Staged Rocks filter differs from its frozen plan");
 		}
 
-		const auto &binding = original->Cast<RocksScanBind>();
 		get.bind_data = make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering,
 		                                         binding.statistics, derived ? derived : binding.storage_predicates,
 		                                         ScanReadMode::EarlySelectionLate, batch_rows, predicate, filters);
@@ -206,13 +232,16 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 		const auto &binding = get.bind_data->Cast<RocksScanBind>();
 		if (binding.read_mode != ScanReadMode::Full || get.dynamic_filters ||
 		    (get.table_filters.HasMultiColumnFilters() && !residual) ||
-		    (!get.table_filters.ColumnFilterCount() && !residual) || !get.parameters.empty() ||
-		    !get.named_parameters.empty() || (binding.storage_filtering && !binding.storage_predicates && !residual)) {
+		    (!get.table_filters.ColumnFilterCount() && !residual) ||
+		    (binding.storage_filtering && !binding.storage_predicates && !residual)) {
 			return nullptr;
 		}
 		const auto limit = ReadRequestOptions().max_workspace_bytes;
 		idx_t bytes = sizeof(StagedSourcePlan) + 1024;
 		if (get.GetColumnIds().size() > limit / 1024 || get.returned_types.size() > limit / 1024) {
+			return nullptr;
+		}
+		if (!StagedSourceInputsValid(get, binding)) {
 			return nullptr;
 		}
 		bytes += (get.GetColumnIds().size() + get.returned_types.size()) * 1024;
@@ -222,9 +251,6 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 		StagedScanWork request;
 		vector<uint32_t> all;
 		for (const auto &column : get.GetColumnIds()) {
-			if (column.HasChildren() || column.GetPrimaryIndex() == COLUMN_IDENTIFIER_ROW_ID) {
-				return nullptr;
-			}
 			if (column.GetPrimaryIndex() != COLUMN_IDENTIFIER_EMPTY) {
 				all.push_back(uint32_t(column.GetPrimaryIndex() + 1));
 			}
