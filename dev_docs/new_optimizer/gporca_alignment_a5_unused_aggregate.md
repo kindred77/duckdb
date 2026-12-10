@@ -1,5 +1,7 @@
 # A5：未使用聚合状态候选
 
+> 本文保留该切片纪元的状态数下降规则与证据；当前有效进展判定已扩展为聚合状态加投影槽总数下降，见[投影清理后续切片](gporca_alignment_a5_aggregate_projection_slots.md)。
+
 本切片补 Task 8 的未使用聚合状态清理，不关闭完整 Aggregate/UNUSED_COLUMNS 规则迁移或 A5/A6。
 
 ## 真实缺口与实现

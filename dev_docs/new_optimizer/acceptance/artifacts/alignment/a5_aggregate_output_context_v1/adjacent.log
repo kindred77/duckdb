@@ -1,0 +1,5 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 13s
+ran tests: 57 passed, 0 skipped in 13s

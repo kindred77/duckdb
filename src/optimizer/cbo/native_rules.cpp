@@ -61,14 +61,15 @@ bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleCon
 	return true;
 }
 
-idx_t CountAggregateStates(const LogicalOperator &root, const std::function<void()> &checkpoint) {
+idx_t CountAggregateOutputSlots(const LogicalOperator &root, const std::function<void()> &checkpoint) {
 	idx_t result = 0;
 	vector<reference<const LogicalOperator>> pending {root};
 	while (!pending.empty()) {
 		checkpoint();
 		auto &node = pending.back().get();
 		pending.pop_back();
-		if (node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		if (node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		    node.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			result += node.expressions.size();
 		}
 		for (auto &child : node.children) {
@@ -381,7 +382,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	unused.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	unused.option = OptimizerType::UNUSED_COLUMNS;
 	unused.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
-	                                                    {MemoPattern::CreateProjectionAggregatePattern()});
+	                                                    {MemoPattern::CreateAggregateOutputPattern()});
 	unused.legal = AggregateMatchPreservesEvaluation;
 	unused.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
@@ -396,10 +397,10 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		};
 		try {
 			auto &plan = fragment->GetPlan();
-			auto before = CountAggregateStates(*plan, checkpoint);
+			auto before = CountAggregateOutputSlots(*plan, checkpoint);
 			RemoveUnusedColumns generator(context.optimizer, checkpoint);
 			generator.VisitOperator(plan);
-			if (CountAggregateStates(*plan, checkpoint) >= before) {
+			if (CountAggregateOutputSlots(*plan, checkpoint) >= before) {
 				return;
 			}
 			ValidateAggregateShape(*plan, context, checkpoint);

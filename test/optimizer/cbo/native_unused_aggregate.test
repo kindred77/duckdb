@@ -57,3 +57,33 @@ query I
 SELECT currval('unused_aggregate_sequence');
 ----
 10
+
+query I rowsort
+SELECT k FROM (SELECT k,avg(v) AS unused FROM unused_aggregate GROUP BY k HAVING count(*)>1);
+----
+1
+2
+
+query I
+SELECT k FROM (SELECT k,avg(v) AS unused FROM unused_aggregate GROUP BY k HAVING count(v)=0);
+----
+NULL
+
+query I
+SELECT k FROM (SELECT k,avg(v) AS unused FROM unused_aggregate GROUP BY k HAVING sum(v)>20);
+----
+2
+
+query II rowsort
+SELECT k,n FROM (SELECT k,avg(v) AS unused,count(*)+1 AS n FROM unused_aggregate GROUP BY k HAVING count(*)>1);
+----
+1	3
+2	3
+
+# Prune an unused projection slot while retaining the same aggregate state.
+query II rowsort
+SELECT k,a FROM (SELECT k,sum(v) AS a,k+100 AS unused FROM unused_aggregate GROUP BY k);
+----
+1	20
+2	50
+NULL	NULL

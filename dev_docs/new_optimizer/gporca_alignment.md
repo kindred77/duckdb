@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> [未使用聚合状态切片](gporca_alignment_a5_unused_aggregate.md)已按原生对照/真实固定图验证，完整 CBO 663/663、0 跳过。其他消费者上下文与完整族/规则/A6 继续推进；原 AVG/DISTINCT 计划门保留。
+> [聚合消费者投影清理切片](gporca_alignment_a5_aggregate_projection_slots.md)已补状态数不变的无用投影候选及固定物理执行，完整 CBO 669/669、0 跳过。完整族/规则/A6 继续推进；原 AVG/DISTINCT 计划门保留。
 
 
 - 更新：2026-12-11。

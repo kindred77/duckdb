@@ -1,0 +1,37 @@
+{
+  "remote_head": "9006f3e8a9b",
+  "merge_commit": "d37063b8c1da41230221bb392e1eaa6c5b437d8b",
+  "changed_paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_base_flush_packing_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_pending_native_admission_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_pending_private_source_checkpoint.json",
+    "dev_docs/yihudb_migration/decisions_and_open_items.md",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/主跟踪文档.md",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/io/base_file.cpp",
+    "extension/rocksdb/storage/native_resources.cpp",
+    "extension/rocksdb/storage/native_resources.h",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_base_file.cpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_native_resources.cpp"
+  ],
+  "merge_conflicts": false,
+  "active_identity_equal": true,
+  "source_count": 802,
+  "runtime_count": 8,
+  "reference_count": 26,
+  "original43_preserved": true,
+  "disabled_options": [
+    "BUILD_YIHUDB_PROGRAMS",
+    "BUILD_YIHUDB_ROCKS_STORAGE"
+  ],
+  "ninja_excludes_backend": true,
+  "verification_reuse": "Exact active source/runtime/reference identity unchanged; reuse 668CBO/57controls/public3/configs/original gates. No backend test claim."
+}
