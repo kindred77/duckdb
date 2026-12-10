@@ -22,3 +22,7 @@ Join 可能重复输入行，因此组合统计不继承孩子唯一性/unique k
 - LEFT/RIGHT/FULL、SEMI/ANTI 及其右侧形式、MARK/SINGLE 的自身外部条件继续明确拒绝，防止误套用 INNER 的过滤语义。这些能力仍属于后续实现范围。
 
 原生相关物理入口仍保持能力检查；实际执行/rebind、CTE producer/consumer 回推和重优化/等待，以及重扫/物化构造、成本、owner、副作用、未知统计、资源拒绝、取消/关闭仍待完成。A6 全产品门与性能验收尚未完成。
+
+## 后续能力更新
+
+[SEMI/ANTI 及其右侧形式](gporca_alignment_a5_4_outer_semi_statistics.md)现已接通完整原生 Join 统计与保留侧参数域，替代上文历史切片中这四种类型的拒绝边界；LEFT/RIGHT/FULL、MARK/SINGLE 仍拒绝自身外部条件。CTE 等后续范围按[最新 Task 6](gporca_alignment_a5_a6_plan.md)记录，不重复实施历史段落中已完成的项目。

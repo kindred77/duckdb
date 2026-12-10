@@ -1,0 +1,155 @@
+{
+  "slice": "A5.4 native scoped SEMI/ANTI and right variants statistics",
+  "base_commit": "63f4aa3610549c0906b7ffc492b81a66bac81e4d",
+  "red_build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 30.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 37.0,
+    "log_sha256": "593a0f16cc59704fbfa650e33d9c9554dc71a3d6a6633d07b1451454f8f28b1b"
+  },
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_semi_join]"
+    ],
+    "before_cpu_c": 40.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 40.0,
+    "log_sha256": "e0f784df8debb69c789359d88be0a3623954fc0796c4fea8b25c87ea309e8b7b"
+  },
+  "red_failed_tests": 1,
+  "red_failed_checks": 48,
+  "red_reason": "All 16 scoped Semi/Anti controls reject native service and CostContext derivation for this Join shape.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 34.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 46.0,
+    "log_sha256": "0c5c94d7774521f974c8a4bb84c162277ebe0ef921dda5e7fb56e9a8d88c56e7"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_semi_join]"
+    ],
+    "before_cpu_c": 55.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 44.0,
+    "log_sha256": "98ddf02b503c60072edb10b773b4ba2dd1a272e75960f778ee73faa7ceb360ec"
+  },
+  "targeted_passed": 1,
+  "controls": {
+    "join_types": [
+      "SEMI",
+      "ANTI",
+      "RIGHT_SEMI",
+      "RIGHT_ANTI"
+    ],
+    "depths": [
+      1,
+      2
+    ],
+    "empty_current_matching_side": [
+      false,
+      true
+    ],
+    "count": 16,
+    "optional_budget": 0,
+    "preserved_rows": [
+      60,
+      120
+    ],
+    "matching_supported_domains": [
+      5,
+      10
+    ],
+    "outer_total_domain": 50,
+    "outer_rows": [
+      100,
+      200
+    ],
+    "expected_nonempty_semi_rows": [
+      6,
+      24
+    ],
+    "expected_nonempty_anti_rows": [
+      54,
+      96
+    ],
+    "expected_empty_semi_rows": 0,
+    "expected_empty_anti_rows": 60
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_statistics],[cbo_complete_statistics],[cbo_plan_statistics],[cbo_cost_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_aggregate],[relation_statistics],[cbo_physical_candidates],[cbo_cost_search],[cbo_child_order]"
+    ],
+    "before_cpu_c": 40.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 39.0,
+    "log_sha256": "b2e3c94b04aff243dbe401872648d28c7d5091b4939a5cc2e5c9448a49adee8d"
+  },
+  "regression_passed": 206,
+  "regression_skipped": 0,
+  "regression_seconds": 27,
+  "counts_overlap": true,
+  "source_runtime_reference_stable": true,
+  "identity_counts": {
+    "source": 160,
+    "runtime": 7,
+    "reference": 24
+  },
+  "original_work_files_preserved": 43,
+  "format_check": "Scoped scripts/format.py --check and git diff --check passed.",
+  "implementation": "Bind hidden outer parameter statistics to preserved side0/1; use native whole Semi/Anti Join estimator, not the INNER postfilter adapter. Shared shape helper rejects duplicate-eliminated and extra-expression forms.",
+  "scope": "Actual provider and dual-child CostContext pair derivation. No new SQL admission, runtime path, cost formula, native estimator or performance claim.",
+  "remaining": [
+    "LEFT/RIGHT/OUTER/MARK/SINGLE outer Join conditions",
+    "Other necessary correlated shapes and Task6 native rewind/materialization lifecycle boundaries",
+    "Task8 full family/rule/entry migration",
+    "Task9-10 A6 full gates/calibration/review"
+  ],
+  "reference_note": "LeftSemiJoin and LeftAntiSemiJoin native derivation use selected child pair, not INNER+filter. Their outer statistics array arguments are unused. Two separately frozen references; no dependencies imported."
+}

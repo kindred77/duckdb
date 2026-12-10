@@ -163,6 +163,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 [Aggregate 外部统计](gporca_alignment_a5_4_outer_aggregate_statistics.md)已接入原生分组、grouping sets 与无分组 first 的选定孩子派生，验证深度 1/2、NULL/空输入及独立 current/baseline；两项测试含 40 个组合，定向和相邻统计/定价门共 163 项通过、0 跳过（计数重叠）。这是统计服务与 CostContext 合同，不新增相关 SQL 准入或物理执行证明；非 INNER 外部 Join、原生重扫/物化与其余 Task 6 边界仍开放。
 
+[SEMI/ANTI 外部统计](gporca_alignment_a5_4_outer_semi_statistics.md)已覆盖左右保留侧，直接复用完整原生 Join 域覆盖及空匹配侧语义；16 个控制组合验证实际双孩子 CostContext 的 current/baseline，定向与相邻共 206 项通过、0 跳过（计数重叠）。不套用 INNER 后置 Filter，不新增 SQL 准入或物理执行证明。LEFT/RIGHT/OUTER/MARK/SINGLE 外部条件及其余 Task 6 边界仍开放。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

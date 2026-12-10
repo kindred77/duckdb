@@ -639,6 +639,26 @@ static bool HasOuterStatisticsReference(const Expression &expression, const Memo
 	return result;
 }
 
+static optional_idx GetSemiAntiStatisticsInput(const LogicalOperator &node) {
+	if (node.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return {};
+	}
+	auto &join = node.Cast<LogicalComparisonJoin>();
+	if (!join.expressions.empty() || !join.duplicate_eliminated_columns.empty()) {
+		return {};
+	}
+	switch (join.join_type) {
+	case JoinType::SEMI:
+	case JoinType::ANTI:
+		return optional_idx(0);
+	case JoinType::RIGHT_SEMI:
+	case JoinType::RIGHT_ANTI:
+		return optional_idx(1);
+	default:
+		return {};
+	}
+}
+
 static optional<NativeStatisticsView> PrepareOuterJoinStatistics(LogicalComparisonJoin &join,
                                                                  const vector<NativeStatisticsView> &children,
                                                                  ClientContext &context, const Memo &memo,
@@ -655,6 +675,10 @@ static optional<NativeStatisticsView> PrepareOuterJoinStatistics(LogicalComparis
 		}
 	}
 	if (predicates.empty()) {
+		return {};
+	}
+	if (GetSemiAntiStatisticsInput(join).IsValid() && children.size() == 2) {
+		predicates.clear();
 		return {};
 	}
 	if (join.join_type != JoinType::INNER || children.size() != 2 || !join.expressions.empty() ||
@@ -746,11 +770,14 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	if (correlated.empty()) {
 		return false;
 	}
-	if ((node.type != LogicalOperatorType::LOGICAL_PROJECTION && node.type != LogicalOperatorType::LOGICAL_FILTER &&
+	auto preserved = GetSemiAntiStatisticsInput(node);
+	if ((!preserved.IsValid() && node.type != LogicalOperatorType::LOGICAL_PROJECTION &&
+	     node.type != LogicalOperatorType::LOGICAL_FILTER &&
 	     node.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) ||
-	    children.size() != 1) {
+	    children.size() != (preserved.IsValid() ? 2 : 1)) {
 		throw NotImplementedException("No native outer statistics service for %s", node.GetName());
 	}
+	auto &input = children[preserved.IsValid() ? preserved.GetIndex() : 0];
 	idx_t table = 0;
 	while (used.count(TableIndex(table))) {
 		budget.RecordMandatoryWork();
@@ -769,7 +796,7 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 		auto found = scope.find(reference.Binding());
 		if (found == scope.end()) {
 			ColumnBinding binding(TableIndex(table), ProjectionIndex(columns++));
-			auto count = DistinctCount(children[0].relation.cardinality, DistinctCountSource::CARDINALITY);
+			auto count = DistinctCount(input.relation.cardinality, DistinctCountSource::CARDINALITY);
 			RelationColumnStats column(binding, count, count, Identifier());
 			NativeColumnStatistics metadata;
 			metadata.type = reference.GetReturnType();
@@ -790,7 +817,7 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 				column = view.relation.columns[source.second];
 				column.binding = binding;
 				auto from = view.relation.cardinality;
-				auto to = children[0].relation.cardinality;
+				auto to = input.relation.cardinality;
 				// One outer value can repeat across all rows of this invocation.
 				auto values = MinValue(to, CardinalityValue(1));
 				column.current_domain = DistinctCount(MinValue(column.current_domain.distinct_count, values),
@@ -808,8 +835,8 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 				column.value_bounds = ScaleOuterMetadata(column.value_bounds, from, to);
 				metadata.statistics = ScaleOuterMetadata(metadata.statistics, from, to);
 			}
-			children[0].relation.columns.push_back(std::move(column));
-			children[0].columns.push_back(std::move(metadata));
+			input.relation.columns.push_back(std::move(column));
+			input.columns.push_back(std::move(metadata));
 			found = scope.emplace(reference.Binding(), binding).first;
 		}
 		parameters.insert(found->second);
