@@ -6,6 +6,9 @@
 
 ### 当前实施记录
 
+- 待用户确认的具体问题：新增文件/落地配置建议“节点默认、表覆盖、tablet 沿用所属表”，节点背压仍属节点；大小批直落选择建议同语句同 tablet 未压缩页达到 128 MiB，否则持久攒批；两项均已提出，未答复不视为批准。
+- T2 GC 检查范围待确认：`reclamation.hpp::CheckRetiredBaseReferences` 当前每个候选扫描全表 manifest 并校验全部当前文件，`rocks_reclamation` 还固定“无关当前文件缺失阻止旧文件回收”。已提出按目标文件的持久引用/退役/snapshot/pin/身份作有界证明、无关损坏由读取/恢复检查报告的方案；这改变现有检查范围，须用户确认后再实施，不擅自删除旧反例或放宽检查。等待期间可先推进不依赖该选择的共享引用发布验证。
+
 - T1 共享文件元数据切片开始：沿用现有文件 header/footer 校验、FileSystem 句柄与 StorageReservation，将已校验的根目录/物理范围作为不可变 owner 共享，RG scope、投影、页目录和输出仍独立。共享 owner 只计一次文件元数据，首个 reader 的文件+scope 总准入不扩大原 max_metadata_bytes，后续 scope 只取得剩余有界工作区。不新增全局缓存、rowset 或独立元数据权威。先用共享读取的元数据 IO/准入、原 reader 销毁后继续读取、错误 scope/类型及输出 owner 反例验证；配置未决项仍保持等待。
 - 共享入口真实 RED 后实现，首轮范围校验因构造参数遮蔽已移入成员的 owner 出现访问违规，记录为实现失败，未提交；重命名参数后 15 项定向通过。再补元数据 owner 单独存活仍计费/最后释放归还、两个独立 scope 并发读同一 positional handle，2 项通过；本地 FS Windows 使用带 offset 的 ReadFile，POSIX 使用 pread，无新增锁或并发协议。
 - 共享元数据最终相邻预定：前批 50 项、`rocks_base_shared_metadata` 两项、cursor owner/retention/late_budget/late_private、lookup_columns、reclamation/tablet_proof。原构造入口和共享 owner/工作区划分影响这些保留输出、低预算、lookup 和 GC 直接消费者，新增两项不足；此去重组合验证后才提交，不自动全领域或性能/暂停平台。filesystem/DB 必须覆盖元数据 owner 及全部 scope 的生命周期；不得用缓存 owner 绕过 snapshot/file pin 发布回收证明。
