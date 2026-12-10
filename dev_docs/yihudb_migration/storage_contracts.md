@@ -2,6 +2,8 @@
 
 ## 当前纠正合同（2026-12-09，覆盖下方历史实现）
 
+原SQL过滤策略YIHUDB_ROCKS_SQL_PRUNING：进程环境开关，仅精确字符串0关闭，未设置、空串和其他值均启用。在GetScanFunction绑定阶段捕获为不可变storage_filtering，Copy保留、Equals比较；同一次绑定的初始化/执行不重读。关闭时不构造存储predicate、不启用摘要剪枝，Native残余过滤仍完整执行。此策略不决定Full/early-late候选与成本。Windows用进程环境读取兼容loadable模块，POSIX保持getenv；不存在值回退到启用，无新增会话设置。宿主原RequireRebindOfDataDependentPrepares每次EXECUTE重新绑定，因此捕获该次新值；不保证最初PREPARE值跨重绑保留。真实复制绑定与默认/CBO重绑行为见[证据](acceptance/storage_original_scan_policy_checkpoint.json)。
+
 按[专项主文档](主跟踪文档.md)迁移冻结原实现，禁止擅自更改设计。INSERT只追加Base，删除InsertStorage双路线；Delta只保存用户列更新，不再存列0生命周期。group/ordinal不复用，行可见性由原DeleteBitmap及同一snapshot/private overlay决定；删除后重插使用新位置，已删除位置不重新绑定。
 
 已删除RowIncarnation、creation transaction/ordinal、每行operation序号及其Base/Delta/扫描/维护载荷。持久PK值及私有PK索引恢复原8字节LE32 group/ordinal定位，删除重复catalog/table/tablet/PK载荷；普通列UPDATE不重写PK索引。读取时从索引key所属查询命名空间重建临时目标，并验证group范围及原bitmap。当前SQL目标适配仍暂存catalog/table/PK和定位，primitive合同为v5；RowIdentity及SQL临时重复PK目标继续按C3/C7纠正，不将其当作用户批准的原设计。下方S1逻辑incarnation合同及列0载荷格式已失效。
