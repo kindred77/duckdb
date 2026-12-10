@@ -1,0 +1,289 @@
+{
+  "date": "2026-12-11",
+  "status": "T3 immutable private pending owner/read/prepared serialization foundation; production INSERT routing and full P0/P1 not complete",
+  "base_head": "9c4cc9c18e721bbe84f7a253d8055c5538f1ed6b",
+  "source_sha256": {
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "9c4f645b439c29e0ba207578cde1252958fb38126bf2e03a78057396c886f960",
+    "extension/rocksdb/storage/storage_data.cpp": "c36b84a0f2828aaf1d14801f43d0acaa37c1d89e53b39395819a553747be5937",
+    "extension/rocksdb/storage/storage_domain.cpp": "ba1afb79a837c50b2472d5162cbec5254e547834ad7c96dabc395f86b453556f",
+    "extension/rocksdb/storage/prepared_batch.hpp": "c752c311d17359d92e566c96796bca6b550fbb77e83b489d3e0d839a81e911fd",
+    "test/rocksdb/test_delta_transaction.cpp": "3001fb8047d25c89fb78c866d9044d581584c4eebde43fd1e3a5ac46f3fb2aa3",
+    "test/rocksdb/test_native_resources.cpp": "027a8c67fc2f575a0a575554c998792ffab30fba70597185f5217af33e3ebc51"
+  },
+  "builds": {
+    "pending_private_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 6.778179200133309
+      },
+      "log_sha256": "9f1eb718621c53329d4103df415960090f7b59103f3ea2a8f3b69a1815055f73"
+    },
+    "pending_private_runtime_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 59.3114779999014
+      },
+      "log_sha256": "4a711d30316e63887ae1b0a1c28afa8442a4b7986e5f77dc77785741f680b8a1"
+    },
+    "pending_private_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 59.77221320010722
+      },
+      "log_sha256": "c713535a67d280c0ee614bcdd9500f3c9a525c151986cfa8f39a5a4edbd335f7"
+    },
+    "pending_private_controls_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 59.962757299887016
+      },
+      "log_sha256": "916fa6665aead975bd3e18d03c43f804f3fb0b9d554663d05b777ee23807aae7"
+    },
+    "pending_private_final_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 25.161173100117594
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    }
+  },
+  "tests": {
+    "pending_private_runtime_red_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_private_owner]",
+          "[rocks_pending_private_source]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "ran tests: 1 passed, 1 failed, 0 skipped in 0s",
+      "log_sha256": "48f6459694ebc88556ec336452c06cb47ff9c2dce6289d7eb8dd62ae07ed4732"
+    },
+    "pending_private_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_private_owner]",
+          "[rocks_pending_private_source]",
+          "[rocks_pending_batch_budget]",
+          "[rocks_pending_native_admission]",
+          "[rocks_pending_native_capacity]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 9 passed, 0 skipped in 1s",
+      "log_sha256": "a60fccb6d9c52a1dc06e463bcd8313129f91f06254510d463f376dfbaeda79ad"
+    },
+    "pending_private_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_private_owner]",
+          "[rocks_pending_private_source]",
+          "[rocks_pending_batch_budget]",
+          "[rocks_pending_native_admission]",
+          "[rocks_pending_native_capacity]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 9 passed, 0 skipped in 1s",
+      "log_sha256": "a60fccb6d9c52a1dc06e463bcd8313129f91f06254510d463f376dfbaeda79ad"
+    },
+    "pending_private_final_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_private_owner]",
+          "[rocks_pending_private_source]",
+          "[rocks_pending_source]",
+          "[rocks_pending_batch_budget]",
+          "[rocks_pending_native_capacity]",
+          "[rocks_pending_native_admission]",
+          "[rocks_native_resources_migration]",
+          "[rocks_native_consumers]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_compaction]",
+          "[rocks_wal_fault]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]",
+          "[rocks_drop_reclamation]",
+          "[rocks_scan_cursor_owner]",
+          "[rocks_scan_cursor_retention]",
+          "[rocks_scan_cursor_private]",
+          "[rocks_scan_late_budget]",
+          "[rocks_scan_late_private]",
+          "[rocks_tablet_stats_private]",
+          "[rocks_synopsis_private]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/rowgroups.test"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 71 passed, 0 skipped in 14s",
+      "log_sha256": "5178b8a947ad1e7331726236cc25bfcccb297c3f6c445c2c4977fad517a893ab"
+    }
+  },
+  "artifacts": {
+    "build/yihudb-migration-release/duckdb.exe": {
+      "sha256": "c79bcb4b3d5c33880d8cd9e604e29ecaabcfdc8c702e2b4f71026b1092675929",
+      "bytes": 49020928,
+      "mtime_ns": 1796928714225350800
+    },
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "a913cae7da2fcf82e357f3fab388d20ecd655c3f0f17523cd23035f0812e836e",
+      "bytes": 45199894,
+      "mtime_ns": 1796930632513943300
+    },
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "426fea2cb30c5f76e3a0524ce1b0696a06998b04c0bac4e089679eb092a95763",
+      "bytes": 59869718,
+      "mtime_ns": 1796930739456515200
+    },
+    "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_data.cpp.obj": {
+      "sha256": "aec93d2c606fa6d820e9ef2d0d36201d5ae895d481d2a868737232b1d4206e5e",
+      "bytes": 6025948,
+      "mtime_ns": 1796930621551329000
+    },
+    "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "sha256": "ed86db9117418aa7a647ed7a4f8586ccb7a5a63754124ff23d73171a51b0add7",
+      "bytes": 7648919,
+      "mtime_ns": 1796930620292181200
+    }
+  },
+  "contract": {
+    "ownership": "one immutable PendingBaseData owner reserves original host capacity before page copies; shared BaseEntry copies do not copy/recharge payload; last owner releases",
+    "reads": "private source uses owned original page bytes; committed source retains original Rocks snapshot Get; both use original codec/schema/directory/coverage checks",
+    "metrics": "private memory decode contributes actual decoded pages/rows, no physical Base Get/byte claim",
+    "publication": "BuildPreparedBatch writes owned payload with original metadata/PK/Delta/bitmap/receipt in original native atomic batch; prepared payload allowance is original max_private_base_bytes minus private external file bytes, shared256MiB total",
+    "lifecycle": "retained overlay metadata counts pending directory, file Retain only for prepared external owners, no persistent pointers or new format",
+    "format": "catalog v19, YHM1v5, original page envelope unchanged"
+  },
+  "controls": [
+    "host OOM before copies and raw payload capacity",
+    "shared immutable owner survives input mutation/destruction and last release restores host budget",
+    "full/reordered selected/private NULL reads",
+    "same transaction later UPDATE/DELETE over pending Base, old returned vectors remain unchanged",
+    "missing owner and length mismatch fail preparation",
+    "payload framing capacity failure cannot publish unfrozen batch",
+    "same atomic batch persists payload/PK/Delta/bitmap and original receipt/stamps; current and reopened values correct, deleted PK absent",
+    "committed decoded manifest has no private owner/prepared file/pin/F record",
+    "old Rocks snapshot has no newly committed pending payload"
+  ],
+  "evidence_boundaries": [
+    "The private-source test creates ordinary StageData metadata then replaces its uncommitted source with owned original pages; this is not production pending INSERT acceptance",
+    "Internal BuildPreparedBatch and original DomainCore::Write are exercised; production automatic route, public PrepareCommit with real pending INSERT and full conflict/UNKNOWN acceptance remain subsequent work",
+    "Earlier API RED and private missing-native-page runtime RED are distinct epochs; do not sum trial/final counts",
+    "No performance/RSS limit, Linux, sanitizer or replication claim"
+  ],
+  "red_explanation": {
+    "pending_private_red_build_01": "missing PendingBaseData and BaseEntry.pending_data compile RED",
+    "pending_private_runtime_red_01": "owner passed, source failed Committed pending Base page is missing because old reader only fetched native snapshot"
+  },
+  "next": [
+    "production INSERT private encoding and same-statement/tablet128MiB routing",
+    "preserve whole RG in Base files while integrating direct route and T4 flush",
+    "background timers/pressure/close/recovery triggers",
+    "T5 maintenance budget adaptation and remaining T1-T8"
+  ]
+}

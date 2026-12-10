@@ -362,6 +362,48 @@ TEST_CASE("Pending payload host refusal and publication failure remain retryable
 	REQUIRE(core.GetRequired({}, "metadata") == "valid");
 }
 
+TEST_CASE("Private pending Base pages own one bounded immutable host reservation", "[rocks_pending_private_owner]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto used = manager.GetUsedMemory();
+	shared_ptr<const PendingBaseData> retained;
+	{
+		vector<string> pages {string(2048, 'x'), string(4096, 'y')};
+		const std::array<std::string_view, 2> views {pages[0], pages[1]};
+		auto owner = make_shared_ptr<const PendingBaseData>(manager, views, 6144);
+		REQUIRE(owner->DataBytes() == 6144);
+		REQUIRE(owner->PageCount() == 2);
+		REQUIRE(manager.GetUsedMemory() >= used + 6144);
+		const auto charged = manager.GetUsedMemory();
+		retained = owner;
+		REQUIRE(manager.GetUsedMemory() == charged);
+		pages[0].assign(2048, 'z');
+		REQUIRE(owner->Page(0) == string(2048, 'x'));
+		REQUIRE_THROWS(owner->Page(2));
+		REQUIRE_THROWS(make_shared_ptr<const PendingBaseData>(manager, views, 6143));
+		REQUIRE(manager.GetUsedMemory() == charged);
+	}
+	REQUIRE(retained->Page(1) == string(4096, 'y'));
+	retained.reset();
+	REQUIRE(manager.GetUsedMemory() == used);
+	{
+		struct RestoreLimit {
+			BufferManager &manager;
+			idx_t limit;
+			~RestoreLimit() {
+				manager.SetMemoryLimit(limit);
+			}
+		} restore {manager, manager.GetMaxMemory()};
+		manager.SetMemoryLimit(used + 128);
+		const string bytes(2048, 'x');
+		const std::array<std::string_view, 1> view {bytes};
+		REQUIRE_THROWS_MATCHES(make_shared_ptr<const PendingBaseData>(manager, view, bytes.size()), std::exception,
+		                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
+		REQUIRE(manager.GetUsedMemory() == used);
+	}
+}
+
 TEST_CASE("External Base IO retains the original shared foreground byte limiter", "[rocks_native_base_io]") {
 	using namespace domain_detail;
 	DuckDB db(nullptr);

@@ -308,6 +308,44 @@ struct PendingBaseRef {
 	};
 	vector<Page> pages;
 };
+class PendingBaseData {
+public:
+	PendingBaseData(BufferManager &manager, std::span<const std::string_view> input, idx_t limit) : memory(manager, 0) {
+		Require(!input.empty() && input.size() <= limit / 64 && input.size() <= UINT64_MAX / sizeof(string) / 2,
+		        "Invalid private pending page count");
+		idx_t upper = Add(sizeof(*this) + 128, input.size() * sizeof(string) * 2, UINT64_MAX);
+		for (auto page : input) {
+			Require(page.size() >= 64, "Private pending page is missing its original envelope");
+			data_bytes = Add(data_bytes, page.size(), limit);
+			upper = Add(upper, Add(Add(page.size(), page.size(), UINT64_MAX), 64, UINT64_MAX), UINT64_MAX);
+		}
+		memory.Resize(upper);
+		pages.reserve(input.size());
+		Require(pages.capacity() <= upper / sizeof(string), "Private pending page directory exceeds reservation");
+		idx_t actual = Add(sizeof(*this) + 128, pages.capacity() * sizeof(string), upper);
+		for (auto page : input) {
+			pages.emplace_back(page.data(), page.size());
+			actual = Add(actual, pages.back().capacity() + 1, upper);
+		}
+		memory.Resize(actual);
+	}
+	idx_t DataBytes() const {
+		return data_bytes;
+	}
+	idx_t PageCount() const {
+		return pages.size();
+	}
+	std::string_view Page(idx_t index) const {
+		Require(index < pages.size(), "Private pending page index is out of bounds");
+		return pages[index];
+	}
+
+private:
+	Reservation memory;
+	vector<string> pages;
+	idx_t data_bytes = 0;
+};
+
 inline string PendingBasePrefix(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group, ObjectId object) {
 	Require(group > 0 && group < UINT32_MAX && object > 0 && object != UINT64_MAX, "Invalid pending Base identity");
 	auto key = Key(KeyDomain::PENDING_BASE, catalog, table, tablet);
@@ -340,6 +378,7 @@ struct BaseEntry {
 	shared_ptr<FilePin> pin;
 	vector<uint32_t> columns;
 	std::optional<PendingBaseRef> pending;
+	shared_ptr<const PendingBaseData> pending_data;
 	CatalogId Catalog() const {
 		return pending ? pending->catalog_id : reference.catalog_id;
 	}
@@ -355,6 +394,7 @@ struct BaseEntry {
 };
 inline string EncodeBaseSource(const BaseEntry &entry) {
 	if (!entry.pending) {
+		Require(!entry.pending_data, "External Base cannot own private pending pages");
 		return EncodeBaseFileRef(entry.reference);
 	}
 	Require(entry.reference == BaseFileRef {} && !entry.prepared && !entry.pin,

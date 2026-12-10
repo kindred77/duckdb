@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 T3 私有 pending owner/序列化前置切片通过：BaseEntry 共享不可变原列页数据，复制前由原宿主 StorageReservation 准入，最后 owner 释放归还；私有 reader 直接消费受控页，committed reader 沿用原 Rocks snapshot/Get，共享原 codec/目录/行覆盖校验。内存来源仅报告实际解码工作，不伪报物理 Base IO。BuildPreparedBatch 将载荷与 PK/Delta/bitmap/事务状态同批编码，PrepareCommit 载荷额度扣除原私有外置文件占用，共用原 256 MiB；删除无条件文件 Retain 假设，overlay 副本补计 pending 目录。真实缺页 RED→GREEN；旧向量、重排选择/NULL、后续 UPDATE/DELETE、缺 owner/长度错/载荷超额拒绝、原子发布/重开与源 owner 释放均有控制。最终相邻 71 项通过、0 跳过、14 秒，见[证据](acceptance/storage_pending_private_source_checkpoint.json)。测试在原 StageData 元数据中替换未提交来源，未启动生产 INSERT 持久攒批；按语句/tablet 的 128 MiB 路由、后台触发及 T5—T8 继续，P0/P1 未完成。
+
 2026-12-11 Native 新载荷准入切片通过当前 Windows 验证：冻结 PreparedWriteBatch 的精确载荷字节自动传递到原 NativeResources，普通部分仍按原 arena/16 倍/每记录 512 字节占原 128 MiB headroom，载荷保留原 16 倍估算、向同一宿主权威按需非阻塞取得租约，不新增固定预留。WriteLease 覆盖整个提交，原 WBM/gate 保持；host/WBM 拒绝、发布前取消、并发与 owner 生命周期均归还租约。8 MiB 载荷真实提交/同步 WAL 只读重开通过，同尺寸普通批仍拒绝。最终预定相邻 66 项通过、0 跳过、12 秒；并发准入精确 0 的独立进程控制 1 项通过、0 跳过，不与前批相加。真实 RED、两份夹具失败、实际依赖闭包及源码/产物身份见[证据](acceptance/storage_pending_native_admission_checkpoint.json)。普通 INSERT 私有 pending owner/大小批分流、后台触发及维护预算适配仍待实施，不能据此声称持久攒批或 P0/P1 完成。
 
 2026-12-11 用户已确认 Native 新增 Base 载荷准入适配建议：普通记录的原准入算法、默认 write_headroom_bytes=128 MiB 及其容量合同保持不变；新增 Base 载荷在同一 NativeResources 内按需扩展准入，继续受既有宿主内存、共享 WBM 和已确认载荷上限约束，不新增固定预留或资源权威。外置私有 Base 与待落地载荷共用原 256 MiB 容量，普通事务默认 16 MiB、大小批路径分界 128 MiB 均保持。本项从待确认转为实施，不以确认代替实现或验收，以下相反等待记录仅为历史。P0/P1 持续推进。

@@ -6,6 +6,15 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T3 私有 pending owner/序列化前置切片通过：BaseEntry 共享不可变原列页数据，复制前由原宿主 StorageReservation 准入，最后 owner 释放归还；私有 reader 直接消费受控页，committed reader 沿用原 Rocks snapshot/Get，共享原 codec/目录/行覆盖校验。内存来源仅报告实际解码工作，不伪报物理 Base IO。BuildPreparedBatch 将载荷与 PK/Delta/bitmap/事务状态同批编码，PrepareCommit 载荷额度扣除原私有外置文件占用，共用原 256 MiB；删除无条件文件 Retain 假设，overlay 副本补计 pending 目录。真实缺页 RED→GREEN；旧向量、重排选择/NULL、后续 UPDATE/DELETE、缺 owner/长度错/载荷超额拒绝、原子发布/重开与源 owner 释放均有控制。最终相邻 71 项通过、0 跳过、14 秒，见[证据](acceptance/storage_pending_private_source_checkpoint.json)。测试在原 StageData 元数据中替换未提交来源，未启动生产 INSERT 持久攒批；按语句/tablet 的 128 MiB 路由、后台触发及 T5—T8 继续，P0/P1 未完成。
+- 提交前 fetch 无新远端；最终实际闭包及预定范围已经验证，不重复全领域。下一切片接 StageGroupData 的原页编码/同语句同 tablet 累计决策和 FinishStatement 边界，使小批只发布 pending、大批落不可变 Base；须处理原 active RG 已有来源与 RG 不跨文件的约束，不用每 chunk 临时决策或测试开关替代方案。
+
+- 私有来源补齐选择/失败控制后 9 项通过、0 跳过、1 秒；再补同事务后续 UPDATE 和 DELETE 叠加 private Base、旧输出保持及同一原子批将 PK/Delta/bitmap/载荷一起持久化/重开。最终相邻预定 `rocks_pending_private_owner`、`rocks_pending_private_source`、`rocks_pending_source`、`rocks_pending_batch_budget`、`rocks_pending_native_capacity`、`rocks_pending_native_admission`、`rocks_native_resources_migration`、`rocks_native_consumers`、`rocks_transaction`、`rocks_snapshot`、`rocks_compaction`、`rocks_wal_fault`、`rocks_base_flush_groups`、`rocks_base_flush_live_policy`、`rocks_drop_reclamation`、`rocks_scan_cursor_owner`、`rocks_scan_cursor_retention`、`rocks_scan_cursor_private`、`rocks_scan_late_budget`、`rocks_scan_late_private`、`rocks_tablet_stats_private`、`rocks_synopsis_private`，以及实际 SQL scan/transactions/dml/rowgroups。新增 owner/shared metadata、Reader、PrepareCommit/Retain 和序列化影响这些冻结私有视图/保留向量与提交消费者；原 66 项不覆盖该私有来源，按 runner 去重，不跑全领域、CBO 或性能。
+
+- 私有来源缺 owner API 的编译 RED 已记录；补齐 owner 后，2 项运行中 owner 控制通过、真实 private read 因原 reader 只查 committed snapshot 报缺页而失败。接入私有读/序列化后，owner/source 与原 payload/native 控制 9 项通过、0 跳过、1 秒。继续补 reordered selected 读取、内存来源不伪报 Base IO、缺 owner/目录长度错/载荷 quota 失败不发布及保留输出；普通生产 INSERT 仍使用原路径，未宣称本切片完成路由。
+
+- T3 私有 pending owner/发布前置切片开始：复用 BaseEntry 的来源合同、原列页 codec、StorageReservation、原 MetadataChanges overlay 和 BuildPreparedBatch；缺口是当前待落地 reader 只能从 committed Rocks snapshot 获取，不能消费私有页，真实 Commit 又假定每项均有 prepared 文件 owner。先补宿主有界不可变页 owner、private overlay/保留输出、原 prepared 同批载荷序列化与外置/载荷组合额度，并删除无条件文件 Retain 假设；再接生产按语句/tablet累计大小分流，不引入临时默认开关或新来源格式。测试构造原 StageData 元数据后在未提交阶段替换该私有来源，是前置所有权/序列化检查，不当生产 INSERT 已启用的验收。首先记录缺 API 编译 RED，随后真实 private read/序列化反例；定向 owner/source/payload/native 准入后按实际内部头消费者预定相邻，不全领域或性能。
+
 - 2026-12-11 Native 新载荷准入切片通过当前 Windows 验证：冻结 PreparedWriteBatch 的精确载荷字节自动传递到原 NativeResources，普通部分仍按原 arena/16 倍/每记录 512 字节占原 128 MiB headroom，载荷保留原 16 倍估算、向同一宿主权威按需非阻塞取得租约，不新增固定预留。WriteLease 覆盖整个提交，原 WBM/gate 保持；host/WBM 拒绝、发布前取消、并发与 owner 生命周期均归还租约。8 MiB 载荷真实提交/同步 WAL 只读重开通过，同尺寸普通批仍拒绝。最终预定相邻 66 项通过、0 跳过、12 秒；并发准入精确 0 的独立进程控制 1 项通过、0 跳过，不与前批相加。真实 RED、两份夹具失败、实际依赖闭包及源码/产物身份见[证据](acceptance/storage_pending_native_admission_checkpoint.json)。普通 INSERT 私有 pending owner/大小批分流、后台触发及维护预算适配仍待实施，不能据此声称持久攒批或 P0/P1 完成。
 - 提交前 fetch 未见新远端提交；本切片原计划范围已验证，不机械重跑。同一用户目标保持 active，下一步优先接通 T3 私有待落地来源与生产 INSERT 分流，再与已有 T4 多 RG 文件落地操作衔接。
 

@@ -27,6 +27,7 @@ public:
 	                  vector<BaseColumnSpec> projection, BaseFileOptions options)
 	    : snapshot(snapshot), tablet(tablet), entry(entry), projection(std::move(projection)),
 	      options(std::move(options)) {
+		Require(entry.pending || !entry.pending_data, "External Base cannot own private pending pages");
 		if (!entry.pending) {
 			file = make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
 			                                    entry.reference, entry.scope, this->projection, this->options);
@@ -105,29 +106,42 @@ private:
 			return Vector::Ref(found->second);
 		}
 		const auto &page = Page(column.column_id);
-		const auto key = PendingBaseKey(entry.Catalog(), entry.Table(), tablet, entry.scope.row_group_id,
-		                                entry.Object(), column.column_id);
 		rocksdb::PinnableSlice value;
-		if (scan) {
-			++scan->base_gets;
+		Reservation encoded(snapshot.domain->manager, 0);
+		std::string_view bytes;
+		if (entry.pending_data) {
+			Require(entry.pending_data->PageCount() == entry.pending->pages.size(),
+			        "Private pending page count differs from its directory");
+			bytes = entry.pending_data->Page(idx_t(&page - entry.pending->pages.data()));
+		} else {
+			const auto key = PendingBaseKey(entry.Catalog(), entry.Table(), tablet, entry.scope.row_group_id,
+			                                entry.Object(), column.column_id);
+			if (scan) {
+				++scan->base_gets;
+			}
+			const auto status =
+			    snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), key, &value);
+			Require(!status.IsNotFound(), "Committed pending Base page is missing");
+			CheckRead(status);
+			encoded.Resize(value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
+			bytes = value.ToStringView();
 		}
-		const auto status =
-		    snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), key, &value);
-		Require(!status.IsNotFound(), "Committed pending Base page is missing");
-		CheckRead(status);
-		Require(value.size() == page.bytes, "Pending Base page length differs from its directory");
-		Reservation encoded(snapshot.domain->manager, value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
+		Require(bytes.size() == page.bytes, "Pending Base page length differs from its directory");
 		const auto view =
-		    ReadOriginalColumnPage(value.ToStringView(), uint32_t(entry.scope.row_group_id), page.column_ordinal,
-		                           page.page_ordinal, uint32_t(entry.scope.row_count), options.max_page_bytes);
+		    ReadOriginalColumnPage(bytes, uint32_t(entry.scope.row_group_id), page.column_ordinal, page.page_ordinal,
+		                           uint32_t(entry.scope.row_count), options.max_page_bytes);
 		Require(StorageLogicalType(view.physical_type) == column.type,
 		        "Pending Base type differs from physical schema");
 		Vector values(column.type, nullptr);
 		DecodeColumnPage(view, snapshot.domain->manager.GetBufferAllocator(), values, options.max_page_bytes);
-		sample.payload_bytes = Add(sample.payload_bytes, page.bytes, UINT64_MAX);
+		if (!entry.pending_data) {
+			sample.payload_bytes = Add(sample.payload_bytes, page.bytes, UINT64_MAX);
+		}
 		++sample.pages_decoded;
 		if (scan) {
-			scan->base_bytes += page.bytes;
+			if (!entry.pending_data) {
+				scan->base_bytes += page.bytes;
+			}
 			++scan->base_pages_decoded;
 			scan->base_rows_decoded += entry.scope.row_count;
 		}

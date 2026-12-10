@@ -243,6 +243,9 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 		for (const auto &base : entry.second) {
 			charge(2 * sizeof(BaseEntry) + 256 + base.reference.relative_locator.size() +
 			       base.columns.size() * sizeof(uint32_t) * 2);
+			if (base.pending) {
+				charge(base.pending->pages.size() * sizeof(PendingBaseRef::Page) * 2);
+			}
 		}
 	}
 	for (const auto &entry : core.finished.compactions) {
@@ -2187,7 +2190,9 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 					continue;
 				}
 				for (auto &base : entry.second) {
-					base.prepared->Retain();
+					if (base.prepared) {
+						base.prepared->Retain();
+					}
 				}
 			}
 		});
@@ -2280,8 +2285,12 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 			}
 		}
 
-		state->batch = make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps, core.BatchLimit());
+		Require(core.private_base_bytes <= domain.options.max_private_base_bytes, "Private Base budget exceeded");
+		const auto payload_limit = domain.options.max_private_base_bytes - core.private_base_bytes;
+		state->batch =
+		    make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps, core.BatchLimit(), payload_limit);
 		BuildPreparedBatch(core, *state->batch);
+		Add(core.private_base_bytes, state->batch->PayloadBytes(), domain.options.max_private_base_bytes);
 		if (core.compaction_options) {
 			Add(core.private_base_bytes, state->batch->GetDataSize(), core.BatchLimit());
 		}

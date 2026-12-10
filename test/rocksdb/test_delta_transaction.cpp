@@ -83,6 +83,162 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 }
 } // namespace
 
+TEST_CASE("Private pending Base sources feed original overlays and publish with PK in one atomic batch",
+          "[rocks_pending_private_source]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	uint32_t failure = 0;
+	SECTION("owned source commits with the original native publication") {
+	}
+	SECTION("missing private owner is rejected before publication") {
+		failure = 1;
+	}
+	SECTION("private page length mismatch is rejected before publication") {
+		failure = 2;
+	}
+	SECTION("private payload framing obeys its independent prepared quota") {
+		failure = 3;
+	}
+	const auto root = TestCreatePath("private-pending-source-" + std::to_string(failure));
+	TableId table;
+	{
+		StorageDomain storage(fs, manager, root, 1);
+		table = Seed(storage);
+	}
+	{
+		auto domain = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		TransactionCore transaction(domain);
+		transaction.statement = true;
+		transaction.statement_ordinal = 1;
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}});
+		StageData(transaction, table, 1, MutationKind::INSERT, input, BOTH, {});
+		auto &entry = transaction.pending.bases.at({table, 1, 1}).front();
+		PendingBaseRef source {1, table, domain->Allocate(false), transaction.Table(table, true).schema_version};
+		vector<string> encoded;
+		for (idx_t column = 0; column < 2; ++column) {
+			auto page = EncodeColumnPage(input.data[column], 0, 2, manager.GetBufferAllocator(), 65536, false);
+			encoded.emplace_back(64 + page.decoded_length, '\0');
+			WriteOriginalColumnPage({encoded.back().data(), encoded.back().size()}, 1, uint32_t(column), 0, page);
+			source.pages.push_back({uint32_t(column + 1), uint32_t(column), 0, encoded.back().size()});
+		}
+		const std::array<std::string_view, 2> views {encoded[0], encoded[1]};
+		entry.pending_data = make_shared_ptr<const PendingBaseData>(manager, views, 65536);
+		entry.pending = std::move(source);
+		entry.reference = {};
+		entry.prepared.reset();
+		transaction.private_base_bytes = 0;
+		const auto object = entry.Object();
+		encoded.clear();
+		input.Reset();
+		transaction.finished.Merge(transaction.pending);
+		transaction.statement = false;
+		const auto info = transaction.Table(table);
+		const auto group = transaction.RowGroup(table, 1, 1);
+		StorageReadBatch read;
+		Reservation workspace(manager, 4ULL << 20);
+		ScanReadMetrics scan;
+		ReadData(*transaction.snapshot, &transaction.finished, info, 1, group, 0, 2, BOTH, true, read, workspace, false,
+		         std::nullopt, {}, false, false, nullptr, &scan);
+		REQUIRE(scan.base_gets == 0);
+		REQUIRE(scan.base_bytes == 0);
+		REQUIRE(scan.base_pages_decoded == 2);
+		REQUIRE(read.metrics.base_payload_bytes == 0);
+		const std::array<uint32_t, 2> reordered {2, 1};
+		const std::array<uint32_t, 1> selected {1};
+		StorageReadBatch selection;
+		Reservation selected_workspace(manager, 4ULL << 20);
+		ReadData(*transaction.snapshot, &transaction.finished, info, 1, group, 0, 2, reordered, false, selection,
+		         selected_workspace, false, std::span<const uint32_t>(selected));
+		REQUIRE(selection.data.size() == 1);
+		REQUIRE(selection.data.GetValue(0, 0).IsNull());
+		REQUIRE(selection.data.GetValue(1, 0).GetValue<int64_t>() == 2);
+		REQUIRE(read.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE(read.data.GetValue(1, 1).IsNull());
+		REQUIRE(read.targets[0].location.ordinal == 0);
+		REQUIRE(
+		    LookupPrimary(*transaction.snapshot, &transaction.finished, nullptr, table, 1, EncodePrimaryKey(int64_t(1)))
+		        ->location.ordinal == 0);
+		REQUIRE_FALSE(domain->Get({}, PendingBaseKey(1, table, 1, 1, object, 1)));
+		const auto first = *LookupPrimary(*transaction.snapshot, &transaction.finished, nullptr, table, 1,
+		                                  EncodePrimaryKey(int64_t(1)));
+		const auto second = *LookupPrimary(*transaction.snapshot, &transaction.finished, nullptr, table, 1,
+		                                   EncodePrimaryKey(int64_t(2)));
+		transaction.statement = true;
+		transaction.statement_ordinal = 2;
+		DataChunk update;
+		update.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		FlatVector::Writer<int64_t>(update.data[0], 1).WriteValue(99);
+		StageData(transaction, table, 1, MutationKind::UPDATE, update, VALUE_ONLY, {&first, 1});
+		transaction.finished.Merge(transaction.pending);
+		transaction.statement_ordinal = 3;
+		DataChunk empty;
+		StageData(transaction, table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+		transaction.finished.Merge(transaction.pending);
+		transaction.statement = false;
+		StorageReadBatch changed;
+		Reservation changed_workspace(manager, 4ULL << 20);
+		ReadData(*transaction.snapshot, &transaction.finished, info, 1, transaction.RowGroup(table, 1, 1), 0, 2, BOTH,
+		         true, changed, changed_workspace);
+		REQUIRE(changed.data.size() == 1);
+		REQUIRE(changed.data.GetValue(1, 0).GetValue<int64_t>() == 99);
+		REQUIRE(changed.targets[0].location.ordinal == 0);
+		REQUIRE(read.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		const auto stamps = PublicationStampCount(transaction);
+		Reservation buffer(manager, 0), metadata(manager, stamps * sizeof(PreparedWriteBatch::Stamp) * 2 + 128);
+		PreparedWriteBatch batch(buffer, metadata, stamps, transaction.BatchLimit(), failure == 3 ? 1 : 65536);
+		if (failure) {
+			auto &source = transaction.finished.bases.at({table, 1, 1}).front();
+			if (failure == 1) {
+				source.pending_data.reset();
+			} else if (failure == 2) {
+				++source.pending->pages[1].bytes;
+			}
+			const auto attempts = domain->write_attempts;
+			REQUIRE_THROWS(BuildPreparedBatch(transaction, batch));
+			REQUIRE_THROWS(domain->Write(batch));
+			REQUIRE(domain->write_attempts == attempts);
+			REQUIRE_FALSE(domain->recovery);
+			REQUIRE_FALSE(domain->Get({}, PendingBaseKey(1, table, 1, 1, object, 1)));
+			transaction.finished = {};
+			REQUIRE(read.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+			REQUIRE(selection.data.GetValue(1, 0).GetValue<int64_t>() == 2);
+			return;
+		}
+		BuildPreparedBatch(transaction, batch);
+		REQUIRE(batch.PayloadBytes() > 128);
+		const auto version = transaction.snapshot->descriptor.commit_version + 1;
+		auto descriptor = transaction.snapshot->descriptor;
+		descriptor.commit_version = version;
+		++descriptor.manifest_version;
+		REQUIRE(domain->Write(batch, [&] { batch.PublishVersions(descriptor); }).ok());
+		SnapshotCore committed(domain);
+		const auto entries = committed.Bases({table, 1, 1});
+		REQUIRE(entries.size() == 1);
+		REQUIRE(entries[0].pending);
+		REQUIRE_FALSE(entries[0].pending_data);
+		REQUIRE_FALSE(entries[0].prepared);
+		REQUIRE_FALSE(entries[0].pin);
+		REQUIRE_FALSE(domain->Get({}, BaseReferenceKey(1, object)));
+		transaction.finished = {};
+		REQUIRE(read.data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE_FALSE(transaction.snapshot->domain->Get(transaction.snapshot->Reads(),
+		                                                PendingBaseKey(1, table, 1, 1, object, 1)));
+	}
+	{
+		StorageDomain reopened(fs, manager, root, 1);
+		auto snapshot = reopened.CaptureSnapshot();
+		REQUIRE(snapshot->BaseFiles(table, 1, 1).empty());
+		auto rows = snapshot->Read(table, 1, 1, 0, 2, BOTH);
+		REQUIRE(rows.data.size() == 1);
+		REQUIRE(rows.data.GetValue(1, 0).GetValue<int64_t>() == 99);
+		REQUIRE_FALSE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+		REQUIRE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.ordinal == 0);
+	}
+}
+
 TEST_CASE("Pending Base sources feed original reads mutations maintenance and snapshot retirement",
           "[rocks_pending_source]") {
 	using namespace domain_detail;
