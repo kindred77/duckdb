@@ -19,6 +19,7 @@ public:
 	RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path);
 	void Initialize(bool load_builtin) override;
 	string GetCatalogType() override;
+	ErrorData SupportsCreateTable(BoundCreateTableInfo &info) override;
 	optional_idx GetCatalogVersion(ClientContext &context) override;
 	optional_ptr<CatalogEntry> CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) override;
 	optional_ptr<SchemaCatalogEntry> LookupSchema(CatalogTransaction transaction, const EntryLookupInfo &lookup,
@@ -73,7 +74,8 @@ private:
 class RocksTableEntry final : public TableCatalogEntry, public enable_shared_from_this<RocksTableEntry> {
 public:
 	RocksTableEntry(RocksCatalog &catalog, shared_ptr<RocksSchemaEntry> schema, ObjectId object, CreateTableInfo &info,
-	                shared_ptr<StorageReservation> budget);
+	                shared_ptr<StorageReservation> budget, const BaseStorageOverrides &base_storage);
+	unique_ptr<CreateInfo> GetInfo() const override;
 	const ColumnList &GetColumns() const override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column) override;
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
@@ -86,6 +88,7 @@ private:
 	shared_ptr<RocksSchemaEntry> schema_owner;
 	shared_ptr<StorageReservation> budget;
 	ColumnList columns;
+	BaseStorageOverrides base_storage;
 };
 
 shared_ptr<StorageExtension> CreateRocksStorageExtension();

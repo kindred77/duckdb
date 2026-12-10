@@ -166,6 +166,7 @@ struct RocksTransaction::CatalogState {
 	idx_t limit;
 	shared_ptr<StorageReservation> budget;
 	std::map<ObjectId, shared_ptr<CatalogEntry>> entries;
+	vector<shared_ptr<CatalogEntry>> previous_entries;
 	std::recursive_mutex lock;
 };
 
@@ -211,6 +212,16 @@ void RocksTransaction::CacheEntry(const shared_ptr<CatalogEntry> &entry) {
 	std::lock_guard<std::recursive_mutex> guard(catalog_state->lock);
 	catalog_state->entries.emplace(entry->oid, entry);
 }
+void RocksTransaction::InvalidateEntry(ObjectId object) {
+	std::lock_guard<std::recursive_mutex> guard(catalog_state->lock);
+	const auto found = catalog_state->entries.find(object);
+	if (found != catalog_state->entries.end()) {
+		catalog_state->budget->Take(64);
+		catalog_state->previous_entries.push_back(found->second);
+		catalog_state->entries.erase(found);
+	}
+}
+
 shared_ptr<StorageReservation> RocksTransaction::EntryBudget() {
 	std::lock_guard<std::recursive_mutex> guard(catalog_state->lock);
 	if (!catalog_state->budget) {

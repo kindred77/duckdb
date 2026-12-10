@@ -7,6 +7,7 @@
 #include "native_access.hpp"
 #include "group_descriptor.hpp"
 #include "primary_location.hpp"
+#include "base_policy_options.hpp"
 
 #include "duckdb/rocksdb/storage_domain.hpp"
 #include "duckdb/rocksdb/column_page_synopsis.hpp"
@@ -28,6 +29,7 @@
 #include <mutex>
 #include <set>
 #include <tuple>
+#include <type_traits>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -117,10 +119,15 @@ inline uint64_t ReadNumber(std::string_view value) {
 
 template <class T>
 inline auto BasePolicyFields(T &policy) {
-	return std::array {&policy.l0_target_bytes,    &policy.l0_max_bytes,          &policy.l1_target_bytes,
-	                   &policy.l1_max_bytes,       &policy.flush_wait_ms,         &policy.l0_merge_wait_ms,
-	                   &policy.l0_merge_min_bytes, &policy.fragmentation_percent, &policy.fragmentation_min_bytes,
-	                   &policy.max_files};
+	std::array<decltype(&policy.l0_target_bytes), BASE_POLICY_OPTIONS.size()> fields;
+	for (idx_t index = 0; index < fields.size(); ++index) {
+		if constexpr (std::is_same_v<std::remove_const_t<T>, BaseStoragePolicy>) {
+			fields[index] = &(policy.*BASE_POLICY_OPTIONS[index].value);
+		} else {
+			fields[index] = &(policy.*BASE_POLICY_OPTIONS[index].override);
+		}
+	}
+	return fields;
 }
 inline void ValidateBaseStorageOverrides(const BaseStorageOverrides &overrides) {
 	const auto fields = BasePolicyFields(overrides);
