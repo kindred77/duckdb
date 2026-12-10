@@ -293,9 +293,43 @@ inline StorageRowGroupInfo DecodeRowGroup(std::string_view bytes, RowGroupId exp
 	return result;
 }
 
+struct PendingBaseRef {
+	CatalogId catalog_id;
+	TableId table_id;
+	ObjectId object_id;
+	SchemaVersion schema_version;
+	struct Page {
+		uint32_t column_id;
+		uint32_t column_ordinal;
+		uint32_t page_ordinal;
+		uint64_t bytes;
+	};
+	vector<Page> pages;
+};
+inline string PendingBasePrefix(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group, ObjectId object) {
+	Require(group > 0 && group < UINT32_MAX && object > 0 && object != UINT64_MAX, "Invalid pending Base identity");
+	auto key = Key(KeyDomain::PENDING_BASE, catalog, table, tablet);
+	UInt(key, group);
+	UInt(key, object);
+	return key;
+}
+inline string PendingBaseKey(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group, ObjectId object,
+                             uint32_t column) {
+	Require(column > 0 && column != UINT32_MAX, "Invalid pending Base column");
+	auto key = PendingBasePrefix(catalog, table, tablet, group, object);
+	UInt(key, column, 4);
+	return key;
+}
+inline KeyRange PendingBaseRange(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group, ObjectId object) {
+	auto lower = PendingBasePrefix(catalog, table, tablet, group, object);
+	auto upper = Key(KeyDomain::PENDING_BASE, catalog, table, tablet);
+	UInt(upper, group);
+	UInt(upper, object + 1);
+	return {std::move(lower), std::move(upper)};
+}
 struct FilePin {};
 struct BaseEntry {
-	BaseFileRef reference;
+	BaseFileRef reference {};
 	BaseReadScope scope;
 	CommitVersion commit_version = 0;
 	uint32_t statement_ordinal = 0;
@@ -303,20 +337,65 @@ struct BaseEntry {
 	shared_ptr<PreparedBaseFile> prepared;
 	shared_ptr<FilePin> pin;
 	vector<uint32_t> columns;
+	std::optional<PendingBaseRef> pending;
+	CatalogId Catalog() const {
+		return pending ? pending->catalog_id : reference.catalog_id;
+	}
+	TableId Table() const {
+		return pending ? pending->table_id : reference.table_id;
+	}
+	SchemaVersion Schema() const {
+		return pending ? pending->schema_version : reference.schema_version;
+	}
+	ObjectId Object() const {
+		return pending ? pending->object_id : reference.object_id;
+	}
 };
+inline string EncodeBaseSource(const BaseEntry &entry) {
+	if (!entry.pending) {
+		return EncodeBaseFileRef(entry.reference);
+	}
+	Require(entry.reference == BaseFileRef {} && !entry.prepared && !entry.pin,
+	        "Pending Base cannot also own an external file");
+	const auto &source = *entry.pending;
+	string output("YHP1\0\1", 6);
+	for (auto id : {source.catalog_id, source.table_id, source.object_id, source.schema_version}) {
+		Require(id > 0 && id != UINT64_MAX, "Invalid pending Base source identity");
+		UInt(output, id);
+	}
+	UInt(output, source.pages.size(), 4);
+	Require(!source.pages.empty() && source.pages.size() == entry.columns.size(),
+	        "Pending Base column coverage mismatch");
+	for (idx_t index = 0; index < source.pages.size(); ++index) {
+		const auto &page = source.pages[index];
+		Require(page.column_id > 0 && page.column_id != UINT32_MAX && page.column_id == entry.columns[index] &&
+		            page.bytes >= 64 && page.bytes <= UINT32_MAX && page.column_ordinal < UINT32_MAX &&
+		            page.page_ordinal < UINT32_MAX,
+		        "Invalid pending Base page directory");
+		UInt(output, page.column_id, 4);
+		UInt(output, page.column_ordinal, 4);
+		UInt(output, page.page_ordinal, 4);
+		UInt(output, page.bytes);
+	}
+	return output;
+}
 inline idx_t BaseScratchBytes(const vector<BaseEntry> &entries, idx_t limit) {
 	idx_t bytes = 128;
 	for (const auto &entry : entries) {
 		bytes = Add(bytes, 2048, limit);
 		bytes = Add(bytes, entry.columns.size() * 16, limit);
+		if (entry.pending) {
+			bytes = Add(bytes, entry.pending->pages.size() * 128, limit);
+		}
 	}
 	return bytes;
 }
 inline string EncodeManifest(const vector<BaseEntry> &entries) {
-	string output("YHM1\0\4", 6);
+	string output("YHM1\0\5", 6);
 	UInt(output, entries.size(), 4);
 	for (const auto &entry : entries) {
-		const auto ref = EncodeBaseFileRef(entry.reference);
+		UInt(output, entry.pending ? 1 : 0, 1);
+		const auto ref = EncodeBaseSource(entry);
 		UInt(output, ref.size(), 4);
 		output.append(ref);
 		for (auto coordinate : {entry.scope.row_group_id, uint64_t(entry.scope.row_count),
@@ -338,14 +417,31 @@ inline string EncodeManifest(const vector<BaseEntry> &entries) {
 }
 inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHM1", 4);
+	reader.ReadHeader("YHM1", 5);
 	const auto count = reader.Get(4);
 	Require(count <= bytes.size() / 64, "Invalid Base manifest count");
 	vector<BaseEntry> result;
 	for (idx_t index = 0; index < count; ++index) {
 		BaseEntry entry;
+		const auto kind = reader.Get(1);
+		Require(kind <= 1, "Unknown Base source kind");
 		const auto length = reader.Get(4);
-		entry.reference = DecodeBaseFileRef(reader.Take(length));
+		const auto source = reader.Take(length);
+		if (kind == 0) {
+			entry.reference = DecodeBaseFileRef(source);
+		} else {
+			Reader pending(source);
+			pending.ReadHeader("YHP1", 1);
+			PendingBaseRef ref {pending.Get(8), pending.Get(8), pending.Get(8), pending.Get(8)};
+			const auto pages = pending.Get(4);
+			Require(pages <= source.size() / 20, "Invalid pending Base page count");
+			for (idx_t page = 0; page < pages; ++page) {
+				ref.pages.push_back(
+				    {uint32_t(pending.Get(4)), uint32_t(pending.Get(4)), uint32_t(pending.Get(4)), pending.Get(8)});
+			}
+			pending.End();
+			entry.pending = std::move(ref);
+		}
 		entry.scope = {reader.Get(8), reader.Get(8), reader.Get(8)};
 		entry.commit_version = reader.Get(8);
 		entry.statement_ordinal = uint32_t(reader.Get(4));
@@ -363,6 +459,9 @@ inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 		Require(entry.commit_version > 0 && entry.commit_version != UINT64_MAX &&
 		            entry.statement_ordinal != UINT32_MAX && entry.piece_ordinal != UINT32_MAX,
 		        "Invalid Base manifest order");
+		if (entry.pending) {
+			EncodeBaseSource(entry);
+		}
 		result.push_back(std::move(entry));
 	}
 	reader.End();
@@ -411,7 +510,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\22", 6);
+		string identity("YHC1\0\23", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -718,13 +817,17 @@ struct SnapshotCore {
 						                    [&](const StorageColumn &column) { return column.column_id == id; }),
 						        "Base manifest contains an unknown column");
 					}
-					Require(entry.reference.catalog_id == domain->catalog && entry.reference.table_id == table_id &&
-					            entry.reference.schema_version <= table.schema_version &&
+					Require(entry.Catalog() == domain->catalog && entry.Table() == table_id &&
+					            entry.Schema() <= table.schema_version &&
 					            entry.scope.row_group_id == row_group.row_group_id &&
 					            entry.scope.first_row <= row_group.row_count &&
 					            entry.scope.row_count <= row_group.row_count - entry.scope.first_row &&
 					            entry.commit_version <= descriptor.commit_version,
 					        "Base manifest does not match row_group snapshot");
+					if (entry.pending) {
+						Require(entry.scope.row_count > 0, "Empty pending Base scope");
+						continue;
+					}
 					auto file = domain->fs.OpenFile(domain->fs.JoinPath(domain->root, entry.reference.relative_locator),
 					                                FileFlags::FILE_FLAGS_READ);
 					Require(file->GetFileSize() == entry.reference.file_size,

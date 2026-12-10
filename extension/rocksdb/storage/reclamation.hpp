@@ -34,11 +34,11 @@ inline void CheckRetiredBaseReferences(SnapshotCore &snapshot, const RetiredBase
 	Require(generation > 0 && generation <= snapshot.descriptor.manifest_version,
 	        "Invalid reclamation manifest generation");
 	for (const auto &entry : DecodeManifest(*manifest)) {
-		Require(entry.reference.catalog_id == domain.catalog && entry.reference.table_id == table_id &&
+		Require(entry.Catalog() == domain.catalog && entry.Table() == table_id &&
 		            entry.scope.row_group_id == retired.scope.row_group_id &&
 		            entry.commit_version <= snapshot.descriptor.commit_version,
 		        "Reclamation manifest identity mismatch");
-		Require(entry.reference.object_id != retired.reference.object_id,
+		Require(entry.Object() != retired.reference.object_id,
 		        "Retired Base is still referenced by a current manifest");
 	}
 }

@@ -325,6 +325,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			batch.DeleteRecord(ManifestGenerationKey(domain.catalog, table, tablet, group));
 			for (const auto &base : core.snapshot->Bases(entry.first, scratch)) {
 				references.Remove(base, tablet);
+				if (base.pending) {
+					batch.DeleteRangeRecords(PendingBaseRange(domain.catalog, table, tablet, group, base.Object()));
+				}
 			}
 		} else {
 			batch.PutRecord(RowGroupKey(domain.catalog, table, tablet, group), EncodeRowGroup(entry.second.group));
@@ -348,7 +351,13 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			bases.push_back(std::move(base));
 		}
 		if (core.finished.compactions.count(entry.first)) {
-			RetireCoveredBases(bases, old_count);
+			RetireCoveredBases(bases, old_count, [&](const BaseEntry &base) {
+				if (base.pending) {
+					batch.DeleteRangeRecords(PendingBaseRange(domain.catalog, std::get<0>(entry.first),
+					                                          std::get<1>(entry.first), std::get<2>(entry.first),
+					                                          base.Object()));
+				}
+			});
 		}
 		for (const auto &base : bases) {
 			references.Add(base, std::get<1>(entry.first));
@@ -364,7 +373,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		    bytes);
 		idx_t offset = 10;
 		for (idx_t index = 0; index < bases.size(); ++index) {
-			offset += 4 + EncodeBaseFileRef(bases[index].reference).size() + 24;
+			offset += 5 + EncodeBaseSource(bases[index]).size() + 24;
 			if (bases[index].commit_version == 0) {
 				batch.AddStamp(false, offset, PublicationField::COMMIT);
 			}
@@ -381,7 +390,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			continue;
 		}
 		for (auto kind : {KeyDomain::TABLET_METADATA, KeyDomain::PRIMARY_KEY, KeyDomain::DELTA, KeyDomain::DELETE,
-		                  KeyDomain::ROW_GROUP_INDEX}) {
+		                  KeyDomain::ROW_GROUP_INDEX, KeyDomain::PENDING_BASE}) {
 			batch.DeleteRangeRecords(TableDomainRange(kind, domain.catalog, entry.first));
 		}
 	}

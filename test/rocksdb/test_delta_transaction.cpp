@@ -4,12 +4,208 @@
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../extension/rocksdb/storage/reclamation.hpp"
 #include "../../extension/rocksdb/storage/bitmap_codec.h"
+#include "../../extension/rocksdb/storage/prepared_batch.hpp"
+#include "duckdb/rocksdb/column_page_codec.hpp"
 
 #include <chrono>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Pending Base sources feed original reads mutations maintenance and snapshot retirement",
+          "[rocks_pending_source]") {
+	using namespace domain_detail;
+	bool rewrite = false, drop = false;
+	uint32_t damage = 0;
+	SECTION("column fold retains original row locations") {
+	}
+	SECTION("row rewrite retires pending data with old snapshots") {
+		rewrite = true;
+	}
+	SECTION("DROP preserves the old pending snapshot") {
+		drop = true;
+	}
+	SECTION("a missing pending page fails closed") {
+		damage = 1;
+	}
+	SECTION("a truncated pending page fails closed") {
+		damage = 2;
+	}
+	SECTION("a wrong pending page identity fails closed") {
+		damage = 3;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath(damage    ? "pending-source-damaged-" + std::to_string(damage)
+	                                 : drop    ? "pending-source-drop"
+	                                 : rewrite ? "pending-source-rewrite"
+	                                           : "pending-source-fold");
+	TableId table;
+	ObjectId object;
+	BaseFileRef original;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		original = domain.CaptureSnapshot()->BaseFiles(table, 1, 1)[0];
+		auto ids = domain.Begin();
+		ids->BeginStatement();
+		object = ids->AllocateObjectId();
+		ids->Rollback();
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		auto entries =
+		    DecodeManifest(core->GetRequired(migration::ForegroundReadOptions(), ManifestKey(1, table, 1, 1)));
+		REQUIRE(entries.size() == 1);
+		PendingBaseRef pending {1, table, object, original.schema_version};
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		Reservation buffer(manager, 0), metadata(manager, 0);
+		PreparedWriteBatch batch(buffer, metadata, 0, 65536, 65536);
+		for (idx_t column = 0; column < data.ColumnCount(); ++column) {
+			auto encoded =
+			    EncodeColumnPage(data.data[column], 0, data.size(), manager.GetBufferAllocator(), 65536, false);
+			string page(64 + encoded.decoded_length, '\0');
+			WriteOriginalColumnPage(std::span<char>(page.data(), page.size()), damage == 3 && column == 1 ? 2 : 1,
+			                        uint32_t(column), 0, encoded);
+			pending.pages.push_back({uint32_t(column + 1), uint32_t(column), 0, page.size()});
+			if (damage == 2 && column == 1) {
+				page.pop_back();
+			}
+			if (damage != 1 || column != 1) {
+				batch.PutPayloadRecord(PendingBaseKey(1, table, 1, 1, object, uint32_t(column + 1)), page);
+			}
+		}
+		entries[0].reference = {};
+		entries[0].pending = std::move(pending);
+		batch.PutRecord(ManifestKey(1, table, 1, 1), EncodeManifest(entries));
+		batch.DeleteRecord(BaseReferenceKey(1, original.object_id));
+		batch.Freeze();
+		Check(core->Write(batch));
+	}
+	// The fixture installs a real pending source; no filesystem fallback can satisfy the reads.
+	fs.RemoveFile(fs.JoinPath(root, original.relative_locator));
+	StorageDomain domain(fs, manager, root, 1);
+	auto old = domain.CaptureSnapshot();
+	REQUIRE(old->BaseFiles(table, 1, 1).empty());
+	if (damage) {
+		const std::array<uint32_t, 1> primary {1};
+		auto valid = old->Read(table, 1, 1, 0, 2, primary);
+		REQUIRE(valid.data.GetValue(0, 1).GetValue<int64_t>() == 2);
+		REQUIRE_THROWS(old->Read(table, 1, 1, 0, 2, BOTH));
+		REQUIRE(valid.data.GetValue(0, 1).GetValue<int64_t>() == 2);
+		return;
+	}
+	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 20);
+	Vector probes(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(probes, 3);
+		for (auto value : {2, 1, 2}) {
+			writer.WriteValue(value);
+		}
+	}
+	{
+		auto found = old->LookupColumns(table, 1, probes, VALUE_ONLY);
+		REQUIRE(found.positions == vector<idx_t> {0, 1, 2});
+		REQUIRE(found.batch.GetValue(1, 0).GetValue<int64_t>() == 20);
+		REQUIRE(found.batch.GetValue(1, 1).GetValue<int64_t>() == 10);
+		REQUIRE(found.batch.GetValue(1, 2).GetValue<int64_t>() == 20);
+	}
+	{
+		ScanReadPlan plan;
+		plan.output_columns = {2};
+		plan.early_columns = {1};
+		plan.batch_rows = 1;
+		auto cursor = old->OpenColumnScan(table, 1, plan);
+		auto candidates = cursor->NextCandidates();
+		REQUIRE(candidates);
+		const std::array<uint32_t, 1> selected {0};
+		auto data = cursor->ReadSelected(candidates->token, selected);
+		REQUIRE(data.data.GetValue(0, 0).GetValue<int64_t>() == 10);
+	}
+	auto update = domain.Begin();
+	const auto first = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	const auto second = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+	update->BeginStatement();
+	DataChunk values;
+	values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(values.data[0], 1).WriteValue(99);
+	update->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&first, 1});
+	update->FinishStatement();
+	if (rewrite || drop) {
+		update->BeginStatement();
+		DataChunk empty;
+		update->Stage(table, 1, MutationKind::DELETE, empty, {}, {&second, 1});
+		update->FinishStatement();
+	}
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	if (drop) {
+		maintenance->DropTable(table);
+	} else {
+		const auto stats = maintenance->StageCompaction(
+		    table, 1, 1, CompactionOptions {rewrite ? CompactionMode::kRewriteRows : CompactionMode::kAutomatic});
+		REQUIRE(stats.column_folds == (rewrite ? 0 : 1));
+		REQUIRE(stats.row_rewrites == (rewrite ? 1 : 0));
+	}
+	maintenance->FinishStatement();
+	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	if (!drop) {
+		auto current = domain.CaptureSnapshot();
+		const auto group = current->RowGroups(table, 1)[0];
+		REQUIRE(current->Read(table, 1, group, 0, rewrite ? 1 : 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	}
+}
+
+TEST_CASE("Pending source directories reject unknown and malformed identities and preserve key boundaries",
+          "[rocks_pending_source_format]") {
+	using namespace domain_detail;
+	BaseEntry entry {};
+	entry.scope = {3, 2, 0};
+	entry.commit_version = 1;
+	entry.columns = {1};
+	entry.pending = PendingBaseRef {1, 2, 4, 1, {{1, 0, 0, 81}}};
+	const auto encoded = EncodeManifest({entry});
+	const auto decoded = DecodeManifest(encoded);
+	REQUIRE(decoded.size() == 1);
+	REQUIRE(decoded[0].pending);
+	REQUIRE(decoded[0].Object() == 4);
+	REQUIRE(decoded[0].pending->pages[0].bytes == 81);
+	for (idx_t length = 0; length < encoded.size(); ++length) {
+		REQUIRE_THROWS(DecodeManifest(std::string_view(encoded.data(), length)));
+	}
+	auto unknown = encoded;
+	unknown[10] = 2;
+	REQUIRE_THROWS(DecodeManifest(unknown));
+	unknown = encoded;
+	unknown[5] = 4;
+	REQUIRE_THROWS(DecodeManifest(unknown));
+	entry.pending->object_id = 0;
+	REQUIRE_THROWS(EncodeManifest({entry}));
+	entry.pending->object_id = 4;
+	entry.pending->pages[0].column_id = 2;
+	REQUIRE_THROWS(EncodeManifest({entry}));
+	entry.pending->pages[0].column_id = 1;
+	entry.reference.catalog_id = 1;
+	REQUIRE_THROWS(EncodeManifest({entry}));
+	const auto range = PendingBaseRange(1, 2, 5, 3, UINT64_MAX - 1);
+	const auto key = PendingBaseKey(1, 2, 5, 3, UINT64_MAX - 1, UINT32_MAX - 1);
+	REQUIRE(range.lower < key);
+	REQUIRE(key < range.upper);
+	REQUIRE(PendingBaseKey(1, 2, 5, 3, UINT64_MAX - 2, 1) < range.lower);
+}
 
 TEST_CASE("Reclamation cannot use another tablet manifest as proof for a live file",
           "[rocks_reclamation_tablet_proof]") {

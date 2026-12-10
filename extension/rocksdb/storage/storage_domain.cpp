@@ -413,13 +413,17 @@ vector<BaseFileRef> StorageSnapshot::BaseFiles(TableId table, TabletId tablet, R
 	RowGroup(table, tablet, row_group);
 	vector<BaseFileRef> result;
 	for (const auto &entry : state->core->Bases({table, tablet, row_group})) {
-		result.push_back(entry.reference);
+		if (!entry.pending) {
+			result.push_back(entry.reference);
+		}
 	}
 	if (state->overlay) {
 		auto found = state->overlay->bases.find({table, tablet, row_group});
 		if (found != state->overlay->bases.end()) {
 			for (const auto &entry : found->second) {
-				result.push_back(entry.reference);
+				if (!entry.pending) {
+					result.push_back(entry.reference);
+				}
 			}
 		}
 	}
@@ -2035,13 +2039,17 @@ vector<BaseFileRef> StorageTransaction::BaseFiles(TableId table, TabletId tablet
 	const RowGroupCoordinate coordinate {table, tablet, row_group};
 	const auto committed = state->core->snapshot->Bases(coordinate);
 	for (const auto &entry : committed) {
-		result.push_back(entry.reference);
+		if (!entry.pending) {
+			result.push_back(entry.reference);
+		}
 	}
 	for (auto entries : {&state->core->finished.bases}) {
 		const auto found = entries->find(coordinate);
 		if (found != entries->end()) {
 			for (const auto &entry : found->second) {
-				result.push_back(entry.reference);
+				if (!entry.pending) {
+					result.push_back(entry.reference);
+				}
 			}
 		}
 	}
