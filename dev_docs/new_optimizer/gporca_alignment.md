@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口与[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已完成 407 目标重建、定向 7、相邻 23 及完整 CBO 621/621 验证，0 跳过；CTE 非 SQL 排序源能力的 producer 备选传播仍待核对，A5/A6 继续开放。
+> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口与[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已完成 407 目标重建、定向 7、相邻 23 及完整 CBO 621/621 验证，0 跳过；CTE 非 SQL 排序源能力的 producer 备选传播仍待核对。后续 `c2a79e4d44c` 输出列需求改动已正常合并，验证尚未完成；621 项结果只属于旧接口退出纪元，A5/A6 继续开放。
 
 
 - 更新：2026-12-10。

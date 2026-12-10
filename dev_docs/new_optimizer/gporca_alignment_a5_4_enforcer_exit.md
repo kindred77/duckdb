@@ -24,3 +24,6 @@
 原生后端 owner 补充：既有 `broadcast_spool` 用例 1/1、0 跳过通过，核对真实 swap、四个并发 reader、两次 Reset 的完整 NULL/string/list 数据，以及 Cancel 后输出仍持有正确 pins。它是复用后端的生命周期证据，不冒充 CBO 所选图实际 spill 或任意阻塞事件取消。额外三份实际读取的源码在该检查前后一致，完整 200/7/26 身份亦保持。见[结果](acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/result.json)、[完整门身份](acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/identity.json)及[原生后端源码](acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/native_spool_identity.json)。
 
 Task 6 暂不关闭：源码审计发现 CTEProducerRequest 的重优化只由 query 的 SQL order 驱动，原生 source order/batch 等要求的 producer 备选竞争尚无真实对照。下一步用实际原生聚合实现备选检验该流程，不把计数通过或固定 producer 的属性检查当作完整回推证明。
+
+
+后续集成边界：功能与证据提交为 `76a43815df9`。随后正常合并远程 `c2a79e4d44c` 为 `1a10a9a3682`，涉及 staged Filter 最终列需求、零输出列、LogicalFilter 元数据及通用回调签名。原有用户头文件改动经第三次三方合并及逆向字节检查保留。上面的 621 项结果不覆盖该新合并；下一轮与 CTE 源要求对照一并构建验证，当前尚未启动重复构建。
