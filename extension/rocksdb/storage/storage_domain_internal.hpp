@@ -312,7 +312,8 @@ struct NativeLockDeleter {
 struct DomainCore {
 	DomainCore(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
 	           const NativeDeltaOptions &native_options)
-	    : fs(fs), manager(manager), root(std::move(root)), catalog(catalog), options(options) {
+	    : fs(fs), manager(manager), root(std::move(root)), catalog(catalog), options(options),
+	      read_workspace(std::make_shared<HostNativeAdmission>(manager)) {
 		EncodeSnapshot({catalog, 1, 0, 0});
 		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
 		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
@@ -490,6 +491,7 @@ struct DomainCore {
 	string root;
 	CatalogId catalog;
 	StorageOptions options;
+	std::shared_ptr<HostNativeAdmission> read_workspace;
 	std::shared_ptr<migration::NativeResources> native_resources;
 	std::shared_ptr<rocksdb::Env> env;
 	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
@@ -919,7 +921,8 @@ struct ReadDataCache {
 synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const MetadataChanges *overlay,
                                       const MetadataChanges *pending, const StorageColumn &column, TableId table,
                                       TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
-                                      optional_ptr<ScanReadMetrics> metrics = nullptr);
+                                      optional_ptr<ScanReadMetrics> metrics = nullptr,
+                                      optional_ptr<uint64_t> input_bytes = nullptr, bool fill_cache = true);
 void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
               TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
               std::span<const uint32_t> columns, bool include_targets, StorageReadBatch &output, Reservation &metadata,
