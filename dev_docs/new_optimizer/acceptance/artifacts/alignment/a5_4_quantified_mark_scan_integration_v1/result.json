@@ -1,0 +1,99 @@
+{
+  "slice": "A5.4 quantified MARK and active native table scan work ABI integration",
+  "source_commit": "8820d7870959abf7dca51a5a4ba137df1e65c24a",
+  "merge_commit": "84928783abe",
+  "feature_commit": "a5c59627a2b",
+  "remote_merged": "cc6715257aec45a0d3b1194b92a55e472d8b4c05",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 37.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 54.0,
+    "log_sha256": "a71b7aeba334e5e1a2c6496ca192b86b76cc59b5bf43500bd0561611a2ea2476"
+  },
+  "build_targets": 406,
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_quantified_client],[cbo_a54_quantified_cost],[cbo_a54_quantified_model],[cbo_a54_correlated_client]"
+    ],
+    "before_cpu_c": 69.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 50.0,
+    "log_sha256": "7881ab97969be68dd7f11e3543ad1923573ac7786b728c416ee7d04f06f279c7"
+  },
+  "targeted_passed": 6,
+  "native_sql": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "test/sql/subquery/any_all/*.test,test/sql/join/mark/constant_mark_join.test,test/sql/join/mark/correlated_simplification.test,test/sql/subquery/complex/correlated_list_any_join.test"
+    ],
+    "before_cpu_c": 66.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 48.0,
+    "log_sha256": "8e166b7c49833763a21f6d6055afdf5d4ce6b33642996ecad1c5c5111e25a6df"
+  },
+  "native_sql_passed": 23,
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 63.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 45.0,
+    "log_sha256": "84f8b7cf02bdf67e0bae1e9a25fb1083b8da8da861cbbcab9202f0789639ba8b"
+  },
+  "full_cbo_passed": 624,
+  "full_cbo_skipped": 0,
+  "full_cbo_seconds": 143,
+  "counts_overlap": true,
+  "identity_stable_before_after_each_phase": true,
+  "identity_counts": {
+    "source": 199,
+    "runtime": 7,
+    "reference": 26
+  },
+  "preservation": {
+    "path": "src/include/duckdb/function/table_function.hpp",
+    "old_sha256": "a83ad98f3c827f22c85191979e1a4cfcd1e9b19da053cd8bda1e10bb85cf19ed",
+    "merged_sha256": "60138ece85f56387b33c7e52e61c9fa985e9c4797315c54c77943dfbff2025b6",
+    "remote_commit": "cc6715257aec45a0d3b1194b92a55e472d8b4c05",
+    "inverse_merge_recovers_original_bytes": true,
+    "remaining_original_files_byte_exact": 42
+  },
+  "original_files_byte_exact": 42,
+  "original_user_header_delta_retained_and_reverse_recoverable": 1,
+  "scope": "Active TableFunction ABI, CostInput/model/provider changed; disabled Rocks extension is not exercised. This does not close A6 default/config/product/performance gates or Task6 remaining audit."
+}

@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> 当前[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已合并，合并后 406 目标重建及后续回归尚在进行；624 项结果属于合并前量词 MARK 纪元。
+> 当前[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已完成 406 目标重建，合并后定向 6、原生 SQL 23 及完整 CBO 624/624 均通过，0 跳过；Task 6 退出处置与 A5/A6 其余范围继续开放。
 
 
 - 更新：2026-12-10。
