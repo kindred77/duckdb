@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> [聚合消费者投影清理切片](gporca_alignment_a5_aggregate_projection_slots.md)已补状态数不变的无用投影候选及固定物理执行，完整 CBO 669/669、0 跳过。完整族/规则/A6 继续推进；原 AVG/DISTINCT 计划门保留。
+> [VOLATILE 聚合发生身份切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已修复共享 Binder 对源调用/别名的处理，验证实际 CBO 准入及固定物理执行；完整 CBO 674/674、0 跳过。全族/规则/A6 与原 AVG/DISTINCT 计划门继续开放。
 
 
 - 更新：2026-12-11。

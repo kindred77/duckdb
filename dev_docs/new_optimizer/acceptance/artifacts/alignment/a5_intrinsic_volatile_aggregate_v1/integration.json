@@ -1,0 +1,40 @@
+{
+  "remote_head": "14d2f9e67bdd7f7df9c44a4e5bdae7ae64e2e517",
+  "merge_commit": "cea2440da0628afe60f4a51a56d92a8e29601124",
+  "changed_paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_pending_insert_checkpoint.json",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/主跟踪文档.md",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/storage_test_helpers.hpp",
+    "test/rocksdb/test_catalog_scan.cpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_domain_metadata.cpp",
+    "test/rocksdb/test_lookup_columns.cpp",
+    "test/rocksdb/test_native_resources.cpp",
+    "test/rocksdb/test_scan_cursor.cpp",
+    "test/rocksdb/test_wal_faults.cpp",
+    "test/sql/rocksdb/base_node_policy.test",
+    "test/sql/rocksdb/base_policy.test"
+  ],
+  "merge_conflicts": false,
+  "active_identity_equal": true,
+  "source_count": 1006,
+  "runtime_count": 10,
+  "reference_count": 26,
+  "original43_preserved": true,
+  "disabled_options": [
+    "BUILD_YIHUDB_PROGRAMS",
+    "BUILD_YIHUDB_ROCKS_STORAGE"
+  ],
+  "ninja_excludes_backend": true,
+  "changed_sql_not_cbo_and_requires_rocksdb": [
+    "test/sql/rocksdb/base_node_policy.test",
+    "test/sql/rocksdb/base_policy.test"
+  ],
+  "verification_reuse": "Exact active source/runtime/reference identity unchanged; retain final674CBO/63controls/public/config/default386 evidence. No backend/concurrency-fix test claim."
+}

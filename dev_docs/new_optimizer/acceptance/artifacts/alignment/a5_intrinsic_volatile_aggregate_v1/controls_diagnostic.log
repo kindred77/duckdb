@@ -1,0 +1,41 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+............................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO intrinsic volatile aggregates retain both actual states in every fixed physical root
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4179
+    [90m4176[0m  groups[NumericCast<idx_t>(group)] = true;
+    [90m4177[0m  for (idx_t col = 1; col < 3; col++) {
+    [90m4178[0m      auto value = row[col].GetValue<int64_t>();
+  [31m>[0m [90m4179[0m      REQUIRE(value % 1000 == group);
+    [90m4180[0m      auto ordinal = value / 1000 - before;
+    [90m4181[0m      REQUIRE(ordinal >= 1);
+    [90m4182[0m      REQUIRE(ordinal <= 6);
+120 == 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO generated CTE fragments validate consumer ownership and layout
+[1/10] (10%): CBO generated CTE fragments validate consumer ownership and layout took 0.412s
+[2/10] (20%): CBO native aggregate alternatives respect disabling and atomic budget exhaustion took 0.541s
+[3/10] (30%): CBO native DISTINCT generation stops atomically at rule limits and resumes took 0.506s
+[4/10] (40%): CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape took 0.030s
+[5/10] (50%): CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries took 0.342s
+[6/10] (60%): CBO native common aggregate alternatives share generated helper states without changing result slots took 0.145s
+[7/10] (70%): CBO grouped AVG SUM profitability has actual shared candidates costs and fixed native execution took 0.158s
+[8/10] (80%): CBO native aggregate statistics obeys independent frozen policy and preserves original expressions took 0.766s
+[9/10] (90%): CBO native aggregate statistics recursive expressions stop within the shared local work limit took 0.055s
+[10/10] (100%): CBO intrinsic volatile aggregates retain both actual states in every fixed physical root took 0.052s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout","cpp:duckdb_tests:CBO grouped AVG SUM profitability has actual shared candidates costs and fixed native execution","cpp:duckdb_tests:CBO intrinsic volatile aggregates retain both actual states in every fixed physical root","cpp:duckdb_tests:CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape","cpp:duckdb_tests:CBO native DISTINCT generation stops atomically at rule limits and resumes","cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion","cpp:duckdb_tests:CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries","cpp:duckdb_tests:CBO native aggregate statistics obeys independent frozen policy and preserves original expressions","cpp:duckdb_tests:CBO native aggregate statistics recursive expressions stop within the shared local work limit","cpp:duckdb_tests:CBO native common aggregate alternatives share generated helper states without changing result slots"'[0m
+
+...................... [ 50%]
+.................................................. [100%]
+❌ ran tests: 62 passed, 1 failed, 0 skipped in 17s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO intrinsic volatile aggregates retain both actual states in every fixed physical root"'

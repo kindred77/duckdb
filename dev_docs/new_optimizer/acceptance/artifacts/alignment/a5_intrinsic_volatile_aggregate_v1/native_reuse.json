@@ -1,0 +1,10 @@
+{
+  "prior_native_scope": "intrinsic_volatile_aggregate_validation_native",
+  "changed_test_only_source": "test/optimizer/cbo_native_rules.cpp",
+  "changed_test_only_runtime": "build/reldebug/test/extension/duckdb_tests.duckdb_extension",
+  "newly_rebuilt_fixture_consumers": [
+    "test/sql/extensions/aliasing.test"
+  ],
+  "prior_result": "385 passed, 1 failed version-stale fixture, 7 conditional skipped, one partial skip; rerun only failed fixture consumer",
+  "native_core_and_sql_sources_and_native_runtime_equal": true
+}

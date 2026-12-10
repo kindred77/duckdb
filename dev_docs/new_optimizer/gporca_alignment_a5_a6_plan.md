@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> [聚合消费者投影清理切片](gporca_alignment_a5_aggregate_projection_slots.md)已补状态数不变的无用投影候选及固定物理执行，完整 CBO 669/669、0 跳过。完整族/规则/A6 继续推进；原 AVG/DISTINCT 计划门保留。
+> [VOLATILE 聚合发生身份切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已修复共享 Binder 对源调用/别名的处理，验证实际 CBO 准入及固定物理执行；完整 CBO 674/674、0 跳过。全族/规则/A6 与原 AVG/DISTINCT 计划门继续开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -206,7 +206,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
-[聚合消费者投影清理后续切片](gporca_alignment_a5_aggregate_projection_slots.md)已补状态数不变时原生裁剪的投影槽候选：有效进展计数扩为 Aggregate+Projection 总槽数严格下降，其余合法性/冻结策略/预算合同保持。九入口实际定价、固定物理投影槽及各裁剪根两次完整执行通过，定向/相邻 58/58，当前完整 CBO 669/669，均 0 跳过。此前四个消费者搜索范例的完整工作量与候选规模未变；其余操作数/关系/上下文及完整规则/族范围继续开放。
+[VOLATILE 聚合发生身份后续切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已修复共享 Binder 的过早去重，同时保留别名引用同一个原发生；不改 Memo/token/校验。实际注册函数、14 类上下文的 CBO Can/Should 与 56 次双配置 PREPARE 重放、真实固定物理根两状态/准确求值次数通过；稳定 COUNT 继续共享。定向 63/63、当前完整 CBO 674/674、0 跳过；扩大默认 SQL 386 通过，7 条件跳过及 1 部分跳过保留。其他 Window/相关/扩展等 VOLATILE 上下文、完整函数/类型/策略及其余全族/规则继续开放。
+
+[聚合消费者投影清理后续切片](gporca_alignment_a5_aggregate_projection_slots.md)已补状态数不变时原生裁剪的投影槽候选：有效进展计数扩为 Aggregate+Projection 总槽数严格下降，其余合法性/冻结策略/预算合同保持。九入口实际定价、固定物理投影槽及各裁剪根两次完整执行通过，定向/相邻 58/58，该切片纪元完整 CBO 669/669，均 0 跳过。此前四个消费者搜索范例的完整工作量与候选规模未变；其余操作数/关系/上下文及完整规则/族范围继续开放。
 
 [HAVING 消费者引用后续切片](gporca_alignment_a5_aggregate_output_context.md)已接通 Projection/Filter 到 Aggregate 的有界模式，复用原生列裁剪；九入口实际搜索、COUNTstar 单状态固定物理图重复执行、真实 volatile 保护、三档局部停止/重试及四种引用语义通过。定向/相邻 57/57，该切片纪元完整 CBO 668/668，均 0 跳过。完整空间对照使用测试专用预算并记录实际工作量，不代表生产默认预算穷尽；生产预算未变。其他消费者/输入上下文、状态数不下降的列/操作数清理及以下原范围继续开放。
 

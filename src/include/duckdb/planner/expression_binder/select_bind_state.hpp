@@ -17,6 +17,8 @@
 
 namespace duckdb {
 
+class SelectAggregateBindingScope;
+
 //! Bind state during a SelectNode
 struct SelectBindState {
 	// Mapping of (alias -> index) and a mapping of (Expression -> index) for the SELECT list
@@ -40,6 +42,7 @@ public:
 	static unique_ptr<ParsedExpression> SearchedCaseGroupKey(const ParsedExpression &expr);
 
 	unique_ptr<ParsedExpression> BindAlias(idx_t index);
+	optional_ptr<expression_map_t<ProjectionIndex>> GetVolatileAggregateMap();
 
 	void SetExpressionIsVolatile(idx_t index);
 	void SetExpressionHasSubquery(idx_t index);
@@ -51,6 +54,11 @@ public:
 	ProjectionIndex GetFinalIndex(idx_t index) const;
 
 private:
+	friend class SelectAggregateBindingScope;
+	optional_idx aggregate_select_index;
+	idx_t aggregate_occurrence = 0;
+	//! Per-occurrence maps let alias expansion reuse its original aggregate evaluation.
+	unordered_map<idx_t, vector<expression_map_t<ProjectionIndex>>> volatile_alias_aggregates;
 	//! The set of referenced aliases
 	unordered_set<idx_t> referenced_aliases;
 	//! The set of expressions that is volatile
@@ -59,6 +67,19 @@ private:
 	unordered_set<idx_t> subquery_expressions;
 	//! Column indices after expansion of Expanded expressions (e.g. UNNEST(STRUCT) clauses)
 	vector<ProjectionIndex> expanded_column_indices;
+};
+
+class SelectAggregateBindingScope {
+public:
+	SelectAggregateBindingScope(SelectBindState &state, idx_t select_index);
+	~SelectAggregateBindingScope();
+	SelectAggregateBindingScope(const SelectAggregateBindingScope &) = delete;
+	SelectAggregateBindingScope &operator=(const SelectAggregateBindingScope &) = delete;
+
+private:
+	SelectBindState &state;
+	optional_idx previous_index;
+	idx_t previous_occurrence;
 };
 
 } // namespace duckdb

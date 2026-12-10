@@ -22,7 +22,7 @@ producer 自身不获得对自己的可见性；不同 owner、越界作用域�
 准备遍历受节点/深度与中断检查约束，计入 mandatory work，不消耗可选额度；尊重全局与原生聚合改写开关，保持结果类型/绑定，重复准备不再建立新暂存投影。
 Memo 的 occurrence 检查、token 和等价合并限制均未修改，也没有新增证明豁免。
 直接向底层 Memo 填入未准备的 volatile 聚合时，新规则安全拒绝变换，原始表达式保持可用；标准 SQL/CBO/SQL driver 使用既有 NormalizeInput 入口。
-聚合函数自身被声明为 VOLATILE 的情况不同于 volatile 标量输入，仍须继续审计，不以该准备步骤声称已全部迁移。
+聚合函数自身被声明为 VOLATILE 的情况不同于 volatile 标量输入；后续[发生身份切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已补共享 Binder 的源调用/别名缺口及列举上下文，其他 Window/相关/扩展等范围仍须审计，不以本页准备步骤声称已全部迁移。
 
 ## 验证及范围
 

@@ -1,4 +1,5 @@
 #include "duckdb/planner/expression_binder/select_binder.hpp"
+#include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 
@@ -36,6 +37,7 @@ bool SelectBinder::TryResolveAliasReference(ColumnRefExpression &colref, idx_t d
 		                      alias_name);
 	}
 	auto copied_unbound = node.bind_state.BindAlias(alias_index);
+	SelectAggregateBindingScope aggregate_scope(node.bind_state, alias_index);
 	result = BindExpression(copied_unbound, depth, false);
 	return true;
 }

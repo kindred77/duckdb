@@ -22,6 +22,13 @@
 #include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/aggregate_state.hpp"
+#include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include <atomic>
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
@@ -3971,4 +3978,351 @@ TEST_CASE("CBO unused aggregate consumers prune projection slots without removin
 		REQUIRE(actual->GetTypes() == types);
 	}
 	con.Rollback();
+}
+
+namespace {
+struct IntrinsicVolatileAggregateInfo : public AggregateFunctionInfo {
+	explicit IntrinsicVolatileAggregateInfo(aggregate_finalize_t finalize_p) : native_finalize(finalize_p) {
+	}
+
+	aggregate_finalize_t native_finalize;
+	std::atomic<int64_t> finalizations {0};
+};
+
+void FinalizeIntrinsicVolatileAggregate(Vector &states, AggregateFinalizeInputData &input, Vector &result, idx_t count,
+                                        idx_t offset) {
+	auto &info = input.function.GetExtraFunctionInfo().Cast<IntrinsicVolatileAggregateInfo>();
+	Vector counts(LogicalType::BIGINT, count);
+	info.native_finalize(states, input, counts, count, 0);
+	FlatVector::SetSize(counts, count_t(count));
+	auto values = counts.Values<int64_t>();
+	auto writer = FlatVector::Writer<int64_t>(result, count, offset);
+	for (auto entry : values) {
+		writer.WriteValue(entry.GetValue() + 1000 * ++info.finalizations);
+	}
+}
+
+shared_ptr<IntrinsicVolatileAggregateInfo> RegisterIntrinsicVolatileAggregate(Connection &con) {
+	auto functions = CountFun::GetFunctions();
+	auto function = *functions.GetFunctionByArguments(*con.context, {LogicalType::BIGINT});
+	auto info = make_shared_ptr<IntrinsicVolatileAggregateInfo>(function.GetStateFinalizeCallback());
+	function.SetName("cbo_intrinsic_volatile_count");
+	function.SetVolatile();
+	function.SetStatisticsCallback(nullptr);
+	function.SetStateFinalizeCallback(FinalizeIntrinsicVolatileAggregate);
+	function.SetExtraFunctionInfo(info);
+	CreateAggregateFunctionInfo create(function);
+	con.context->RunFunctionInTransaction(
+	    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, create); });
+	return info;
+}
+} // namespace
+
+TEST_CASE("CBO and native binding preserve independent intrinsically volatile aggregate calls",
+          "[cbo][cbo_native_rules][cbo_a58_intrinsic_volatile_aggregate]") {
+	auto cbo = GENERATE(false, true);
+	INFO(cbo);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false"));
+	auto info = RegisterIntrinsicVolatileAggregate(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE intrinsic_volatile_inputs(v BIGINT); "
+	                          "INSERT INTO intrinsic_volatile_inputs VALUES (1),(2),(2),(NULL)"));
+	auto prepared = con.Prepare("SELECT cbo_intrinsic_volatile_count(v),cbo_intrinsic_volatile_count(v) "
+	                            "FROM intrinsic_volatile_inputs");
+	REQUIRE_FALSE(prepared->HasError());
+	REQUIRE(info->finalizations.load() == 0);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT});
+	REQUIRE(result->RowCount() == 1);
+	auto first = result->Collection().GetValue(0, 0).GetValue<int64_t>();
+	auto second = result->Collection().GetValue(1, 0).GetValue<int64_t>();
+	CHECK(first != second);
+	CHECK(info->finalizations.load() == 2);
+	CHECK(first % 1000 == 3);
+	CHECK(second % 1000 == 3);
+}
+
+TEST_CASE("CBO and native aliases retain one intrinsically volatile aggregate occurrence",
+          "[cbo][cbo_native_rules][cbo_a58_intrinsic_volatile_alias]") {
+	auto cbo = GENERATE(false, true);
+	INFO(cbo);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false"));
+	auto info = RegisterIntrinsicVolatileAggregate(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE intrinsic_volatile_inputs(v BIGINT); "
+	                          "INSERT INTO intrinsic_volatile_inputs VALUES (1),(2),(2),(NULL)"));
+	auto result = con.Query("SELECT cbo_intrinsic_volatile_count(v) AS a,a FROM intrinsic_volatile_inputs");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 1);
+	CHECK(result->Collection().GetValue(0, 0) == result->Collection().GetValue(1, 0));
+	CHECK(info->finalizations.load() == 1);
+}
+
+TEST_CASE("CBO volatile aggregate occurrences survive aliases clauses macros and prepared replay",
+          "[cbo][cbo_native_rules][cbo_a58_intrinsic_volatile_contexts]") {
+	struct Profile {
+		string sql;
+		idx_t finalizations;
+		idx_t columns;
+		int64_t payload;
+		bool shared;
+		bool sum;
+	};
+	const vector<Profile> profiles {
+	    {"SELECT cbo_intrinsic_volatile_count(v) a,a FROM intrinsic_volatile_inputs", 1, 2, 3, true, false},
+	    {"SELECT cbo_intrinsic_volatile_count(v) a,a b,b FROM intrinsic_volatile_inputs", 1, 3, 3, true, false},
+	    {"SELECT cbo_intrinsic_volatile_count(v) a,a FROM intrinsic_volatile_inputs HAVING a>0", 1, 2, 3, true, false},
+	    {"SELECT cbo_intrinsic_volatile_count(v) a,a FROM intrinsic_volatile_inputs "
+	     "HAVING cbo_intrinsic_volatile_count(v)>0",
+	     2, 2, 3, true, false},
+	    {"SELECT cbo_intrinsic_volatile_count(DISTINCT v),cbo_intrinsic_volatile_count(DISTINCT v) "
+	     "FROM intrinsic_volatile_inputs",
+	     2, 2, 2, false, false},
+	    {"SELECT cbo_intrinsic_volatile_count(v) FILTER(WHERE v>=2),"
+	     "cbo_intrinsic_volatile_count(v) FILTER(WHERE v>=2) FROM intrinsic_volatile_inputs",
+	     2, 2, 2, false, false},
+	    {"SELECT cbo_intrinsic_volatile_count(v ORDER BY v DESC),"
+	     "cbo_intrinsic_volatile_count(v ORDER BY v DESC) FROM intrinsic_volatile_inputs",
+	     2, 2, 3, false, false},
+	    {"SELECT cbo_intrinsic_volatile_count(v),cbo_intrinsic_volatile_count(v) "
+	     "FROM intrinsic_volatile_inputs WHERE false",
+	     2, 2, 0, false, false},
+	    {"SELECT cbo_intrinsic_volatile_count(v) FILTER(WHERE false),"
+	     "cbo_intrinsic_volatile_count(v) FILTER(WHERE false) FROM intrinsic_volatile_inputs",
+	     2, 2, 0, false, false},
+	    {"SELECT intrinsic_volatile_macro(v) a,a FROM intrinsic_volatile_inputs", 1, 2, 3, true, false},
+	    {"SELECT intrinsic_volatile_macro(v),intrinsic_volatile_macro(v) FROM intrinsic_volatile_inputs", 2, 2, 3,
+	     false, false},
+	    {"SELECT intrinsic_volatile_macro(v)+intrinsic_volatile_macro(v) a,a FROM intrinsic_volatile_inputs", 2, 2, 6,
+	     true, true},
+	    {"WITH q AS (SELECT cbo_intrinsic_volatile_count(v) a FROM intrinsic_volatile_inputs) SELECT a,a FROM q", 1, 2,
+	     3, true, false},
+	    {"SELECT cbo_intrinsic_volatile_count(v) a,a FROM intrinsic_volatile_inputs "
+	     "QUALIFY row_number() OVER ()=1 AND a>0",
+	     1, 2, 3, true, false}};
+	auto profile_index = GENERATE(range(idx_t(0), idx_t(14)));
+	auto cbo = GENERATE(false, true);
+	auto &profile = profiles[profile_index];
+	INFO(profile.sql);
+	INFO(cbo);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false"));
+	auto info = RegisterIntrinsicVolatileAggregate(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE intrinsic_volatile_inputs(v BIGINT); "
+	                          "INSERT INTO intrinsic_volatile_inputs VALUES (1),(2),(2),(NULL); "
+	                          "CREATE MACRO intrinsic_volatile_macro(x) AS cbo_intrinsic_volatile_count(x)"));
+	if (cbo) {
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(profile.sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		planner.plan->ResolveOperatorTypes();
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		con.Rollback();
+	}
+	auto prepared = con.Prepare(profile.sql);
+	REQUIRE_FALSE(prepared->HasError());
+	REQUIRE(info->finalizations.load() == 0);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto before = info->finalizations.load();
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(result->ColumnCount() == profile.columns);
+		REQUIRE(info->finalizations.load() == before + NumericCast<int64_t>(profile.finalizations));
+		int64_t first = 0;
+		for (idx_t col = 0; col < profile.columns; col++) {
+			REQUIRE(result->GetTypes()[col] == LogicalType::BIGINT);
+			auto value = result->Collection().GetValue(col, 0).GetValue<int64_t>();
+			REQUIRE(value % 1000 == profile.payload);
+			if (profile.sum) {
+				REQUIRE(value == 1000 * (2 * before + 3) + profile.payload);
+			} else {
+				REQUIRE(value / 1000 > before);
+				REQUIRE(value / 1000 <= info->finalizations.load());
+			}
+			if (!col) {
+				first = value;
+			} else if (profile.shared) {
+				REQUIRE(value == first);
+			} else {
+				REQUIRE(value != first);
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO intrinsic volatile aggregates retain both actual states in every fixed physical root",
+          "[cbo][cbo_native_rules][cbo_a58_intrinsic_volatile_fixed]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true"));
+	auto info = RegisterIntrinsicVolatileAggregate(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE intrinsic_volatile_inputs(v BIGINT); "
+	                          "INSERT INTO intrinsic_volatile_inputs VALUES (1),(2),(2),(NULL)"));
+	con.BeginTransaction();
+	auto input = CommonAggregateInput(con, "SELECT v,cbo_intrinsic_volatile_count(v),cbo_intrinsic_volatile_count(v) "
+	                                       "FROM intrinsic_volatile_inputs GROUP BY v");
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *input.plan));
+	REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *input.plan));
+	REQUIRE(CommonAggregateCalls(*input.plan, "cbo_intrinsic_volatile_count") == 2);
+	auto check_rows = [](const vector<vector<Value>> &rows, int64_t before) {
+		REQUIRE(rows.size() == 3);
+		vector<bool> groups(3, false);
+		vector<bool> occurrences(6, false);
+		for (auto &row : rows) {
+			REQUIRE(row.size() == 3);
+			for (auto &value : row) {
+				REQUIRE(value.type() == LogicalType::BIGINT);
+			}
+			auto group = row[0].IsNull() ? 0 : row[0].GetValue<int64_t>();
+			REQUIRE(group >= 0);
+			REQUIRE(group <= 2);
+			REQUIRE_FALSE(groups[NumericCast<idx_t>(group)]);
+			groups[NumericCast<idx_t>(group)] = true;
+			for (idx_t col = 1; col < 3; col++) {
+				auto value = row[col].GetValue<int64_t>();
+				REQUIRE(value % 1000 == group);
+				auto ordinal = value / 1000 - before;
+				REQUIRE(ordinal >= 1);
+				REQUIRE(ordinal <= 6);
+				REQUIRE_FALSE(occurrences[NumericCast<idx_t>(ordinal - 1)]);
+				occurrences[NumericCast<idx_t>(ordinal - 1)] = true;
+			}
+		}
+	};
+	auto control = input.plan->Copy(*con.context);
+	CommonAggregateOptimizer common;
+	common.VisitOperator(*control);
+	control->ResolveOperatorTypes();
+	REQUIRE(CommonAggregateCalls(*control, "cbo_intrinsic_volatile_count") == 2);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto positive = con.Query(make_uniq<LogicalPlanStatement>(std::move(control)));
+	REQUIRE_NO_FAIL(*positive);
+	vector<vector<Value>> positive_rows;
+	for (idx_t row = 0; row < positive->RowCount(); row++) {
+		positive_rows.push_back({positive->Collection().GetValue(0, row), positive->Collection().GetValue(1, row),
+		                         positive->Collection().GetValue(2, row)});
+	}
+	check_rows(positive_rows, 0);
+	REQUIRE(info->finalizations.load() == 6);
+	info->finalizations.store(0);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	NativeRuleRegistry registry;
+	RegisterAggregateOutputContextRules(registry);
+	SearchBudget budget(*con.context, 1000000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(selected.best);
+	REQUIRE(info->finalizations.load() == 0);
+	idx_t roots = 0;
+	for (auto &cost : engine.GetOptimizationContext(selected.best->context).cost_contexts) {
+		if (!cost->IsExecutable()) {
+			continue;
+		}
+		roots++;
+		REQUIRE(cost->statistics);
+		REQUIRE(cost->baseline_statistics);
+		REQUIRE(std::isfinite(cost->cost.total));
+		REQUIRE(selected.best->cost.total <= cost->cost.total);
+		auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *input.binder);
+		REQUIRE(CommonAggregateCalls(*fixed.logical, "cbo_intrinsic_volatile_count") == 2);
+		PreparedStatementData data(StatementType::SELECT_STATEMENT);
+		data.types = fixed.logical->types;
+		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		idx_t states = 0;
+		vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
+		while (!pending.empty()) {
+			auto &node = pending.back().get();
+			pending.pop_back();
+			optional_ptr<const vector<unique_ptr<Expression>>> aggregates;
+			if (node.type == PhysicalOperatorType::HASH_GROUP_BY) {
+				aggregates = node.Cast<PhysicalHashAggregate>().grouped_aggregate_data.aggregates;
+			} else if (node.type == PhysicalOperatorType::PERFECT_HASH_GROUP_BY) {
+				aggregates = node.Cast<PhysicalPerfectHashAggregate>().aggregates;
+			}
+			if (aggregates) {
+				for (auto &expr : *aggregates) {
+					REQUIRE(expr->Cast<BoundAggregateExpression>().Function().GetStability() ==
+					        FunctionStability::VOLATILE);
+					states++;
+				}
+			}
+			for (auto child : node.GetChildren()) {
+				pending.push_back(child);
+			}
+		}
+		REQUIRE(states == 2);
+		AggregateCandidateCollector collector(data);
+		AggregateCandidateExecutor executor(*con.context);
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto before = info->finalizations.load();
+			executor.Initialize(collector);
+			auto start = std::chrono::steady_clock::now();
+			for (;;) {
+				auto state = executor.ExecuteTask();
+				if (IsTerminal(state)) {
+					REQUIRE(state == QueryResultState::FINISHED);
+					break;
+				}
+				REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+				if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+					executor.WaitForTask();
+				}
+			}
+			executor.CancelTasks();
+			check_rows(collector.sink_state->Cast<AggregateCandidateRows>().rows, before);
+			REQUIRE(info->finalizations.load() == before + 6);
+			executor.Reset();
+		}
+	}
+	REQUIRE(roots > 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO volatile aggregate identities preserve consistent aggregate reuse",
+          "[cbo][cbo_native_rules][cbo_a58_intrinsic_volatile_consistent]") {
+	auto cbo = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false"));
+	auto info = RegisterIntrinsicVolatileAggregate(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE intrinsic_volatile_inputs(v BIGINT); "
+	                          "INSERT INTO intrinsic_volatile_inputs VALUES (1),(2),(2),(NULL)"));
+	const string sql = "SELECT cbo_intrinsic_volatile_count(v),count(v),count(v),cbo_intrinsic_volatile_count(v) "
+	                   "FROM intrinsic_volatile_inputs";
+	con.BeginTransaction();
+	auto input = CommonAggregateInput(con, sql);
+	REQUIRE(CommonAggregateCalls(*input.plan, "count") == 1);
+	REQUIRE(CommonAggregateCalls(*input.plan, "cbo_intrinsic_volatile_count") == 2);
+	REQUIRE(info->finalizations.load() == 0);
+	con.Rollback();
+	auto result = con.Query(sql);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 1);
+	REQUIRE(result->ColumnCount() == 4);
+	REQUIRE(result->Collection().GetValue(1, 0) == Value::BIGINT(3));
+	REQUIRE(result->Collection().GetValue(2, 0) == Value::BIGINT(3));
+	REQUIRE(result->Collection().GetValue(0, 0) != result->Collection().GetValue(3, 0));
+	REQUIRE(info->finalizations.load() == 2);
 }
