@@ -417,5 +417,6 @@
     "Original AVG38/DISTINCT2 planassertions retained as incomplete; statements afterfailures notproved.",
     "No actual fixedcandidate performance/resource/heldout calibration or forcedwinner."
   ],
-  "log_normalization": "Trailingwhitespace stripped; raw/published SHA256 retained."
+  "log_normalization": "Trailingwhitespace stripped; raw/published SHA256 retained.",
+  "integration": "integration.json"
 }

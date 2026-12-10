@@ -1,0 +1,32 @@
+{
+  "before_commit": "37e872af64413e8ffdb80e26ac627b9339bf649d",
+  "remote_commit": "4ef7bc681f0496056307000bb2df815989c81588",
+  "remote_paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_base_flush_checkpoint.json",
+    "dev_docs/yihudb_migration/decisions_and_open_items.md",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/主跟踪文档.md",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_native_resources.cpp"
+  ],
+  "rocks_storage_off": true,
+  "yihudb_programs_off": true,
+  "active_ninja_closure_excludes_rocks": true,
+  "source_identity_overlap": [],
+  "merge_commit": "7e99b5e5b0bd66039d4150fa861e89cac5f87830",
+  "post_merge_identity_exact": true,
+  "identity_counts": {
+    "source": 802,
+    "runtime": 8,
+    "reference": 26
+  },
+  "original_work_files_preserved": 43,
+  "rebuild_or_tests_repeated": false,
+  "reason": "Only disabled Rocks storage flush and its tests/docs changed, outside active Ninja closure. All actual source/runtime/reference identities and original work unchanged; no unrun backend gates claimed."
+}
