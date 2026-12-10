@@ -9,6 +9,7 @@
 #include "duckdb/execution/radix_partitioned_hashtable.hpp"
 #include "duckdb/execution/aggregate_state_spilling.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/execution/mark_join_metadata.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -913,8 +914,9 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	NativeStatisticsView FunctionInputStatistics(GroupExpressionId expression, NativeCandidateWork &work,
-	                                             optional_ptr<const CostContext> selected_input) {
-		const auto child = memo.GetChildGroups(expression)[0];
+	                                             optional_ptr<const CostContext> selected_input,
+	                                             idx_t child_index = 0) {
+		const auto child = memo.GetChildGroups(expression)[child_index];
 		if (!selected_input) {
 			return statistics.GetGroupStatistics(child);
 		}
@@ -925,8 +927,93 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto input = selected_input->statistics->CopyStatistics(work.budget);
 		auto mapping = memo.GetGroupSlotMapping(child, selected_input->statistics->group, [&]() { work.Step(); });
-		return NativeStatisticsView::Remap(
-		    std::move(input), mapping, memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0], work.budget);
+		return NativeStatisticsView::Remap(std::move(input), mapping,
+		                                   memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[child_index],
+		                                   work.budget);
+	}
+
+	bool PrepareCorrelatedMarkCost(GroupExpressionId expression, const CostContext &build, NativeCandidateWork &work,
+	                               CostInput &cost) {
+		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
+		if (join.join_type != JoinType::MARK || join.mark_types.empty() ||
+		    join.mark_types.size() + 1 != join.conditions.size()) {
+			return true;
+		}
+		auto input = FunctionInputStatistics(expression, work, build, 1);
+		LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
+		for (idx_t i = 0; i < join.mark_types.size(); i++) {
+			work.Step();
+			grouping.groups.push_back(join.conditions[i].GetRHS().Copy());
+		}
+		auto groups = RelationStatisticsHelper::ExtractAggregationStats(grouping, input.relation, context);
+		if (!groups) {
+			throw InternalException("Native MARK grouping lost its selected build domains");
+		}
+		cost.groups = MinValue(std::numeric_limits<double>::max(), groups->GetCardinalityForCost().GetDouble());
+		auto aggregates = BindCorrelatedMarkJoinAggregates(context);
+		work.budget.CheckInterrupt();
+		GetVersion();
+		vector<AggregateObject> objects;
+		double result_vectors = 0;
+		for (auto &aggregate : aggregates) {
+			work.Step();
+			objects.emplace_back(*aggregate);
+			result_vectors =
+			    NativeCandidateAdd(result_vectors, double(GetTypeIdSize(aggregate->GetReturnType().InternalType())) *
+			                                               STANDARD_VECTOR_SIZE +
+			                                           double(ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE)));
+		}
+		auto types = join.mark_types;
+		types.push_back(LogicalType::HASH);
+		TupleDataLayout layout;
+		layout.Initialize(std::move(types), std::move(objects), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+		work.budget.CheckInterrupt();
+		GetVersion();
+		cost.group_state_bytes = double(layout.GetRowWidth());
+		auto &buffers = BufferManager::GetBufferManager(context);
+		const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
+		if (!rows_per_block) {
+			return false;
+		}
+		double state_memory = std::numeric_limits<double>::max();
+		if (cost.groups < double(uint64_t(1) << 62)) {
+			const auto count = NativeCandidateEstimatedRows(cost.groups);
+			const auto initial = GroupedAggregateHashTable::InitialCapacity();
+			const auto capacity = count <= GroupedAggregateHashTable::ResizeThreshold(initial)
+			                          ? initial
+			                          : GroupedAggregateHashTable::GetCapacityForCount(count);
+			const auto blocks = std::ceil(double(count) / double(rows_per_block));
+			state_memory =
+			    NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t), blocks * double(buffers.GetBlockAllocSize()));
+			state_memory = NativeCandidateAdd(state_memory, result_vectors);
+			if (!layout.AllConstant()) {
+				state_memory = NativeCandidateAdd(state_memory, cost.groups * cost.inputs[1].width_bytes);
+			}
+		}
+		const auto states = double(TaskScheduler::GetScheduler(context).NumberOfThreads()) + 1;
+		cost.aggregate_memory_bytes = NativeCandidateAdd(0, state_memory * states);
+		cost.variable_state = true;
+		cost.can_spill = false;
+		cost.can_spill_while_scanning = false;
+		CostInput aggregate_cost;
+		aggregate_cost.operation = CostOperation::HASH_AGGREGATE;
+		aggregate_cost.topology = cost.topology;
+		aggregate_cost.inputs = {cost.inputs[1]};
+		aggregate_cost.output = {cost.groups, cost.groups, cost.group_state_bytes, cost.inputs[1].has_unknown_rows,
+		                         !layout.AllConstant()};
+		aggregate_cost.groups = cost.groups;
+		aggregate_cost.group_state_bytes = cost.group_state_bytes;
+		aggregate_cost.aggregate_memory_bytes = cost.aggregate_memory_bytes;
+		aggregate_cost.extra_cpu_work =
+		    NativeCandidateAdd(0, double(join.mark_types.size()) * cost.inputs[1].local_rows);
+		auto aggregate_estimate = NativeCostModel().GetLowerBound(aggregate_cost, CostResources());
+		if (!aggregate_estimate.feasible) {
+			throw InternalException("Native MARK aggregate description is infeasible without resource limits");
+		}
+		cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, aggregate_estimate.cpu_work);
+		cost.extra_cpu_work =
+		    NativeCandidateAdd(cost.extra_cpu_work, double(join.mark_types.size() + 1) * cost.inputs[0].local_rows);
+		return true;
 	}
 
 	bool PreparePerfectHashAggregate(GroupExpressionId expression, LogicalAggregate &aggregate,
@@ -2093,6 +2180,10 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					cte_parameters = NativeCTEParameters::Freeze(context, std::move(producer_types), op.materialize,
 					                                             producer.native_source_order, batch_index);
+				}
+				if (implementation == NativePhysicalImplementation::HASH_JOIN &&
+				    !PrepareCorrelatedMarkCost(recipe.expression, *owner.children[1], work, result.cost)) {
+					return nullopt;
 				}
 				if (implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
 				    implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE ||

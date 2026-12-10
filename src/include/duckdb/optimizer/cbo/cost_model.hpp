@@ -90,7 +90,7 @@ struct CostInput {
 	double allocated_groups = 0;
 	double retained_rows = 0;
 	double group_state_bytes = 0;
-	//! Native aggregate peak, including row blocks and hash slots; resident floor is a subset.
+	//! Native aggregate peak, including row blocks and hash slots; also used for internal MARK groups.
 	optional<double> aggregate_memory_bytes;
 	optional<double> sample_memory_bytes;
 	optional<double> top_key_memory_bytes;

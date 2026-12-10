@@ -6773,3 +6773,156 @@ TEST_CASE("Native fixed hash aggregation spills and reuses its selected plan", "
 	}
 	TestDeleteFile(path);
 }
+
+namespace {
+class NativeMarkCostInputs : public NativePhysicalCandidateProvider {
+public:
+	NativeMarkCostInputs(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
+	                     GroupExpressionId build, GroupExpressionId mark, idx_t distinct)
+	    : NativePhysicalCandidateProvider(context, memo, statistics), build(build), mark(mark), distinct(distinct) {
+	}
+
+	vector<CostInput> mark_inputs;
+
+	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
+		return Observe(NativePhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget));
+	}
+
+	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
+	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto batch = NativePhysicalCandidateProvider::PrepareCandidate(physical, required, environment, budget);
+		batch.candidates = Observe(std::move(batch.candidates));
+		return batch;
+	}
+
+private:
+	GroupExpressionId build;
+	GroupExpressionId mark;
+	idx_t distinct;
+
+	shared_ptr<const NativeStatisticsSnapshot> WithDomain(const NativeStatisticsSnapshot &source, idx_t domain,
+	                                                      SearchBudget &budget) {
+		auto view = source.CopyStatistics(budget);
+		REQUIRE(view.columns.size() == 2);
+		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::CreateUnknown(LogicalType::INTEGER));
+		metadata->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+		metadata->SetDistinctCount(domain);
+		NumericStats::SetMin(*metadata, Value::INTEGER(0));
+		NumericStats::SetMax(*metadata, Value::INTEGER(9999));
+		view.columns[0].statistics = metadata;
+		view.columns[0].distinct_count = domain;
+		auto &column = view.relation.columns[0];
+		column.total_domain = DistinctCount(domain, DistinctCountSource::CARDINALITY);
+		column.current_domain = column.total_domain;
+		column.base_stats = metadata;
+		column.value_bounds = metadata;
+		column.semi_anti_join_domain_evidence.Invalidate();
+		return make_shared_ptr<const NativeStatisticsSnapshot>(source.version, source.group, view, budget);
+	}
+
+	vector<SearchCandidate> Observe(vector<SearchCandidate> candidates) {
+		for (auto &candidate : candidates) {
+			auto kind = GetRecipe(candidate.implementation).implementation;
+			if (candidate.expression == build && kind == NativePhysicalImplementation::TABLE_SCAN) {
+				auto finalize = candidate.finalize;
+				candidate.finalize = [this, finalize](const CostContext &owner, SearchBudget &budget, bool initial) {
+					PlanStatistics pair {WithDomain(*owner.statistics, distinct, budget),
+					                     WithDomain(*owner.baseline_statistics, 10000, budget)};
+					auto refined = owner;
+					refined.RefineStatistics(pair, budget);
+					auto result = finalize(refined, budget, initial);
+					if (result) {
+						result->statistics = pair;
+					}
+					return result;
+				};
+			} else if (candidate.expression == mark && kind == NativePhysicalImplementation::HASH_JOIN) {
+				auto finalize = candidate.finalize;
+				candidate.finalize = [this, finalize](const CostContext &owner, SearchBudget &budget, bool initial) {
+					auto result = finalize(owner, budget, initial);
+					if (result) {
+						mark_inputs.push_back(result->cost);
+					}
+					return result;
+				};
+			}
+		}
+		return candidates;
+	}
+};
+} // namespace
+
+TEST_CASE("CBO grouped MARK state consumes selected build domains and cannot borrow spill credit",
+          "[cbo][cbo_physical_candidates][cbo_a54_quantified_cost]") {
+	const auto distinct = GENERATE(1000, 5000);
+	CAPTURE(distinct);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; CREATE TABLE cm_left(k INTEGER,v INTEGER); "
+	                          "INSERT INTO cm_left VALUES(0,0),(1,1),(2,NULL),(10000,1); "
+	                          "CREATE TABLE cm_right(k INTEGER,v INTEGER); "
+	                          "INSERT INTO cm_right SELECT i%1000,CASE WHEN i%17=0 THEN NULL ELSE i%11 END "
+	                          "FROM range(10000) t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a.k,a.v,b.k,b.v FROM cm_left a JOIN cm_right b ON a.k=b.k AND a.v=b.v");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan);
+	while (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		REQUIRE(plan->children.size() == 1);
+		plan = std::move(plan->children[0]);
+	}
+	auto &join = plan->Cast<LogicalComparisonJoin>();
+	REQUIRE(join.conditions.size() == 2);
+	join.conditions[0] = JoinCondition(join.conditions[0].GetLHS().Copy(), join.conditions[0].GetRHS().Copy(),
+	                                   ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	join.join_type = JoinType::MARK;
+	join.mark_index = planner.binder->GenerateTableIndex();
+	join.mark_types = {LogicalType::INTEGER};
+	join.ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto mark = memo.GetRepresentativeExpressionId(root);
+	auto children = memo.GetChildGroups(mark);
+	auto build = memo.GetRepresentativeExpressionId(children[1]);
+	REQUIRE(memo.GetOperatorSnapshot(build).GetOperator().type == LogicalOperatorType::LOGICAL_GET);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativeMarkCostInputs provider(*con.context, memo, statistics, build, mark, distinct);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEnvironment environment;
+	environment.topology.workers_per_host = 2;
+	environment.resources.max_threads = 2;
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto selected = engine.Optimize(root, required, environment);
+	REQUIRE(selected.best);
+	REQUIRE_FALSE(provider.mark_inputs.empty());
+	for (auto &input : provider.mark_inputs) {
+		CHECK(input.groups == distinct);
+		CHECK(input.group_state_bytes >= 2 * sizeof(int64_t));
+		REQUIRE(input.aggregate_memory_bytes);
+		CHECK(*input.aggregate_memory_bytes >= 2 * BufferManager::GetBufferManager(*con.context).GetBlockAllocSize());
+		CHECK_FALSE(input.can_spill);
+		CHECK_FALSE(input.can_spill_while_scanning);
+	}
+	CHECK(selected.best->cost.groups == distinct);
+	CHECK(selected.best->cost.group_state_bytes >= 2 * sizeof(int64_t));
+	CHECK(selected.best->cost.memory_is_estimate);
+	CHECK(selected.best->cost.spill_bytes == 0);
+	REQUIRE(selected.best->children.size() == 2);
+	auto current = selected.best->children[1]->statistics->CopyStatistics(budget);
+	auto baseline = selected.best->children[1]->baseline_statistics->CopyStatistics(budget);
+	CHECK(current.relation.columns[0].current_domain.distinct_count == distinct);
+	CHECK(baseline.relation.columns[0].current_domain.distinct_count == 10000);
+	auto bounded = environment;
+	bounded.resources.memory_limit_bytes = double(BufferManager::GetBufferManager(*con.context).GetBlockAllocSize());
+	CHECK_FALSE(engine.Optimize(root, required, bounded).best);
+	bounded = environment;
+	bounded.resources.require_known_memory = true;
+	CHECK_FALSE(engine.Optimize(root, required, bounded).best);
+	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}

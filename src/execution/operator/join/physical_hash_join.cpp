@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/execution/mark_join_metadata.hpp"
 #include "duckdb/parallel/parallel_destroy_task.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -640,6 +641,19 @@ void HashJoinGlobalSinkState::PublishLayoutIfFirst(HashJoinLocalSinkState &lstat
 	});
 }
 
+vector<unique_ptr<BoundAggregateExpression>> BindCorrelatedMarkJoinAggregates(ClientContext &context) {
+	FunctionBinder function_binder(context);
+	vector<unique_ptr<BoundAggregateExpression>> result;
+	result.push_back(function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(context, CountStarFun::Name, {}),
+	                                                       {}, nullptr, AggregateType::NON_DISTINCT));
+	auto count_fun = GetBuiltinAggregateFunction(context, CountFun::Name, {LogicalType::BIGINT});
+	vector<unique_ptr<Expression>> children;
+	children.push_back(make_uniq_base<Expression, BoundReferenceExpression>(count_fun->GetReturnType(), 0U));
+	result.push_back(
+	    function_binder.BindAggregateFunction(count_fun, std::move(children), nullptr, AggregateType::NON_DISTINCT));
+	return result;
+}
+
 unique_ptr<JoinHashTable> PhysicalHashJoin::InitializeHashTable(ClientContext &context,
                                                                 const idx_t initial_radix_bits) const {
 	auto result =
@@ -662,27 +676,12 @@ unique_ptr<JoinHashTable> PhysicalHashJoin::InitializeHashTable(ClientContext &c
 
 			vector<LogicalType> delim_payload_types;
 			vector<AggregateObject> correlated_aggregates;
-			unique_ptr<BoundAggregateExpression> aggr;
-
-			// jury-rigging the GroupedAggregateHashTable
-			// we need a count_star and a count to get counts with and without NULLs
-
-			FunctionBinder function_binder(context);
-			aggr = function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(context, CountStarFun::Name, {}),
-			                                             {}, nullptr, AggregateType::NON_DISTINCT);
-			correlated_aggregates.emplace_back(*aggr);
-			delim_payload_types.push_back(aggr->GetReturnType());
-			info.correlated_aggregates.push_back(std::move(aggr));
-
-			auto count_fun = GetBuiltinAggregateFunction(context, CountFun::Name, {LogicalType::BIGINT});
-			vector<unique_ptr<Expression>> children;
-			// this is a dummy but we need it to make the hash table understand whats going on
-			children.push_back(make_uniq_base<Expression, BoundReferenceExpression>(count_fun->GetReturnType(), 0U));
-			aggr = function_binder.BindAggregateFunction(count_fun, std::move(children), nullptr,
-			                                             AggregateType::NON_DISTINCT);
-			correlated_aggregates.emplace_back(*aggr);
-			delim_payload_types.push_back(aggr->GetReturnType());
-			info.correlated_aggregates.push_back(std::move(aggr));
+			auto aggregates = BindCorrelatedMarkJoinAggregates(context);
+			for (auto &aggregate : aggregates) {
+				correlated_aggregates.emplace_back(*aggregate);
+				delim_payload_types.push_back(aggregate->GetReturnType());
+				info.correlated_aggregates.push_back(std::move(aggregate));
+			}
 
 			auto &allocator = BufferAllocator::Get(context);
 			info.correlated_counts = make_uniq<GroupedAggregateHashTable>(
