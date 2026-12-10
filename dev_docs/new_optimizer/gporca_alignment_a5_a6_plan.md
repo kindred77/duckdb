@@ -206,6 +206,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
+[DISTINCT 准备入口](gporca_alignment_a5_distinct_entry.md)已验证，完整 CBO 624/624、0 跳过。额外 CBO SQL 门 20 通过/3 个计划断言失败，冗余 ORDER 和 DISTINCT 聚合改写候选是下一批明确待办；不据入口切片关闭全族或 Task 8。
+
 [mandatory 准备入口切片](gporca_alignment_a5_mandatory_entry.md)已完成；原有下列三项全族/规则/退出合同继续开放，不以该入口或通过数关闭 Task 8。
 
 当前[全族审计与源码库存](gporca_alignment_a5_family_audit.md)已核对 68 原生分派、20 类直接工厂及 30 项实现描述，并列出关系准备、其他 Join、递归、动作/扩展和规则的具体缺口；这些均继续归原有 Task 8。

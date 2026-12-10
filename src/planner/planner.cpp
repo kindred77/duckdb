@@ -1,4 +1,8 @@
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/planner/distinct_planner.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/operator/logical_distinct.hpp"
 
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -232,6 +236,109 @@ static void RunPostBindExtensions(ClientContext &context, Binder &binder, BoundS
 	}
 }
 
+namespace {
+using DistinctBindingMap = column_binding_map_t<ColumnBinding>;
+
+DistinctBindingMap LowerDistinctOperators(Binder &binder, unique_ptr<LogicalOperator> &op,
+                                          reference_set_t<LogicalOperator> &active) {
+	binder.context.InterruptCheck();
+	auto selected = active.find(*op);
+	if (selected == active.end()) {
+		return {};
+	}
+	active.erase(selected);
+	auto original_bindings = op->GetColumnBindings();
+	DistinctBindingMap inputs;
+	for (auto &child : op->children) {
+		for (auto &entry : LowerDistinctOperators(binder, child, active)) {
+			auto inserted = inputs.emplace(entry.first, entry.second);
+			if (!inserted.second && inserted.first->second != entry.second) {
+				throw InternalException("DISTINCT inputs have ambiguous column bindings");
+			}
+		}
+	}
+	if (!inputs.empty()) {
+		LogicalOperatorVisitor::EnumerateExpressions(*op, [&](unique_ptr<Expression> *expression) {
+			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+			    *expression, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &slot) {
+				    auto entry = inputs.find(column.Binding());
+				    if (!column.Depth() && entry != inputs.end()) {
+					    slot = column.WithBinding(entry->second);
+				    }
+			    });
+		});
+	}
+	if (op->type == LogicalOperatorType::LOGICAL_DISTINCT) {
+		auto &distinct = op->Cast<LogicalDistinct>();
+		D_ASSERT(distinct.children.size() == 1);
+		if (!distinct.distinct_targets.empty()) {
+			auto targets = std::move(distinct.distinct_targets);
+			auto order = std::move(distinct.order_by);
+			auto child = std::move(distinct.children[0]);
+			auto type = distinct.distinct_type;
+			op = PlanDistinctAsAggregate(binder, std::move(targets), type, std::move(order), std::move(child),
+			                             binder.GenerateTableIndex());
+		}
+	}
+	auto bindings = op->GetColumnBindings();
+	if (bindings.size() != original_bindings.size()) {
+		throw InternalException("DISTINCT preparation changes its output arity");
+	}
+	DistinctBindingMap output;
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		if (bindings[i] != original_bindings[i]) {
+			auto inserted = output.emplace(original_bindings[i], bindings[i]);
+			if (!inserted.second && inserted.first->second != bindings[i]) {
+				throw InternalException("DISTINCT output has ambiguous column bindings");
+			}
+		}
+	}
+	return output;
+}
+
+bool FindDistinctOperators(Binder &binder, LogicalOperator &op, reference_set_t<LogicalOperator> &active) {
+	binder.context.InterruptCheck();
+	bool found = op.type == LogicalOperatorType::LOGICAL_DISTINCT;
+	for (auto &child : op.children) {
+		if (FindDistinctOperators(binder, *child, active)) {
+			found = true;
+		}
+	}
+	if (found) {
+		active.insert(op);
+	}
+	return found;
+}
+
+void PrepareDistinctOperators(Binder &binder, unique_ptr<LogicalOperator> &plan) {
+	reference_set_t<LogicalOperator> active;
+	if (!FindDistinctOperators(binder, *plan, active)) {
+		return;
+	}
+	for (auto &entry : active) {
+		auto &op = entry.get();
+		try {
+			if (op.GetColumnBindings().size() != op.types.size()) {
+				return;
+			}
+		} catch (NotImplementedException &) {
+			return;
+		}
+		bool references = false;
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+			ExpressionIterator::VisitExpressionClass(**expression, ExpressionClass::BOUND_REF,
+			                                         [&](const Expression &) { references = true; });
+		});
+		if (references) {
+			return;
+		}
+	}
+	LowerDistinctOperators(binder, plan, active);
+	D_ASSERT(active.empty());
+	plan->ResolveOperatorTypes();
+}
+} // namespace
+
 void Planner::CreatePlan(SQLStatement &statement) {
 	auto &profiler = QueryProfiler::Get(context);
 	auto parameter_count = statement.named_param_map.size();
@@ -322,6 +429,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 #ifdef D_ASSERT_IS_ENABLED
 			BindSignatureState bind_state(*binder, bound_parameters);
 #endif
+			PrepareDistinctOperators(*binder, plan);
 			Optimizer optimizer(*binder, context);
 			plan = optimizer.LowerMandatoryAggregateRewrites(std::move(plan));
 			D_ASSERT(BindSignatureState(*binder, bound_parameters) == bind_state);
