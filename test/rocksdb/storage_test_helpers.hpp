@@ -48,6 +48,24 @@ inline CommitOutcome Commit(StorageTransaction &transaction) {
 	return result;
 }
 
+inline void FlushBase(StorageDomain &domain, TableId table, TabletId tablet = 1, RowGroupId group = 0) {
+	const auto groups = group ? vector<RowGroupId> {group} : domain.CaptureSnapshot()->RowGroups(table, tablet);
+	if (groups.empty()) {
+		return;
+	}
+	CompactionOptions options;
+	options.max_groups = uint32_t(groups.size());
+	auto flush = domain.Begin();
+	flush->BeginStatement();
+	flush->StageBaseFlush(table, tablet, groups, options);
+	flush->FinishStatement();
+	if (flush->HasWrites()) {
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	} else {
+		flush->FinishRead();
+	}
+}
+
 inline TableId Seed(StorageDomain &domain, bool two_tablets = false) {
 	auto transaction = domain.Begin();
 	transaction->BeginStatement();

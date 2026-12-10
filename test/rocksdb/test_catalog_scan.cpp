@@ -142,15 +142,21 @@ TEST_CASE("Node Base defaults outlive their configuring client and remain cohere
 		Execute(creator, "INSERT INTO rocks.main.t VALUES (1, 10)");
 		Execute(creator, "SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256}");
 	}
-	auto rejected = observer.Query("INSERT INTO rocks.main.t(id) VALUES (2)");
-	rejected->Complete();
-	REQUIRE(rejected->HasError());
-	Execute(observer, "SELECT * FROM rocks.main.t");
-	Execute(observer, "ALTER TABLE rocks.main.t SET (base_l0_target_bytes=524288, base_l0_max_bytes=1048576)");
-	Execute(observer, "INSERT INTO rocks.main.t(id) VALUES (2)");
 	observer.BeginTransaction();
 	auto domain = Catalog::GetCatalog(*observer.context, "rocks").Cast<RocksCatalog>().Domain();
 	observer.Commit();
+	{
+		const auto view = domain->CaptureSnapshot();
+		const auto table = *view->CatalogName(*view->CatalogName(0, "main"), "t");
+		auto flush = domain->Begin();
+		flush->BeginStatement();
+		REQUIRE_THROWS(flush->StageBaseFlush(table, 1, 1));
+		flush->Rollback();
+	}
+	Execute(observer, "SELECT * FROM rocks.main.t");
+	Execute(observer, "ALTER TABLE rocks.main.t SET (base_l0_target_bytes=524288, base_l0_max_bytes=1048576)");
+	Execute(observer, "INSERT INTO rocks.main.t(id) VALUES (2)");
+
 	Execute(observer, "ALTER TABLE rocks.main.t RESET (base_l0_target_bytes, base_l0_max_bytes)");
 	Execute(observer, "SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256, "
 	                  "'base_l1_target_bytes':128, 'base_l1_max_bytes':256}");
@@ -2132,6 +2138,7 @@ TEST_CASE("Native source statistics keep incomplete facts unknown and propagate 
 		string file;
 		{
 			StorageDomain domain(fs, manager, root, 1);
+			FlushBase(domain, table);
 			file = domain.CaptureSnapshot()->BaseFiles(table, 1, 1)[0].relative_locator;
 		}
 		fs.RemoveFile(fs.JoinPath(root, file));

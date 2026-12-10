@@ -6,6 +6,43 @@
 
 ### 当前实施记录
 
+- 生产INSERT切片6f201c0c611正常合入远端至93f342e46db后，实际host/扩展/program闭包构建成功；生产小/大批及压力、原事务、冻结扫描work/bound view/staged source/identity/filter、共享读视图和SQL scan/transactions/dml/upsert独立集成36项通过、0跳过、8秒，不与前284领域结果相加。证据补入同一checkpoint；既有并发UPDATE仍P0开放，下一切片处理。首次stage命令因PowerShell输入未设UTF8导致中文pathspec失败，未提交/合并；随后外层仍调用的一次no-work构建不当集成证据，已改为UTF8及Python成功路径内串行commit/merge/build；本记录仅认merged_build_01与merged_integration_01。
+
+- 2026-12-11 T3 生产 INSERT 分流已接通：同语句同 tablet 原列页累计不足128 MiB在原Rocks原子域持久pending，达到阈值复用T4完整RG/多RG文件生成；超过原private256 MiB暂存容量前有界生成私有文件，单个原批自身达到128 MiB沿原writer直接生成新RG并封口。RG/ordinal/PK/Delta/bitmap不变，来源替换与退役同批发布，失败无前缀提交；普通metadata16 MiB及组合private256 MiB未扩大。定向19项通过，最终存储领域284项为283通过/1失败/0跳过、74秒；唯一失败为旧producer基线已复现的共享事务并发UPDATE11而非12，保持P0活跃，不能宣称全绿。见[证据](acceptance/storage_pending_insert_checkpoint.json)。下一切片先修原写gate准入与冻结规划视图顺序；后台触发/背压、维护预算与新RG默认等T4—T8继续，P0/P1未完成。以下“未启动生产INSERT”仅为历史前置阶段。
+
+- 已审查远端aacb00e435c、312a90fd4b3、e34abdaf40b，变更为CBO HAVING消费传播/投影裁剪及其证据，无规范或存储冲突。当前切片先独立提交，再正常合入并重建实际依赖闭包；仅补生产写入、原事务/冻结输入和真实SQL集成，不重跑整个领域或全CBO。
+
+- 默认生产写入切片最终领域复核预定：当前已稳定的新 producer/streaming及16份旧文件夹具完成定向19项，前述27项独立控制通过；最终只执行原预定 `cpp:yihudb_rocks_tests:*` 与 `test/sql/rocksdb/*`，新增stream用例使清单284项。初始283项包含17失败，不能代表当前修正后来源/计数/GC/config夹具；新源码按changed ranges格式化并完成实际host/扩展/program闭包构建，冻结后串行复核，不扩至全DuckDB/CBO/性能。既有共享事务UPDATE基线11/12差异仍P0开放，预期单列失败，禁止以其余通过宣称领域全绿。无效deferred probe不重做，不作为容量RED证据；4090字符串首轮只证明原预算拒绝，4000修正数据的GREEN与私有来源可见性真实RED分别保留，不混为同数据容量RED→GREEN。
+
+- deferred probe01在 git apply 后遇原工作区换行差异导致4份原epoch字节SHA校验未通过，异常保护已恢复全部当前源码并核对 restore SHA；随后启动的构建属于当前producer，不能算旧deferred基线。该诊断标 INVALID，不算RED/验收，不覆盖已通过19项。回放若重做，仅允许在 LF/CRLF 候选中找到原已归档SHA的精确字节，不能忽略校验继续；当前源码未丢失。
+
+- 当前剩余项第二轮18通过/1失败，唯一失败是65536行 pending原页已在首批late selected完整解码并缓存，后续selected slice解码应0（原文件物理页路径每slice会新解码2页）。纠正实际工作计数，不新增解码、不改缓存预算；metadata/GC动态未来版本/文件政策及来源容量控制均已定向通过。其余既有并发 UPDATE 已有旧producer基线失败证明，单列P0继续，未算通过。
+
+- 其余领域失败定向首轮16通过/3失败（另原有并发 UPDATE 已独立基线确认）。余项为 lookup 后续 late slice 仍按外置物理页计数、40 RG 元数据夹具需仅显式 flush 要删除的目标文件，以及 GC 伪造“未来版本”硬编码4在新增真实 flush 后变成当前版本。修正实际 pending 页计数、只 flush RG1以保留8192字节快照元数据目的、伪造版本改由当前 descriptor+1 派生；不修改 GC 判定或扩大预算。SQL 节点夹具包含4个旧小 INSERT 文件失败断言，前次编辑脚本计数断言发现此差异后停止该文件写入，现4项均按小批成功后 rollback 验证，实际文件限制仍由 Native flush/大型 INSERT 覆盖。
+
+- 基线对照已完成：4份 producer 实际恢复至 HEAD9006f3e8a9b、完整闭包构建后，未修改的 inherited-connections 用例仍失败（UPDATE 11而非12），确认并非本次 pending producer 新引入。基线源码/测试/二进制校验和及原始结果已保存；已按校验和恢复当前4份源码，后续必须重建当前二进制。此既有共享事务准入/冻结顺序问题保持 P0 活跃，不能关闭或记为通过；本 producer 切片仍须完成其余16个领域失败的定向定位和当前源码验证。
+
+- 最新 producer/streaming/私有冻结/原事务定向27项通过、0跳过、6秒。为定位 inherited UPDATE 结果11/12差异，已完整保存并校验当前4份 producer 源码到 ignored 私有备份，仅临时恢复这4份到 HEAD9006f3e8a9b，实际重建闭包后只运行未改动的 inherited-connections 原用例；这是旧 producer 基线诊断，不作当前代码验收，不换分支/工作树、不提交临时源码。完成后按校验和还原当前源码并重建，不能把基线二进制误用于最终验证。
+
+- 可压缩容量夹具补上真实可见性 RED：压力处理先移除 finished 的旧私有来源，导致同一活动语句期间读取前一 finished 语句报缺 Base；还因重复选择“已生成私有文件但旧 committed pending 尚待提交退役”的 RG，重写第一 RG。修正交接：旧 finished 视图保留到 FinishStatement 的原 Merge 边界，替换标记只区分当前输出与已受宿主租约保护的历史输入；Merge 时删除已替代私有来源，Finalize 只选仍有新私有 pending 页的 RG，避免重复重写。无需新可见性版本、锁或持久格式。
+
+- 首轮 streaming 组合2通过/1失败：容量夹具4090字节字符串使原页接近4MiB，原 LZ4 compressBound 超过页限额而按原规则不压缩，因此物理输出确实超限，不能当作“压缩后可容纳”的证据。保留原 codec/限额，夹具改4000字节并用66列保证单批仍超过256MiB、实际压缩文件小于128MiB；另补前一已完成但未提交语句在压力落地期间仍可读的反例，检查私有旧输入交接不能先从 finished 视图移走。
+
+- 导入容量反例已观察真实运行 RED：中批累计超过256MiB与单个约260MiB原批均被旧延迟全量暂存的 Private Base payload budget exhausted 拒绝。实施有界推进：累计已确定大批路径且下一批将超过私有暂存容量时，先复用完整 RG 写文件释放输入 owner；单个原批自身达到128MiB时沿用原 writer直接生成完整新 RG，已有活动 RG 在落地/工作区资源压力下提前封口，不将巨批复制到 pending。输出文件、剩余 pending 和原 headroom/metadata 仍分别受原组合限额；后续错误回滚所有未发布文件，不提交前缀。另已识别领域失败中 inherited connection UPDATE 得11而非12，不能归作文件fixture，须独立定位原语句gate/冻结输入顺序后验证。
+
+- 首次冻结领域283项结果266通过/17失败、0跳过、70秒，保留完整日志，不当作通过。待修主要为旧 file/页计数/策略fixture，另须逐项检查。代码复核发现真正导入容量风险：将整个语句原页延迟到 FinishStatement，会使原本压缩文件可容纳的大批先撞 private256MiB；新增真实生产反例覆盖9×约32MiB中批、单个约260MiB宽表原批及生成私有文件后的末批重复PK回滚，先观察运行失败。按已确认大批路径与资源压力提前落地/封口修正，不增加限额、不降低128MiB分界；最终领域复核待这类代码和全部失败稳定后另行登记，不因首次失败自动重跑领域清单。
+
+- 第二轮相邻 72 通过/1 失败，唯一失败是已 flush 封口的 RG 不再接收并发新行，旧 compaction fixture 仍期待该 RG 行数从6变7。改为校验原 RG 保持6行/5条可见，新行在新 RG 且值70，过期维护仍被原 fence 拒绝。其余72项（含真正生产路由、混合文件/pending提交、故障和保留输出）通过；阶段不合计。
+- 本切片必要全存储验证预定：原 runner 精确范围 `cpp:yihudb_rocks_tests:*` 与 `test/sql/rocksdb/*`，当前 list-only 为283项。普通 INSERT 默认来源改变覆盖存储领域超过10%，73项相邻不覆盖全部 file metadata/GC/config/typed lookup/统计冻结/SQL fallback消费者，旧71项只证明手工私有来源，不足作为默认生产写入验收。先稳定上述定向，再冻结源码/二进制，串行执行此一次领域功能清单，保留原始日志及跳过/失败；不跑全 DuckDB、全 CBO、性能、sanitizer 或 Linux。若出现失败先定位原范围，不因失败自动重复全清单。
+
+- 准入复核：共享写文件逻辑分别累计实际全部输入和冷输入；生产 direct 的已持有私有原页继续受原 private256MiB/宿主预算约束，冷来源保持原128MiB输入上限，不使用无限输入豁免。维护任务仍对全部输入应用原128MiB上限，临时解码沿用既有 Base 落地工作区上限且逐原页准入，普通 metadata16MiB不扩大。夹具批量替换误改 old_file 的编译失败已修复并单独记录，未当作行为 RED。
+
+- 第一轮较宽相邻 62 通过/11 失败：来源/事务/SQL 读取保持，失败为尚未 flush 的 file 专用 DROP/compaction/native fixture、pending 无 base 目录、真实 late 页数从24变3，以及大批失败清理夹具要求不存在目录能 ListFiles。保留文件专用检查的原目的：显式真实 flush seed，Native 私有文件拒绝改由原 rewrite 产生；DROP 私有新增来源改检 pending owner/新 RG，bounded cleanup 仍生成三个完整 RG 的独立文件，不再造同一 RG 跨三文件的旧 fixture。继续定向复核，不将失败计为通过。
+
+- 生产小批反例已真实 RED→GREEN，首轮 transaction/snapshot/SQL scan/transactions 29 通过/3 失败均为旧的小 INSERT 必产文件假设：普通读/事务已通过。真实阈值 2 项（含 4 个 section）通过、0 跳过、1 秒，验证同语句/tablet大批、跨 tablet/跨语句小批、旧 pending/Delta/快照与文件失败不发布。继续补大批之后同事务小批留在新 RG，及文件/载荷混合 PrepareCommit；文件专用 fixture 显式调用原 StageBaseFlush，pending/WAL 测试直接覆盖新持久路径，不通过开关回退生产分流。
+
+- T3 生产分流切片开始：StageGroupData 普通 INSERT 先持有原列页，按同语句同 tablet 原页总字节在 FinishStatement 选择；小批发布 pending，大批复用 T4 完整 RG/多 RG 文件生成，覆盖该 RG 的已提交与私有来源，封口后原子切换，不改 RG/ordinal/Delta/bitmap。沿用原 private256MiB 组合限额、普通 metadata16MiB、已有 Base 落地工作区/IO 准入，维护任务原限额不扩大。先用生产小批无 Base 的真实反例，随后用真实128MiB阈值的有界容量用例（17×250 行×两 VARCHAR16KiB，压缩输出很小）验证累计分界、不同 tablet/不同语句不合并判定、旧 active RG/Delta/旧快照及失败清理；这是阈值功能验证，不作规模/性能验收。现有仅文件能力 fixture 需显式真实 flush 后再检验文件，不用测试开关保持旧写入路线。
+
 - 2026-12-11 T3 私有 pending owner/序列化前置切片通过：BaseEntry 共享不可变原列页数据，复制前由原宿主 StorageReservation 准入，最后 owner 释放归还；私有 reader 直接消费受控页，committed reader 沿用原 Rocks snapshot/Get，共享原 codec/目录/行覆盖校验。内存来源仅报告实际解码工作，不伪报物理 Base IO。BuildPreparedBatch 将载荷与 PK/Delta/bitmap/事务状态同批编码，PrepareCommit 载荷额度扣除原私有外置文件占用，共用原 256 MiB；删除无条件文件 Retain 假设，overlay 副本补计 pending 目录。真实缺页 RED→GREEN；旧向量、重排选择/NULL、后续 UPDATE/DELETE、缺 owner/长度错/载荷超额拒绝、原子发布/重开与源 owner 释放均有控制。最终相邻 71 项通过、0 跳过、14 秒，见[证据](acceptance/storage_pending_private_source_checkpoint.json)。测试在原 StageData 元数据中替换未提交来源，未启动生产 INSERT 持久攒批；按语句/tablet 的 128 MiB 路由、后台触发及 T5—T8 继续，P0/P1 未完成。
 - 提交前 fetch 无新远端；最终实际闭包及预定范围已经验证，不重复全领域。下一切片接 StageGroupData 的原页编码/同语句同 tablet 累计决策和 FinishStatement 边界，使小批只发布 pending、大批落不可变 Base；须处理原 active RG 已有来源与 RG 不跨文件的约束，不用每 chunk 临时决策或测试开关替代方案。
 
