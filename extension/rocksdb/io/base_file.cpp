@@ -674,6 +674,7 @@ struct BaseSegmentReader::State {
 			ReadBase(fs, *metadata->file, bytes.data(), length, offset, options);
 		}
 		metrics.metadata_bytes = Add(metrics.metadata_bytes, length);
+		directory_bytes = Add(directory_bytes, length, reference.file_size);
 		return bytes;
 	}
 
@@ -687,6 +688,7 @@ struct BaseSegmentReader::State {
 	const BaseFileOptions &options;
 	MetadataBudget budget;
 	vector<vector<Page>> columns;
+	idx_t directory_bytes = 0;
 	BaseReadMetrics metrics;
 	std::shared_ptr<const void> retained_owner;
 	std::map<idx_t, Vector> decoded_pages;
@@ -827,6 +829,17 @@ idx_t BaseSegmentReader::LogicalPageBytes(uint32_t column_id, idx_t first, idx_t
 idx_t BaseSegmentReader::RowCount() const {
 	return state->scope.row_count;
 }
+idx_t BaseSegmentReader::EncodedScopeBytes() const {
+	const auto &s = *state;
+	auto bytes = Add(s.metadata->metadata_bytes, s.directory_bytes, s.reference.file_size);
+	for (const auto &column : s.columns) {
+		for (const auto &page : column) {
+			bytes = Add(bytes, page.stored_length, s.reference.file_size);
+		}
+	}
+	return bytes;
+}
+
 const BaseReadMetrics &BaseSegmentReader::Metrics() const {
 	return state->metrics;
 }

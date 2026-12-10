@@ -1603,7 +1603,6 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	}
 	CheckBaseCoverage(original, table.definition, columns, 0, original.row_count, bases);
 	for (const auto &base : bases) {
-		input(base.reference.file_size);
 		input(base.reference.relative_locator.size());
 		bound(base.reference.relative_locator.size(), 32);
 		vector<BaseColumnSpec> projection;
@@ -1612,6 +1611,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		}
 		BaseSegmentReader reader(domain.fs, domain.manager, domain.root, base.reference, base.scope,
 		                         std::move(projection), domain.BaseOptions(policy.page_max_bytes));
+		input(reader.EncodedScopeBytes());
 		for (auto id : base.columns) {
 			CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
 		}

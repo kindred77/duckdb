@@ -154,6 +154,7 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 	using namespace domain_detail;
 	bool drop = false;
 	bool conflict = false;
+	bool bounded = false;
 	SECTION("retire one RG at a time with old snapshot retention") {
 	}
 	SECTION("bounded DROP queues one physical file after all RG references leave") {
@@ -162,11 +163,16 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 	SECTION("concurrent rewrites reject stale shared counts through the original table fence") {
 		conflict = true;
 	}
+	SECTION("one RG compaction input excludes the other RG payload and directories") {
+		bounded = true;
+	}
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
-	const auto root =
-	    TestCreatePath(drop ? "shared-base-drop" : conflict ? "shared-base-conflict" : "shared-base-retire");
+	const auto root = TestCreatePath(drop       ? "shared-base-drop"
+	                                 : conflict ? "shared-base-conflict"
+	                                 : bounded  ? "shared-base-input"
+	                                            : "shared-base-retire");
 	StorageOptions options;
 	options.rowgroup_max_rows = 2;
 	TableId table;
@@ -230,6 +236,27 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 	{
 		StorageDomain domain(fs, manager, root, 1, options);
 		REQUIRE(domain.Reclaim() == 2);
+		if (bounded) {
+			CompactionOptions limits {CompactionMode::kRewriteRows};
+			limits.max_input_bytes = shared.file_size - 1;
+			uint64_t input_bytes;
+			{
+				auto preview = domain.Begin();
+				preview->BeginStatement();
+				input_bytes = preview->StageCompaction(table, 1, 1, limits).input_bytes;
+				REQUIRE(input_bytes < shared.file_size);
+				preview->Rollback();
+			}
+			limits.max_input_bytes = input_bytes - 1;
+			{
+				auto rejected = domain.Begin();
+				rejected->BeginStatement();
+				REQUIRE_THROWS(rejected->StageCompaction(table, 1, 1, limits));
+				rejected->Rollback();
+			}
+			REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1)[0] == shared);
+			REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2)[0] == shared);
+		}
 		if (drop) {
 			{
 				auto transaction = domain.Begin();
@@ -258,7 +285,11 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 				{
 					auto maintenance = domain.Begin();
 					maintenance->BeginStatement();
-					maintenance->StageCompaction(table, 1, group, CompactionOptions {CompactionMode::kRewriteRows});
+					CompactionOptions limits {CompactionMode::kRewriteRows};
+					if (bounded) {
+						limits.max_input_bytes = shared.file_size - 1;
+					}
+					maintenance->StageCompaction(table, 1, group, limits);
 					maintenance->FinishStatement();
 					REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
 				}

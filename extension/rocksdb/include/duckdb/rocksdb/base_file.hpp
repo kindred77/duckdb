@@ -104,6 +104,8 @@ public:
 	idx_t RowCount() const;
 	// Reconstruct the original 64-byte-header page length from projected metadata.
 	idx_t LogicalPageBytes(uint32_t column_id, idx_t first_row, idx_t count) const;
+	// Cold input footprint: authenticated root, selected directories and encoded pages, without payload reads.
+	idx_t EncodedScopeBytes() const;
 	const BaseReadMetrics &Metrics() const;
 
 private:
