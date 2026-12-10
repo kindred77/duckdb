@@ -1,0 +1,60 @@
+# name: test/optimizer/cbo/native_count_statistics.test
+# description: Statistics dependent count sharing preserves null filters distinct and prepared rebinding
+# group: [cbo]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE count_inputs(k INTEGER,v INTEGER);
+
+statement ok
+INSERT INTO count_inputs VALUES(1,10),(1,20),(1,NULL),(1,30);
+
+query II
+SELECT count(v),count(*) FROM count_inputs GROUP BY k;
+----
+3	4
+
+query IIR
+SELECT count(v),count(*),avg(v) FROM count_inputs WHERE v IS NOT NULL GROUP BY k;
+----
+3	3	20
+
+query II
+SELECT count(DISTINCT v),count(*) FROM count_inputs WHERE v IS NOT NULL GROUP BY k;
+----
+3	3
+
+query II
+SELECT count(v) FILTER(WHERE v>10),count(*) FROM count_inputs WHERE v IS NOT NULL GROUP BY k;
+----
+2	3
+
+query II
+SELECT count(v),count(*) FROM count_inputs WHERE v>100 GROUP BY k;
+----
+
+statement ok
+PREPARE count_prepared AS SELECT count(v),count(*) FROM count_inputs WHERE v>$1 GROUP BY k;
+
+query II
+EXECUTE count_prepared(10);
+----
+2	2
+
+statement ok
+INSERT INTO count_inputs VALUES(1,40),(1,NULL);
+
+query II
+EXECUTE count_prepared(20);
+----
+2	2
+
+query II
+SELECT count(v),count(*) FROM count_inputs GROUP BY k;
+----
+4	6
