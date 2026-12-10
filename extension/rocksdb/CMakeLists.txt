@@ -13,7 +13,7 @@ add_library(rocks_storage_runtime STATIC storage/base_codec.cpp io/base_file.cpp
   storage/position_set_codec.cpp storage/delete_bitmap.cpp
   storage/memory_admission.cpp storage/native_resources.cpp storage/bitmap_codec.cpp storage/bitmap_merge.cpp
   storage/bitmap_store.cpp
-  storage/column_predicate.cpp storage/column_page_synopsis.cpp
+  storage/column_predicate.cpp storage/column_page_synopsis.cpp storage/column_statistics.cpp
   storage/storage_domain.cpp storage/storage_data.cpp transaction/rocks_transaction.cpp transaction/rocks_transaction_manager.cpp
   catalog/rocks_catalog.cpp execution/rocks_scan.cpp execution/rocks_scan_work.cpp execution/rocks_dml.cpp)
 target_include_directories(rocks_storage_runtime PUBLIC include PRIVATE

@@ -243,6 +243,8 @@ public:
 	GetStats(TableId table, TabletId tablet, const StatsOptions &options = {},
 	         const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;
 	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
+	std::optional<AnalyzedStatistics> GetColumnStatistics(TableId table, TabletId tablet,
+	                                                      const ReadRequestOptions &options = {}) const;
 	vector<RowGroupId> RowGroups(TableId table, TabletId tablet) const;
 	std::optional<string> CatalogRecord(ObjectId object) const;
 	std::optional<ObjectId> CatalogName(ObjectId parent, const Identifier &name) const;
@@ -329,6 +331,7 @@ private:
 
 class StorageDomain {
 public:
+	void Analyze(TableId table, TabletId tablet, const AnalyzeOptions &options = {});
 	StorageDomain(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options = {});
 	StorageDomain(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
 	              const NativeDeltaOptions &native_options);

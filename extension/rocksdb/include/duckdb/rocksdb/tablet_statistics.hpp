@@ -8,6 +8,26 @@
 #include <stop_token>
 
 namespace duckdb::rocks_storage {
+struct AnalyzeOptions {
+	uint64_t max_workspace_bytes = 128ULL << 20;
+	uint64_t max_rows = UINT64_MAX;
+	uint32_t distinct_bytes_per_column = 65536;
+	uint32_t batch_rows = 1024;
+	std::stop_token stop_token;
+};
+struct ColumnStatistics {
+	uint32_t column = 0;
+	uint64_t null_count = 0, value_bytes = 0;
+	std::optional<uint64_t> distinct_count;
+	bool bounds_complete = false;
+	std::optional<Value> minimum, maximum;
+};
+struct AnalyzedStatistics {
+	std::shared_ptr<const void> owner;
+	uint64_t snapshot_sequence = 0, source_sequence = 0;
+	uint64_t publication_revision = 0, row_count = 0;
+	std::span<const ColumnStatistics> columns;
+};
 namespace migration::storage_common {
 class WorkspaceMemoryAdmission;
 }
