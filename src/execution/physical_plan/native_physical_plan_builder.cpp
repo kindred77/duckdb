@@ -221,8 +221,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		}
 		if (join.join_type == JoinType::MARK && !join.mark_types.empty()) {
 			if (implementation != NativePhysicalImplementation::HASH_JOIN ||
-			    join.mark_types.size() != join.conditions.size()) {
-				return "Native MARK metadata requires key-only hash join state";
+			    join.mark_types.size() > join.conditions.size() ||
+			    join.conditions.size() - join.mark_types.size() > 1) {
+				return "Native MARK metadata requires hash keys with at most one quantified comparison";
 			}
 			for (idx_t i = 0; i < join.mark_types.size(); i++) {
 				auto &condition = join.conditions[i];
@@ -230,6 +231,23 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 				    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(join.mark_types[i]) ||
 				    !condition.GetRHS().GetReturnType().EqualsIncludingCollation(join.mark_types[i])) {
 					return "Native MARK metadata requires matching null-safe key types";
+				}
+			}
+			if (join.conditions.size() > join.mark_types.size()) {
+				auto &condition = join.conditions.back();
+				if (!condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
+					return "Native quantified MARK requires matching comparison types";
+				}
+				switch (condition.GetComparisonType()) {
+				case ExpressionType::COMPARE_EQUAL:
+				case ExpressionType::COMPARE_NOTEQUAL:
+				case ExpressionType::COMPARE_LESSTHAN:
+				case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+				case ExpressionType::COMPARE_GREATERTHAN:
+				case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+					break;
+				default:
+					return "Unsupported native quantified MARK comparison";
 				}
 			}
 		}

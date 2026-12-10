@@ -1,7 +1,9 @@
 # GPORCA 核心框架对齐与优先级
+> 当前[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已合并，合并后 406 目标重建及后续回归尚在进行；624 项结果属于合并前量词 MARK 纪元。
+
 
 - 更新：2026-12-10。
-- 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新[相关客户端集成纪元](gporca_alignment_a5_4_correlated_client.md)完整 CBO **621/621、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
+- 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -116,6 +118,8 @@ Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证�
 - [x] 覆盖左右两种顺序、前序选择改变后续请求、共享子请求等待/恢复，以及取消/预算边界；在相关/依赖型 Join、CTE 接纳前验证此合同。
 
 #### A5.4：相关输入、CTE 与重扫/物化
+
+当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已将四类原始要求对应到实现和行为证据；合并后验证及旧抽象 enforcer 退出处置仍待完成，Task 6 未关闭。
 
 outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部统计、CTE 固定构造执行、选定人口统计、最终提取及内部原生搜索已有切片证据。
 [选定物理上下文](gporca_alignment_a5_4_cte_properties.md)现区分相同人口下的不同 producer 方案，并将经过验证的排序/源属性映射到 consumer。

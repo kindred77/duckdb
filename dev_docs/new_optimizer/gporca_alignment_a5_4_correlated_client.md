@@ -30,3 +30,6 @@ Planner post-bind 回调发生在完整去相关化之前，不能拿所有回�
 - 定向、相邻及完整门前后 166 份源码/测试、7 运行文件与 26 参考身份一致，原有 43 工作文件保持，定向格式及 diff 检查通过。见[结果](acceptance/artifacts/alignment/a5_4_correlated_client_v1/result.json)和[身份](acceptance/artifacts/alignment/a5_4_correlated_client_v1/identity.json)。
 
 准备阶段新增一次有界线性遍历，规划开销与新形态的实际成本排名继续由 A6 测量；此处不把通过总数或计时变化当成性能结论。
+
+
+后续更新：[相关量词 MARK](gporca_alignment_a5_4_quantified_mark.md)已接通额外分组计数状态的选定统计、成本及资源合同，并验证正常客户端量词执行。上文额外 ANY 拒绝仅记录本切片当时边界；新能力仍要求 typed null-safe HASH 前缀及至多一个标准比较，不放宽其余保护。

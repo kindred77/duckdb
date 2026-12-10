@@ -51,6 +51,20 @@ struct ClientOptimizerHookInfo : OptimizerExtensionInfo {
 	idx_t calls = 0;
 };
 
+vector<PhysicalOperatorType> ClientPhysicalSequence(const PhysicalOperator &root) {
+	vector<PhysicalOperatorType> result;
+	vector<reference<const PhysicalOperator>> pending {root};
+	while (!pending.empty()) {
+		auto &op = pending.back().get();
+		pending.pop_back();
+		result.push_back(op.type);
+		for (auto &child : op.children) {
+			pending.emplace_back(child.get());
+		}
+	}
+	return result;
+}
+
 idx_t ClientPhysicalCount(const PhysicalOperator &op, PhysicalOperatorType type) {
 	idx_t count = op.type == type;
 	for (auto &child : op.children) {
@@ -535,19 +549,6 @@ TEST_CASE("CBO client searches correlated native plans and repeats the selected 
 	auto expected = con.Query(oracle);
 	REQUIRE_NO_FAIL(*expected);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
-	auto describe = [](const PhysicalOperator &root) {
-		vector<PhysicalOperatorType> result;
-		vector<reference<const PhysicalOperator>> pending {root};
-		while (!pending.empty()) {
-			auto &op = pending.back().get();
-			pending.pop_back();
-			result.push_back(op.type);
-			for (auto &child : op.children) {
-				pending.emplace_back(child.get());
-			}
-		}
-		return result;
-	};
 	vector<PhysicalOperatorType> expected_operators;
 	con.BeginTransaction();
 	{
@@ -563,7 +564,7 @@ TEST_CASE("CBO client searches correlated native plans and repeats the selected 
 		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 		auto physical = optimizer.Optimize(std::move(planner.plan));
 		REQUIRE(physical);
-		expected_operators = describe(physical->Root());
+		expected_operators = ClientPhysicalSequence(physical->Root());
 		CHECK(optimizer.GetInfo().physical_built);
 		CHECK(optimizer.GetInfo().had_incumbent);
 	}
@@ -575,7 +576,7 @@ TEST_CASE("CBO client searches correlated native plans and repeats the selected 
 	auto &config = ClientConfig::GetConfig(*con.context);
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		collections++;
-		CHECK(describe(data.physical_plan->Root()) == expected_operators);
+		CHECK(ClientPhysicalSequence(data.physical_plan->Root()) == expected_operators);
 		if (!fixed_root) {
 			fixed_root = data.physical_plan->Root();
 		}
@@ -599,7 +600,7 @@ TEST_CASE("CBO client searches correlated native plans and repeats the selected 
 	CHECK(collections == 3);
 }
 
-TEST_CASE("CBO key-only mark metadata requires native hash keys without extra grouped state",
+TEST_CASE("CBO mark metadata requires typed null-safe correlation keys and native hash state",
           "[cbo][cbo_client][cbo_a54_correlated_client]") {
 	LogicalComparisonJoin join(JoinType::MARK);
 	join.mark_index = TableIndex(3);
@@ -622,7 +623,14 @@ TEST_CASE("CBO key-only mark metadata requires native hash keys without extra gr
 	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
 	join.conditions[0] = condition(ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 	join.conditions.push_back(condition(ExpressionType::COMPARE_EQUAL));
+	CHECK(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::NESTED_LOOP_JOIN, 2));
+	join.conditions.back() = condition(ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	join.conditions.back() = condition(ExpressionType::COMPARE_EQUAL);
+	join.conditions.push_back(condition(ExpressionType::COMPARE_EQUAL));
+	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	join.conditions.pop_back();
 	join.conditions.pop_back();
 	join.duplicate_eliminated_columns.push_back(
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
@@ -646,4 +654,79 @@ TEST_CASE("CBO singleton preparation does not turn an empty preserving join into
 	join.children[1] = std::move(grouped);
 	join.ResolveOperatorTypes();
 	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, join));
+}
+
+TEST_CASE("CBO correlated quantified MARK plans keep per-group empty and NULL semantics",
+          "[cbo][cbo_client][cbo_a54_quantified_client]") {
+	const auto quota = GENERATE(0, 300000);
+	const auto threads = GENERATE(1, 2);
+	const auto kind = GENERATE(0, 1, 2, 3);
+	CAPTURE(quota, threads, kind);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(threads)));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_quant_outer(id INTEGER,k INTEGER,v INTEGER); "
+	                          "INSERT INTO cc_quant_outer VALUES(1,1,10),(2,1,20),(3,2,10),(4,3,10),"
+	                          "(5,4,NULL),(6,5,NULL),(7,NULL,7),(8,6,1),(9,1,NULL); "
+	                          "CREATE TABLE cc_quant_inner(k INTEGER,v INTEGER); "
+	                          "INSERT INTO cc_quant_inner VALUES(1,10),(1,NULL),(2,NULL),(5,5),(NULL,7),(6,2),(6,3)"));
+	const string predicates[] = {"o.v = ANY", "o.v NOT IN", "o.v < ALL", "o.v <> ANY"};
+	const string values[] = {"(1,true),(2,NULL),(3,NULL),(4,false),(5,false),(6,NULL),(7,false),(8,false),(9,NULL)",
+	                         "(1,false),(2,NULL),(3,NULL),(4,true),(5,true),(6,NULL),(7,true),(8,true),(9,NULL)",
+	                         "(1,false),(2,false),(3,NULL),(4,true),(5,true),(6,NULL),(7,true),(8,true),(9,NULL)",
+	                         "(1,NULL),(2,true),(3,NULL),(4,false),(5,false),(6,NULL),(7,false),(8,true),(9,NULL)"};
+	const auto sql = "SELECT o.id," + predicates[kind] +
+	                 " (SELECT i.v FROM cc_quant_inner i WHERE i.k=o.k) m FROM cc_quant_outer o ORDER BY o.id";
+	auto expected = con.Query("SELECT * FROM (VALUES " + values[kind] + ") t(id,m) ORDER BY id");
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+	vector<PhysicalOperatorType> expected_operators;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		INFO(planner.plan->ToString());
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(physical);
+		CHECK(optimizer.GetInfo().physical_built);
+		CHECK(optimizer.GetInfo().had_incumbent);
+		expected_operators = ClientPhysicalSequence(physical->Root());
+	}
+	con.Commit();
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> fixed_root;
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(ClientPhysicalSequence(data.physical_plan->Root()) == expected_operators);
+		if (!fixed_root) {
+			fixed_root = data.physical_plan->Root();
+		}
+		REQUIRE(&data.physical_plan->Root() == fixed_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() == expected->GetTypes());
+		CHECK(result->GetNames() == expected->GetNames());
+		REQUIRE(result->Collection().Count() == 9);
+		for (idx_t row = 0; row < 9; row++) {
+			for (idx_t col = 0; col < 2; col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
 }

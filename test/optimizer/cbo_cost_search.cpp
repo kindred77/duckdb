@@ -928,3 +928,38 @@ TEST_CASE("CBO conditional child memory rejects inconsistent profiles",
 	parent.output = parent.inputs[0];
 	CHECK_THROWS(NativeCostModel().Estimate(parent, {}, {child}));
 }
+
+TEST_CASE("CBO grouped MARK memory adds nonspillable counters to hash state", "[cbo][cbo_a54_quantified_model]") {
+	NativeCostModel model;
+	CostInput input;
+	input.operation = CostOperation::HASH_JOIN;
+	input.inputs = {CostRows(3, 4), CostRows(4, 4)};
+	input.output = CostRows(3, 1);
+	input.fixed_memory_bytes = 8;
+	input.groups = 2;
+	input.group_state_bytes = 16;
+	input.aggregate_memory_bytes = 96;
+	input.variable_state = true;
+	CostResources resources;
+	auto estimate = model.Estimate(input, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(estimate.feasible);
+	REQUIRE(estimate.peak_memory_bytes == 120);
+	REQUIRE(estimate.groups == 2);
+	REQUIRE(estimate.group_state_bytes == 16);
+	REQUIRE(estimate.memory_is_estimate);
+	REQUIRE(estimate.spill_bytes == 0);
+	REQUIRE(model.GetLowerBound(input, resources).peak_memory_bytes == 120);
+	resources.memory_limit_bytes = 119;
+	REQUIRE_FALSE(model.Estimate(input, resources, {CostEstimate(), CostEstimate()}).feasible);
+	input.group_state_bytes = 0;
+	REQUIRE_THROWS(model.GetLowerBound(input, {}));
+	input.group_state_bytes = 16;
+	input.can_spill = true;
+	REQUIRE_THROWS(model.GetLowerBound(input, {}));
+	input.can_spill = false;
+	input.can_spill_while_scanning = true;
+	REQUIRE_THROWS(model.GetLowerBound(input, {}));
+	input.can_spill_while_scanning = false;
+	input.operation = CostOperation::NESTED_LOOP_JOIN;
+	REQUIRE_THROWS(model.GetLowerBound(input, {}));
+}

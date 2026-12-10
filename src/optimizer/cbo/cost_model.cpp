@@ -125,8 +125,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	ValidateCostNumber(input.group_state_bytes);
 	if (input.aggregate_memory_bytes) {
 		ValidateCostNumber(*input.aggregate_memory_bytes);
-		if (input.operation != CostOperation::HASH_AGGREGATE) {
-			throw InvalidInputException("Native aggregate memory requires a hash aggregate cost");
+		if (input.operation != CostOperation::HASH_AGGREGATE && input.operation != CostOperation::HASH_JOIN) {
+			throw InvalidInputException("Native aggregate memory requires a hash aggregate or hash join cost");
+		}
+		if (input.operation == CostOperation::HASH_JOIN &&
+		    (!input.group_state_bytes || input.can_spill || input.can_spill_while_scanning)) {
+			throw InvalidInputException("Native grouped MARK memory requires nonspillable aggregate state");
 		}
 	}
 	ValidateCostNumber(input.sort_key_bytes);
@@ -438,6 +442,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		startup_cpu = build.local_rows;
 		startup_bytes = MultiplyCost(build.local_rows, build.width_bytes);
 		memory = AddCost(memory, MultiplyCost(build.local_rows, build.width_bytes));
+		if (input.operation == CostOperation::HASH_JOIN && input.aggregate_memory_bytes) {
+			memory = AddCost(memory, *input.aggregate_memory_bytes);
+			result.groups = input.groups;
+			result.group_state_bytes = input.group_state_bytes;
+		}
 		variable_memory = variable_memory || build.has_variable_width || build.has_unknown_rows;
 		memory_rows_unknown = build.has_unknown_rows;
 		if (!children.empty()) {

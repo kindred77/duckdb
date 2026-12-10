@@ -1,0 +1,157 @@
+{
+  "slice": "A5.4 selected-statistics grouped quantified MARK native state",
+  "base_commit": "f5e8bd4d1adfbc31294b4674b0a1c89ecb21e57c",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_quantified_client],[cbo_a54_quantified_cost]"
+    ],
+    "before_cpu_c": 38.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 31.0,
+    "log_sha256": "161950c5f20e3484e0f25517736aa8362568e1621984d476fc5e896c24798f4a"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 14,
+  "model_red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_quantified_model]"
+    ],
+    "before_cpu_c": 32.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 44.0,
+    "log_sha256": "6a71a70b6af5a8378cc794299e8db11f35413179fcea62cfe485258ee684292f"
+  },
+  "model_red_reason": "HASH_JOIN rejected extra aggregate memory by HASH_AGGREGATE-only guard",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 37.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 50.0,
+    "log_sha256": "0c5c94d7774521f974c8a4bb84c162277ebe0ef921dda5e7fb56e9a8d88c56e7"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_quantified_client],[cbo_a54_quantified_cost],[cbo_a54_quantified_model],[cbo_a54_correlated_client]"
+    ],
+    "before_cpu_c": 57.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 43.0,
+    "log_sha256": "6a99a7903d88e8d75671d5751964fd005449d82ce56dc89d51fde3c6c14bb2e0"
+  },
+  "targeted_passed": 6,
+  "native_sql": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "test/sql/subquery/any_all/*.test,test/sql/join/mark/constant_mark_join.test,test/sql/join/mark/correlated_simplification.test,test/sql/subquery/complex/correlated_list_any_join.test"
+    ],
+    "before_cpu_c": 50.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 41.0,
+    "log_sha256": "7bbee06525df14a961ea25b42c1667322aef0cad165926e163365e83203574f9"
+  },
+  "native_sql_passed": 23,
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_physical_candidates],[cbo_cost_search],[cbo_aggregate_memory],[cbo_spill_memory],[cbo_client],[cbo_physical_builder],[cbo_statistics],[cbo_cost_context]"
+    ],
+    "before_cpu_c": 39.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 41.0,
+    "log_sha256": "75d24081bdc1b5410f15fb9f7ac36e04b3b5b5af3add8b5fda712fc6f0ce0ba4"
+  },
+  "regression_passed": 104,
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 56.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "log_sha256": "0b50d1edc25580b4821c227f3ab316713c11653e6d60406d450874bdcc1a9209"
+  },
+  "full_cbo_passed": 624,
+  "full_cbo_seconds": 158,
+  "skipped": 0,
+  "counts_overlap": true,
+  "client_controls": 16,
+  "normal_same_root_executions": 48,
+  "selected_build_domains": [
+    1000,
+    5000
+  ],
+  "baseline_build_domain": 10000,
+  "model_peak_bytes": 120,
+  "model_rejected_memory_limit_bytes": 119,
+  "source_runtime_reference_stable": true,
+  "identity_counts": {
+    "source": 198,
+    "runtime": 7,
+    "reference": 26
+  },
+  "original_work_files_preserved": 43,
+  "format_check": "Scoped scripts/format.py --check and git diff --check passed",
+  "boundaries": [
+    "Native estimate only, not exact peak or calibrated ranking",
+    "No spill credit for internal count groups; strict known-memory request refused",
+    "Only typed null-safe HASH prefix plus zero/one standard quantified comparison",
+    "<ALL is existing positive control",
+    "Task6 criterion audit and Task8-10 remain open"
+  ]
+}

@@ -1,4 +1,6 @@
 # A5/A6 Implementation Plan
+> 当前[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已合并，合并后 406 目标重建及后续回归尚在进行；624 项结果属于合并前量词 MARK 纪元。
+
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
 
@@ -121,6 +123,8 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 ## Task 6 — A5.4：相关输入、CTE 与重扫/物化
 
+当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已将四类原始要求对应到实现和行为证据；合并后验证及旧抽象 enforcer 退出处置仍待完成，Task 6 未关闭。
+
 下列切片段落保留各次验收范围；当前状态以最新切片及本节待办边界为准，不将历史段落的剩余项机械重做。
 
 **Interfaces:** 消费 Task 2/3 的完整统计与 Task 5 的次序；同一请求键及 Memo 拥有 producer/consumer 身份，实际派生服务消费 current/baseline 输入。原生物化能力继续作为权威。
@@ -170,6 +174,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 [CTE 外部线程中断](gporca_alignment_a5_4_cte_external_interrupt.md)已补三模式 × 线程 1/2 的等待中 producer 取消及同图恢复，共 12 次取消、12 次完整恢复；核对原生错误、实际活跃源、完整结果和最终 buffer 基线。新增一项及既有 CTE 联动 38 项通过、0 跳过，无生产修改或功能 RED；不宣称所有 I/O/阻塞事件或并发 Fetch/Close 已覆盖。
 
 [默认相关 SQL 客户端](gporca_alignment_a5_4_correlated_client.md)现已通过完整 Planner、实际 CBO 搜索与正常预备图执行：LATERAL、EXISTS/NOT EXISTS、标量 SUM/COUNT × 两预算，共 30 次完整执行。修复纯键 MARK 元数据误拒绝及 COUNT 单行右侧准备缺口，不放宽 raw depth/额外状态能力门；定向 3 项、相邻 29 项及完整当前 CBO **621/621、0 跳过**通过，计数重叠。Task 6 尚待逐项关闭审计，Task 8–10 与 A5/A6 整体继续开放。
+
+[相关量词 MARK](gporca_alignment_a5_4_quantified_mark.md)已将原生 COUNT 分组状态纳入选定右侧统计定价、布局及不可溢写内存描述；接纳类型匹配的 null-safe 相关键加一个标准量词比较。16 客户端组合共 48 次正常同根执行核对空组/NULL 真值，选定 NDV 与内存边界检查通过；定向 6 项、原生 SQL 23 项、相邻 104 项及完整 CBO **624/624、0 跳过**，计数重叠。该状态仍为资源估计，成本校准和 Task 6 逐项审计继续开放。
 
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。

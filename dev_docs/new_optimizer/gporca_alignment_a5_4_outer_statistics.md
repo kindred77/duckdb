@@ -16,6 +16,7 @@
 | 其他含外部引用节点/特殊 Join 形态 | 尚未接通的原生服务继续明确拒绝；不能用 canonical group 统计替代必要输入。 |
 | 相关固定物理执行 | [CTE 后续切片](gporca_alignment_a5_4_cte_execution.md)已验证默认去相关化形态的固定构造、完整结果与重复执行；[非递归 CTE 主入口](gporca_alignment_a5_4_cte_client.md)已接通其支持子集，不宣称覆盖整类相关 SQL。 |
 | 默认相关客户端执行 | [后续切片](gporca_alignment_a5_4_correlated_client.md)验证五种相关形态的完整 Planner、真实 CBO 选择及正常预备图三次执行；raw depth、额外状态及未覆盖形态仍不据此开放。 |
+| 相关量词 MARK | [后续切片](gporca_alignment_a5_4_quantified_mark.md)接纳已定价的分组计数状态，验证选定右侧 NDV、不可溢写内存及正常量词客户端执行；不扩大其他特殊状态能力。 |
 | CTE producer/consumer 回推与重优化 | 固定原生构造及[选定人口统计](gporca_alignment_a5_4_cte_statistics.md)已接通；[要求回推、重优化和依赖等待/恢复](gporca_alignment_a5_4_cte_reoptimization.md)已有实际 Job 验证；其余能力边界以最新 Task 6 为准。 |
 | rescan/replay/物化 | CTE 内部物化的构造、条件成本与 owner 已有切片证据；通用重扫/replay 仍待原生能力审计，现有请求拒绝保留。 |
 | 分布式、mark/restore | 没有对应原生执行能力时继续明确拒绝。 |
