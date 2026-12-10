@@ -106,4 +106,38 @@ SELECT count(*), sum(a.id), sum(a.d) FROM rocks.main.t a ANTI JOIN range(3) r(i)
 NULL
 
 statement ok
+SET debug_enable_cbo=false
+
+query III
+SELECT a.id, CAST(EXISTS(SELECT 1 FROM rocks.main.t b WHERE b.id=a.id AND b.d>10) AS BIGINT), (SELECT count(*) FROM rocks.main.t b WHERE b.id=a.id) FROM rocks.main.t a ORDER BY a.id
+----
+1	0	1
+2	1	1
+4	0	1
+
+query IR
+SELECT a.id, (SELECT sum(b.d) FROM rocks.main.t b WHERE b.id=a.id AND b.d>10) FROM rocks.main.t a ORDER BY a.id
+----
+1	NULL
+2	20
+4	NULL
+
+statement ok
+SET debug_enable_cbo=true
+
+query III
+SELECT a.id, CAST(EXISTS(SELECT 1 FROM rocks.main.t b WHERE b.id=a.id AND b.d>10) AS BIGINT), (SELECT count(*) FROM rocks.main.t b WHERE b.id=a.id) FROM rocks.main.t a ORDER BY a.id
+----
+1	0	1
+2	1	1
+4	0	1
+
+query IR
+SELECT a.id, (SELECT sum(b.d) FROM rocks.main.t b WHERE b.id=a.id AND b.d>10) FROM rocks.main.t a ORDER BY a.id
+----
+1	NULL
+2	20
+4	NULL
+
+statement ok
 DETACH rocks

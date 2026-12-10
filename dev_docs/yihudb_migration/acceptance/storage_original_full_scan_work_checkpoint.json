@@ -443,5 +443,135 @@
     "Only H=1 work is accepted. Unknown capacity/incomplete/unpriceable layouts or uncaptured automatic filter decisions use ordinary legal estimate; corruption/IO/cancellation propagate.",
     "Full only: early/late candidates, complete dependencies/plan capture/cost competition, stage SQL metrics, Native codec performance paths, C3/C5/C6/C7/C8 and remaining S6/S7 delivery are not closed.",
     "Existing D9025/shared_ptr/grammar warnings remain; successful build is not warning-free."
-  ]
+  ],
+  "postmerge": {
+    "product_commit": "9f58adabfb4",
+    "remote_commit": "f5e8bd4d1adfbc31294b4674b0a1c89ecb21e57c",
+    "integration_head": "ca12c94c9b37f8a4c0da37cf4e1f20426305508f",
+    "scope": "Reviewed Native correlated MARK and singleton aggregate normalization; normal merge, no storage/policy conflicts. Eleven actual consumer controls, including default/CBO correlated EXISTS/count/sum over Base+Delta+bitmap with independent literal results. Not a repetition or replacement of the prior 56-test binary identity.",
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 72.93048270000145
+      },
+      "native_log_sha256": "5a0ad30aaccb195e370410f2bded5ff1e10d95f1b6e91687ec791a90f902510c",
+      "actual_nodes": 21
+    },
+    "run": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_source_statistics]",
+        "[rocks_scan_source_stats_metadata]",
+        "[rocks_scan_policy_sql]",
+        "[rocks_scan_compiled_sql]",
+        "[rocks_scan_work_source]",
+        "[rocks_scan_work_predicates]",
+        "[rocks_stats_shared_workspace]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 0,
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0,
+      "reported_seconds": 3,
+      "log_sha256": "09baf80743edb8d94eaf03f59a65dcb09588226eb4951bc0489f757a57c51325"
+    },
+    "source_sha256": {
+      "extension/rocksdb/CMakeLists.txt": "48ba45d33d38949faba1c4f7d4f4a353b74a5bf07fe68e90ce3f0969807adb88",
+      "extension/rocksdb/execution/rocks_scan.cpp": "2a5fc7fe1249541ef5f4f07388943c07450b0792eb941fcf7508693c15faddd8",
+      "extension/rocksdb/execution/rocks_scan_work.cpp": "ddd863319dcb0cbde5df52e9d713cbd66c0ebdbb3b9c510cf44a6a8c9213a3cf",
+      "extension/rocksdb/execution/rocks_scan_work.hpp": "0eb96e40bbe7feb61929d0a481b33fda645c1ae56dbb4ec053146bb1089c2252",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "560631403ba82b798dee8767e629dd49ebf93aef7f28ca0ae741e5029d9a9982",
+      "extension/rocksdb/storage/storage_domain.cpp": "6818b9f4285e436b41be3aca3a8e467a937c6b608c0624de760d61745b1924cc",
+      "src/function/table_function.cpp": "207042b7dd67fd8b31e6740e9cafe41fe9fca9a9952550a6f917b65a70c13185",
+      "src/include/duckdb/function/table_function.hpp": "292497b5efb471142a9bdcc897d050c72bc55925ed9a1f444f4db92e4eb4e6fe",
+      "src/include/duckdb/function/table_scan_work.hpp": "47a040ab00aebc8878c3b5127cf0e072066ae6727575a5801ba0052c6a1f38f1",
+      "src/include/duckdb/optimizer/cbo/cost_model.hpp": "278a8e200817e2f299b4a903f1dddbe1f4aa6e13b1a19b07011decb464ea1058",
+      "src/optimizer/cbo/cost_model.cpp": "1f3b5f892321563611476335a2245332246b6957c26670aee24451f64218b686",
+      "src/optimizer/cbo/physical_candidate.cpp": "4d662932c5653ae8b551611cbceb586219c3ab0ef65490668e81805251251a0a",
+      "src/optimizer/cbo/statistics_provider.cpp": "1bdeba6fb883ac3df725913277720c7f02cf73b86b0ee4efb22ad06ddb535361",
+      "test/rocksdb/test_catalog_scan.cpp": "e78b65d0a4477236ac109d4664ad54b3873335e914134ec1b11b869a1aec648c",
+      "test/rocksdb/test_delta_transaction.cpp": "729cb0b8e2ccd9772bb828d0d6c1b3ff59dc41d518b2a583a53169feadb24eda",
+      "src/execution/physical_plan/native_physical_plan_builder.cpp": "65fb89008b3ff4ac7c4a89788d45446d2da408e29423cf9fc26a243f4e012f17",
+      "src/optimizer/cbo/cost_based_optimizer.cpp": "63a386eec93a87ddb026931c53ff11df7a6d12dc13f464feabf42f2eb68128cd",
+      "test/sql/rocksdb/scan.test": "99c599b4a23ef205ed23f5121c42ee39e34bca47f34eda1ac78ec37444606297"
+    },
+    "binary_sha256": {
+      "duckdb.exe": "2ce30d09287ca7b0a807f3523a2d80b08b3a0b7a9925981da31fc61bb2ebd44e",
+      "src/duckdb.dll": "05631f86f2cfd0ef92a99694f2fd78de786c66183bcab934cfaa11f54039d6b0",
+      "extension/rocksdb/rocksdb.duckdb_extension": "6514e219ba466b5886927126f02c81bc080f70209b6acdbb0b843d705d7d1af1",
+      "test/extension/yihudb_rocks_tests.duckdb_extension": "2420792dd2de13fe56e2e2f64a55bd3aa908b00124fdef8a12a53e6244e6db62",
+      "test/extension/yihudb_program_tests.duckdb_extension": "6947fb02add12e2b0918d7d506bb10e698cb9e621e90d951351d88f0c13dbc80",
+      "program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "program/dbserver/dbserver.exe": "fa80c6189bfe05d391293e5657dad717f5ead4cbe4aaf1bc1972fe0c04013372"
+    },
+    "dependencies": {
+      "src/function/CMakeFiles/duckdb_function.dir/ub_duckdb_function.cpp.obj": {
+        "object_sha256": "8e26d50b6ba052b155f9e543e0f048c792a500403d887e0137d4b0f8ae5cdc90",
+        "deps_sha256": "f79eb15a993c86295c27596a40b5949df23485ddc2d701ea17e15a2c76fdadcd",
+        "mtime_ns": 1796871091854046600
+      },
+      "src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.obj": {
+        "object_sha256": "8d23baaf12eec0e9454c099ac557926a4c3adb658da59e6c5a92e078d9ca0646",
+        "deps_sha256": "1a1fd7b4ebfe19ce42ee67a93027f226aef85dfa67996568ee3bd41643c8eff2",
+        "mtime_ns": 1796872304570622100
+      },
+      "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan.cpp.obj": {
+        "object_sha256": "c121081aea5f419b36ad84a1fdc10b71bd8f75fedd7d9782389f52ee21fad589",
+        "deps_sha256": "8b7c12e5275a008e6e4d5e8f8f7ea2c62df11525f05cd5d8dd738f0ad3b6ff59",
+        "mtime_ns": 1796871002419485000
+      },
+      "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan_work.cpp.obj": {
+        "object_sha256": "0a1b6c27c441b8468cb36b7008a2da9adaf9ca55aba582a910f75d75fa25e815",
+        "deps_sha256": "0646deab31c277f738cd68096fa1ad674df223b3d5612fc6f9835da667209d7a",
+        "mtime_ns": 1796871000212516400
+      },
+      "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+        "object_sha256": "6471b4b5eda677e4519b6f78596fab7ae24c2fa3fe65bfa71f21db4d6d9092d6",
+        "deps_sha256": "3f3f0d35ad58b913430dad2b5397e39c6293b9e1aa70e831dca1c2e75d42adae",
+        "mtime_ns": 1796870998885665400
+      },
+      "test/rocksdb/CMakeFiles/yihudb_rocks_tests_loadable_extension.dir/test_catalog_scan.cpp.obj": {
+        "object_sha256": "1efc24ee4ade21fade08b2bca522bc8ab62c6ec5663cf542493ff4e6701eb71f",
+        "deps_sha256": "82b4ad552b7458233f6a839d24ad4dd9120f75347cefb60089849363820d3564",
+        "mtime_ns": 1796871448105310200
+      },
+      "test/rocksdb/CMakeFiles/yihudb_rocks_tests_loadable_extension.dir/test_delta_transaction.cpp.obj": {
+        "object_sha256": "4247ac0a2a502ab722847045b508904dafd4bea561e88e564a5027815ffb6450",
+        "deps_sha256": "9ca9c0d289128a2ec1bc6674d206690b5ec40de5d544525039ee9015dca7bc8e",
+        "mtime_ns": 1796871439363981600
+      },
+      "src/execution/physical_plan/CMakeFiles/duckdb_physical_plan.dir/ub_duckdb_physical_plan.cpp.obj": {
+        "object_sha256": "c1269f0833c87cb637d086f6d55c3487efa1fdbcc03ab13062295ce6ee3a80e2",
+        "deps_sha256": "62a5f8d2c4be4e78fb287146521a5b9effde33a7b7c0ddab6decc4698be507b9",
+        "mtime_ns": 1796872296046521100
+      }
+    },
+    "excluded_observation": "After local product commit, ff-only was rejected because histories diverged. The separately named c4-full-work-postmerge-build was no-work before the actual merge, and is not used as integration evidence. Actual normal merge and 21-node build recorded above."
+  }
 }
