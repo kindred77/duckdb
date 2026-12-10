@@ -1,0 +1,192 @@
+{
+  "slice": "A5.4 actual default correlated SQL native CBO search and normal prepared execution",
+  "base_commit": "596515d7b4bc426ed9bd569157b555423ec1a4bc",
+  "initial": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_correlated_client]"
+    ],
+    "before_cpu_c": 42.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 29.0,
+    "log_sha256": "4f1fa3425c28d12cd4f669d16bac39baf232935f5232a7f7e8a807143d9d3036"
+  },
+  "initial_reason": "Six real CanOptimize failures for EXISTS/NOT EXISTS/COUNT plus four fixture observer failures. The generalized post-bind observer observed pre-decorrelation plans and was removed/restored to original CTE-specific helper.",
+  "diagnostic": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_correlated_client]"
+    ],
+    "before_cpu_c": 32.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 32.0,
+    "log_sha256": "b20f95152df1d746ba7227a5b02650a664a6aa779073dcb85d5d025afa5fc5a3"
+  },
+  "diagnostic_failed_checks": 6,
+  "diagnostic_reason": "Key-only MARK mark_types2/conditions2/duplicates0 rejected; COUNT also contains LEFT with no conditions and direct ungrouped Aggregate RHS. Positive LATERAL/SUM normal graphs/results and direct CBO sequence match.",
+  "red_build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 26.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 32.0,
+    "log_sha256": "52faa124c8fc667c46023c2ead870c13ecbd7ad42783e9540aa77db1d7d92d76"
+  },
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_correlated_client]"
+    ],
+    "before_cpu_c": 35.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 29.0,
+    "log_sha256": "ff2443898b08c6b66430d216194773f9a8661e9150ab61c15eebb60d829fff03"
+  },
+  "red_failed_tests": 2,
+  "red_passed_tests": 1,
+  "red_failed_checks": 7,
+  "red_scope": "Baseline production plus new three-test fixture and read-only typed diagnostics; diagnostics removed after cause was proved. Final identity binds final green source/runtime, not the initial diagnostic fixture.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 27.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 48.0,
+    "log_sha256": "7c09eaddce182661e60997c4724420e66c8eb87a5d1d60973cfa610fc4e9ca5d"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_correlated_client]"
+    ],
+    "before_cpu_c": 55.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 42.0,
+    "log_sha256": "1c47312f99da934a48b21c789f5780bcf03e4726b0e97cd5d1ab67f95525cda1"
+  },
+  "targeted_passed": 3,
+  "controls": {
+    "query_shapes": [
+      "LATERAL grouped LIST",
+      "EXISTS",
+      "NOT EXISTS",
+      "scalar SUM",
+      "scalar COUNT"
+    ],
+    "optional_quotas": [
+      0,
+      300000
+    ],
+    "count": 10,
+    "normal_prepared_executions": 30,
+    "same_root_repeats": 3,
+    "oracles": "Independent typed VALUES including duplicate outer keys, NULL, empty/nested-null LIST, empty SUM=NULL and COUNT=0"
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_client],[cbo_physical_builder]"
+    ],
+    "before_cpu_c": 34.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 36.0,
+    "log_sha256": "fdfe2b2e846d369ed53c56a4133f16231ba0fd747c316b47b94c85d0d6a5e09c"
+  },
+  "regression_passed": 29,
+  "regression_skipped": 0,
+  "regression_seconds": 4,
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 38.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 38.0,
+    "log_sha256": "fc790a69cd350866eb39fe35bd20b6b5757d662aa972271dbbd41c06efd31061"
+  },
+  "full_cbo_passed": 621,
+  "full_cbo_skipped": 0,
+  "full_cbo_seconds": 167,
+  "counts_overlap": true,
+  "source_runtime_reference_stable": true,
+  "identity_counts": {
+    "source": 166,
+    "runtime": 7,
+    "reference": 26
+  },
+  "original_work_files_preserved": 43,
+  "format_check": "Scoped scripts/format.py --check and git diff --check passed.",
+  "implementation": [
+    "Accept only native HASH key-only MARK metadata with equal mark/condition counts and matching null-safe column types; no extra correlated-count grouped allocation in this native shape.",
+    "Mandatory pre-Memo singleton LEFT normalization uses direct ungrouped Aggregate semantic one-row proof and rejects projection maps/extra state; preserves schema/bindings/hints and clears old CTE dependencies before replacement.",
+    "No new physical algorithm enum, native executor/cost formula, raw-depth guard relaxation, fallback optimizer or production test hook."
+  ],
+  "client_proof": "Full Planner Can/Should, actual CBO physical_built/incumbent and exact physical operator sequence, unchanged catalog/config then normal Connection.Prepare with same root/full results. ClientContext selects CBO from the full plan; post-bind occurs too early and is not used as the final-admission proof.",
+  "remaining": [
+    "Task6 criterion-by-criterion closure audit and native materialization boundary",
+    "Other native correlated/quantified/Delim/recursive shapes under full Task8 product coverage",
+    "Task8 obsolete adapter/interface exit",
+    "Task9-10 complete A6 semantic/config/resource/performance/review gates"
+  ]
+}

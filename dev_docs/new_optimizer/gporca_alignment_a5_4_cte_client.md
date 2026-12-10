@@ -41,3 +41,7 @@ CTE scan 单独匹配现有 COLUMN_DATA_SCAN 实现，不开放任意 CHUNK_GET�
 本切片不关闭独立 consumer 的完整属性组合、未知统计、重扫/物化边界、其余相关/Delim/递归/特殊入口，
 也不关闭并发关闭、阻塞 I/O、所有外存/结果格式等生命周期范围。
 Task 7 实际阶段策略、Task 8 全族迁移与旧代码退出、Task 9–10 完整验收/校准及最终整分支 review 仍有效。
+
+## 后续默认相关入口
+
+[默认相关 SQL 客户端](gporca_alignment_a5_4_correlated_client.md)补充 LATERAL、EXISTS/NOT EXISTS、标量 SUM/COUNT 的实际 CBO 搜索和正常预备图重复执行。本文显式 WITH 用例的 post-bind 观察器不用于这些相关 SQL 的最终准入判断；完整去相关化发生在该回调之后，后续证据使用完整 Planner、真实搜索与实际客户端图。当前完整 CBO 621/621 通过，其余 Task 6/Task 8–10 边界仍按主清单审计。

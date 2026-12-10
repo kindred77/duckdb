@@ -169,6 +169,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 [CTE 外部线程中断](gporca_alignment_a5_4_cte_external_interrupt.md)已补三模式 × 线程 1/2 的等待中 producer 取消及同图恢复，共 12 次取消、12 次完整恢复；核对原生错误、实际活跃源、完整结果和最终 buffer 基线。新增一项及既有 CTE 联动 38 项通过、0 跳过，无生产修改或功能 RED；不宣称所有 I/O/阻塞事件或并发 Fetch/Close 已覆盖。
 
+[默认相关 SQL 客户端](gporca_alignment_a5_4_correlated_client.md)现已通过完整 Planner、实际 CBO 搜索与正常预备图执行：LATERAL、EXISTS/NOT EXISTS、标量 SUM/COUNT × 两预算，共 30 次完整执行。修复纯键 MARK 元数据误拒绝及 COUNT 单行右侧准备缺口，不放宽 raw depth/额外状态能力门；定向 3 项、相邻 29 项及完整当前 CBO **621/621、0 跳过**通过，计数重叠。Task 6 尚待逐项关闭审计，Task 8–10 与 A5/A6 整体继续开放。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

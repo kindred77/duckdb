@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-10。
-- 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新[集成纪元](gporca_alignment_a5_4_cte_empty_integration.md)实际完整 CBO **613/613、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
+- 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新[相关客户端集成纪元](gporca_alignment_a5_4_correlated_client.md)完整 CBO **621/621、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -79,7 +79,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 | 已完成 | A5.2 | 规则 Promise、局部限额与正常截断结果发布 | Task 4 审计及其验收纪元完整 CBO 543/543；共享预算、原子候选和实际 Job 消费者已验证 |
 | 已完成 | A5.3 | 显式子优化顺序及前序固定选择消费 | Task 5 审计及其验收纪元完整 CBO 547/547；原生 Hash Join 顺序、固定槽位、统计对、共享及取消已验证 |
 | 1，高，扩展前置 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
-| 已完成 | A5.5 | 搜索阶段的规则集合、局部额度、成本目标与时间停止 | Task 7 逐项审计通过，当前 CBO 612/612；不代替 A5.4 或 A6 |
+| 已完成 | A5.5 | 搜索阶段的规则集合、局部额度、成本目标与时间停止 | Task 7 逐项审计通过，其验收纪元 CBO 612/612；不代替 A5.4 或 A6 |
 
 #### A5.1：固定子统计与实际定价（已验收）
 
@@ -130,6 +130,8 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 [Outer/MARK/SINGLE 外部统计](gporca_alignment_a5_4_outer_preserved_statistics.md)已接入其完整原生 Join 服务，40 组合验证深度、双侧空输入、NULL 扩展、输出类型及 CostContext 统计对；定向 4 项、相邻 207 项通过、0 跳过（计数重叠）。普通比较 Join 的十种类型现有统计服务，额外表达式/duplicate-elimination 特殊形态继续拒绝；原生保守估计不冒充精细参数选择率或新增 SQL 准入。Task 6 其余形态与生命周期边界继续审计。
 
 [CTE 外部线程中断](gporca_alignment_a5_4_cte_external_interrupt.md)已补三模式 × 线程 1/2 的等待中 producer 取消及同图恢复，共 12 次取消、12 次完整恢复；核对原生错误、实际活跃源、完整结果和最终 buffer 基线。新增一项及既有 CTE 联动 38 项通过、0 跳过，无生产修改或功能 RED；不宣称所有 I/O/阻塞事件或并发 Fetch/Close 已覆盖。
+
+[默认相关 SQL 客户端](gporca_alignment_a5_4_correlated_client.md)现已通过完整 Planner、实际 CBO 搜索与正常预备图执行：LATERAL、EXISTS/NOT EXISTS、标量 SUM/COUNT × 两预算，共 30 次完整执行。修复纯键 MARK 元数据误拒绝及 COUNT 单行右侧准备缺口，不放宽 raw depth/额外状态能力门；定向 3 项、相邻 29 项及完整当前 CBO **621/621、0 跳过**通过，计数重叠。Task 6 尚待逐项关闭审计，Task 8–10 与 A5/A6 整体继续开放。
 
 参考 `CStatsContext` 的统计对传播，以及 `FScheduleCTEOptimization` 与 `PrppCTEProducer` 的要求映射、重优化及等待流程。
 
