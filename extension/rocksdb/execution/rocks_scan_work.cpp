@@ -202,7 +202,7 @@ void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context) 
 
 unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint32_t> &columns,
                                    optional_ptr<const vector<ColumnPredicate>> predicates, idx_t filter_count,
-                                   ClientContext &context) {
+                                   ClientContext &context, optional_ptr<const StagedScanWork> staged) {
 	const bool filtered = source.filtering && predicates && !predicates->empty();
 	auto work = make_uniq<TableScanWork>();
 	const auto &schema = source.table.definition;
@@ -274,6 +274,7 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 			return true;
 		};
 		uint64_t candidate_rows = 0;
+		double batches = 0;
 		for (idx_t begin = 0; begin < layout.base.size();) {
 			context.InterruptCheck();
 			const auto group = page(begin).group_id;
@@ -307,8 +308,26 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 					continue;
 				}
 				candidate_rows += pk.row_count;
-				const double reads = *layout.stats.visible_row_count == layout.stats.row_count ? 2 : 1;
+				if (staged) {
+					batches += (uint64_t(pk.row_count) + staged->batch_rows - 1) / staged->batch_rows;
+				}
+				const double ordinary_reads = *layout.stats.visible_row_count == layout.stats.row_count ? 2 : 1;
 				for (auto column : columns) {
+					double reads = ordinary_reads;
+					if (staged) {
+						const bool early =
+						    std::binary_search(staged->early_columns.begin(), staged->early_columns.end(), column);
+						const bool final =
+						    std::binary_search(staged->final_columns.begin(), staged->final_columns.end(), column);
+						const double page_batches =
+						    (uint64_t(pk.row_count) + staged->batch_rows - 1) / staged->batch_rows;
+						reads = early   ? (*layout.stats.visible_row_count ? 2 : 1)
+						        : final ? 2 * MinValue(page_batches, double(*layout.stats.visible_row_count))
+						                : 0;
+					}
+					if (!reads) {
+						continue;
+					}
 					const auto &value = page(begin + column * count + ordinal);
 					work->base_gets += reads;
 					work->base_bytes += reads * value.encoded_bytes;
@@ -342,6 +361,10 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 			work->storage_predicate_evaluations += double(native_rows) * predicates->size();
 		}
 		work->native_filter_rows += double(native_rows) * filter_count;
+		if (staged) {
+			work->candidate_batches += MinValue(batches, double(*layout.stats.visible_row_count));
+			work->selection_rows += native_rows;
+		}
 	}
 	return work;
 }
@@ -351,7 +374,8 @@ unique_ptr<TableScanWork> EstimateRocksScanWork(ClientContext &context, const Lo
                                                 shared_ptr<TableFunctionInfo> &state,
                                                 const shared_ptr<RocksTableEntry> &entry,
                                                 const shared_ptr<StorageSnapshot> &view, bool filtering,
-                                                optional_ptr<const vector<ColumnPredicate>> predicates) {
+                                                optional_ptr<const vector<ColumnPredicate>> predicates,
+                                                optional_ptr<const StagedScanWork> staged) {
 	try {
 		context.InterruptCheck();
 		for (const auto &column : get.GetColumnIds()) {
@@ -372,7 +396,7 @@ unique_ptr<TableScanWork> EstimateRocksScanWork(ClientContext &context, const Lo
 			return nullptr;
 		}
 		auto scratch = Reserve(source->workspace,
-		                       source->table.definition.columns.size() * sizeof(uint32_t) * 2 +
+		                       source->table.definition.columns.size() * sizeof(uint32_t) * 4 +
 		                           (predicates ? predicates->size() * sizeof(uint32_t) * 2 : 0) + 256,
 		                       context);
 		vector<uint32_t> columns;
@@ -391,7 +415,30 @@ unique_ptr<TableScanWork> EstimateRocksScanWork(ClientContext &context, const Lo
 		}
 		std::sort(columns.begin(), columns.end());
 		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
-		return Estimate(*source, columns, predicates, get.table_filters.ColumnFilterCount(), context);
+		StagedScanWork physical;
+		if (staged) {
+			if (!staged->batch_rows) {
+				return nullptr;
+			}
+			physical.batch_rows = staged->batch_rows;
+			auto resolve = [&](const vector<uint32_t> &ids, vector<uint32_t> &out) {
+				const auto &schema = source->table.definition.columns;
+				for (auto id : ids) {
+					const auto found = std::find_if(schema.begin(), schema.end(),
+					                                [&](const StorageColumn &col) { return col.column_id == id; });
+					if (found == schema.end()) {
+						throw InvalidInputException("Staged work column is absent");
+					}
+					out.push_back(uint32_t(found - schema.begin()));
+				}
+				std::sort(out.begin(), out.end());
+				out.erase(std::unique(out.begin(), out.end()), out.end());
+			};
+			resolve(staged->early_columns, physical.early_columns);
+			resolve(staged->final_columns, physical.final_columns);
+		}
+		return Estimate(*source, columns, predicates, get.table_filters.ColumnFilterCount(), context,
+		                staged ? &physical : nullptr);
 	} catch (const std::bad_alloc &) {
 		context.InterruptCheck();
 	} catch (const std::exception &error) {

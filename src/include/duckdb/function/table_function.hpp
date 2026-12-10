@@ -393,6 +393,9 @@ typedef void (*table_function_get_metrics_t)(TableFunctionGetMetricsInput &input
 //! State belongs to one planning provider and must not be retained by execution bindings.
 typedef unique_ptr<TableScanWork> (*table_function_get_scan_work_t)(ClientContext &context, const LogicalGet &get,
                                                                     shared_ptr<TableFunctionInfo> &state);
+typedef shared_ptr<const TableScanPlan> (*table_function_get_staged_scan_t)(ClientContext &context,
+                                                                            const LogicalGet &get,
+                                                                            shared_ptr<TableFunctionInfo> &state);
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,
                                                          vector<unique_ptr<Expression>> &filters);
@@ -511,6 +514,8 @@ public:
 	table_function_cardinality_t cardinality;
 	//! Optional local work observation; missing facts preserve the ordinary legal scan estimate.
 	table_function_get_scan_work_t get_scan_work = nullptr;
+	//! Optional early-selection/late-read candidate; shares get_scan_work state when both callbacks are present.
+	table_function_get_staged_scan_t get_staged_scan = nullptr;
 	//! (Optional) returns profiling metrics for this table scan operator
 	table_function_get_metrics_t get_metrics;
 	//! (Optional) pushdown a set of arbitrary filter expressions, rather than only simple comparisons with a constant

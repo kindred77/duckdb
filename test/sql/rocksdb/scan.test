@@ -140,4 +140,34 @@ SELECT a.id, (SELECT sum(b.d) FROM rocks.main.t b WHERE b.id=a.id AND b.d>10) FR
 4	NULL
 
 statement ok
+SET debug_enable_cbo=false
+
+query II
+WITH x AS MATERIALIZED (SELECT i,i*10 v FROM range(4) t(i)) SELECT count(*),sum(a.v+b.v) FROM x a JOIN x b ON a.i=b.i
+----
+4
+120
+
+query II
+SELECT sum(rn),sum(v) FROM (SELECT row_number() OVER (ORDER BY i) rn,i*2 v FROM range(4) t(i)) q
+----
+10
+12
+
+statement ok
+SET debug_enable_cbo=true
+
+query II
+WITH x AS MATERIALIZED (SELECT i,i*10 v FROM range(4) t(i)) SELECT count(*),sum(a.v+b.v) FROM x a JOIN x b ON a.i=b.i
+----
+4
+120
+
+query II
+SELECT sum(rn),sum(v) FROM (SELECT row_number() OVER (ORDER BY i) rn,i*2 v FROM range(4) t(i)) q
+----
+10
+12
+
+statement ok
 DETACH rocks

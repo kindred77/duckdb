@@ -156,7 +156,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		const auto &scan = *input.scan_work;
 		for (auto value : {scan.base_gets, scan.delta_gets, scan.base_bytes, scan.delta_bytes, scan.synopsis_gets,
-		                   scan.storage_predicate_evaluations, scan.native_filter_rows, scan.candidate_batches}) {
+		                   scan.storage_predicate_evaluations, scan.native_filter_rows, scan.candidate_batches,
+		                   scan.selection_rows}) {
 			ValidateCostNumber(value);
 		}
 	}
@@ -403,7 +404,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			const auto &scan = *input.scan_work;
 			read_bytes = AddCost(scan.base_bytes, scan.delta_bytes);
 			for (auto work : {scan.base_gets, scan.delta_gets, scan.synopsis_gets, scan.storage_predicate_evaluations,
-			                  scan.native_filter_rows, scan.candidate_batches}) {
+			                  scan.native_filter_rows, scan.candidate_batches, scan.selection_rows}) {
 				cpu = AddCost(cpu, work);
 			}
 		} else {

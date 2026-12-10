@@ -1,6 +1,8 @@
 #pragma once
 
 namespace duckdb {
+class ClientContext;
+class LogicalGet;
 
 // Local scan work estimates, not device IO measurements or row-truth proofs.
 struct TableScanWork {
@@ -8,6 +10,15 @@ struct TableScanWork {
 	double base_bytes = 0, delta_bytes = 0;
 	double synopsis_gets = 0, storage_predicate_evaluations = 0;
 	double native_filter_rows = 0, candidate_batches = 0;
+	double selection_rows = 0;
+};
+
+//! A source's frozen execution choice; applying it must validate its captured inputs first.
+class TableScanPlan {
+public:
+	virtual ~TableScanPlan() = default;
+	virtual void Bind(ClientContext &context, LogicalGet &get) const = 0;
+	TableScanWork work;
 };
 
 } // namespace duckdb

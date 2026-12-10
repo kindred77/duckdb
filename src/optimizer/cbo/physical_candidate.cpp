@@ -111,7 +111,8 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	switch (implementation) {
 	case NativePhysicalImplementation::MATERIALIZED_CTE:
 		return children[1];
-	case NativePhysicalImplementation::TABLE_SCAN: {
+	case NativePhysicalImplementation::TABLE_SCAN:
+	case NativePhysicalImplementation::STAGED_TABLE_SCAN: {
 		auto &function = op.Cast<LogicalGet>().function;
 		return {function.order_preservation_type, bool(function.get_partition_data)};
 	}
@@ -276,6 +277,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::INTERSECT_ALL:
 		return NativeSourceKind::MULTIPLE;
 	case NativePhysicalImplementation::TABLE_SCAN:
+	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
@@ -296,13 +298,16 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	}
 }
 
-vector<NativePhysicalImplementation> NativeImplementations(LogicalOperatorType type) {
-	switch (type) {
+vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator &op) {
+	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
 	case LogicalOperatorType::LOGICAL_CTE_REF:
 		return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
 	case LogicalOperatorType::LOGICAL_GET:
+		if (op.Cast<LogicalGet>().function.get_staged_scan && op.Cast<LogicalGet>().table_filters.ColumnFilterCount()) {
+			return {NativePhysicalImplementation::TABLE_SCAN, NativePhysicalImplementation::STAGED_TABLE_SCAN};
+		}
 		return {NativePhysicalImplementation::TABLE_SCAN};
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return {NativePhysicalImplementation::DUMMY_SCAN};
@@ -352,6 +357,7 @@ struct NativePhysicalCandidateProvider::State {
 	NativeStatisticsProvider &statistics;
 	vector<unique_ptr<const NativePhysicalCandidateRecipe>> recipes;
 	unordered_map<table_function_get_scan_work_t, shared_ptr<TableFunctionInfo>> scan_work_states;
+	unordered_map<table_function_get_staged_scan_t, shared_ptr<TableFunctionInfo>> staged_scan_states;
 	unordered_map<hash_t, vector<ImplementationId>> recipe_index;
 	mutable idx_t observed_memo_version;
 	mutable idx_t provider_version;
@@ -640,7 +646,8 @@ struct NativePhysicalCandidateProvider::State {
 	                          vector<BoundOrderByNode> enforced_keys = {},
 	                          vector<shared_ptr<const BaseStatistics>> group_statistics = {},
 	                          shared_ptr<const NativeAggregateRecipe> aggregate_program = nullptr,
-	                          shared_ptr<const NativeCTEParameters> cte_parameters = nullptr) {
+	                          shared_ptr<const NativeCTEParameters> cte_parameters = nullptr,
+	                          shared_ptr<const TableScanPlan> scan_program = nullptr) {
 		auto hash = CombineHash(Hash(expression.index), Hash(memo.GetVersion()));
 		hash = CombineHash(hash, Hash(estimated_cardinality));
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
@@ -653,7 +660,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(order.keys.empty() ? PropertyScope::LOCAL : order.scope)));
 		// Selected metadata can differ even at equal cardinality.
-		const bool reusable = !aggregate_program && group_statistics.empty() && !cte_parameters;
+		const bool reusable = !aggregate_program && group_statistics.empty() && !cte_parameters && !scan_program;
 		auto found = recipe_index.find(hash);
 		if (reusable && found != recipe_index.end()) {
 			for (auto id : found->second) {
@@ -680,7 +687,8 @@ struct NativePhysicalCandidateProvider::State {
 		                                                                            std::move(aggregate_program),
 		                                                                            {},
 		                                                                            {},
-		                                                                            std::move(cte_parameters)}));
+		                                                                            std::move(cte_parameters),
+		                                                                            std::move(scan_program)}));
 		if (reusable) {
 			recipe_index[hash].push_back(id);
 		}
@@ -2117,10 +2125,10 @@ struct NativePhysicalCandidateProvider::State {
 				default:
 					break;
 				}
-				result.implementation =
-				    Register(recipe.expression, implementation, recipe.enforced_order,
-				             owner.statistics->GetCardinalityForPlan(), work, std::move(keys),
-				             std::move(group_statistics), std::move(aggregate_program), std::move(cte_parameters));
+				result.implementation = Register(recipe.expression, implementation, recipe.enforced_order,
+				                                 owner.statistics->GetCardinalityForPlan(), work, std::move(keys),
+				                                 std::move(group_statistics), std::move(aggregate_program),
+				                                 std::move(cte_parameters), recipe.scan_program);
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
@@ -2215,6 +2223,23 @@ struct NativePhysicalCandidateProvider::State {
 		    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
 			return Sample(expression, implementation, required, environment, work, ordered_streaming);
 		}
+		const bool staged_scan = implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN;
+		shared_ptr<const TableScanPlan> scan_program;
+		if (staged_scan) {
+			const auto &get = op.Cast<LogicalGet>();
+			if (required.sample_scan_input || environment.topology.hosts != 1 || !get.function.get_staged_scan ||
+			    !get.bind_data) {
+				return nullopt;
+			}
+			work.budget.CheckInterrupt();
+			auto &facts = get.function.get_scan_work ? scan_work_states[get.function.get_scan_work]
+			                                         : staged_scan_states[get.function.get_staged_scan];
+			scan_program = get.function.get_staged_scan(context, get, facts);
+			work.budget.CheckInterrupt();
+			if (!scan_program) {
+				return nullopt;
+			}
+		}
 		const auto source_kind = NativeSources(op, implementation);
 		const bool cte = implementation == NativePhysicalImplementation::MATERIALIZED_CTE;
 		const bool cte_scan = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
@@ -2240,7 +2265,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto properties = NativeCandidateProperties(Columns(canonical, work));
 		properties.sample_scan_input =
 		    implementation == NativePhysicalImplementation::TABLE_SCAN && IsNativeSampleScanInput(op);
-		if (implementation == NativePhysicalImplementation::TABLE_SCAN &&
+		if ((implementation == NativePhysicalImplementation::TABLE_SCAN || staged_scan) &&
 		    op.Cast<LogicalGet>().function.get_partition_info) {
 			properties.partition_source.source = optional_idx(expression.index);
 			properties.partition_source.columns.resize(properties.columns.size());
@@ -2515,10 +2540,13 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.operation = CostOperation::CTE;
 			result.cost.memory_check_deferred = true;
 			break;
-		case NativePhysicalImplementation::TABLE_SCAN: {
+		case NativePhysicalImplementation::TABLE_SCAN:
+		case NativePhysicalImplementation::STAGED_TABLE_SCAN: {
 			result.cost.operation = CostOperation::SCAN;
 			const auto &get = op.Cast<LogicalGet>();
-			if (environment.topology.hosts == 1 && get.function.get_scan_work && get.bind_data) {
+			if (scan_program) {
+				result.cost.scan_work = scan_program->work;
+			} else if (environment.topology.hosts == 1 && get.function.get_scan_work && get.bind_data) {
 				work.budget.CheckInterrupt();
 				auto observed = get.function.get_scan_work(context, get, scan_work_states[get.function.get_scan_work]);
 				work.budget.CheckInterrupt();
@@ -2638,11 +2666,13 @@ struct NativePhysicalCandidateProvider::State {
 		if (version != memo.GetVersion()) {
 			throw InternalException("Memo changed during native physical candidate registration");
 		}
-		result.implementation = Register(expression, implementation, {}, view.GetEstimatedRows(), work, {},
-		                                 std::move(group_statistics), std::move(aggregate_program));
+		result.implementation =
+		    Register(expression, implementation, {}, view.GetEstimatedRows(), work, {}, std::move(group_statistics),
+		             std::move(aggregate_program), nullptr, scan_program);
 		if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE ||
 		    implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN ||
 		    implementation == NativePhysicalImplementation::TABLE_SCAN ||
+		    implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN ||
 		    implementation == NativePhysicalImplementation::DUMMY_SCAN ||
 		    implementation == NativePhysicalImplementation::EMPTY_RESULT ||
 		    implementation == NativePhysicalImplementation::FILTER ||
@@ -2852,7 +2882,7 @@ struct NativePhysicalCandidateProvider::State {
 		idx_t descriptors = 0;
 		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
 			work.Step();
-			for (auto implementation : NativeImplementations(memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+			for (auto implementation : NativeImplementations(memo.GetOperatorSnapshot(expression).GetOperator())) {
 				idx_t optimization_request = 1;
 				auto candidate = Build(expression, implementation, required, environment, work);
 				if (!candidate) {
@@ -3125,7 +3155,7 @@ optional<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidate(Grou
 		return candidates.empty() ? nullopt : optional<SearchCandidate>(std::move(candidates[0]));
 	}
 	auto expression = state->memo.GetRepresentativeExpressionId(group);
-	for (auto implementation : NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+	for (auto implementation : NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator())) {
 		auto candidate = state->Build(expression, implementation, required, environment, work);
 		if (candidate &&
 		    (state->memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF ||
@@ -3170,7 +3200,7 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	NativeCandidateWork work {budget, true};
 	group = state->memo.ResolveGroup(group);
 	auto expression = state->memo.GetRepresentativeExpressionId(group);
-	for (auto implementation : NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+	for (auto implementation : NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator())) {
 		work.Step();
 		if (implementation == NativePhysicalImplementation::SAMPLE ||
 		    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
@@ -3197,8 +3227,8 @@ ImplementationTemplateBatch NativePhysicalCandidateProvider::GetImplementationTe
 	NativeCandidateWork work {budget, false};
 	try {
 		const auto version = state->GetVersion();
-		const auto type = state->memo.GetOperatorSnapshot(expression).GetOperator().type;
-		for (auto implementation : NativeImplementations(type)) {
+		const auto &op = state->memo.GetOperatorSnapshot(expression).GetOperator();
+		for (auto implementation : NativeImplementations(op)) {
 			const auto variants = implementation == NativePhysicalImplementation::SAMPLE ||
 			                              implementation == NativePhysicalImplementation::SAMPLE_SCAN
 			                          ? idx_t(2)
@@ -3243,7 +3273,7 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 			}
 			candidate = state->Sort(group, required, environment, work);
 		} else {
-			auto alternatives = NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator().type);
+			auto alternatives = NativeImplementations(state->memo.GetOperatorSnapshot(expression).GetOperator());
 			if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
 				throw InternalException("Foreign native implementation template");
 			}
