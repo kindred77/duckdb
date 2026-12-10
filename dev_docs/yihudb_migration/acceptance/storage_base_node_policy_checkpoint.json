@@ -285,5 +285,85 @@
     "Production multi-RG packing, durable pending payload, T3-T8 and new RG defaults/maintenance budget incomplete",
     "Node setting is runtime Native state; no separate persistent node configuration or replication added",
     "No TCP integration, scale/performance, Linux, sanitizer, distributed or true power-loss claim"
-  ]
+  ],
+  "integration": {
+    "head": "192a87817ee790b5e42d985100ac30cb7f3c9a0f",
+    "remote_reviewed": "8e2c121fbf8b1d3424fea30a91920a43b86698c9",
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 83.90537089994177
+      },
+      "log_sha256": "f3698a5a0adeb0bc5192c8a3b4f2caa3ac594a292b9907615809e6501a575b33"
+    },
+    "run": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_node_policy]",
+          "[rocks_base_policy]",
+          "[rocks_base_policy_sql]",
+          "[mysql_rocks_node_policy]",
+          "test/sql/rocksdb/base_node_policy.test",
+          "test/sql/rocksdb/base_policy.test",
+          "test/sql/rocksdb/scan.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "3eb1516f32723ad2bf38103d588cdcc061149bd68f2e5ed1d825ce9fd18f1fea"
+    },
+    "binaries": {
+      "duckdb.exe": {
+        "sha256": "c996a76ef784b88ea34ba24bb2ca5655de40e46ac34df7b1e8cffcef70ba3ab9",
+        "size": 49011712
+      },
+      "src/duckdb.dll": {
+        "sha256": "e0e1f0dccca1ab64661cd15c56df4821d1d8b2d7881413651d597b597e8c6cd8",
+        "size": 48403968
+      },
+      "extension/rocksdb/rocksdb.duckdb_extension": {
+        "sha256": "c1eb04f1495acbc8836b11c89499b637b197221eb6a4d8676c4e44e392bfef17",
+        "size": 45164566
+      },
+      "test/extension/yihudb_rocks_tests.duckdb_extension": {
+        "sha256": "d3312756d45c68b8a45401910ebf43576cd9a9a547c53f617e21a06760f1ef86",
+        "size": 59569686
+      },
+      "test/extension/yihudb_program_tests.duckdb_extension": {
+        "sha256": "649eb20ae65bf6ad0fbb647716d3040fe2a293fc30da6595791432187ce87a03",
+        "size": 49538070
+      },
+      "program/dbclient/dbclient.exe": {
+        "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+        "size": 907264
+      },
+      "program/dbserver/dbserver.exe": {
+        "sha256": "74319842f52dc9aa4add931f1e2786a213e1f199250b1f69c4a6fadb5b984530",
+        "size": 48492544
+      }
+    },
+    "interpretation": "Reviewed and normally merged remote Native common-aggregate integration and AVG/SUM cost tests with no storage/policy overlap. Actual closure rebuilt; predefined integration 9 passed, 0 skipped, 1s. Separate source/binary epoch, not summed with earlier 81."
+  }
 }
