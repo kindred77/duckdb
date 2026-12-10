@@ -49,6 +49,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::SAMPLE_SCAN:
 	case CostOperation::SAMPLE:
 	case CostOperation::WINDOW:
+	case CostOperation::FILTER_SCAN:
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
 	case CostOperation::VECTOR_PROJECTION:
@@ -155,14 +156,19 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		throw InvalidInputException("Native TopKey cost requires bounded key state without spill");
 	}
 	if (input.scan_work) {
-		if (input.operation != CostOperation::SCAN || input.topology.hosts != 1) {
+		if ((input.operation != CostOperation::SCAN && input.operation != CostOperation::FILTER_SCAN) ||
+		    input.topology.hosts != 1) {
 			throw InvalidInputException("Local scan work requires a local scan cost");
 		}
 		const auto &scan = *input.scan_work;
 		for (auto value : {scan.base_gets, scan.delta_gets, scan.base_bytes, scan.delta_bytes, scan.synopsis_gets,
-		                   scan.storage_predicate_evaluations, scan.native_filter_rows, scan.candidate_batches}) {
+		                   scan.storage_predicate_evaluations, scan.native_filter_rows, scan.candidate_batches,
+		                   scan.selection_rows}) {
 			ValidateCostNumber(value);
 		}
+	}
+	if (input.operation == CostOperation::FILTER_SCAN && !input.scan_work) {
+		throw InvalidInputException("Fused scan filter requires complete source work");
 	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
@@ -320,6 +326,14 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		result.memory_is_estimate = result.memory_is_estimate || child.memory_is_estimate;
 		result.memory_check_deferred = result.memory_check_deferred || child.memory_check_deferred;
 	}
+	if (input.operation == CostOperation::FILTER_SCAN) {
+		if (!children.empty() && (children[0].write_bytes || children[0].spill_bytes)) {
+			throw InvalidInputException("Fused scan filter requires a read-only direct scan child");
+		}
+		// The logical scan child proves inputs; its work is executed and priced here once.
+		result.child_cost = result.cpu_work = result.read_bytes = result.write_bytes = result.spill_bytes = 0;
+		child_startup = 0;
+	}
 	double cpu = input.extra_cpu_work;
 	double read_bytes = 0;
 	double write_bytes = 0;
@@ -401,13 +415,15 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		child_startup = result.child_cost;
 		break;
 	}
+	case CostOperation::FILTER_SCAN:
 	case CostOperation::SCAN:
-		cpu = AddCost(cpu, input.output.local_rows);
+		cpu = AddCost(cpu, input.operation == CostOperation::FILTER_SCAN ? input.inputs[0].local_rows
+		                                                                 : input.output.local_rows);
 		if (input.scan_work) {
 			const auto &scan = *input.scan_work;
 			read_bytes = AddCost(scan.base_bytes, scan.delta_bytes);
 			for (auto work : {scan.base_gets, scan.delta_gets, scan.synopsis_gets, scan.storage_predicate_evaluations,
-			                  scan.native_filter_rows, scan.candidate_batches}) {
+			                  scan.native_filter_rows, scan.candidate_batches, scan.selection_rows}) {
 				cpu = AddCost(cpu, work);
 			}
 		} else {

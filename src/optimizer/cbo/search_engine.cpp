@@ -299,6 +299,7 @@ hash_t HashContextKey(const OptimizationContextKey &key) {
 	}
 	hash = MixContextHash(hash, Hash(key.required.single_source));
 	hash = MixContextHash(hash, Hash(key.required.sample_scan_input));
+	hash = MixContextHash(hash, Hash(key.required.filter_scan_input));
 	hash = MixContextHash(hash, Hash(key.required.source_batch_index));
 	hash = MixContextHash(hash, Hash(key.required.preserve_source_order));
 	for (auto fact : {key.required.native_source_batch_index, key.required.native_single_source}) {

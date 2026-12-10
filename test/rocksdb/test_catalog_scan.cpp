@@ -19,6 +19,10 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/bound_parameter_expression.hpp"
+#include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -26,6 +30,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
+#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -41,6 +46,30 @@
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+namespace {
+static table_function_get_staged_scan_t staged_plan_delegate = nullptr;
+static table_function_get_staged_filter_t staged_filter_delegate = nullptr;
+struct DiscountedStagePlan final : public TableScanPlan {
+	explicit DiscountedStagePlan(shared_ptr<const TableScanPlan> original) : original(std::move(original)) {
+	}
+	void Bind(ClientContext &context, LogicalOperator &get) const override {
+		original->Bind(context, get);
+	}
+	shared_ptr<const TableScanPlan> original;
+};
+shared_ptr<const TableScanPlan> DiscountStagedPlan(ClientContext &context, const LogicalGet &get,
+                                                   shared_ptr<TableFunctionInfo> &facts) {
+	auto plan = staged_plan_delegate(context, get, facts);
+	return plan ? make_shared_ptr<DiscountedStagePlan>(std::move(plan)) : nullptr;
+}
+shared_ptr<const TableScanPlan> DiscountStagedFilter(ClientContext &context, const LogicalGet &get,
+                                                     const vector<unique_ptr<Expression>> &predicates,
+                                                     shared_ptr<TableFunctionInfo> &facts) {
+	auto plan = staged_filter_delegate(context, get, predicates, facts);
+	return plan ? make_shared_ptr<DiscountedStagePlan>(std::move(plan)) : nullptr;
+}
+} // namespace
 
 namespace {
 unique_ptr<QueryResult> RunQuery(Connection &connection, const string &sql) {
@@ -2406,6 +2435,329 @@ TEST_CASE("Original staged binding validates mode evaluator and native typed ear
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("initialization lease")));
 	REQUIRE_THROWS_MATCHES(function.function(*connection.context, input, output), std::exception,
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("cannot resume")));
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+}
+
+TEST_CASE("Native planner exposes original staged scan candidates with immutable execution plans",
+          "[rocks_scan_staged_plan]") {
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("0");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-staged-plan")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	const auto table = *transaction.Storage().CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> binding;
+	auto function = entry->GetScanFunction(*connection.context, binding);
+	REQUIRE(function.get_staged_scan);
+	auto ordinary_only = function;
+	ordinary_only.get_staged_scan = nullptr;
+	REQUIRE_FALSE(ordinary_only == function);
+	LogicalGet get(TableIndex(72), BoundTableFunction(function), binding->Copy(),
+	               {LogicalType::BIGINT, LogicalType::BIGINT}, {Identifier("id"), Identifier("value")});
+	get.SetColumnIds({ColumnIndex(0), ColumnIndex(1)});
+	get.ResolveOperatorTypes();
+	get.table_filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                                     ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(15)));
+	shared_ptr<TableFunctionInfo> facts;
+	REQUIRE(function.get_scan_work(*connection.context, get, facts));
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto original_limit = manager.GetMaxMemory();
+	shared_ptr<const TableScanPlan> frozen;
+	try {
+		manager.SetMemoryLimit(manager.GetUsedMemory() + 32768);
+		frozen = function.get_staged_scan(*connection.context, get, facts);
+		shared_ptr<TableFunctionInfo> uncached;
+		REQUIRE_FALSE(function.get_staged_scan(*connection.context, get, uncached));
+	} catch (...) {
+		manager.SetMemoryLimit(original_limit);
+		throw;
+	}
+	manager.SetMemoryLimit(original_limit);
+	REQUIRE(frozen);
+	REQUIRE(frozen->work.base_bytes == 324);
+	REQUIRE(frozen->work.delta_gets == 2);
+	REQUIRE(frozen->work.selection_rows == 2);
+	REQUIRE(frozen->work.candidate_batches == 1);
+	CostInput staged_cost;
+	staged_cost.output.global_rows = staged_cost.output.local_rows = 2;
+	staged_cost.output.width_bytes = 16;
+	staged_cost.scan_work = frozen->work;
+	NativeCostModel model;
+	REQUIRE(model.Estimate(staged_cost, CostResources {}, {}).cpu_work == 13);
+	REQUIRE(model.GetLowerBound(staged_cost, CostResources {}).read_bytes == 324);
+	get.projection_ids = {ProjectionIndex(0)};
+	REQUIRE_THROWS_MATCHES(frozen->Bind(*connection.context, get), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("frozen plan")));
+	get.projection_ids.clear();
+	get.table_filters.ClearFilters();
+	get.table_filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                                     ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(16)));
+	REQUIRE_THROWS_MATCHES(frozen->Bind(*connection.context, get), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("frozen plan")));
+	get.table_filters.ClearFilters();
+	get.table_filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                                     ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(15)));
+	frozen->Bind(*connection.context, get);
+	REQUIRE_FALSE(binding->Equals(*get.bind_data));
+	REQUIRE_FALSE(function.get_staged_scan(*connection.context, get, facts));
+	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
+	TableFunctionInitInput initialize(get.bind_data.get(), vector<column_t> {0, 1}, {}, &get.table_filters);
+	auto state = function.init_global(*connection.context, initialize);
+	TableFunctionInput input(get.bind_data.get(), nullptr, state.get());
+	DataChunk output;
+	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+	                  {LogicalType::BIGINT, LogicalType::BIGINT});
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == 1);
+	REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == 2);
+	OperatorMetrics measured;
+	TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), nullptr, state.get(), measured);
+	function.get_metrics(measure);
+	REQUIRE(measured.GetExtraInfo().at("rocks_scan.read_mode") == "early_selection_late");
+	state.reset();
+	frozen.reset();
+	facts.reset();
+	for (const bool discounted : {false, true}) {
+		Parser parser(*connection.context);
+		parser.ParseQuery("SELECT id,value FROM rocks.main.t WHERE value>15");
+		Planner planner(*connection.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		vector<LogicalOperator *> pending {planner.plan.get()};
+		while (!pending.empty()) {
+			auto &node = *pending.back();
+			pending.pop_back();
+			if (discounted && node.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &scan = node.Cast<LogicalGet>();
+				staged_plan_delegate = scan.function.get_staged_scan;
+				scan.function.get_staged_scan = DiscountStagedPlan;
+			}
+			for (auto &child : node.children) {
+				pending.push_back(child.get());
+			}
+		}
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 100000;
+		CostBasedOptimizer optimizer(*planner.binder, *connection.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(optimizer.GetInfo().physical_built);
+		const auto &implementations = optimizer.GetInfo().implementations;
+		REQUIRE((std::find(implementations.begin(), implementations.end(),
+		                   NativePhysicalImplementation::STAGED_TABLE_SCAN) != implementations.end()) == discounted);
+		auto sources = physical->Root().GetSources();
+		REQUIRE(sources.size() == 1);
+		auto &source = sources[0].get().Cast<PhysicalTableScan>();
+		TableFunctionInitInput start(source.bind_data.get(), source.column_ids, source.projection_ids,
+		                             source.table_filters.get(), nullptr, &source);
+		auto execution = source.function.init_global(*connection.context, start);
+		TableFunctionInput read(source.bind_data.get(), nullptr, execution.get());
+		DataChunk result;
+		result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), source.GetTypes());
+		source.function.function(*connection.context, read, result);
+		REQUIRE(result.size() == 1);
+		for (idx_t i = 0; i < result.ColumnCount(); ++i) {
+			const auto input_index = source.projection_ids.empty() ? i : source.projection_ids[i];
+			const auto logical_column = source.column_ids[input_index].GetPrimaryIndex();
+			REQUIRE(logical_column < 2);
+			REQUIRE(result.GetValue(i, 0).GetValue<int64_t>() == (logical_column == 0 ? 2 : 20));
+		}
+		OperatorMetrics observation;
+		TableFunctionGetMetricsInput sample(*connection.context, source.bind_data.get(), nullptr, execution.get(),
+		                                    observation);
+		source.function.get_metrics(sample);
+		REQUIRE(observation.GetExtraInfo().at("rocks_scan.read_mode") ==
+		        (discounted ? "early_selection_late" : "full"));
+	}
+	staged_plan_delegate = nullptr;
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+}
+
+TEST_CASE("Native staged Filter preserves the original complete per-column conjunction contract",
+          "[rocks_scan_staged_filter]") {
+	bool pruning = false;
+	SECTION("storage pruning disabled") {
+	}
+	SECTION("storage pruning captured") {
+		pruning = true;
+	}
+	RocksSqlPolicyEnvironment policy;
+	policy.Set(pruning ? "1" : "0");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " +
+	                        SQLString::ToString(TestCreatePath("rocks-staged-filter-" + std::to_string(pruning))) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	const auto table = *transaction.Storage().CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> binding;
+	auto function = entry->GetScanFunction(*connection.context, binding);
+	REQUIRE(function.get_staged_filter);
+	auto create_get = [&]() {
+		auto get = make_uniq<LogicalGet>(TableIndex(80), BoundTableFunction(function), binding->Copy(),
+		                                 vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT},
+		                                 vector<Identifier> {Identifier("id"), Identifier("value")});
+		get->SetColumnIds({ColumnIndex(0), ColumnIndex(1)});
+		get->ResolveOperatorTypes();
+		return get;
+	};
+	auto parameter = make_shared_ptr<BoundParameterData>(Value::BIGINT(15));
+	vector<unique_ptr<Expression>> predicates;
+	predicates.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+	                                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+	                                                       make_uniq<BoundConstantExpression>(Value::BIGINT(1))));
+	auto argument = make_uniq<BoundParameterExpression>(Identifier("p"));
+	argument->SetReturnType(LogicalType::BIGINT);
+	argument->ParameterDataMutable() = parameter;
+	predicates.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+	                                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1),
+	                                                       std::move(argument)));
+	auto get = create_get();
+	get->table_filters.PushFilter(
+	    ProjectionIndex(0),
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(2)));
+	shared_ptr<TableFunctionInfo> facts;
+	auto program = function.get_staged_filter(*connection.context, *get, predicates, facts);
+	REQUIRE(program);
+	REQUIRE(program->work.base_bytes == 324);
+	vector<unique_ptr<Expression>> cross_column;
+	cross_column.push_back(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+	    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1)));
+	REQUIRE_FALSE(function.get_staged_filter(*connection.context, *get, cross_column, facts));
+	CostInput fused;
+	fused.operation = CostOperation::FILTER_SCAN;
+	fused.inputs = {{2, 2, 16}};
+	fused.output = {1, 1, 16};
+	fused.scan_work = program->work;
+	CostEstimate ordinary_child;
+	ordinary_child.total = 10000;
+	ordinary_child.cpu_work = 9999;
+	ordinary_child.read_bytes = 1000000;
+	ordinary_child.peak_memory_bytes = 128;
+	NativeCostModel model;
+	auto cost = model.Estimate(fused, CostResources {}, {ordinary_child});
+	REQUIRE(cost.child_cost == 0);
+	REQUIRE(cost.read_bytes == 324);
+	REQUIRE(cost.cpu_work < 100);
+	REQUIRE(cost.peak_memory_bytes >= 128);
+	REQUIRE(model.GetLowerBound(fused, CostResources {}).read_bytes == 324);
+	vector<unique_ptr<Expression>> logical;
+	for (const auto &predicate : predicates) {
+		auto copy = predicate->Copy();
+		ExpressionIterator::VisitExpressionClassMutable(
+		    copy, ExpressionClass::BOUND_REF, [&](unique_ptr<Expression> &node) {
+			    const auto &ref = node->Cast<BoundReferenceExpression>();
+			    node = make_uniq<BoundColumnRefExpression>(ref.GetReturnType(),
+			                                               ColumnBinding(TableIndex(80), ProjectionIndex(ref.Index())));
+		    });
+		logical.push_back(std::move(copy));
+	}
+	LogicalFilter filter;
+	filter.expressions = std::move(logical);
+	filter.children.push_back(std::move(get));
+	filter.ResolveOperatorTypes();
+	parameter->SetValue(Value::BIGINT(16));
+	REQUIRE_THROWS_MATCHES(program->Bind(*connection.context, filter), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("captured predicate")));
+	parameter->SetValue(Value::BIGINT(15));
+	program->Bind(*connection.context, filter);
+	REQUIRE(filter.expressions.empty());
+	parameter->SetValue(Value::BIGINT(100));
+	auto &scan = filter.children[0]->Cast<LogicalGet>();
+	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
+	TableFunctionInitInput start(scan.bind_data.get(), vector<column_t> {0, 1}, {}, &scan.table_filters);
+	auto state = function.init_global(*connection.context, start);
+	TableFunctionInput input(scan.bind_data.get(), nullptr, state.get());
+	DataChunk rows;
+	rows.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+	                {LogicalType::BIGINT, LogicalType::BIGINT});
+	function.function(*connection.context, input, rows);
+	REQUIRE(rows.size() == 1);
+	REQUIRE(rows.GetValue(0, 0).GetValue<int64_t>() == 2);
+	OperatorMetrics measured;
+	TableFunctionGetMetricsInput measure(*connection.context, scan.bind_data.get(), nullptr, state.get(), measured);
+	function.get_metrics(measure);
+	REQUIRE(measured.GetExtraInfo().at("rocks_scan.read_mode") == "early_selection_late");
+	state.reset();
+	program.reset();
+	facts.reset();
+	for (const auto &sql :
+	     vector<string> {"SELECT id,value FROM rocks.main.t WHERE id>=1 AND value>15",
+	                     "SELECT id,value FROM rocks.main.t WHERE id>=1 AND list_contains([15,20],value)"}) {
+		for (bool discounted : {false, true}) {
+			Parser parser(*connection.context);
+			parser.ParseQuery(sql);
+			Planner planner(*connection.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			vector<LogicalOperator *> pending {planner.plan.get()};
+			while (!pending.empty()) {
+				auto &node = *pending.back();
+				pending.pop_back();
+				if (node.type == LogicalOperatorType::LOGICAL_GET) {
+					auto &source = node.Cast<LogicalGet>();
+					source.function.filter_pushdown = false;
+					source.function.pushdown_complex_filter = nullptr;
+					if (discounted) {
+						staged_filter_delegate = source.function.get_staged_filter;
+						source.function.get_staged_filter = DiscountStagedFilter;
+					}
+				}
+				for (auto &child : node.children) {
+					pending.push_back(child.get());
+				}
+			}
+			CostBasedOptimizerOptions options;
+			options.optional_work_limit = 100000;
+			CostBasedOptimizer optimizer(*planner.binder, *connection.context, options);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			const auto &implementations = optimizer.GetInfo().implementations;
+			REQUIRE((std::find(implementations.begin(), implementations.end(),
+			                   NativePhysicalImplementation::STAGED_FILTER) != implementations.end()) == discounted);
+			if (discounted) {
+				auto sources = physical->Root().GetSources();
+				REQUIRE(sources.size() == 1);
+				auto &source = sources[0].get().Cast<PhysicalTableScan>();
+				TableFunctionInitInput initialize(source.bind_data.get(), source.column_ids, source.projection_ids,
+				                                  source.table_filters.get(), nullptr, &source);
+				auto execution = source.function.init_global(*connection.context, initialize);
+				TableFunctionInput read(source.bind_data.get(), nullptr, execution.get());
+				DataChunk result;
+				result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+				                  source.GetTypes());
+				source.function.function(*connection.context, read, result);
+				REQUIRE(result.size() == 1);
+				for (idx_t i = 0; i < result.ColumnCount(); ++i) {
+					const auto input_index = source.projection_ids.empty() ? i : source.projection_ids[i];
+					const auto logical_column = source.column_ids[input_index].GetPrimaryIndex();
+					REQUIRE(result.GetValue(i, 0).GetValue<int64_t>() == (logical_column == 0 ? 2 : 20));
+				}
+			}
+		}
+	}
+	staged_filter_delegate = nullptr;
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 	connection.Rollback();
 }

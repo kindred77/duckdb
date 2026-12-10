@@ -1,5 +1,8 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "rocks_scan_work.hpp"
+#include "rocks_scan_predicate.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/windows.hpp"
@@ -18,6 +21,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -95,17 +99,30 @@ struct RocksScanBind final : public FunctionData {
 	RocksScanBind(shared_ptr<RocksTableEntry> entry, shared_ptr<StorageSnapshot> view, bool storage_filtering,
 	              shared_ptr<BoundScanStatistics> statistics,
 	              shared_ptr<const CompiledStoragePredicates> predicates = nullptr,
-	              ScanReadMode read_mode = ScanReadMode::Full)
+	              ScanReadMode read_mode = ScanReadMode::Full, idx_t planned_batch_rows = 0,
+	              shared_ptr<const FrozenScanPredicate> native_predicate = nullptr,
+	              shared_ptr<const FrozenScanFilters> native_filters = nullptr)
 	    : entry(std::move(entry)), view(std::move(view)), statistics(std::move(statistics)),
-	      storage_filtering(storage_filtering), storage_predicates(std::move(predicates)), read_mode(read_mode) {
+	      storage_filtering(storage_filtering), storage_predicates(std::move(predicates)), read_mode(read_mode),
+	      planned_batch_rows(planned_batch_rows), native_predicate(std::move(native_predicate)),
+	      native_filters(std::move(native_filters)) {
 	}
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<RocksScanBind>(entry, view, storage_filtering, statistics, storage_predicates, read_mode);
+		return make_uniq<RocksScanBind>(entry, view, storage_filtering, statistics, storage_predicates, read_mode,
+		                                planned_batch_rows, native_predicate, native_filters);
 	}
 	bool Equals(const FunctionData &other) const override {
 		const auto &scan = other.Cast<RocksScanBind>();
 		return entry->oid == scan.entry->oid && entry->Owner().GetOid() == scan.entry->Owner().GetOid() &&
 		       view == scan.view && storage_filtering == scan.storage_filtering && read_mode == scan.read_mode &&
+		       planned_batch_rows == scan.planned_batch_rows &&
+		       ((!native_predicate && !scan.native_predicate) ||
+		        (native_predicate && scan.native_predicate &&
+		         native_predicate->columns == scan.native_predicate->columns &&
+		         native_predicate->expression->Equals(*scan.native_predicate->expression))) &&
+		       ((!native_filters && !scan.native_filters) ||
+		        (native_filters && scan.native_filters &&
+		         native_filters->filters->Equals(*scan.native_filters->filters))) &&
 		       ((!storage_predicates && !scan.storage_predicates) ||
 		        (storage_predicates && scan.storage_predicates &&
 		         storage_predicates->Equals(*scan.storage_predicates)));
@@ -116,7 +133,333 @@ struct RocksScanBind final : public FunctionData {
 	const bool storage_filtering;
 	const shared_ptr<const CompiledStoragePredicates> storage_predicates;
 	const ScanReadMode read_mode;
+	const idx_t planned_batch_rows;
+	const shared_ptr<const FrozenScanPredicate> native_predicate;
+	const shared_ptr<const FrozenScanFilters> native_filters;
 };
+
+struct StagedSourcePlan final : public TableScanPlan {
+	StagedSourcePlan(ClientContext &context, const LogicalGet &get, idx_t bytes, idx_t batch_rows,
+	                 shared_ptr<const FrozenScanPredicate> predicate = nullptr,
+	                 shared_ptr<const CompiledStoragePredicates> derived = nullptr)
+	    : reservation(BufferManager::GetBufferManager(*context.db),
+	                  sizeof(*this) + 1024 + (get.GetColumnIds().size() + get.returned_types.size()) * 1024),
+	      function(get.function), original(get.bind_data->Copy()), columns(get.GetColumnIds()),
+	      projection(get.projection_ids), types(get.returned_types), batch_rows(batch_rows),
+	      predicate(std::move(predicate)), filters(make_shared_ptr<FrozenScanFilters>(context, get, bytes)),
+	      derived(std::move(derived)) {
+	}
+
+	void Bind(ClientContext &context, LogicalOperator &op) const override {
+		if (op.type != LogicalOperatorType::LOGICAL_GET) {
+			throw InvalidInputException("Staged source requires its captured scan");
+		}
+		auto &get = op.Cast<LogicalGet>();
+		context.InterruptCheck();
+		if (!(function == get.function) || !get.bind_data || !original->Equals(*get.bind_data) ||
+		    columns != get.GetColumnIds() || projection != get.projection_ids || types != get.returned_types ||
+		    get.dynamic_filters || filters->filters->ColumnFilterCount() != get.table_filters.ColumnFilterCount() ||
+		    filters->filters->GetMultiColumnFilters().size() != get.table_filters.GetMultiColumnFilters().size()) {
+			throw InvalidInputException("Staged Rocks source differs from its frozen plan");
+		}
+		idx_t current_bytes = 0;
+		bool bounded = true;
+		get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+			bounded = bounded && filter.filter_type == TableFilterType::EXPRESSION_FILTER &&
+			          MeasureScanExpression(*filter.Cast<ExpressionFilter>().expr, current_bytes);
+		});
+		if (!bounded || current_bytes > filters->reservation.bytes) {
+			throw InvalidInputException("Staged Rocks filter exceeds its captured metadata bound");
+		}
+		StorageReservation scratch(BufferManager::GetBufferManager(*context.db), filters->reservation.bytes);
+		auto current = make_shared_ptr<FrozenScanFilters>(context, get, filters->reservation.bytes);
+		if (!filters->filters->Equals(*current->filters)) {
+			throw InvalidInputException("Staged Rocks filter differs from its frozen plan");
+		}
+
+		const auto &binding = original->Cast<RocksScanBind>();
+		get.bind_data = make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering,
+		                                         binding.statistics, derived ? derived : binding.storage_predicates,
+		                                         ScanReadMode::EarlySelectionLate, batch_rows, predicate, filters);
+	}
+	StorageReservation reservation;
+	BoundTableFunction function;
+	unique_ptr<FunctionData> original;
+	vector<ColumnIndex> columns;
+	vector<ProjectionIndex> projection;
+	vector<LogicalType> types;
+	idx_t batch_rows;
+	shared_ptr<const FrozenScanPredicate> predicate;
+	shared_ptr<const FrozenScanFilters> filters;
+	shared_ptr<const CompiledStoragePredicates> derived;
+};
+
+shared_ptr<const CompiledStoragePredicates>
+CompileResidualStoragePredicates(ClientContext &context, const LogicalGet &get, const Expression &predicate);
+
+shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const LogicalGet &get,
+                                                 shared_ptr<TableFunctionInfo> &state,
+                                                 shared_ptr<const FrozenScanPredicate> residual = nullptr) {
+	try {
+		context.InterruptCheck();
+		const auto &binding = get.bind_data->Cast<RocksScanBind>();
+		if (binding.read_mode != ScanReadMode::Full || get.dynamic_filters ||
+		    (get.table_filters.HasMultiColumnFilters() && !residual) ||
+		    (!get.table_filters.ColumnFilterCount() && !residual) || !get.parameters.empty() ||
+		    !get.named_parameters.empty() || (binding.storage_filtering && !binding.storage_predicates && !residual)) {
+			return nullptr;
+		}
+		const auto limit = ReadRequestOptions().max_workspace_bytes;
+		idx_t bytes = sizeof(StagedSourcePlan) + 1024;
+		if (get.GetColumnIds().size() > limit / 1024 || get.returned_types.size() > limit / 1024) {
+			return nullptr;
+		}
+		bytes += (get.GetColumnIds().size() + get.returned_types.size()) * 1024;
+		StorageReservation preparation(BufferManager::GetBufferManager(*context.db),
+		                               (get.GetColumnIds().size() + get.returned_types.size()) * sizeof(uint32_t) * 4 +
+		                                   1024);
+		StagedScanWork request;
+		vector<uint32_t> all;
+		for (const auto &column : get.GetColumnIds()) {
+			if (column.HasChildren() || column.GetPrimaryIndex() == COLUMN_IDENTIFIER_ROW_ID) {
+				return nullptr;
+			}
+			if (column.GetPrimaryIndex() != COLUMN_IDENTIFIER_EMPTY) {
+				all.push_back(uint32_t(column.GetPrimaryIndex() + 1));
+			}
+		}
+
+		for (const auto &filter : get.table_filters.ColumnFilters()) {
+			const auto index = filter.GetIndex().GetIndex();
+			if (index >= get.GetColumnIds().size() ||
+			    filter.Filter().filter_type != TableFilterType::EXPRESSION_FILTER) {
+				return nullptr;
+			}
+			const auto &original = *filter.Filter().Cast<ExpressionFilter>().expr;
+			if (!MeasureScanExpression(original, bytes)) {
+				return nullptr;
+			}
+			auto captured = CopyFrozenScanExpression(original);
+			const auto &expression = *captured;
+			if (expression.IsVolatile() || expression.CanThrow() || !expression.IsConsistent() ||
+			    ExpressionFilter::ContainsInternalTableFilterFunction(expression)) {
+				return nullptr;
+			}
+			const auto id = get.GetColumnIds()[index].GetPrimaryIndex();
+			if (id == COLUMN_IDENTIFIER_EMPTY) {
+				return nullptr;
+			}
+			request.early_columns.push_back(uint32_t(id + 1));
+		}
+		for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
+			if (filter->filter_type != TableFilterType::EXPRESSION_FILTER ||
+			    !MeasureScanExpression(*filter->Cast<ExpressionFilter>().expr, bytes)) {
+				return nullptr;
+			}
+		}
+		if (residual) {
+			std::function<void(const Expression &)> collect = [&](const Expression &node) {
+				if (node.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+					const auto index = node.Cast<BoundReferenceExpression>().Index();
+					request.early_columns.push_back(uint32_t(get.GetColumnIds()[index].GetPrimaryIndex() + 1));
+				}
+				ExpressionIterator::EnumerateChildren(node, [&](const Expression &child) { collect(child); });
+			};
+			collect(*residual->expression);
+		}
+		if (!get.types.empty()) {
+			if (get.projection_ids.empty()) {
+				request.final_columns = all;
+			} else {
+				for (auto index : get.projection_ids) {
+					if (index.GetIndex() >= get.GetColumnIds().size()) {
+						return nullptr;
+					}
+					const auto id = get.GetColumnIds()[index.GetIndex()].GetPrimaryIndex();
+					if (id != COLUMN_IDENTIFIER_EMPTY) {
+						request.final_columns.push_back(uint32_t(id + 1));
+					}
+				}
+			}
+		}
+		std::sort(all.begin(), all.end());
+		all.erase(std::unique(all.begin(), all.end()), all.end());
+		request.batch_rows =
+		    MinValue<idx_t>(STANDARD_VECTOR_SIZE,
+		                    StorageReadRowCapacity(binding.entry->Owner().Domain()->Options(),
+		                                           binding.view->Table(binding.entry->oid).definition, all, false));
+		if (!request.batch_rows) {
+			return nullptr;
+		}
+		shared_ptr<const CompiledStoragePredicates> derived;
+		if (residual && binding.storage_filtering && !binding.storage_predicates) {
+			derived = CompileResidualStoragePredicates(context, get, *residual->expression);
+		}
+		optional_ptr<const vector<ColumnPredicate>> predicates;
+		if (derived) {
+			predicates = &derived->values;
+		} else if (binding.storage_predicates) {
+			predicates = &binding.storage_predicates->values;
+		}
+
+		auto work = EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
+		                                  predicates, &request);
+		if (!work) {
+			return nullptr;
+		}
+		auto plan = make_shared_ptr<StagedSourcePlan>(context, get, bytes, request.batch_rows, residual, derived);
+		if (residual) {
+			work->native_filter_rows += work->selection_rows * double(residual->nodes + 1);
+		}
+		plan->work = *work;
+		return plan;
+	} catch (const std::bad_alloc &) {
+		context.InterruptCheck();
+	} catch (const std::exception &error) {
+		context.InterruptCheck();
+		if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+			throw;
+		}
+	}
+	return nullptr;
+}
+
+shared_ptr<const TableScanPlan> GetStagedScan(ClientContext &context, const LogicalGet &get,
+                                              shared_ptr<TableFunctionInfo> &state) {
+	return PlanStagedSource(context, get, state);
+}
+
+struct StagedFilterPlan final : public TableScanPlan {
+	StagedFilterPlan(shared_ptr<const TableScanPlan> source, shared_ptr<const FrozenScanPredicate> predicate)
+	    : source(std::move(source)), predicate(std::move(predicate)) {
+		work = this->source->work;
+	}
+	void Bind(ClientContext &context, LogicalOperator &op) const override {
+		if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
+			throw InvalidInputException("Staged Filter requires its captured operator");
+		}
+		auto &filter = op.Cast<LogicalFilter>();
+		if (filter.children.size() != 1 || filter.expressions.empty()) {
+			throw InvalidInputException("Staged Filter differs from its captured input");
+		}
+		optional_ptr<LogicalOperator> input = filter.children[0].get();
+		while (input->type == LogicalOperatorType::LOGICAL_PROJECTION && input->children.size() == 1) {
+			input = input->children[0].get();
+		}
+		if (input->type != LogicalOperatorType::LOGICAL_GET) {
+			throw InvalidInputException("Staged Filter lost its direct source lineage");
+		}
+		auto &get = input->Cast<LogicalGet>();
+		idx_t current_bytes = 0;
+		for (const auto &expression : filter.expressions) {
+			if (!MeasureScanExpression(*expression, current_bytes) || current_bytes > predicate->bytes) {
+				throw InvalidInputException("Staged Filter exceeds its captured predicate bound");
+			}
+		}
+		StorageReservation scratch(BufferManager::GetBufferManager(*context.db), predicate->bytes * 2 + 1024);
+		vector<unique_ptr<Expression>> normalized;
+		for (const auto &expression : filter.expressions) {
+			auto copy = NormalizeScanFilter(*expression, *filter.children[0], get);
+			if (!copy) {
+				throw InvalidInputException("Staged Filter changed its source dependencies");
+			}
+			normalized.push_back(std::move(copy));
+		}
+		auto complete = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(normalized));
+		if (!predicate->expression->Equals(*complete)) {
+			throw InvalidInputException("Staged Filter changed its complete captured predicate");
+		}
+		source->Bind(context, get);
+		filter.expressions.clear();
+	}
+	shared_ptr<const TableScanPlan> source;
+	shared_ptr<const FrozenScanPredicate> predicate;
+};
+
+bool ExactResidualConjunction(const Expression &expression, const LogicalGet &get) {
+	if (expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		const auto &children = expression.Cast<BoundConjunctionExpression>().GetChildren();
+		if (children.empty()) {
+			return false;
+		}
+		for (const auto &child : children) {
+			if (!ExactResidualConjunction(*child, get)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (expression.GetReturnType() != LogicalType::BOOLEAN || expression.IsVolatile() || expression.CanThrow() ||
+	    !expression.IsConsistent() || ExpressionFilter::ContainsInternalTableFilterFunction(expression)) {
+		return false;
+	}
+	vector<idx_t> used;
+	bool valid = true;
+	std::function<void(const Expression &)> inspect = [&](const Expression &node) {
+		if (node.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
+		    node.GetExpressionClass() == ExpressionClass::BOUND_PARAMETER) {
+			valid = false;
+		}
+		if (node.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			const auto &reference = node.Cast<BoundReferenceExpression>();
+			const auto index = reference.Index();
+			if (index >= get.GetColumnIds().size()) {
+				valid = false;
+				return;
+			}
+			const auto &column = get.GetColumnIds()[index];
+			const auto id = column.GetPrimaryIndex();
+			if (column.HasChildren() || id >= get.returned_types.size() ||
+			    !get.returned_types[id].EqualsIncludingCollation(reference.GetReturnType())) {
+				valid = false;
+				return;
+			}
+			if (std::find(used.begin(), used.end(), index) == used.end()) {
+				used.push_back(index);
+			}
+		}
+		ExpressionIterator::EnumerateChildren(node, [&](const Expression &child) { inspect(child); });
+	};
+	inspect(expression);
+	return valid && used.size() == 1;
+}
+
+shared_ptr<const TableScanPlan> GetStagedFilter(ClientContext &context, const LogicalGet &get,
+                                                const vector<unique_ptr<Expression>> &predicates,
+                                                shared_ptr<TableFunctionInfo> &state) {
+	try {
+		context.InterruptCheck();
+		if (predicates.empty()) {
+			return nullptr;
+		}
+		idx_t bytes = sizeof(FrozenScanPredicate) + get.GetColumnIds().size() * sizeof(ColumnIndex) * 2 + 2048;
+		for (const auto &predicate : predicates) {
+			if (!MeasureScanExpression(*predicate, bytes)) {
+				return nullptr;
+			}
+		}
+		StorageReservation preparation(BufferManager::GetBufferManager(*context.db), bytes);
+		vector<unique_ptr<Expression>> copied;
+		for (const auto &predicate : predicates) {
+			copied.push_back(CopyFrozenScanExpression(*predicate));
+		}
+		auto complete = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(copied));
+		if (!ExactResidualConjunction(*complete, get)) {
+			return nullptr;
+		}
+		auto frozen = make_shared_ptr<FrozenScanPredicate>(context, get.GetColumnIds(), *complete, bytes);
+		auto source = PlanStagedSource(context, get, state, frozen);
+		return source ? make_shared_ptr<StagedFilterPlan>(std::move(source), std::move(frozen)) : nullptr;
+	} catch (const std::bad_alloc &) {
+		context.InterruptCheck();
+	} catch (const std::exception &error) {
+		context.InterruptCheck();
+		if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+			throw;
+		}
+	}
+	return nullptr;
+}
 
 unique_ptr<NodeStatistics> GetCardinality(ClientContext &context, const FunctionData *data) {
 	if (!data) {
@@ -300,6 +643,8 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	vector<bool> initialize_columns;
 	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
 	unique_ptr<StorageReservation> staged_metadata;
+	unique_ptr<Expression> native_predicate;
+	unique_ptr<ExpressionExecutor> evaluator;
 	vector<uint32_t> early_columns, final_columns;
 	vector<idx_t> final_projection;
 	ScanReadMode read_mode = ScanReadMode::Full;
@@ -403,6 +748,38 @@ bool AppendStoragePredicates(const Expression &expression, const RESOLVE &resolv
 	return true;
 }
 
+shared_ptr<const CompiledStoragePredicates>
+CompileResidualStoragePredicates(ClientContext &context, const LogicalGet &get, const Expression &predicate) {
+	auto captured = make_shared_ptr<CompiledStoragePredicates>(BufferManager::GetBufferManager(*context.db));
+	auto resolve = [&](const Expression &subject) -> uint32_t {
+		if (subject.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			return 0;
+		}
+		const auto index = subject.Cast<BoundReferenceExpression>().Index();
+		if (index >= get.GetColumnIds().size()) {
+			return 0;
+		}
+		const auto id = get.GetColumnIds()[index].GetPrimaryIndex();
+		if (id >= get.returned_types.size() ||
+		    !subject.GetReturnType().EqualsIncludingCollation(get.returned_types[id])) {
+			return 0;
+		}
+		return uint32_t(id + 1);
+	};
+	auto append = [&](uint32_t column, PredicateOperator operation, optional_ptr<const Value> value) {
+		captured->Append(column, operation, value);
+	};
+	bool complete = AppendStoragePredicates(predicate, resolve, append);
+	for (const auto &filter : get.table_filters.ColumnFilters()) {
+		const auto index = filter.GetIndex().GetIndex();
+		BoundReferenceExpression column(get.GetColumnType(get.GetColumnIds()[index]), index);
+		auto expression = filter.Filter().ToExpression(column);
+		complete = AppendStoragePredicates(*expression, resolve, append) && complete;
+	}
+	return complete ? captured
+	                : make_shared_ptr<CompiledStoragePredicates>(BufferManager::GetBufferManager(*context.db));
+}
+
 void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_ptr<const FunctionData> data,
                               vector<unique_ptr<Expression>> &filters) {
 	const auto &binding = data->Cast<RocksScanBind>();
@@ -475,7 +852,8 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 		captured = make_shared_ptr<CompiledStoragePredicates>(BufferManager::GetBufferManager(*context.db));
 	}
 	get.bind_data = make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering, binding.statistics,
-	                                         std::move(captured), binding.read_mode);
+	                                         std::move(captured), binding.read_mode, binding.planned_batch_rows,
+	                                         binding.native_predicate, binding.native_filters);
 }
 
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
@@ -525,11 +903,12 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 			state->output_projection.push_back(index);
 		}
 	}
-	if (input.filters) {
+	auto native_filters = bind.native_filters ? bind.native_filters->filters.get() : input.filters.get();
+	if (native_filters) {
 		vector<ColumnPredicate> predicates;
 		bool complete =
 		    bind.storage_filtering && (!bind.storage_predicates || !bind.storage_predicates->values.empty());
-		for (const auto &filter : input.filters->ColumnFilters()) {
+		for (const auto &filter : native_filters->ColumnFilters()) {
 			const auto index = filter.GetIndex().GetIndex();
 			if (index >= state->projection.size()) {
 				throw InternalException("Rocks scan filter column is out of range");
@@ -567,11 +946,16 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		}
 		// Multi-column filters are optional pruning hints; their residual expression remains in the plan.
 	}
-	if (bind.storage_predicates && !bind.storage_predicates->values.empty() && state->filters.empty()) {
+	if (bind.native_predicate) {
+		state->predicates = bind.storage_filtering && bind.storage_predicates ? bind.storage_predicates->values
+		                                                                      : vector<ColumnPredicate> {};
+	}
+	if (bind.storage_predicates && !bind.storage_predicates->values.empty() && state->filters.empty() &&
+	    !bind.native_predicate) {
 		throw InvalidInputException("Compiled storage predicates require their complete native evaluator");
 	}
 	if (bind.read_mode == ScanReadMode::EarlySelectionLate) {
-		if (state->filters.empty()) {
+		if (state->filters.empty() && !bind.native_predicate) {
 			throw InvalidInputException("Staged Rocks scan requires a complete native predicate");
 		}
 		if (state->include_targets) {
@@ -581,9 +965,10 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 		if (slots > ReadRequestOptions().max_workspace_bytes / 32) {
 			throw OutOfMemoryException("Staged Rocks scan projection exceeds binding workspace capacity");
 		}
-		state->staged_metadata =
-		    make_uniq<StorageReservation>(BufferManager::GetBufferManager(*context.db), slots * 32 + 256);
-		state->early_columns.reserve(state->filters.size());
+		state->staged_metadata = make_uniq<StorageReservation>(
+		    BufferManager::GetBufferManager(*context.db),
+		    slots * 32 + 256 + (bind.native_predicate ? bind.native_predicate->bytes : 0));
+		state->early_columns.reserve(state->projection.size());
 		state->final_columns.reserve(state->output_projection.size());
 		state->final_projection.reserve(state->output_projection.size());
 		for (auto &filter : state->filters) {
@@ -597,6 +982,29 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 			if (found == state->early_columns.end()) {
 				state->early_columns.push_back(id);
 			}
+		}
+		if (bind.native_predicate) {
+			if (bind.native_predicate->columns != input.column_indexes) {
+				throw InvalidInputException("Staged Rocks predicate input differs from its captured columns");
+			}
+			state->native_predicate = bind.native_predicate->expression->Copy();
+			ExpressionIterator::VisitExpressionClassMutable(
+			    state->native_predicate, ExpressionClass::BOUND_REF, [&](unique_ptr<Expression> &node) {
+				    const auto &reference = node->Cast<BoundReferenceExpression>();
+				    const auto input_index = reference.Index();
+				    if (input_index >= state->projection.size() ||
+				        state->projection[input_index].storage_index == DConstants::INVALID_INDEX) {
+					    throw InvalidInputException("Staged Rocks predicate requires a captured physical input");
+				    }
+				    const auto id = state->columns[state->projection[input_index].storage_index];
+				    auto found = std::find(state->early_columns.begin(), state->early_columns.end(), id);
+				    const auto index = idx_t(found - state->early_columns.begin());
+				    if (found == state->early_columns.end()) {
+					    state->early_columns.push_back(id);
+				    }
+				    node = make_uniq<BoundReferenceExpression>(reference.GetReturnType(), index);
+			    });
+			state->evaluator = make_uniq<ExpressionExecutor>(context, *state->native_predicate);
 		}
 		for (auto index : state->output_projection) {
 			const auto &column = state->projection[index];
@@ -616,6 +1024,9 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	state->batch_rows = MinValue<idx_t>(STANDARD_VECTOR_SIZE,
 	                                    StorageReadRowCapacity(options, storage->Table(bind.entry->oid).definition,
 	                                                           state->columns, state->include_targets));
+	if (bind.planned_batch_rows && bind.planned_batch_rows != state->batch_rows) {
+		throw InvalidInputException("Staged Rocks batch capacity differs from its frozen plan");
+	}
 	if (!state->batch_rows) {
 		throw OutOfMemoryException("Rocks scan has no row capacity");
 	}
@@ -623,7 +1034,7 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 }
 
 idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVector &selection) {
-	if (state.profiled && !state.filters.empty()) {
+	if (state.profiled && (!state.filters.empty() || state.evaluator)) {
 		state.native_filter_input_rows += scanned.size();
 	}
 	idx_t remaining = scanned.size();
@@ -634,6 +1045,22 @@ idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVecto
 		}
 		ColumnSegment::FilterSelection(selection, scanned.data[filter.first], *filter.second, scanned.size(),
 		                               remaining);
+	}
+	if (remaining && state.evaluator) {
+		DataChunk filtered;
+		filtered.InitializeEmpty(scanned.GetTypes());
+		filtered.Reference(scanned);
+		if (remaining != scanned.size()) {
+			filtered.Slice(selection, remaining);
+		}
+		SelectionVector refined(remaining);
+		const auto count = state.evaluator->SelectExpression(filtered, refined);
+		SelectionVector combined(count);
+		for (idx_t i = 0; i < count; ++i) {
+			combined.set_index(i, selection.get_index(refined.get_index(i)));
+		}
+		selection = std::move(combined);
+		remaining = count;
 	}
 	if (state.profiled) {
 		state.native_selected_rows += remaining;
@@ -646,6 +1073,9 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 	auto &state = input.global_state->Cast<RocksScanState>();
 	if (input.bind_data.get() != state.binding_identity.get()) {
 		throw InvalidInputException("Rocks scan binding differs from its initialization lease");
+	}
+	if (bind.planned_batch_rows && output.GetCapacity() < bind.planned_batch_rows) {
+		throw InvalidInputException("Staged Rocks output capacity is smaller than its frozen batch");
 	}
 	if (output.ColumnCount() != state.output_projection.size()) {
 		throw InternalException("Rocks output schema differs from its requested projection");
@@ -673,7 +1103,8 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 					throw InvalidInputException("Rocks early batch differs from its captured columns or ordinals");
 				}
 				StorageReservation scratch(BufferManager::GetBufferManager(*context.db),
-				                           candidate->row_ordinals.size() * (sizeof(sel_t) + sizeof(uint32_t)) + 256);
+				                           candidate->row_ordinals.size() * (sizeof(sel_t) * 3 + sizeof(uint32_t)) +
+				                               256);
 				SelectionVector selected;
 				const auto count = SelectNativeRows(state, candidate->early.data, selected);
 				vector<uint32_t> ordinals;
@@ -826,6 +1257,8 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	};
 	function.get_metrics = GetMetrics;
 	function.cardinality = GetCardinality;
+	function.get_staged_scan = GetStagedScan;
+	function.get_staged_filter = GetStagedFilter;
 	function.get_scan_work = [](ClientContext &context, const LogicalGet &get, shared_ptr<TableFunctionInfo> &state) {
 		const auto &binding = get.bind_data->Cast<RocksScanBind>();
 		if (binding.read_mode != ScanReadMode::Full) {

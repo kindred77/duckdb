@@ -79,6 +79,8 @@ struct PlanProperties {
 	bool single_source = false;
 	//! Selected leaf scan accepts native SYSTEM sampling without filters or an existing sample.
 	bool sample_scan_input = false;
+	//! A direct ordinary native source that can own a complete staged Filter.
+	bool filter_scan_input = false;
 	//! Proof that all selected native sources declare batch-index support.
 	bool source_batch_index = false;
 	//! Proof that the native source-order policy requires order preservation.

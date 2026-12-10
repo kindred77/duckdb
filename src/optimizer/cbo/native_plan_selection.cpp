@@ -80,6 +80,7 @@ private:
 	reference_map_t<const LogicalOperator, shared_ptr<const NativeTopNRecipe>> top_n_programs;
 	reference_map_t<const LogicalOperator, shared_ptr<const NativeTopKeyRecipe>> top_key_programs;
 	reference_map_t<const LogicalOperator, shared_ptr<const NativeCTEParameters>> cte_parameters;
+	reference_map_t<const LogicalOperator, shared_ptr<const TableScanPlan>> scan_programs;
 
 	void CheckCurrent() const {
 		budget.CheckInterrupt();
@@ -217,6 +218,9 @@ private:
 			base = *base.get().children[0];
 		}
 		const auto &base_recipe = provider.GetRecipe(base.get().implementation);
+		if (base_recipe.scan_program) {
+			scan_programs.emplace(*logical, base_recipe.scan_program);
+		}
 		if (logical->type == LogicalOperatorType::LOGICAL_LIMIT) {
 			if (base.get().children.size() != 1 || !base.get().children[0]) {
 				throw InternalException("Selected LIMIT diagnostic has an invalid child");
@@ -420,6 +424,10 @@ private:
 		auto sample = sample_programs.find(logical);
 		if (sample != sample_programs.end()) {
 			recipes.back().sample_program = sample->second;
+		}
+		auto scan = scan_programs.find(logical);
+		if (scan != scan_programs.end()) {
+			recipes.back().scan_program = scan->second;
 		}
 		auto cte = cte_parameters.find(logical);
 		if (cte != cte_parameters.end()) {

@@ -120,7 +120,8 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
 	       init_global == rhs.init_global && init_local == rhs.init_local && function == rhs.function &&
 	       in_out_function == rhs.in_out_function && in_out_function_final == rhs.in_out_function_final &&
 	       statistics == rhs.statistics && dependency == rhs.dependency && cardinality == rhs.cardinality &&
-	       get_scan_work == rhs.get_scan_work && pushdown_complex_filter == rhs.pushdown_complex_filter &&
+	       get_scan_work == rhs.get_scan_work && get_staged_scan == rhs.get_staged_scan &&
+	       get_staged_filter == rhs.get_staged_filter && pushdown_complex_filter == rhs.pushdown_complex_filter &&
 	       pushdown_expression == rhs.pushdown_expression && to_string == rhs.to_string && to_sql == rhs.to_sql &&
 	       table_scan_progress == rhs.table_scan_progress && table_in_out_progress == rhs.table_in_out_progress &&
 	       get_partition_data == rhs.get_partition_data && get_bind_info == rhs.get_bind_info &&
