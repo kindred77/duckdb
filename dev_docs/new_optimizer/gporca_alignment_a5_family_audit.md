@@ -1,0 +1,30 @@
+# A5 全族、规则和入口审计
+
+状态：**Task 8 未完成**。本次以当前合并源码核对库存，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，当前合并后的构建与运行验证仍在进行。
+
+## 当前库存及解释
+
+原生分派仍有 68 个 case、55 个 `plan_*.cpp`。当前 `NativeImplementations` 有 20 类直接工厂、28 种直接实现，`NativePhysicalImplementation` 共 30 项，另两项为 EXPLAIN/PREPARE 语句包装。产品搜索调用九个规则注册入口；九不是规则数，更不是原生所有顶层优化器和表达式规则都已迁入的证据。
+
+CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可用作当前完整清单。反过来，当前注册数也不能证明某类所有模式、函数、类型、配置或入口已接纳；例如普通比较 Join 的 Hash/NL 不等于 IEJoin/ASOF/位置连接都完成。
+
+## 已核对的具体缺口
+
+| 范围 | 当前源码事实 | 必须完成的后续工作 |
+| --- | --- | --- |
+| DISTINCT / DISTINCT ON | snapshot 和直接工厂均未列出 LOGICAL_DISTINCT。原生 plan_distinct 使用 group、FIRST/ordered aggregate 及恢复投影，不能只当普通去重壳删除。 | 在实际完整 Planner/客户端入口复现缺口；复用原生准备和固定算法合同接入成本、统计与构造，覆盖 NULL、collation、计算键和有序 FIRST。 |
+| 表函数完整路径 | snapshot 明确拒绝有 child、projected_input/input_table_types 或 opaque/live state 的 GET。 | 接通原生 table-in-out 的复制/绑定/输入布局及固定执行；按实际扩展合同处理 opaque 源，不通过放宽复制保护强行准入。 |
+| Join 的其余实现 | 工厂只有普通 comparison Join 的 HASH/NESTED_LOOP；snapshot 未接 ASOF、ANY、POSITIONAL、非默认 Delim 等节点。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
+| 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
+| 其他关系节点与动作输入 | EXPRESSION_GET、原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点不在直接 snapshot/工厂中。 | 区分语义必需 lowering、固定语句包装、动作 sink 和待搜索关系孩子；不得因为不直接注册就统一称为“原生不支持”，也不能用旧优化器 fallback 关闭迁移。 |
+| mandatory aggregate 准备入口 | SelectPlan 在 LowerMandatoryAggregateRewrites 前已有 CanOptimize；后者明确拒绝尚带 MANDATORY rewrite callback 的聚合。正常客户端又在 Planner::Optimize 前决定是否进入 CBO。 | 用真实 mandatory 聚合入口核对准备顺序是否可达，区分已在绑定时 lowering 的函数与会被提前拒绝的形态。先取得行为证据，不能仅凭有 lowering 调用宣称入口覆盖。 |
+| 规则与后处理 | 当前有九个注册入口和标量 NormalizeInput；未逐项对应原有顶层调用及表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
+| 旧接口退出 | [A5.4 审计](gporca_alignment_a5_4_audit.md)确认抽象 EnforceProperties/MATERIALIZE 只有测试调用。 | 移除被原生 provider 替代的接口及测试模拟器，把仍有意义的断言保留为纯属性检查或迁至真实 native enforcer 回归。 |
+
+以上是具体待办，不是新的排除清单。源码明确拒绝的形态依然属于原定 Task 8 范围；静态审阅不充当运行 RED。对现有已接纳族仍须核对完整覆盖矩阵，不能只补表中缺失节点就关闭 A5。
+
+## 执行顺序
+
+先完成正在运行的合并后构建与 CBO 门，承接当前 A5.4 证据；随后移除旧 enforcer 接口并完成 Task 6 逐项关闭审计。Task 8 按上表从关系输入/准备入口向 Join、共享状态和动作/扩展入口推进，每个切片验证后提交 push。规则与退出审计随迁移同步进行。
+
+A6 仍须框架穷举/剪枝对照、完整默认与配置/产品语义、资源/并行/取消/重绑定/恢复，以及实际固定候选成本与留出校准。当前库存不缩减任何验收门。
