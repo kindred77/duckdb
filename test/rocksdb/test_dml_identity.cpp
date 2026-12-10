@@ -63,6 +63,13 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 		merge = true;
 	}
 	bool prepared = false, cte = false, removing = false, insert_select = false, subquery = false;
+	bool fresh_target = false;
+	SECTION("an admitted update observes a preceding insert into an empty table") {
+		update = fresh_target = true;
+	}
+	SECTION("CBO prepared update replans an empty input after a preceding insert") {
+		update = fresh_target = prepared = true;
+	}
 	SECTION("prepared updates capture input after admission") {
 		update = prepared = true;
 	}
@@ -103,21 +110,27 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 	REQUIRE(execute(first,
 	                "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"))
 	            .empty());
-	REQUIRE(execute(first, "ATTACH " +
-	                           SQLString::ToString(TestCreatePath(prepared        ? "rocks-shared-prepared"
-	                                                              : cte           ? "rocks-shared-cte"
-	                                                              : removing      ? "rocks-shared-delete"
-	                                                              : insert_select ? "rocks-shared-insert-select"
-	                                                              : subquery      ? "rocks-shared-subquery"
-	                                                              : merge         ? "rocks-shared-merge"
-	                                                              : update        ? "rocks-shared-updates"
-	                                                              : cancel        ? "rocks-shared-cancel"
-	                                                              : ddl           ? "rocks-shared-ddl"
-	                                                                              : "rocks-shared-writes")) +
-	                           " AS rocks (TYPE rocksdb)")
-	            .empty());
+	REQUIRE(
+	    execute(first, "ATTACH " +
+	                       SQLString::ToString(TestCreatePath(
+	                           fresh_target ? (prepared ? "rocks-shared-fresh-prepared" : "rocks-shared-fresh-update")
+	                           : prepared   ? "rocks-shared-prepared"
+	                           : cte        ? "rocks-shared-cte"
+	                           : removing   ? "rocks-shared-delete"
+	                           : insert_select ? "rocks-shared-insert-select"
+	                           : subquery      ? "rocks-shared-subquery"
+	                           : merge         ? "rocks-shared-merge"
+	                           : update        ? "rocks-shared-updates"
+	                           : cancel        ? "rocks-shared-cancel"
+	                           : ddl           ? "rocks-shared-ddl"
+	                                           : "rocks-shared-writes")) +
+	                       " AS rocks (TYPE rocksdb)")
+	        .empty());
 	REQUIRE(execute(first, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, n BIGINT)").empty());
-	if (update) {
+	if (fresh_target && prepared) {
+		REQUIRE(execute(first, "SET debug_enable_cbo=true").empty());
+	}
+	if (update && !fresh_target) {
 		REQUIRE(execute(first, "INSERT INTO rocks.main.t VALUES (1,10)").empty());
 	}
 	struct Gate {
@@ -144,6 +157,9 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 	    [&] { Catalog::GetSystemCatalog(*first.context).CreateFunction(*first.context, info); });
 	REQUIRE(execute(first, "BEGIN").empty());
 	auto second = Connection::CreateInTransaction(*first.context);
+	if (fresh_target && prepared) {
+		REQUIRE(execute(second, "SET debug_enable_cbo=true").empty());
+	}
 	if (prepared) {
 		REQUIRE(execute(second, "PREPARE shared_update AS UPDATE rocks.main.t SET n=n+1").empty());
 	}
@@ -151,7 +167,8 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 		REQUIRE(execute(second, "SET max_execution_time=50").empty());
 	}
 	auto writing = std::async(std::launch::async, [&] {
-		return execute(first, merge    ? "INSERT INTO rocks.main.t VALUES (1,rocks_write_gate(10)) ON CONFLICT(id) DO "
+		return execute(first, fresh_target ? "INSERT INTO rocks.main.t VALUES (1,rocks_write_gate(10))"
+		                      : merge  ? "INSERT INTO rocks.main.t VALUES (1,rocks_write_gate(10)) ON CONFLICT(id) DO "
 		                                 "UPDATE SET n=excluded.n+1"
 		                      : update ? "UPDATE rocks.main.t SET n=rocks_write_gate(n)+1"
 		                               : "INSERT INTO rocks.main.t VALUES (1, rocks_write_gate(10))");
@@ -199,15 +216,10 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 	auto result = first.Query("SELECT count(*), coalesce(sum(n),0) FROM rocks.main.t");
 	result->Complete();
 	REQUIRE_FALSE(result->HasError());
-	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == (removing        ? 0
-	                                                                    : insert_select ? 2
-	                                                                    : update || ddl ? 1
-	                                                                                    : 2));
-	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == (removing        ? 0
-	                                                                    : insert_select ? 23
-	                                                                    : update        ? 12
-	                                                                    : ddl           ? 10
-	                                                                                    : 30));
+	const int64_t expected_rows = removing ? 0 : insert_select ? 2 : update || ddl ? 1 : 2;
+	const int64_t expected_sum = removing ? 0 : insert_select ? 23 : fresh_target ? 11 : update ? 12 : ddl ? 10 : 30;
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == expected_rows);
+	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == expected_sum);
 	REQUIRE(execute(first, "ROLLBACK").empty());
 }
 

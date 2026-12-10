@@ -6,6 +6,16 @@
 
 ### 当前实施记录
 
+- 2026-12-11 P0共享事务并发写绑定顺序已修复：在原生pre_bind入口取得原Rocks写lease后再冻结scan/catalog/统计事实，执行阶段才BeginStatement；PREPARE/EXPLAIN/绑定失败只释放规划permit，沿用Native失效策略。预备写EXECUTE通过原回调请求Native重新绑定，不运行时替换来源。普通/预备UPDATE、DELETE、INSERT SELECT、CTE、scalar subquery和冲突MERGE、空表新行与CBO空表预备输入、取消/嵌套拒绝/共享旧读视图均通过。正常合入远端d470679b443并重建实际依赖闭包，最终预定存储领域285项通过、0跳过、74秒，消除上一轮唯一失败；见[证据](acceptance/storage_shared_write_admission_checkpoint.json)。没有改变tablet/RG/ordinal、PK/Delta/bitmap、事务或资源权威；临时Native iterator扩展已撤销。T3生产持久攒批/大小批分流已有Windows功能证据，下一优先T4后台时间/压力/关闭恢复落地与T5维护预算适配，再推进T6—T8；RG新默认尚未启用，P0/P1目标持续。
+
+- 提交前fetch无新远端；最终源码SHA与冻结一致。实际公共头消费者rocks_transaction/catalog/dml及host/扩展/program闭包构建和最终对象/二进制SHA已记录，未以no-work证明ABI。该P0问题可关闭，T3五项按累积原始证据标记完成；T4—T8和其余原设计迁移项保持活跃，不以领域全绿替代尚未实现的功能。
+
+- 合入后最终源码稳定：普通空表新行与CBO空表预备UPDATE两份控制均通过，身份/准入5项通过、0跳过、3秒。production三份源码SHA与56项切片一致，测试仅补两section及正确oracle；当前merge93986df4a2a及源码SHA已冻结。现在执行此前登记的一次285项存储领域门，不并行构建/其他测试，结果与旧56项/初始失败纪元独立记录。
+
+- 新空表控制首次4通过/1失败来自新增oracle替换未匹配已格式化的多行条件：两份新section实际均得到正确11（INSERT10再UPDATE+1），旧非空表oracle仍要求12。明确expected_rows/expected_sum并按fresh_target选择11；不改生产代码、不当行为RED。待重新运行后再冻结领域门。
+
+- 合入后复核补强最后两份同族控制：前一写在原空表INSERT、后一普通UPDATE应看到新行；在空表预备的CBO UPDATE也必须重新绑定到该新行。既有非空表值11/12反例不足以单独证明此前被规划为空的输入会恢复；只扩展原确定性并发用例section，不改生产代码或扩大最终285项范围。重建测试bundle后运行身份/准入控制，再冻结执行原已预定一次领域门。
+
 - P0共享写绑定顺序修复相邻56项通过、0跳过、12秒；原确定性并发用例现包括合法CTE/UPDATE/预备执行/DELETE/INSERT SELECT/scalar subquery/冲突MERGE/DDL/取消全部通过，Native两种失效策略和规划不执行控制通过。旧读视图/frozen work/staged/事务与全部存储SQL同批通过。见[证据](acceptance/storage_shared_write_admission_checkpoint.json)。已审查远端69f751c92bf/d470679b443为volatile aggregate occurrence/alias绑定修复，无规范或存储冲突；先提交有界已验证切片，再正常合入、实际闭包构建后执行已预定285项领域最终门，不在合入前重复全清单。
 
 - 精简后并发身份组合4通过/1失败：并发原用例含全部新增合法section已通过（CTE已改无RETURNING），唯一失败是新增生命周期fixture假设Native默认BinderError不使事务失效。现有Native STANDARD_POLICY明确所有错误使事务失效，诊断实际Current transaction is aborted，不能改生产语义迎合夹具。拆成原默认失效/ROLLBACK控制与显式原生SYNTACTIC_ERRORS_DO_NOT_INVALIDATE控制，后者验证adapter未提前Begin/Rollback；生产代码保持。
@@ -193,14 +203,16 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 
 ### T3：持久待落地数据
 
-实施接线核对（2026-12-11）：`BaseEntry`/YHM1 目前只有外置文件引用，SnapshotCore::RowGroup 会打开/校验文件并取得 pin；`ReadData` 的普通/selected/缓存读取和 StageCompactionData 均直接构造 BaseSegmentReader；PreparedWriteBatch 的版本盖章偏移、BaseReferenceUpdates、DROP 有界队列以及 BaseFiles API 也都假定外置来源。后续必须在同一切片区分真实待落地来源并接通上述消费者，不能伪造文件引用绕过原证明。复用原 ColumnPage codec、Rocks snapshot、既有私有 overlay/读取 owner、RG 页目录、提交 fence 和 native Write 入口；待落地记录随原子发布/吸收/DROP 处理，旧 Rocks 快照保留历史值。普通 Charge/Budget 保持原元数据额度，载荷编码 owner/原子批复制按既有宿主 reservation 准入，原私有 Base 与待落地载荷共用原容量。按同语句同 tablet 选择路径时必须在上层完整语句边界判定，不能擅改成每个 DataChunk 128 MiB；新默认 RG 大小待维护预算适配后启用。
+初始历史接线核对（2026-12-11，已由顶部T3生产切片及证据覆盖，下述仅保留当时差距）：`BaseEntry`/YHM1 目前只有外置文件引用，SnapshotCore::RowGroup 会打开/校验文件并取得 pin；`ReadData` 的普通/selected/缓存读取和 StageCompactionData 均直接构造 BaseSegmentReader；PreparedWriteBatch 的版本盖章偏移、BaseReferenceUpdates、DROP 有界队列以及 BaseFiles API 也都假定外置来源。后续必须在同一切片区分真实待落地来源并接通上述消费者，不能伪造文件引用绕过原证明。复用原 ColumnPage codec、Rocks snapshot、既有私有 overlay/读取 owner、RG 页目录、提交 fence 和 native Write 入口；待落地记录随原子发布/吸收/DROP 处理，旧 Rocks 快照保留历史值。普通 Charge/Budget 保持原元数据额度，载荷编码 owner/原子批复制按既有宿主 reservation 准入，原私有 Base 与待落地载荷共用原容量。按同语句同 tablet 选择路径时必须在上层完整语句边界判定，不能擅改成每个 DataChunk 128 MiB；新默认 RG 大小待维护预算适配后启用。
 
 - 文件：现有 `storage/storage_data.cpp`、`storage/storage_domain.cpp`、`storage/storage_domain_internal.hpp`、`execution/rocks_scan.cpp` 及 PK/bitmap 现有消费者；测试事务/WAL/私有视图/真实 SQL。
-- [ ] RED：提交后没有 Base 仍可重开读、lookup、UPDATE/DELETE；回滚不可见、旧快照稳定。
-- [ ] 在既有原子域增加待落地载荷编码/namespace，提交一次持久化完整数据与关联状态，稳定 RG/ordinal；不另建 WAL 或恢复权威。
-- [ ] 接通全部读取、更新、删除、统计与规划消费者；明确资源计量、损坏和编码版本。
-- [ ] 保留大批直落 Base，与小批持久攒批共享事务/定位/发布；按已确认 128 MiB 分界，不擅自强制全量先暂存。
-- [ ] 验证默认同步提交、UNKNOWN/收据核实、跨本机 tablet 原子性及边界失败不部分发布；提交。
+- [x] RED：提交后没有 Base 仍可重开读、lookup、UPDATE/DELETE；回滚不可见、旧快照稳定。
+- [x] 在既有原子域增加待落地载荷编码/namespace，提交一次持久化完整数据与关联状态，稳定 RG/ordinal；不另建 WAL 或恢复权威。
+- [x] 接通全部读取、更新、删除、统计与规划消费者；明确资源计量、损坏和编码版本。
+- [x] 保留大批直落 Base，与小批持久攒批共享事务/定位/发布；按已确认 128 MiB 分界，不擅自强制全量先暂存。
+- [x] 验证默认同步提交、UNKNOWN/收据核实、跨本机 tablet 原子性及边界失败不部分发布；提交。
+
+当前T3验收入口：[Native载荷准入](acceptance/storage_pending_native_admission_checkpoint.json)、[私有页owner/序列化](acceptance/storage_pending_private_source_checkpoint.json)、[生产分流/真实WAL/跨表tablet原子性领域](acceptance/storage_pending_insert_checkpoint.json)、[最终全存储285项及并发修复](acceptance/storage_shared_write_admission_checkpoint.json)。后台落地与治理仍属T4/T7，进程崩溃组合属T8；不宣称这些后续功能已完成。
 
 ### T4：后台生成不可变 Base
 
