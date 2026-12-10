@@ -1,0 +1,258 @@
+{
+  "date": "2026-12-10",
+  "status": "Windows staged source frozen input identity checkpoint; C4 remains active",
+  "base_head": "c2a79e4d44cc0a96e1738c488ec4386b214d6624",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "original_sources": {
+    "optimizer/libgpopt/src/optimizer/CPhysicalPlanContract.cpp": {
+      "git_blob_sha256": "2063d18fc878b40fa0ed1d785e6a31d7402bd1555d0670f4e5087311b4214ba2",
+      "normalized_working_tree_matches": true
+    },
+    "translator_duckdb/src/RocksTableFunction.cpp": {
+      "git_blob_sha256": "baad0b58862c4d514d12d2de24fe4680009932ca2af4dc35c3ed77ad816c93de",
+      "normalized_working_tree_matches": true
+    },
+    "translator_duckdb/src/RocksCatalogSession.cpp": {
+      "git_blob_sha256": "0b567ff72b3a2f24e3b3d5aa6dad2b6f9b519d38a5964e3dcb6afe47dd0fde8a",
+      "normalized_working_tree_matches": true
+    }
+  },
+  "source_sha256": {
+    "extension/rocksdb/execution/rocks_scan.cpp": "d8b11778c37420a6cf5a38ee75e5908baa7613e5a7e9912667bf6f9cacb412a1",
+    "test/rocksdb/test_catalog_scan.cpp": "1a49bf58ac2b7793dda1f170985137ff9eaabad2eb4efa32667e9b9c9d39ebad"
+  },
+  "builds": {
+    "c4-staged-identity-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 24.848994800122455
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "-j8"
+      ],
+      "observed_progress_totals": [
+        4,
+        25
+      ],
+      "native_log_sha256": "7655af8f3ca4020ac09a7e4bbb067e86c4ec68707f82ba87b77bf00a90ea0ab4"
+    },
+    "c4-staged-identity-valid-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 24.7844166001305
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "-j8"
+      ],
+      "observed_progress_totals": [
+        4,
+        25
+      ],
+      "native_log_sha256": "7655af8f3ca4020ac09a7e4bbb067e86c4ec68707f82ba87b77bf00a90ea0ab4"
+    },
+    "c4-staged-identity-native-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 26.60054560005665
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "observed_progress_totals": [
+        10,
+        30,
+        51
+      ],
+      "native_log_sha256": "c001696db566b5c0339e088b163de4a4ab17307293cc4de04539ceb21bbd4bb7"
+    },
+    "c4-staged-identity-final-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 15.965184799861163
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "observed_progress_totals": [
+        7,
+        27
+      ],
+      "native_log_sha256": "16371e43ac5d24b3733e5807af9bac587217fdb7de84973ba352815836a1cb39"
+    }
+  },
+  "runs": {
+    "c4-staged-identity-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_staged_identity]"
+      ],
+      "exit_code": 1,
+      "passed": 0,
+      "failed": 1,
+      "skipped": 0,
+      "reported_seconds": 1,
+      "role": "Fixture prerequisite failure: unspecified pruning policy produced unknown candidate; not product RED.",
+      "log_sha256": "a011e21c5d6934a650900d699cb9dcda85cec18f1bf356e284024713183b51ab"
+    },
+    "c4-staged-identity-valid-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_staged_identity]"
+      ],
+      "exit_code": 1,
+      "passed": 0,
+      "failed": 1,
+      "skipped": 0,
+      "reported_seconds": 1,
+      "role": "Product RED: all three sections reach frozen Bind and it fails to reject changed inputs.",
+      "log_sha256": "4d6f2424e559f5b6fb9b6b25fe1acc610c9c1922d6e080e78614303921b43c9e"
+    },
+    "c4-staged-identity-initial": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_staged_identity]",
+        "[rocks_scan_staged_plan]",
+        "[rocks_scan_staged_filter]",
+        "[rocks_scan_zero_output_plan]",
+        "test/sql/rocksdb/scan.test"
+      ],
+      "exit_code": 0,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "reported_seconds": 1,
+      "role": "Directed staged/zero/native SQL controls.",
+      "log_sha256": "f391522673bc8fb066880531d59331a9651ec2e29d8c5dd38d6d858e56e72ddb"
+    },
+    "c4-staged-identity-final-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_staged_identity]",
+        "[rocks_scan_staged_plan]",
+        "[rocks_scan_staged_filter]",
+        "[rocks_scan_staged_source]",
+        "[rocks_scan_staged_contract]",
+        "[rocks_scan_zero_output_plan]",
+        "[rocks_scan_work_source]",
+        "[rocks_scan_policy_identity]",
+        "[rocks_scan_compiled_sql]",
+        "[rocks_scan_bound_view]",
+        "[rocks_scan_projection_sql]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 0,
+      "passed": 15,
+      "failed": 0,
+      "skipped": 0,
+      "reported_seconds": 3,
+      "role": "Final predeclared adjacent set.",
+      "log_sha256": "a4d87e42a6589a013692cd235e42d28b9d59573c9f84eb8ebb1d6886430ed933"
+    }
+  },
+  "dependencies": {
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan.cpp.obj": {
+      "object_sha256": "196190d4090ea7ce10c52a855dbf58063618fac908dc0fde1aa4225ff936b015",
+      "deps_sha256": "cf383eaafa6751309a652151e85cac3f17d8d975fdedd952426d319eddba88e8",
+      "mtime_ns": 1796885162716805100
+    },
+    "test/rocksdb/CMakeFiles/yihudb_rocks_tests_loadable_extension.dir/test_catalog_scan.cpp.obj": {
+      "object_sha256": "84c5495deb71f9d14580acdfb0ff9f35fc15172b622e080d723aac5ad94f1062",
+      "deps_sha256": "9331a2088a91176410b03290fb291a8f37bed6f16c29ac71254054c0248c4c6f",
+      "mtime_ns": 1796885089886111200
+    }
+  },
+  "binary_sha256": {
+    "duckdb.exe": "022bab7cbb316a84da89acbbfda402906d1ac1fa11988daa254aec6542d2cfcf",
+    "src/duckdb.dll": "934c471ab7ec7f2a34f1089e9f4e89574ad274557d25bf6fd14bb7b441b8dda9",
+    "extension/rocksdb/rocksdb.duckdb_extension": "65d497024d2c83927f2e926aafc14ce15d16f3195a354d23211b37678fbed7c1",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "35b78902427ed8678017a5225ef7ac25d8093fdfeef924f14eed35af8cf5ab26",
+    "test/extension/yihudb_program_tests.duckdb_extension": "716a2cf6be6314c2245b0d375e92dea397bf24bb933b01bfdd53bea7e53a7bfa",
+    "program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+    "program/dbserver/dbserver.exe": "2054e993c6804f105cfbd8e3923f9faac0f15762bda8a466f0560830543d06d3"
+  },
+  "test_input_sha256": {
+    "test/sql/rocksdb/scan.test": "6d674ba575be0b05ad248f26c8b02ff81eb0216fc707be884f593af953e109a0",
+    "test/sql/rocksdb/dml.test": "1b9ca50a2bf553d4a80c6e0c6395591f1cb1ca61190882fc945caad00fecfbbf",
+    "test/sql/rocksdb/upsert.test": "28aa5809a578385a131c28c53c843d5b94998bdd34201494e777f246b6089688",
+    "test/sql/rocksdb/transactions.test": "f31051d71155d4839772d20b5eec33ead4745d7557b04ddcf3805727e9a335be"
+  },
+  "mapping": [
+    "Original bound schema and scan-owned required column proof -> same existing catalog physical type metadata and fixed BOOLEAN EMPTY contract validate captured Get inputs. No duplicate schema authority or snapshot framework.",
+    "The original eligibility restriction on zero invocation parameters is validated at both candidate generation and frozen Bind. Positional/named argument changes reject before installing staged bind data.",
+    "Existing flat/no-row-target guards are consolidated into the shared source-input proof. Native metadata capacity checks and frozen column/projection/returned-type comparison run before per-column validation.",
+    "The same source program is used by staged source and Filter/Get candidates; the full legal source and runtime execution paths remain intact."
+  ],
+  "verification": [
+    "Unfixed source accepts positional argument, named argument and referenced virtual type changes after capture; all three runtime sections reach Bind and fail expected rejection.",
+    "Invalid frozen Bind retains the original Full FunctionData. Invalid source inputs do not create a new staged program. Restoring the original inputs permits the same captured plan to execute and produce the expected BOOLEAN carrier row.",
+    "Five directed consumers pass, followed by fifteen predeclared adjacent staged/source-work/policy/view/projection/SQL tests, zero skips. Sets overlap and are not added."
+  ],
+  "environment": "Windows x64 MSVC Release, Rocks C++20/core C++17, j8/link2, sanitizers OFF; private adapter change, actual extension/runtime/test closure rebuilt; no public ABI change.",
+  "limitations": [
+    "Local frozen input proof only. Complete original candidate dependencies, planning-facts archive/replay, Native codecs and broader consumer audits remain active.",
+    "No performance, process-crash, distributed, Linux, sanitizer or complete product acceptance; C3/C4/C5/C6/C7/C8 and remaining S6/S7 stay active."
+  ]
+}

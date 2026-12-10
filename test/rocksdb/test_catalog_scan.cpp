@@ -2595,6 +2595,79 @@ TEST_CASE("Native planner exposes original staged scan candidates with immutable
 	connection.Rollback();
 }
 
+TEST_CASE("Frozen staged source rejects changed invocation arguments and virtual input types",
+          "[rocks_scan_staged_identity]") {
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("0");
+	string mutation;
+	SECTION("positional argument") {
+		mutation = "positional";
+	}
+	SECTION("named argument") {
+		mutation = "named";
+	}
+	SECTION("virtual input type") {
+		mutation = "virtual";
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("rocks-staged-identity-" + mutation)) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	const auto table = *transaction.Storage().CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> binding;
+	auto function = entry->GetScanFunction(*connection.context, binding);
+	LogicalGet get(TableIndex(90), BoundTableFunction(function), binding->Copy(),
+	               {LogicalType::BIGINT, LogicalType::BIGINT}, {Identifier("id"), Identifier("value")},
+	               entry->GetVirtualColumns());
+	get.SetColumnIds({ColumnIndex(0), ColumnIndex(1), ColumnIndex(COLUMN_IDENTIFIER_EMPTY)});
+	get.projection_ids = {ProjectionIndex(2)};
+	get.ResolveOperatorTypes();
+	get.table_filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                                     ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(15)));
+	shared_ptr<TableFunctionInfo> facts;
+	auto frozen = function.get_staged_scan(*connection.context, get, facts);
+	REQUIRE(frozen);
+	if (mutation == "positional") {
+		get.parameters.push_back(Value::BIGINT(99));
+	} else if (mutation == "named") {
+		get.named_parameters["changed"] = Value::BIGINT(99);
+	} else {
+		get.virtual_columns.at(COLUMN_IDENTIFIER_EMPTY).type = LogicalType::VARCHAR;
+		get.ResolveOperatorTypes();
+	}
+	REQUIRE_THROWS_MATCHES(frozen->Bind(*connection.context, get), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("frozen plan")));
+	REQUIRE(binding->Equals(*get.bind_data));
+	REQUIRE_FALSE(function.get_staged_scan(*connection.context, get, facts));
+	get.parameters.clear();
+	get.named_parameters.clear();
+	get.virtual_columns.at(COLUMN_IDENTIFIER_EMPTY).type = LogicalType::BOOLEAN;
+	get.ResolveOperatorTypes();
+	frozen->Bind(*connection.context, get);
+	TableFunctionInitInput initialize(get.bind_data.get(), get.GetColumnIds(), vector<idx_t> {2}, &get.table_filters);
+	auto state = function.init_global(*connection.context, initialize);
+	TableFunctionInput input(get.bind_data.get(), nullptr, state.get());
+	DataChunk result;
+	result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), {LogicalType::BOOLEAN});
+	function.function(*connection.context, input, result);
+	REQUIRE(result.size() == 1);
+	REQUIRE(result.GetValue(0, 0).GetValue<bool>());
+	state.reset();
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+}
+
 TEST_CASE("Zero-output Filter preserves its explicit layout through capture and serialization",
           "[rocks_scan_zero_output_plan]") {
 	DuckDB db(nullptr);
