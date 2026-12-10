@@ -17,5 +17,20 @@
   "cmake_cache_sha256": "6faea141295ac9e3161a46e99aecfd643607b7ef19711ba71f591cf415d2efa7",
   "active_ninja_excludes_rocks_sources": true,
   "verified_source_runtime_reference_and_original_preservation_identity_unchanged": true,
-  "validation_scope": "632 CBO pass/23 directed pass/config SQL gates retain exact active source/runtime identity. No rebuild or repeated test required for disabled backend/docs-only merge. Rocks analyzed-statistics test itself was not built/run in this configuration; not counted as passed."
+  "validation_scope": "632 CBO pass/23 directed pass/config SQL gates retain exact active source/runtime identity. No rebuild or repeated test required for disabled backend/docs-only merge. Rocks analyzed-statistics test itself was not built/run in this configuration; not counted as passed.",
+  "second_excluded_backend_merge": {
+    "remote_tip": "c08e010cfaa",
+    "merge_commit": "3e2aa679064caf20d805b7ebaa1edc8571424421",
+    "changed_paths": [
+      "dev_docs/yihudb_migration/acceptance/storage_base_multi_group_checkpoint.json",
+      "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+      "dev_docs/yihudb_migration/主跟踪文档.md",
+      "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp",
+      "extension/rocksdb/io/base_file.cpp",
+      "test/rocksdb/test_base_file.cpp"
+    ],
+    "active_source_runtime_reference_and_user_preservation_identity_unchanged": true,
+    "backend_disabled_and_source_absent_from_ninja": true,
+    "push": "Completed; local HEAD and origin matched at 3e2aa679064caf20d805b7ebaa1edc8571424421"
+  }
 }
