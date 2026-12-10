@@ -1,0 +1,405 @@
+#include "rocks_scan_work.hpp"
+#include "../storage/storage_reservation.hpp"
+#include "../storage/workspace_limit.h"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/rocksdb/column_page_synopsis.hpp"
+
+#include <algorithm>
+#include <numeric>
+#include <tuple>
+
+namespace duckdb::rocks_storage {
+namespace {
+constexpr idx_t MAX_FACT_BYTES = 16ULL << 20;
+constexpr idx_t MAX_FACT_ENTRIES = 65536;
+using Admission = migration::storage_common::WorkspaceMemoryAdmission;
+using Charge = migration::storage_common::WorkspaceMemoryReservation;
+
+std::shared_ptr<Charge> Reserve(const std::shared_ptr<Admission> &workspace, idx_t bytes, ClientContext &context) {
+	migration::storage_common::WorkspaceMemoryReservationBuilder builder(workspace, false);
+	auto added = builder.addBytes(MaxValue<idx_t>(bytes, 1));
+	if (!added.isOk()) {
+		throw OutOfMemoryException("Scan facts index capacity: %s", added.message());
+	}
+	migration::storage_common::OperationContext operation;
+	operation.workspaceWait = migration::storage_common::WorkspaceWaitPolicy::kNoWait;
+	auto result = builder.reserve(operation);
+	if (!result.isOk()) {
+		context.InterruptCheck();
+		throw OutOfMemoryException("Scan facts workspace: %s", result.status().message());
+	}
+	return std::make_shared<Charge>(std::move(result).value());
+}
+
+template <class RANGE>
+vector<idx_t> Order(const RANGE &values, ClientContext &context) {
+	vector<idx_t> indices(values.size());
+	std::iota(indices.begin(), indices.end(), idx_t(0));
+	std::sort(indices.begin(), indices.end(), [&](idx_t a, idx_t b) {
+		return std::tie(values[a].group_id, values[a].column_ordinal, values[a].page_ordinal) <
+		       std::tie(values[b].group_id, values[b].column_ordinal, values[b].page_ordinal);
+	});
+	context.InterruptCheck();
+	return indices;
+}
+
+struct Layout {
+	TabletStats stats;
+	std::shared_ptr<Charge> indices_charge;
+	vector<idx_t> base, delta, ranges;
+	bool synopsis_complete = false;
+};
+struct SourceFacts {
+	shared_ptr<RocksTableEntry> entry;
+	shared_ptr<StorageSnapshot> view;
+	bool filtering = false, captured = false, complete = false;
+	StorageTableInfo table;
+	std::shared_ptr<Admission> workspace;
+	vector<Layout> layouts;
+};
+struct ScanWorkState final : public TableFunctionInfo {
+	explicit ScanWorkState(BufferManager &manager) : metadata(manager, sizeof(*this) + 1024), bytes(metadata.bytes) {
+	}
+	void Grow(idx_t amount) {
+		if (amount > MAX_FACT_BYTES - bytes || input_bytes > MAX_FACT_BYTES - bytes - amount) {
+			throw OutOfMemoryException("Scan facts metadata capacity");
+		}
+		metadata.Resize(bytes + amount);
+		bytes += amount;
+	}
+	optional_ptr<SourceFacts> Find(const shared_ptr<RocksTableEntry> &entry, const shared_ptr<StorageSnapshot> &view,
+	                               bool filtering, ClientContext &context) {
+		for (auto &source : sources) {
+			context.InterruptCheck();
+			if (source->entry->oid == entry->oid && source->entry->Owner().GetOid() == entry->Owner().GetOid() &&
+			    source->view == view && source->filtering == filtering) {
+				return source.get();
+			}
+		}
+		if (exhausted) {
+			return nullptr;
+		}
+		try {
+			const auto columns = entry->GetColumns().PhysicalColumnCount();
+			if (columns > MAX_FACT_BYTES / sizeof(StorageColumn) / 2) {
+				throw OutOfMemoryException("Scan facts schema capacity");
+			}
+			Grow(sizeof(SourceFacts) + 2048 + columns * sizeof(StorageColumn) * 2 + 64 * sizeof(Layout) * 2);
+			if (sources.size() == sources.capacity()) {
+				const auto next = MaxValue<idx_t>(1, sources.capacity() * 2);
+				Grow(next * sizeof(unique_ptr<SourceFacts>) * 2);
+				sources.reserve(next);
+			}
+			auto source = make_uniq<SourceFacts>();
+			source->entry = entry;
+			source->view = view;
+			source->filtering = filtering;
+			sources.push_back(std::move(source));
+			return sources.back().get();
+		} catch (const std::bad_alloc &) {
+			exhausted = true;
+		} catch (const std::exception &error) {
+			context.InterruptCheck();
+			if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+				throw;
+			}
+			exhausted = true;
+		}
+		return nullptr;
+	}
+	StorageReservation metadata;
+	idx_t bytes, input_bytes = 0, entries = 0;
+	bool exhausted = false;
+	vector<unique_ptr<SourceFacts>> sources;
+};
+
+void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context) {
+	if (source.captured) {
+		return;
+	}
+	source.layouts.clear();
+	source.workspace.reset();
+	try {
+		source.table = source.view->Table(source.entry->oid);
+		if (source.table.definition.columns.size() != source.entry->GetColumns().PhysicalColumnCount() ||
+		    source.table.definition.tablets.size() > 64) {
+			throw OutOfMemoryException("Scan facts source capacity");
+		}
+		source.workspace = source.view->CreateReadWorkspace();
+		source.layouts.reserve(source.table.definition.tablets.size());
+		StatsOptions limits;
+		limits.collect_base_layout = limits.collect_delta_layout = limits.collect_visible_rows = true;
+		limits.collect_synopsis = source.filtering;
+		limits.max_input_bytes = MAX_FACT_BYTES - state.bytes - state.input_bytes;
+		idx_t entries = 0, input = 0;
+		for (auto tablet : source.table.definition.tablets) {
+			context.InterruptCheck();
+			if (!limits.max_groups || !limits.max_input_bytes) {
+				throw OutOfMemoryException("Scan facts observation capacity");
+			}
+			Layout layout;
+			layout.stats = source.view->GetStats(source.entry->oid, tablet, limits, source.workspace);
+			const auto &stats = layout.stats;
+			if (stats.has_more || !stats.base_layout || !stats.delta_layout || !stats.visible_row_count ||
+			    stats.base_layout->publication_revision != stats.delta_layout->publication_revision ||
+			    stats.base_layout->delta_page_rows != stats.delta_layout->delta_page_rows) {
+				throw OutOfMemoryException("Scan facts layout is incomplete");
+			}
+			const auto base = stats.base_layout->pages.size(), delta = stats.delta_layout->chunks.size();
+			if (base >= MAX_FACT_ENTRIES - state.entries - entries ||
+			    delta >= MAX_FACT_ENTRIES - state.entries - entries - base) {
+				throw OutOfMemoryException("Scan facts layout entry capacity");
+			}
+			entries += base + delta;
+			idx_t ranges = 0;
+			if (source.filtering && stats.synopsis_layout) {
+				if (stats.synopsis_layout->publication_revision != stats.base_layout->publication_revision) {
+					throw InvalidInputException("Scan facts synopsis differs from its captured layout");
+				}
+				if (stats.synopsis_layout->ranges.size() < MAX_FACT_ENTRIES - state.entries - entries) {
+					ranges = stats.synopsis_layout->ranges.size();
+					layout.synopsis_complete = true;
+					entries += ranges;
+				}
+			}
+			layout.indices_charge = Reserve(source.workspace, (base + delta + ranges) * sizeof(idx_t) + 256, context);
+			layout.base = Order(stats.base_layout->pages, context);
+			layout.delta.resize(delta);
+			std::iota(layout.delta.begin(), layout.delta.end(), idx_t(0));
+			const auto chunks = stats.delta_layout->chunks;
+			std::sort(layout.delta.begin(), layout.delta.end(), [&](idx_t a, idx_t b) {
+				return std::tie(chunks[a].group_id, chunks[a].column_ordinal, chunks[a].chunk_ordinal) <
+				       std::tie(chunks[b].group_id, chunks[b].column_ordinal, chunks[b].chunk_ordinal);
+			});
+			if (layout.synopsis_complete) {
+				layout.ranges = Order(stats.synopsis_layout->ranges, context);
+			}
+			limits.max_groups -= uint32_t(stats.group_count);
+			limits.max_input_bytes -= stats.input_bytes;
+			input += stats.input_bytes;
+			source.layouts.push_back(std::move(layout));
+		}
+		context.InterruptCheck();
+		state.input_bytes += input;
+		state.entries += entries;
+		source.complete = true;
+	} catch (const std::bad_alloc &) {
+		context.InterruptCheck();
+	} catch (const std::exception &error) {
+		context.InterruptCheck();
+		if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+			throw;
+		}
+	}
+	if (!source.complete) {
+		source.layouts.clear();
+		source.workspace.reset();
+	}
+	source.captured = true;
+}
+
+unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint32_t> &columns,
+                                   optional_ptr<const vector<ColumnPredicate>> predicates, idx_t filter_count,
+                                   ClientContext &context) {
+	const bool filtered = source.filtering && predicates && !predicates->empty();
+	auto work = make_uniq<TableScanWork>();
+	const auto &schema = source.table.definition;
+	vector<uint32_t> predicate_columns;
+	if (filtered) {
+		for (const auto &predicate : *predicates) {
+			const auto found =
+			    std::find_if(schema.columns.begin(), schema.columns.end(),
+			                 [&](const StorageColumn &col) { return col.column_id == predicate.column_id; });
+			if (found == schema.columns.end()) {
+				throw InvalidInputException("Scan facts predicate has no physical column");
+			}
+			ValidateColumnPredicate(*found, predicate);
+			if (!std::binary_search(columns.begin(), columns.end(), uint32_t(found - schema.columns.begin()))) {
+				return nullptr;
+			}
+			predicate_columns.push_back(uint32_t(found - schema.columns.begin()));
+		}
+		std::sort(predicate_columns.begin(), predicate_columns.end());
+		predicate_columns.erase(std::unique(predicate_columns.begin(), predicate_columns.end()),
+		                        predicate_columns.end());
+	}
+	for (const auto &layout : source.layouts) {
+		context.InterruptCheck();
+		if (filtered && (!layout.synopsis_complete || layout.base.empty())) {
+			return nullptr;
+		}
+		const auto pages = layout.stats.base_layout->pages;
+		const auto chunks = layout.stats.delta_layout->chunks;
+		auto page = [&](idx_t at) -> const BaseScanPageLayout & {
+			return pages[layout.base[at]];
+		};
+		auto may_read = [&](uint32_t group, uint32_t ordinal) {
+			if (!filtered) {
+				return true;
+			}
+			const auto ranges = layout.stats.synopsis_layout->ranges;
+			for (const auto &predicate : *predicates) {
+				const auto col =
+				    std::find_if(schema.columns.begin(), schema.columns.end(),
+				                 [&](const StorageColumn &col) { return col.column_id == predicate.column_id; });
+				const auto key = std::make_tuple(group, uint32_t(col - schema.columns.begin()), ordinal);
+				const auto found = std::lower_bound(layout.ranges.begin(), layout.ranges.end(), key,
+				                                    [&](idx_t at, const auto &wanted) {
+					                                    return std::tie(ranges[at].group_id, ranges[at].column_ordinal,
+					                                                    ranges[at].page_ordinal) < wanted;
+				                                    });
+				if (found == layout.ranges.end() || std::tie(ranges[*found].group_id, ranges[*found].column_ordinal,
+				                                             ranges[*found].page_ordinal) != key) {
+					throw OutOfMemoryException("Scan facts synopsis is incomplete");
+				}
+				const auto &range = ranges[*found];
+				if (!range.values) {
+					continue;
+				}
+				synopsis::ColumnSynopsis summary;
+				summary.group = range.group_id;
+				summary.column = range.column_ordinal;
+				summary.page = range.page_ordinal;
+				summary.rows = range.row_count;
+				summary.has_null = range.values->has_null;
+				summary.has_non_null = range.values->minimum.has_value();
+				summary.minimum = range.values->minimum;
+				summary.maximum = range.values->maximum;
+				if (!synopsis::MayMatch(*col, summary, predicate)) {
+					return false;
+				}
+			}
+			return true;
+		};
+		uint64_t candidate_rows = 0;
+		for (idx_t begin = 0; begin < layout.base.size();) {
+			context.InterruptCheck();
+			const auto group = page(begin).group_id;
+			auto end = begin;
+			while (end < layout.base.size() && page(end).group_id == group) {
+				++end;
+			}
+			auto pk_end = begin;
+			while (pk_end < end && page(pk_end).column_ordinal == 0) {
+				++pk_end;
+			}
+			const auto count = pk_end - begin;
+			if (!count || end - begin != count * schema.columns.size()) {
+				return nullptr;
+			}
+			for (auto at = begin; at < end; ++at) {
+				const auto &value = page(at), &pk = page(begin + (at - begin) % count);
+				if (value.column_ordinal != (at - begin) / count || value.page_ordinal != pk.page_ordinal ||
+				    value.first_row_ordinal != pk.first_row_ordinal || value.row_count != pk.row_count) {
+					return nullptr;
+				}
+			}
+			const bool group_match = may_read(group, UINT32_MAX);
+			work->synopsis_gets += predicate_columns.size();
+			for (idx_t ordinal = 0; group_match && ordinal < count; ++ordinal) {
+				context.InterruptCheck();
+				const auto &pk = page(begin + ordinal);
+				const bool match = may_read(group, pk.page_ordinal);
+				work->synopsis_gets += predicate_columns.size();
+				if (!match) {
+					continue;
+				}
+				candidate_rows += pk.row_count;
+				const double reads = *layout.stats.visible_row_count == layout.stats.row_count ? 2 : 1;
+				for (auto column : columns) {
+					const auto &value = page(begin + column * count + ordinal);
+					work->base_gets += reads;
+					work->base_bytes += reads * value.encoded_bytes;
+					if (!column) {
+						continue;
+					}
+					const auto first = value.first_row_ordinal / layout.stats.base_layout->delta_page_rows;
+					const auto last = (uint64_t(value.first_row_ordinal) + value.row_count - 1) /
+					                  layout.stats.base_layout->delta_page_rows;
+					work->delta_gets += reads * (last - first + 1);
+					const auto key = std::make_tuple(group, column, first);
+					auto found = std::lower_bound(layout.delta.begin(), layout.delta.end(), key,
+					                              [&](idx_t at, const auto &wanted) {
+						                              return std::tie(chunks[at].group_id, chunks[at].column_ordinal,
+						                                              chunks[at].chunk_ordinal) < wanted;
+					                              });
+					for (; found != layout.delta.end(); ++found) {
+						const auto &chunk = chunks[*found];
+						if (chunk.group_id != group || chunk.column_ordinal != column || chunk.chunk_ordinal > last) {
+							break;
+						}
+						work->delta_bytes += reads * chunk.encoded_bytes;
+					}
+				}
+			}
+			begin = end;
+		}
+		const auto native_rows =
+		    filtered ? MinValue(candidate_rows, *layout.stats.visible_row_count) : *layout.stats.visible_row_count;
+		if (filtered) {
+			work->storage_predicate_evaluations += double(native_rows) * predicates->size();
+		}
+		work->native_filter_rows += double(native_rows) * filter_count;
+	}
+	return work;
+}
+} // namespace
+
+unique_ptr<TableScanWork> EstimateRocksScanWork(ClientContext &context, const LogicalGet &get,
+                                                shared_ptr<TableFunctionInfo> &state,
+                                                const shared_ptr<RocksTableEntry> &entry,
+                                                const shared_ptr<StorageSnapshot> &view, bool filtering,
+                                                optional_ptr<const vector<ColumnPredicate>> predicates) {
+	try {
+		context.InterruptCheck();
+		for (const auto &column : get.GetColumnIds()) {
+			if (column.HasChildren() || column.GetPrimaryIndex() == COLUMN_IDENTIFIER_ROW_ID) {
+				return nullptr;
+			}
+		}
+		if (!state) {
+			state = make_shared_ptr<ScanWorkState>(BufferManager::GetBufferManager(*context.db));
+		}
+		auto &cache = state->Cast<ScanWorkState>();
+		auto source = cache.Find(entry, view, filtering, context);
+		if (!source) {
+			return nullptr;
+		}
+		Capture(*source, cache, context);
+		if (!source->complete) {
+			return nullptr;
+		}
+		auto scratch = Reserve(source->workspace,
+		                       source->table.definition.columns.size() * sizeof(uint32_t) * 2 +
+		                           (predicates ? predicates->size() * sizeof(uint32_t) * 2 : 0) + 256,
+		                       context);
+		vector<uint32_t> columns;
+		for (const auto &column : get.GetColumnIds()) {
+			const auto logical = column.GetPrimaryIndex();
+			if (logical == COLUMN_IDENTIFIER_EMPTY) {
+				continue;
+			}
+			const auto &schema = source->table.definition.columns;
+			const auto found = std::find_if(schema.begin(), schema.end(),
+			                                [&](const StorageColumn &col) { return col.column_id == logical + 1; });
+			if (found == schema.end()) {
+				return nullptr;
+			}
+			columns.push_back(uint32_t(found - schema.begin()));
+		}
+		std::sort(columns.begin(), columns.end());
+		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+		return Estimate(*source, columns, predicates, get.table_filters.ColumnFilterCount(), context);
+	} catch (const std::bad_alloc &) {
+		context.InterruptCheck();
+	} catch (const std::exception &error) {
+		context.InterruptCheck();
+		if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+			throw;
+		}
+	}
+	return nullptr;
+}
+} // namespace duckdb::rocks_storage

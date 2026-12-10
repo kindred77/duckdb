@@ -462,6 +462,16 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 
 } // namespace
 
+std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
+StorageSnapshot::CreateReadWorkspace(const ReadRequestOptions &options) const {
+	Require(options.max_workspace_bytes != 0, "Invalid shared read workspace limit");
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Shared read workspace cancelled");
+	}
+	return std::make_shared<migration::WorkspaceLimit>(state->core->domain->read_workspace, options.max_workspace_bytes,
+	                                                   options.stop_token);
+}
+
 TabletStats StorageSnapshot::GetStats(
     TableId table_id, TabletId tablet, const StatsOptions &limits,
     const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace) const {

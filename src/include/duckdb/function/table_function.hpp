@@ -13,6 +13,7 @@
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/physical_operator_states.hpp"
 #include "duckdb/function/function.hpp"
+#include "duckdb/function/table_scan_work.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/projection_index.hpp"
@@ -388,6 +389,10 @@ typedef void (*table_function_dependency_t)(LogicalDependencyList &dependencies,
 typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(ClientContext &context,
                                                                    const FunctionData *bind_data);
 typedef void (*table_function_get_metrics_t)(TableFunctionGetMetricsInput &input);
+
+//! State belongs to one planning provider and must not be retained by execution bindings.
+typedef unique_ptr<TableScanWork> (*table_function_get_scan_work_t)(ClientContext &context, const LogicalGet &get,
+                                                                    shared_ptr<TableFunctionInfo> &state);
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,
                                                          vector<unique_ptr<Expression>> &filters);
@@ -504,6 +509,8 @@ public:
 	//! (Optional) cardinality function
 	//! Returns the expected cardinality of this scan
 	table_function_cardinality_t cardinality;
+	//! Optional local work observation; missing facts preserve the ordinary legal scan estimate.
+	table_function_get_scan_work_t get_scan_work = nullptr;
 	//! (Optional) returns profiling metrics for this table scan operator
 	table_function_get_metrics_t get_metrics;
 	//! (Optional) pushdown a set of arbitrary filter expressions, rather than only simple comparisons with a constant

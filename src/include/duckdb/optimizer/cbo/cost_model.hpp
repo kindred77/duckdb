@@ -2,6 +2,7 @@
 
 #include "duckdb/optimizer/cbo/properties.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/function/table_scan_work.hpp"
 
 #include <limits>
 
@@ -72,6 +73,7 @@ struct CostWindowInput {
 
 struct CostInput {
 	CostOperation operation = CostOperation::SCAN;
+	optional<TableScanWork> scan_work;
 	CostRelation output;
 	vector<CostRelation> inputs;
 	//! Native internal Window grouping layouts, in input order.

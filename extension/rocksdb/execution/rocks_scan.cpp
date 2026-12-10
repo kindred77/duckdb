@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "rocks_scan_work.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/windows.hpp"
@@ -93,17 +94,18 @@ struct BoundScanStatistics {
 struct RocksScanBind final : public FunctionData {
 	RocksScanBind(shared_ptr<RocksTableEntry> entry, shared_ptr<StorageSnapshot> view, bool storage_filtering,
 	              shared_ptr<BoundScanStatistics> statistics,
-	              shared_ptr<const CompiledStoragePredicates> predicates = nullptr)
+	              shared_ptr<const CompiledStoragePredicates> predicates = nullptr,
+	              ScanReadMode read_mode = ScanReadMode::Full)
 	    : entry(std::move(entry)), view(std::move(view)), statistics(std::move(statistics)),
-	      storage_filtering(storage_filtering), storage_predicates(std::move(predicates)) {
+	      storage_filtering(storage_filtering), storage_predicates(std::move(predicates)), read_mode(read_mode) {
 	}
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<RocksScanBind>(entry, view, storage_filtering, statistics, storage_predicates);
+		return make_uniq<RocksScanBind>(entry, view, storage_filtering, statistics, storage_predicates, read_mode);
 	}
 	bool Equals(const FunctionData &other) const override {
 		const auto &scan = other.Cast<RocksScanBind>();
 		return entry->oid == scan.entry->oid && entry->Owner().GetOid() == scan.entry->Owner().GetOid() &&
-		       view == scan.view && storage_filtering == scan.storage_filtering &&
+		       view == scan.view && storage_filtering == scan.storage_filtering && read_mode == scan.read_mode &&
 		       ((!storage_predicates && !scan.storage_predicates) ||
 		        (storage_predicates && scan.storage_predicates &&
 		         storage_predicates->Equals(*scan.storage_predicates)));
@@ -113,6 +115,7 @@ struct RocksScanBind final : public FunctionData {
 	const shared_ptr<BoundScanStatistics> statistics;
 	const bool storage_filtering;
 	const shared_ptr<const CompiledStoragePredicates> storage_predicates;
+	const ScanReadMode read_mode;
 };
 
 unique_ptr<NodeStatistics> GetCardinality(ClientContext &context, const FunctionData *data) {
@@ -296,6 +299,11 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	vector<LogicalType> scan_types;
 	vector<bool> initialize_columns;
 	vector<pair<idx_t, unique_ptr<TableFilterState>>> filters;
+	unique_ptr<StorageReservation> staged_metadata;
+	vector<uint32_t> early_columns, final_columns;
+	vector<idx_t> final_projection;
+	ScanReadMode read_mode = ScanReadMode::Full;
+	optional_ptr<const FunctionData> binding_identity;
 	bool include_targets = false;
 	idx_t tablet = 0;
 	idx_t batch_rows = 0;
@@ -467,7 +475,7 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 		captured = make_shared_ptr<CompiledStoragePredicates>(BufferManager::GetBufferManager(*context.db));
 	}
 	get.bind_data = make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering, binding.statistics,
-	                                         std::move(captured));
+	                                         std::move(captured), binding.read_mode);
 }
 
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
@@ -475,6 +483,8 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	auto &catalog = bind.entry->Owner();
 	auto storage = bind.view;
 	auto state = make_uniq<RocksScanState>(storage);
+	state->read_mode = bind.read_mode;
+	state->binding_identity = input.bind_data;
 	state->profiled = QueryProfiler::Get(context).IsEnabled();
 	state->tablets = storage->Table(bind.entry->oid).definition.tablets;
 	for (const auto &column : input.column_indexes) {
@@ -560,6 +570,48 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	if (bind.storage_predicates && !bind.storage_predicates->values.empty() && state->filters.empty()) {
 		throw InvalidInputException("Compiled storage predicates require their complete native evaluator");
 	}
+	if (bind.read_mode == ScanReadMode::EarlySelectionLate) {
+		if (state->filters.empty()) {
+			throw InvalidInputException("Staged Rocks scan requires a complete native predicate");
+		}
+		if (state->include_targets) {
+			throw NotImplementedException("Staged Rocks scan requires original physical columns");
+		}
+		const auto slots = state->projection.size() + state->output_projection.size();
+		if (slots > ReadRequestOptions().max_workspace_bytes / 32) {
+			throw OutOfMemoryException("Staged Rocks scan projection exceeds binding workspace capacity");
+		}
+		state->staged_metadata =
+		    make_uniq<StorageReservation>(BufferManager::GetBufferManager(*context.db), slots * 32 + 256);
+		state->early_columns.reserve(state->filters.size());
+		state->final_columns.reserve(state->output_projection.size());
+		state->final_projection.reserve(state->output_projection.size());
+		for (auto &filter : state->filters) {
+			const auto &column = state->projection[filter.first];
+			if (column.storage_index == DConstants::INVALID_INDEX) {
+				throw InvalidInputException("Staged Rocks predicate requires a physical column");
+			}
+			const auto id = state->columns[column.storage_index];
+			const auto found = std::find(state->early_columns.begin(), state->early_columns.end(), id);
+			filter.first = idx_t(found - state->early_columns.begin());
+			if (found == state->early_columns.end()) {
+				state->early_columns.push_back(id);
+			}
+		}
+		for (auto index : state->output_projection) {
+			const auto &column = state->projection[index];
+			if (column.column_id == COLUMN_IDENTIFIER_EMPTY) {
+				state->final_projection.push_back(DConstants::INVALID_INDEX);
+				continue;
+			}
+			const auto id = state->columns[column.storage_index];
+			const auto found = std::find(state->final_columns.begin(), state->final_columns.end(), id);
+			state->final_projection.push_back(idx_t(found - state->final_columns.begin()));
+			if (found == state->final_columns.end()) {
+				state->final_columns.push_back(id);
+			}
+		}
+	}
 	const auto &options = catalog.Domain()->Options();
 	state->batch_rows = MinValue<idx_t>(STANDARD_VECTOR_SIZE,
 	                                    StorageReadRowCapacity(options, storage->Table(bind.entry->oid).definition,
@@ -570,9 +622,31 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	return std::move(state);
 }
 
+idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVector &selection) {
+	if (state.profiled && !state.filters.empty()) {
+		state.native_filter_input_rows += scanned.size();
+	}
+	idx_t remaining = scanned.size();
+	selection.Initialize(nullptr);
+	for (auto &filter : state.filters) {
+		if (!remaining) {
+			break;
+		}
+		ColumnSegment::FilterSelection(selection, scanned.data[filter.first], *filter.second, scanned.size(),
+		                               remaining);
+	}
+	if (state.profiled) {
+		state.native_selected_rows += remaining;
+	}
+	return remaining;
+}
+
 void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	const auto &bind = input.bind_data->Cast<RocksScanBind>();
 	auto &state = input.global_state->Cast<RocksScanState>();
+	if (input.bind_data.get() != state.binding_identity.get()) {
+		throw InvalidInputException("Rocks scan binding differs from its initialization lease");
+	}
 	if (output.ColumnCount() != state.output_projection.size()) {
 		throw InternalException("Rocks output schema differs from its requested projection");
 	}
@@ -583,13 +657,36 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 			ScanReadPlan plan;
 			plan.collect_metrics = state.profiled;
 			plan.project_all_when_empty = false;
-			plan.output_columns = state.columns;
+			plan.output_columns = state.read_mode == ScanReadMode::Full ? state.columns : state.final_columns;
+			plan.early_columns = state.early_columns;
 			plan.predicates = state.predicates;
 			plan.allow_pruning = !plan.predicates.empty();
 			plan.batch_rows = uint32_t(MinValue(state.batch_rows, output.GetCapacity()));
 			state.cursor = state.storage->OpenColumnScan(bind.entry->oid, tablet, plan, {}, state.include_targets);
 		}
-		auto next = state.cursor->Next();
+		std::optional<StorageReadBatch> next;
+		if (state.read_mode == ScanReadMode::EarlySelectionLate) {
+			auto candidate = state.cursor->NextCandidates();
+			if (candidate) {
+				if (candidate->early.data.ColumnCount() != state.early_columns.size() ||
+				    candidate->early.data.size() != candidate->row_ordinals.size()) {
+					throw InvalidInputException("Rocks early batch differs from its captured columns or ordinals");
+				}
+				StorageReservation scratch(BufferManager::GetBufferManager(*context.db),
+				                           candidate->row_ordinals.size() * (sizeof(sel_t) + sizeof(uint32_t)) + 256);
+				SelectionVector selected;
+				const auto count = SelectNativeRows(state, candidate->early.data, selected);
+				vector<uint32_t> ordinals;
+				ordinals.reserve(count);
+				for (idx_t i = 0; i < count; ++i) {
+					ordinals.push_back(candidate->row_ordinals[selected.get_index(i)]);
+				}
+				context.InterruptCheck();
+				next = state.cursor->ReadSelected(candidate->token, ordinals);
+			}
+		} else {
+			next = state.cursor->Next();
+		}
 		if (!next) {
 			++state.tablet;
 			state.CloseCursor();
@@ -598,6 +695,23 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 		auto batch = std::move(*next);
 		if (!batch.data.size()) {
 			continue;
+		}
+		if (state.read_mode == ScanReadMode::EarlySelectionLate) {
+			context.InterruptCheck();
+			for (idx_t column = 0; column < state.final_projection.size(); ++column) {
+				const auto index = state.final_projection[column];
+				if (index == DConstants::INVALID_INDEX) {
+					output.data[column].Reference(Value::BOOLEAN(true), count_t(batch.data.size()));
+				} else {
+					output.data[column].Reference(batch.data.data[index]);
+				}
+				batch.Pin(output.data[column]);
+			}
+			output.SetChildCardinality(batch.data.size());
+			if (state.profiled) {
+				state.native_output_rows += output.size();
+			}
+			return;
 		}
 		DataChunk scanned;
 		scanned.Initialize(BufferManager::GetBufferManager(*context.db).GetBufferAllocator(), state.scan_types,
@@ -623,22 +737,8 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 			batch.Pin(scanned.data[index]);
 		}
 		scanned.SetChildCardinality(batch.data.size());
-		if (state.profiled && !state.filters.empty()) {
-			state.native_filter_input_rows += scanned.size();
-		}
-		idx_t remaining = scanned.size();
 		SelectionVector selection;
-		selection.Initialize(nullptr);
-		for (auto &filter : state.filters) {
-			if (remaining == 0) {
-				break;
-			}
-			ColumnSegment::FilterSelection(selection, scanned.data[filter.first], *filter.second, scanned.size(),
-			                               remaining);
-		}
-		if (state.profiled) {
-			state.native_selected_rows += remaining;
-		}
+		const auto remaining = SelectNativeRows(state, scanned, selection);
 		if (remaining == 0) {
 			continue;
 		}
@@ -684,12 +784,18 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 		AccumulateMetrics(metrics, *state.cursor->metrics());
 	}
 	auto counters = CursorCounters(metrics);
-	counters["rocks_scan.native.scan_rows_copied"] = 0;
+	if (state.read_mode == ScanReadMode::Full) {
+		counters["rocks_scan.native.scan_rows_copied"] = 0;
+	}
 	counters["rocks_scan.native.filter_input_rows"] = state.native_filter_input_rows;
 	counters["rocks_scan.native.selected_rows"] = state.native_selected_rows;
 	counters["rocks_scan.native.output_rows"] = state.native_output_rows;
+	if (state.read_mode == ScanReadMode::EarlySelectionLate) {
+		counters["rocks_scan.native.early_rows_copied"] = 0;
+		counters["rocks_scan.native.late_rows_copied"] = 0;
+	}
 	auto info = input.operator_metrics.GetExtraInfo();
-	info["rocks_scan.read_mode"] = "full";
+	info["rocks_scan.read_mode"] = state.read_mode == ScanReadMode::Full ? "full" : "early_selection_late";
 	input.operator_metrics.SetExtraInfo(std::move(info));
 	if (!state.metrics_source) {
 		state.metrics_source = OperatorMetrics::CreateCounterSource();
@@ -699,10 +805,19 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 } // namespace
 
 TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) {
+	return GetScanFunction(context, bind_data, ScanReadMode::Full);
+}
+
+TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,
+                                               ScanReadMode mode) {
+	if (mode != ScanReadMode::Full && mode != ScanReadMode::EarlySelectionLate) {
+		throw InvalidInputException("Invalid Rocks scan read mode");
+	}
 	const auto storage_filtering = CaptureStorageFiltering();
 	auto view = Owner().TransactionFor(context).ReadView(context);
 	auto statistics = make_shared_ptr<BoundScanStatistics>(BufferManager::GetBufferManager(*context.db));
-	bind_data = make_uniq<RocksScanBind>(shared_from_this(), std::move(view), storage_filtering, std::move(statistics));
+	bind_data = make_uniq<RocksScanBind>(shared_from_this(), std::move(view), storage_filtering, std::move(statistics),
+	                                     nullptr, mode);
 	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan);
 	function.projection_pushdown = true;
 	function.supports_bind_data_copy = true;
@@ -711,6 +826,21 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	};
 	function.get_metrics = GetMetrics;
 	function.cardinality = GetCardinality;
+	function.get_scan_work = [](ClientContext &context, const LogicalGet &get, shared_ptr<TableFunctionInfo> &state) {
+		const auto &binding = get.bind_data->Cast<RocksScanBind>();
+		if (binding.read_mode != ScanReadMode::Full) {
+			return unique_ptr<TableScanWork>();
+		}
+		if (binding.storage_filtering && !binding.storage_predicates && get.table_filters.ColumnFilterCount()) {
+			return unique_ptr<TableScanWork>();
+		}
+		optional_ptr<const vector<ColumnPredicate>> predicates;
+		if (binding.storage_predicates) {
+			predicates = &binding.storage_predicates->values;
+		}
+		return EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
+		                             predicates);
+	};
 	function.pushdown_complex_filter = CaptureStoragePredicates;
 	function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {
 		return true;
