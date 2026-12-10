@@ -465,5 +465,14 @@
     "jobs": 8,
     "link_jobs": 2,
     "warnings": "Existing shared_ptr atomic and D9025 warnings; no claim of warning-free build."
+  },
+  "push_integration": {
+    "product_commit": "57087ba1b9ebffabec52fe6d8d083fa1731547ce",
+    "reviewed_remote": "27a27dbae16",
+    "normal_merge": "1684fb3e70c53bc2c963d25878d0b49445c223da",
+    "remote_scope": "Optimizer A5.5 closure documentation and acceptance verifier/artifact only; no production code, tests, storage, or policy changes.",
+    "product_code_and_tests_unchanged_after_merge": true,
+    "tested_binary_hashes_unchanged_after_merge": true,
+    "validation": "Reuse the final 51 passed / 0 skipped / 9s evidence; no duplicate build/test for docs-only merge."
   }
 }
