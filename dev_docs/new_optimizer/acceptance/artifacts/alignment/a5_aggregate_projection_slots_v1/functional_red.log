@@ -1,0 +1,60 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_aggregate_projection_slots]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO unused aggregate consumers prune projection slots without removing aggregate states
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:3903
+    [90m3900[0m          pruned.push_back(std::move(fixed.logical));
+    [90m3901[0m      }
+    [90m3902[0m  }
+  [31m>[0m [90m3903[0m  REQUIRE_FALSE(pruned.empty());
+    [90m3904[0m  REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+    [90m3905[0m  for (auto &candidate : pruned) {
+    [90m3906[0m      auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
+!true
+╭─ Projection ────────────────────────╮
+│ Expressions: k, a                   │
+╰──────────────────┬──────────────────╯
+╭─ Projection ─────┴──────────────────╮
+│ Expressions: k, a, unused           │
+╰──────────────────┬──────────────────╯
+╭─ Aggregate ──────┴──────────────────╮
+│ Groups: k                           │
+│ Expressions: sum(v)                 │
+╰──────────────────┬──────────────────╯
+╭─ Seq Scan ───────┴──────────────────╮
+│ Table: memory.main.aggregate_common │
+│ Type: Sequential Scan               │
+╰─────────────────────────────────────╯
+
+╭─ Projection ────────────────────────╮
+│ Expressions: k, a                   │
+╰──────────────────┬──────────────────╯
+╭─ Projection ─────┴──────────────────╮
+│ Expressions: k, a                   │
+╰──────────────────┬──────────────────╯
+╭─ Aggregate ──────┴──────────────────╮
+│ Groups: k                           │
+│ Expressions: sum(v)                 │
+╰──────────────────┬──────────────────╯
+╭─ Seq Scan ───────┴──────────────────╮
+│ Table: memory.main.aggregate_common │
+│ Type: Sequential Scan               │
+╰─────────────────────────────────────╯
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/1] (0%): CBO unused aggregate consumers prune projection slots without removing aggregate states
+[1/1] (100%): CBO unused aggregate consumers prune projection slots without removing aggregate states took 0.036s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO unused aggregate consumers prune projection slots without removing aggregate states"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO unused aggregate consumers prune projection slots without removing aggregate states"'

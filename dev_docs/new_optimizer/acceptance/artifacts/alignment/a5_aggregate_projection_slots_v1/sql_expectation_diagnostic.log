@@ -1,0 +1,44 @@
+config: test_flags=--max-threads 2, patterns=['test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test,test/optimizer/cbo/native_unused_aggregate.test'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m sql:test/optimizer/cbo/native_unused_aggregate.test
+test/optimizer/cbo/native_unused_aggregate.test:84
+    [90m81[0m  2   3
+    [90m82[0m
+    [90m83[0m  # Prune an unused projection slot while retaining the same aggregate state.
+  [31m>[0m [90m84[0m  query II rowsort
+    [90m85[0m  SELECT k,a FROM (SELECT k,sum(v) AS a,k+100 AS unused FROM unused_aggregate GROUP BY k);
+    [90m86[0m  ----
+    [90m87[0m  NULL    NULL
+
+1. test/optimizer/cbo/native_unused_aggregate.test:84
+================================================================================
+Wrong result in query! (test/optimizer/cbo/native_unused_aggregate.test:84)!
+================================================================================
+SELECT k,a FROM (SELECT k,sum(v) AS a,k+100 AS unused FROM unused_aggregate GROUP BY k);
+================================================================================
+Mismatch on row 1, column k(index 1)
+1 <> NULL
+================================================================================
+Expected result:
+================================================================================
+NULL	NULL
+1	20
+2	50
+
+================================================================================
+Actual result:
+================================================================================
+1	20
+2	50
+NULL	NULL
+
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/native_aggregate_rewrites.test","sql:test/optimizer/cbo/native_count_statistics.test","sql:test/optimizer/cbo/native_unused_aggregate.test"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 2 passed, 1 failed, 0 skipped in 2s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/native_unused_aggregate.test"'
