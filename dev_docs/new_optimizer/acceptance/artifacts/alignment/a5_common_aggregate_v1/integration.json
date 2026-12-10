@@ -27,5 +27,28 @@
   "rocks_sources_or_tests_in_build_ninja": false,
   "source_runtime_reference_and_original_work_identity_unchanged": true,
   "rebuild_or_retest_required": false,
-  "reason": "Only excluded Rocks sources/headers/tests and storage documents changed. All 735 source/8 runtime/26 reference and original43 user-work identities exactly match verified epoch. Unrun Rocks tests are not counted passing."
+  "reason": "Only excluded Rocks sources/headers/tests and storage documents changed. All 735 source/8 runtime/26 reference and original43 user-work identities exactly match verified epoch. Unrun Rocks tests are not counted passing.",
+  "followup_merges": [
+    {
+      "remote_commit": "ce337f1b591",
+      "merge_commit": "974d3127b795c39e6f19ea93c9eb71cf18203e64",
+      "changed_paths": [
+        "dev_docs/yihudb_migration/acceptance/storage_base_policy_sql_checkpoint.json",
+        "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+        "dev_docs/yihudb_migration/storage_contracts.md",
+        "dev_docs/yihudb_migration/主跟踪文档.md",
+        "extension/rocksdb/catalog/rocks_catalog.cpp",
+        "extension/rocksdb/include/duckdb/rocksdb/rocks_catalog.hpp",
+        "extension/rocksdb/include/duckdb/rocksdb/rocks_transaction.hpp",
+        "extension/rocksdb/storage/base_policy_options.hpp",
+        "extension/rocksdb/storage/storage_domain_internal.hpp",
+        "extension/rocksdb/transaction/rocks_transaction.cpp",
+        "test/rocksdb/test_catalog_scan.cpp",
+        "test/sql/rocksdb/base_policy.test"
+      ],
+      "active_identity_again_unchanged": true,
+      "rebuild_or_retest_required": false,
+      "reason": "Rocks table-option implementation, backend tests and storage documents only; backend excluded. New Rocks SQL not run and not counted passing."
+    }
+  ]
 }

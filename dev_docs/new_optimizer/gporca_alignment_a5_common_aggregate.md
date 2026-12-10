@@ -37,3 +37,5 @@ COUNT(v) 与 COUNT(*) 的统计相关规范化、未使用状态清理、完整�
 ## 远程集成
 
 功能提交 `2e6c7c84d7a` 首次 push 因远程前进而拒绝，随后正常合并 `6a9bd2afe54`，无冲突。远程十四条路径仅涉及 Rocks base 回收/生成策略及存储文档；后端 OFF，ninja 未含 Rocks 源码/测试。合并后 735/8/26 及原有用户工作保持身份完全一致，未机械重建/重跑，也不把未运行的 Rocks 测试计通过。见[集成记录](acceptance/artifacts/alignment/a5_common_aggregate_v1/integration.json)。
+
+再次 push 时远程前进到 `ce337f1b591`，已正常合并：十二条路径仅含 Rocks 表选项实现/测试及存储文档，新增 Rocks SQL 未执行且不计通过。后端仍 OFF，全部活跃及用户工作身份再次完全一致；集成记录保留两次合并的各自范围。
