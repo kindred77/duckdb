@@ -1,0 +1,5 @@
+config: test_flags=--max-threads 2, patterns=['[unused_columns],test/optimizer/joins/child_join_projection_maps.test,test/optimizer/joins/filter_projection_map_reconstruction.test,test/optimizer/materialized_cte_sibling_column_pruning.test,test/optimizer/pushdown/filter_projection_map.test,test/optimizer/remove_unused_filter_column.test,test/optimizer/statistics/statistics_removed_filter_column_pruning.test,test/optimizer/unused_window_columns.test,test/sql/cte/recursive_cte_column_pruning.test,test/sql/optimizer/distinct_sibling_column_pruning.test,test/sql/optimizer/remove_unused_columns_nested_struct_cast.test,test/sql/optimizer/test_rollup_column_pruning.test,test/sql/prepared/test_prepare_unused_cte.test'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 4s
+ran tests: 24 passed, 0 skipped in 4s

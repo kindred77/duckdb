@@ -1,0 +1,59 @@
+# name: test/optimizer/cbo/native_unused_aggregate.test
+# description: Native unused aggregate states preserve list values output slots and volatile prepared inputs
+# group: [cbo]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE unused_aggregate(k INTEGER,v INTEGER);
+
+statement ok
+INSERT INTO unused_aggregate VALUES(1,10),(1,10),(2,20),(NULL,NULL),(2,30);
+
+query TT
+SELECT list(v ORDER BY v),list(v ORDER BY v DESC) FROM unused_aggregate;
+----
+[10, 10, 20, 30, NULL]	[30, 20, 10, 10, NULL]
+
+query TTT
+SELECT list(v ORDER BY v) a,list(v ORDER BY v) a2,list(v ORDER BY v DESC) d FROM unused_aggregate;
+----
+[10, 10, 20, 30, NULL]	[10, 10, 20, 30, NULL]	[30, 20, 10, 10, NULL]
+
+query TT
+SELECT list(v ORDER BY v),list(v ORDER BY v DESC) FROM unused_aggregate WHERE false;
+----
+NULL	NULL
+
+query I rowsort
+SELECT k FROM (SELECT k,list(v ORDER BY v) AS unused FROM unused_aggregate GROUP BY k);
+----
+1
+2
+NULL
+
+statement ok
+CREATE SEQUENCE unused_aggregate_sequence;
+
+statement ok
+PREPARE unused_lists AS SELECT list(v ORDER BY v),list(v ORDER BY v DESC) FROM
+(SELECT nextval('unused_aggregate_sequence') AS v FROM unused_aggregate);
+
+query TT
+EXECUTE unused_lists;
+----
+[1, 2, 3, 4, 5]	[5, 4, 3, 2, 1]
+
+query TT
+EXECUTE unused_lists;
+----
+[6, 7, 8, 9, 10]	[10, 9, 8, 7, 6]
+
+query I
+SELECT currval('unused_aggregate_sequence');
+----
+10

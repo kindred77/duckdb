@@ -18,6 +18,8 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 
+#include <functional>
+
 namespace duckdb {
 class Binder;
 class BoundColumnRefExpression;
@@ -135,7 +137,7 @@ private:
 //! The RemoveUnusedColumns optimizer traverses the logical operator tree and removes any columns that are not required
 class RemoveUnusedColumns : public BaseColumnPruner {
 public:
-	explicit RemoveUnusedColumns(Optimizer &optimizer);
+	explicit RemoveUnusedColumns(Optimizer &optimizer, std::function<void()> checkpoint = {});
 	RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
@@ -151,6 +153,7 @@ private:
 	RemoveUnusedColumnsMode mode = RemoveUnusedColumnsMode::APPLY;
 
 	RemoveUnusedColumns &root;
+	std::function<void()> checkpoint;
 	unique_ptr<unordered_map<TableIndex, MaterializedCTEInfo>> root_cte_map;
 	column_binding_map_t<vector<ColumnBinding>> projection_map_replacements;
 	struct PrunedViewColumn {
@@ -162,6 +165,8 @@ private:
 	column_binding_map_t<vector<PrunedViewColumn>> secure_view_replacements;
 
 private:
+	void Checkpoint() const;
+	void VisitExpression(unique_ptr<Expression> *expression) override;
 	template <class T>
 	void ClearUnusedExpressions(vector<T> &list, TableIndex table_idx, bool replace = true);
 	void RecordSecureViewReplacement(ColumnBinding old_binding, ColumnBinding new_binding,
