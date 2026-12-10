@@ -121,10 +121,11 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
 	       in_out_function == rhs.in_out_function && in_out_function_final == rhs.in_out_function_final &&
 	       statistics == rhs.statistics && dependency == rhs.dependency && cardinality == rhs.cardinality &&
 	       get_scan_work == rhs.get_scan_work && get_staged_scan == rhs.get_staged_scan &&
-	       pushdown_complex_filter == rhs.pushdown_complex_filter && pushdown_expression == rhs.pushdown_expression &&
-	       to_string == rhs.to_string && to_sql == rhs.to_sql && table_scan_progress == rhs.table_scan_progress &&
-	       table_in_out_progress == rhs.table_in_out_progress && get_partition_data == rhs.get_partition_data &&
-	       get_bind_info == rhs.get_bind_info && get_table_entry == rhs.get_table_entry &&
+	       get_staged_filter == rhs.get_staged_filter && pushdown_complex_filter == rhs.pushdown_complex_filter &&
+	       pushdown_expression == rhs.pushdown_expression && to_string == rhs.to_string && to_sql == rhs.to_sql &&
+	       table_scan_progress == rhs.table_scan_progress && table_in_out_progress == rhs.table_in_out_progress &&
+	       get_partition_data == rhs.get_partition_data && get_bind_info == rhs.get_bind_info &&
+	       get_table_entry == rhs.get_table_entry &&
 	       projection_expression_pushdown == rhs.projection_expression_pushdown &&
 	       get_multi_file_reader == rhs.get_multi_file_reader && supports_pushdown_type == rhs.supports_pushdown_type &&
 	       stability == rhs.stability && get_partition_info == rhs.get_partition_info &&

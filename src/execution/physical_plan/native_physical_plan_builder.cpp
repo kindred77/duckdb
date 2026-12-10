@@ -96,6 +96,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_INTERSECT;
 		arity = 2;
 		break;
+	case NativePhysicalImplementation::STAGED_FILTER:
 	case NativePhysicalImplementation::FILTER:
 		expected = LogicalOperatorType::LOGICAL_FILTER;
 		break;
@@ -424,11 +425,12 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 			throw InternalException("Unexpected frozen TopKey program on another implementation");
 		}
 
-		if (recipe.implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN) {
+		if (recipe.implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN ||
+		    recipe.implementation == NativePhysicalImplementation::STAGED_FILTER) {
 			if (!recipe.scan_program) {
 				throw InternalException("Missing frozen staged source program");
 			}
-			recipe.scan_program->Bind(context, current.get().Cast<LogicalGet>());
+			recipe.scan_program->Bind(context, current.get());
 		} else if (recipe.scan_program) {
 			throw InternalException("Unexpected staged source program on another implementation");
 		}
@@ -535,6 +537,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 		return generator.CreatePlan(op.Cast<LogicalGet>());
 	case NativePhysicalImplementation::DUMMY_SCAN:
 		return generator.CreatePlan(op.Cast<LogicalDummyScan>());
+	case NativePhysicalImplementation::STAGED_FILTER:
 	case NativePhysicalImplementation::FILTER:
 		return generator.CreatePlan(op.Cast<LogicalFilter>());
 	case NativePhysicalImplementation::PROJECTION:

@@ -75,6 +75,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	TOP_KEY_FILTER,
 	MATERIALIZED_CTE,
 	STAGED_TABLE_SCAN,
+	STAGED_FILTER,
 };
 
 struct NativePhysicalPlanRecipe {

@@ -2,7 +2,7 @@
 
 namespace duckdb {
 class ClientContext;
-class LogicalGet;
+class LogicalOperator;
 
 // Local scan work estimates, not device IO measurements or row-truth proofs.
 struct TableScanWork {
@@ -17,7 +17,7 @@ struct TableScanWork {
 class TableScanPlan {
 public:
 	virtual ~TableScanPlan() = default;
-	virtual void Bind(ClientContext &context, LogicalGet &get) const = 0;
+	virtual void Bind(ClientContext &context, LogicalOperator &op) const = 0;
 	TableScanWork work;
 };
 

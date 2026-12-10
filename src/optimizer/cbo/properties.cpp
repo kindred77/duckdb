@@ -120,8 +120,9 @@ void PlanProperties::Validate(const LocalTopology &topology) const {
 bool PlanProperties::operator==(const PlanProperties &other) const {
 	return columns == other.columns && order == other.order && distribution == other.distribution &&
 	       rewindability == other.rewindability && single_source == other.single_source &&
-	       sample_scan_input == other.sample_scan_input && source_batch_index == other.source_batch_index &&
-	       preserve_source_order == other.preserve_source_order && native_source_order == other.native_source_order &&
+	       sample_scan_input == other.sample_scan_input && filter_scan_input == other.filter_scan_input &&
+	       source_batch_index == other.source_batch_index && preserve_source_order == other.preserve_source_order &&
+	       native_source_order == other.native_source_order &&
 	       native_source_batch_index == other.native_source_batch_index &&
 	       native_single_source == other.native_single_source &&
 	       single_value_partitions == other.single_value_partitions && correlations == other.correlations;
@@ -190,8 +191,8 @@ bool DerivedProperties::Satisfies(const RequiredProperties &required, const Loca
 			return false;
 		}
 	}
-	return (!required.sample_scan_input || sample_scan_input) && (!required.single_source || single_source) &&
-	       (!required.source_batch_index || source_batch_index) &&
+	return (!required.sample_scan_input || sample_scan_input) && (!required.filter_scan_input || filter_scan_input) &&
+	       (!required.single_source || single_source) && (!required.source_batch_index || source_batch_index) &&
 	       (!required.preserve_source_order || preserve_source_order) &&
 	       (!required.native_source_order || native_source_order == required.native_source_order) &&
 	       (!required.native_source_batch_index ||
@@ -238,6 +239,7 @@ PropertyEnforcement EnforceProperties(const RequiredProperties &required, const 
 		result.properties.single_value_partitions.clear();
 		result.properties.partition_source = NativePartitionSource();
 		result.properties.sample_scan_input = false;
+		result.properties.filter_scan_input = false;
 		result.properties.order = required.order;
 		result.properties.single_source =
 		    capabilities.sort_single_source || capabilities.sort_native_single_source.value_or(false);
@@ -257,6 +259,7 @@ PropertyEnforcement EnforceProperties(const RequiredProperties &required, const 
 		result.properties.single_value_partitions.clear();
 		result.properties.partition_source = NativePartitionSource();
 		result.properties.sample_scan_input = false;
+		result.properties.filter_scan_input = false;
 		result.properties.single_source =
 		    capabilities.materialize_single_source || capabilities.materialize_native_single_source.value_or(false);
 		result.properties.native_single_source = capabilities.materialize_native_single_source;
