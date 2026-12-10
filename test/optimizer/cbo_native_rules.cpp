@@ -626,6 +626,17 @@ TEST_CASE("CBO row-number rule maps three-cycle output aliases in candidate-to-t
 }
 
 namespace {
+string AggregateWidthQuery(idx_t width) {
+	string sql = "SELECT ";
+	for (idx_t i = 0; i < width; i++) {
+		if (i) {
+			sql += ",";
+		}
+		sql += "count(DISTINCT (i%" + std::to_string(i + 10) + "))";
+	}
+	return sql + " FROM aggregate_width";
+}
+
 struct AggregateCandidateRows : GlobalSinkState {
 	mutex lock;
 	vector<vector<Value>> rows;
@@ -1002,7 +1013,7 @@ TEST_CASE("CBO distinct aggregate staging preserves volatile evaluation occurren
 TEST_CASE("CBO public aggregate staging preserves argument order filter and empty evaluation counts",
           "[cbo][cbo_client][cbo_a58_aggregate_public]") {
 	for (idx_t quota : {idx_t(0), idx_t(300000)}) {
-		for (idx_t kind = 0; kind < 7; kind++) {
+		for (idx_t kind = 0; kind < 8; kind++) {
 			INFO("quota " << quota << " kind " << kind);
 			DuckDB db(nullptr);
 			Connection con(db);
@@ -1020,12 +1031,13 @@ TEST_CASE("CBO public aggregate staging preserves argument order filter and empt
 			    "FROM aggregate_public",
 			    "SELECT first(v ORDER BY nextval('aggregate_public_seq')),count(DISTINCT v) FROM aggregate_public",
 			    "SELECT count(DISTINCT (nextval('aggregate_public_seq')%2)),sum(v) FROM aggregate_public",
-			    "SELECT count(DISTINCT nextval('aggregate_public_seq')),sum(v) FROM aggregate_public WHERE false"};
+			    "SELECT count(DISTINCT nextval('aggregate_public_seq')),sum(v) FROM aggregate_public WHERE false",
+			    "SELECT count(DISTINCT nextval('aggregate_public_seq')) FILTER (WHERE false) FROM aggregate_public"};
 			vector<vector<Value>> expected {
-			    {Value::BIGINT(5), Value::HUGEINT(70)},         {Value::BIGINT(5), Value::HUGEINT(20)},
-			    {Value::BIGINT(3), Value::HUGEINT(70)},         {Value::BIGINT(0), Value::HUGEINT(70)},
-			    {Value::INTEGER(10), Value::BIGINT(3)},         {Value::BIGINT(2), Value::HUGEINT(70)},
-			    {Value::BIGINT(0), Value(LogicalType::HUGEINT)}};
+			    {Value::BIGINT(5), Value::HUGEINT(70)},          {Value::BIGINT(5), Value::HUGEINT(20)},
+			    {Value::BIGINT(3), Value::HUGEINT(70)},          {Value::BIGINT(0), Value::HUGEINT(70)},
+			    {Value::INTEGER(10), Value::BIGINT(3)},          {Value::BIGINT(2), Value::HUGEINT(70)},
+			    {Value::BIGINT(0), Value(LogicalType::HUGEINT)}, {Value::BIGINT(0)}};
 			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
 			con.context->RunFunctionInTransaction([&]() {
 				Parser parser(*con.context);
@@ -1049,8 +1061,8 @@ TEST_CASE("CBO public aggregate staging preserves argument order filter and empt
 				auto actual = prepared->Execute();
 				REQUIRE_NO_FAIL(*actual);
 				REQUIRE(actual->RowCount() == 1);
-				REQUIRE(actual->ColumnCount() == 2);
-				for (idx_t col = 0; col < 2; col++) {
+				REQUIRE(actual->ColumnCount() == expected[kind].size());
+				for (idx_t col = 0; col < expected[kind].size(); col++) {
 					auto value = expected[kind][col];
 					if (repeat && kind == 1 && col == 1) {
 						value = Value::HUGEINT(45);
@@ -1126,4 +1138,181 @@ TEST_CASE("CBO aggregate scalar preparation respects options without evaluating 
 		REQUIRE_NO_FAIL(*after);
 		REQUIRE(after->Collection().GetValue(0, 0) == Value::BIGINT(3));
 	}
+}
+
+TEST_CASE("CBO wide native DISTINCT alternatives preserve valid query execution",
+          "[cbo][cbo_native_rules][cbo_a58_aggregate_width]") {
+	for (idx_t width : {idx_t(8), idx_t(64)}) {
+		INFO(width);
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_width(i BIGINT); "
+		                          "INSERT INTO aggregate_width VALUES (0),(1),(2),(3),(4)"));
+		auto sql = AggregateWidthQuery(width);
+		auto check = [&](QueryResult &result) {
+			REQUIRE_NO_FAIL(result);
+			REQUIRE(result.RowCount() == 1);
+			REQUIRE(result.ColumnCount() == width);
+			for (idx_t col = 0; col < width; col++) {
+				REQUIRE(result.GetTypes()[col] == LogicalType::BIGINT);
+				REQUIRE(result.Collection().GetValue(col, 0) == Value::BIGINT(5));
+			}
+		};
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer native(*planner.binder, *con.context);
+		auto control = planner.plan->Copy(*con.context);
+		MultiStageAggregateRewriter generator(native, AggregateRewritePolicy::UNCONDITIONAL, true);
+		generator.VisitOperator(control);
+		REQUIRE(generator.WasChanged());
+		control->ResolveOperatorTypes();
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto positive = con.Query(make_uniq<LogicalPlanStatement>(std::move(control)));
+		check(*positive);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true; SET debug_enable_cbo=true"));
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		REQUIRE(optimizer.GetInfo().physical_built);
+		REQUIRE(optimizer.GetInfo().aggregate_candidates > 0);
+		con.Commit();
+		auto actual = con.Query(sql);
+		check(*actual);
+	}
+}
+
+TEST_CASE("CBO native DISTINCT generation stops atomically at rule limits and resumes",
+          "[cbo][cbo_native_rules][cbo_a58_aggregate_generation_limits]") {
+	for (idx_t limit : {idx_t(32), idx_t(128), idx_t(1024), idx_t(4096)}) {
+		INFO(limit);
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_width(i BIGINT); "
+		                          "INSERT INTO aggregate_width VALUES (0),(1),(2),(3),(4)"));
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(AggregateWidthQuery(64));
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto input = std::move(planner.plan);
+		while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			auto child = std::move(input->children[0]);
+			input = std::move(child);
+		}
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(input));
+		auto original = memo.GetLogicalGroupExpressions(root)[0];
+		auto version = memo.GetVersion();
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeAggregateRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRulePolicy policy;
+		policy.work_limit = limit;
+		NativeRuleSearch limited(optimizer, memo, budget, registry, policy);
+		REQUIRE(limited.ApplyRule(original, RuleId(2)) == NativeRuleResult::WORK_LIMIT);
+		REQUIRE(budget.GetConsumedWork() == limit);
+		REQUIRE_FALSE(budget.IsExhausted());
+		REQUIRE(limited.GetCandidateRecords().empty());
+		REQUIRE(memo.GetVersion() == version);
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+		NativeRuleSearch resumed(optimizer, memo, budget, registry);
+		REQUIRE(resumed.ApplyRule(original, RuleId(2)) == NativeRuleResult::COMPLETED);
+		REQUIRE(budget.GetConsumedWork() > limit);
+		REQUIRE(resumed.GetCandidateRecords().size() == 1);
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+		auto candidate =
+		    memo.ExtractLogicalPlan(resumed.GetCandidateRecords()[0].insertion.expression, *planner.binder, budget);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->RowCount() == 1);
+		REQUIRE(actual->ColumnCount() == 64);
+		for (idx_t col = 0; col < actual->ColumnCount(); col++) {
+			REQUIRE(actual->GetTypes()[col] == LogicalType::BIGINT);
+			REQUIRE(actual->Collection().GetValue(col, 0) == Value::BIGINT(5));
+		}
+		con.Rollback();
+	}
+}
+
+TEST_CASE("CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape",
+          "[cbo][cbo_native_rules][cbo_a58_aggregate_generation_shape]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE aggregate_width(i BIGINT); INSERT INTO aggregate_width VALUES(1)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(AggregateWidthQuery(64));
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto input = std::move(planner.plan);
+	while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		auto child = std::move(input->children[0]);
+		input = std::move(child);
+	}
+	Memo memo(20, 1000);
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	auto version = memo.GetVersion();
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(2)) == NativeRuleResult::COMPLETED);
+	REQUIRE(budget.GetConsumedWork() > 0);
+	REQUIRE_FALSE(budget.IsExhausted());
+	REQUIRE(search.GetCandidateRecords().empty());
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+	con.Rollback();
+}
+
+TEST_CASE("Native aggregate generation checkpoints propagate cancellation and recover",
+          "[cbo][cbo_native_rules][cbo_a58_aggregate_generation_cancel]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE aggregate_width(i BIGINT); "
+	                          "INSERT INTO aggregate_width VALUES (0),(1),(2),(3),(4)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(AggregateWidthQuery(64));
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	idx_t checkpoints = 0;
+	SearchBudget budget(*con.context, 100000);
+	auto checkpoint = [&]() {
+		if (++checkpoints == 20) {
+			con.context->Interrupt();
+		}
+		budget.CheckInterrupt();
+	};
+	auto cancelled = planner.plan->Copy(*con.context);
+	MultiStageAggregateRewriter generator(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr, checkpoint);
+	REQUIRE_THROWS_MATCHES(generator.VisitOperator(cancelled), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	REQUIRE(checkpoints == 20);
+	con.context->ClearInterrupt();
+	REQUIRE_FALSE(generator.WasChanged());
+	auto recovered = planner.plan->Copy(*con.context);
+	MultiStageAggregateRewriter retry(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true);
+	retry.VisitOperator(recovered);
+	REQUIRE(retry.WasChanged());
+	recovered->ResolveOperatorTypes();
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(recovered)));
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->RowCount() == 1);
+	REQUIRE(actual->ColumnCount() == 64);
+	for (idx_t col = 0; col < actual->ColumnCount(); col++) {
+		REQUIRE(actual->Collection().GetValue(col, 0) == Value::BIGINT(5));
+	}
+	con.Rollback();
 }

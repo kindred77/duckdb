@@ -17,6 +17,7 @@ namespace duckdb {
 
 namespace {
 struct RowNumberGenerationExhausted {};
+struct AggregateGenerationExhausted {};
 } // namespace
 
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
@@ -153,21 +154,44 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		return true;
 	};
 	distinct.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment =
-		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
 		if (!fragment) {
 			return;
 		}
-		MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true);
-		generator.VisitOperator(fragment->GetPlan());
-		context.budget.CheckInterrupt();
-		if (!generator.WasChanged()) {
-			return;
-		}
-		fragment->GetPlan()->ResolveOperatorTypes();
-		auto plan = fragment->CreateCandidatePlan();
-		if (plan) {
-			emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
+		auto checkpoint = [&]() {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw AggregateGenerationExhausted();
+			}
+		};
+		auto validate = [&](const LogicalOperator &root) {
+			vector<pair<reference<const LogicalOperator>, idx_t>> pending {{root, 0}};
+			idx_t nodes = 0;
+			while (!pending.empty()) {
+				checkpoint();
+				auto entry = pending.back();
+				pending.pop_back();
+				if (entry.second >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
+					throw AggregateGenerationExhausted();
+				}
+				for (auto &child : entry.first.get().children) {
+					pending.emplace_back(*child, entry.second + 1);
+				}
+			}
+		};
+		try {
+			MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true,
+			                                      nullptr, checkpoint, validate);
+			generator.VisitOperator(fragment->GetPlan());
+			context.budget.CheckInterrupt();
+			if (!generator.WasChanged()) {
+				return;
+			}
+			auto plan = fragment->CreateCandidatePlan();
+			if (plan) {
+				emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
+			}
+		} catch (const AggregateGenerationExhausted &) {
 		}
 	};
 	registry.RegisterRule(std::move(distinct));

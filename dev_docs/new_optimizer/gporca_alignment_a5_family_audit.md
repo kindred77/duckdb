@@ -25,6 +25,8 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 ## 执行顺序
 
+[宽 DISTINCT 生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)已修复并完成局部预算、形状、中断恢复控制，最新完整 CBO 636/636。range/generate_series 的原生 table-in-out 准入缺口已实际观察，继续保留在表函数输入范围。该切片不关闭其余聚合上下文或全族审计。
+
 Task 6 已按[逐项审计](gporca_alignment_a5_4_audit.md)关闭，最新输出列接口及源能力修复完整 CBO 622/622、0 跳过；旧 enforcer 已退出。mandatory 与 DISTINCT 准备入口已完成；Task 8 先补聚合的排序/非空性等上下文、完整规则策略与实际成本合同，再从关系输入向 Join、共享状态和动作/扩展入口推进，每个切片验证后提交 push。规则与退出审计随迁移同步进行。
 
 A6 仍须框架穷举/剪枝对照、完整默认与配置/产品语义、资源/并行/取消/重绑定/恢复，以及实际固定候选成本与留出校准。当前库存不缩减任何验收门。

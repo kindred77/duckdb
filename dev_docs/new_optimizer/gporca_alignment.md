@@ -1,4 +1,5 @@
 # GPORCA 核心框架对齐与优先级
+> [聚合候选生成边界修复](gporca_alignment_a5_aggregate_generation_bounds.md)已验证：完整 CBO 636/636、0 跳过；原生聚合 204 通过、3 条件跳过。后续仍先补聚合排序/非空上下文，再推进剩余族及完整 A6。
 > [原生聚合等价候选与输入准备](gporca_alignment_a5_aggregate_alternatives.md)基础接入已验证：完整 CBO 632/632、0 跳过。原 DISTINCT 门仍有 2 个计划断言失败；排序上下文、完整族/规则/入口和 A6 继续开放。
 > [Task 8 mandatory 准备入口](gporca_alignment_a5_mandatory_entry.md)已验证：默认/API/配置门及完整 CBO 622/622 通过，三个原生条件跳过明确保留。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
 
