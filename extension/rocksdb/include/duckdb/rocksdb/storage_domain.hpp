@@ -20,6 +20,34 @@ namespace rocks_storage {
 
 struct NativeDeltaOptions;
 
+struct BaseStoragePolicy {
+	uint64_t l0_target_bytes = 256ULL << 20;
+	uint64_t l0_max_bytes = 512ULL << 20;
+	uint64_t l1_target_bytes = 1ULL << 30;
+	uint64_t l1_max_bytes = 2ULL << 30;
+	uint64_t flush_wait_ms = 30000;
+	uint64_t l0_merge_wait_ms = 600000;
+	uint64_t l0_merge_min_bytes = 256ULL << 20;
+	uint64_t fragmentation_percent = 50;
+	uint64_t fragmentation_min_bytes = 64ULL << 20;
+	uint64_t max_files = 0;
+};
+
+struct BaseStorageOverrides {
+	std::optional<uint64_t> l0_target_bytes;
+	std::optional<uint64_t> l0_max_bytes;
+	std::optional<uint64_t> l1_target_bytes;
+	std::optional<uint64_t> l1_max_bytes;
+	std::optional<uint64_t> flush_wait_ms;
+	std::optional<uint64_t> l0_merge_wait_ms;
+	std::optional<uint64_t> l0_merge_min_bytes;
+	std::optional<uint64_t> fragmentation_percent;
+	std::optional<uint64_t> fragmentation_min_bytes;
+	std::optional<uint64_t> max_files;
+};
+
+BaseStoragePolicy ResolveBaseStoragePolicy(const BaseStoragePolicy &defaults, const BaseStorageOverrides &overrides);
+
 struct StorageOptions {
 	bool read_only = false;
 	idx_t max_transaction_bytes = 16 * 1024 * 1024;
@@ -33,6 +61,7 @@ struct StorageOptions {
 	uint32_t bitmap_merge_max_operands = 32;
 	uint64_t bitmap_merge_max_bytes = 65536;
 	BaseFileOptions base;
+	BaseStoragePolicy base_storage;
 };
 
 struct StorageColumn {
@@ -46,6 +75,7 @@ struct StorageTableDefinition {
 	vector<StorageColumn> columns;
 	uint32_t primary_key_column;
 	vector<TabletId> tablets {1};
+	BaseStorageOverrides base_storage;
 };
 
 struct StorageTableInfo {
@@ -290,6 +320,7 @@ public:
 	uint64_t TransactionId();
 	void BeginStatement();
 	TableId CreateTable(const StorageTableDefinition &definition);
+	void SetBaseStoragePolicy(TableId table, const BaseStorageOverrides &overrides);
 	void DropTable(TableId table);
 	void SetCatalogRecord(ObjectId object, std::optional<string> record);
 	void SetCatalogRecordBytes(ObjectId object, std::string_view record);

@@ -1,8 +1,210 @@
 #include "storage_test_helpers.hpp"
+#include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Base storage policy inherits node defaults and publishes table overrides transactionally",
+          "[rocks_base_policy]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-policy-inheritance");
+	StorageOptions options;
+	REQUIRE(options.base_storage.l0_target_bytes == 256ULL << 20);
+	REQUIRE(options.base_storage.l0_max_bytes == 512ULL << 20);
+	REQUIRE(options.base_storage.l1_target_bytes == 1ULL << 30);
+	REQUIRE(options.base_storage.l1_max_bytes == 2ULL << 30);
+	REQUIRE(options.base_storage.flush_wait_ms == 30000);
+	REQUIRE(options.base_storage.l0_merge_wait_ms == 600000);
+	REQUIRE(options.base_storage.l0_merge_min_bytes == 256ULL << 20);
+	REQUIRE(options.base_storage.fragmentation_percent == 50);
+	REQUIRE(options.base_storage.fragmentation_min_bytes == 64ULL << 20);
+	REQUIRE(options.base_storage.max_files == 0);
+	options.base_storage.l0_target_bytes = 1ULL << 20;
+	options.base_storage.l0_max_bytes = 2ULL << 20;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		StorageTableDefinition definition {
+		    {{1, LogicalType::BIGINT, false}, {2, LogicalType::BIGINT, true}}, 1, {1, 2}};
+		definition.base_storage.l0_max_bytes = 3ULL << 20;
+		table = transaction->CreateTable(definition);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		auto old = domain.CaptureSnapshot();
+		const auto original = old->Table(table).definition.base_storage;
+		REQUIRE_FALSE(original.l0_target_bytes.has_value());
+		REQUIRE(ResolveBaseStoragePolicy(options.base_storage, original).l0_target_bytes == 1ULL << 20);
+		REQUIRE(ResolveBaseStoragePolicy(options.base_storage, original).l0_max_bytes == 3ULL << 20);
+		const auto head = old->TabletHead(table, 1);
+		auto overrides = original;
+		overrides.l0_target_bytes = 2ULL << 20;
+		{
+			auto rollback = domain.Begin();
+			rollback->BeginStatement();
+			rollback->SetBaseStoragePolicy(table, overrides);
+			rollback->FinishStatement();
+			REQUIRE(rollback->Table(table).definition.base_storage.l0_target_bytes == 2ULL << 20);
+			rollback->Rollback();
+		}
+		REQUIRE_FALSE(domain.CaptureSnapshot()->Table(table).definition.base_storage.l0_target_bytes.has_value());
+		auto first = domain.Begin();
+		auto stale = domain.Begin();
+		for (auto transaction : {first.get(), stale.get()}) {
+			transaction->BeginStatement();
+			transaction->SetBaseStoragePolicy(table, overrides);
+			transaction->FinishStatement();
+		}
+		auto prepared = stale->PrepareCommit();
+		REQUIRE(Commit(*first).state == CommitState::COMMITTED);
+		REQUIRE(stale->Commit(*prepared).state == CommitState::REJECTED);
+		REQUIRE_FALSE(old->Table(table).definition.base_storage.l0_target_bytes.has_value());
+		const auto current = domain.CaptureSnapshot();
+		REQUIRE(current->Table(table).definition.base_storage.l0_target_bytes == 2ULL << 20);
+		REQUIRE(current->TabletHead(table, 1).group_max_rows == head.group_max_rows);
+		REQUIRE(current->TabletHead(table, 2).group_max_bytes == head.group_max_bytes);
+	}
+	options.base_storage.l0_target_bytes = 4ULL << 20;
+	options.base_storage.l0_max_bytes = 8ULL << 20;
+	StorageDomain reopened(fs, manager, root, 1, options);
+	const auto overrides = reopened.CaptureSnapshot()->Table(table).definition.base_storage;
+	const auto effective = ResolveBaseStoragePolicy(options.base_storage, overrides);
+	REQUIRE(effective.l0_target_bytes == 2ULL << 20);
+	REQUIRE(effective.l0_max_bytes == 3ULL << 20);
+	REQUIRE_FALSE(overrides.l1_max_bytes.has_value());
+	auto clear = reopened.Begin();
+	clear->BeginStatement();
+	clear->SetBaseStoragePolicy(table, {});
+	clear->FinishStatement();
+	REQUIRE(Commit(*clear).state == CommitState::COMMITTED);
+	REQUIRE(
+	    ResolveBaseStoragePolicy(options.base_storage, reopened.CaptureSnapshot()->Table(table).definition.base_storage)
+	        .l0_target_bytes == 4ULL << 20);
+}
+
+TEST_CASE("Base policy changes constrain new outputs while published data remains readable", "[rocks_base_policy]") {
+	uint32_t mode = 0;
+	SECTION("new INSERT output uses the L0 hard limit") {
+	}
+	SECTION("new rewrite output uses the L1 hard limit") {
+		mode = 1;
+	}
+	SECTION("new column fold output uses the L1 hard limit") {
+		mode = 2;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	const auto root = TestCreatePath("base-policy-generation-" + std::to_string(mode));
+	StorageDomain domain(fs, manager, root, 1, options);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	const auto original = domain.CaptureSnapshot()->BaseFiles(table, 1, 1)[0];
+	REQUIRE(original.file_size > 256);
+	if (mode == 2) {
+		auto update = domain.Begin();
+		const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		update->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(99);
+		update->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, {&target, 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	}
+	{
+		auto configure = domain.Begin();
+		configure->BeginStatement();
+		BaseStorageOverrides overrides;
+		overrides.l0_target_bytes = 128;
+		overrides.l0_max_bytes = 256;
+		if (mode) {
+			overrides.l1_target_bytes = 128;
+			overrides.l1_max_bytes = 256;
+		}
+		configure->SetBaseStoragePolicy(table, overrides);
+		configure->FinishStatement();
+		REQUIRE(Commit(*configure).state == CommitState::COMMITTED);
+	}
+	const auto before = domain.CaptureSnapshot();
+	REQUIRE(before->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == (mode == 2 ? 99 : 10));
+	{
+		auto rejected = domain.Begin();
+		rejected->BeginStatement();
+		if (mode) {
+			CompactionOptions compact;
+			compact.mode = mode == 1 ? CompactionMode::kRewriteRows : CompactionMode::kAutomatic;
+			REQUIRE_THROWS(rejected->StageCompaction(table, 1, 1, compact));
+		} else {
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{3, 30}});
+			REQUIRE_THROWS(rejected->Stage(table, 1, MutationKind::INSERT, input, BOTH));
+		}
+		REQUIRE_THROWS(rejected->FinishStatement());
+		rejected->Rollback();
+	}
+	const auto after = domain.CaptureSnapshot();
+	REQUIRE(after->BaseFiles(table, 1, 1)[0] == original);
+	REQUIRE(after->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 20);
+	REQUIRE_FALSE(after->Lookup(table, 1, EncodePrimaryKey(int64_t(3))));
+	REQUIRE(fs.FileExists(fs.JoinPath(root, original.relative_locator)));
+}
+
+TEST_CASE("Base policy records preserve inheritance and reject invalid values and encodings", "[rocks_base_policy]") {
+	using namespace domain_detail;
+	StorageTableInfo table {1, 1, 1, {{{1, LogicalType::BIGINT, false}}, 1, {1}}};
+	table.definition.base_storage.max_files = 0;
+	table.definition.base_storage.flush_wait_ms = 1000;
+	const auto bytes = EncodeTable(table);
+	REQUIRE(bytes.substr(0, 6) == string("YHT1\0\2", 6));
+	const auto decoded = DecodeTable(bytes);
+	REQUIRE(decoded.definition.base_storage.max_files.has_value());
+	REQUIRE(*decoded.definition.base_storage.max_files == 0);
+	REQUIRE(decoded.definition.base_storage.flush_wait_ms == 1000);
+	REQUIRE_FALSE(decoded.definition.base_storage.l0_max_bytes.has_value());
+	for (idx_t size = 0; size < bytes.size(); ++size) {
+		REQUIRE_THROWS(DecodeTable(std::string_view(bytes).substr(0, size)));
+	}
+	REQUIRE_THROWS(DecodeTable(bytes + 'x'));
+	auto unknown = bytes;
+	unknown[56] = char(0x80);
+	REQUIRE_THROWS(DecodeTable(unknown));
+	unknown = bytes;
+	unknown[5] = 1;
+	REQUIRE_THROWS(DecodeTable(unknown));
+	for (idx_t variant = 0; variant < 6; ++variant) {
+		BaseStorageOverrides invalid;
+		if (variant == 0) {
+			invalid.l0_max_bytes = 0;
+		} else if (variant == 1) {
+			invalid.flush_wait_ms = UINT64_MAX;
+		} else if (variant == 2) {
+			invalid.fragmentation_percent = 101;
+		} else if (variant == 3) {
+			invalid.l0_target_bytes = 1024;
+			invalid.l0_max_bytes = 512;
+		} else if (variant == 4) {
+			invalid.l1_max_bytes = 1;
+		} else {
+			invalid.l0_target_bytes = 1ULL << 40;
+		}
+		REQUIRE_THROWS(ResolveBaseStoragePolicy({}, invalid));
+	}
+}
 
 TEST_CASE("Storage rejects the previous catalog format before opening the native database", "[rocks_catalog_format]") {
 	DuckDB db(nullptr);
@@ -55,6 +257,9 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	}
 	SECTION("previous catalog without persistent Base references") {
 		previous = string("YHC1\0\20\0\0\0\0\0\0\0\1", 14);
+	}
+	SECTION("previous catalog without table Base policy overrides") {
+		previous = string("YHC1\0\21\0\0\0\0\0\0\0\1", 14);
 	}
 	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()) + "-" +
 	                                 std::to_string(uint8_t(previous[5])));
