@@ -1,6 +1,6 @@
 # A5.4 逐项合同审计
 
-状态：**审计进行中，尚未关闭 Task 6**。依据为[主清单 A5.4](gporca_alignment.md)、[Task 6 原始合同](gporca_alignment_a5_a6_plan.md)；以下将真实实现、已有行为证据、能力限制与未完成项分开。完整 A5/A6 仍须 Task 8–10，不能以本表或测试总数替代验收。
+状态：**Task 6 / A5.4 已按原始合同验收**。依据为[主清单 A5.4](gporca_alignment.md)、[Task 6 原始合同](gporca_alignment_a5_a6_plan.md)；以下将真实实现、已有行为证据、能力限制与未完成项分开。完整 A5/A6 仍须 Task 8–10，不能以本表或测试总数替代验收。
 
 ## 逐项对应
 
@@ -20,12 +20,13 @@
 
 当前生产 enforcer 路径为 `NativePhysicalCandidateProvider::GetEnforcers` → 固定 Sort。[旧接口退出](gporca_alignment_a5_4_enforcer_exit.md)已删除抽象函数、enum 和能力/结果结构，全部 C++/hpp 无剩余引用。纯属性匹配保留，四个旧模拟测试移除，真实内存表和分区源的 native Sort 构造、能力替换与非法请求控制通过。没有添加虚假 MATERIALIZE 能力。
 
-## 关闭前仍需完成
+## 原始合同关闭核对
 
-已完成当前集成与退出门：407 目标重建、定向 7、相邻 23、完整 CBO 621/621、0 跳过，以及原生 spool 1 项均通过；200 源码/7 运行/26 参考前后一致，见[退出结果](acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/result.json)。旧 624 与当前 621 的差异是旧模拟测试退出和真实测试替换，不是以减少范围消除失败。
+[源能力修复与当前结果](gporca_alignment_a5_4_cte_source_requirements.md)完成此前唯一未证明的 producer 备选竞争：真实 standalone 能力对照先复现零预算完整 CTE 无方案，有限原生请求备选修复后八组合、24 次同根完整执行通过。最新输出列接口一致构建通过；修正独立 COLUMN_LIFETIME 规则加入后的旧测试断言，最终完整 CBO 622/622、0 跳过。208 源码、7 运行、26 参考在最终门前后一致。
 
-剩余具体审计点：`CTEProducerRequest` 在 query 没有 SQL order 时直接返回，当前重优化只映射 SQL 排序；`SourceRequestRouting::CTE_QUERY` 将源能力要求传给 query 孩子，尚未证明同一 producer 下不同原生 source order/batch 能力及成本备选能满足 consumer/根请求。已有独立 consumer 测试检查的是固定 producer 的能力，不足以排除此流程缺口。下一步以真实原生聚合实现备选、零/正常预算检验完整搜索与固定构造，若失败按实际 RED 修复；现阶段只记录未证明项，不宣称已复现行为缺陷。
+- [x] 实际相关 current/baseline、深度/绑定/参数/发生身份：上表统计服务与普通相关 SQL 入口证据；canonical 不替代选定输入。
+- [x] producer/consumer 请求和统计、不同要求、重优化与等待/恢复：上表实际 Job、独立排序 consumer 及本次原生源能力备选；保持同一 Memo/查询预算和选定帧。
+- [x] 原生重扫/物化属性、构造、成本及内存 owner：上表参数/模式/准入/空人口及原生内部物化证据；已有 spool 实际溢写、四 reader、两 epoch 与取消后有效 pins 的后端检查保留原纪元，不冒充本次 CBO 图 spill/RSS 测量。无原生协议的 rewind/rescan/replay/mark_restore/分布式要求明确拒绝。
+- [x] 完整结果、副作用、重复执行、未知统计、资源拒绝、取消/关闭及逐切片交付：上表客户端、序列计数、未知/空人口、OOM 后同图恢复和外部中断证据，加当前完整门；切片验证后提交 push。
 
-原 Task 6 四类合同仍为关闭依据，上表已有证据继续保留；不能把这一 producer 要求传播问题转移到 Task 8/A6 来关闭本项。Task 8 原有全族/规则/入口范围（包括递归、非默认 Delim、特殊表函数与扩展）不缩减。完整产品的资源/并行/取消/配置矩阵、RSS/外存与成本留出校准继续按 A6 原门推进。
-
-本审计尚未作出 Task 6 完成结论。A5.5 已验收，不重开；A5/A6 完成仍需其余全部要求和最终整分支审查。
+Task 6 至此关闭。Task 8 原有全族/规则/入口范围（包括递归、非默认 Delim、特殊表函数与扩展）不缩减；完整产品配置、资源/并行/取消/重绑定/恢复，以及 RSS/外存和成本留出校准继续按原 A6 门执行。Task 7 / A5.5 保持已验收，A5/A6 整体仍未完成。

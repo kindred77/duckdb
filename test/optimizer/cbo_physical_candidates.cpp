@@ -1509,12 +1509,14 @@ struct WindowPartitionSourceFunction {
 		           : TablePartitionInfo::NOT_PARTITIONED;
 	}
 	static void Register(Connection &con, bool pushdown, const string &name = "",
-	                     OrderPreservationType order = OrderPreservationType::INSERTION_ORDER, bool batch = true) {
+	                     OrderPreservationType order = OrderPreservationType::INSERTION_ORDER, bool batch = true,
+	                     bool copy_bind_data = false) {
 		con.BeginTransaction();
 		TableFunction function(Identifier(name.empty() ? (pushdown ? "window_part_pp" : "window_part_np") : name), {},
 		                       Scan, Bind);
 		function.order_preservation_type = order;
 		function.projection_pushdown = pushdown;
+		function.supports_bind_data_copy = copy_bind_data;
 		function.get_partition_info = Info;
 		function.init_global = pushdown ? Init : InitAllColumns;
 		function.get_partition_data = batch ? PartitionData : nullptr;
@@ -1611,6 +1613,125 @@ TEST_CASE("Native sort enforcers replace source proofs with constructed operator
 		REQUIRE(budget.GetConsumedWork() == 0);
 	}
 	con.Rollback();
+}
+
+TEST_CASE("CTE native source requests retain a producer implementation that satisfies the consumer",
+          "[cbo][cbo_physical_candidates][cbo_a54_cte_source_requirements]") {
+	const auto quota = GENERATE(0, 200000);
+	const auto source_case = GENERATE(0, 1, 2, 3);
+	CAPTURE(quota, source_case);
+	const auto producer_order =
+	    source_case == 3 ? OrderPreservationType::INSERTION_ORDER : OrderPreservationType::FIXED_ORDER;
+	const auto order =
+	    source_case == 1 || source_case == 2 ? OrderPreservationType::FIXED_ORDER : OrderPreservationType::NO_ORDER;
+	const bool batch = source_case == 1;
+	DuckDB db(nullptr);
+	Connection con(db);
+	WindowPartitionSourceFunction::Register(con, true, "cte_source_capabilities", producer_order, true, true);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=" + std::to_string(source_case == 2 ? 1 : 2) +
+	              "; SET preserve_insertion_order=" + string(source_case == 3 ? "false" : "true") +
+	              "; CREATE TABLE cte_source_rhs(k BIGINT); INSERT INTO cte_source_rhs VALUES(0),(1),(2),(3)"));
+	const string producer_sql = "SELECT a.y k,a.z v FROM cte_source_capabilities() a "
+	                            "JOIN cte_source_rhs b ON a.y=b.k";
+	const string sql = "WITH q AS MATERIALIZED (" + producer_sql + ") SELECT k,v FROM q";
+	auto expected = con.Query("SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (0,0),(0,1),(0,2),(1,3),(1,4),(1,5),"
+	                          "(2,6),(2,7),(2,8),(3,9),(3,10),(3,11)) t(k,v)");
+	REQUIRE_NO_FAIL(*expected);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(producer_sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 0);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		const auto standalone_order = source_case == 0 ? OrderPreservationType::NO_ORDER : producer_order;
+		const bool standalone_batch = source_case != 0;
+		required.native_source_order = standalone_order;
+		required.native_source_batch_index = standalone_batch;
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		REQUIRE(result.best->properties.native_source_order == standalone_order);
+		REQUIRE(result.best->properties.native_source_batch_index == standalone_batch);
+		auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+		REQUIRE(PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()) == standalone_order);
+		REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == standalone_batch);
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	optional_ptr<PhysicalOperator> fixed;
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, quota);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		required.native_source_order = order;
+		required.native_source_batch_index = batch;
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.best);
+		REQUIRE(result.best->properties.native_source_order == order);
+		REQUIRE(result.best->properties.native_source_batch_index == batch);
+		REQUIRE(result.best->properties.order.keys.empty());
+		auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+		REQUIRE(PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()) == order);
+		REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == batch);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		REQUIRE_FALSE(owner.properties.always_require_rebind);
+		fixed = owner.physical_plan->Root();
+	}
+	con.Commit();
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == fixed.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->GetTypes() == expected->GetTypes());
+		REQUIRE(result->GetNames() == expected->GetNames());
+		REQUIRE(result->Collection().Count() == 12);
+		vector<bool> seen(12, false);
+		for (idx_t row = 0; row < 12; row++) {
+			auto value = result->Collection().GetValue(1, row).GetValue<int64_t>();
+			REQUIRE(value >= 0);
+			REQUIRE(value < 12);
+			const auto position = idx_t(value);
+			REQUIRE_FALSE(seen[position]);
+			seen[position] = true;
+			for (idx_t col = 0; col < 2; col++) {
+				REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                               expected->Collection().GetValue(col, position)));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+	REQUIRE(collections == 3);
 }
 
 TEST_CASE("Partitioned aggregate eligibility follows prepared native function metadata",

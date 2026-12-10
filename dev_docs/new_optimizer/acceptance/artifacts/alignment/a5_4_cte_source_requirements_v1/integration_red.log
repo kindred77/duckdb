@@ -1,0 +1,43 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+..............................................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native filters extract comma joins without losing source occurrences
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:2700
+    [90m2697[0m  NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+    [90m2698[0m  REQUIRE(search.Explore() == (mode == 2 ? SchedulerResult::BUDGET_EXHAUSTED : SchedulerResult::COMPLETED));
+    [90m2699[0m  if (mode) {
+  [31m>[0m [90m2700[0m      REQUIRE(search.GetCandidateRecords().empty());
+    [90m2701[0m      con.Rollback();
+    [90m2702[0m      continue;
+    [90m2703[0m  }
+false
+sql := "SELECT f.k,f.v,d.s FROM cf_fact f,cf_dim d WHERE f.k=d.k ORDER BY 1,2 NULLS LAST,3"
+mode := 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO native matcher enumerates the child alternative product
+[1/10] (10%): CBO native matcher enumerates the child alternative product took 0.118s
+[2/10] (20%): CBO native matcher bounds partial binding work took 0.136s
+[3/10] (30%): CBO native matcher bounds nesting and retains callback errors took 0.112s
+[4/10] (40%): CBO native implementation jobs remain available with exploration locally stopped took 0.093s
+[5/10] (50%): CBO native cost records work bytes and additive child costs took 0.009s
+[6/10] (60%): CBO native join cost selection changes with source cardinality took 0.140s
+[7/10] (70%): CBO native join source proofs account for build side propagation took 0.162s
+[8/10] (80%): CBO native first path executes fixed scan filter project join and sort graphs took 0.112s
+[9/10] (90%): CBO native hash recipes cover outer semi and anti join semantics took 0.602s
+[10/10] (100%): CBO native filters extract comma joins without losing source occurrences took 0.178s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native cost records work bytes and additive child costs","cpp:duckdb_tests:CBO native filters extract comma joins without losing source occurrences","cpp:duckdb_tests:CBO native first path executes fixed scan filter project join and sort graphs","cpp:duckdb_tests:CBO native hash recipes cover outer semi and anti join semantics","cpp:duckdb_tests:CBO native implementation jobs remain available with exploration locally stopped","cpp:duckdb_tests:CBO native join cost selection changes with source cardinality","cpp:duckdb_tests:CBO native join source proofs account for build side propagation","cpp:duckdb_tests:CBO native matcher bounds nesting and retains callback errors","cpp:duckdb_tests:CBO native matcher bounds partial binding work","cpp:duckdb_tests:CBO native matcher enumerates the child alternative product"'[0m
+
+.... [ 50%]
+.................................................. [100%]
+❌ ran tests: 621 passed, 1 failed, 0 skipped in 150s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native filters extract comma joins without losing source occurrences"'

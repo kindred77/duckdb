@@ -2666,7 +2666,7 @@ TEST_CASE("CBO native filters extract comma joins without losing source occurren
 		CAPTURE(sql);
 		auto expected = con.Query(sql);
 		REQUIRE_NO_FAIL(*expected);
-		for (idx_t mode = 0; mode < 3; mode++) {
+		for (idx_t mode = 0; mode < 4; mode++) {
 			CAPTURE(mode);
 			auto prepared = con.Prepare(sql);
 			REQUIRE_FALSE(prepared->HasError());
@@ -2689,15 +2689,30 @@ TEST_CASE("CBO native filters extract comma joins without losing source occurren
 			Optimizer optimizer(*binder, *con.context);
 			NativeRuleRegistry registry;
 			RegisterNativeFilterRules(registry);
+			REQUIRE(registry.GetRuleCount() == 2);
+			const RuleId filter_rule(0);
+			const RuleId columns_rule(1);
 			NativeRulePolicy policy;
-			if (mode == 1) {
+			if (mode == 1 || mode == 3) {
 				policy.disabled.insert(OptimizerType::FILTER_PUSHDOWN);
+			}
+			if (mode == 3) {
+				policy.disabled.insert(OptimizerType::COLUMN_LIFETIME);
 			}
 			SearchBudget budget(*con.context, mode == 2 ? 0 : 100000);
 			NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 			REQUIRE(search.Explore() == (mode == 2 ? SchedulerResult::BUDGET_EXHAUSTED : SchedulerResult::COMPLETED));
 			if (mode) {
-				REQUIRE(search.GetCandidateRecords().empty());
+				if (mode == 1) {
+					if (sql == queries[0]) {
+						REQUIRE_FALSE(search.GetCandidateRecords().empty());
+					}
+					for (const auto &record : search.GetCandidateRecords()) {
+						REQUIRE(record.rule == columns_rule);
+					}
+				} else {
+					REQUIRE(search.GetCandidateRecords().empty());
+				}
 				con.Rollback();
 				continue;
 			}
@@ -2705,7 +2720,7 @@ TEST_CASE("CBO native filters extract comma joins without losing source occurren
 			GroupExpressionId alternative;
 			auto target = memo.ResolveGroup(memo.GetExpressionGroup(source));
 			for (const auto &record : search.GetCandidateRecords()) {
-				if (memo.ResolveGroup(record.target) == target) {
+				if (record.rule == filter_rule && memo.ResolveGroup(record.target) == target) {
 					alternative = record.insertion.expression;
 				}
 			}

@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口与[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已完成 407 目标重建、定向 7、相邻 23 及完整 CBO 621/621 验证，0 跳过；CTE 非 SQL 排序源能力的 producer 备选传播仍待核对。后续 `c2a79e4d44c` 输出列需求改动已正常合并，验证尚未完成；621 项结果只属于旧接口退出纪元，A5/A6 继续开放。
+> [CTE 源能力与最新输出列接口集成](gporca_alignment_a5_4_cte_source_requirements.md)已验证：一致构建通过，定向 3、完整 CBO 622/622、0 跳过；Task 6 / A5.4 已按逐项审计关闭。Task 8 全族/规则/入口迁移与 Task 9–10 完整 A6 仍开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -123,7 +123,7 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 ## Task 6 — A5.4：相关输入、CTE 与重扫/物化
 
-当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已完成合并后验证与旧 enforcer 退出；CTE 非 SQL 排序源能力要求下的 producer 备选竞争尚待真实对照，Task 6 未关闭。
+Task 6 / A5.4 已按[逐项合同审计](gporca_alignment_a5_4_audit.md)关闭。[原生源能力对照与修复](gporca_alignment_a5_4_cte_source_requirements.md)补齐零预算 producer 备选；最终定向 3、完整 CBO 622/622，0 跳过。以下切片段落保留当时范围，当前状态以本行及逐项审计为准；Task 8–10 与完整 A5/A6 仍开放。
 
 下列切片段落保留各次验收范围；当前状态以最新切片及本节待办边界为准，不将历史段落的剩余项机械重做。
 
@@ -177,12 +177,12 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 [相关量词 MARK](gporca_alignment_a5_4_quantified_mark.md)已将原生 COUNT 分组状态纳入选定右侧统计定价、布局及不可溢写内存描述；接纳类型匹配的 null-safe 相关键加一个标准量词比较。16 客户端组合共 48 次正常同根执行核对空组/NULL 真值，选定 NDV 与内存边界检查通过；定向 6 项、原生 SQL 23 项、相邻 104 项及完整 CBO **624/624、0 跳过**，计数重叠。该状态仍为资源估计，成本校准和 Task 6 逐项审计继续开放。
 
-- [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
-- [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
-- [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。
-- [ ] 每个能力 slice 验证后提交/push，覆盖 matrix 必须显示实际接纳/拒绝及剩余边界。
+- [x] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
+- [x] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
+- [x] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。
+- [x] 每个能力 slice 验证后提交/push，覆盖 matrix 必须显示实际接纳/拒绝及剩余边界。
 
-[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已验证并删除无生产调用的模拟接口；当前完整 CBO 621/621、0 跳过。Task 6 下一项明确为原生 source order/batch 等非 SQL order 要求的 producer 备选对照，不重复既有固定 producer 属性或生命周期组合。
+[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已验证并删除无生产调用的模拟接口；该验收纪元完整 CBO 621/621、0 跳过。后续[源能力对照](gporca_alignment_a5_4_cte_source_requirements.md)已完成，原 Task 6 合同逐项核对关闭；下一项为 Task 8。
 
 ## Task 7 — A5.5：实际阶段策略
 

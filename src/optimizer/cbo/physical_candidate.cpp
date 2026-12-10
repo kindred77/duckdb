@@ -2955,6 +2955,7 @@ struct NativePhysicalCandidateProvider::State {
 		optional_idx first_non_insertion;
 		optional<bool> single_source;
 		optional_idx no_batch_child;
+		optional<NativePhysicalSourceCapabilities> cte_producer = nullopt;
 	};
 
 	vector<SourceRequestVariant> SourceVariants(GroupExpressionId expression,
@@ -2965,8 +2966,23 @@ struct NativePhysicalCandidateProvider::State {
 		auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 		auto routing = SourceRequestRouting::OWN;
 		switch (implementation) {
-		case NativePhysicalImplementation::MATERIALIZED_CTE:
-			return {{SourceRequestRouting::CTE_QUERY, nullopt, optional_idx(), nullopt, optional_idx()}};
+		case NativePhysicalImplementation::MATERIALIZED_CTE: {
+			vector<SourceRequestVariant> result {
+			    {SourceRequestRouting::CTE_QUERY, nullopt, optional_idx(), nullopt, optional_idx()}};
+			if (required.native_source_order || required.native_source_batch_index || required.source_batch_index ||
+			    required.preserve_source_order) {
+				for (auto order : {OrderPreservationType::NO_ORDER, OrderPreservationType::INSERTION_ORDER,
+				                   OrderPreservationType::FIXED_ORDER}) {
+					for (auto batch : {false, true}) {
+						work.Step();
+						auto variant = result[0];
+						variant.cte_producer = NativePhysicalSourceCapabilities {order, batch};
+						result.push_back(std::move(variant));
+					}
+				}
+			}
+			return result;
+		}
 		case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 				return {{routing, nullopt, optional_idx(), nullopt, optional_idx()}};
@@ -3153,7 +3169,10 @@ struct NativePhysicalCandidateProvider::State {
 							const auto &required = context_key.required;
 							auto result = child_request(index, context_key, previous);
 							auto &request = result.required;
-							if (selection.routing == SourceRequestRouting::SAMPLE_BATCH) {
+							if (selection.cte_producer && index == 0) {
+								request.native_source_order = selection.cte_producer->source_order;
+								request.native_source_batch_index = selection.cte_producer->supports_batch_index;
+							} else if (selection.routing == SourceRequestRouting::SAMPLE_BATCH) {
 								request.preserve_source_order = true;
 								request.source_batch_index = true;
 								request.native_source_batch_index = true;

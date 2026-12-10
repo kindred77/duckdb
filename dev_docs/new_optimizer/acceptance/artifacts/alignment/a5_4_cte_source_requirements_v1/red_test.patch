@@ -1,0 +1,122 @@
+--- a/test/optimizer/cbo_physical_candidates.cpp
++++ b/test/optimizer/cbo_physical_candidates.cpp
+@@ -1512 +1512,2 @@
+-	                     OrderPreservationType order = OrderPreservationType::INSERTION_ORDER, bool batch = true) {
++	                     OrderPreservationType order = OrderPreservationType::INSERTION_ORDER, bool batch = true,
++	                     bool copy_bind_data = false) {
+@@ -1517,0 +1519 @@
++		function.supports_bind_data_copy = copy_bind_data;
+@@ -1613,0 +1616,113 @@
++}
++
++TEST_CASE("CTE native source requests retain a producer implementation that satisfies the consumer",
++          "[cbo][cbo_physical_candidates][cbo_a54_cte_source_requirements]") {
++	const auto quota = GENERATE(0, 200000);
++	const auto ordered = GENERATE(false, true);
++	CAPTURE(quota, ordered);
++	DuckDB db(nullptr);
++	Connection con(db);
++	WindowPartitionSourceFunction::Register(con, true, "cte_source_capabilities", OrderPreservationType::FIXED_ORDER,
++	                                        true, true);
++	REQUIRE_NO_FAIL(
++	    con.Query("SET threads=2; SET preserve_insertion_order=true; "
++	              "CREATE TABLE cte_source_rhs(k BIGINT); INSERT INTO cte_source_rhs VALUES(0),(1),(2),(3)"));
++	const string producer_sql = "SELECT a.y k,a.z v FROM cte_source_capabilities() a "
++	                            "JOIN cte_source_rhs b ON a.y=b.k";
++	const string sql = "WITH q AS MATERIALIZED (" + producer_sql + ") SELECT k,v FROM q";
++	auto expected = con.Query("SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (0,0),(0,1),(0,2),(1,3),(1,4),(1,5),"
++	                          "(2,6),(2,7),(2,8),(3,9),(3,10),(3,11)) t(k,v)");
++	REQUIRE_NO_FAIL(*expected);
++	auto prepared = con.Prepare(sql);
++	REQUIRE_FALSE(prepared->HasError());
++	const auto order = ordered ? OrderPreservationType::FIXED_ORDER : OrderPreservationType::NO_ORDER;
++	con.BeginTransaction();
++	{
++		Parser parser(*con.context);
++		parser.ParseQuery(producer_sql);
++		Planner planner(*con.context);
++		planner.CreatePlan(std::move(parser.statements[0]));
++		Memo memo;
++		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++		SearchBudget budget(*con.context, 0);
++		NativeStatisticsProvider statistics(*con.context, memo, budget);
++		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
++		SearchEngine engine(memo, statistics, budget, provider);
++		RequiredProperties required;
++		required.columns = provider.GetOutputColumns(root, budget);
++		required.native_source_order = order;
++		required.native_source_batch_index = ordered;
++		auto result = engine.Optimize(root, required);
++		REQUIRE(result.best);
++		REQUIRE(result.best->properties.native_source_order == order);
++		REQUIRE(result.best->properties.native_source_batch_index == ordered);
++		auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
++		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
++		REQUIRE(PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()) == order);
++		REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == ordered);
++		REQUIRE(budget.GetConsumedWork() == 0);
++	}
++	optional_ptr<PhysicalOperator> fixed;
++	{
++		Parser parser(*con.context);
++		parser.ParseQuery(sql);
++		Planner planner(*con.context);
++		planner.CreatePlan(std::move(parser.statements[0]));
++		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
++		Memo memo;
++		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++		SearchBudget budget(*con.context, quota);
++		NativeStatisticsProvider statistics(*con.context, memo, budget);
++		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
++		SearchEngine engine(memo, statistics, budget, provider);
++		RequiredProperties required;
++		required.columns = provider.GetOutputColumns(root, budget);
++		required.native_source_order = order;
++		required.native_source_batch_index = ordered;
++		auto result = engine.Optimize(root, required);
++		REQUIRE(result.best);
++		REQUIRE(result.best->properties.native_source_order == order);
++		REQUIRE(result.best->properties.native_source_batch_index == ordered);
++		REQUIRE(result.best->properties.order.keys.empty());
++		auto artifact = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
++		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
++		REQUIRE(PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()) == order);
++		REQUIRE(physical->Root().AllSourcesSupportBatchIndex() == ordered);
++		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
++		owner.physical_plan = std::move(physical);
++		owner.names = planner.names;
++		owner.types = planner.types;
++		owner.properties = planner.properties;
++		REQUIRE_FALSE(owner.properties.always_require_rebind);
++		fixed = owner.physical_plan->Root();
++	}
++	con.Commit();
++	idx_t collections = 0;
++	auto &config = ClientConfig::GetConfig(*con.context);
++	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
++		collections++;
++		REQUIRE(&data.physical_plan->Root() == fixed.get());
++		return PhysicalResultCollector::GetResultCollector(context, data);
++	};
++	for (idx_t repeat = 0; repeat < 3; repeat++) {
++		auto result = prepared->Execute();
++		REQUIRE_NO_FAIL(*result);
++		REQUIRE(result->GetTypes() == expected->GetTypes());
++		REQUIRE(result->GetNames() == expected->GetNames());
++		REQUIRE(result->Collection().Count() == 12);
++		vector<bool> seen(12, false);
++		for (idx_t row = 0; row < 12; row++) {
++			auto value = result->Collection().GetValue(1, row).GetValue<int64_t>();
++			REQUIRE(value >= 0);
++			REQUIRE(value < 12);
++			const auto position = idx_t(value);
++			REQUIRE_FALSE(seen[position]);
++			seen[position] = true;
++			for (idx_t col = 0; col < 2; col++) {
++				REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
++				                               expected->Collection().GetValue(col, position)));
++			}
++		}
++	}
++	config.get_result_collector = nullptr;
++	REQUIRE(collections == 3);
