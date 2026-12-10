@@ -3,7 +3,7 @@
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "../storage/host_native_resources.hpp"
-#include "../storage/base_policy_options.hpp"
+#include "../storage/node_base_policy.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
@@ -128,15 +128,6 @@ StorageTableDefinition Definition(CreateTableInfo &info, StorageReservation &scr
 	return result;
 }
 
-const domain_detail::BasePolicyOption &BaseOption(const string &name) {
-	for (const auto &option : domain_detail::BASE_POLICY_OPTIONS) {
-		if (StringUtil::CIEquals(name, option.name)) {
-			return option;
-		}
-	}
-	throw InvalidInputException("Unknown Rocks Base option \"%s\"", name);
-}
-
 BaseStorageOverrides BindBaseOptions(ClientContext &context,
                                      const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,
                                      BaseStorageOverrides overrides = {}) {
@@ -146,7 +137,7 @@ BaseStorageOverrides BindBaseOptions(ClientContext &context,
 	auto binder = Binder::CreateBinder(context);
 	ConstantBinder constants(*binder, context, "Rocks Base option");
 	for (const auto &entry : options) {
-		const auto &option = BaseOption(entry.first);
+		const auto &option = domain_detail::FindBasePolicyOption(entry.first);
 		auto expression = entry.second->Copy();
 		auto bound = constants.Bind(expression);
 		const auto value = ExpressionExecutor::EvaluateScalar(context, *bound);
@@ -501,7 +492,7 @@ void RocksSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 		overrides = BindBaseOptions(context, table_info.Cast<SetTableOptionsInfo>().table_options, overrides);
 	} else {
 		for (const auto &option : table_info.Cast<ResetTableOptionsInfo>().table_options) {
-			overrides.*BaseOption(option.GetIdentifierName()).override = std::nullopt;
+			overrides.*domain_detail::FindBasePolicyOption(option.GetIdentifierName()).override = std::nullopt;
 		}
 	}
 	native.SetReadWrite();
@@ -589,6 +580,8 @@ shared_ptr<StorageExtension> CreateRocksStorageExtension() {
 		auto &fs = FileSystem::GetFileSystem(*context.db);
 		StorageOptions storage_options;
 		storage_options.read_only = options.access_mode == AccessMode::READ_ONLY;
+		auto &config = DBConfig::GetConfig(*context.db);
+		storage_options.base_storage_source = [&config] { return domain_detail::ReadNodeBasePolicy(config); };
 		NativeDeltaOptions native_options;
 		native_options.native_resources =
 		    static_cast<RocksStorageInfo &>(*storage_info).Native(BufferManager::GetBufferManager(*context.db));

@@ -741,7 +741,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 		}
 		AppendSynopsis(transaction, table, tablet, row_group, base);
 		auto options = domain.BaseOptions(policy.page_max_bytes);
-		const auto files = ResolveBaseStoragePolicy(domain.options.base_storage, table.definition.base_storage);
+		const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
 		options.max_file_bytes = MinValue<idx_t>(
 		    options.max_file_bytes, transaction.compaction_options ? files.l1_max_bytes : files.l0_max_bytes);
 		Require(transaction.private_base_bytes < domain.options.max_private_base_bytes,
@@ -1603,7 +1603,6 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	}
 	CheckBaseCoverage(original, table.definition, columns, 0, original.row_count, bases);
 	for (const auto &base : bases) {
-		input(base.reference.file_size);
 		input(base.reference.relative_locator.size());
 		bound(base.reference.relative_locator.size(), 32);
 		vector<BaseColumnSpec> projection;
@@ -1612,6 +1611,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		}
 		BaseSegmentReader reader(domain.fs, domain.manager, domain.root, base.reference, base.scope,
 		                         std::move(projection), domain.BaseOptions(policy.page_max_bytes));
+		input(reader.EncodedScopeBytes());
 		for (auto id : base.columns) {
 			CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
 		}
@@ -1683,7 +1683,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		auto options = domain.BaseOptions(policy.page_max_bytes);
 		options.max_file_bytes = MinValue<idx_t>(
 		    options.max_file_bytes,
-		    ResolveBaseStoragePolicy(domain.options.base_storage, table.definition.base_storage).l1_max_bytes);
+		    ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage).l1_max_bytes);
 		Require(transaction.private_base_bytes < domain.options.max_private_base_bytes &&
 		            transaction.private_base_bytes < compact.max_write_batch_bytes,
 		        "Compaction Base output budget exhausted");

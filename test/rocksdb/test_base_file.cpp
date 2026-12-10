@@ -13,6 +13,58 @@
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 
+TEST_CASE("Base scope input footprints exclude other groups and projections without reading payloads",
+          "[rocks_base_scope_input]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-scope-input");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.page_rows = 2;
+	options.compress_pages = false;
+	const vector<BaseColumnSpec> columns {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}};
+	auto fill = [&](DataChunk &input, idx_t rows, int64_t start) {
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, rows);
+		auto first = FlatVector::Writer<int64_t>(input.data[0], rows);
+		auto second = FlatVector::Writer<int64_t>(input.data[1], rows);
+		for (idx_t row = 0; row < rows; ++row) {
+			first.WriteValue(start + int64_t(row));
+			second.WriteValue(start * 10 + int64_t(row));
+		}
+	};
+	DataChunk first, second;
+	fill(first, 4, 10);
+	fill(second, 16, 20);
+	BaseSegmentWriter writer(fs, manager, root, {1, 1, 1, 1, 1}, columns, options);
+	writer.Append(first);
+	writer.StartRowGroup(2, columns);
+	writer.Append(second);
+	auto prepared = writer.Finish();
+	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {1, 4}, columns, options);
+	const auto footprint = reader.EncodedScopeBytes();
+	REQUIRE(footprint < prepared.Reference().file_size);
+	REQUIRE(reader.Metrics().payload_bytes == 0);
+	BaseSegmentReader shared(reader.Metadata(), {1, 4}, columns);
+	REQUIRE(shared.EncodedScopeBytes() == footprint);
+	REQUIRE(shared.Metrics().metadata_bytes < reader.Metrics().metadata_bytes);
+	REQUIRE(shared.Metrics().payload_bytes == 0);
+	BaseSegmentReader projected(reader.Metadata(), {1, 4}, {{2, LogicalType::BIGINT}});
+	REQUIRE(projected.EncodedScopeBytes() < footprint);
+	BaseSegmentReader other(reader.Metadata(), {2, 16}, columns);
+	REQUIRE(other.EncodedScopeBytes() > footprint);
+	DataChunk data;
+	reader.ReadRange(0, 4, data);
+	REQUIRE(footprint == reader.Metrics().metadata_bytes + reader.Metrics().payload_bytes);
+	REQUIRE(reader.EncodedScopeBytes() == footprint);
+	REQUIRE(data.GetValue(1, 3).GetValue<int64_t>() == 103);
+	BaseSegmentWriter single(fs, manager, root, {1, 1, 2, 1, 1}, columns, options);
+	single.Append(first);
+	auto single_file = single.Finish();
+	BaseSegmentReader full(fs, manager, root, single_file.Reference(), {1, 4}, columns, options);
+	REQUIRE(full.EncodedScopeBytes() == single_file.Reference().file_size);
+}
+
 TEST_CASE("Base logical page lengths normalize physical pagination without decoding", "[rocks_base_directory_proof]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);

@@ -1,0 +1,174 @@
+{
+  "date": "2026-12-11",
+  "status": "T5 selected RG cold input footprint Windows slice; large RG streaming and full P0/P1 incomplete",
+  "base_head": "a6b913eea26e0e7687525c3e2bbf81ef7a59d8b2",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "2592adcd25b96139347d1a178dcd01554369d5f079dde07652a824e7135b9884",
+    "extension/rocksdb/io/base_file.cpp": "7f152a7fe0da42767e5d13cace52d2d940a8c8dc4d06d356566985bd2a68a999",
+    "extension/rocksdb/storage/storage_data.cpp": "a73a3315de8c2bd483ec2442da1a5038cd77f1b34746d83c74e7bfe7c5a5a2f0",
+    "test/rocksdb/test_base_file.cpp": "b237136b0a8dcb38bcd2e10887012e0e01b9d49bf576cc1a2fa30b80f6049996",
+    "test/rocksdb/test_delta_transaction.cpp": "1ebe722dae6dd90bde28c0f6c72b6f29c3edf9afc11cad11c8cdd1c516ec268c"
+  },
+  "builds": {
+    "base-t5-scope-input-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 22.66927590011619
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    },
+    "base-t5-scope-input-green-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 71.91005319985561
+      },
+      "log_sha256": "36f73556862ed8e7b9a0dcc30b37b17f71a33bc823ef46882e40fdc4f9cc8e20"
+    }
+  },
+  "runs": {
+    "base-t5-scope-input-red": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_shared_base_retirement]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "9a2e1d4116c7b6e63d3201e4487b542eb0ccc477d843752f1320c9b78fd1a629"
+    },
+    "base-t5-scope-input-green": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_scope_input] [rocks_shared_base_retirement] [rocks_compaction]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "a089fbcad5f930a7ce8b24989ddf96e5cf021882cd2441640c6175b5af253767"
+    },
+    "base-t5-scope-input-green-selected": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_scope_input]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_compaction]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "e273942f20b9192b97e373143ac28d98147bc6336855ac59be067ced5616fba9"
+    },
+    "base-t5-scope-input-final": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_scope_input]",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_directory_proof]",
+          "[rocks_base_admission]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_codec]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_reclamation]",
+          "[rocks_wal_fault]",
+          "[rocks_snapshot]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/rowgroups.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "3217674223bb6f5e469709a943ef0b65cf832b153062aed46a34dbc53039438e"
+    }
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "c996a76ef784b88ea34ba24bb2ca5655de40e46ac34df7b1e8cffcef70ba3ab9",
+      "size": 49011712
+    },
+    "src/duckdb.dll": {
+      "sha256": "e0e1f0dccca1ab64661cd15c56df4821d1d8b2d7881413651d597b597e8c6cd8",
+      "size": 48403968
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "c17d6ecb7c49df9062734d67c3ae4652485fe0ac9a63c73800373ed3f4e9de32",
+      "size": 45164566
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "cdd5a9878215537decd9817147992b85907c31c822fd0bfc873f172dfaf9d468",
+      "size": 59582486
+    },
+    "test/extension/yihudb_program_tests.duckdb_extension": {
+      "sha256": "649eb20ae65bf6ad0fbb647716d3040fe2a293fc30da6595791432187ce87a03",
+      "size": 49538070
+    },
+    "program/dbclient/dbclient.exe": {
+      "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "size": 907264
+    },
+    "program/dbserver/dbserver.exe": {
+      "sha256": "74319842f52dc9aa4add931f1e2786a213e1f199250b1f69c4a6fadb5b984530",
+      "size": 48492544
+    }
+  },
+  "interpretation": [
+    "Real RED: a single selected RG in a shared file was charged for the whole file and rejected by the original input budget.",
+    "Fix counts authenticated root plus selected RG/projection directories and encoded pages without reading payloads. Shared metadata reuse does not reduce cold footprint. Single RG all-column file footprint equals file size.",
+    "Original input, workspace and metadata budgets unchanged. No schema, RG/ordinal, transaction, file format or resource-authority changes.",
+    "First green invocation concatenated tags into one pattern; no tests selected, excluded from product pass/failure counts.",
+    "Final predefined adjacent run: 46 passed, 0 skipped, 9s. Separate from 6-test controls; not summed. No scale, sanitizer, Linux or distributed validation."
+  ]
+}

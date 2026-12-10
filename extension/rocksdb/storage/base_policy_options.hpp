@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/rocksdb/storage_domain.hpp"
+#include "duckdb/common/string_util.hpp"
 #include <array>
 
 namespace duckdb {
@@ -28,6 +29,15 @@ static constexpr std::array<BasePolicyOption, 10> BASE_POLICY_OPTIONS {{
      &BaseStorageOverrides::fragmentation_min_bytes},
     {"base_max_files", &BaseStoragePolicy::max_files, &BaseStorageOverrides::max_files},
 }};
+
+inline const BasePolicyOption &FindBasePolicyOption(const string &name) {
+	for (const auto &option : BASE_POLICY_OPTIONS) {
+		if (StringUtil::CIEquals(name, option.name)) {
+			return option;
+		}
+	}
+	throw InvalidInputException("Unknown Rocks Base option \"%s\"", name);
+}
 
 } // namespace domain_detail
 } // namespace rocks_storage
