@@ -828,7 +828,8 @@ TabletStats StorageSnapshot::GetStats(
 				                         page.row_count, page.page_bytes});
 			}
 		}
-		if (!incomplete && limits.collect_delta_layout && compact == overlay.compactions.end()) {
+		if (!incomplete && limits.collect_delta_layout &&
+		    (compact == overlay.compactions.end() || compact->second.base_only)) {
 			const auto delta_bounds = DeltaGroupRange(domain.catalog, table_id, tablet, id);
 			rocksdb::Slice delta_lower(delta_bounds.lower), delta_upper(delta_bounds.upper);
 			auto delta_reads = core.Reads();
@@ -2102,6 +2103,18 @@ CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tabl
 	auto &core = *state->core;
 	try {
 		return StageCompactionData(core, table, tablet, row_group, options);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
+BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet, RowGroupId row_group,
+                                                  const CompactionOptions &options) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		return StageBaseFlushData(core, table, tablet, row_group, options);
 	} catch (...) {
 		core.invalid = true;
 		throw;

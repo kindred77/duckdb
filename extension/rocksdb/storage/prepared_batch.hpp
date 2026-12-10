@@ -315,7 +315,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		const auto table = std::get<0>(entry.first);
 		const auto tablet = std::get<1>(entry.first);
 		const auto group = std::get<2>(entry.first);
-		batch.DeleteRangeRecords(DeltaGroupRange(domain.catalog, table, tablet, group));
+		if (!entry.second.base_only) {
+			batch.DeleteRangeRecords(DeltaGroupRange(domain.catalog, table, tablet, group));
+		}
 		if (entry.second.retired) {
 			batch.DeleteRangeRecords(SynopsisGroupRange(domain.catalog, table, tablet, group));
 			batch.DeleteRecord(RowGroupKey(domain.catalog, table, tablet, group));

@@ -884,6 +884,7 @@ struct MetadataChanges {
 	struct Compaction {
 		StorageRowGroupInfo group;
 		bool retired = false;
+		bool base_only = false;
 	};
 	bool schema_changed = false;
 	std::map<TableId, std::optional<StorageTableInfo>> tables;
@@ -1114,7 +1115,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               bool physical = false, std::optional<std::span<const uint32_t>> selection = std::nullopt,
               const std::function<void(idx_t, idx_t)> &charge_delta = {}, bool selection_visible = false,
               bool page_admitted = false, optional_ptr<ReadDataCache> cache = nullptr,
-              optional_ptr<ScanReadMetrics> scan_metrics = nullptr);
+              optional_ptr<ScanReadMetrics> scan_metrics = nullptr, bool base_only = false);
 idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
                               std::span<const uint32_t> columns, bool include_targets);
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
@@ -1125,6 +1126,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
                        const ReadRequestOptions &options, ColumnLookupResult &result, Reservation &retained);
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
                                     const CompactionOptions &options);
+BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
+                                  const CompactionOptions &options);
 
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
                                     TabletId tablet, const StorageRowGroupInfo &group, Reservation &retained,

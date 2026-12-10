@@ -173,6 +173,26 @@ TEST_CASE("Pending prepared buffer growth obeys the host memory budget before na
 	batch.Freeze();
 }
 
+TEST_CASE("Pending payload quotas still obey the original native write expansion ceiling",
+          "[rocks_pending_native_capacity]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	DomainCore core(fs, manager, TestCreatePath("pending-native-capacity"), 1, StorageOptions {}, NativeDeltaOptions {});
+	Reservation buffer(manager, 0), metadata(manager, 0);
+	PreparedWriteBatch batch(buffer, metadata, 0, 16ULL << 20, 256ULL << 20);
+	batch.PutRecord("metadata", "valid");
+	batch.PutPayloadRecord("payload", string(8ULL << 20, 'x'));
+	batch.Freeze();
+	const auto attempts = core.write_attempts;
+	REQUIRE_THROWS_MATCHES(core.Write(batch), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("write capacity exceeded")));
+	REQUIRE(core.write_attempts == attempts);
+	REQUIRE_FALSE(core.recovery);
+	REQUIRE(core.native_resources->stats().write_headroom_in_use_bytes == 0);
+}
+
 TEST_CASE("External Base IO retains the original shared foreground byte limiter", "[rocks_native_base_io]") {
 	using namespace domain_detail;
 	DuckDB db(nullptr);

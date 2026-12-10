@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 原始Base落地Native API：StageBaseFlush作为原维护事务中的单RG操作，只复制Base层完整原页，不吸收Delta/bitmap或改PK；维护私有视图和stats仍消费原更新/删除。输出按原page set边界追加，manifest可以用整RG文件范围覆盖多个完整原页，逐原页验证目录/长度/新覆盖关系，不能覆盖半个原页或改变行位置。完整同步后按原提交批切换并退役pending范围，同时封口RG/清active槽；原并发fence、UNKNOWN、旧快照与回收证明保持。该标记是事务内状态，不新增持久格式版本；后台调度、多RG装文件及生产INSERT仍待完成。
+
 2026-12-11 待落地来源读取/维护格式切片：当前内部 catalog 标记 v19、RG manifest YHM1 v5。每项在原长度前增加 source kind（0 外置文件、1 待落地载荷）；外置引用编码保持，待落地描述 YHP1 v1 含 catalog/table/object/schema 及列 ID/物理列序/原 page ordinal/完整页字节目录。单项来源互斥，不把待落地数据伪装成 BaseFileRef，不占文件 pin/F 引用；原 RG/ordinal/发布顺序不变。PENDING_BASE namespace（10）沿原 catalog/table/tablet，再接 group/object/column；载荷复用原 64 字节列页封装和 Native 列页 codec，读持有原 Rocks snapshot，吸收/DROP 随同原提交批删除当前来源范围，旧快照由原 MVCC 保留历史值。BaseFiles 只返回实际外置文件。未知/旧内部目录拒绝且保持原文件；当前先接通真实读取/维护消费者，普通 INSERT 分流与后台聚合仍在实施，不能据此声称持久攒批已启用。
 
 2026-12-11 T1 节点配置入口：`SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':268435456, 'base_l0_max_bytes':536870912}` 复用 Native ExtensionOption/GlobalUserSettings；普通 SET/RESET 默认 GLOBAL，SESSION 不支持。类型为 MAP(VARCHAR, UBIGINT)，沿用 Native 设置类型转换；键复用下方同一 10 项注册表、大小写不敏感，未知键、大小写重复、NULL、非法值/组合整组拒绝。每次 SET 替换整个 map，未指定项恢复已确认默认值；RESET GLOBAL 恢复空覆盖。这是节点运行时设置，不写入表/tablet 或另建持久节点配置库，表级覆盖仍持久在 YHT1 v2。
