@@ -494,6 +494,99 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 
 } // namespace
 
+struct PendingBaseCursor::State {
+	State(const StorageSnapshot &view, const ReadRequestOptions &options)
+	    : snapshot(view.state), stop_token(options.stop_token) {
+		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot->core->domain->read_workspace,
+		                                                        options.max_workspace_bytes, stop_token);
+		control = ReserveCursor(workspace, 65536);
+		bounds = CatalogDomainRange(KeyDomain::PENDING_BASE, snapshot->core->domain->catalog);
+		lower = bounds.lower;
+		upper = bounds.upper;
+		auto reads = snapshot->core->Reads();
+		reads.fill_cache = false;
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		iterator = snapshot->core->domain->NewIterator(reads);
+		iterator->SeekToFirst();
+		CheckRead(iterator->status());
+	}
+	void Close() {
+		iterator.reset();
+		snapshot.reset();
+		lower = {};
+		upper = {};
+		bounds = {};
+		control.reset();
+		workspace.reset();
+		done = true;
+	}
+	std::shared_ptr<migration::WorkspaceLimit> workspace;
+	CursorCharge control;
+	shared_ptr<StorageSnapshot::State> snapshot;
+	KeyRange bounds;
+	rocksdb::Slice lower, upper;
+	std::unique_ptr<rocksdb::Iterator> iterator;
+	std::stop_token stop_token;
+	std::exception_ptr failure;
+	bool done = false;
+};
+
+PendingBaseCursor::PendingBaseCursor(unique_ptr<State> state) : state(std::move(state)) {
+}
+PendingBaseCursor::~PendingBaseCursor() = default;
+std::optional<PendingBaseCandidate> PendingBaseCursor::Next() {
+	auto &s = *state;
+	if (s.failure) {
+		std::rethrow_exception(s.failure);
+	}
+	if (s.done) {
+		return std::nullopt;
+	}
+	try {
+		if (s.stop_token.stop_requested()) {
+			throw InterruptException("Pending Base discovery cancelled");
+		}
+		if (!s.iterator->Valid()) {
+			CheckRead(s.iterator->status());
+			s.Close();
+			return std::nullopt;
+		}
+		const auto key = s.iterator->key().ToStringView();
+		Require(key.size() == STORAGE_NAMESPACE_BYTES + 20, "Invalid pending Base key length");
+		const auto name = DecodeNamespace(key.substr(0, STORAGE_NAMESPACE_BYTES));
+		Reader fields(key.substr(STORAGE_NAMESPACE_BYTES));
+		const auto group = fields.Get(8), object = fields.Get(8);
+		const auto column = uint32_t(fields.Get(4));
+		fields.End();
+		Require(name.domain == KeyDomain::PENDING_BASE && name.catalog_id == s.snapshot->core->domain->catalog &&
+		            key == PendingBaseKey(name.catalog_id, name.table_id, name.tablet_id, group, object, column),
+		        "Invalid pending Base key identity");
+		const PendingBaseCandidate result {name.table_id, name.tablet_id, group};
+		// Skip every page set and column of this RG without accessing their values.
+		s.iterator->Seek(Key(KeyDomain::PENDING_BASE, name.catalog_id, name.table_id, name.tablet_id) +
+		                 Number(group + 1));
+		CheckRead(s.iterator->status());
+		if (!s.iterator->Valid()) {
+			s.Close();
+		}
+		return result;
+	} catch (...) {
+		s.failure = std::current_exception();
+		s.Close();
+		throw;
+	}
+}
+unique_ptr<PendingBaseCursor> StorageSnapshot::OpenPendingBaseScan(const ReadRequestOptions &options) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Pending Base discovery cancelled");
+	}
+	Require(!state->overlay, "Pending Base discovery requires a committed snapshot");
+	Require(options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX),
+	        "Invalid pending Base discovery workspace");
+	return unique_ptr<PendingBaseCursor>(new PendingBaseCursor(make_uniq<PendingBaseCursor::State>(*this, options)));
+}
+
 std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
 StorageSnapshot::CreateReadWorkspace(const ReadRequestOptions &options) const {
 	Require(options.max_workspace_bytes != 0, "Invalid shared read workspace limit");

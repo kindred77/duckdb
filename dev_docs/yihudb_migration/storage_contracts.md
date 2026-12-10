@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 T4待落地候选发现前置切片通过：复用PENDING_BASE目录、原Native snapshot/治理iterator和WorkspaceLimit，不取应用载荷值、不遍历整表RG目录；每次返回原table/tablet/RG身份后Seek跳过同RG全部page set/列，状态及64 KiB控制租约不随RG数增长。旧快照跨落地/DROP保持；当前DROP仍原子DeleteRange删除pending；私有overlay拒绝，候选不代替当前manifest/页/发布验证。EOF/取消/错误释放租约，失败重复调用仍失败。实际公共头host/扩展/program闭包构建成功，相邻40项通过、0跳过、12秒；32RG在原1 KiB snapshot元数据额度下流式遍历，domain handle销毁后cursor持有Native生命周期。见[证据](acceptance/storage_pending_discovery_checkpoint.json)。后台时间/压力触发、实际执行与关闭恢复消费者仍待T4继续，不能据此宣称后台已启用；其余T5—T8/P0/P1保持活跃。
+
 2026-12-11 P0共享事务并发写绑定顺序已修复：在原生pre_bind入口取得原Rocks写lease后再冻结scan/catalog/统计事实，执行阶段才BeginStatement；PREPARE/EXPLAIN/绑定失败只释放规划permit，沿用Native失效策略。预备写EXECUTE通过原回调请求Native重新绑定，不运行时替换来源。普通/预备UPDATE、DELETE、INSERT SELECT、CTE、scalar subquery和冲突MERGE、空表新行与CBO空表预备输入、取消/嵌套拒绝/共享旧读视图均通过。正常合入远端d470679b443并重建实际依赖闭包，最终预定存储领域285项通过、0跳过、74秒，消除上一轮唯一失败；见[证据](acceptance/storage_shared_write_admission_checkpoint.json)。没有改变tablet/RG/ordinal、PK/Delta/bitmap、事务或资源权威；临时Native iterator扩展已撤销。T3生产持久攒批/大小批分流已有Windows功能证据，下一优先T4后台时间/压力/关闭恢复落地与T5维护预算适配，再推进T6—T8；RG新默认尚未启用，P0/P1目标持续。
 
 2026-12-11 T3 生产 INSERT 分流已接通：同语句同 tablet 原列页累计不足128 MiB在原Rocks原子域持久pending，达到阈值复用T4完整RG/多RG文件生成；超过原private256 MiB暂存容量前有界生成私有文件，单个原批自身达到128 MiB沿原writer直接生成新RG并封口。RG/ordinal/PK/Delta/bitmap不变，来源替换与退役同批发布，失败无前缀提交；普通metadata16 MiB及组合private256 MiB未扩大。定向19项通过，最终存储领域284项为283通过/1失败/0跳过、74秒；唯一失败为旧producer基线已复现的共享事务并发UPDATE11而非12，保持P0活跃，不能宣称全绿。见[证据](acceptance/storage_pending_insert_checkpoint.json)。下一切片先修原写gate准入与冻结规划视图顺序；后台触发/背压、维护预算与新RG默认等T4—T8继续，P0/P1未完成。以下“未启动生产INSERT”仅为历史前置阶段。

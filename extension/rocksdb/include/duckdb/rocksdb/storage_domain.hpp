@@ -271,6 +271,25 @@ struct BaseFlushStats {
 	uint64_t preview_rows = 0;
 };
 
+struct PendingBaseCandidate {
+	TableId table_id;
+	TabletId tablet_id;
+	RowGroupId row_group_id;
+};
+
+class PendingBaseCursor {
+public:
+	~PendingBaseCursor();
+	// Candidates need current table/manifest validation before maintenance publication.
+	std::optional<PendingBaseCandidate> Next();
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	explicit PendingBaseCursor(unique_ptr<State> state);
+	unique_ptr<State> state;
+};
+
 class StorageSnapshot {
 public:
 	explicit StorageSnapshot(StorageDomain &domain);
@@ -278,6 +297,7 @@ public:
 	~StorageSnapshot();
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
+	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(const ReadRequestOptions &options = {}) const;
 	StorageTableInfo Table(TableId table) const;
 	TabletMetadata TabletHead(TableId table, TabletId tablet) const;
 	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
@@ -308,6 +328,7 @@ private:
 	friend class StorageTransaction;
 	friend class StorageDomain;
 	friend class ColumnScanCursor;
+	friend class PendingBaseCursor;
 	struct State;
 	shared_ptr<State> state;
 };
