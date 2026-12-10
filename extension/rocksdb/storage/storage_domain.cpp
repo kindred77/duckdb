@@ -194,7 +194,7 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 	for (const auto &entry : core.finished.row_groups) {
 		charge(entry.second.pages.size() * sizeof(StoragePageEntry) * 2);
 	}
-	charge(core.finished.tablet_policies.size() * 256);
+	charge(core.finished.tablet_heads.size() * 256);
 	for (const auto &entry : core.finished.catalog) {
 		charge(256 + (entry.second ? entry.second->size() : 0));
 	}
@@ -227,6 +227,13 @@ StorageSnapshot::StorageSnapshot(StorageTransaction &transaction) : state(make_s
 	state->overlay_metadata = make_uniq<Reservation>(core.snapshot->domain->manager, bytes);
 	state->overlay_owner = core.reservation;
 	state->overlay = make_uniq<MetadataChanges>(core.finished);
+}
+TabletMetadata StorageSnapshot::TabletHead(TableId table, TabletId tablet) const {
+	const auto schema = Table(table);
+	Require(std::find(schema.definition.tablets.begin(), schema.definition.tablets.end(), tablet) !=
+	            schema.definition.tablets.end(),
+	        "Unknown storage tablet");
+	return ReadTabletHead(*state->core, state->overlay.get(), table, tablet);
 }
 StorageSnapshot::~StorageSnapshot() = default;
 std::optional<ObjectId> StorageSnapshot::CatalogName(ObjectId parent, const Identifier &name) const {
@@ -1375,17 +1382,14 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 		core.pending.tables.emplace(id, std::move(table));
 		core.pending.schema_changed = true;
 		for (auto tablet : definition.tablets) {
-			core.pending.tablet_policies.emplace(
-			    std::make_pair(id, tablet),
-			    TabletStoragePolicy {uint32_t(core.snapshot->domain->options.rowgroup_max_rows),
-			                         core.snapshot->domain->options.rowgroup_max_bytes,
-			                         core.snapshot->domain->options.base.max_page_bytes,
-			                         core.snapshot->domain->options.bitmap_merge_max_operands,
-			                         core.snapshot->domain->options.bitmap_merge_max_bytes,
-			                         core.snapshot->domain->options.delta_rows_per_range});
-			core.pending.row_groups.emplace(
-			    RowGroupCoordinate {id, tablet, 1},
-			    StorageRowGroupInfo {1, 0, core.snapshot->domain->options.delta_rows_per_range});
+			TabletMetadata head;
+			head.group_max_rows = uint32_t(core.snapshot->domain->options.rowgroup_max_rows);
+			head.group_max_bytes = core.snapshot->domain->options.rowgroup_max_bytes;
+			head.page_max_bytes = core.snapshot->domain->options.base.max_page_bytes;
+			head.bitmap_merge_max_operands = core.snapshot->domain->options.bitmap_merge_max_operands;
+			head.bitmap_merge_max_bytes = core.snapshot->domain->options.bitmap_merge_max_bytes;
+			head.delta_page_rows = core.snapshot->domain->options.delta_rows_per_range;
+			core.pending.tablet_heads.emplace(std::make_pair(id, tablet), head);
 		}
 		return id;
 	} catch (...) {
@@ -1439,6 +1443,11 @@ void StorageTransaction::FinishStatement() {
 	auto &core = *state->core;
 	core.CheckStatement();
 	try {
+		for (const auto &tablet : core.pending.tablet_publications) {
+			auto &head = core.pending.tablet_heads.at(tablet);
+			Require(head.publication_revision != UINT64_MAX, "Tablet publication revision capacity exceeded");
+			++head.publication_revision;
+		}
 		core.finished.Merge(core.pending);
 		core.statement = false;
 	} catch (...) {

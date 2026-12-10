@@ -185,10 +185,10 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		    RowGroupKey(domain.catalog, std::get<0>(entry.first), std::get<1>(entry.first), std::get<2>(entry.first)),
 		    EncodeRowGroup(entry.second));
 	}
-	for (const auto &entry : core.finished.tablet_policies) {
+	for (const auto &entry : core.finished.tablet_heads) {
 		if (!core.IsDropped(entry.first.first)) {
 			batch.PutRecord(Key(KeyDomain::TABLET_METADATA, domain.catalog, entry.first.first, entry.first.second),
-			                EncodeTabletPolicy(entry.second));
+			                EncodeTabletMetadata(entry.second));
 		}
 	}
 	for (const auto &entry : core.finished.catalog) {
@@ -236,7 +236,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			Require(decoded.ok(), "Invalid persisted bitmap merge debt");
 			debt = decoded.value();
 		}
-		const auto policy = core.Policy(table, tablet);
+		const auto policy = core.Head(table, tablet);
 		auto next = debt;
 		auto operand_usage =
 		    InspectPositionSet(std::string_view(encoded.data() + 16, encoded.size() - 16), uint32_t(group.row_count));

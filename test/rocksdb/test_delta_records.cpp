@@ -317,3 +317,68 @@ TEST_CASE("Original column-page envelope supports bounded synopsis extrema and e
 	text[36] = 0;
 	REQUIRE_THROWS(ReadOriginalColumnPage(text, 7, 3, 0, 3, 1024));
 }
+
+namespace {
+void CheckOriginalDeltaEnvelope(const DeltaKey &key, std::string_view encoded) {
+	const auto envelope = InspectColumnDeltaEnvelope(key, encoded, {8, 10, 1}, 2);
+	REQUIRE(envelope.end_row == 10);
+	REQUIRE(envelope.positions == encoded.substr(32, 18));
+	REQUIRE(envelope.values == encoded.substr(50));
+	REQUIRE(envelope.positions.data() == encoded.data() + 32);
+	REQUIRE(envelope.values.data() == encoded.data() + 50);
+	for (auto offset : {idx_t(0), idx_t(4), idx_t(8), idx_t(12), idx_t(16), idx_t(28)}) {
+		auto corrupt = std::string(encoded);
+		corrupt[offset] ^= 1;
+		REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, corrupt, {8, 10, 1}, 2));
+	}
+	REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, encoded.substr(0, 31), {8, 10, 1}, 2));
+	REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, encoded.substr(0, encoded.size() - 1), {8, 10, 1}, 2));
+	REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, encoded, {8, 8, 1}, 2));
+	REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, encoded, {0, 10, 1}, 2));
+	REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, encoded, {8, 10, 1}, 1));
+	REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, encoded, {8, 10, 2}, 3));
+	for (auto invalid :
+	     {DeltaKey {{KeyDomain::DELTA, 1, 2, 3}, 0, 1, 1}, DeltaKey {{KeyDomain::DELTA, 1, 2, 3}, UINT32_MAX, 1, 1},
+	      DeltaKey {{KeyDomain::DELTA, 1, 2, 3}, 1, 0, 1}, DeltaKey {{KeyDomain::DELTA, 1, 2, 3}, 1, 1, UINT32_MAX}}) {
+		REQUIRE_THROWS(InspectColumnDeltaEnvelope(invalid, encoded, {8, 10, 1}, 2));
+	}
+	for (auto offset : {idx_t(20), idx_t(24)}) {
+		auto corrupt = std::string(encoded);
+		std::memset(corrupt.data() + offset, 0, 4);
+		REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, corrupt, {8, 10, 1}, 2));
+		std::memset(corrupt.data() + offset, 0xff, 4);
+		REQUIRE_THROWS(InspectColumnDeltaEnvelope(key, corrupt, {8, 10, 1}, 2));
+	}
+	// Cost metadata validates the envelope, not cell/bitmap semantics.
+	for (auto offset : {idx_t(32), idx_t(50)}) {
+		auto corrupt = std::string(encoded);
+		corrupt[offset] = 0;
+		REQUIRE(InspectColumnDeltaEnvelope(key, corrupt, {8, 10, 1}, 2).end_row == 10);
+		REQUIRE_THROWS(DecodeDeltaRecord(key, corrupt, {8, 10, 1}, RECORD_LIMIT));
+	}
+	auto short_values = std::string(encoded.substr(0, 51));
+	std::memset(short_values.data() + 24, 0, 4);
+	short_values[24] = 1;
+	REQUIRE(InspectColumnDeltaEnvelope(key, short_values, {8, 10, 1}, 2).values.size() == 1);
+	REQUIRE_THROWS(DecodeDeltaRecord(key, short_values, {8, 10, 1}, RECORD_LIMIT));
+	REQUIRE_THROWS(DecodeDeltaRecord(key, encoded, {8, 10, 1}, encoded.size() - 1));
+}
+} // namespace
+
+TEST_CASE("Original Delta metadata inspection borrows bounded chunks without evaluating cells",
+          "[rocks_original_delta_envelope]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	auto key = Key();
+	key.row_range = 1;
+	Vector input(LogicalType::BIGINT);
+	FlatVector::Writer<int64_t>(input, 1).WriteValue(17);
+	const std::array<DeltaPosition, 1> positions {{{9}}};
+	auto encoded = EncodeDeltaRecord(key, positions, input, {8, 10, 1}, allocator, RECORD_LIMIT);
+	REQUIRE(encoded.byte_count == 123);
+	CheckOriginalDeltaEnvelope(key, encoded.View());
+	key.row_range = 0;
+	const std::array<DeltaPosition, 1> first {{{0}}};
+	auto full_chunk = EncodeDeltaRecord(key, first, input, {8, 10, 1}, allocator, RECORD_LIMIT);
+	REQUIRE(InspectColumnDeltaEnvelope(key, full_chunk.View(), {8, 10, 1}, 2).end_row == 8);
+}

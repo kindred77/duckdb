@@ -1,0 +1,586 @@
+{
+  "date": "2026-12-10",
+  "scope": "Restore original tablet head and local group allocator as prerequisite for scan-layout publication identity. Original active-group selection/restoration and next-row/publication counters; full C7 and C4 remain active.",
+  "base_head": "4c7715140da59274dfade1ea4d093dfa446fff0b",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "525a22a386c8a8b5bbd14215267ac45139271e3eddc59917a9bf9a1200d054fb",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "a7f1b9b0191c9c5f4bba1f2886a4de8410825b81b229067430c5841f370115da",
+    "extension/rocksdb/storage/bitmap_namespace.hpp": "855cbe24d85ad38522ff9339144ddc2e5f68fe2713c467b66034b22ade289d77",
+    "extension/rocksdb/storage/prepared_batch.hpp": "75bd60ba0bd461085c869d52ca30869ee8c870b98b238a6274b9d5f07daf2cd0",
+    "extension/rocksdb/storage/storage_data.cpp": "afa05554f99d8d90dbb8844a5b18c048fa57f82ff55d1a72a4414806fdf7123c",
+    "extension/rocksdb/storage/storage_domain.cpp": "3043ab17023d1515dcbd3128711f8cec4f7f153acbe568250217b1dbfd96a1e8",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "0663a24386937b6f94ce6deba8aec2eda5a5447a46577765a8ecfc4ede998187",
+    "test/rocksdb/test_delta_transaction.cpp": "cad5c32d15d82a7ea098ddf500a676a70d2601439785428803a3b764e2d80835",
+    "test/rocksdb/test_domain_metadata.cpp": "b2450bbf4a116c05829c9f642623d7fa12f0093fd1ca8623bb61b5944490bcc2",
+    "test/rocksdb/test_native_resources.cpp": "7023f508ea193d61e4a4e60f4b5ca4eb4a8be6e588dc49827c85106f93bdbcae",
+    "test/rocksdb/test_scan_predicates.cpp": "f272cad4d5a741ec02319631e28d175503b1b4639886526d0cc00f6b0d11e156",
+    "test/rocksdb/test_wal_faults.cpp": "c641384d3dcc280a5f91a711d3a7ded82fd062afcefafab6dd8bc29b26da1e41",
+    "extension/rocksdb/storage/tablet_metadata.hpp": "c084de93999c287c0e4ec0e8c3aa46fe6deaddde1e19a6a918a9e4b1c5f4cc25"
+  },
+  "original_sources": {
+    "storage/src/column_page_codec.h": {
+      "git_blob_sha256": "ff0186679f2d28475dc270fca9c6003423444207b84c884dfabd63f3708dc6a2",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_codec.cpp": {
+      "git_blob_sha256": "89d9b7cd4383c8140bbb699ddc1abb2bb90672da39f8c9de8b1ca2f2a7cf9789",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_tablet.cpp": {
+      "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+      "working_tree_matches_head_after_line_end_normalization": true
+    },
+    "storage/include/yihudb/rocks_storage/column_page_tablet.h": {
+      "git_blob_sha256": "e60ccfcea623f9039efb51ec91ade0d51891ef50fd601594d198874e36d5300f",
+      "working_tree_matches_head_after_line_end_normalization": true
+    }
+  },
+  "removed": [
+    "extension/rocksdb/storage/tablet_policy.hpp",
+    "YTP1 stripped policy reader/writer and compatibility type names",
+    "Directory-tail group selection and catalog object allocator use for group IDs",
+    "Unpublished group-ID never-reuse expectation introduced by the global allocator; replaced by original rollback and committed-ID stability assertions"
+  ],
+  "mapping": {
+    "column_page_codec.h/.cpp TabletMetadata": "Original ten fields, 72-byte YHH1/format6 layout and defaults; native snapshot TabletHead returns the real per-tablet record",
+    "ColumnWriteBatch::StageAppend": "Per-tablet next_group_id and authoritative active_group_id; complete page/row/byte limit admission; global catalog allocator retained only for its existing object/table/File identities",
+    "BeginGroupRewrite/Finish": "Temporarily clear active, allocate rewrite groups from same tablet head, seal final output, restore prior active unless source was active",
+    "Finish publication_revision": "Advance once for each completed nonempty write command, not each DataChunk; immutable finished overlay exposes completed command state and same catalog transaction batch publishes it. Abort/rollback preserve the original native head.",
+    "Stats prerequisite": "No use of catalog commit/sequence as substitute for per-tablet revision; stats/layout/mode integration still pending"
+  },
+  "persistence": {
+    "catalog_identity": 16,
+    "previous_identity": 15,
+    "head_value": "YHH1 0x59484831 LE, format6, exactly72 bytes including original schema marker1 and all cursor/revision/limit fields",
+    "head_key": "Existing full TABLET_METADATA(catalog,table,tablet) namespace key",
+    "group_identity": "Original uint32 IDs local to tablet, UINT32_MAX reserved; empty tablet has next1/active0/row0/revision0 and no directory group",
+    "rollback": "Unpublished allocation follows original batch rollback. Published group/ordinal identities are not rebound. Private view/temporary target lifecycle remains part of full C7 audit.",
+    "unchanged": "Primitive5, Delta/column-page6, Base2, manifest4, original8-byte PK locator and synopsis format6. No old YTP1 reader or guessed head/revision."
+  },
+  "tests": {
+    "c7-tablet-head-behavior-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "d4023b30232666018bc0486fcb4ccbdcd070b33aa9fb8d8553ddd8cf76dd4b98"
+    },
+    "c7-tablet-head-local-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "e991756cf10a638a48d4fd54f635048c873926e7f0ec059f6c49a24b75839b0e"
+    },
+    "c7-tablet-head-initial": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]",
+        "[rocks_catalog_format]",
+        "[rocks_synopsis_maintenance]",
+        "[rocks_maintenance_abort]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "5125e478277aa30c819aaecc8f4ec1615ef9b04ddf34ab252d618b860aaeb6f1"
+    },
+    "c7-tablet-head-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]",
+        "[rocks_tablet_head_codec]",
+        "[rocks_tablet_head_revision]",
+        "[rocks_tablet_head_capacity]",
+        "[rocks_catalog_format]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_maintenance_abort]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "d0b33376a9d9bcd84aac5ac59a8154e1dae4a278d742621fb16d2c08c87daf08"
+    },
+    "c7-tablet-head-reopen": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_head_reopen]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "a8c59ab0abd5b8d3370c095294866f60e309061ff2564c4b5b1891e707ba31ec"
+    },
+    "c7-tablet-head-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]",
+        "[rocks_tablet_head_codec]",
+        "[rocks_tablet_head_revision]",
+        "[rocks_tablet_head_capacity]",
+        "[rocks_tablet_head_reopen]",
+        "[rocks_catalog_format]",
+        "[rocks_metadata]",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_prepare]",
+        "[rocks_native_transaction]",
+        "[rocks_original_primary_schema]",
+        "[rocks_original_primary_locator]",
+        "[rocks_lookup_columns]",
+        "[rocks_lookup_columns_large]",
+        "[rocks_lookup_bitmap_once]",
+        "[rocks_lookup_cancel]",
+        "[rocks_delete_bitmap_consumer]",
+        "[rocks_original_delta_page]",
+        "[rocks_original_delta_positions]",
+        "[rocks_original_column_page]",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_scan_metrics]",
+        "[rocks_scan_metrics_failure]",
+        "[rocks_scan_metrics_cache]",
+        "[rocks_scan_metrics_visibility]",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_unselected_delta]",
+        "[rocks_scan_late_budget]",
+        "[rocks_scan_late_private]",
+        "[rocks_scan_late_pages]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_private]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_original_synopsis]",
+        "[rocks_synopsis_codec]",
+        "[rocks_synopsis_maintenance]",
+        "[rocks_synopsis_corruption]",
+        "[rocks_synopsis_proofs]",
+        "[rocks_synopsis_private]",
+        "[rocks_original_maintenance]",
+        "[rocks_original_maintenance_large]",
+        "[rocks_maintenance_abort]",
+        "[rocks_reclamation]",
+        "[rocks_reclamation_tablet_proof]",
+        "[rocks_drop_reclamation]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/rowgroups.test",
+        "test/sql/rocksdb/predicates.test"
+      ],
+      "exit_code": 1,
+      "log_sha256": "54ab8332463e717d3d573710df072dbc49b192706ce8c39db9dfc0ada7d62ddd"
+    },
+    "c7-tablet-head-fixture-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_transaction]",
+        "[rocks_snapshot]",
+        "[rocks_metadata]",
+        "[rocks_rowgroups]",
+        "[rocks_zero_projection]",
+        "[rocks_original_tablet_policy]",
+        "[rocks_native_consumers]",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]",
+        "[rocks_tablet_head_codec]",
+        "[rocks_tablet_head_revision]",
+        "[rocks_tablet_head_capacity]",
+        "[rocks_tablet_head_reopen]"
+      ],
+      "exit_code": 1,
+      "log_sha256": "81649b552c182d7bccbce99b67a3aa84a5727c7d224d3a31203ad9307515dcfc"
+    },
+    "c7-tablet-head-clean-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_rowgroups]",
+        "[rocks_zero_projection]",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]",
+        "[rocks_tablet_head_codec]",
+        "[rocks_tablet_head_revision]",
+        "[rocks_tablet_head_capacity]",
+        "[rocks_tablet_head_reopen]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_catalog_format]"
+      ],
+      "exit_code": 0,
+      "log_sha256": "3ffbf9b66f7f22ddfbe9182a2da27f74e0fc2a82f70187a5d959bb6835a54059"
+    }
+  },
+  "builds": {
+    "c7-tablet-head-clean-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 62.70536669995636
+      },
+      "native_log_sha256": "efae9c6b055661b6e8f244532342300630b8372c1140790c64a535e3014b1d40"
+    },
+    "c7-tablet-head-connected-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 49.93637020001188
+      },
+      "native_log_sha256": "e2e8e048aea4e18d9fc2d66ba1834512d8fb8dad2df2cfa7a87bd85b9105f70f"
+    },
+    "c7-tablet-head-controls-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 21.37797680008225
+      },
+      "native_log_sha256": "a222e7e8059b2e7270baa786e59e46c1e31436ce8d33863c1139d1915c40671e"
+    },
+    "c7-tablet-head-final-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 40.92946240003221
+      },
+      "native_log_sha256": "40fcd1f654301b519bc06efc927bdbbfebed0af94fc58a8e4ec1e0466819b8cc"
+    },
+    "c7-tablet-head-fixtures-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 22.265747299883515
+      },
+      "native_log_sha256": "07d994531cbc020e382c42919db519561803f0476417b097096806c484a54418"
+    },
+    "c7-tablet-head-native-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 9.627391799818724
+      },
+      "native_log_sha256": "4e3c0c42ee06c604a88bbddd9e522583fe2f4da8820212fa1999d78c5b767cb1"
+    },
+    "c7-tablet-head-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 20.817285500001162
+      },
+      "native_log_sha256": "d59cb42e2e31c3fa1d3ce8d403e1f3e8ec64b8cad36b73bcdf864461257ecc9e"
+    },
+    "c7-tablet-head-red-local-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 20.253475700039417
+      },
+      "native_log_sha256": "d59cb42e2e31c3fa1d3ce8d403e1f3e8ec64b8cad36b73bcdf864461257ecc9e"
+    }
+  },
+  "dependencies": {
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_data.cpp.obj": {
+      "storage_domain_hpp_present": true,
+      "tablet_metadata_hpp_present": true,
+      "deps_sha256": "2241b2f8616c672c10797f31bdb8f8948532adec6401b4dee4b9bc84adbcbd4a",
+      "object_sha256": "e83ac7161ce8b57d1dd75f927f896a6f1e3a160a4c7a36980e1266404ecaac5d",
+      "mtime_utc": "2026-12-09T23:36:50.394753+00:00"
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "storage_domain_hpp_present": true,
+      "tablet_metadata_hpp_present": true,
+      "deps_sha256": "77cab9b703eb1dbed5302698624057a96ff9d7256a3af96996fedb21cf3aa2c9",
+      "object_sha256": "b373dd64491cfed3121ecef2e7f7761eecf38a2b1b7fe3253b84126244f4b305",
+      "mtime_utc": "2026-12-09T23:36:49.411995+00:00"
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/bitmap_store.cpp.obj": {
+      "storage_domain_hpp_present": true,
+      "tablet_metadata_hpp_present": true,
+      "deps_sha256": "d36e336af4cd0533214c866d3a0dbd8da17afece68556c238d7a5f0ff65108a0",
+      "object_sha256": "c7b0017eda5ecb8c303a1a09ca8e4eac91c60602b1e68e064c223a4a079ff1dc",
+      "mtime_utc": "2026-12-09T23:36:40.049777+00:00"
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan.cpp.obj": {
+      "storage_domain_hpp_present": true,
+      "tablet_metadata_hpp_present": false,
+      "deps_sha256": "26bbb62fe8c428539c47d6d78efc2e914eda8edd010d9c0f917c8d77111c542e",
+      "object_sha256": "a1c4b52615265f505019a4d08ad437b37c5bb0480b3d7e5f28e6802c479bc8de",
+      "mtime_utc": "2026-12-09T23:36:46.317363+00:00"
+    }
+  },
+  "binary_sha256": {
+    "build/yihudb-migration-release/duckdb.exe": "ae6180d6f226c367764597ae9e26b341a338e115040b4a72d622c2acaeff8ab1",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "ceedef1df6433329ea671dbcaa33cde92eee5de5db2de8a9e48886b4235e11d0",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "d93088a6b421cf9acb5f7e58cb92a8439f8b81ff10442b70bd4684787893a258"
+  },
+  "pending": [
+    "C4 original stats/layout collection and captured scan modes/costing, profiler and codec performance paths",
+    "C6 cumulative snapshot metadata bounds and full scan/maintenance task scheduling",
+    "Full C7 temporary RowTarget/private-view lifecycle, extra identity/version and OperationId/receipt audit",
+    "Remaining C1-C8 consumer/cleanup and product acceptance scope"
+  ],
+  "limits": "Windows native scoped correctness checkpoint; not full-domain/performance/Linux/sanitizer/distributed acceptance. Source/test stages overlap and are not summed.",
+  "results": {
+    "behavior_red": "2 failed cases: precreated empty group and wrong active restore; first local-ID subsection also had unrelated duplicate-PK fixture error, corrected before accepting allocator RED",
+    "local_red": "2 failed cases, real empty-directory and allocator6-vs2 mismatch; rewrite selected7 instead of former active3",
+    "initial": "5 passed,0 skipped,1 second",
+    "controls": "8 passed,0 skipped,2 seconds",
+    "reopen": "1 passed,0 skipped; stored limits and local cursor survive native close/reopen independent of object reservation",
+    "adjacent": "100 passed,9 failed,0 skipped,19 seconds. All nine failures attempted access to removed placeholder group in old empty-state fixtures; production algorithm unchanged afterward.",
+    "fixture_controls": "48 passed,1 failed,0 skipped,6 seconds. Remaining failure was old precommit directory-size1 assertion in oversized private-batch fixture.",
+    "final_controls": "12 passed,0 skipped,2 seconds; corrected assertions, original unpublished-ID rollback contract, head codecs/counters/capacity/reopen and malformed source controls."
+  },
+  "fixture_changes": [
+    "Empty and rollback/old snapshots assert absent directory, not a fabricated zero-row Group1; pending transaction direct Group lookup must fail and its completed snapshot is empty",
+    "Metadata access-budget fixture creates a real data group for the accessed table, retains8192-byte budget, and checks an old snapshot head after DROP",
+    "Zero-column read still tested on a real private group, while a nonexistent group is rejected",
+    "WAL uncertainty, atomic multi-table visibility, duplicate/constraint rejection, private file cleanup and backpressure assertions remain intact",
+    "Published-ID statement clarified; unpublished allocation rollback and committed Group1 stability both asserted after native reopen"
+  ],
+  "diagnostics": [
+    "Initial native build had one missed unqualified Policy call in SnapshotCore::RowGroup; corrected to Head. No compilation error is counted as runtime RED."
+  ],
+  "integration": {
+    "product_commit": "df634387d77",
+    "merge_commit": "41331f6485632fc9501c2b6bf611a1b7b7ee3051",
+    "reviewed_remote": "a8b61618651b29a5b07cf83b29f3b837e551dfef",
+    "reviewed_change": "49fe4342b0d bounds stage optional work without resetting query work; two CBO headers, engine/scheduler, tests/docs. No storage, migration document or policy overlap.",
+    "storage_and_tests_unchanged_from_product": true,
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 76.01839819992892
+      },
+      "native_log_sha256": "fab2c5aa982d98e23ab8140f034154c918e28e5811be3794901e6f2c378fdb49"
+    },
+    "tests": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_head]",
+        "[rocks_tablet_head_active]",
+        "[rocks_tablet_head_codec]",
+        "[rocks_tablet_head_revision]",
+        "[rocks_tablet_head_capacity]",
+        "[rocks_tablet_head_reopen]",
+        "[rocks_rowgroups]",
+        "[rocks_zero_projection]",
+        "[rocks_snapshot]",
+        "[rocks_metadata_scale]",
+        "[rocks_native_transaction]",
+        "[rocks_maintenance_abort]",
+        "[rocks_catalog_format]",
+        "[rocks_scan_cursor_large]",
+        "[rocks_scan_projection_sql]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/predicates.test"
+      ],
+      "exit_code": 0,
+      "passed": 35,
+      "skipped": 0,
+      "seconds": 5,
+      "log_sha256": "7495f666e47fd8b9054e149360198cf32e7f075fd3ac29b16d89bd046d4de953"
+    },
+    "binary_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "638c886f12fbbdfe2bb109d33a108628b2834215d7069aef36a773a1a4acaf44",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "fc612cac4889deec3b2edd77bdfe6d2ad624a347da8d101d094e3925febc1d5d",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "dfbda8060c5cf7b181808a455f0e84cf258c6836faceb01d62ebc698c4f7dd5f"
+    },
+    "scope_limit": "Build disables full DuckDB C++ unit tests; incoming optimizer C++ cases were not run and are not claimed."
+  }
+}

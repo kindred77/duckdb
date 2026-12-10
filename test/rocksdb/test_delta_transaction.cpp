@@ -863,7 +863,7 @@ TEST_CASE("Append checks original uncompressed page bytes including its header b
 	// Original size: 64-byte header + 1 validity byte + 8 offset bytes + 80 data bytes.
 	REQUIRE_THROWS(insert->Stage(table, 1, MutationKind::INSERT, input, BOTH));
 	insert->Rollback();
-	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
+	REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
 }
 
 TEST_CASE("Update page admission follows target ranges rather than the entire input vector",
@@ -1662,7 +1662,7 @@ TEST_CASE("An oversized input batch remains whole in an empty rowgroup and priva
 		REQUIRE(view.RowGroups(table, 1).size() == 1);
 		REQUIRE(view.RowGroup(table, 1).row_count == 5);
 		REQUIRE(view.RowGroup(table, 1).sealed);
-		REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).size() == 1);
+		REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
 	}
 	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 	auto snapshot = domain.CaptureSnapshot();
@@ -1684,10 +1684,11 @@ TEST_CASE("An oversized input batch remains whole in an empty rowgroup and priva
 	}
 	REQUIRE(count == 5);
 	REQUIRE(sum == 150);
-	REQUIRE(old->RowGroup(table, 1).row_count == 0);
+	REQUIRE(old->RowGroups(table, 1).empty());
 }
 
-TEST_CASE("Aborted rowgroup IDs are not reused after reopening", "[rocks_rowgroups]") {
+TEST_CASE("Original unpublished group allocation rolls back while committed IDs remain stable across reopen",
+          "[rocks_rowgroups]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -1723,10 +1724,15 @@ TEST_CASE("Aborted rowgroup IDs are not reused after reopening", "[rocks_rowgrou
 	transaction->FinishStatement();
 	const auto current = transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
 	REQUIRE(current);
-	REQUIRE(current->location.row_group_id > abandoned);
+	REQUIRE(current->location.row_group_id == abandoned);
+	REQUIRE(current->location.row_group_id == 2);
 	REQUIRE(current->location.ordinal == 0);
 	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 	REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).size() == 2);
+	REQUIRE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(0)))->location.row_group_id == 1);
+	REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).next_group_id == 3);
+	REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).next_row_id == 2);
+	REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).publication_revision == 2);
 }
 
 TEST_CASE("DROP uses bounded range tombstones for a populated Delta table", "[rocks_drop_reclamation]") {
@@ -2470,8 +2476,8 @@ TEST_CASE("Column Base replacement preserves values supplied by older files", "[
 	row_group.bytes = 162;
 	row_group.pages = {{0, 0, 0, 2, 81}, {1, 0, 0, 2, 81}};
 	MetadataChanges overlay;
-	overlay.tablet_policies[{1, 1}] = TabletStoragePolicy {};
-	overlay.tablet_policies[{1, 1}].delta_page_rows = 2048;
+	overlay.tablet_heads[{1, 1}] = TabletMetadata {};
+	overlay.tablet_heads[{1, 1}].delta_page_rows = 2048;
 	if (mode == 4) {
 		migration::DeleteBitmap bitmap(1, 2);
 		const std::array<uint32_t, 1> deleted {1};
@@ -2566,14 +2572,17 @@ TEST_CASE("Storage zero column projections scan bitmap visibility across Base an
 	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("zero-base"), 1);
 	const auto table = Seed(domain);
 	auto empty_snapshot = domain.CaptureSnapshot();
-	REQUIRE(empty_snapshot->Read(table, 1, 1, 0, 0, {}).data.size() == 0);
+	REQUIRE(empty_snapshot->RowGroups(table, 1).empty());
+	REQUIRE_THROWS(empty_snapshot->Read(table, 1, 1, 0, 0, {}));
 	auto transaction = domain.Begin();
 	transaction->BeginStatement();
 	DataChunk input;
 	Rows(input, allocator, {{1, 10}, {2, std::nullopt}, {3, 30}});
 	transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
-	REQUIRE(transaction->RowGroup(table, 1).row_count == 0);
+	REQUIRE_THROWS(transaction->RowGroup(table, 1));
+	REQUIRE(std::make_unique<StorageSnapshot>(*transaction)->RowGroups(table, 1).empty());
 	transaction->FinishStatement();
+	REQUIRE(transaction->Read(table, 1, 1, 0, 0, {}).data.size() == 0);
 	auto private_rows = transaction->Read(table, 1, 1, 0, 3, {});
 	REQUIRE(private_rows.data.ColumnCount() == 0);
 	REQUIRE(private_rows.data.size() == 3);
@@ -2581,7 +2590,7 @@ TEST_CASE("Storage zero column projections scan bitmap visibility across Base an
 	REQUIRE(private_rows.metrics.primary_index_gets == 0);
 	REQUIRE(private_rows.metrics.base_ranges == 1);
 	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
-	REQUIRE(empty_snapshot->RowGroup(table, 1).row_count == 0);
+	REQUIRE(empty_snapshot->RowGroups(table, 1).empty());
 	auto before_delete = domain.CaptureSnapshot();
 	auto values = before_delete->Read(table, 1, 1, 0, 3, BOTH, true);
 	auto deleting = domain.Begin();
@@ -2911,7 +2920,8 @@ TEST_CASE("Storage statements hide pending chunks then share nullable column ove
 	DataChunk first;
 	Rows(first, allocator, {{1, 10}, {2, std::nullopt}});
 	transaction->Stage(table, 1, MutationKind::INSERT, first, BOTH);
-	REQUIRE(transaction->RowGroup(table, 1).row_count == 0);
+	REQUIRE_THROWS(transaction->RowGroup(table, 1));
+	REQUIRE(std::make_unique<StorageSnapshot>(*transaction)->RowGroups(table, 1).empty());
 	REQUIRE_FALSE(transaction->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).has_value());
 	DataChunk second;
 	Rows(second, allocator, {{3, 30}});
@@ -2940,7 +2950,7 @@ TEST_CASE("Storage statements hide pending chunks then share nullable column ove
 	transaction->AbortStatement();
 	REQUIRE(transaction->Read(table, 1, 1, 0, 3, BOTH).data.size() == 3);
 	REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
-	REQUIRE(old->RowGroup(table, 1).row_count == 0);
+	REQUIRE(old->RowGroups(table, 1).empty());
 	auto current = domain.CaptureSnapshot();
 	auto result = current->Read(table, 1, 1, 0, 3, BOTH);
 	REQUIRE(result.data.GetValue(1, 1).GetValue<int64_t>() == 55);
@@ -2968,7 +2978,7 @@ TEST_CASE("Storage late duplicate chunks invalidate a transaction without publis
 	}
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	auto snapshot = domain.CaptureSnapshot();
-	REQUIRE(snapshot->RowGroup(table, 1).row_count == 0);
+	REQUIRE(snapshot->RowGroups(table, 1).empty());
 	REQUIRE_FALSE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).has_value());
 }
 
@@ -3104,13 +3114,13 @@ TEST_CASE(
 	writer->Stage(second, 1, MutationKind::INSERT, input, BOTH);
 	writer->FinishStatement();
 	auto prepared = writer->PrepareCommit();
-	REQUIRE(domain.CaptureSnapshot()->RowGroup(second, 1).row_count == 0);
+	REQUIRE(domain.CaptureSnapshot()->RowGroups(second, 1).empty());
 	REQUIRE(writer->Commit(*prepared).state == CommitState::COMMITTED);
 	auto after = domain.CaptureSnapshot();
 	REQUIRE(after->RowGroup(first, 1).row_count == 1);
 	REQUIRE(after->RowGroup(first, 2).row_count == 1);
 	REQUIRE(after->RowGroup(second, 1).row_count == 1);
-	REQUIRE(before->RowGroup(first, 2).row_count == 0);
+	REQUIRE(before->RowGroups(first, 2).empty());
 	auto a = domain.Begin();
 	auto b = domain.Begin();
 	a->BeginStatement();
@@ -3182,7 +3192,7 @@ TEST_CASE("Storage private Base quota rejects the complete transaction and remov
 	REQUIRE_THROWS(transaction->FinishStatement());
 	REQUIRE_THROWS(transaction->PrepareCommit());
 	transaction->Rollback();
-	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
+	REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
 	bool empty = true;
 	REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"), [&](const string &, bool) { empty = false; }));
 	REQUIRE(empty);
@@ -3204,8 +3214,8 @@ TEST_CASE("Storage primary key uniqueness applies across every tablet in one log
 	REQUIRE_THROWS(transaction->PrepareCommit());
 	transaction->Rollback();
 	auto snapshot = domain.CaptureSnapshot();
-	REQUIRE(snapshot->RowGroup(table, 1).row_count == 0);
-	REQUIRE(snapshot->RowGroup(table, 2).row_count == 0);
+	REQUIRE(snapshot->RowGroups(table, 1).empty());
+	REQUIRE(snapshot->RowGroups(table, 2).empty());
 }
 
 TEST_CASE("Storage target key copies share the read metadata budget while value only scans remain available",
@@ -3405,4 +3415,294 @@ TEST_CASE("Original maximum primary key remains readable with bounded snapshot m
 	REQUIRE(target.has_value());
 	auto result = snapshot->Read(table, 1, target->location.row_group_id, target->location.ordinal, 1, columns);
 	REQUIRE(result.data.GetValue(0, 0).GetValue<string>() == key);
+}
+
+TEST_CASE("Original tablet group IDs are local and empty tablets have no directory group", "[rocks_tablet_head]") {
+	bool initial = false;
+	SECTION("empty directory") {
+		initial = true;
+	}
+	SECTION("local sequential allocation independent of Base objects and other tablets") {
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(initial ? "head-empty" : "head-local-groups"), 1, options);
+	const auto table = Seed(domain, true);
+	const auto other = Seed(domain);
+	if (initial) {
+		REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
+		REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 2).empty());
+		return;
+	}
+	auto append = [&](TableId target, TabletId tablet, int64_t key) {
+		auto write = domain.Begin();
+		write->BeginStatement();
+		DataChunk row;
+		Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+		write->Stage(target, tablet, MutationKind::INSERT, row, BOTH);
+		write->FinishStatement();
+		REQUIRE(Commit(*write).state == CommitState::COMMITTED);
+		return *domain.CaptureSnapshot()->Lookup(target, tablet, EncodePrimaryKey(key));
+	};
+	REQUIRE(append(table, 1, 1).location.row_group_id == 1);
+	REQUIRE(append(table, 2, 11).location.row_group_id == 1);
+	REQUIRE(append(other, 1, 21).location.row_group_id == 1);
+	REQUIRE(append(table, 1, 2).location.row_group_id == 2);
+	REQUIRE(append(table, 2, 12).location.row_group_id == 2);
+	REQUIRE(append(table, 1, 3).location.row_group_id == 3);
+}
+TEST_CASE("Original rewrite restores the previous active group instead of appending to the directory tail",
+          "[rocks_tablet_head_active]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 3;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("head-active-after-rewrite"),
+	                     1, options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk first;
+	Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}});
+	insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+	DataChunk second;
+	Rows(second, manager.GetBufferAllocator(), {{4, 40}});
+	insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	const auto source = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	const auto active = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	maintenance->StageCompaction(table, 1, source.location.row_group_id,
+	                             CompactionOptions {CompactionMode::kRewriteRows});
+	maintenance->FinishStatement();
+	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	auto append = domain.Begin();
+	append->BeginStatement();
+	DataChunk row;
+	Rows(row, manager.GetBufferAllocator(), {{5, 50}});
+	append->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+	append->FinishStatement();
+	REQUIRE(Commit(*append).state == CommitState::COMMITTED);
+	const auto target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(5)));
+	REQUIRE(target.location.row_group_id == active.location.row_group_id);
+	REQUIRE(target.location.ordinal == 1);
+}
+
+TEST_CASE("Original tablet head codec retains all cursor revision and policy bytes", "[rocks_tablet_head_codec]") {
+	using namespace domain_detail;
+	TabletMetadata head;
+	head.next_group_id = 7;
+	head.active_group_id = 3;
+	head.next_row_id = 9;
+	head.publication_revision = 11;
+	const auto encoded = EncodeTabletMetadata(head);
+	std::array<uint8_t, 72> golden {};
+	golden[0] = 0x31;
+	golden[1] = 0x48;
+	golden[2] = 0x48;
+	golden[3] = 0x59;
+	golden[4] = 6;
+	golden[8] = 7;
+	golden[12] = 3;
+	golden[16] = 9;
+	golden[24] = 11;
+	golden[32] = 1;
+	golden[38] = 1;
+	golden[43] = 4;
+	golden[50] = 0x40;
+	golden[56] = 32;
+	golden[61] = 0x10;
+	golden[66] = 1;
+	REQUIRE(encoded == string(reinterpret_cast<const char *>(golden.data()), golden.size()));
+	const auto decoded = DecodeTabletMetadata(encoded);
+	REQUIRE(decoded.next_group_id == 7);
+	REQUIRE(decoded.active_group_id == 3);
+	REQUIRE(decoded.next_row_id == 9);
+	REQUIRE(decoded.publication_revision == 11);
+	REQUIRE(decoded.group_max_rows == 65536);
+	REQUIRE(decoded.group_max_bytes == 64ULL * 1024 * 1024);
+	REQUIRE(decoded.page_max_bytes == 4ULL * 1024 * 1024);
+	REQUIRE(decoded.delta_page_rows == 4096);
+	REQUIRE(decoded.bitmap_merge_max_operands == 32);
+	REQUIRE(decoded.bitmap_merge_max_bytes == 65536);
+	REQUIRE_THROWS(DecodeTabletMetadata(encoded.substr(0, 71)));
+	for (idx_t index : {idx_t(4), idx_t(8), idx_t(38), idx_t(61)}) {
+		auto bad = encoded;
+		bad[index] = 0;
+		REQUIRE_THROWS(DecodeTabletMetadata(bad));
+	}
+}
+TEST_CASE("Original tablet revision advances once per finished command with immutable private heads",
+          "[rocks_tablet_head_revision]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 3;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("head-command-revision"), 1,
+	                     options);
+	const auto table = Seed(domain, true);
+	Seed(domain);
+	auto original = domain.CaptureSnapshot();
+	REQUIRE(original->Descriptor().commit_version > 0);
+	REQUIRE(original->TabletHead(table, 1).publication_revision == 0);
+	REQUIRE(original->TabletHead(table, 1).next_group_id == 1);
+	REQUIRE(original->TabletHead(table, 1).active_group_id == 0);
+	REQUIRE(original->TabletHead(table, 1).next_row_id == 0);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	for (int64_t id : {1, 2}) {
+		DataChunk row;
+		Rows(row, manager.GetBufferAllocator(), {{id, id * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+	}
+	insert->FinishStatement();
+	auto private_view = std::make_unique<StorageSnapshot>(*insert);
+	const auto pending = private_view->TabletHead(table, 1);
+	REQUIRE(pending.publication_revision == 1);
+	REQUIRE(pending.next_row_id == 2);
+	REQUIRE(pending.active_group_id == 1);
+	REQUIRE(pending.next_group_id == 2);
+	REQUIRE(private_view->TabletHead(table, 2).publication_revision == 0);
+	REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).publication_revision == 0);
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto change = domain.Begin();
+	change->BeginStatement();
+	DataChunk third;
+	Rows(third, manager.GetBufferAllocator(), {{3, 30}});
+	change->Stage(table, 1, MutationKind::INSERT, third, BOTH);
+	change->AbortStatement();
+	REQUIRE_FALSE(change->HasWrites());
+	change->BeginStatement();
+	const auto target = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(77);
+	change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	change->FinishStatement();
+	auto changed_view = std::make_unique<StorageSnapshot>(*change);
+	change->Rollback();
+	REQUIRE(changed_view->TabletHead(table, 1).publication_revision == 2);
+	REQUIRE(changed_view->TabletHead(table, 1).next_row_id == 2);
+	REQUIRE(changed_view->TabletHead(table, 1).active_group_id == 1);
+	REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 1).publication_revision == 1);
+	REQUIRE(private_view->TabletHead(table, 1).publication_revision == 1);
+	REQUIRE(original->TabletHead(table, 1).publication_revision == 0);
+	auto append = domain.Begin();
+	append->BeginStatement();
+	append->Stage(table, 1, MutationKind::INSERT, third, BOTH);
+	append->FinishStatement();
+	REQUIRE(Commit(*append).state == CommitState::COMMITTED);
+	const auto current = domain.CaptureSnapshot()->TabletHead(table, 1);
+	REQUIRE(current.publication_revision == 2);
+	REQUIRE(current.next_row_id == 3);
+	REQUIRE(current.active_group_id == 0);
+	REQUIRE(current.next_group_id == 2);
+	REQUIRE(domain.CaptureSnapshot()->TabletHead(table, 2).publication_revision == 0);
+}
+TEST_CASE("Original tablet counter exhaustion cannot publish new rows or groups", "[rocks_tablet_head_capacity]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("next group capacity") {
+	}
+	SECTION("next row capacity") {
+		mode = 1;
+	}
+	SECTION("publication revision capacity") {
+		mode = 2;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("head-capacity-" + std::to_string(mode));
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = Key(KeyDomain::TABLET_METADATA, 1, table, 1);
+		auto head = DecodeTabletMetadata(core->GetRequired(migration::ForegroundReadOptions(), key));
+		if (!mode) {
+			head.next_group_id = UINT32_MAX;
+		}
+		if (mode == 1) {
+			head.next_row_id = UINT64_MAX;
+		}
+		if (mode == 2) {
+			head.publication_revision = UINT64_MAX;
+		}
+		Check(core->db->Put(migration::ForegroundWriteOptions(true), key, EncodeTabletMetadata(head)));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	const auto before = domain.CaptureSnapshot()->Descriptor().commit_version;
+	auto write = domain.Begin();
+	write->BeginStatement();
+	DataChunk row;
+	Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+	if (mode == 2) {
+		write->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+		REQUIRE_THROWS(write->FinishStatement());
+	} else {
+		REQUIRE_THROWS(write->Stage(table, 1, MutationKind::INSERT, row, BOTH));
+	}
+	write->Rollback();
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->Descriptor().commit_version == before);
+	REQUIRE(snapshot->RowGroups(table, 1).empty());
+	REQUIRE_FALSE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+}
+
+TEST_CASE("Original tablet head survives reopen and continues its active group with persisted limits",
+          "[rocks_tablet_head_reopen]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("head-native-reopen");
+	TableId table;
+	{
+		StorageOptions options;
+		options.rowgroup_max_rows = 3;
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		auto write = domain.Begin();
+		write->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		write->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		write->FinishStatement();
+		REQUIRE(Commit(*write).state == CommitState::COMMITTED);
+	}
+	StorageOptions changed;
+	changed.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, root, 1, changed);
+	const auto head = domain.CaptureSnapshot()->TabletHead(table, 1);
+	REQUIRE(head.group_max_rows == 3);
+	REQUIRE(head.active_group_id == 1);
+	REQUIRE(head.next_group_id == 2);
+	REQUIRE(head.next_row_id == 2);
+	REQUIRE(head.publication_revision == 1);
+	for (int64_t id : {3, 4}) {
+		auto append = domain.Begin();
+		append->BeginStatement();
+		DataChunk row;
+		Rows(row, manager.GetBufferAllocator(), {{id, id * 10}});
+		append->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+		append->FinishStatement();
+		REQUIRE(Commit(*append).state == CommitState::COMMITTED);
+	}
+	auto snapshot = domain.CaptureSnapshot();
+	REQUIRE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location.row_group_id == 1);
+	REQUIRE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location.ordinal == 2);
+	REQUIRE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(4)))->location.row_group_id == 2);
+	REQUIRE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(4)))->location.ordinal == 0);
+	REQUIRE(snapshot->TabletHead(table, 1).next_group_id == 3);
+	REQUIRE(snapshot->TabletHead(table, 1).active_group_id == 2);
+	REQUIRE(snapshot->TabletHead(table, 1).next_row_id == 4);
+	REQUIRE(snapshot->TabletHead(table, 1).publication_revision == 3);
 }

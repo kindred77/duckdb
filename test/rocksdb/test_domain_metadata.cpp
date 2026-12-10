@@ -50,6 +50,9 @@ TEST_CASE("Storage rejects the previous catalog format before opening the native
 	SECTION("previous catalog without required synopsis") {
 		previous = string("YHC1\0\16\0\0\0\0\0\0\0\1", 14);
 	}
+	SECTION("previous stripped tablet head catalog") {
+		previous = string("YHC1\0\17\0\0\0\0\0\0\0\1", 14);
+	}
 	const auto root = TestCreatePath("catalog-previous-format-" + std::to_string(previous.size()) + "-" +
 	                                 std::to_string(uint8_t(previous[5])));
 	fs.CreateDirectory(root);
@@ -246,7 +249,7 @@ TEST_CASE("Storage rejects a Base manifest that would exceed the decoded snapsho
 	}
 	REQUIRE_THROWS(transaction->PrepareCommit());
 	transaction->Rollback();
-	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
+	REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
 }
 
 TEST_CASE("Storage rejects schemas whose decoded metadata cannot fit before publishing them",
@@ -283,13 +286,16 @@ TEST_CASE("Storage snapshot metadata budget applies to accessed objects instead 
 		for (idx_t index = 0; index < 16; ++index) {
 			tables.push_back(transaction->CreateTable(Definition(true)));
 		}
+		DataChunk row;
+		Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+		transaction->Stage(tables.back(), 2, MutationKind::INSERT, row, BOTH);
 		transaction->FinishStatement();
 		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 	}
 	auto old = domain.CaptureSnapshot();
 	REQUIRE(old->Tables() == tables);
 	// Neither enumeration nor snapshot capture must fill an all-table metadata cache.
-	REQUIRE(old->RowGroup(tables.back(), 2).row_count == 0);
+	REQUIRE(old->RowGroup(tables.back(), 2).row_count == 1);
 	{
 		auto transaction = domain.Begin();
 		transaction->BeginStatement();
@@ -299,7 +305,8 @@ TEST_CASE("Storage snapshot metadata budget applies to accessed objects instead 
 	}
 	// Load this table only after DROP: the same native snapshot must still supply it.
 	REQUIRE(old->Table(tables.front()).table_id == tables.front());
-	REQUIRE(old->RowGroup(tables.front(), 1).row_count == 0);
+	REQUIRE(old->TabletHead(tables.front(), 1).next_group_id == 1);
+	REQUIRE(old->RowGroups(tables.front(), 1).empty());
 	REQUIRE_THROWS(domain.CaptureSnapshot()->Table(tables.front()));
 }
 
@@ -329,7 +336,7 @@ TEST_CASE("Storage domain captures catalog row_groups and receipt from one durab
 		auto snapshot = domain.CaptureSnapshot();
 		REQUIRE(snapshot->Tables() == vector<TableId> {table});
 		REQUIRE(snapshot->Table(table).definition.tablets.size() == 2);
-		REQUIRE(snapshot->RowGroup(table, 2).row_count == 0);
+		REQUIRE(snapshot->RowGroups(table, 2).empty());
 		REQUIRE(snapshot->CatalogRecord(table) == string("native catalog descriptor"));
 		REQUIRE(snapshot->Descriptor().commit_version == outcome.commit_version);
 		REQUIRE(old->Tables().empty());

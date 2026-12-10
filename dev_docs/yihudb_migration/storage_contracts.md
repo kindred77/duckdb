@@ -10,6 +10,8 @@ BIGINT PK恢复原符号位翻转的8字节BE，字符串PK为原字节（含空
 
 Delta值恢复原格式6：32字节LE头（magic 0x59484433、format、group、schema列序号、chunk、位置字节数、列页字节数、delta_page_rows），随后原portable位置集和64字节原列页头/未压缩载荷。位置是group内绝对ordinal；NULL位图为1表示NULL，列类型/offset布局复用原规则，经现有Vector注册表适配。完整记录必须满足tablet持久page_max_bytes；private同一group/column/chunk累计合并为一页，冻结视图保留旧不可变页。持久与私有索引都使用固定BE32 group/schema列序号/chunk键（已批准catalog/table/tablet命名空间前缀保留），首次私有修改加载snapshot中的累计页；提交覆盖同一key，旧snapshot由原生Rocks版本保留。删除Delta的commit/statement/piece字段和stamp；读一次固定Get或不可变overlay，不再遍历历史键。
 
+原InspectColumnDeltaEnvelope恢复为借用式元数据观察：验证身份、32字节头、非零位置/值长度、完整封装长度及chunk覆盖域，不解码位置集或值。完整DecodeDeltaRecord共用封装检查并继续验证page_max_bytes、64字节列页下限、位置及值；观察成功不能证明单元格有效或授权剪枝。此入口是原有界统计/布局采集的前置，GetStats整体仍待接入。
+
 物理schema恢复第0列为PK的原约束；直接存储Create/Encode/Decode拒绝非规范顺序。SQL catalog在约束解析完后稳定移动PK到首项，其他列相对顺序不变，逻辑column ID及DuckDB CreateTableInfo保持SQL顺序；Base与Delta使用同一映射。Delta键禁止物理列0，读和维护跳过PK Delta探测。中间/末尾SQL PK、PK更改、普通更新、冲突更新、CBO及重开均有真实消费者证据；原维护列折叠/行重写及目录重算的当前切片见下段；完整调度及tablet head恢复仍待完成。
 
 维护沿用现有table write_version及manifest generation校验，拒绝准备后输入被用户写入改变的提交；这是原Compact writer串行区在已批准两阶段事务中的必要适配。删除covered_input_version及对应manifest/读/退休分支，manifest为v4；原tablet head/revision字段及粒度仍属C7审计。历史页defer开关、延迟覆盖owner及专属指标已删除，固定累计页仍验证部分覆盖、NULL、旧snapshot、冻结私有视图和读分配释放。
@@ -28,7 +30,10 @@ SQL Full扫描恢复原filter_prune/projection_ids合同：输入投影覆盖输
 
 外置Base回收先收集有界退休候选并释放iterator，再流式验证同表所有tablet/group的当前manifest，避免只检查退休记录声称的tablet而误删另一个tablet的活跃文件。合法整组退休允许源manifest缺失，但活表必须同时无源group描述符且write_version覆盖退休版本；仍要求无旧snapshot/pin、无当前引用及物理footer/scope一致，先删除文件并同步目录，再清理退休记录。跨tablet伪造退休记录已有真实失败反例及修复证据；UNKNOWN/未发布孤儿确认等C8其余范围继续活跃。
 
-catalog标记v15在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
+catalog标记v16在native open前拒绝旧格式并保留文件，不兼容双读旧身份载荷。当前切片证据与剩余范围见主文档；后续历史编码/阶段记录只证明其各自源码，不覆盖本节。
+
+原tablet head取代裁剪YTP1 policy：同TABLET_METADATA namespace主键保存72字节YHH1 magic 0x59484831/u32 LE format6；offset8/12为u32 next_group_id/active_group_id，16/24为u64 next_row_id/publication_revision，32为原schema标记1，36为u32 group_max_rows，40/48为u64 group/page_max_bytes，56/60为u32 bitmap_merge_max_operands/delta_page_rows，64为u64 bitmap_merge_max_bytes。默认next1/active0/row0/revision0，空tablet没有目录占位组；各tablet独立分配原u32 group，UINT32_MAX保留，全局catalog对象发号不再充当group发号。active非sealed且容得下整批才追加，超限封旧组后按head创建新组，整批在空组超阈值仍保持原整批并封存。next_row_id累计追加物理位置（含rewrite输出），不是可见row_count/count(*)；每完成一个非空写命令Finish推进一次revision，多DataChunk只一次，未完成语句不进入finished视图，最终与数据同批提交。rewrite临时清active，最终封存输出并恢复原active（源本身active则恢复0）；未发布head分配随原batch rollback，已发布组/ordinal不重绑定。Native事务的不可变私有head与旧native快照分别保留各自状态；临时目标跨视图生命周期仍归C7后续审计。catalog16拒绝旧裁剪head目录，不双读YTP1、不从目录/全局commit推算revision。
+
 
 原synopsis key复用TABLET_METADATA的(catalog,table,tablet) namespace，后接原`Z + u32 BE group + u32 BE physical column ordinal + u32 BE page`；UINT32_MAX page表示Group。value沿用YHZ3 magic 0x59485A33、u16 LE版本6、Coverage(1 supported/2 absent/3 unsupported/4 dirty)、Group/Page身份和物理rows、presence及可选Page交集，内含原YHP2 extrema列页并附SHA256，总长不超过1024字节。STRING端点上限256字节，Page候选端点按原181字节保守准入；未知/dirty不带端点。INSERT union保留dirty，UPDATE校验所涉Page/Group后清界限置dirty，DELETE保留保守旧范围，fold对受影响列各原Page重建并union，rewrite通过原append生成目标摘要并同批退休源范围；DROP由同namespace表范围删除。新必需元数据不双读旧开发catalog14，文件保留且attach在native open前拒绝。
 

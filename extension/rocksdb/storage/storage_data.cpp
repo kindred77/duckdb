@@ -38,7 +38,7 @@ struct ReadDataCache::State {
 	idx_t first = 0, count = 0;
 	vector<uint32_t> columns;
 	bool targets = false;
-	std::optional<TabletStoragePolicy> policy;
+	std::optional<TabletMetadata> policy;
 	std::map<ObjectId, unique_ptr<BaseSegmentReader>> bases;
 	std::map<string, unique_ptr<Delta>> deltas;
 };
@@ -49,7 +49,7 @@ ReadDataCache::~ReadDataCache() = default;
 
 namespace {
 
-uint64_t OriginalPageBytes(const DataChunk &input, const TabletStoragePolicy &policy, vector<uint32_t> &sizes) {
+uint64_t OriginalPageBytes(const DataChunk &input, const TabletMetadata &policy, vector<uint32_t> &sizes) {
 	Require(policy.page_max_bytes >= 64, "Original column page header exceeds page limit");
 	uint64_t bytes = 0;
 	for (idx_t column = 0; column < input.ColumnCount(); ++column) {
@@ -502,6 +502,34 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 	return result;
 }
 namespace {
+RowGroupId SelectAppendGroup(TransactionCore &transaction, TableId table, TabletId tablet, idx_t count,
+                             uint64_t bytes) {
+	auto head = transaction.Head(table, tablet, true);
+	Require(count <= UINT64_MAX - head.next_row_id, "Original row position capacity exceeded");
+	StorageRowGroupInfo group;
+	if (head.active_group_id) {
+		group = transaction.RowGroup(table, tablet, head.active_group_id, true);
+		Require(!group.sealed, "Original active group is sealed");
+		const bool exceeds_rows = count > head.group_max_rows || group.row_count > head.group_max_rows - count;
+		const bool exceeds_bytes = bytes > head.group_max_bytes || group.bytes > head.group_max_bytes - bytes;
+		if (group.row_count && (exceeds_rows || exceeds_bytes)) {
+			group.sealed = true;
+			transaction.pending.row_groups.insert_or_assign({table, tablet, group.row_group_id}, group);
+			head.active_group_id = 0;
+		}
+	}
+	if (!head.active_group_id) {
+		Require(head.next_group_id != UINT32_MAX, "Original group ID capacity exceeded");
+		const auto id = head.next_group_id++;
+		transaction.Charge(256);
+		group = {id, 0, head.delta_page_rows};
+		transaction.pending.row_groups.insert_or_assign({table, tablet, id}, group);
+		head.active_group_id = id;
+	}
+	Require(count <= UINT32_MAX - group.row_count, "Original group row capacity exceeded");
+	transaction.pending.tablet_heads.insert_or_assign({table, tablet}, head);
+	return head.active_group_id;
+}
 void StageSynopsis(TransactionCore &transaction, const StorageColumn &column, TableId table, TabletId tablet,
                    const synopsis::ColumnSynopsis &summary) {
 	const auto key =
@@ -569,7 +597,7 @@ void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, 
 } // namespace
 void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
                     MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
-                    std::span<const RowTarget> targets, const TabletStoragePolicy &policy,
+                    std::span<const RowTarget> targets, const TabletMetadata &policy,
                     std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0,
                     std::span<const std::optional<PrimaryLocation>> resolved = {}) {
 	transaction.CheckMutation();
@@ -856,6 +884,13 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 			row_group.sealed = true;
 		}
 	}
+	if (kind == MutationKind::INSERT) {
+		auto head = transaction.Head(table_id, tablet, true);
+		Require(count <= UINT64_MAX - head.next_row_id, "Original row position capacity exceeded");
+		head.next_row_id += count;
+		head.active_group_id = row_group.sealed ? 0 : uint32_t(row_group.row_group_id);
+		transaction.pending.tablet_heads.insert_or_assign({table_id, tablet}, head);
+	}
 	transaction.pending.row_groups.insert_or_assign({table_id, tablet, row_group.row_group_id}, row_group);
 	transaction.pending.tables.insert_or_assign(table_id, table);
 }
@@ -875,7 +910,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	        "Unknown storage tablet");
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(kind == MutationKind::INSERT ? targets.empty() : targets.size() == count, "Invalid mutation targets");
-	const auto policy = transaction.Policy(table, tablet, true);
+	const auto policy = transaction.Head(table, tablet, true);
 	uint64_t page_bytes = 0;
 	vector<uint32_t> page_sizes;
 	if (kind == MutationKind::INSERT && count) {
@@ -884,9 +919,9 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		page_bytes = OriginalPageBytes(input, policy, page_sizes);
 	}
 	if (!count) {
-		StageGroupData(transaction, table, tablet, 1, kind, input, columns, targets, policy);
 		return;
 	}
+	transaction.TouchTablet(table, tablet);
 	unique_ptr<Reservation> lookup_metadata;
 	vector<std::optional<PrimaryLocation>> resolved;
 	if (kind != MutationKind::INSERT) {
@@ -928,53 +963,10 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	}
 	idx_t offset = 0;
 	while (offset < count) {
-		RowGroupId id = kind == MutationKind::INSERT ? 1 : targets[offset].location.row_group_id;
+		RowGroupId id = kind == MutationKind::INSERT ? 0 : targets[offset].location.row_group_id;
 		idx_t length = count - offset;
 		if (kind == MutationKind::INSERT) {
-			const auto bounds = NamespaceRange({KeyDomain::ROW_GROUP_INDEX, domain.catalog, table, tablet});
-			rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
-			auto reads = transaction.snapshot->Reads();
-			reads.iterate_lower_bound = &lower;
-			reads.iterate_upper_bound = &upper;
-			std::unique_ptr<rocksdb::Iterator> iterator(domain.NewIterator(reads));
-			iterator->SeekToLast();
-			bool have_group = false;
-			if (iterator->Valid()) {
-				const auto key = iterator->key().ToStringView();
-				Require(key.size() == bounds.lower.size() + 8, "Invalid rowgroup key");
-				id = ReadNumber(key.substr(bounds.lower.size()));
-				have_group = true;
-			}
-			CheckRead(iterator->status());
-			for (const auto *changes : {&transaction.finished, &transaction.pending}) {
-				auto found = changes->row_groups.upper_bound({table, tablet, UINT64_MAX});
-				if (found != changes->row_groups.begin()) {
-					--found;
-					if (std::get<0>(found->first) == table && std::get<1>(found->first) == tablet) {
-						id = MaxValue(id, std::get<2>(found->first));
-						have_group = true;
-					}
-				}
-			}
-			if (!have_group) {
-				id = domain.Allocate(false);
-				transaction.Charge(256);
-				transaction.pending.row_groups.emplace(RowGroupCoordinate {table, tablet, id},
-				                                       StorageRowGroupInfo {id, 0, policy.delta_page_rows});
-			}
-			auto group = transaction.RowGroup(table, tablet, id, true);
-			const bool exceeds_rows = count > policy.group_max_rows || group.row_count > policy.group_max_rows - count;
-			const bool exceeds_bytes =
-			    page_bytes > policy.group_max_bytes || group.bytes > policy.group_max_bytes - page_bytes;
-			if (group.sealed || (group.row_count && (exceeds_rows || exceeds_bytes))) {
-				group.sealed = true;
-				transaction.pending.row_groups.insert_or_assign({table, tablet, id}, group);
-				transaction.Charge(256);
-				id = domain.Allocate(false);
-				group = {id, 0, policy.delta_page_rows};
-				transaction.pending.row_groups.emplace(RowGroupCoordinate {table, tablet, id}, group);
-			}
-			Require(count <= UINT32_MAX - group.row_count, "Original group row capacity exceeded");
+			id = SelectAppendGroup(transaction, table, tablet, count, page_bytes);
 		} else {
 			length = 1;
 			while (length < count - offset && targets[offset + length].location.row_group_id == id) {
@@ -1026,9 +1018,9 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 	}
 	const auto &options = snapshot.domain->options;
 	if (cache && !cache->policy) {
-		cache->policy = ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
+		cache->policy = ReadTabletHead(snapshot, overlay, table.table_id, tablet);
 	}
-	const auto policy = cache ? *cache->policy : ReadTabletPolicy(snapshot, overlay, table.table_id, tablet);
+	const auto policy = cache ? *cache->policy : ReadTabletHead(snapshot, overlay, table.table_id, tablet);
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
 	Require(first <= row_group.row_count && count <= row_group.row_count - first &&
 	            (selection || page_admitted || count <= options.base.max_read_rows),
@@ -1557,7 +1549,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), tablet) !=
 	            table.definition.tablets.end(),
 	        "Unknown storage tablet");
-	const auto policy = snapshot.Policy(table_id, tablet);
+	const auto policy = snapshot.Head(table_id, tablet);
 	const auto bounds = DeltaGroupRange(domain.catalog, table_id, tablet, source);
 	rocksdb::PinnableSlice descriptor;
 	CheckRead(domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(),
@@ -1645,6 +1637,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	    compact.mode == CompactionMode::kAutomatic)
 		return stats;
 	transaction.compaction_options = compact;
+	transaction.TouchTablet(table_id, tablet);
 	transaction.Charge(Add(1024, original.pages.size() * sizeof(StoragePageEntry) * 6, transaction.Budget()));
 	auto read_page = [&](idx_t first, idx_t count, const vector<uint32_t> &columns, DataChunk &result) {
 		vector<LogicalType> types;
@@ -1751,7 +1744,10 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		transaction.reservation->used = fold_reserved;
 		transaction.reservation->Resize(fold_reserved);
 	}
-	RowGroupId active = 0;
+	auto rewrite_head = transaction.Head(table_id, tablet, true);
+	const auto saved_active = rewrite_head.active_group_id == source ? 0 : rewrite_head.active_group_id;
+	rewrite_head.active_group_id = 0;
+	transaction.pending.tablet_heads.insert_or_assign(std::make_pair(table_id, tablet), rewrite_head);
 	uint64_t output_rows = 0;
 	for (uint32_t ordinal = 0; ordinal < original.page_set_count; ++ordinal) {
 		check_stop();
@@ -1820,28 +1816,21 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 				Require(length > 1, "Single rewrite row exceeds original page limit");
 				length = (length + 1) / 2;
 			}
-			StorageRowGroupInfo target;
-			if (active)
-				target = transaction.RowGroup(table_id, tablet, active, true);
-			if (!active || target.sealed ||
-			    (target.row_count &&
-			     (length > policy.group_max_rows || target.row_count > policy.group_max_rows - length ||
-			      bytes > policy.group_max_bytes || target.bytes > policy.group_max_bytes - bytes))) {
-				if (active) {
-					target.sealed = true;
-					transaction.pending.row_groups.insert_or_assign({table_id, tablet, active}, target);
-				}
-				active = domain.Allocate(false);
-				transaction.Charge(256);
-				transaction.pending.row_groups.emplace(RowGroupCoordinate {table_id, tablet, active},
-				                                       StorageRowGroupInfo {active, 0, policy.delta_page_rows});
-			}
+			const auto active = SelectAppendGroup(transaction, table_id, tablet, length, bytes);
 			StageGroupData(transaction, table_id, tablet, active, MutationKind::INSERT, batch, columns, {}, policy,
 			               sizes, bytes);
 			output_rows += length;
 			offset += length;
 		}
 	}
+	auto restored_head = transaction.Head(table_id, tablet, true);
+	if (restored_head.active_group_id) {
+		auto last = transaction.RowGroup(table_id, tablet, restored_head.active_group_id, true);
+		last.sealed = true;
+		transaction.pending.row_groups.insert_or_assign({table_id, tablet, last.row_group_id}, last);
+	}
+	restored_head.active_group_id = saved_active;
+	transaction.pending.tablet_heads.insert_or_assign(std::make_pair(table_id, tablet), restored_head);
 	transaction.pending.tables.insert_or_assign(table_id, table);
 	transaction.pending.compactions.emplace(coordinate, MetadataChanges::Compaction {original, true});
 	stats.groups_compacted = 1;

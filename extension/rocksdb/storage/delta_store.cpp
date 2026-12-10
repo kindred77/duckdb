@@ -159,29 +159,38 @@ EncodedDeltaRecord EncodeDeltaRecord(const DeltaKey &key, std::span<const DeltaP
 	                        uint32_t(key.row_range), plain);
 	return result;
 }
-DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, DeltaRangeContext range, idx_t limit) {
+ColumnDeltaEnvelope InspectColumnDeltaEnvelope(const DeltaKey &key, std::string_view bytes, DeltaRangeContext range,
+                                               idx_t columns) {
 	const auto end = RangeEnd(key, range);
-	const auto first = key.row_range * range.rows_per_range;
-	Require(bytes.size() >= 32 && bytes.size() <= limit, "Original Delta page exceeds page_max_bytes");
+	Require(key.column_id < columns, "Invalid original Delta column ordinal");
+	Require(bytes.size() >= 32, "Invalid original Delta envelope size");
 	const auto data = bytes.data();
 	Require(GetLE32(data) == 0x59484433 && GetLE32(data + 4) == DELTA_FORMAT_VERSION &&
 	            GetLE32(data + 8) == key.row_group_id && GetLE32(data + 12) == range.column_ordinal &&
 	            GetLE32(data + 16) == key.row_range && GetLE32(data + 28) == range.rows_per_range,
 	        "Invalid original Delta header");
 	const auto position_bytes = GetLE32(data + 20), page_bytes = GetLE32(data + 24);
-	Require(position_bytes && page_bytes >= 64 && uint64_t(32) + position_bytes + page_bytes == bytes.size(),
+	Require(position_bytes && page_bytes && uint64_t(32) + position_bytes + page_bytes == bytes.size(),
 	        "Invalid original Delta lengths");
+	return {bytes.substr(32, position_bytes), bytes.substr(idx_t(32) + position_bytes, page_bytes), end};
+}
+
+DeltaRecordView DecodeDeltaRecord(const DeltaKey &key, std::string_view bytes, DeltaRangeContext range, idx_t limit) {
+	Require(bytes.size() <= limit, "Original Delta page exceeds page_max_bytes");
+	const auto envelope = InspectColumnDeltaEnvelope(key, bytes, range, UINT32_MAX);
+	Require(envelope.values.size() >= 64, "Invalid original Delta lengths");
+	const auto first = key.row_range * range.rows_per_range;
 	migration::PositionSetResourceLimits limits;
 	limits.max_input_bytes = limit;
-	auto positions = migration::DecodePositionSet(bytes.substr(32, position_bytes), end, limits);
+	auto positions = migration::DecodePositionSet(envelope.positions, envelope.end_row, limits);
 	Require(positions.ok(), positions.ok() ? "" : positions.error().message.c_str());
 	Require(!positions.value().isEmpty() && positions.value().minimum() >= first,
 	        "Invalid original Delta position range");
 	DeltaRecordView result;
 	result.count = uint32_t(positions.value().cardinality());
 	result.positions = std::move(positions.value());
-	result.values = ReadOriginalColumnPage(bytes.substr(32 + position_bytes, page_bytes), uint32_t(key.row_group_id),
-	                                       range.column_ordinal, uint32_t(key.row_range), result.count, limit);
+	result.values = ReadOriginalColumnPage(envelope.values, uint32_t(key.row_group_id), range.column_ordinal,
+	                                       uint32_t(key.row_range), result.count, limit);
 	return result;
 }
 } // namespace rocks_storage

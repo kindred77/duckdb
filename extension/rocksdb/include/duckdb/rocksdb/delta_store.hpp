@@ -30,6 +30,16 @@ struct EncodedDeltaRecord {
 	std::string_view View() const;
 };
 
+struct ColumnDeltaEnvelope {
+	std::string_view positions;
+	std::string_view values;
+	uint32_t end_row;
+};
+
+// Borrowed metadata only; readers that evaluate cells must validate both payloads.
+ColumnDeltaEnvelope InspectColumnDeltaEnvelope(const DeltaKey &key, std::string_view bytes, DeltaRangeContext range,
+                                               idx_t columns);
+
 // Values borrow the source bytes; positions own the original portable Roaring decode.
 class DeltaRecordView {
 public:

@@ -287,7 +287,7 @@ TEST_CASE("Original predicate column validation rejects malformed visible source
 			REQUIRE_THROWS_MATCHES(invalid->Stage(table, 1, MutationKind::INSERT, bad, BOTH), std::exception,
 			                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Invalid unicode")));
 			invalid->Rollback();
-			REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1).row_count == 0);
+			REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
 		}
 		auto insert = domain.Begin();
 		insert->BeginStatement();
