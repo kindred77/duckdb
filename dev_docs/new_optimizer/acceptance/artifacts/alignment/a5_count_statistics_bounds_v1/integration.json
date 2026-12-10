@@ -1,0 +1,38 @@
+{
+  "before_commit": "f063a7e6296b407acd20d034d3c9c1feabccd748",
+  "remote_commit": "ecc45cc0c4dfccb69cbb0ba336602729b9cb7f3c",
+  "remote_paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_pending_batch_budget_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_pending_source_checkpoint.json",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/主跟踪文档.md",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp",
+    "extension/rocksdb/storage/dropped_table_reclamation.hpp",
+    "extension/rocksdb/storage/manifest_retirement.hpp",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/reclamation.hpp",
+    "extension/rocksdb/storage/storage_contracts.cpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_domain_metadata.cpp",
+    "test/rocksdb/test_native_resources.cpp",
+    "test/rocksdb/test_storage_contracts.cpp"
+  ],
+  "rocks_storage_off": true,
+  "yihudb_programs_off": true,
+  "active_ninja_closure_excludes_rocks": true,
+  "source_identity_overlap": [],
+  "merge_commit": "b8414f6e79cc5d83651697e66083af98af57d975",
+  "post_merge_identity_exact": true,
+  "identity_counts": {
+    "source": 781,
+    "runtime": 8,
+    "reference": 26
+  },
+  "original_work_files_preserved": 43,
+  "rebuild_or_tests_repeated": false,
+  "reason": "Only disabled Rocks storage and its tests/docs changed; active Ninja closure, all frozen source/runtime/reference hashes and original work preserved. No unrun backend gates claimed."
+}

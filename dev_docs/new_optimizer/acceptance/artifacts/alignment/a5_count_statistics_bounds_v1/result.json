@@ -389,5 +389,6 @@
     "Original AVG profitability assertion38 and DISTINCT2 plan assertions remain open; statements after failures not proved.",
     "No actual fixed-candidate runtime/resource/heldout calibration or forced winner."
   ],
-  "log_normalization": "Trailing whitespace stripped; raw/published hashes retained."
+  "log_normalization": "Trailing whitespace stripped; raw/published hashes retained.",
+  "integration": "integration.json"
 }
