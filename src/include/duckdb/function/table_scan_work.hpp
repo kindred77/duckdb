@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/vector.hpp"
+
 namespace duckdb {
 class ClientContext;
 class LogicalOperator;
@@ -19,6 +21,9 @@ public:
 	virtual ~TableScanPlan() = default;
 	virtual void Bind(ClientContext &context, LogicalOperator &op) const = 0;
 	TableScanWork work;
+	//! Compact fused-source outputs in original scan-input coordinates, preserving order and duplicates.
+	bool compact_output = false;
+	vector<idx_t> final_columns;
 };
 
 } // namespace duckdb

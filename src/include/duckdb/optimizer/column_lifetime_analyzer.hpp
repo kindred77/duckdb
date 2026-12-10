@@ -21,8 +21,10 @@ class BoundColumnRefExpression;
 //! the plan when no longer required
 class ColumnLifetimeAnalyzer : public LogicalOperatorVisitor {
 public:
-	explicit ColumnLifetimeAnalyzer(Optimizer &optimizer_p, LogicalOperator &root_p, bool is_root = false)
-	    : optimizer(optimizer_p), root(root_p), everything_referenced(is_root) {
+	explicit ColumnLifetimeAnalyzer(Optimizer &optimizer_p, LogicalOperator &root_p, bool is_root = false,
+	                                bool allow_empty_filter_output_p = false)
+	    : optimizer(optimizer_p), root(root_p), everything_referenced(is_root),
+	      allow_empty_filter_output(allow_empty_filter_output_p) {
 	}
 
 	void VisitOperator(LogicalOperator &op) override;
@@ -40,6 +42,7 @@ private:
 	//! Whether or not all the columns are referenced. This happens in the case of the root expression (because the
 	//! output implicitly refers all the columns below it)
 	bool everything_referenced;
+	bool allow_empty_filter_output;
 	//! The set of column references
 	column_binding_set_t column_references;
 

@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -345,7 +346,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			}
 		}
 		auto projection = LogicalOperatorVisitor::GetProjectionMap(*node, i);
-		if (projection) {
+		if (projection &&
+		    !(node->type == LogicalOperatorType::LOGICAL_FILTER && node->Cast<LogicalFilter>().project_none)) {
 			if (projection->empty()) {
 				if (!preserves_order) {
 					for (auto position : child.output_positions) {

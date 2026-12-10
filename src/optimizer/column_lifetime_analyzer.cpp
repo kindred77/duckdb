@@ -68,12 +68,12 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		// FIXME: groups that are not referenced can be removed from projection
 		// recurse into the children of the aggregate
-		ColumnLifetimeAnalyzer analyzer(optimizer, root);
+		ColumnLifetimeAnalyzer analyzer(optimizer, root, false, allow_empty_filter_output);
 		analyzer.StandardVisitOperator(op);
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
-		ColumnLifetimeAnalyzer producer(optimizer, root);
+		ColumnLifetimeAnalyzer producer(optimizer, root, false, allow_empty_filter_output);
 		for (auto &binding : op.children[0]->GetColumnBindings()) {
 			producer.column_references.insert(binding);
 		}
@@ -126,13 +126,13 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 		// for set operations/recursive CTEs we don't remove anything, just recursively visit the children
 		// FIXME: for UNION we can remove unreferenced columns as long as everything_referenced is false (i.e. we
 		// encounter a UNION node that is not preceded by a DISTINCT)
-		ColumnLifetimeAnalyzer analyzer(optimizer, root, true);
+		ColumnLifetimeAnalyzer analyzer(optimizer, root, true, allow_empty_filter_output);
 		analyzer.StandardVisitOperator(op);
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
 		// then recurse into the children of this projection
-		ColumnLifetimeAnalyzer analyzer(optimizer, root);
+		ColumnLifetimeAnalyzer analyzer(optimizer, root, false, allow_empty_filter_output);
 		analyzer.StandardVisitOperator(op);
 		return;
 	}
@@ -158,12 +158,20 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 
 		// filter, figure out which columns are not needed after the filter
 		column_binding_set_t unused_bindings;
-		ExtractUnusedColumnBindings(op.children[0]->GetColumnBindings(), unused_bindings);
+		const auto original_bindings = op.children[0]->GetColumnBindings();
+		ExtractUnusedColumnBindings(original_bindings, unused_bindings);
+		const bool empty_output = allow_empty_filter_output && !original_bindings.empty() &&
+		                          unused_bindings.size() == original_bindings.size();
 
 		StandardVisitOperator(op);
 
 		// then generate the projection map
-		GenerateProjectionMap(op.children[0]->GetColumnBindings(), unused_bindings, filter.projection_map);
+		if (empty_output || filter.project_none) {
+			filter.project_none = true;
+			filter.projection_map.clear();
+		} else {
+			GenerateProjectionMap(op.children[0]->GetColumnBindings(), unused_bindings, filter.projection_map);
+		}
 
 		return;
 	}

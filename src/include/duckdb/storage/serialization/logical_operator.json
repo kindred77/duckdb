@@ -61,6 +61,12 @@
         "id": 201,
         "name": "projection_map",
         "type": "vector<ProjectionIndex>"
+      },
+      {
+        "id": 202,
+        "name": "project_none",
+        "type": "bool",
+        "default": "false"
       }
     ]
   },

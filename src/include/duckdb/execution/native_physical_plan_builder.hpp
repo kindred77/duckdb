@@ -108,6 +108,7 @@ private:
 	reference_map_t<LogicalOperator, shared_ptr<const NativeTopNRecipe>> top_n_programs;
 	reference_map_t<LogicalOperator, shared_ptr<const NativeTopKeyRecipe>> top_key_programs;
 	reference_map_t<LogicalOperator, shared_ptr<const NativeCTEParameters>> cte_parameters;
+	reference_map_t<LogicalOperator, shared_ptr<const TableScanPlan>> scan_programs;
 
 private:
 	void Validate(ClientContext &context, LogicalOperator &logical, const vector<NativePhysicalPlanRecipe> &recipes);

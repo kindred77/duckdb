@@ -514,6 +514,17 @@ void ColumnBindingRewrite::ValidateOutput(const vector<ColumnBinding> &old_outpu
 	}
 }
 
+static optional_ptr<vector<ProjectionIndex>> GetRewriteProjectionMap(LogicalOperator &op, idx_t child_index,
+                                                                     bool include_implicit = false) {
+	if (!include_implicit && !op.HasProjectionMap()) {
+		return nullptr;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.Cast<LogicalFilter>().project_none) {
+		return nullptr;
+	}
+	return LogicalOperatorVisitor::GetProjectionMap(op, child_index);
+}
+
 void ColumnBindingRewrite::RewriteChild(
     unique_ptr<LogicalOperator> &op, idx_t child_index,
     const std::function<void(unique_ptr<LogicalOperator> &, BindingReplacementGraph &)> &rewrite) {
@@ -521,7 +532,7 @@ void ColumnBindingRewrite::RewriteChild(
 		throw InternalException("Binding rewrite child index %llu out of range", child_index);
 	}
 	auto old_child_bindings = op->children[child_index]->GetColumnBindings();
-	auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, child_index);
+	auto projection_map = GetRewriteProjectionMap(*op, child_index, true);
 	if (projection_map && projection_map->empty()) {
 		// Freeze the implicit selection before the callback can change the child's output layout.
 		for (idx_t i = 0; i < old_child_bindings.size(); i++) {
@@ -546,9 +557,7 @@ void ColumnBindingRewrite::ApplyToChild(unique_ptr<LogicalOperator> &op, idx_t c
 		throw InternalException("Binding rewrite child index %llu out of range", child_index);
 	}
 	if (replacements.Empty()) {
-		if (op->HasProjectionMap()) {
-			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, child_index);
-			D_ASSERT(projection_map);
+		if (auto projection_map = GetRewriteProjectionMap(*op, child_index)) {
 			RemapProjectionMapStrict(*projection_map, old_child_bindings,
 			                         op->children[child_index]->GetColumnBindings());
 		}
@@ -571,9 +580,7 @@ void ColumnBindingRewrite::ApplyToChild(unique_ptr<LogicalOperator> &op, idx_t c
 		}
 		replacer.Replace(binding);
 	}
-	if (op->HasProjectionMap()) {
-		auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, child_index);
-		D_ASSERT(projection_map);
+	if (auto projection_map = GetRewriteProjectionMap(*op, child_index)) {
 		RemapProjectionMapStrict(*projection_map, old_child_bindings, new_child_bindings);
 	}
 	if (replacer.replacement_bindings.empty()) {

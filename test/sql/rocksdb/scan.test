@@ -204,4 +204,48 @@ SELECT a.id,CAST(a.d=ANY(SELECT b.d FROM rocks.main.t b WHERE false) AS BIGINT),
 4	0	1
 
 statement ok
+SET debug_enable_cbo=false
+
+query I
+SELECT count(*) FROM rocks.main.t WHERE d>10
+----
+1
+
+query I
+SELECT 77 FROM rocks.main.t WHERE d>10
+----
+77
+
+query I
+SELECT count(*) FROM rocks.main.t WHERE d>100
+----
+0
+
+query I
+SELECT 77 FROM rocks.main.t WHERE d>100
+----
+
+statement ok
+SET debug_enable_cbo=true
+
+query I
+SELECT count(*) FROM rocks.main.t WHERE d>10
+----
+1
+
+query I
+SELECT 77 FROM rocks.main.t WHERE d>10
+----
+77
+
+query I
+SELECT count(*) FROM rocks.main.t WHERE d>100
+----
+0
+
+query I
+SELECT 77 FROM rocks.main.t WHERE d>100
+----
+
+statement ok
 DETACH rocks

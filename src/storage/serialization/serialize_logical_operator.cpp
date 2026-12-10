@@ -619,12 +619,14 @@ void LogicalFilter::Serialize(Serializer &serializer) const {
 	LogicalOperator::Serialize(serializer);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(200, "expressions", expressions);
 	serializer.WritePropertyWithDefault<vector<ProjectionIndex>>(201, "projection_map", projection_map);
+	serializer.WritePropertyWithDefault<bool>(202, "project_none", project_none, false);
 }
 
 unique_ptr<LogicalOperator> LogicalFilter::Deserialize(Deserializer &deserializer) {
 	auto result = duckdb::unique_ptr<LogicalFilter>(new LogicalFilter());
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(200, "expressions", result->expressions);
 	deserializer.ReadPropertyWithDefault<vector<ProjectionIndex>>(201, "projection_map", result->projection_map);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(202, "project_none", result->project_none, false);
 	return std::move(result);
 }
 
