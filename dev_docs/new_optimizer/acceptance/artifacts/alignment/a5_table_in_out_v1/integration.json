@@ -1,0 +1,43 @@
+{
+  "feature": "09382f38e497dc4ed658b358f4f4dc0c52e1cc50",
+  "remote": "428a1ed9c6f4c9622bab61741fd24ab2b6b4b9bc",
+  "remote_changes": [
+    "dev_docs/yihudb_migration/acceptance/storage_base_flush_due_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_base_flush_selection_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_pending_commit_age_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_pending_discovery_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_shared_write_admission_checkpoint.json",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/\u4e3b\u8ddf\u8e2a\u6587\u6863.md",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_statement.hpp",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/rocksdb_extension.cpp",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "extension/rocksdb/transaction/rocks_transaction.cpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_dml_identity.cpp",
+    "test/rocksdb/test_domain_metadata.cpp",
+    "test/rocksdb/test_scan_cursor.cpp"
+  ],
+  "intersects_frozen_sources": false,
+  "intersects_original_work_paths": false,
+  "backend_and_programs_off": true,
+  "ninja_target_graph_contains_rocksdb": false,
+  "ninja_command_count": 748,
+  "ninja_commands_sha256": "434db960e67a2982bed886c552305b94758761f5b9c613d665c23be777061b45",
+  "unrun_backend_claims": false,
+  "merge": "fa27258cc8f7adca78f075e24dde98bdcfa4bdcb",
+  "source_runtime_reference_identity_exact_after_merge": true,
+  "identity": {
+    "source": 1028,
+    "runtime": 10,
+    "reference": 28
+  },
+  "original_work_paths_preserved": 43,
+  "rebuild_or_retest_needed_for_excluded_changes": false,
+  "reuse_scope": "Only the frozen CBO/native test scope; no claim on unbuilt Rocks backend or its tests"
+}

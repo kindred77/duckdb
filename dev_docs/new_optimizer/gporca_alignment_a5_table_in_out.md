@@ -37,3 +37,7 @@ Get-with-child 统计继续使用原生表函数策略，并明确消费选定�
 raw Delim/LATERAL 的 owner 接入、完整 projected-input 组合、opaque/live/扩展来源、其他表函数/类型/策略、预算和取消边界、完整并行/重绑定/关闭生命周期及实际成本/资源校准仍须推进。原生不支持的 projected-input+finalize 组合保持拒绝。此次未运行显式四线程 JSON 压力文件，不把它算作已验证。
 
 Task 8 的其余 Join、递归与共享状态、EXPRESSION_GET/CHUNK_GET/PIVOT/SECURE_VIEW、动作/扩展入口及全部规则继续开放。原 AVG 盈利性和三个 DISTINCT 计划门不因定向通过关闭；LIMITED_DISTINCT 为下一优先项。A6 的完整产品、框架穷举/剪枝、资源/并行/取消/恢复、固定候选实测及留出校准仍保持原范围。
+
+## 远程集成
+
+首次 push 遇到远程 20 个 Rocks 后端/测试及存储文档路径前进，已正常合并，无冲突。[集成核对](acceptance/artifacts/alignment/a5_table_in_out_v1/integration.json)确认后端及 programs 关闭，六个所选构建目标的 Ninja 命令图不含 Rocks；变更与冻结源码和原有工作路径均无交集。合并前后 1028/10/28 身份及原有 43 份工作路径保留检查完全一致，复用本纪元证据，未机械重建，亦不声称运行或修复独立存储后端门。
