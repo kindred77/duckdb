@@ -1,0 +1,10 @@
+[
+  {
+    "path": "libgpopt/src/operators/CLogicalTVF.cpp",
+    "sha256": "daed85ad6cf522f829ce1bf631e58506256460b7321e74cef150830a9cf420c4"
+  },
+  {
+    "path": "libgpopt/src/operators/CPhysicalTVF.cpp",
+    "sha256": "ac0e7909bf0a671da582fd3aa4933cf34e1149c95f6d0916024b9d3b087de0c7"
+  }
+]

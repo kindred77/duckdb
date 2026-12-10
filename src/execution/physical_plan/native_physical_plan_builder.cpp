@@ -1,3 +1,4 @@
+#include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/execution/top_n_plan.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
@@ -76,6 +77,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 		expected = LogicalOperatorType::LOGICAL_GET;
 		arity = 0;
+		break;
+	case NativePhysicalImplementation::TABLE_IN_OUT:
+		expected = LogicalOperatorType::LOGICAL_GET;
 		break;
 	case NativePhysicalImplementation::DUMMY_SCAN:
 		expected = LogicalOperatorType::LOGICAL_DUMMY_SCAN;
@@ -164,6 +168,12 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (op.type != expected || child_count != arity) {
 		return "Native physical implementation does not match logical operator";
+	}
+	if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {
+		auto &get = op.Cast<LogicalGet>();
+		if (!get.function.in_out_function || (!get.projected_input.empty() && get.function.in_out_function_final)) {
+			return "Native table-in-out requires an input callback and a supported finalize layout";
+		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &reference = op.Cast<LogicalCTERef>();
@@ -435,6 +445,16 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 		} else if (recipe.scan_program) {
 			throw InternalException("Unexpected staged source program on another implementation");
 		}
+		if (recipe.implementation == NativePhysicalImplementation::TABLE_IN_OUT) {
+			if (!recipe.table_in_out_program) {
+				throw InternalException("Missing frozen native table-in-out input projection");
+			}
+			auto &get = current.get().Cast<LogicalGet>();
+			recipe.table_in_out_program->Validate(get.children[0]->types, get.input_table_types);
+			table_in_out_programs.emplace(current, recipe.table_in_out_program);
+		} else if (recipe.table_in_out_program) {
+			throw InternalException("Unexpected table-in-out input projection on another implementation");
+		}
 		if (recipe.single_source) {
 			single_sources.insert(current);
 		}
@@ -536,6 +556,8 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 	case NativePhysicalImplementation::TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 		return generator.CreatePlan(op.Cast<LogicalGet>());
+	case NativePhysicalImplementation::TABLE_IN_OUT:
+		return generator.CreateTableInOutPlan(op.Cast<LogicalGet>(), *table_in_out_programs.at(op));
 	case NativePhysicalImplementation::DUMMY_SCAN:
 		return generator.CreatePlan(op.Cast<LogicalDummyScan>());
 	case NativePhysicalImplementation::STAGED_FILTER: {

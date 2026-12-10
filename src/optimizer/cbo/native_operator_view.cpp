@@ -151,8 +151,34 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 		return;
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = node.Cast<LogicalGet>();
-		if (!get.children.empty() || !get.projected_input.empty() || !get.input_table_types.empty()) {
-			throw NotImplementedException("Memo has no table-in-out scan snapshot trait");
+		if (!get.children.empty()) {
+			if (get.children.size() != 1 || !get.function.in_out_function ||
+			    get.input_table_types.size() > get.children[0]->types.size() ||
+			    get.projected_input.size() > get.children[0]->types.size() ||
+			    (!get.projected_input.empty() && get.function.in_out_function_final)) {
+				throw NotImplementedException("Memo cannot snapshot this table-in-out input layout");
+			}
+			auto input_count = get.children[0]->types.size() - get.projected_input.size();
+			for (auto column : get.projected_input) {
+				if (column < input_count || column >= get.children[0]->types.size()) {
+					throw NotImplementedException("Memo cannot snapshot an invalid table-in-out projected input");
+				}
+			}
+		} else {
+			if (!get.projected_input.empty()) {
+				throw NotImplementedException("Memo table-in-out projected input requires a child");
+			}
+			if (!get.input_table_types.empty()) {
+				if (!get.function.in_out_function || get.input_table_types.size() != get.parameters.size()) {
+					throw NotImplementedException("Memo table-in-out source input does not match its parameters");
+				}
+				for (idx_t i = 0; i < get.input_table_types.size(); i++) {
+					if (!get.input_table_types[i].EqualsIncludingCollation(get.parameters[i].type())) {
+						throw NotImplementedException(
+						    "Memo table-in-out source input type does not match its parameter");
+					}
+				}
+			}
 		}
 		if (get.bind_info || get.dynamic_filters) {
 			throw NotImplementedException("Memo cannot snapshot opaque or live scan state");

@@ -1,0 +1,25 @@
+{
+  "identity_stable": true,
+  "phases": [
+    "public_sql",
+    "native",
+    "full_cbo",
+    "disabled",
+    "warnings",
+    "serializer"
+  ],
+  "original_gates": {
+    "order": {
+      "returncode": 0,
+      "identity_stable": true
+    },
+    "profitability": {
+      "returncode": 1,
+      "identity_stable": true
+    },
+    "distinct": {
+      "returncode": 1,
+      "identity_stable": true
+    }
+  }
+}

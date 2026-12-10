@@ -1,0 +1,118 @@
+{
+  "scope": "Task 8 native unary table-in-out plus legal constant-parameter source slice",
+  "a5_complete": false,
+  "a6_complete": false,
+  "table_function_family_complete": false,
+  "baseline_commit": "d470679b4437685a60446804af1f0d750462bb5f",
+  "controls": {
+    "passed": 11,
+    "skipped": 0,
+    "seconds": 4
+  },
+  "matrix": {
+    "profiles": 17,
+    "optional_work_limits": [
+      0,
+      300000
+    ],
+    "fixed_physical_roots": 34,
+    "replays_per_root": 2,
+    "fixed_physical_executions": 68
+  },
+  "basic_fixed_graph": {
+    "limits": [
+      0,
+      300000
+    ],
+    "replays_per_root": 2
+  },
+  "selected_child_statistics": {
+    "rows": [
+      128,
+      8,
+      64
+    ],
+    "baseline_rows": 10000,
+    "optional_work_limits": [
+      0,
+      1000000
+    ],
+    "pruning": [
+      false,
+      true
+    ],
+    "native_capability_comparison": true,
+    "strict_memory_rejection": true,
+    "execution_scope": "Extracted fixed logical plan; physical fixed execution proved separately by matrix"
+  },
+  "public_sql": {
+    "files_passed": 1,
+    "queries": 11
+  },
+  "native_affected": {
+    "passed": 21,
+    "skipped": 0,
+    "cpp_tag": "[tablefunction]",
+    "sql_files": "native_sql_scope.json"
+  },
+  "full_cbo": {
+    "passed": 684,
+    "skipped": 0
+  },
+  "configs": {
+    "disabled": 1,
+    "warnings": 1,
+    "serializer": 1
+  },
+  "original_gates": {
+    "order": {
+      "returncode": 0,
+      "identity_stable": true
+    },
+    "profitability": {
+      "returncode": 1,
+      "identity_stable": true
+    },
+    "distinct": {
+      "returncode": 1,
+      "identity_stable": true
+    }
+  },
+  "distinct_cbo": {
+    "passed": 20,
+    "failed_plan_files": 3,
+    "seconds": 7,
+    "newly_exposed": "distinct_limit.test:107 LIMITED_DISTINCT candidate absent after range admission; later statements not verified"
+  },
+  "default_distinct_limit": {
+    "passed": 1,
+    "unchanged_assertions": true
+  },
+  "next_priority": "Migrate native LIMITED_DISTINCT candidate with selected-child statistics/cost, frozen construction and original plan/semantic gates; no post-selection algorithm change or fallback",
+  "identity": {
+    "source": 1028,
+    "runtime": 10,
+    "reference": 28
+  },
+  "original_work_paths_preserved": 43,
+  "identity_stable": true,
+  "historical_identity_note": "Initial scoped RED/auxiliary checks used older 802/8 or 1016/10/26 manifests; final 1028/10/28 identity is not retroactively attributed to them.",
+  "diagnostics": [
+    "SQL SUM(INTEGER) required explicit BIGINT input, not a production defect.",
+    "Two old range-is-unsupported probes were updated to prove rejection with an explicit missing-copy declaration; positive Window construction retained.",
+    "Initial copy capability/contract fix exposed a separate legal constant-source layout gate; diagnostic tree identifies each blocker.",
+    "Earlier fixture missing ResolveOperatorTypes and test compile assertion/header errors are not production RED evidence."
+  ],
+  "remaining": [
+    "raw Delim/LATERAL owner and full projected-input combinations",
+    "opaque/live/other table functions, extension and type/policy coverage",
+    "budget, cancellation, parallel, rebind and lifecycle boundary matrix",
+    "full Task 8 remaining operators/rules/entries",
+    "original AVG/DISTINCT plan gates",
+    "all full A6 framework/product/resource/runtime/held-out calibration gates"
+  ],
+  "not_run": [
+    "Explicit four-thread JSON table-function stress file under current max-threads 2 policy"
+  ],
+  "build_warning": "Existing -Wsubobject-linkage at FinalizeStagedFilter lambda; unchanged source line, raw native-core build log retained."
+}

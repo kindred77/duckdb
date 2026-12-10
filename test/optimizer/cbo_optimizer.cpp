@@ -259,12 +259,17 @@ TEST_CASE("CBO unified optimizer distinguishes budget without plan from complete
 	con.Rollback();
 }
 
-TEST_CASE("CBO unsupported native input is rejected before entering search", "[cbo][cbo_optimizer]") {
+TEST_CASE("CBO table function without a bind-data copy declaration is rejected before entering search",
+          "[cbo][cbo_optimizer][cbo_a58_table_in_out_copy_gate]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	shared_ptr<Binder> binder;
 	auto logical = BindOptimizerQuery(con, "SELECT * FROM range(3) TABLESAMPLE SYSTEM (50 PERCENT)", binder);
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+	auto &get = OptimizerInputGet(*logical);
+	REQUIRE(get.bind_data);
+	get.function.supports_bind_data_copy = false;
 	REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
 	CostBasedOptimizer optimizer(*binder, *con.context);
 	REQUIRE_THROWS_WITH(optimizer.Optimize(std::move(logical)), Catch::Contains("outside"));
@@ -2428,7 +2433,8 @@ TEST_CASE("CBO compressed range branches preserve estimates and fixed execution"
 	config.get_result_collector = nullptr;
 }
 
-TEST_CASE("CBO public Window entry constructs a fixed native plan", "[cbo][cbo_window_entry]") {
+TEST_CASE("CBO public Window entry constructs a fixed native plan",
+          "[cbo][cbo_window_entry][cbo_a58_table_in_out_copy_gate]") {
 	const auto optional_work = GENERATE(idx_t(0), idx_t(200000));
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2436,6 +2442,10 @@ TEST_CASE("CBO public Window entry constructs a fixed native plan", "[cbo][cbo_w
 	con.BeginTransaction();
 	shared_ptr<Binder> rejected_binder;
 	auto rejected = BindOptimizerQuery(con, "SELECT * FROM range(12)", rejected_binder);
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *rejected));
+	auto &get = OptimizerInputGet(*rejected);
+	REQUIRE(get.bind_data);
+	get.function.supports_bind_data_copy = false;
 	REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *rejected));
 	shared_ptr<Binder> binder;
 	auto logical = BindOptimizerQuery(

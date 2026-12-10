@@ -1,3 +1,5 @@
+#include "duckdb/parser/statement/logical_plan_statement.hpp"
+#include "cbo_table_in_out_helpers.hpp"
 #include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
@@ -7149,5 +7151,160 @@ TEST_CASE("CBO grouped MARK state consumes selected build domains and cannot bor
 	bounded.resources.require_known_memory = true;
 	CHECK_FALSE(engine.Optimize(root, required, bounded).best);
 	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual child pair",
+          "[cbo][cbo_native_physical][cbo_a58_table_in_out_selected]") {
+	auto quota = GENERATE(idx_t(0), idx_t(1000000));
+	double reference_cost = 0;
+	for (auto pruning : {false, true}) {
+		INFO(quota);
+		INFO(pruning);
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE in_out_selected(k INTEGER); "
+		                          "INSERT INTO in_out_selected VALUES(0),(1),(2),(3)"));
+		CBOTestTableInOut::Register(con);
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM cbo_in_out_identity((SELECT k FROM in_out_selected))");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		auto &get = planner.plan->Cast<LogicalGet>();
+		while (get.children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto &projection = *get.children[0];
+			REQUIRE(projection.expressions.size() == 1);
+			REQUIRE(projection.expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF);
+			auto child = std::move(projection.children[0]);
+			get.children[0] = std::move(child);
+		}
+		planner.plan->ResolveOperatorTypes();
+		NativeInputAlternatives::UseWideSourceStatistics(*planner.plan);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, quota);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativeInputAlternatives provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, pruning);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto selected = engine.Optimize(root, required);
+		REQUIRE(selected.best);
+		if (!pruning) {
+			reference_cost = selected.best->cost.total;
+		} else {
+			REQUIRE(selected.best->cost.total == Approx(reference_cost));
+		}
+		idx_t roots = 0;
+		vector<NativeSelectedPlan> fixed_plans;
+		for (auto &cost : engine.GetOptimizationContext(selected.best->context).cost_contexts) {
+			if (!cost->IsExecutable()) {
+				continue;
+			}
+			roots++;
+			REQUIRE(cost->input.operation == CostOperation::TABLE_IN_OUT);
+			REQUIRE(cost->children.size() == 1);
+			auto &child = *cost->children[0];
+			REQUIRE(cost->statistics);
+			REQUIRE(cost->baseline_statistics);
+			REQUIRE(child.statistics);
+			REQUIRE(child.baseline_statistics);
+			REQUIRE(cost->statistics->cardinality == child.statistics->cardinality);
+			REQUIRE(cost->baseline_statistics->cardinality == CardinalityValue(10000));
+			REQUIRE(child.baseline_statistics->cardinality == CardinalityValue(10000));
+			REQUIRE_FALSE(cost->statistics->max_cardinality.IsValid());
+			REQUIRE(cost->input.output.global_rows == cost->statistics->GetCardinalityForCost().GetDouble());
+			REQUIRE(cost->input.inputs[0].global_rows == child.statistics->GetCardinalityForCost().GetDouble());
+			NativeCostModel model;
+			CostResources resources;
+			auto expected = model.Estimate(cost->input, resources, {child.cost});
+			REQUIRE(expected.total == Approx(cost->cost.total));
+			resources.require_known_memory = true;
+			REQUIRE(model.Estimate(cost->input, resources, {child.cost}).rejection == CostRejection::UNKNOWN_MEMORY);
+			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
+			REQUIRE(fixed.logical->types == vector<LogicalType> {LogicalType::INTEGER});
+			auto capabilities = provider.GetSourceCapabilities(*cost, budget);
+			auto physical_selection =
+			    NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
+			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(physical_selection.logical),
+			                                                physical_selection.recipes);
+			REQUIRE(capabilities.source_order == PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
+			REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+			fixed_plans.push_back(std::move(fixed));
+		}
+		REQUIRE(roots > 0);
+		SearchEnvironment strict;
+		strict.resources.require_known_memory = true;
+		REQUIRE_FALSE(engine.Optimize(root, required, strict).best);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		for (auto &fixed : fixed_plans) {
+			auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(fixed.logical)));
+			REQUIRE_NO_FAIL(*actual);
+			REQUIRE(actual->RowCount() == 4);
+			vector<bool> seen(4, false);
+			for (idx_t row = 0; row < 4; row++) {
+				auto value = actual->Collection().GetValue(0, row);
+				REQUIRE(value.type() == LogicalType::INTEGER);
+				auto key = value.GetValue<int32_t>();
+				REQUIRE(key >= 0);
+				REQUIRE(key < 4);
+				REQUIRE_FALSE(seen[NumericCast<idx_t>(key)]);
+				seen[NumericCast<idx_t>(key)] = true;
+			}
+		}
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
+		con.Rollback();
+	}
+}
+
+TEST_CASE("CBO bound table-in-out sources retain native capabilities and defer callback state memory",
+          "[cbo][cbo_native_physical][cbo_a58_table_in_out_bound_source]") {
+	const vector<string> queries {
+	    "SELECT * FROM range(3)", "SELECT * FROM generate_series(3)",
+	    "SELECT * FROM range(TIMESTAMP '2020-01-01',TIMESTAMP '2020-01-04',INTERVAL '1 day')",
+	    "SELECT * FROM generate_series(TIMESTAMP '2020-01-01',TIMESTAMP '2020-01-04',INTERVAL '1 day')"};
+	auto profile = GENERATE(range(idx_t(0), idx_t(4)));
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto native = con.Query(queries[profile]);
+	REQUIRE_NO_FAIL(*native);
+	REQUIRE(native->RowCount() == (profile == 1 || profile == 3 ? 4 : 3));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(queries[profile]);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	REQUIRE(selected.best->input.operation == CostOperation::SCAN);
+	auto capabilities = provider.GetSourceCapabilities(*selected.best, budget);
+	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	REQUIRE(capabilities.source_order == PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
+	REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+	SearchEnvironment strict;
+	strict.resources.require_known_memory = true;
+	CHECK(selected.best->cost.memory_check_deferred);
+	CHECK(selected.best->cost.memory_is_estimate);
+	CHECK_FALSE(engine.Optimize(root, required, strict).best);
 	con.Rollback();
 }

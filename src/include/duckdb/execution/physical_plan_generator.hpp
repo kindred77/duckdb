@@ -22,6 +22,7 @@
 namespace duckdb {
 class ClientContext;
 class NativePhysicalPlanBuilder;
+class NativeTableInOutInputPlan;
 class ColumnDataCollection;
 class PipelineBroadcastExchange;
 class PhysicalRecursiveCTEStateScan;
@@ -163,6 +164,7 @@ protected:
 	PhysicalOperator &CreatePlan(LogicalExport &op);
 	PhysicalOperator &CreatePlan(LogicalFilter &op);
 	PhysicalOperator &CreatePlan(LogicalGet &op);
+	PhysicalOperator &CreateTableInOutPlan(LogicalGet &op, optional_ptr<const NativeTableInOutInputPlan> input_plan);
 	PhysicalOperator &CreatePlan(LogicalLimit &op);
 	PhysicalOperator &CreatePlan(LogicalMergeInto &op);
 	PhysicalOperator &CreatePlan(LogicalOrder &op);

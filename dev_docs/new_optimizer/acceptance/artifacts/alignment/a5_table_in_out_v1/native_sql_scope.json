@@ -1,0 +1,11 @@
+[
+  "test/sql/ordinality/ordinality_inout.test",
+  "test/sql/ordinality/ordinality_constant.test",
+  "test/sql/table_function/test_range_function.test",
+  "test/sql/table_function/range_function_lateral.test",
+  "test/sql/table_function/range_named_arguments.test",
+  "test/sql/table_function/range_cardinality_extremes.test",
+  "test/sql/function/list/generate_series.test",
+  "test/optimizer/table_in_out_unique_keys.test",
+  "test/sql/json/table/json_each_correlated_ordinality.test"
+]

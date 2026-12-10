@@ -1,0 +1,84 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.......
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO public Window entry constructs a fixed native plan
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:2439
+    [90m2436[0m  con.BeginTransaction();
+    [90m2437[0m  shared_ptr<Binder> rejected_binder;
+    [90m2438[0m  auto rejected = BindOptimizerQuery(con, "SELECT * FROM range(12)", rejected_binder);
+  [31m>[0m [90m2439[0m  REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *rejected));
+    [90m2440[0m  shared_ptr<Binder> binder;
+    [90m2441[0m  auto logical = BindOptimizerQuery(
+    [90m2442[0m      con, "SELECT i,row_number() OVER () n,sum(i) OVER (PARTITION BY i%3) s FROM co_window_entry", binder);
+!true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:2439
+    [90m2436[0m  con.BeginTransaction();
+    [90m2437[0m  shared_ptr<Binder> rejected_binder;
+    [90m2438[0m  auto rejected = BindOptimizerQuery(con, "SELECT * FROM range(12)", rejected_binder);
+  [31m>[0m [90m2439[0m  REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *rejected));
+    [90m2440[0m  shared_ptr<Binder> binder;
+    [90m2441[0m  auto logical = BindOptimizerQuery(
+    [90m2442[0m      con, "SELECT i,row_number() OVER () n,sum(i) OVER (PARTITION BY i%3) s FROM co_window_entry", binder);
+!true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/10] (0%): CBO public aggregate input contexts construct and execute through normal prepared rebind
+[1/10] (10%): CBO public aggregate input contexts construct and execute through normal prepared rebind took 0.847s
+[2/10] (20%): CBO properties require available typed output slots took 0.005s
+[3/10] (30%): CBO pruning matches hand-enumerated framework costs and deterministic ties took 0.024s
+[4/10] (40%): CBO projection costs distinguish vector metadata from computed values took 0.045s
+[5/10] (50%): CBO public Window entry constructs a fixed native plan took 0.043s
+[6/10] (60%): CBO product strategies reject all invalid stage configuration before metadata callbacks took 0.128s
+[7/10] (70%): CBO product reports a locally limited search without a plan as limited rather than infeasible took 0.027s
+[8/10] (80%): CBO product stage cost targets stop later search only with a qualifying native plan took 0.307s
+[9/10] (90%): CBO product stage time limits retain fixed native plans and continue with the query budget took 0.211s
+[10/10] (100%): CBO product reports a timed stage without a plan as a timeout rather than infeasible took 0.024s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO product reports a locally limited search without a plan as limited rather than infeasible","cpp:duckdb_tests:CBO product reports a timed stage without a plan as a timeout rather than infeasible","cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan","cpp:duckdb_tests:CBO product stage time limits retain fixed native plans and continue with the query budget","cpp:duckdb_tests:CBO product strategies reject all invalid stage configuration before metadata callbacks","cpp:duckdb_tests:CBO projection costs distinguish vector metadata from computed values","cpp:duckdb_tests:CBO properties require available typed output slots","cpp:duckdb_tests:CBO pruning matches hand-enumerated framework costs and deterministic ties","cpp:duckdb_tests:CBO public Window entry constructs a fixed native plan","cpp:duckdb_tests:CBO public aggregate input contexts construct and execute through normal prepared rebind"'[0m
+
+......................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO unsupported native input is rejected before entering search
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:268
+    [90m265[0m  con.BeginTransaction();
+    [90m266[0m  shared_ptr<Binder> binder;
+    [90m267[0m  auto logical = BindOptimizerQuery(con, "SELECT * FROM range(3) TABLESAMPLE SYSTEM (50 PERCENT)", binder);
+  [31m>[0m [90m268[0m  REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+    [90m269[0m  CostBasedOptimizer optimizer(*binder, *con.context);
+    [90m270[0m  REQUIRE_THROWS_WITH(optimizer.Optimize(std::move(logical)), Catch::Contains("outside"));
+    [90m271[0m  REQUIRE_FALSE(optimizer.GetInfo().search_finished);
+!true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO unused aggregate policy is independent frozen and preserves original state slots
+[1/10] (10%): CBO unused aggregate policy is independent frozen and preserves original state slots took 0.207s
+[2/10] (20%): CBO unused aggregate native limits stop atomically and resume the same query budget took 0.172s
+[3/10] (30%): CBO unused aggregate alternatives preserve grouped empty filtered typed and duplicate outputs took 0.982s
+[4/10] (40%): CBO unused aggregate rule does not publish a candidate when every state remains referenced took 0.129s
+[5/10] (50%): CBO unused aggregate states preserve volatile input evaluation through fixed native replay took 0.142s
+[6/10] (60%): CBO unused aggregate output contexts preserve separately evaluated HAVING filters took 0.131s
+[7/10] (70%): CBO unused aggregate consumers prune projection slots without removing aggregate states took 0.172s
+[8/10] (80%): CBO volatile aggregate identities preserve consistent aggregate reuse took 0.239s
+[9/10] (90%): CBO unsupported native input is rejected before entering search took 0.113s
+[10/10] (100%): CBO unordered grouped OFFSET warns at selected fixed construction and not in probes took 0.077s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO unordered grouped OFFSET warns at selected fixed construction and not in probes","cpp:duckdb_tests:CBO unsupported native input is rejected before entering search","cpp:duckdb_tests:CBO unused aggregate alternatives preserve grouped empty filtered typed and duplicate outputs","cpp:duckdb_tests:CBO unused aggregate consumers prune projection slots without removing aggregate states","cpp:duckdb_tests:CBO unused aggregate native limits stop atomically and resume the same query budget","cpp:duckdb_tests:CBO unused aggregate output contexts preserve separately evaluated HAVING filters","cpp:duckdb_tests:CBO unused aggregate policy is independent frozen and preserves original state slots","cpp:duckdb_tests:CBO unused aggregate rule does not publish a candidate when every state remains referenced","cpp:duckdb_tests:CBO unused aggregate states preserve volatile input evaluation through fixed native replay","cpp:duckdb_tests:CBO volatile aggregate identities preserve consistent aggregate reuse"'[0m
+
+..................... [100%]
+❌ ran tests: 682 passed, 2 failed, 0 skipped in 160s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO public Window entry constructs a fixed native plan","cpp:duckdb_tests:CBO unsupported native input is rejected before entering search"'

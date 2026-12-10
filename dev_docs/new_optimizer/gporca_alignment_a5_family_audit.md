@@ -1,10 +1,10 @@
 # A5 全族、规则和入口审计
 
-状态：**Task 8 未完成**。本次以 `8820d787095` 纪元源码核对库存，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，合并后[406 目标重建与完整 CBO 验证](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已通过；此库存自身仍只提供静态证据。
+状态：**Task 8 未完成**。库存基线以 `8820d787095` 纪元源码核对，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，合并后[406 目标重建与完整 CBO 验证](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已通过；此库存自身仍只提供静态证据。
 
-## 当前库存及解释
+## 库存纪元及解释
 
-原生分派仍有 68 个 case、55 个 `plan_*.cpp`。当前 `NativeImplementations` 有 20 类直接工厂、28 种直接实现，`NativePhysicalImplementation` 共 30 项，另两项为 EXPLAIN/PREPARE 语句包装。产品搜索调用九个规则注册入口；九不是规则数，更不是原生所有顶层优化器和表达式规则都已迁入的证据。
+以下数量绑定上文库存纪元，后续切片不回写历史库存，也不能据此推断当前完整覆盖。原生分派在该纪元有 68 个 case、55 个 `plan_*.cpp`。该纪元 `NativeImplementations` 有 20 类直接工厂、28 种直接实现，`NativePhysicalImplementation` 共 30 项，另两项为 EXPLAIN/PREPARE 语句包装。产品搜索调用九个规则注册入口；九不是规则数，更不是原生所有顶层优化器和表达式规则都已迁入的证据。
 
 CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可用作当前完整清单。反过来，当前注册数也不能证明某类所有模式、函数、类型、配置或入口已接纳；例如普通比较 Join 的 Hash/NL 不等于 IEJoin/ASOF/位置连接都完成。
 
@@ -12,8 +12,8 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 | 范围 | 当前源码事实 | 必须完成的后续工作 |
 | --- | --- | --- |
-| DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；额外 DISTINCT CBO SQL 门仍 21 通过/2 个计划断言失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；完整函数/类型/策略、聚合状态共享与统计相关准备、原生兼容分派及 DISTINCT 两个计划断言仍待闭合。 |
-| 表函数完整路径 | snapshot 明确拒绝有 child、projected_input/input_table_types 或 opaque/live state 的 GET。 | 接通原生 table-in-out 的复制/绑定/输入布局及固定执行；按实际扩展合同处理 opaque 源，不通过放宽复制保护强行准入。 |
+| DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；完整函数/类型/策略、聚合状态共享与统计相关准备、原生兼容分派及 三个 DISTINCT 计划门仍待闭合，先迁 LIMITED_DISTINCT。 |
+| 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | 完成 raw Delim/LATERAL owner、完整 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
 | Join 的其余实现 | 工厂只有普通 comparison Join 的 HASH/NESTED_LOOP；snapshot 未接 ASOF、ANY、POSITIONAL、非默认 Delim 等节点。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
 | 其他关系节点与动作输入 | EXPRESSION_GET、原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点不在直接 snapshot/工厂中。 | 区分语义必需 lowering、固定语句包装、动作 sink 和待搜索关系孩子；不得因为不直接注册就统一称为“原生不支持”，也不能用旧优化器 fallback 关闭迁移。 |
@@ -25,9 +25,11 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 ## 执行顺序
 
+下一优先项为 LIMITED_DISTINCT 的原生候选、选定子统计/成本与固定构造，保留 distinct_limit.test 的全部原断言及结果检查；随后继续完整聚合/表函数与其余 Join、共享状态和动作入口。当前定向及相邻 11/11、完整 CBO 684/684；完整 A5/A6 仍开放。
+
 Task 6 已按[逐项审计](gporca_alignment_a5_4_audit.md)关闭；旧 enforcer 已退出，mandatory 与 DISTINCT 准备入口已完成。[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)和[选定排序/非空上下文](gporca_alignment_a5_aggregate_contexts.md)按各自范围保留验收；[原生公共聚合候选](gporca_alignment_a5_common_aggregate.md)追加第五条规则，公共聚合切片纪元完整 CBO 648/648；注册数不是全族验收证明。
 
-[COUNT 统计规范化/状态共享](gporca_alignment_a5_count_statistics.md)已验证真实单状态固定执行；COUNT 功能切片纪元完整 CBO 654/654；[递归表达式 checkpoint 后续切片](gporca_alignment_a5_count_statistics_bounds.md)已验证局部停止/重试和中断恢复，递归统计切片纪元完整 CBO 655/655。[未使用聚合状态后续切片](gporca_alignment_a5_unused_aggregate.md)已验证单 LIST/零 COUNT 与真实固定重放，该切片纪元完整 CBO 663/663。[HAVING 消费者引用后续切片](gporca_alignment_a5_aggregate_output_context.md)已补具体上层无引用 AVG 跨 Filter 的候选覆盖，该切片纪元完整 CBO 668/668；原生阳性、实际定价及固定物理图两次完整执行已验证。完整搜索语义对照保留测试专用预算和有限工作记录，生产预算未改。[状态数不变的投影槽后续切片](gporca_alignment_a5_aggregate_projection_slots.md)已补同一有界区域内的无用投影，实际定价/固定物理槽及两次完整元组执行通过，该切片纪元完整 CBO 669/669；之前四个搜索范例的工作量与候选规模保持一致。[VOLATILE 聚合发生身份后续切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已修复共享 Binder 源发生/别名语义，验证实际函数、14 类准入/重放与固定物理图；当前完整 CBO 674/674，默认 SQL 386 通过、7 条件跳过及 1 部分跳过明确保留。Task 8 继续其他消费者上下文、其余列/操作数清理、完整聚合函数/类型/策略、其他统计准备、内在 VOLATILE 的其他上下文，并按 AVG 盈利性门推进真实成本校准；再从关系输入向其他 Join、共享状态和动作/扩展入口推进。range/generate_series 的原生 table-in-out 准入缺口继续保留。规则及旧接口退出随迁移同步审计，每个切片验证后提交 push。
+[COUNT 统计规范化/状态共享](gporca_alignment_a5_count_statistics.md)已验证真实单状态固定执行；COUNT 功能切片纪元完整 CBO 654/654；[递归表达式 checkpoint 后续切片](gporca_alignment_a5_count_statistics_bounds.md)已验证局部停止/重试和中断恢复，递归统计切片纪元完整 CBO 655/655。[未使用聚合状态后续切片](gporca_alignment_a5_unused_aggregate.md)已验证单 LIST/零 COUNT 与真实固定重放，该切片纪元完整 CBO 663/663。[HAVING 消费者引用后续切片](gporca_alignment_a5_aggregate_output_context.md)已补具体上层无引用 AVG 跨 Filter 的候选覆盖，该切片纪元完整 CBO 668/668；原生阳性、实际定价及固定物理图两次完整执行已验证。完整搜索语义对照保留测试专用预算和有限工作记录，生产预算未改。[状态数不变的投影槽后续切片](gporca_alignment_a5_aggregate_projection_slots.md)已补同一有界区域内的无用投影，实际定价/固定物理槽及两次完整元组执行通过，该切片纪元完整 CBO 669/669；之前四个搜索范例的工作量与候选规模保持一致。[VOLATILE 聚合发生身份后续切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已修复共享 Binder 源发生/别名语义，验证实际函数、14 类准入/重放与固定物理图；该 VOLATILE 切片纪元完整 CBO 674/674，默认 SQL 386 通过、7 条件跳过及 1 部分跳过明确保留。Task 8 继续其他消费者上下文、其余列/操作数清理、完整聚合函数/类型/策略、其他统计准备、内在 VOLATILE 的其他上下文，并按 AVG 盈利性门推进真实成本校准；再从关系输入向其他 Join、共享状态和动作/扩展入口推进。[table-in-out 后续切片](gporca_alignment_a5_table_in_out.md)已接通基础准入、冻结输入 CAST、空输入 finalize 和常量源复制；完整表函数族及 owner/资源/校准范围继续保留。规则及旧接口退出随迁移同步审计，每个切片验证后提交 push。
 
 A6 仍须框架穷举/剪枝对照、完整默认与配置/产品语义、资源/并行/取消/重绑定/恢复，以及实际固定候选成本与留出校准。当前库存不缩减任何验收门。
 

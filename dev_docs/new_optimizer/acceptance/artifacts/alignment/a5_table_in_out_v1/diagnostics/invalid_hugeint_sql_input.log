@@ -1,0 +1,42 @@
+config: test_flags=--max-threads 2, patterns=['test/optimizer/cbo/native_table_in_out.test'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m sql:test/optimizer/cbo/native_table_in_out.test
+test/optimizer/cbo/native_table_in_out.test:53
+    [90m50[0m  statement ok
+    [90m51[0m  INSERT INTO in_out_bound VALUES(2),(3);
+    [90m52[0m  
+  [31m>[0m [90m53[0m  query II
+    [90m54[0m  SELECT count(*), sum(range) FROM range((SELECT sum(n) FROM in_out_bound));
+    [90m55[0m  ----
+    [90m56[0m  5   10
+
+1. test/optimizer/cbo/native_table_in_out.test:53
+================================================================================
+Query unexpectedly failed (test/optimizer/cbo/native_table_in_out.test:53)
+ (test/optimizer/cbo/native_table_in_out.test:53)!
+================================================================================
+SELECT count(*), sum(range) FROM range((SELECT sum(n) FROM in_out_bound));
+================================================================================
+Actual result:
+================================================================================
+Binder Error: No function matches the given name and argument types 'range(HUGEINT)'. You might need to add explicit type casts.
+Candidates:
+    "range"(stop BIGINT, /)
+        Argument 1 of type HUGEINT cannot be implicitly cast to BIGINT
+    "range"("start" BIGINT, stop BIGINT, /)
+    "range"("start" BIGINT, stop BIGINT, step BIGINT, /)
+    "range"("start" TIMESTAMP, stop TIMESTAMP, step INTERVAL, /)
+        Required parameter "stop" is missing
+
+LINE 1: SELECT count(*), sum(range) FROM range((SELECT sum(n) FROM in_out_bound));
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/native_table_in_out.test"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/native_table_in_out.test"'

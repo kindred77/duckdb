@@ -181,20 +181,32 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		                 (op.type == LogicalOperatorType::LOGICAL_CTE_REF &&
 		                  NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
 		                                                         op.children.size()));
-		for (auto implementation :
-		     {NativePhysicalImplementation::TABLE_SCAN,      NativePhysicalImplementation::DUMMY_SCAN,
-		      NativePhysicalImplementation::FILTER,          NativePhysicalImplementation::PROJECTION,
-		      NativePhysicalImplementation::HASH_JOIN,       NativePhysicalImplementation::NESTED_LOOP_JOIN,
-		      NativePhysicalImplementation::HASH_AGGREGATE,  NativePhysicalImplementation::UNGROUPED_AGGREGATE,
-		      NativePhysicalImplementation::ORDER,           NativePhysicalImplementation::STREAMING_LIMIT,
-		      NativePhysicalImplementation::TOP_N,           NativePhysicalImplementation::CROSS_PRODUCT,
-		      NativePhysicalImplementation::EMPTY_RESULT,    NativePhysicalImplementation::UNNEST,
-		      NativePhysicalImplementation::UNION_ALL,       NativePhysicalImplementation::UNION_DISTINCT,
-		      NativePhysicalImplementation::EXCEPT_ALL,      NativePhysicalImplementation::EXCEPT_DISTINCT,
-		      NativePhysicalImplementation::INTERSECT_ALL,   NativePhysicalImplementation::INTERSECT_DISTINCT,
-		      NativePhysicalImplementation::WINDOW,          NativePhysicalImplementation::SAMPLE,
-		      NativePhysicalImplementation::SAMPLE_SCAN,     NativePhysicalImplementation::TOP_KEY_FILTER,
-		      NativePhysicalImplementation::MATERIALIZED_CTE}) {
+		for (auto implementation : {NativePhysicalImplementation::TABLE_SCAN,
+		                            NativePhysicalImplementation::DUMMY_SCAN,
+		                            NativePhysicalImplementation::FILTER,
+		                            NativePhysicalImplementation::PROJECTION,
+		                            NativePhysicalImplementation::HASH_JOIN,
+		                            NativePhysicalImplementation::NESTED_LOOP_JOIN,
+		                            NativePhysicalImplementation::HASH_AGGREGATE,
+		                            NativePhysicalImplementation::UNGROUPED_AGGREGATE,
+		                            NativePhysicalImplementation::ORDER,
+		                            NativePhysicalImplementation::STREAMING_LIMIT,
+		                            NativePhysicalImplementation::TOP_N,
+		                            NativePhysicalImplementation::CROSS_PRODUCT,
+		                            NativePhysicalImplementation::EMPTY_RESULT,
+		                            NativePhysicalImplementation::UNNEST,
+		                            NativePhysicalImplementation::UNION_ALL,
+		                            NativePhysicalImplementation::UNION_DISTINCT,
+		                            NativePhysicalImplementation::EXCEPT_ALL,
+		                            NativePhysicalImplementation::EXCEPT_DISTINCT,
+		                            NativePhysicalImplementation::INTERSECT_ALL,
+		                            NativePhysicalImplementation::INTERSECT_DISTINCT,
+		                            NativePhysicalImplementation::WINDOW,
+		                            NativePhysicalImplementation::SAMPLE,
+		                            NativePhysicalImplementation::SAMPLE_SCAN,
+		                            NativePhysicalImplementation::TOP_KEY_FILTER,
+		                            NativePhysicalImplementation::MATERIALIZED_CTE,
+		                            NativePhysicalImplementation::TABLE_IN_OUT}) {
 			if (NativePhysicalPlanBuilder::IsSupported(op, implementation, op.children.size())) {
 				supported = true;
 				break;

@@ -1,0 +1,5 @@
+{
+  "returncode": 0,
+  "identity_stable": true,
+  "interpretation": "Default native DISTINCT+LIMIT gate; independent of CBO-plan assertions."
+}

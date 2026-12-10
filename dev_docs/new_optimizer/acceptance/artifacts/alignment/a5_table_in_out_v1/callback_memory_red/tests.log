@@ -1,0 +1,134 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_table_in_out],[cbo_a58_table_in_out_layouts],[cbo_a58_table_in_out_cast_cost],[cbo_a58_table_in_out_empty_finalize],[cbo_a58_table_in_out_selected],[cbo_a58_table_in_out_guards],[cbo_a58_table_in_out_frozen],[cbo_a58_table_in_out_cast_recovery],[cbo_a58_table_in_out_bound_source]'], workers=1, retry=0, max_retries=0, batch_size=9, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO bound table-in-out sources retain native capabilities and defer callback state memory
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7306
+    [90m7303[0m  REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+    [90m7304[0m  SearchEnvironment strict;
+    [90m7305[0m  strict.resources.require_known_memory = true;
+  [31m>[0m [90m7306[0m  CHECK(selected.best->cost.memory_check_deferred);
+    [90m7307[0m  CHECK(selected.best->cost.memory_is_estimate);
+    [90m7308[0m  CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m  con.Rollback();
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7307
+    [90m7304[0m      SearchEnvironment strict;
+    [90m7305[0m      strict.resources.require_known_memory = true;
+    [90m7306[0m      CHECK(selected.best->cost.memory_check_deferred);
+  [31m>[0m [90m7307[0m      CHECK(selected.best->cost.memory_is_estimate);
+    [90m7308[0m      CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m      con.Rollback();
+    [90m7310[0m  }
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7308
+    [90m7305[0m      strict.resources.require_known_memory = true;
+    [90m7306[0m      CHECK(selected.best->cost.memory_check_deferred);
+    [90m7307[0m      CHECK(selected.best->cost.memory_is_estimate);
+  [31m>[0m [90m7308[0m      CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m      con.Rollback();
+    [90m7310[0m  }
+!{?}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7306
+    [90m7303[0m  REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+    [90m7304[0m  SearchEnvironment strict;
+    [90m7305[0m  strict.resources.require_known_memory = true;
+  [31m>[0m [90m7306[0m  CHECK(selected.best->cost.memory_check_deferred);
+    [90m7307[0m  CHECK(selected.best->cost.memory_is_estimate);
+    [90m7308[0m  CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m  con.Rollback();
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7307
+    [90m7304[0m      SearchEnvironment strict;
+    [90m7305[0m      strict.resources.require_known_memory = true;
+    [90m7306[0m      CHECK(selected.best->cost.memory_check_deferred);
+  [31m>[0m [90m7307[0m      CHECK(selected.best->cost.memory_is_estimate);
+    [90m7308[0m      CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m      con.Rollback();
+    [90m7310[0m  }
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7308
+    [90m7305[0m      strict.resources.require_known_memory = true;
+    [90m7306[0m      CHECK(selected.best->cost.memory_check_deferred);
+    [90m7307[0m      CHECK(selected.best->cost.memory_is_estimate);
+  [31m>[0m [90m7308[0m      CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m      con.Rollback();
+    [90m7310[0m  }
+!{?}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7306
+    [90m7303[0m  REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+    [90m7304[0m  SearchEnvironment strict;
+    [90m7305[0m  strict.resources.require_known_memory = true;
+  [31m>[0m [90m7306[0m  CHECK(selected.best->cost.memory_check_deferred);
+    [90m7307[0m  CHECK(selected.best->cost.memory_is_estimate);
+    [90m7308[0m  CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m  con.Rollback();
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7307
+    [90m7304[0m      SearchEnvironment strict;
+    [90m7305[0m      strict.resources.require_known_memory = true;
+    [90m7306[0m      CHECK(selected.best->cost.memory_check_deferred);
+  [31m>[0m [90m7307[0m      CHECK(selected.best->cost.memory_is_estimate);
+    [90m7308[0m      CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m      con.Rollback();
+    [90m7310[0m  }
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7308
+    [90m7305[0m      strict.resources.require_known_memory = true;
+    [90m7306[0m      CHECK(selected.best->cost.memory_check_deferred);
+    [90m7307[0m      CHECK(selected.best->cost.memory_is_estimate);
+  [31m>[0m [90m7308[0m      CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m      con.Rollback();
+    [90m7310[0m  }
+!{?}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7306
+    [90m7303[0m  REQUIRE(capabilities.supports_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+    [90m7304[0m  SearchEnvironment strict;
+    [90m7305[0m  strict.resources.require_known_memory = true;
+  [31m>[0m [90m7306[0m  CHECK(selected.best->cost.memory_check_deferred);
+    [90m7307[0m  CHECK(selected.best->cost.memory_is_estimate);
+    [90m7308[0m  CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m  con.Rollback();
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7307
+    [90m7304[0m      SearchEnvironment strict;
+    [90m7305[0m      strict.resources.require_known_memory = true;
+    [90m7306[0m      CHECK(selected.best->cost.memory_check_deferred);
+  [31m>[0m [90m7307[0m      CHECK(selected.best->cost.memory_is_estimate);
+    [90m7308[0m      CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m      con.Rollback();
+    [90m7310[0m  }
+false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7308
+    [90m7305[0m      strict.resources.require_known_memory = true;
+    [90m7306[0m      CHECK(selected.best->cost.memory_check_deferred);
+    [90m7307[0m      CHECK(selected.best->cost.memory_is_estimate);
+  [31m>[0m [90m7308[0m      CHECK_FALSE(engine.Optimize(root, required, strict).best);
+    [90m7309[0m      con.Rollback();
+    [90m7310[0m  }
+!{?}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 12):
+
+[0/9] (0%): CBO table-in-out functions optimize their actual input and replay one fixed native graph
+[1/9] (11%): CBO table-in-out functions optimize their actual input and replay one fixed native graph took 0.046s
+[2/9] (22%): CBO table-in-out functions retain native TABLE casts ordinality nulls and finalize behavior took 1.331s
+[3/9] (33%): CBO table-in-out cost includes the native implicit input cast projection took 0.121s
+[4/9] (44%): Native empty-result pullup preserves table-in-out finalize output without input took 0.144s
+[5/9] (55%): CBO table-in-out snapshots reject invalid input layouts and unsafe copies took 0.131s
+[6/9] (66%): CBO frozen table-in-out input casts reject a changed selected schema took 0.154s
+[7/9] (77%): CBO table-in-out input casts defer runtime errors and recover after execution failure took 0.038s
+[8/9] (88%): CBO table-in-out selected input statistics and pruning use the actual child pair took 0.105s
+[9/9] (100%): CBO bound table-in-out sources retain native capabilities and defer callback state memory took 0.085s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO bound table-in-out sources retain native capabilities and defer callback state memory","cpp:duckdb_tests:CBO frozen table-in-out input casts reject a changed selected schema","cpp:duckdb_tests:CBO table-in-out cost includes the native implicit input cast projection","cpp:duckdb_tests:CBO table-in-out functions optimize their actual input and replay one fixed native graph","cpp:duckdb_tests:CBO table-in-out functions retain native TABLE casts ordinality nulls and finalize behavior","cpp:duckdb_tests:CBO table-in-out input casts defer runtime errors and recover after execution failure","cpp:duckdb_tests:CBO table-in-out selected input statistics and pruning use the actual child pair","cpp:duckdb_tests:CBO table-in-out snapshots reject invalid input layouts and unsafe copies","cpp:duckdb_tests:Native empty-result pullup preserves table-in-out finalize output without input"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 8 passed, 1 failed, 0 skipped in 3s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO bound table-in-out sources retain native capabilities and defer callback state memory"'

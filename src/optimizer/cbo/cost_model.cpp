@@ -59,6 +59,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::SORT:
 	case CostOperation::TOP_N:
 	case CostOperation::TOP_KEY_FILTER:
+	case CostOperation::TABLE_IN_OUT:
 	case CostOperation::UNNEST:
 	case CostOperation::LIMIT:
 	case CostOperation::MATERIALIZE:
@@ -438,6 +439,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		read_bytes = 0;
 		cpu = AddCost(cpu, std::ceil(input.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE)));
 		break;
+	case CostOperation::TABLE_IN_OUT:
 	case CostOperation::UNNEST:
 		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
 		break;

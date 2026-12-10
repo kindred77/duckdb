@@ -2,9 +2,82 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include <cmath>
 
 namespace duckdb {
+
+shared_ptr<const NativeTableInOutInputPlan>
+NativeTableInOutInputPlan::Prepare(ClientContext &context, const vector<LogicalType> &input_types,
+                                   const vector<LogicalType> &table_types, const std::function<void()> &checkpoint) {
+	if (input_types.size() < table_types.size()) {
+		throw InternalException("Table-in-out input has fewer columns than its declared types");
+	}
+	auto result = make_shared_ptr<NativeTableInOutInputPlan>();
+	result->input_types = input_types;
+	result->table_types = table_types;
+	bool cast = false;
+	for (idx_t i = 0; i < input_types.size(); i++) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		auto reference = make_uniq<BoundReferenceExpression>(input_types[i], i);
+		auto &target = i < table_types.size() ? table_types[i] : input_types[i];
+		if (input_types[i] != target) {
+			cast = true;
+			result->expressions.push_back(BoundCastExpression::AddCastToType(context, std::move(reference), target));
+		} else {
+			result->expressions.push_back(std::move(reference));
+		}
+		result->types.push_back(target);
+	}
+	if (!cast) {
+		result->expressions.clear();
+		return result;
+	}
+	result->expression_work = 1;
+	vector<const_reference<Expression>> pending;
+	for (auto &expression : result->expressions) {
+		pending.push_back(*expression);
+	}
+	while (!pending.empty()) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		auto &expression = pending.back().get();
+		pending.pop_back();
+		result->expression_work++;
+		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) { pending.push_back(child); });
+	}
+	return result;
+}
+
+void NativeTableInOutInputPlan::Validate(const vector<LogicalType> &input, const vector<LogicalType> &table) const {
+	auto equal = [](const vector<LogicalType> &left, const vector<LogicalType> &right) {
+		if (left.size() != right.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < left.size(); i++) {
+			if (!left[i].EqualsIncludingCollation(right[i])) {
+				return false;
+			}
+		}
+		return true;
+	};
+	if (!equal(input, input_types) || !equal(table, table_types)) {
+		throw InternalException("Stale native table-in-out input projection");
+	}
+}
+
+vector<unique_ptr<Expression>> NativeTableInOutInputPlan::CopyExpressions() const {
+	vector<unique_ptr<Expression>> result;
+	for (auto &expression : expressions) {
+		result.push_back(expression->Copy());
+	}
+	return result;
+}
 
 class TableInOutLocalState : public OperatorState {
 public:

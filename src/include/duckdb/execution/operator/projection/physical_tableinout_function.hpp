@@ -12,8 +12,27 @@
 #include "duckdb/function/function.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/planner/expression.hpp"
+#include <functional>
 
 namespace duckdb {
+
+class NativeTableInOutInputPlan {
+public:
+	static shared_ptr<const NativeTableInOutInputPlan> Prepare(ClientContext &context,
+	                                                           const vector<LogicalType> &input_types,
+	                                                           const vector<LogicalType> &table_types,
+	                                                           const std::function<void()> &checkpoint = {});
+	void Validate(const vector<LogicalType> &input, const vector<LogicalType> &table) const;
+	vector<unique_ptr<Expression>> CopyExpressions() const;
+
+public:
+	vector<LogicalType> input_types;
+	vector<LogicalType> table_types;
+	vector<LogicalType> types;
+	vector<unique_ptr<Expression>> expressions;
+	idx_t expression_work = 0;
+};
 
 class PhysicalTableInOutFunction : public PhysicalOperator {
 public:

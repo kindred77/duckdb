@@ -8,6 +8,7 @@
 
 namespace duckdb {
 class NativeAggregateRecipe;
+class NativeTableInOutInputPlan;
 
 struct NativePhysicalSourceCapabilities {
 	OrderPreservationType source_order = OrderPreservationType::INSERTION_ORDER;
@@ -28,6 +29,7 @@ struct NativePhysicalCandidateRecipe {
 	PhysicalOperatorId physical_operator;
 	shared_ptr<const NativeCTEParameters> cte_parameters;
 	shared_ptr<const TableScanPlan> scan_program;
+	shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
 };
 
 //! Query-local fixed native implementations. Registration never constructs a physical operator.

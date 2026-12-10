@@ -1,0 +1,2 @@
+# Preserve original diagnostic output byte for byte.
+*.log -text -whitespace

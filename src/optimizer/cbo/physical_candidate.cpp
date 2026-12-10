@@ -1,3 +1,4 @@
+#include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -160,6 +161,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::FILTER:
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
+	case NativePhysicalImplementation::TABLE_IN_OUT:
 	case NativePhysicalImplementation::UNNEST:
 		return children[0];
 	case NativePhysicalImplementation::SAMPLE_SCAN:
@@ -268,6 +270,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::FILTER:
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
+	case NativePhysicalImplementation::TABLE_IN_OUT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 		return NativeSourceKind::PROBE;
@@ -301,13 +304,17 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	}
 }
 
-vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator &op, bool filter_source = false) {
+vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator &op, bool filter_source = false,
+                                                           idx_t child_count = 0) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
 	case LogicalOperatorType::LOGICAL_CTE_REF:
 		return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
 	case LogicalOperatorType::LOGICAL_GET:
+		if (child_count) {
+			return {NativePhysicalImplementation::TABLE_IN_OUT};
+		}
 		if (op.Cast<LogicalGet>().function.get_staged_scan && op.Cast<LogicalGet>().table_filters.ColumnFilterCount()) {
 			return {NativePhysicalImplementation::TABLE_SCAN, NativePhysicalImplementation::STAGED_TABLE_SCAN};
 		}
@@ -653,7 +660,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 		}
-		return NativeImplementations(op, filter_source);
+		return NativeImplementations(op, filter_source, memo.GetChildGroups(expression).size());
 	}
 
 	void StoreRecipe(unique_ptr<NativePhysicalCandidateRecipe> recipe, bool ordered_streaming = false) {
@@ -671,7 +678,8 @@ struct NativePhysicalCandidateProvider::State {
 	                          vector<shared_ptr<const BaseStatistics>> group_statistics = {},
 	                          shared_ptr<const NativeAggregateRecipe> aggregate_program = nullptr,
 	                          shared_ptr<const NativeCTEParameters> cte_parameters = nullptr,
-	                          shared_ptr<const TableScanPlan> scan_program = nullptr) {
+	                          shared_ptr<const TableScanPlan> scan_program = nullptr,
+	                          shared_ptr<const NativeTableInOutInputPlan> table_in_out_program = nullptr) {
 		auto hash = CombineHash(Hash(expression.index), Hash(memo.GetVersion()));
 		hash = CombineHash(hash, Hash(estimated_cardinality));
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
@@ -684,7 +692,8 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(order.keys.empty() ? PropertyScope::LOCAL : order.scope)));
 		// Selected metadata can differ even at equal cardinality.
-		const bool reusable = !aggregate_program && group_statistics.empty() && !cte_parameters && !scan_program;
+		const bool reusable =
+		    !aggregate_program && group_statistics.empty() && !cte_parameters && !scan_program && !table_in_out_program;
 		auto found = recipe_index.find(hash);
 		if (reusable && found != recipe_index.end()) {
 			for (auto id : found->second) {
@@ -712,7 +721,8 @@ struct NativePhysicalCandidateProvider::State {
 		                                                                            {},
 		                                                                            {},
 		                                                                            std::move(cte_parameters),
-		                                                                            std::move(scan_program)}));
+		                                                                            std::move(scan_program),
+		                                                                            std::move(table_in_out_program)}));
 		if (reusable) {
 			recipe_index[hash].push_back(id);
 		}
@@ -2239,10 +2249,10 @@ struct NativePhysicalCandidateProvider::State {
 				default:
 					break;
 				}
-				result.implementation = Register(recipe.expression, implementation, recipe.enforced_order,
-				                                 owner.statistics->GetCardinalityForPlan(), work, std::move(keys),
-				                                 std::move(group_statistics), std::move(aggregate_program),
-				                                 std::move(cte_parameters), recipe.scan_program);
+				result.implementation = Register(
+				    recipe.expression, implementation, recipe.enforced_order, owner.statistics->GetCardinalityForPlan(),
+				    work, std::move(keys), std::move(group_statistics), std::move(aggregate_program),
+				    std::move(cte_parameters), recipe.scan_program, recipe.table_in_out_program);
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
@@ -2440,6 +2450,13 @@ struct NativePhysicalCandidateProvider::State {
 		const bool staged_filter = implementation == NativePhysicalImplementation::STAGED_FILTER;
 		if (staged_filter && environment.topology.hosts != 1) {
 			return nullopt;
+		}
+		shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
+		if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {
+			table_in_out_program =
+			    NativeTableInOutInputPlan::Prepare(context, snapshot.GetChildOutputTypes()[0],
+			                                       op.Cast<LogicalGet>().input_table_types, [&]() { work.Step(); });
+			expression_count += table_in_out_program->expression_work;
 		}
 		const bool staged_scan = implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN;
 		shared_ptr<const TableScanPlan> scan_program;
@@ -2769,6 +2786,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::STAGED_TABLE_SCAN: {
 			result.cost.operation = CostOperation::SCAN;
 			const auto &get = op.Cast<LogicalGet>();
+			result.cost.memory_check_deferred = get.function.in_out_function != nullptr;
 			if (scan_program) {
 				result.cost.scan_work = scan_program->work;
 			} else if (environment.topology.hosts == 1 && get.function.get_scan_work && get.bind_data) {
@@ -2781,6 +2799,10 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			break;
 		}
+		case NativePhysicalImplementation::TABLE_IN_OUT:
+			result.cost.operation = CostOperation::TABLE_IN_OUT;
+			result.cost.memory_check_deferred = true;
+			break;
 		case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 		case NativePhysicalImplementation::DUMMY_SCAN:
 		case NativePhysicalImplementation::EMPTY_RESULT:
@@ -2894,11 +2916,12 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		result.implementation =
 		    Register(expression, implementation, {}, view.GetEstimatedRows(), work, {}, std::move(group_statistics),
-		             std::move(aggregate_program), nullptr, scan_program);
+		             std::move(aggregate_program), nullptr, scan_program, table_in_out_program);
 		if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE ||
 		    implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN ||
 		    implementation == NativePhysicalImplementation::TABLE_SCAN ||
 		    implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN ||
+		    implementation == NativePhysicalImplementation::TABLE_IN_OUT ||
 		    implementation == NativePhysicalImplementation::DUMMY_SCAN ||
 		    implementation == NativePhysicalImplementation::EMPTY_RESULT ||
 		    implementation == NativePhysicalImplementation::FILTER ||
@@ -2993,6 +3016,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::FILTER:
 		case NativePhysicalImplementation::PROJECTION:
 		case NativePhysicalImplementation::STREAMING_LIMIT:
+		case NativePhysicalImplementation::TABLE_IN_OUT:
 		case NativePhysicalImplementation::UNNEST:
 			routing = SourceRequestRouting::PASS;
 			break;

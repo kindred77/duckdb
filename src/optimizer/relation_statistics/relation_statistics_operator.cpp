@@ -236,7 +236,14 @@ void RelationStatisticsHelper::ApplySemiAntiJoinStats(LogicalComparisonJoin &joi
 
 static optional<RelationStats> ExtractGetWithChildStats(LogicalGet &get, ClientContext &context,
                                                         const RelationStats &child_stats) {
-	auto result = RelationStatisticsHelper::ExtractGetStats(get, context);
+	NodeStatistics source(child_stats.GetCardinalityForPlan());
+	if (get.function.cardinality && get.bind_data) {
+		auto estimate = get.function.cardinality(context, get.bind_data.get());
+		if (estimate && estimate->has_estimated_cardinality) {
+			source = *estimate;
+		}
+	}
+	auto result = RelationStatisticsHelper::ExtractGetStats(get, context, source);
 	result.cardinality = child_stats.cardinality;
 	// A table-in/table-out function can expand its input.
 	result.max_cardinality = optional_idx();

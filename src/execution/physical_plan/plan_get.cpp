@@ -44,88 +44,74 @@ static unique_ptr<TableFilterSet> MoveTableFilters(LogicalGet &get) {
 	return table_filter_set;
 }
 
-PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
+PhysicalOperator &
+PhysicalPlanGenerator::CreateTableInOutPlan(LogicalGet &op, optional_ptr<const NativeTableInOutInputPlan> input_plan) {
 	auto column_ids = op.GetColumnIds();
-	if (!op.children.empty()) {
-		reference<PhysicalOperator> child = ResolveAndPlan(*op.children[0]);
-		auto &child_types = child.get().types;
+	reference<PhysicalOperator> child = ResolveAndPlan(*op.children[0]);
+	auto &child_types = child.get().types;
 
-		// this is for table producing functions that consume subquery results
-		// push a projection node with casts if required
-		if (child_types.size() < op.input_table_types.size()) {
-			throw InternalException(
-			    "Mismatch between input table types and child node types - expected %llu but got %llu",
-			    op.input_table_types.size(), child_types.size());
-		}
+	shared_ptr<const NativeTableInOutInputPlan> prepared;
+	if (!input_plan) {
+		prepared = NativeTableInOutInputPlan::Prepare(context, child_types, op.input_table_types);
+		input_plan = *prepared;
+	}
+	input_plan->Validate(child_types, op.input_table_types);
+	if (!input_plan->expressions.empty()) {
+		auto &projection = Make<PhysicalProjection>(input_plan->types, input_plan->CopyExpressions(),
+		                                            child.get().estimated_cardinality);
+		projection.children.push_back(child);
+		child = projection;
+	}
 
-		vector<LogicalType> return_types;
-		vector<unique_ptr<Expression>> expressions;
-		bool any_cast_required = false;
-		for (idx_t proj_idx = 0; proj_idx < child_types.size(); proj_idx++) {
-			auto ref = make_uniq<BoundReferenceExpression>(child_types[proj_idx], proj_idx);
-			auto &target_type =
-			    proj_idx < op.input_table_types.size() ? op.input_table_types[proj_idx] : child_types[proj_idx];
-			if (child_types[proj_idx] != target_type) {
-				// cast is required - push a cast
-				any_cast_required = true;
-				auto cast = BoundCastExpression::AddCastToType(context, std::move(ref), target_type);
-				expressions.push_back(std::move(cast));
-			} else {
-				expressions.push_back(std::move(ref));
-			}
-			return_types.push_back(target_type);
-		}
-
-		if (any_cast_required) {
-			auto &proj = Make<PhysicalProjection>(std::move(return_types), std::move(expressions),
-			                                      child.get().estimated_cardinality);
-			proj.children.push_back(child);
-			child = proj;
-		}
-
-		unique_ptr<TableFilterSet> table_filters;
-		if (op.table_filters.HasFilters()) {
-			table_filters = MoveTableFilters(op);
-		}
-		vector<idx_t> projection_indices;
-		for (auto &projection_id : op.projection_ids) {
-			projection_indices.push_back(projection_id);
-		}
-		optional_idx ordinality_idx;
-		if (op.ordinality_idx.IsValid()) {
-			auto output_count = projection_indices.empty() ? column_ids.size() : projection_indices.size();
-			for (idx_t output_idx = 0; output_idx < output_count; output_idx++) {
-				auto column_idx = projection_indices.empty() ? output_idx : projection_indices[output_idx];
-				if (column_ids[column_idx].GetPrimaryIndex() == op.ordinality_idx.GetIndex()) {
-					ordinality_idx = output_idx;
-					// the operator produces the ordinality column, not the function:
-					// present the position as an empty column so strict functions do not reject it
-					column_ids[column_idx] = ColumnIndex(COLUMN_IDENTIFIER_EMPTY);
-					break;
-				}
-			}
-		}
-		bool table_input = false;
-		const auto &signature = op.function.GetSignature();
-		for (idx_t i = 0; i < signature.GetPositionalParameterCount(); i++) {
-			if (signature.GetParameter(i).GetType().id() == LogicalTypeId::TABLE) {
-				table_input = true;
+	unique_ptr<TableFilterSet> table_filters;
+	if (op.table_filters.HasFilters()) {
+		table_filters = MoveTableFilters(op);
+	}
+	vector<idx_t> projection_indices;
+	for (auto &projection_id : op.projection_ids) {
+		projection_indices.push_back(projection_id);
+	}
+	optional_idx ordinality_idx;
+	if (op.ordinality_idx.IsValid()) {
+		auto output_count = projection_indices.empty() ? column_ids.size() : projection_indices.size();
+		for (idx_t output_idx = 0; output_idx < output_count; output_idx++) {
+			auto column_idx = projection_indices.empty() ? output_idx : projection_indices[output_idx];
+			if (column_ids[column_idx].GetPrimaryIndex() == op.ordinality_idx.GetIndex()) {
+				ordinality_idx = output_idx;
+				// the operator produces the ordinality column, not the function:
+				// present the position as an empty column so strict functions do not reject it
+				column_ids[column_idx] = ColumnIndex(COLUMN_IDENTIFIER_EMPTY);
 				break;
 			}
 		}
-		if (!op.projected_input.empty() && op.function.in_out_function_final) {
-			throw NotImplementedException("Table in-out function %s has a finalize step, which is not supported for "
-			                              "input that is correlated with an outer query",
-			                              op.function.GetName());
+	}
+	bool table_input = false;
+	const auto &signature = op.function.GetSignature();
+	for (idx_t i = 0; i < signature.GetPositionalParameterCount(); i++) {
+		if (signature.GetParameter(i).GetType().id() == LogicalTypeId::TABLE) {
+			table_input = true;
+			break;
 		}
-		auto &table_in_out = Make<PhysicalTableInOutFunction>(
-		    op.types, op.function, std::move(op.bind_data), column_ids, std::move(projection_indices),
-		    std::move(table_filters), op.estimated_cardinality, std::move(op.projected_input));
-		table_in_out.children.push_back(child);
-		auto &cast_table_in_out = table_in_out.Cast<PhysicalTableInOutFunction>();
-		cast_table_in_out.ordinality_idx = ordinality_idx;
-		cast_table_in_out.table_input = table_input;
-		return table_in_out;
+	}
+	if (!op.projected_input.empty() && op.function.in_out_function_final) {
+		throw NotImplementedException("Table in-out function %s has a finalize step, which is not supported for "
+		                              "input that is correlated with an outer query",
+		                              op.function.GetName());
+	}
+	auto &table_in_out = Make<PhysicalTableInOutFunction>(op.types, op.function, std::move(op.bind_data), column_ids,
+	                                                      std::move(projection_indices), std::move(table_filters),
+	                                                      op.estimated_cardinality, std::move(op.projected_input));
+	table_in_out.children.push_back(child);
+	auto &cast_table_in_out = table_in_out.Cast<PhysicalTableInOutFunction>();
+	cast_table_in_out.ordinality_idx = ordinality_idx;
+	cast_table_in_out.table_input = table_input;
+	return table_in_out;
+}
+
+PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
+	auto column_ids = op.GetColumnIds();
+	if (!op.children.empty()) {
+		return CreateTableInOutPlan(op, nullptr);
 	}
 
 	if (!op.projected_input.empty()) {

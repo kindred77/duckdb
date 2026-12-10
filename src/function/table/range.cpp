@@ -53,6 +53,14 @@ struct RangeFunctionBindData : public TableFunctionData {
 	}
 
 	idx_t cardinality;
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<RangeFunctionBindData>(*this);
+	}
+
+	bool Equals(const FunctionData &other_p) const override {
+		auto &other = other_p.Cast<RangeFunctionBindData>();
+		return cardinality == other.cardinality && column_ids == other.column_ids;
+	}
 };
 
 template <bool GENERATE_SERIES>
@@ -272,6 +280,14 @@ struct RangeDateTimeBindData : public TableFunctionData {
 	}
 
 	idx_t cardinality;
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<RangeDateTimeBindData>(*this);
+	}
+
+	bool Equals(const FunctionData &other_p) const override {
+		auto &other = other_p.Cast<RangeDateTimeBindData>();
+		return cardinality == other.cardinality && column_ids == other.column_ids;
+	}
 };
 
 template <bool GENERATE_SERIES>
@@ -511,6 +527,7 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	range_function.cardinality = RangeCardinality;
 	range_function.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	range_function.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
+	range_function.supports_bind_data_copy = true;
 
 	// single argument range: (end) - implicit start = 0 and increment = 1
 	range.AddFunction(range_function);
@@ -527,6 +544,7 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	range_in_out.cardinality = RangeDateTimeCardinality;
 	range_in_out.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	range_in_out.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
+	range_in_out.supports_bind_data_copy = true;
 	range.AddFunction(range_in_out);
 	set.AddFunction(range);
 	// generate_series: similar to range, but inclusive instead of exclusive bounds on the RHS
@@ -534,6 +552,7 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	range_function.bind = RangeFunctionBind<true>;
 	range_function.in_out_function = RangeFunction<true>;
 	range_function.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
+	range_function.supports_bind_data_copy = true;
 	range_function.GetSignature() = stop_only;
 	generate_series.AddFunction(range_function);
 	range_function.GetSignature() = start_stop;
@@ -546,6 +565,7 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	generate_series_in_out.in_out_function = RangeDateTimeFunction<true>;
 	generate_series_in_out.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	generate_series_in_out.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
+	generate_series_in_out.supports_bind_data_copy = true;
 	generate_series.AddFunction(generate_series_in_out);
 	set.AddFunction(generate_series);
 }

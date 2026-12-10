@@ -1,0 +1,18 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "--env-passthrough",
+    "CBO_AGGREGATE_COST_AUDIT",
+    "[cbo_a58_table_in_out],[cbo_a58_table_in_out_layouts],[cbo_a58_table_in_out_cast_cost],[cbo_a58_table_in_out_empty_finalize],[cbo_a58_table_in_out_selected],[cbo_a58_table_in_out_guards],[cbo_a58_table_in_out_frozen],[cbo_a58_table_in_out_cast_recovery]"
+  ],
+  "before_cpu_c": 60.0,
+  "thermal_abort": false,
+  "returncode": 1,
+  "after_cpu_c": 45.0
+}

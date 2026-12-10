@@ -1,0 +1,4 @@
+{
+  "all_control_source_runtime_reference_preservation_exact": true,
+  "additional_native_sources_frozen_before_native_tests": true
+}

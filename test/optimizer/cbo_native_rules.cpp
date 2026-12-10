@@ -1,3 +1,4 @@
+#include "cbo_table_in_out_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "test_exception_matcher.hpp"
@@ -4325,4 +4326,411 @@ TEST_CASE("CBO volatile aggregate identities preserve consistent aggregate reuse
 	REQUIRE(result->Collection().GetValue(2, 0) == Value::BIGINT(3));
 	REQUIRE(result->Collection().GetValue(0, 0) != result->Collection().GetValue(3, 0));
 	REQUIRE(info->finalizations.load() == 2);
+}
+
+TEST_CASE("CBO table-in-out functions optimize their actual input and replay one fixed native graph",
+          "[cbo][cbo_native_rules][cbo_a58_table_in_out]") {
+	auto limit = GENERATE(idx_t(0), idx_t(300000));
+	INFO(limit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const string sql = "SELECT range FROM range((SELECT 3::BIGINT))";
+	auto native = con.Query(sql);
+	CheckCommonAggregateRows(*native, {{Value::BIGINT(0)}, {Value::BIGINT(1)}, {Value::BIGINT(2)}});
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	idx_t in_out = 0;
+	vector<const_reference<LogicalOperator>> pending {*planner.plan};
+	while (!pending.empty()) {
+		auto &node = pending.back().get();
+		pending.pop_back();
+		if (node.type == LogicalOperatorType::LOGICAL_GET && !node.children.empty()) {
+			auto &get = node.Cast<LogicalGet>();
+			REQUIRE(get.children.size() == 1);
+			REQUIRE(get.function.in_out_function);
+			REQUIRE_FALSE(get.input_table_types.empty());
+			in_out++;
+		}
+		for (auto &child : node.children) {
+			pending.push_back(*child);
+		}
+	}
+	REQUIRE(in_out == 1);
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	CostBasedOptimizerOptions options;
+	options.optional_work_limit = limit;
+	CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+	PreparedStatementData data(StatementType::SELECT_STATEMENT);
+	data.types = planner.plan->types;
+	data.physical_plan = optimizer.Optimize(std::move(planner.plan));
+	REQUIRE(optimizer.GetInfo().had_incumbent);
+	REQUIRE(optimizer.GetInfo().physical_built);
+	idx_t physical_in_out = 0;
+	vector<const_reference<PhysicalOperator>> physical {data.physical_plan->Root()};
+	while (!physical.empty()) {
+		auto &node = physical.back().get();
+		physical.pop_back();
+		physical_in_out += node.type == PhysicalOperatorType::INOUT_FUNCTION;
+		for (auto child : node.GetChildren()) {
+			physical.push_back(child);
+		}
+	}
+	REQUIRE(physical_in_out == 1);
+	AggregateCandidateCollector collector(data);
+	AggregateCandidateExecutor executor(*con.context);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		executor.Initialize(collector);
+		auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == 3);
+		vector<bool> seen(3, false);
+		for (auto &row : rows) {
+			REQUIRE(row.size() == 1);
+			REQUIRE(row[0].type() == LogicalType::BIGINT);
+			auto value = row[0].GetValue<int64_t>();
+			REQUIRE(value >= 0);
+			REQUIRE(value < 3);
+			REQUIRE_FALSE(seen[NumericCast<idx_t>(value)]);
+			seen[NumericCast<idx_t>(value)] = true;
+		}
+		executor.Reset();
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls and finalize behavior",
+          "[cbo][cbo_native_rules][cbo_a58_table_in_out_layouts]") {
+	const vector<string> queries {
+	    "SELECT * FROM range((SELECT 3::INTEGER))",
+	    "SELECT * FROM generate_series((SELECT 3::BIGINT))",
+	    "SELECT * FROM range((SELECT 1),(SELECT 5),(SELECT 2))",
+	    "SELECT * FROM range((SELECT NULL::BIGINT))",
+	    "SELECT * FROM range((SELECT 0::BIGINT))",
+	    "SELECT * FROM range((SELECT 3::BIGINT)) WITH ORDINALITY",
+	    "SELECT * FROM cbo_in_out_identity((SELECT i,s,xs FROM in_out_inputs))",
+	    "SELECT * FROM cbo_in_out_identity((SELECT i,s,xs FROM in_out_inputs)) WITH ORDINALITY",
+	    "SELECT * FROM cbo_in_out_count((SELECT i,s,xs FROM in_out_inputs))",
+	    "SELECT * FROM cbo_in_out_count((SELECT i,s,xs FROM in_out_inputs WHERE false))",
+	    "SELECT * FROM cbo_in_out_cast((SELECT i FROM in_out_inputs))",
+	    "SELECT * FROM cbo_in_out_identity((SELECT range AS i FROM range(2051))) WITH ORDINALITY",
+	    "SELECT * FROM cbo_in_out_count((SELECT range AS i FROM range(2051)))",
+	    "SELECT * FROM range(TIMESTAMP '2020-01-01',TIMESTAMP '2020-01-04',INTERVAL '1 day')",
+	    "SELECT * FROM generate_series(TIMESTAMP '2020-01-01',TIMESTAMP '2020-01-04',INTERVAL '1 day')",
+	    "SELECT * FROM range((SELECT TIMESTAMP '2020-01-01'),(SELECT TIMESTAMP '2020-01-04'),(SELECT INTERVAL '1 "
+	    "day'))",
+	    "SELECT * FROM generate_series((SELECT TIMESTAMP '2020-01-01'),(SELECT TIMESTAMP '2020-01-04'),(SELECT "
+	    "INTERVAL '1 day'))"};
+	auto profile = GENERATE(range(idx_t(0), idx_t(17)));
+	auto quota = GENERATE(idx_t(0), idx_t(300000));
+	INFO(queries[profile]);
+	INFO(quota);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	CBOTestTableInOut::Register(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE in_out_inputs(i INTEGER,s VARCHAR,xs INTEGER[]); "
+	                          "INSERT INTO in_out_inputs VALUES (1,'a',[1,2]),(2,NULL,[]),(NULL,'z',[NULL])"));
+	auto native = con.Query(queries[profile]);
+	REQUIRE_NO_FAIL(*native);
+	vector<vector<Value>> expected;
+	for (idx_t row = 0; row < native->RowCount(); row++) {
+		vector<Value> tuple;
+		for (idx_t col = 0; col < native->ColumnCount(); col++) {
+			tuple.push_back(native->Collection().GetValue(col, row));
+		}
+		expected.push_back(std::move(tuple));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(queries[profile]);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	string admission_details = planner.plan->ToString();
+	vector<reference<LogicalOperator>> admission_nodes {*planner.plan};
+	while (!admission_nodes.empty()) {
+		auto &node = admission_nodes.back().get();
+		admission_nodes.pop_back();
+		admission_details += "\n" + node.GetName();
+		if (node.type == LogicalOperatorType::LOGICAL_GET) {
+			auto &get = node.Cast<LogicalGet>();
+			admission_details += StringUtil::Format(" copy=%d inputs=%llu child_types=%llu",
+			                                        get.function.supports_bind_data_copy, get.input_table_types.size(),
+			                                        get.children.empty() ? 0 : get.children[0]->types.size());
+		}
+		try {
+			NativeOperatorSnapshot::ValidateSupportedOperator(node);
+		} catch (const std::exception &error) {
+			admission_details += " " + ErrorData(error).RawMessage();
+		}
+		for (auto &child : node.children) {
+			admission_nodes.push_back(*child);
+		}
+	}
+	INFO(admission_details);
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	CostBasedOptimizerOptions options;
+	options.optional_work_limit = quota;
+	CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+	PreparedStatementData data(StatementType::SELECT_STATEMENT);
+	data.types = planner.plan->types;
+	REQUIRE(data.types == native->GetTypes());
+	data.physical_plan = optimizer.Optimize(std::move(planner.plan));
+	REQUIRE(optimizer.GetInfo().had_incumbent);
+	REQUIRE(optimizer.GetInfo().physical_built);
+	AggregateCandidateCollector collector(data);
+	AggregateCandidateExecutor executor(*con.context);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		executor.Initialize(collector);
+		auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == expected.size());
+		vector<bool> seen(expected.size(), false);
+		for (auto &row : rows) {
+			REQUIRE(row.size() == data.types.size());
+			bool found = false;
+			for (idx_t target = 0; target < expected.size(); target++) {
+				if (seen[target]) {
+					continue;
+				}
+				bool same = true;
+				for (idx_t col = 0; col < row.size(); col++) {
+					REQUIRE(row[col].type() == data.types[col]);
+					same &= Value::NotDistinctFrom(row[col], expected[target][col]);
+				}
+				if (same) {
+					seen[target] = true;
+					found = true;
+					break;
+				}
+			}
+			REQUIRE(found);
+		}
+		executor.Reset();
+	}
+	con.Rollback();
+	auto actual = con.Query(queries[profile]);
+	CheckCommonAggregateRows(*actual, expected);
+	REQUIRE(actual->GetTypes() == native->GetTypes());
+}
+
+TEST_CASE("CBO table-in-out cost includes the native implicit input cast projection",
+          "[cbo][cbo_native_rules][cbo_a58_table_in_out_cast_cost]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CBOTestTableInOut::Register(con);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE in_out_cast_input(i INTEGER); INSERT INTO in_out_cast_input VALUES(1),(2)"));
+	const string sql = "SELECT * FROM cbo_in_out_cast((SELECT i FROM in_out_cast_input))";
+	auto native = con.Query(sql);
+	CheckCommonAggregateRows(*native, {{Value::BIGINT(1)}, {Value::BIGINT(2)}});
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	planner.plan->ResolveOperatorTypes();
+	auto &get = planner.plan->Cast<LogicalGet>();
+	REQUIRE(get.input_table_types == vector<LogicalType> {LogicalType::BIGINT});
+	REQUIRE(get.children[0]->types == vector<LogicalType> {LogicalType::INTEGER});
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(selected.best);
+	idx_t roots = 0;
+	for (auto &cost : engine.GetOptimizationContext(selected.best->context).cost_contexts) {
+		if (!cost->IsExecutable()) {
+			continue;
+		}
+		roots++;
+		REQUIRE(cost->input.operation == CostOperation::TABLE_IN_OUT);
+		REQUIRE(cost->children.size() == 1);
+		// One cast and its reference, plus the native projection operator.
+		CHECK(cost->input.extra_cpu_work == 3 * cost->input.inputs[0].local_rows);
+	}
+	REQUIRE(roots > 0);
+	con.Rollback();
+}
+
+TEST_CASE("Native empty-result pullup preserves table-in-out finalize output without input",
+          "[cbo][cbo_native_rules][cbo_a58_table_in_out_empty_finalize]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CBOTestTableInOut::Register(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE in_out_empty_input(i INTEGER); INSERT INTO in_out_empty_input VALUES(1)"));
+	const string sql = "SELECT * FROM cbo_in_out_count((SELECT i FROM in_out_empty_input WHERE false))";
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto unoptimized = con.Query(sql);
+	CheckCommonAggregateRows(*unoptimized, {{Value::BIGINT(0)}});
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
+	auto optimized = con.Query(sql);
+	CheckCommonAggregateRows(*optimized, {{Value::BIGINT(0)}});
+}
+
+TEST_CASE("CBO table-in-out snapshots reject invalid input layouts and unsafe copies",
+          "[cbo][cbo_native_rules][cbo_a58_table_in_out_guards]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CBOTestTableInOut::Register(con);
+	con.BeginTransaction();
+	auto make_get = [&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM cbo_in_out_cast((SELECT 1::INTEGER AS i))");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		planner.plan->ResolveOperatorTypes();
+		return std::move(planner.plan);
+	};
+	for (idx_t shape = 0; shape < 5; shape++) {
+		INFO(shape);
+		auto logical = make_get();
+		auto &get = logical->Cast<LogicalGet>();
+		switch (shape) {
+		case 0:
+			get.children.clear();
+			break;
+		case 1:
+			get.input_table_types.push_back(LogicalType::VARCHAR);
+			break;
+		case 2:
+			get.projected_input.push_back(get.children[0]->types.size());
+			break;
+		case 3:
+			get.projected_input.push_back(0);
+			get.function.in_out_function_final = CBOTestTableInOut::FinalizeCount;
+			break;
+		case 4:
+			get.function.supports_bind_data_copy = false;
+			break;
+		}
+		REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, get));
+	}
+	auto logical = make_get();
+	auto &get = logical->Cast<LogicalGet>();
+	auto types = get.types;
+	auto bindings = get.GetColumnBindings();
+	auto child_types = get.children[0]->types;
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(logical));
+	REQUIRE(captured.snapshot->GetChildOutputTypes()[0] == child_types);
+	auto copy = captured.snapshot->CopyOperatorWithoutChildren();
+	copy->children = std::move(captured.children);
+	copy->ResolveOperatorTypes();
+	REQUIRE(copy->types == types);
+	REQUIRE(copy->GetColumnBindings() == bindings);
+	REQUIRE(copy->Cast<LogicalGet>().input_table_types == vector<LogicalType> {LogicalType::BIGINT});
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *copy));
+	con.Rollback();
+}
+
+TEST_CASE("CBO frozen table-in-out input casts reject a changed selected schema",
+          "[cbo][cbo_native_rules][cbo_a58_table_in_out_frozen]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CBOTestTableInOut::Register(con);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM cbo_in_out_cast((SELECT 1::INTEGER AS i))");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	artifact.logical->Cast<LogicalGet>().input_table_types[0] = LogicalType::VARCHAR;
+	REQUIRE_THROWS_MATCHES(
+	    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes), std::exception,
+	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale native table-in-out input projection")));
+	con.Rollback();
+}
+
+TEST_CASE("CBO table-in-out input casts defer runtime errors and recover after execution failure",
+          "[cbo][cbo_native_rules][cbo_a58_table_in_out_cast_recovery]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CBOTestTableInOut::Register(con);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE in_out_bad_cast(s VARCHAR); INSERT INTO in_out_bad_cast VALUES('bad')"));
+	const string sql = "SELECT * FROM cbo_in_out_cast((SELECT s FROM in_out_bad_cast))";
+	auto native = con.Query(sql);
+	REQUIRE(native->HasError());
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	con.Rollback();
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	for (idx_t attempt = 0; attempt < 2; attempt++) {
+		auto bad = prepared->Execute();
+		REQUIRE(bad->HasError());
+	}
+	REQUIRE_NO_FAIL(con.Query("UPDATE in_out_bad_cast SET s='42'"));
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto recovered = prepared->Execute();
+		CheckCommonAggregateRows(*recovered, {{Value::BIGINT(42)}});
+	}
 }

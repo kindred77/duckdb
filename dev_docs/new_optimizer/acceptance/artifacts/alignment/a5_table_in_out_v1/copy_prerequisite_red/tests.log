@@ -1,0 +1,117 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_table_in_out],[cbo_a58_table_in_out_layouts],[cbo_a58_table_in_out_cast_cost],[cbo_a58_table_in_out_empty_finalize],[cbo_a58_table_in_out_selected],[cbo_a58_table_in_out_guards],[cbo_a58_table_in_out_frozen],[cbo_a58_table_in_out_cast_recovery]'], workers=1, retry=0, max_retries=0, batch_size=8, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO table-in-out functions retain native TABLE casts ordinality nulls and finalize behavior
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4469
+    [90m4466[0m  Planner planner(*con.context);
+    [90m4467[0m  planner.CreatePlan(std::move(parser.statements[0]));
+    [90m4468[0m  planner.plan->ResolveOperatorTypes();
+  [31m>[0m [90m4469[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4470[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4471[0m  CostBasedOptimizerOptions options;
+    [90m4472[0m  options.optional_work_limit = quota;
+false
+SELECT * FROM cbo_in_out_identity((SELECT range AS i FROM range(2051))) WITH ORDINALITY
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4469
+    [90m4466[0m  Planner planner(*con.context);
+    [90m4467[0m  planner.CreatePlan(std::move(parser.statements[0]));
+    [90m4468[0m  planner.plan->ResolveOperatorTypes();
+  [31m>[0m [90m4469[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4470[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4471[0m  CostBasedOptimizerOptions options;
+    [90m4472[0m  options.optional_work_limit = quota;
+false
+SELECT * FROM cbo_in_out_identity((SELECT range AS i FROM range(2051))) WITH ORDINALITY
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4469
+    [90m4466[0m  Planner planner(*con.context);
+    [90m4467[0m  planner.CreatePlan(std::move(parser.statements[0]));
+    [90m4468[0m  planner.plan->ResolveOperatorTypes();
+  [31m>[0m [90m4469[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4470[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4471[0m  CostBasedOptimizerOptions options;
+    [90m4472[0m  options.optional_work_limit = quota;
+false
+SELECT * FROM cbo_in_out_count((SELECT range AS i FROM range(2051)))
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4469
+    [90m4466[0m  Planner planner(*con.context);
+    [90m4467[0m  planner.CreatePlan(std::move(parser.statements[0]));
+    [90m4468[0m  planner.plan->ResolveOperatorTypes();
+  [31m>[0m [90m4469[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4470[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4471[0m  CostBasedOptimizerOptions options;
+    [90m4472[0m  options.optional_work_limit = quota;
+false
+SELECT * FROM cbo_in_out_count((SELECT range AS i FROM range(2051)))
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4469
+    [90m4466[0m  Planner planner(*con.context);
+    [90m4467[0m  planner.CreatePlan(std::move(parser.statements[0]));
+    [90m4468[0m  planner.plan->ResolveOperatorTypes();
+  [31m>[0m [90m4469[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4470[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4471[0m  CostBasedOptimizerOptions options;
+    [90m4472[0m  options.optional_work_limit = quota;
+false
+SELECT * FROM range(TIMESTAMP '2020-01-01',TIMESTAMP '2020-01-04',INTERVAL '1 day')
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4469
+    [90m4466[0m  Planner planner(*con.context);
+    [90m4467[0m  planner.CreatePlan(std::move(parser.statements[0]));
+    [90m4468[0m  planner.plan->ResolveOperatorTypes();
+  [31m>[0m [90m4469[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4470[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4471[0m  CostBasedOptimizerOptions options;
+    [90m4472[0m  options.optional_work_limit = quota;
+false
+SELECT * FROM range(TIMESTAMP '2020-01-01',TIMESTAMP '2020-01-04',INTERVAL '1 day')
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4469
+    [90m4466[0m  Planner planner(*con.context);
+    [90m4467[0m  planner.CreatePlan(std::move(parser.statements[0]));
+    [90m4468[0m  planner.plan->ResolveOperatorTypes();
+  [31m>[0m [90m4469[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4470[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4471[0m  CostBasedOptimizerOptions options;
+    [90m4472[0m  options.optional_work_limit = quota;
+false
+SELECT * FROM generate_series(TIMESTAMP '2020-01-01',TIMESTAMP '2020-01-04',INTERVAL '1 day')
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4469
+    [90m4466[0m  Planner planner(*con.context);
+    [90m4467[0m  planner.CreatePlan(std::move(parser.statements[0]));
+    [90m4468[0m  planner.plan->ResolveOperatorTypes();
+  [31m>[0m [90m4469[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4470[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4471[0m  CostBasedOptimizerOptions options;
+    [90m4472[0m  options.optional_work_limit = quota;
+false
+SELECT * FROM generate_series(TIMESTAMP '2020-01-01',TIMESTAMP '2020-01-04',INTERVAL '1 day')
+300000
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 8):
+
+[0/8] (0%): CBO table-in-out functions optimize their actual input and replay one fixed native graph
+[1/8] (12%): CBO table-in-out functions optimize their actual input and replay one fixed native graph took 0.222s
+[2/8] (25%): CBO table-in-out functions retain native TABLE casts ordinality nulls and finalize behavior took 1.590s
+[3/8] (37%): CBO table-in-out cost includes the native implicit input cast projection took 0.030s
+[4/8] (50%): Native empty-result pullup preserves table-in-out finalize output without input took 0.037s
+[5/8] (62%): CBO table-in-out snapshots reject invalid input layouts and unsafe copies took 0.029s
+[6/8] (75%): CBO frozen table-in-out input casts reject a changed selected schema took 0.034s
+[7/8] (87%): CBO table-in-out input casts defer runtime errors and recover after execution failure took 0.027s
+[8/8] (100%): CBO table-in-out selected input statistics and pruning use the actual child pair took 0.118s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO frozen table-in-out input casts reject a changed selected schema","cpp:duckdb_tests:CBO table-in-out cost includes the native implicit input cast projection","cpp:duckdb_tests:CBO table-in-out functions optimize their actual input and replay one fixed native graph","cpp:duckdb_tests:CBO table-in-out functions retain native TABLE casts ordinality nulls and finalize behavior","cpp:duckdb_tests:CBO table-in-out input casts defer runtime errors and recover after execution failure","cpp:duckdb_tests:CBO table-in-out selected input statistics and pruning use the actual child pair","cpp:duckdb_tests:CBO table-in-out snapshots reject invalid input layouts and unsafe copies","cpp:duckdb_tests:Native empty-result pullup preserves table-in-out finalize output without input"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 7 passed, 1 failed, 0 skipped in 3s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO table-in-out functions retain native TABLE casts ordinality nulls and finalize behavior"'

@@ -1,0 +1,362 @@
+[
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_red_target/tests.log",
+    "published": "admission_red/tests.log",
+    "sha256": "b70e93d77db514759c098b7b8a15c249fa42f7377a83b5f1df91182817041f30"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_red_target/tests_result.json",
+    "published": "admission_red/tests_result.json",
+    "sha256": "f5a9d9b4228d8401583eb69ef67f5d31d94b3ae80c5ce98a1f9d90115e2f3456"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_red_target/tests_temperatures.jsonl",
+    "published": "admission_red/tests_temperatures.jsonl",
+    "sha256": "eaa2b740a481a790fecb8b6071b884210e013e273b0c911d700df8554d5bcb1d"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_red/complete.json",
+    "published": "admission_red/complete.json",
+    "sha256": "5e5e0eff45124a173c2618844b13e2fe92f46a9c7bedc9acbbb33c5b4cdccbf2"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_cast_red_target/tests.log",
+    "published": "cast_red/tests.log",
+    "sha256": "7e4bbb70558ff653d04bbec3191a1fa6fa58e74181815a429c7892585301a27e"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_cast_red_target/tests_result.json",
+    "published": "cast_red/tests_result.json",
+    "sha256": "4a965d202c0e81f84436aa13bc72a734367882907fce5ea538a2d744b0e0463b"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_cast_red_target/tests_temperatures.jsonl",
+    "published": "cast_red/tests_temperatures.jsonl",
+    "sha256": "e53282f6d610c7206db27545dac646f81ddf79c806e528a776fb0a8d70f6e7d0"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_cast_red/complete.json",
+    "published": "cast_red/complete.json",
+    "sha256": "5e5e0eff45124a173c2618844b13e2fe92f46a9c7bedc9acbbb33c5b4cdccbf2"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_empty_red_target/tests.log",
+    "published": "empty_finalize_red/tests.log",
+    "sha256": "285b01c6881cc1cc45808a397408ae0aacfd5d0784bf8f9a3498d124b5126f2c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_empty_red_target/tests_result.json",
+    "published": "empty_finalize_red/tests_result.json",
+    "sha256": "03bc2e16f21ca744cd34586b6870c4bc181b28d463724256379e29ca485b989e"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_empty_red_target/tests_temperatures.jsonl",
+    "published": "empty_finalize_red/tests_temperatures.jsonl",
+    "sha256": "0798e5ceb0f76c964908b3098550a25bc9e2684811eb1aa830565f6e8e7d56a8"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_empty_red/complete.json",
+    "published": "empty_finalize_red/complete.json",
+    "sha256": "5e5e0eff45124a173c2618844b13e2fe92f46a9c7bedc9acbbb33c5b4cdccbf2"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_copy_red_target/tests.log",
+    "published": "copy_prerequisite_red/tests.log",
+    "sha256": "7bc1dee76c4738a6c7c3618759cf0e6c8c3d7a17d7279a9017191744bd0d8e87"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_copy_red_target/tests_result.json",
+    "published": "copy_prerequisite_red/tests_result.json",
+    "sha256": "9cea07c6aef48562070e7547fa311ac5fa35eff0a03159c11e53bb3cd8b67621"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_copy_red_target/tests_temperatures.jsonl",
+    "published": "copy_prerequisite_red/tests_temperatures.jsonl",
+    "sha256": "5e78b9bf6890fac8140d893cf824cffbb886cf30d81bad5195c9b04ef1af8ddb"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_copy_red/complete.json",
+    "published": "copy_prerequisite_red/complete.json",
+    "sha256": "71d1db4a266f693abfb34421449fc09a44ee6b6a53b224a33325b5fdc011e523"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_admission_diagnostic_target/tests.log",
+    "published": "constant_layout_diagnostic/tests.log",
+    "sha256": "84cae83d2c6f04daa98c874aa3889e7eaa9db9b2a19661b9714f629d69e0f93e"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_admission_diagnostic_target/tests_result.json",
+    "published": "constant_layout_diagnostic/tests_result.json",
+    "sha256": "9cea07c6aef48562070e7547fa311ac5fa35eff0a03159c11e53bb3cd8b67621"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_admission_diagnostic_target/tests_temperatures.jsonl",
+    "published": "constant_layout_diagnostic/tests_temperatures.jsonl",
+    "sha256": "3e1b45916734e6092b0e9bf2b2668d5c725e8e79fdae05456562f72292965ceb"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_admission_diagnostic/complete.json",
+    "published": "constant_layout_diagnostic/complete.json",
+    "sha256": "71d1db4a266f693abfb34421449fc09a44ee6b6a53b224a33325b5fdc011e523"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_bound_source_red_target/tests.log",
+    "published": "callback_memory_red/tests.log",
+    "sha256": "8896f92553e21047b5d3cdea85de56b9f4491f9a665ab136d8a3e1378d6fd7b7"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_bound_source_red_target/tests_result.json",
+    "published": "callback_memory_red/tests_result.json",
+    "sha256": "44e55163c325ecee107d0e8ab2d5c05d692c22732069bd59afbafea0f818e0c3"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_bound_source_red_target/tests_temperatures.jsonl",
+    "published": "callback_memory_red/tests_temperatures.jsonl",
+    "sha256": "1e53b2be4a3bddaa3dddd138c47f216f6dd9a2fb8a8df4d1d17d015e4b964ffd"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_bound_source_red/complete.json",
+    "published": "callback_memory_red/complete.json",
+    "sha256": "71d1db4a266f693abfb34421449fc09a44ee6b6a53b224a33325b5fdc011e523"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls2_target/tests.log",
+    "published": "controls/tests.log",
+    "sha256": "05f513f5c41ca44aa34de1f9bb2e55fb266f7e7c2f6369f6a973edf468667a8d"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls2_target/tests_result.json",
+    "published": "controls/tests_result.json",
+    "sha256": "b2c39b004b793a00e419c654b08270208d36e1219361eca5a615f9c3ca907551"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls2_target/tests_temperatures.jsonl",
+    "published": "controls/tests_temperatures.jsonl",
+    "sha256": "bd7909cb9de716b765014b9d78990b29fc83ec98a3fa1c3c9942a7c8ac8c4af6"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls2/complete.json",
+    "published": "controls/complete.json",
+    "sha256": "b456771d37eb65be6196f0a10024b589fd86c3f91005b4f5c9f298d7e86fb734"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls/build.log",
+    "published": "build_native_core/build.log",
+    "sha256": "609482613c024fbedaeae1a222b1746fbb464b80655e142c96c5f0d0908f7eea"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls/build_result.json",
+    "published": "build_native_core/build_result.json",
+    "sha256": "2bd10ea3917bdea5213d88d795cd7d2a496d3aa2d998f1345c5e99a403d8caee"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls/build_temperatures.jsonl",
+    "published": "build_native_core/build_temperatures.jsonl",
+    "sha256": "e5dbab041086c60643c0d5d1f4ae15646c7b9eb191ec59f870c531c6c9bd3643"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls2/build.log",
+    "published": "build_final_test_bundle/build.log",
+    "sha256": "5e29cbe3026aee5e62ff76ba704114fb8e07ee7e88cf6d00f0c04ad74e958841"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls2/build_result.json",
+    "published": "build_final_test_bundle/build_result.json",
+    "sha256": "9a26ff8a40a224fc207b888e86874a5cca00d97a52cbabd6a8f4d6fb3b77829b"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_final_controls2/build_temperatures.jsonl",
+    "published": "build_final_test_bundle/build_temperatures.jsonl",
+    "sha256": "310171f79c909e8773e4f66bcc716ce250cf3d73788db4f6b76f23abe76e68cc"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_public_sql/tests.log",
+    "published": "public_sql/tests.log",
+    "sha256": "ce17b2e2a07284b237a231b5df46e58b027272e4bd8679687c72093b3fcf9c7a"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_public_sql/tests_result.json",
+    "published": "public_sql/tests_result.json",
+    "sha256": "5a84271cf80434e4e277ea5d4e690db335ba10a30512088072aee0eac5ddd024"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_public_sql/tests_temperatures.jsonl",
+    "published": "public_sql/tests_temperatures.jsonl",
+    "sha256": "adb24e1b90361ee4e9434922d0762ff917140f577e03bcc4c12cb04f9a618e9f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_native/tests.log",
+    "published": "native/tests.log",
+    "sha256": "bab934c108e20112cb7c0e67a2ba244b98a9ecd543c74ba200f43576923fa295"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_native/tests_result.json",
+    "published": "native/tests_result.json",
+    "sha256": "c858c865fa733218f134b0cfd3bb70cb892f21e325a7727f3b90f7bb33f49733"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_native/tests_temperatures.jsonl",
+    "published": "native/tests_temperatures.jsonl",
+    "sha256": "adc72be5ddef9bb334c79d125280730b22ec3d850e8905a9c204edb858a28115"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_full_cbo/tests.log",
+    "published": "full_cbo/tests.log",
+    "sha256": "e2011e654b9ce9879a449e3ea56c22cef52270feda7f1476d4f8d63d1d52fe2f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_full_cbo/tests_result.json",
+    "published": "full_cbo/tests_result.json",
+    "sha256": "7e24b82cd2fe1b2e52df001a431698f798bc0e403a2e437e11b17aad9a7fba85"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_full_cbo/tests_temperatures.jsonl",
+    "published": "full_cbo/tests_temperatures.jsonl",
+    "sha256": "c9d28e68e37ba5fe9f0b84ea606136f5f631ee094fd95d8208dfdc93e50f121c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_disabled/tests.log",
+    "published": "disabled/tests.log",
+    "sha256": "4cbe8914a49f038fc84ba453c2b0021fc50b81b11450bb60c2fbca6838709137"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_disabled/tests_result.json",
+    "published": "disabled/tests_result.json",
+    "sha256": "f67896deebdbc0df8e8c0cd6d71a5137125c1e85f8ebe74ad5d847f4e0c160e2"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_disabled/tests_temperatures.jsonl",
+    "published": "disabled/tests_temperatures.jsonl",
+    "sha256": "8324248291fe1f0f65368d67c5a1d91501173fb67bca173fb2d1449823c9c77d"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_warnings/tests.log",
+    "published": "warnings/tests.log",
+    "sha256": "7f251bd141879d886a6c1598687527b0e4bd2481baca58105515e20684873f39"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_warnings/tests_result.json",
+    "published": "warnings/tests_result.json",
+    "sha256": "1c5281e2a04ca9e8e483e97c6f0eb2255551061086e10ff51b254f1f1e66fe8a"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_warnings/tests_temperatures.jsonl",
+    "published": "warnings/tests_temperatures.jsonl",
+    "sha256": "5acc1bc7459f68c559aee8bd49c69726546b78e4ee6a93a20d2e9c714aa01bff"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_serializer/tests.log",
+    "published": "serializer/tests.log",
+    "sha256": "464dad4e4d73aceb6327db565bf0f5b21c2ceabc290bee84924f87ceb4462bf9"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_serializer/tests_result.json",
+    "published": "serializer/tests_result.json",
+    "sha256": "2317a36369ec30983bf9eafe2b43af4a8012eb71d4fa96c869e562e291844366"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_serializer/tests_temperatures.jsonl",
+    "published": "serializer/tests_temperatures.jsonl",
+    "sha256": "bf092482262461f9ba3d4644bbb38ee2e7cbe9ad2b251cd4a236a0fbde737d12"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_order/tests.log",
+    "published": "order/tests.log",
+    "sha256": "028267eb3c22e89927f71d5bf30935212ab3167e083d0d60305f9fd69cc01af6"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_order/tests_result.json",
+    "published": "order/tests_result.json",
+    "sha256": "fc2e956975916c7aaa769f037a1200883b65618c11e49151f08309194c88804d"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_order/tests_temperatures.jsonl",
+    "published": "order/tests_temperatures.jsonl",
+    "sha256": "c0042e68116dca1c6af5e5f64ea90307bfa52df25639d031efb744df8a0ac233"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_profitability/tests.log",
+    "published": "profitability/tests.log",
+    "sha256": "6eadef1afff1771e318a0381619022fc082d36407f4142662fcb4929f47ea561"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_profitability/tests_result.json",
+    "published": "profitability/tests_result.json",
+    "sha256": "47fd2c5038d060e0768bf89c5abfec238b3169638a53a4e0a4933a649ff9189a"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_profitability/tests_temperatures.jsonl",
+    "published": "profitability/tests_temperatures.jsonl",
+    "sha256": "278809cd8472af11d9073800b91c9b3111fee808b6f241d8ce1d6ab11666541c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_distinct/tests.log",
+    "published": "distinct/tests.log",
+    "sha256": "0f91825eabbca5037d918215c47069f81180a1b9e0bb45b4b381625175b113e3"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_distinct/tests_result.json",
+    "published": "distinct/tests_result.json",
+    "sha256": "220ea0585f2b6849bc2fc0b386784692ab433aba24b76ce3d9066c82d2350a01"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3_distinct/tests_temperatures.jsonl",
+    "published": "distinct/tests_temperatures.jsonl",
+    "sha256": "e45548a0071cb6f17ca2db0e2ba58581080cb4cffcbacdfb605b203c4a6ff95f"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_default_distinct_target/tests.log",
+    "published": "default_distinct_limit/tests.log",
+    "sha256": "e913b2ba2298058ae0e59da2dfa00382fe47326373cdcaa13317ba7ef2e1a63c"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_default_distinct_target/tests_result.json",
+    "published": "default_distinct_limit/tests_result.json",
+    "sha256": "7d98c0c85af71cb9b874e99dfdc107c6b7f43e2cacf89b8aa79ba48d71ebf899"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_default_distinct_target/tests_temperatures.jsonl",
+    "published": "default_distinct_limit/tests_temperatures.jsonl",
+    "sha256": "ce81eee3755db9ccfc828aaccaa0ccc8b220995cb6234220f236cc393df8c4ba"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_default_distinct/complete.json",
+    "published": "default_distinct_limit/complete.json",
+    "sha256": "a4475c8ade2904e8ab4a3034e32f6e88d4263d7a142362f2eca5c3d246561caf"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation2_full_cbo/tests.log",
+    "published": "diagnostics/obsolete_range_negative_probes.log",
+    "sha256": "58a4cf313efd5fd8adfb55e14dc498020722a604e8ac81ac57e68ed5749ec136"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation_public_sql/tests.log",
+    "published": "diagnostics/invalid_hugeint_sql_input.log",
+    "sha256": "ed7d8a4dcec00d5eef7e7cc396dafc8fac10edebc0456ee353deacb41007620b"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3/after_distinct.json",
+    "published": "identity.json",
+    "sha256": "7ae1522bbd4919e0cc597c23d850cfa463d3be5adabd557c7efbc7bd11fd53c1"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3/controls_reuse.json",
+    "published": "controls_reuse.json",
+    "sha256": "1c2d0ee7fc3c7d95c3df3f933bff0e57b8576da0e4c9cb510e5ac5c50ccb31dc"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_validation3/complete.json",
+    "published": "validation_complete.json",
+    "sha256": "47e6949838997bca6334216120cec67260b380091e5cc70a6bca39790f6a134d"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_native_sql_files.json",
+    "published": "native_sql_scope.json",
+    "sha256": "8b7adf667fd6efbec36e0644da733a7b13e0cc24a2cd14a5528e4d11b0339b55"
+  },
+  {
+    "source": ".superpowers/sdd/gporca_alignment_a5_a6_plan/table_in_out_tvf_reference_read.json",
+    "published": "tvf_references.json",
+    "sha256": "602d88942ff04574a641deccbcc8801492c1f0b42be3ec18b208843bb56a5a00"
+  }
+]

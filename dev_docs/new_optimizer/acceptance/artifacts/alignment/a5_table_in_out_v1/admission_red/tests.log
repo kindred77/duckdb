@@ -1,0 +1,42 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_table_in_out]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO table-in-out functions optimize their actual input and replay one fixed native graph
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4364
+    [90m4361[0m      }
+    [90m4362[0m  }
+    [90m4363[0m  REQUIRE(in_out == 1);
+  [31m>[0m [90m4364[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4365[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4366[0m  CostBasedOptimizerOptions options;
+    [90m4367[0m  options.optional_work_limit = limit;
+false
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4364
+    [90m4361[0m      }
+    [90m4362[0m  }
+    [90m4363[0m  REQUIRE(in_out == 1);
+  [31m>[0m [90m4364[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m4365[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m4366[0m  CostBasedOptimizerOptions options;
+    [90m4367[0m  options.optional_work_limit = limit;
+false
+300000
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/1] (0%): CBO table-in-out functions optimize their actual input and replay one fixed native graph
+[1/1] (100%): CBO table-in-out functions optimize their actual input and replay one fixed native graph took 0.046s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO table-in-out functions optimize their actual input and replay one fixed native graph"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO table-in-out functions optimize their actual input and replay one fixed native graph"'

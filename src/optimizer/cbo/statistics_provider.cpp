@@ -987,7 +987,10 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		}
 	}
 	optional<RelationStats> relation;
-	if (node->type == LogicalOperatorType::LOGICAL_GET) {
+	if (node->type == LogicalOperatorType::LOGICAL_GET && !children.empty()) {
+		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
+		result.source = known_rows ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
+	} else if (node->type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = node->Cast<LogicalGet>();
 		if (get.function.cardinality && get.bind_data) {
 			budget.RecordMandatoryWork();
@@ -1051,7 +1054,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		}
 	}
 	vector<optional<TableColumnOrigin>> origins;
-	if (node->type == LogicalOperatorType::LOGICAL_GET && !partition) {
+	if (node->type == LogicalOperatorType::LOGICAL_GET && !partition && children.empty()) {
 		budget.RecordMandatoryWork();
 		origins = ColumnOriginHelper::GetTableColumnOrigins(*node);
 	} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
@@ -1065,7 +1068,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		if (domain.source != DistinctCountSource::CARDINALITY) {
 			column.distinct_count = domain.distinct_count.GetIndex();
 		}
-		if (node->type == LogicalOperatorType::LOGICAL_GET) {
+		optional<ColumnBinding> input_binding;
+		if (node->type == LogicalOperatorType::LOGICAL_GET &&
+		    result.relation.columns[i].binding.table_index == node->Cast<LogicalGet>().table_index) {
 			auto &get = node->Cast<LogicalGet>();
 			auto &column_id = get.GetColumnIndex(result.relation.columns[i].binding);
 			unique_ptr<BaseStatistics> metadata;
@@ -1083,8 +1088,10 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			column.statistics = make_shared_ptr<BaseStatistics>(
 			    BaseStatistics::FromConstant(node->expressions[i]->Cast<BoundConstantExpression>().GetValue()));
 		}
-		optional<ColumnBinding> input_binding;
-		if (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		if (node->type == LogicalOperatorType::LOGICAL_GET &&
+		    result.relation.columns[i].binding.table_index != node->Cast<LogicalGet>().table_index) {
+			input_binding = result.relation.columns[i].binding;
+		} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			auto &expression = *node->expressions[i];
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				auto &ref = expression.Cast<BoundColumnRefExpression>();

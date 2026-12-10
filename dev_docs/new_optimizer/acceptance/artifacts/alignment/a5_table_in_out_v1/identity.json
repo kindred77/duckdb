@@ -1,0 +1,4312 @@
+{
+  "source": [
+    {
+      "path": "src/include/duckdb/optimizer/cbo/cost_based_optimizer.hpp",
+      "sha256": "71d8a9a13ffda8daaa53dc344804078392448150abbe0bcf5e8dd2ceaf235f46"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/cost_model.hpp",
+      "sha256": "83ed55554c3b2c682bf4773282c102c9281935f76c40c5641379147cd0bbcfbb"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/memo.hpp",
+      "sha256": "797cb2f30d06c81685bf80f332a05492ad57441db5cb5a30f07a5cdc84d190ef"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_candidate_plan.hpp",
+      "sha256": "77c0e1e1046236ed7b0eb87daf98c9928aae1b96bba774b026c65b452c7a178a"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_operator_view.hpp",
+      "sha256": "212785c5f591391ba501ff6ee1c967374b50e84fb8719c5fb0ef5e8efb6679e0"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_plan_selection.hpp",
+      "sha256": "ddc91e24b5bca03f726290fd6b75152f1b64616bf9e9bf923fdafbbe2e9c2ded"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp",
+      "sha256": "0580c9c9796f9d3cc60f05fce3efb3ab60d75064d371c1cc593a5bbcd945d013"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp",
+      "sha256": "dffa3ce1bb19526989fd6680af5504a0a358bd20b92cf6f5ae9d22dec748ab47"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/native_rules.hpp",
+      "sha256": "018e86092673f4c12f7914cc72f550e7d478839f4650acdc666307432de77918"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/physical_candidate.hpp",
+      "sha256": "6d263e2f59f296f132ea44154f8ee213c5dee126ec61140ff67436f0f7df9e27"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/properties.hpp",
+      "sha256": "2941b8c67aac9d9d08c85cbb6cbad67273de520bfbaa9f3b8121f97af07f0375"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+      "sha256": "4942a9e84d8cd6ac1eefc5b8a2b2f8bd905941bbe343dc1f0aaae82bda7fe4ff"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/search_engine.hpp",
+      "sha256": "f9bbbdf843df28d7e20b83598157f4c95929c747b181a663c3f67eb3d9445835"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/search_scheduler.hpp",
+      "sha256": "f762e09b443c696d96ac83a638c2f0f899838f4d3ecb94a75b29103c3f4c51f5"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/statistics_provider.hpp",
+      "sha256": "de4cdabb0b3614ef33643426acf1c292a997b336563cc7e7ce521198f4295a75"
+    },
+    {
+      "path": "src/optimizer/cbo/cost_based_optimizer.cpp",
+      "sha256": "c0cf4b5e70f7b5fe54399ab592ab4a6c30865df3f412d11bb11f010f86131d04"
+    },
+    {
+      "path": "src/optimizer/cbo/cost_model.cpp",
+      "sha256": "00da464deca545dc4109fa1af1175e207b7326c545df3e52e7dac86f29aedafb"
+    },
+    {
+      "path": "src/optimizer/cbo/memo.cpp",
+      "sha256": "28ec8f43dbab0c0fec975bfc27ea917bd8d2a5f5692741181de8126ea0f1754f"
+    },
+    {
+      "path": "src/optimizer/cbo/native_candidate_plan.cpp",
+      "sha256": "422531f9940bdec6b78933a1c3a2aa66126421fba460f17f27a8ce990ccdd3cf"
+    },
+    {
+      "path": "src/optimizer/cbo/native_compression_rules.cpp",
+      "sha256": "d0f338468fadffaadd34bc0ad33b8c5b96c6b179e04e2b7cdad2552d8f6960ec"
+    },
+    {
+      "path": "src/optimizer/cbo/native_filter_rules.cpp",
+      "sha256": "9ef46e7bc49beb1b8e3b9d38f47599a6553fe7f0642c50ed12979226bf881e04"
+    },
+    {
+      "path": "src/optimizer/cbo/native_join_rules.cpp",
+      "sha256": "e0bf53ef9904ca8e713dea4ea1c65bf7ea8254033b292f9a93c293f2c669ba7c"
+    },
+    {
+      "path": "src/optimizer/cbo/native_operator_view.cpp",
+      "sha256": "715ef1177dd0cdd03421c8e6ed171715a8d5da50cbc589a39466832e8991daa3"
+    },
+    {
+      "path": "src/optimizer/cbo/native_partition_rules.cpp",
+      "sha256": "103a484ec374c2694d558fb01ec2c81745f4c083d41da6fe5747562bebc4abe7"
+    },
+    {
+      "path": "src/optimizer/cbo/native_plan_selection.cpp",
+      "sha256": "f17b15b8c605323645cefdc431daae4e7976f29d518295527e0615826019d29d"
+    },
+    {
+      "path": "src/optimizer/cbo/native_rule_adapter.cpp",
+      "sha256": "39eebfc341edabbc97be40392f39cbcc3be82c1e58e0a30e2bef792d31424488"
+    },
+    {
+      "path": "src/optimizer/cbo/native_rule_fragment.cpp",
+      "sha256": "6fc6e92cd7c3902ae101324ece9e17beee09ae30713d6c462362b98cdb45e2a8"
+    },
+    {
+      "path": "src/optimizer/cbo/native_rules.cpp",
+      "sha256": "3df7ee486f11a3900c152976074d96fed81116df29154f91203f0b8026435430"
+    },
+    {
+      "path": "src/optimizer/cbo/native_scan_rules.cpp",
+      "sha256": "78dad3912716e7ed7abe9d9bb8391182a5714988d7e0efb9626fa34be0a198ea"
+    },
+    {
+      "path": "src/optimizer/cbo/native_topn_rules.cpp",
+      "sha256": "01885ed513e2c4465df7445192fab38dea0ae27c008665d93bb07985de1b65c8"
+    },
+    {
+      "path": "src/optimizer/cbo/physical_candidate.cpp",
+      "sha256": "5a19f8b2ee815407827a930d449664113d2b81ca01e70f76da082b8b70d77eb8"
+    },
+    {
+      "path": "src/optimizer/cbo/properties.cpp",
+      "sha256": "429aace5c7610920aea5c596d3fc2097022746f4618118b38773c097f12e99ae"
+    },
+    {
+      "path": "src/optimizer/cbo/rule_registry.cpp",
+      "sha256": "e0f2df5e032e18c7ac698afd615a8ea97f5c1dec6c4e3d345291c25849d9cf43"
+    },
+    {
+      "path": "src/optimizer/cbo/search_engine.cpp",
+      "sha256": "654b6dc7b47f2e615dd0b57955f20c803f3d1046f75a2537b567ef6a1bfa79d4"
+    },
+    {
+      "path": "src/optimizer/cbo/search_scheduler.cpp",
+      "sha256": "7a7af55d13d77f88625e76b6620bf908825a0db755bdaf0fed646b07be810aa0"
+    },
+    {
+      "path": "src/optimizer/cbo/statistics_provider.cpp",
+      "sha256": "50a71ca5b2e1794e5daf598f8c8de0189a5ce386054ac5aef44bcfa5dbae53a9"
+    },
+    {
+      "path": "test/optimizer/cbo_aggregate.cpp",
+      "sha256": "d66f62fbe02b055c6cdd68eb818377072048d26fa4eb8b1083f51d06d846d5ee"
+    },
+    {
+      "path": "test/optimizer/cbo_candidate_plan.cpp",
+      "sha256": "6ce47721ede24f6313f3590e72d8577252093b832bf9c1808e01472c83fb563e"
+    },
+    {
+      "path": "test/optimizer/cbo_client.cpp",
+      "sha256": "76855cd9b3196b917c3b73f540d06e28055c9ec085770a49fdf93b99c4386e72"
+    },
+    {
+      "path": "test/optimizer/cbo_cost_search.cpp",
+      "sha256": "018969c90c9fd95d0ef656bfbd1fd8e9c87d2e262c7ec3c1614d42995a2188d0"
+    },
+    {
+      "path": "test/optimizer/cbo_extraction.cpp",
+      "sha256": "8f95552074fa5d619caf4cd7943a5e604d068c0c7da13c129cfd40adb96d8ac7"
+    },
+    {
+      "path": "test/optimizer/cbo_fragments.cpp",
+      "sha256": "722a9030c3a1a6060c543e65554423fd9c8f0cf0d31940531d75cbfb22acaa66"
+    },
+    {
+      "path": "test/optimizer/cbo_join_rules.cpp",
+      "sha256": "37029247c9273b2535ca40442bc401b888a5b190d1bbd58e80dfe9d4d3c1b402"
+    },
+    {
+      "path": "test/optimizer/cbo_memo.cpp",
+      "sha256": "42aad651a4bfeae84b3737a40f6109f4b669b0a9e5c01e3dff902b87216290f4"
+    },
+    {
+      "path": "test/optimizer/cbo_native_rules.cpp",
+      "sha256": "3f01f4c52fa45d824819eac95115001aeb35e4a346536213a675ff7569abb2cf"
+    },
+    {
+      "path": "test/optimizer/cbo_optimizer.cpp",
+      "sha256": "4dec801db8d29c549f7ef4114511c32b1f532f721cc5454e288a4efb96cfbb96"
+    },
+    {
+      "path": "test/optimizer/cbo_physical_builder.cpp",
+      "sha256": "ebe7134ea7aa92929e5877c3656508bf9283a5f868194950941c71acfa62530b"
+    },
+    {
+      "path": "test/optimizer/cbo_physical_candidates.cpp",
+      "sha256": "88bfc2dc63e3d572b0d8246588cf1f88b7c7110606bd3bcaa08acba8c0e6070b"
+    },
+    {
+      "path": "test/optimizer/cbo_plan_selection.cpp",
+      "sha256": "76541829c4a5ef04b439f77a5c4c376716c170c8b750c4ccf26a836fc31db83a"
+    },
+    {
+      "path": "test/optimizer/cbo_properties.cpp",
+      "sha256": "6494b4f975ece0a77063996be43b1737c1ee7f6cd94a630f306041d4d6736b5e"
+    },
+    {
+      "path": "test/optimizer/cbo_rules.cpp",
+      "sha256": "6b9ecba41af0b78c52615eff495e71e1391d1230600e4f88c8d647b67e9f2838"
+    },
+    {
+      "path": "test/optimizer/cbo_scheduler.cpp",
+      "sha256": "f80c8e1aa7b54fec7a0d3ba34a6ab3fd4c263d51de5b910185826cd89db6945b"
+    },
+    {
+      "path": "test/optimizer/cbo_search_engine.cpp",
+      "sha256": "a1d86404320c7c4588c13c64c96f3c2f25f99c323578c232594c1963e6b7fc4a"
+    },
+    {
+      "path": "test/optimizer/cbo_sql_driver.cpp",
+      "sha256": "9f926349089a5f3511255f372a397b39593163a26ab19e05de8685e428ffccdc"
+    },
+    {
+      "path": "test/optimizer/cbo_statistics.cpp",
+      "sha256": "ded3e4c3671116c011f9db34bb7418cb9d030aef5895d58cd3215471ca7a9ec6"
+    },
+    {
+      "path": "test/optimizer/cbo_top_key_filter.cpp",
+      "sha256": "777ba17d8f16b3d3b5bc1e8f2b964d6aa19ef1110749b590d4ddd1a1ea81af61"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/relation_statistics/relation_statistics.hpp",
+      "sha256": "38748ff5e01ebd89506df563083b10345191a0ec2fff9e000f3d5b4f66c88ece"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics.cpp",
+      "sha256": "52051a6ba74c42238921ed19e32f0a731548934679f3b5f36b3f9c4195315b91"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp",
+      "sha256": "3b86eed9aa79e2cfd5c5955970ec6c3eaadad957047b03f84a33af9ee7102012"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics_operator.cpp",
+      "sha256": "0579294bec1cc156c4454c91c12fd2674b39c192833afddbcfb2783ccac064bf"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/cbo/memo_search.hpp",
+      "sha256": "75df76d6808b4759326877f7af50dbe9aeba3154e5c94237bcc93eeb6125e85d"
+    },
+    {
+      "path": "src/optimizer/cbo/memo_search.cpp",
+      "sha256": "e789f3fc4865bb924ede3e7d61a20eb14943ef85595cb2190a7c4865f06212df"
+    },
+    {
+      "path": "src/optimizer/cbo/CMakeLists.txt",
+      "sha256": "5f02457b6e449faf1b0ad0bca6fde44d21b40719325fba61a7ba3e43ce0bda7d"
+    },
+    {
+      "path": "test/optimizer/cbo_test_helpers.hpp",
+      "sha256": "99bac12552849a8a6ffbb7b0909fed9d194316ac0a27bde19b875d17e9c28026"
+    },
+    {
+      "path": "src/include/duckdb/function/table_function.hpp",
+      "sha256": "3889a7a0b1a4fcb4aef74e2d178ff60eaab1ab55235330e631bddf2c45c58bbe"
+    },
+    {
+      "path": "src/function/table_function.cpp",
+      "sha256": "8e7892bcfacbaf9639f2c6f6149fad86aa3bfce023a16edd319b2189bdefa6d7"
+    },
+    {
+      "path": "src/include/duckdb/execution/set_operation_plan.hpp",
+      "sha256": "5f73e312083dc1836d82e00407e1821cbb2aa5fd670daa5966d93a49f31aea3c"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_set_operation.cpp",
+      "sha256": "1daf90cebe65e279bd2d3f4fbc4994583728aecf8acca9955c16e8f86a13f9d7"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/relation_statistics/cardinality_value.hpp",
+      "sha256": "1454071e5b5498b6f53768bdf268e7f2b830805beef5cef34170cd16e645b6dc"
+    },
+    {
+      "path": "src/main/query_profiler.cpp",
+      "sha256": "7a809553bae9b0dcda2c93ac7d8ccd05889237023584571325a2968ace8d3273"
+    },
+    {
+      "path": "src/include/duckdb/main/query_profiler.hpp",
+      "sha256": "32903932b56c219d8da514b9988562130f70976bc5a3fc5e7894b5ceb2413a86"
+    },
+    {
+      "path": "src/include/duckdb/main/profiler/profiling_utils.hpp",
+      "sha256": "5959d231b37a90e5ebd9ee1b8f6a7b35d9e27a6335148989628737914656f074"
+    },
+    {
+      "path": "src/storage/standard_buffer_manager.cpp",
+      "sha256": "8b45e764099df76d9a8e292709fe34cf30e8bcf8631f02fa80c8d49e32664d35"
+    },
+    {
+      "path": "src/include/duckdb/storage/statistics/node_statistics.hpp",
+      "sha256": "6c761d5e03797f9a1b0fcf9c34ef714800aaa18b32c360389e5764dd78f3bbe4"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics_scan.cpp",
+      "sha256": "c6e5643d334b4c2b769eb5b1cadeb7786f700d7cb919cfe9f002688c74c13953"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics_helper.cpp",
+      "sha256": "aeb104ed8d669ddb5046239697e9bc6b21127a3f4645709d842d1cb9180534c6"
+    },
+    {
+      "path": "src/storage/statistics/list_stats.cpp",
+      "sha256": "d690f253309dfe97a6450c91ee5a5ea58a0ee6ba703266650214d505eef5b050"
+    },
+    {
+      "path": "src/include/duckdb/storage/statistics/list_stats.hpp",
+      "sha256": "352bfbeecff75d294033cd95cdb913d40d72b2d4a1b6a351b68fce22e2a1f5f6"
+    },
+    {
+      "path": "src/storage/table/list_column_data.cpp",
+      "sha256": "c9f233211a071b2a3ab973db25c5bbc5246b641c94fd8362399b506ad10422bb"
+    },
+    {
+      "path": "src/function/aggregate/distributive/count.cpp",
+      "sha256": "ec1c34b664c7c8564b1cd65ad5ab73a526addc3e96e90f084d8126d5013b85fb"
+    },
+    {
+      "path": "src/include/duckdb/function/aggregate_function.hpp",
+      "sha256": "890c8b14d2f104367ad545b3f95a82963e5e410b5aac1ebc37f09b5f45c27b42"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_aggregate.cpp",
+      "sha256": "fd2bfc1a0a722518074e8fba190e393dddde5ae2d51e1c169b3d434a00e947a7"
+    },
+    {
+      "path": "src/function/aggregate/sorted_aggregate_function.cpp",
+      "sha256": "d9e813d338ccd5580fbd3312b92eaa55c597c72bbbb347d3c025f435611bce6d"
+    },
+    {
+      "path": "src/execution/physical_plan/native_physical_plan_builder.cpp",
+      "sha256": "d42b835b362888c5210ddf384ec008680d5840bbd31912f3e89ae0edeeb32818"
+    },
+    {
+      "path": "src/include/duckdb/planner/column_binding_map.hpp",
+      "sha256": "3e716388fc0a1f6eb4f523f3b92e3ff2ff0058a1a1be2001dc8dcb1b09acdeef"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression/bound_columnref_expression.hpp",
+      "sha256": "631f2cc8b7ecb215b05bcc5cdb529adae62d7c84b7e37597894ceb2b60895b68"
+    },
+    {
+      "path": "src/planner/expression/bound_columnref_expression.cpp",
+      "sha256": "38881261d500ed43a34de70fdbab38e27a8105291022c0a0b6bb663e4b230621"
+    },
+    {
+      "path": "src/include/duckdb/planner/logical_operator_visitor.hpp",
+      "sha256": "003a7daa2769226d4980eb8cd34537906f526f9710c9f94fb98f15218f84da8a"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression_iterator.hpp",
+      "sha256": "8d565ab24967628edf4f28854a92e1269f749e405f0d1d7966e81c09f061f95c"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/statistics_propagator.hpp",
+      "sha256": "4beb0a0250957c9be607a5695fab9ad3025ae0ef89335b2614ec59fe622a76d3"
+    },
+    {
+      "path": "test/optimizer/relation_statistics.cpp",
+      "sha256": "66ca00adfde16cfa73c580c1187411cdece3ff5f772492b0075caed86eb1d3b5"
+    },
+    {
+      "path": "src/planner/filter/expression_filter.cpp",
+      "sha256": "42073782d2bbb56af3328eb7cdc375833e6a86cc57f3a9c84ce09ed25a475dea"
+    },
+    {
+      "path": "src/include/duckdb/planner/filter/expression_filter.hpp",
+      "sha256": "47cb5c535ed72a3aecb3c8ed38610c969a8ca53948916d4ae071b889d97506c2"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_comparison.cpp",
+      "sha256": "b12f70aea286599e9b770f54a02d6a49a8c84247d801281a343f0f1968ac318a"
+    },
+    {
+      "path": "src/planner/expression/bound_reference_expression.cpp",
+      "sha256": "e66314709572ec8a59df47c51f3fa2357b3a015c38c55732c838aa6064a03d3a"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression/bound_reference_expression.hpp",
+      "sha256": "4a663064601a627f54180bccd73a8b2a29895ff25e3ca9b0f09cf1e7657c8592"
+    },
+    {
+      "path": "src/include/duckdb/planner/joinside.hpp",
+      "sha256": "3a949bc894b5487ab579b74667ef5549badf78addea6f9d4debc2386a325fe15"
+    },
+    {
+      "path": "src/planner/joinside.cpp",
+      "sha256": "e848d930c32761f32e1b6f32e4bec4125f93abbe08d0d2741e4cab9da844b1fb"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_cross_product.hpp",
+      "sha256": "5b20bd7741d53a893ece812fdd38519b82f7f04a7c987b80f3f02e800d6e14bd"
+    },
+    {
+      "path": "src/planner/operator/logical_cross_product.cpp",
+      "sha256": "8fa8593cccd73fa2ceb7f1d05b2ddc783ec447536423ea11126248d9ab65ff00"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_comparison_join.hpp",
+      "sha256": "defb5d3eaf589536eaf8cb292789558774831a6bfeec2ca837499d35b1d55d8a"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_join.hpp",
+      "sha256": "7dc790f636798dcfee0f312f7b0b30ecbbd681c1c9a1d346e97e9433f1a31bf8"
+    },
+    {
+      "path": "src/planner/operator/logical_join.cpp",
+      "sha256": "794cb2899e317672fe87c21303852c0b186695889f0459583c424382d4227267"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_filter.hpp",
+      "sha256": "05afdae279dbe6127e68a2dce1aab96b1d29060540be77457069f430899355ab"
+    },
+    {
+      "path": "src/planner/logical_operator.cpp",
+      "sha256": "89522003d03510a64619ccec6937b7254bc163e812a3567f4aee076e5eefa3dc"
+    },
+    {
+      "path": "src/function/scalar/sequence/nextval.cpp",
+      "sha256": "24ee490d8decc9162bca00fc528aca503f43e66a6faff24e70d0c9e9eea5af30"
+    },
+    {
+      "path": "src/execution/operator/join/physical_hash_join.cpp",
+      "sha256": "43a99780c3a2e409b0af4fea9870064d1389ec40fd9e40ea7d753e0851c9c551"
+    },
+    {
+      "path": "src/include/duckdb/execution/native_physical_plan_builder.hpp",
+      "sha256": "5f066b2d516b0b95e68303e6f94f01a1b0e436c5ee4e30fa47b75bb391a9ad37"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_cte.cpp",
+      "sha256": "4f3668cd9cc96b212d51040d3aedd5039662da431052a13959ab6a57bbe85035"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_recursive_cte.cpp",
+      "sha256": "e46d195e074b108583027d14e8ec76165f495ac4d55ff1bd366f136d9c548f3e"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_cteref.hpp",
+      "sha256": "19ab982f707f82a32e0d2ce4c6481efb4823dce2cd57ba18a18bf7f534b0707e"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_materialized_cte.hpp",
+      "sha256": "34569d80e52a4c049389ef63092494efce8b691497fcad426394566a2a561f4d"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_cte.hpp",
+      "sha256": "d9ff0547adbabb08696f6f57f2dce1488f42d9e015dae12659cd5447d4fdda59"
+    },
+    {
+      "path": "src/execution/operator/set/physical_cte.cpp",
+      "sha256": "06297441a69b79c10c258dc42e0fa372c29c7b8557dc6b36dbaefb36b74d13ef"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/set/physical_cte.hpp",
+      "sha256": "4cf6fe7b864ab05a5e0de185386a2277973058581cb11851f2f9a1993a9124bd"
+    },
+    {
+      "path": "src/parallel/pipeline_broadcast_exchange.cpp",
+      "sha256": "764a201ecf693a1ca58d6f3fa48e3e80cac1a32081914dc6c0e5b8db806ab145"
+    },
+    {
+      "path": "src/include/duckdb/parallel/pipeline_broadcast_exchange.hpp",
+      "sha256": "0ffd4854f12810e8c7439b004f9fbe9279fbde755625ea35adb2223aaadaab6e"
+    },
+    {
+      "path": "src/planner/subquery/flatten_dependent_join.cpp",
+      "sha256": "16bdf05518c41c74d1c777ce97952b9aa1ee6d6df91fb6b46e9921a22a4d7226"
+    },
+    {
+      "path": "src/planner/subquery/delim_join_cte_rewriter.cpp",
+      "sha256": "c583913ea8e799ad3296c8bb2a8254cd7cd5328fd9f2494884cf1bcd0c5bca37"
+    },
+    {
+      "path": "src/planner/planner.cpp",
+      "sha256": "8528e2f8f01251a12f4c1ad4edd5f0af3cff546436ab87a12c159a91ed3099a4"
+    },
+    {
+      "path": "src/execution/physical_plan_generator.cpp",
+      "sha256": "b6aa0c27b8ae2f82b9aca255948c26ea727a9b5c5bcdb7ace657376cda97dc96"
+    },
+    {
+      "path": "src/include/duckdb/execution/physical_plan_generator.hpp",
+      "sha256": "4ad9a6e89c66afa4e7a699a659cf3fd2fc20c1d5c569033b6e0c1c1c8d2e75dc"
+    },
+    {
+      "path": "src/execution/column_binding_resolver.cpp",
+      "sha256": "48b15d34191267a5fd7ba9177b66387b4b5d1427a12e0181d473cdc79e96ad0c"
+    },
+    {
+      "path": "src/include/duckdb/planner/binder.hpp",
+      "sha256": "52c1d7fbf6732e2b7209ef25ebcb68965fc767c2bf6f47a8627b54d30de75d74"
+    },
+    {
+      "path": "src/optimizer/relation_statistics/relation_statistics_extractor.cpp",
+      "sha256": "f2cfa6aff9e7035b9b031c2b610dfe651718407cfc9e2d3a25d0f83c06295147"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_insert.cpp",
+      "sha256": "f339b010965b4da4cec049dbb8f15ccf6b0846054746342f519185b5abd7d085"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/scan/physical_column_data_scan.hpp",
+      "sha256": "77c6881cfbc94ed658ffa1a58986ec87b80ae254dc9b5baa881ba987490bc4e7"
+    },
+    {
+      "path": "src/execution/operator/scan/physical_column_data_scan.cpp",
+      "sha256": "e292a1e6ae08379f213bd8e09f2f9e742d100df41398f5eecf8519dcc20b2949"
+    },
+    {
+      "path": "src/parallel/pipeline.cpp",
+      "sha256": "21bcf16dd80bb85132e80607a27809f1f3095862306416065c73efefd8399235"
+    },
+    {
+      "path": "src/main/prepared_statement_data.cpp",
+      "sha256": "d739511420f44601dbd21b3e577ebdb2f463dfaf1a130d3640a51c82eeedf58b"
+    },
+    {
+      "path": "src/common/types.cpp",
+      "sha256": "2676bb0d7c5c7f917085f843b14fb918ebafa74c7316074440a3ee8f9fae4747"
+    },
+    {
+      "path": "src/main/query_result.cpp",
+      "sha256": "7ae21706d1de267ae02bd63db30e6b23b61f103b1218ad7ca88c6fc48c26316b"
+    },
+    {
+      "path": "src/include/duckdb/main/query_result.hpp",
+      "sha256": "d614035b27d91e08e98f1caffca22e3f1518feb67a975a37097b495c50ab50b3"
+    },
+    {
+      "path": "src/main/client_context_execution.cpp",
+      "sha256": "ab756124521e53d62bbc2faa8688243a73ea40f3c378e4337e2817dd5ca574a8"
+    },
+    {
+      "path": "src/main/prepared_statement.cpp",
+      "sha256": "6765fe25717b05b4c3eeba79b29dd7aa75419c05489dcc2edb6fbb921b07e7be"
+    },
+    {
+      "path": "src/include/duckdb/main/prepared_statement.hpp",
+      "sha256": "5074c227fce2430511a35296aadc6c8d7146e4fc0b3a928533ab12f56e5f7d1e"
+    },
+    {
+      "path": "src/parallel/executor.cpp",
+      "sha256": "e881000b762651ac1d3f81672e90a3d69866420949420d50de535cc5506d44e5"
+    },
+    {
+      "path": "src/include/duckdb/parallel/pipeline.hpp",
+      "sha256": "cc84ff2fd806175e641dfb2e068cee054bd2d41fa41dffd009644eb9dc920815"
+    },
+    {
+      "path": "src/execution/physical_operator.cpp",
+      "sha256": "d8c0f5cc68016100d0ba1b3bb102711104ba0cd5ea206ab2c69e6111476fd2a3"
+    },
+    {
+      "path": "src/storage/buffer/buffer_pool.cpp",
+      "sha256": "b2fafe6c14d4845d83db0f5873e133e6e604588ece939f202b049603f6129ec4"
+    },
+    {
+      "path": "src/include/duckdb/storage/buffer/buffer_pool.hpp",
+      "sha256": "51baa4eaab2d31bcaf94c43e809e0892ceee45ca611af31d587c84d7a0903817"
+    },
+    {
+      "path": "test/sql/cte/materialized/materialized_cte_prepared.test",
+      "sha256": "e3e1397428dd71ea745d341e0f36ff7dc05355815322ca9ce95767daa0d5612a"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_streaming_over_materialization.test",
+      "sha256": "3ff12a3deebd639593c825acc4eeebc52685ae4dbbab479e6dc847ad02cc62c4"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_buffered_consumer_cycle.test",
+      "sha256": "9c63c320ebeac2f6285ff5d328e6d412b602f99bfd3dbe6c5ceb13662abf71ee"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_nested_buffered_consumer_cycle.test",
+      "sha256": "a4794843f3dc0d36fb65b6e35e5e089efa98e73144bed0d421408665ded66a98"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test",
+      "sha256": "e59a38228c6cfae9a0607096a261d635bd8b5280ab732a27034f9cdcc0a2ec59"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_empty_direct_fanout.test",
+      "sha256": "390b22ae847c8530f57fe58104d8621b4917210db481f464d38c91a5158b506f"
+    },
+    {
+      "path": "test/sql/cte/materialized/test_cte_hash_join_exchange.test",
+      "sha256": "0b77921ce8920cfb73969d3e13579817577bc819024fc30d49562abfb9c97017"
+    },
+    {
+      "path": "test/sql/cte/materialized/materialized_cte_order_preservation.test",
+      "sha256": "e9c2e5c48453d5ab8203e9cdb4441c28112721befcec3f740a7bbe13880c39f0"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_runtime_filter_modes.test",
+      "sha256": "61cb610d5adc4882887912e954aad043995d9115a2e18dab2e8e51d990beccd3"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_runtime_filter_effects.test",
+      "sha256": "91e859a2c0e24f9cd06af0549b461f776396760f76fdc454443f654475bdba17"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_runtime_filter_sibling_dependencies.test",
+      "sha256": "74199d1645c8f0ab2ea2c53a0ab5297a7a6ad103b1079ae929ebb7457730af40"
+    },
+    {
+      "path": "test/sql/cte/materialized/cte_runtime_filters.test",
+      "sha256": "1b18ac01a119a49de40b3d945a2e26f14bb6b08d5c10043b37fd27f825daa91c"
+    },
+    {
+      "path": "test/sql/cte/materialized/dml_materialized_cte.test",
+      "sha256": "38872d840157caf13d45b97788db9c52af094cb87bb76432b26a63869d2327c2"
+    },
+    {
+      "path": "test/sql/cte/materialized_compact_payloads.test",
+      "sha256": "8499de42c1e80a2f11e573c6d4e5067789e2ee166a7235627ce3cc994c40f90a"
+    },
+    {
+      "path": "test/sql/cte/materialized_compact_spill.test",
+      "sha256": "4ebf17111b095db0ccb7f158c68bf39cfc69d2906566aac0982419eb1fde5608"
+    },
+    {
+      "path": "src/common/time_point.cpp",
+      "sha256": "2dce303491e34c969b44541547bfe336e2cd933a29cf5627a04ba6b07bf5d8c3"
+    },
+    {
+      "path": "src/include/duckdb/common/time_point.hpp",
+      "sha256": "44ed39d3a46bc15b08ac06c658e6172fc2c5d1865d695d7d6da99f337db0f492"
+    },
+    {
+      "path": "src/include/duckdb/common/chrono.hpp",
+      "sha256": "d319dc4fc697957a8b262f22a5f47d36a7f6edc2490dab67a0dfc2a7891488d1"
+    },
+    {
+      "path": "src/include/duckdb/main/profiler/profiling_node.hpp",
+      "sha256": "2d66272011a9019b05825c32f727942d7818de3b77943168d4addee465dc75fe"
+    },
+    {
+      "path": "src/main/connection.cpp",
+      "sha256": "09972c589eb8c13f7b44f2c8cb634b66a0cf2ce8dc9bdfd634a7d974968ad359"
+    },
+    {
+      "path": "src/main/client_context.cpp",
+      "sha256": "f1bad613672b1c2d04b67de95fbab2fef3673e4babde97c64d55a8ba5f7e2cf8"
+    },
+    {
+      "path": "src/include/duckdb/common/thread.hpp",
+      "sha256": "d39a24d8dc49b1d360b5ec792c2fd4927b72c5fc1e52ea7f8e66dcb162e117ed"
+    },
+    {
+      "path": "src/common/thread_util.cpp",
+      "sha256": "10a61a6c129d6fb79da0d353eb4a2d0241f2a335bcc40983d3c71fd24de9a929"
+    },
+    {
+      "path": "src/include/duckdb/common/atomic.hpp",
+      "sha256": "1f9bdec3b4902f7617fb51300e9c50740b3753c5fd3c4a485443fc75db63862d"
+    },
+    {
+      "path": "src/include/duckdb/planner/planner_extension.hpp",
+      "sha256": "6f00b9eee32ec076fa07d60e1176b33f0654f7dc28cbc040b1a9e63a1dddaccd"
+    },
+    {
+      "path": "src/include/duckdb/execution/mark_join_metadata.hpp",
+      "sha256": "de1e250ecd9d086bef4c0e3c61816b136b6b570f49f17f5899a887e50c444e10"
+    },
+    {
+      "path": "src/execution/aggregate_hashtable.cpp",
+      "sha256": "4ab47d51b0774d4b80dd0e7c5c673c105dbd198b309fa1a6bdda1564e071624f"
+    },
+    {
+      "path": "src/include/duckdb/execution/aggregate_hashtable.hpp",
+      "sha256": "61a2f0b21ba3107d962dac28e8d0becb249ffa8ac32ee6d14f668dcf0ec230a4"
+    },
+    {
+      "path": "src/function/builtin_function_lookup.cpp",
+      "sha256": "517d83f8de6afceebe2b4c5ac29c90d2cf9d098dc4cb2ac052b549d510a7f8c7"
+    },
+    {
+      "path": "src/include/duckdb/function/builtin_function_lookup.hpp",
+      "sha256": "123029a8637277682932096425f3d385f408a10975b01b78ea673a6e7d4831ad"
+    },
+    {
+      "path": "src/common/types/row/tuple_data_layout.cpp",
+      "sha256": "84ab0cfe006b99bd263b29f97faa3c071237d2f2c97bd559977b468f4fb801bc"
+    },
+    {
+      "path": "src/execution/operator/aggregate/aggregate_object.cpp",
+      "sha256": "8ecb33d6abf6d744ced378d26dc5e7406e4ea5c7f8b13145b478948f4231663e"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/aggregate/aggregate_object.hpp",
+      "sha256": "c83569e5eddcfadcd262e691e4b23809e6fa1752e9553b8be9c13cc263337a56"
+    },
+    {
+      "path": "src/include/duckdb/common/types/validity_mask.hpp",
+      "sha256": "ea1ac6364f1febc34310819a772bb39b688e96fe20d2a367cce0f58144d0bb4b"
+    },
+    {
+      "path": "test/sql/subquery/any_all/any_all_registered_cast.test",
+      "sha256": "e0814f72e96c8ec456662df94f44df09033f2f7401f3b0e756b5ae0ed92c512a"
+    },
+    {
+      "path": "test/sql/subquery/any_all/issue_2999.test",
+      "sha256": "35c57ef365c5f3d6d67ea3104bb06e8586f5e53e94a8a3a8d1bf22ce56dd5a72"
+    },
+    {
+      "path": "test/sql/subquery/any_all/subquery_in.test",
+      "sha256": "a8b272e23bddb96d36cf07fabdc93e3b6ec295f8a291b58ed20d3a367ca4169b"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_any_all.test",
+      "sha256": "d6b1ccc134b975ed851a5a3d00f9acbe60a24e42733297a10123ed03440b4be5"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_any_array_subquery.test",
+      "sha256": "90f45ea484207f8946a8c7a2cc81c6dbee5ec9268854373ce08d86ca7d2336c1"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_any_left_join_in_on_clause.test",
+      "sha256": "07d72844fd39589889bd66a326f2536297def8b56b458484919e1c5229ac85da"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_correlated_any_all.test",
+      "sha256": "e800c506909cd9d931cf7641d422c3ec0f87b76937e2774bcb8296135b44030c"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_correlated_cte_in.test",
+      "sha256": "cf16e9ea7c9c7d61c9151a44e8a9b49a2d06432624e979b36a8d550bab8bbdc9"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_correlated_in_left_join_mark.test",
+      "sha256": "a5ddee07d910c859aaa0d02430e134976be5e4b0fa0da59e71d4d7de2767957c"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_correlated_mark_row_identity.test",
+      "sha256": "78470bc48fb71173d7d47589c187cf739b24686ca43a233b90b614c13ccc520e"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_correlated_tuple_in.test",
+      "sha256": "fae5d7c98f7c51e3f794bc8b30e84bc60f80c44f1613c1915833ab08108dc5e9"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_multi_column_mark_join_nulls.test",
+      "sha256": "dc01a67d3699597d4e12ff262d85e98de9e905d0de0f12e1aa4e0840517cae76"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_row_comparison_any_all.test",
+      "sha256": "45c02cc57957c1563ebd792b92a98c2bd58fe05b47567df61662c51a2272dc9e"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_row_not_equal_any_null_semantics.test",
+      "sha256": "daaafa0a3270a6f049da06dd68fcc6c4a0545ef9f626c2f4892edaf0c3246822"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_scalar_any_all.test",
+      "sha256": "32e07645ac2879da34c979ef5094299652f98c17914fb83395148b8bd274e09b"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_scalar_in.test",
+      "sha256": "e95219a585cdd9af6eb932281189fb22d52bbdd392c54ac52e5c89de28b2d46b"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_simple_not_in.test",
+      "sha256": "01ccc4a2e9adb0e93c8e075f029c4adbb57769498775bdcc3c2c0359323aa1d0"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_some_subquery.test",
+      "sha256": "36913be6bc125b9ff72536769f8f8f4455c1ef4c14c0da49270325fa6c6e4d15"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_uncorrelated_all_subquery.test",
+      "sha256": "1a7af1cb59509e913ea917294b8b05a23413e59c0cdc60348af6a396cae7883d"
+    },
+    {
+      "path": "test/sql/subquery/any_all/test_uncorrelated_any_subquery.test",
+      "sha256": "83287341fa4d7c239a3fcc2a6f65794f1b1156daa54721692ac823e6b54281e5"
+    },
+    {
+      "path": "test/sql/join/mark/constant_mark_join.test",
+      "sha256": "b0ec7d2e65d83025d89f78f704824830b59a8f602e7c039d58b3582be0afc054"
+    },
+    {
+      "path": "test/sql/join/mark/correlated_simplification.test",
+      "sha256": "fdcd041ca857a2d95217f7cb1ee4a0451bcafcd982ca2ae966ad82cbf361b00f"
+    },
+    {
+      "path": "test/sql/subquery/complex/correlated_list_any_join.test",
+      "sha256": "df967d6639b2f2f5087fd2ce139e8593db4ade0adef8dd41a13245968b096a4e"
+    },
+    {
+      "path": "src/include/duckdb/function/table_scan_work.hpp",
+      "sha256": "eba8d447b63e1893513077597a728933bfa67d2f11cbb25b0223b77ed90c07b8"
+    },
+    {
+      "path": "src/include/duckdb/execution/physical_operator.hpp",
+      "sha256": "e423a2c71f404b41881daba9ef352ee7b0416d5e541861b8113d71a9e8660a45"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/aggregate/physical_partitioned_aggregate.hpp",
+      "sha256": "5d311dff4ba0e374338dd550fee44c603950b98eba1d69168ab70e06ba877dce"
+    },
+    {
+      "path": "src/planner/operator/logical_filter.cpp",
+      "sha256": "81626cbf4b3cabf47b5a5e8dc015f20dcce44a6853b7c0be2f618645ce93f1ff"
+    },
+    {
+      "path": "src/optimizer/column_lifetime_analyzer.cpp",
+      "sha256": "c53ea8618c8da6e972934370ecf30d0437a718362492ba27c0de4c0fd4331d14"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/column_lifetime_analyzer.hpp",
+      "sha256": "0ec0c040827df73cd0ccc84a94add7e14ab9ec5cabdbb5de9f5dd9780661d57a"
+    },
+    {
+      "path": "src/optimizer/column_binding_replacer.cpp",
+      "sha256": "9333d356a0ff3f2f5fd59f5bcb5e4f3e4caa90afafd375ef09f7ed93e8c5b59f"
+    },
+    {
+      "path": "src/planner/subquery/column_binding_layout.cpp",
+      "sha256": "6ce16dedf6f1f7e57f96a60ad34a967dd4bfbc1c5c05b0a33bbe25ba0338471f"
+    },
+    {
+      "path": "src/storage/serialization/serialize_logical_operator.cpp",
+      "sha256": "e7e4cc9d61be3c0ad8ec20d91d42fcde35054f1cfddf122904aa5b435d505eeb"
+    },
+    {
+      "path": "src/include/duckdb/storage/serialization/logical_operator.json",
+      "sha256": "93af65ac7677d2b6fed805631c3e2ee391cb44927a59db442e9e0a8d9a46a5cd"
+    },
+    {
+      "path": "src/optimizer/optimizer.cpp",
+      "sha256": "c9a37a678de6e60f76ac8675a7165939d9163a280fc8b33e05fdf040658fc5cd"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/optimizer.hpp",
+      "sha256": "ea2b2df1d8b5b69d3b8b01f319f42da37da763a794051a4d1512f784a9376f7c"
+    },
+    {
+      "path": "src/include/duckdb/planner/planner.hpp",
+      "sha256": "f6a88aa2a34fcf22a971585ca0655afa9b5c2a570d0ff065b4704ede938c0047"
+    },
+    {
+      "path": "src/optimizer/multi_stage_aggregate_rewriter.cpp",
+      "sha256": "ba707f9657abbcf0234c374a6e44060d33dbe55fafa13b56a06681c6b2799c41"
+    },
+    {
+      "path": "src/optimizer/aggregate_rewrite_helper.cpp",
+      "sha256": "287709d00ddaa304316ece8f7a6ef526d58e1ecc23bdbac16079834da67cdc2f"
+    },
+    {
+      "path": "src/optimizer/aggregate_rewrite.cpp",
+      "sha256": "e0e8560686428246e0246f090a4544eba0642231244281820d0bbe616878d5c6"
+    },
+    {
+      "path": "src/optimizer/grouping_sets_optimizer.cpp",
+      "sha256": "a89e61266cf50453aeba5588ad89df6f52e271b8c902db312b04acb5156b8360"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/grouping_sets_optimizer.hpp",
+      "sha256": "938263647e80cb5289d80baad63bce9836865e9b4c201cfa94544004889d1744"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/aggregate_rewrite.hpp",
+      "sha256": "992771d941643d31cae638a00567695c0f1645971f1c839c42a330b8b5274d76"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/multi_stage_aggregate_rewriter.hpp",
+      "sha256": "1524e9fb99ac1e8d2a4fdab8e9c34a91e5c2696712490a8fe74e6f27c8cb9040"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/aggregate_rewrite_helper.hpp",
+      "sha256": "6790b9315bf69ed09da92ab1eb6c8849b3bfe37fce5cffc5c0d62a9531f5c336"
+    },
+    {
+      "path": "extension/core_functions/aggregate/holistic/mode.cpp",
+      "sha256": "bcd94ceb7d4bd6c5b69e6bb741b53d68eb133a1e3643cd80e7cdb73528d75522"
+    },
+    {
+      "path": "extension/core_functions/aggregate/nested/histogram.cpp",
+      "sha256": "fa054029b0ed386c0df797a49b51be62a84f2fdf9237b610507f678f234d7ec5"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_histogram.test",
+      "sha256": "3bb76b8606ed3d26b2637ad714c247d1e0ac8c4d978781ddb258c7e89106caeb"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/entropy.test",
+      "sha256": "b80b25e4a36bf872261cd10cfe3e89f1939306bdb2607b922b268c48bc60e8cf"
+    },
+    {
+      "path": "src/planner/binder/statement/bind_prepare.cpp",
+      "sha256": "a46cef121bac1f2d395a3e885af7dda8603b08addb706345df5df2d405278e83"
+    },
+    {
+      "path": "test/api/test_bind_statement.cpp",
+      "sha256": "1838b88126a784deb7ad945d66a350c8242d58712081f9834a8ffaa0097f0fe2"
+    },
+    {
+      "path": "test/api/test_prepared_api.cpp",
+      "sha256": "a69b2cb4e27f716710878bb476972bec0a1b4171010dcf6ce725a92ad787861b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_entropy.test",
+      "sha256": "1099cfa7d7502150ae0d7042ff630b0604725d1fd37c398a9f99fef2c6292eec"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_mode.test",
+      "sha256": "5c86561ed07a9d7179a2ddec0af87532f2039701f7aa6085494659e5cd646704"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/mode_rewrite.test",
+      "sha256": "5140ff2c2a056e1a4b13cb575495282deadd8db9acb47d24c1f8085b682663fe"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/mode_rewrite_memory.test",
+      "sha256": "0835261cf071eb35f98384e973298929c223d1c237ac654708ed8332bfe4ea35"
+    },
+    {
+      "path": "test/api/adbc/driver_manager.cpp",
+      "sha256": "0257792b266521ebca7bc16953e69104fce0f0e6604d435f49f26417f0bab82c"
+    },
+    {
+      "path": "test/api/adbc/test_adbc.cpp",
+      "sha256": "41b5b3c7a606437ae5a04c7522958564c847f26d679a5676c399e1b318939e55"
+    },
+    {
+      "path": "test/api/block_allocator_fault_injection.cpp",
+      "sha256": "b5531d668dbbd2ff0507c444bfd8eb44db06b5b386da4b73570fc3a6f7ff48b9"
+    },
+    {
+      "path": "test/api/capi/v1/capi_aggregate_functions.cpp",
+      "sha256": "da10bae258ff1f26f2c28829f2db3309e8e49ae856c091385625571992eecea5"
+    },
+    {
+      "path": "test/api/capi/v1/capi_catalog.cpp",
+      "sha256": "35607bfc3c182684debe1d0d8f9b9fa88bdc04a9cfc36fcd3358c0148fe25777"
+    },
+    {
+      "path": "test/api/capi/v1/capi_config_options.cpp",
+      "sha256": "667480f594652643dabfd86b8e54411386ebc7569b175cb5b3be4a406bd0ec9a"
+    },
+    {
+      "path": "test/api/capi/v1/capi_copy_function.cpp",
+      "sha256": "6bcff06fbd8b6414b72a906fb096d5aee467391899184f2158324f0a1956538a"
+    },
+    {
+      "path": "test/api/capi/v1/capi_custom_type.cpp",
+      "sha256": "7b3985989f3881fda98aeea5a406251486fab62832be75fda9d0e40a6c480db8"
+    },
+    {
+      "path": "test/api/capi/v1/capi_file_system.cpp",
+      "sha256": "5e36bf3bfddb093447a6993f832455c8b070285770e2958ec740460650882312"
+    },
+    {
+      "path": "test/api/capi/v1/capi_scalar_functions.cpp",
+      "sha256": "c21f696dd1bfd223c0e1a414cf63f005ff98b8346eaeeec0134b10dd06803616"
+    },
+    {
+      "path": "test/api/capi/v1/capi_table_functions.cpp",
+      "sha256": "80533f2264742c87cff17cc930f12047c2f29495ce554d84003c909d87b9894e"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi.cpp",
+      "sha256": "df3b5a7c8710615b213ffa9077868e39e4007742bd1bd00f80a143c84105fcfa"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_any_invalid_type.cpp",
+      "sha256": "75f5526a922b2ac3aac5c42c769b8846c3a139a8c17ed21c75d2214671bee3c9"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_append_data_chunk.cpp",
+      "sha256": "431d4bdf379d1728a25e020feecce97ced9b015db9b012d70714fdf9d5c33e55"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_appender.cpp",
+      "sha256": "0c5f3bc79d70fce0b936fb61f80d1a12309036b726f6966b91f426a3719b7da0"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_arrow.cpp",
+      "sha256": "0240862693fc4674f9f81217eebe832b19381c4f3445c37136949275c3ee62f4"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_complex_types.cpp",
+      "sha256": "a694bc22af4c36344e7ff24279d514b48cacd61488da3512a62193dd3f40245f"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_data_chunk.cpp",
+      "sha256": "b0f3c84292463104efae30d8c5009c054d2cbd1492a0d21f36f64f1d26b33046"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_extract.cpp",
+      "sha256": "f6e503eed89f941e022a6ef992577cbe1a75bfed0b286a13da4fee2f0953932e"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_geometry.cpp",
+      "sha256": "1fb5b036b0a2cc180014ef351ac731b2dfc101c72b125f97069c19e69d80250d"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_instance_cache.cpp",
+      "sha256": "558820930f35353d81c08772e080b84e48242d49c37290e8e50cfe5c93518039"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_logging.cpp",
+      "sha256": "795530a01b0dec4d16ffe1ae52ae46233be53839e07939301613a49abc72d188"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_pending.cpp",
+      "sha256": "c572332a5b8bee93ff24b70c3306c08d34edaa7979e47e14379ee668e4782526"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_prepared.cpp",
+      "sha256": "cb25b20be9976d7ae758572dff922ad46edd6113a3176d87c96dbca9666e6fac"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_profiling.cpp",
+      "sha256": "b3513a28cbe571238c909e74589c019ce0c219353f01dd8032417c51a1811eaf"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_replacement_scan.cpp",
+      "sha256": "2b0e298c79f426649c914f5bf4402550ad4f42075d92161853dc59e9a4181709"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_streaming.cpp",
+      "sha256": "c74a531b0103798a96d139d3e6798e597daa42dbee34fdd69939a20991f731df"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_table_description.cpp",
+      "sha256": "bd4d8169c3ed1850aa19d296d020812d8fa7e9101031744fe406ba3abc64dc10"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_to_decimal.cpp",
+      "sha256": "c6f8727ede022f94a55bbcee883181a4d6cf125ed370ea442e24b167d74c2e38"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_values.cpp",
+      "sha256": "54f08cbf45de84e293d5be4ca478174961552ffeb2084a3e1627fbd4385a4972"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_variant.cpp",
+      "sha256": "13dea6647f03ff3c8cd7d7eaa9d4fe0a091734dc9a58ea7d01669ff693530273"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_vector.cpp",
+      "sha256": "4ee8de34899056844a450f2f3338ea81d4d218c82eecc2a1e12a3ae0366bc676"
+    },
+    {
+      "path": "test/api/capi/v1/test_capi_website.cpp",
+      "sha256": "a9f569be944c23c02d865aa7b03b2f4119cbe6abd060d031c50889c987a2ce7e"
+    },
+    {
+      "path": "test/api/capi/v1/test_starting_database.cpp",
+      "sha256": "8c49edd459d0eb38d676ee14f5367b9683ab28a39e8701fabde1db4b12df81b0"
+    },
+    {
+      "path": "test/api/capi/v1/test_without_disabled_functions.cpp",
+      "sha256": "a1ea9635837a4cf92f9be3038bc9bbd416cba0d4c86f9383cdfd7acbde38bce7"
+    },
+    {
+      "path": "test/api/capi/v2/static_extension/cpp_api_static_demo.cpp",
+      "sha256": "4adb5099d1bee021deff11e6401b1065e863e1cf3be2b20f04f85587e12cfe45"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2.cpp",
+      "sha256": "1279bbf46a53c6ef182ea1fa5cd5fed5d666efd64122c311eaecc0037a33fc29"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_aggregate_function.cpp",
+      "sha256": "340c2578391c176cf316635eacd0598c8900a198633c8b0bdee97a834233d908"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_arena.cpp",
+      "sha256": "870d2f7c583f52ce4f922a2f9ff272589527eeccf4a8199f500d4634a96355e2"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_arrow.cpp",
+      "sha256": "e4b74021bf8bf2930ab988fedea9ae1aa7c49bb1e4691328534ec779402a44f1"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_basic.cpp",
+      "sha256": "c637a7660223edaaff5cef5c86f94be3e31ed5773c06e60ed2dbe4d62a1d7db6"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_bytes.cpp",
+      "sha256": "34c2510f000a42b139ec4823cd5eb2e160a97ac870c2d8b0c7b4d4970912d96a"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_cast_function.cpp",
+      "sha256": "d59c50cf698ac8c8b1da0c2fe78859a67c050a2ba97e97b6be8a4e782fd0c9bc"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_catalog.cpp",
+      "sha256": "6a1f5f84f9f99782c190714d6d3dc6e705306709b0c9ce1396eeb951e3c2954b"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_column_data_collection.cpp",
+      "sha256": "c75cc624254c4623f049cebf9e16190e67730ec2f9c93c17dcbc5a35286fb466"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_common_type.cpp",
+      "sha256": "a3b4f37cd7bbda31ecb3009b77d56df8843b5e7efd45a55c82dcbb2f6ccc16c2"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_context_state.cpp",
+      "sha256": "00faed963263b3b5206b47674a490f293791dc4925ec7c17134e5c36c3fdee22"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_copy_function.cpp",
+      "sha256": "20da7dfef1bfeee0cd7589ea94477fb7a5c6b50198de80c272ca14c0994bb022"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_crypto.cpp",
+      "sha256": "b0dbb06b9d5dbeb64e0404656b72ef48f372ce2c6c3c9b20081de73e7028335c"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_custom_option.cpp",
+      "sha256": "6ec108766dd524fce2b3944675888d6da1381f2cd9804b40e1a09a94ab7e22fa"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_custom_type.cpp",
+      "sha256": "ed71dd18faccf3763a6831958fb04babca55432dc9e2bf155fa3878724ad8300"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_data_chunk.cpp",
+      "sha256": "60e08d0c596f337eb205801a493645c59352863ea786a1f2a37908cf43ff7dc3"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_data_source.cpp",
+      "sha256": "a0b900cc585f516f6bde63f7e9b3d1c5503c0590dde287435eaf7bc819563f86"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_error_info.cpp",
+      "sha256": "58defa0239277707dce72f77d516423fa7abe36a3e6cf39d7f09dc091c3a7e9e"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_expression.cpp",
+      "sha256": "49504dcef01c207a7d62cae6d6bcb3187c516356b3d0f2932b76564c8ba14a09"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_extension_footer.cpp",
+      "sha256": "920776b45e47653dd91cfa5375946c048b747f8333f85a719839e4b776f98ccc"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_factory.cpp",
+      "sha256": "67708f0f61247c062b0db18d1b5c15c6d979428f82fa887da05f1ac447b87729"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_file_system.cpp",
+      "sha256": "63e1a97d8a920e38c60540e21ef7c50d09e57e79119a8c4ef3957f46fdb1e803"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_identifier.cpp",
+      "sha256": "d991f6fd4b5d97e0a899948f6028307c6fcc5f3e38da28eee8f1cc2f4ee94673"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_log_sink.cpp",
+      "sha256": "3890fb566bf8f5758b49de4ae8750cde43f342b5d512938b89b91cf688e7824e"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_logging.cpp",
+      "sha256": "e3567255f8557a1fb7269add4414b4d868e7a7a452735c81be877351a7b84175"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_logical_type.cpp",
+      "sha256": "1e6d80b21033b03286892e1abb0063d1a44c971fe3b1d4630497983afb15fe98"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_object_cache.cpp",
+      "sha256": "2e025f7494716dc815e6f4fc75221521e78d0bfe06ceed9881e8441dcfddbd02"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_operator.cpp",
+      "sha256": "9fed3f2eff5f6728070d896de6273cbf7ba3d2f33385ef17783d539b13a26cc1"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_option.cpp",
+      "sha256": "80b4f0a8d513891a5f4113df8ffd77180fb8d5fd62db131d01feb112f1ca4149"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_pragma_function.cpp",
+      "sha256": "95c5115961f7d9493a21f4174005f67f0a49269f7079f699688d2e58607eee51"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_prepared_statement.cpp",
+      "sha256": "b02415934746d2a2f8d82fe67ae31890d6848adbe6c69545ead482abdaa5bceb"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_qname.cpp",
+      "sha256": "812458afa3b585f2d06c299d356a24fafca4b1fd9deaabde8e5ad7fbc8a4b9fa"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_query.cpp",
+      "sha256": "c0eab5ea3336bba05d48f7235cc6217e28ea4dccc52dcc0acfbe185a5e387396"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_query_metrics.cpp",
+      "sha256": "e7a9ebca6f6a25ce9d64fd45b725973b36c1939f307d8a1ddb9ae1ab4be4ccea"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_registration.cpp",
+      "sha256": "133fca380502fe66c9f5b13eadf0020e23d2dd4e09703055c4ca3456d9cf8db4"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_replacement_scan.cpp",
+      "sha256": "6a8af01934dac66afbb8f27514d80baad373b889d2440ad3b4a1ce861c42447f"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_result.cpp",
+      "sha256": "c631c8d23ac89af60fa6e1736e51f72349512a31d6e2f9dd96423b5963bf07db"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_scalar_function.cpp",
+      "sha256": "428eca6bf0e23bfbaedfa8f8214f5f1c1676a471041975f8be7489df512eb452"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_secret.cpp",
+      "sha256": "bc563574c355b1e1865a4fd56d308d87e13b1f504e42594443b6b435ce43f79f"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_statement.cpp",
+      "sha256": "1b552c79b212c410ea969d97e1073625c59f9779a19b74cb1c67fe37d277b4df"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_statement_collection.cpp",
+      "sha256": "9204faec5229756ab999ef531b9d8ef6b876c00c7bcb65405fda33447324201f"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_static_extension.cpp",
+      "sha256": "198c597eaa88603b36259dd1ed294eb9eb02433e60c30beddef318f71d5a15bd"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_stats.cpp",
+      "sha256": "0b88db0464883da4b59bc5d56c5509858cfe63b05d98dad94b3c1814f5c74aa3"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_table_function.cpp",
+      "sha256": "136f56b83a11a987de38b1f88e363bdd0912742e020a8e0d6ed4dd2d5473208f"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_tokenizer.cpp",
+      "sha256": "824ed51f85cfb18450b26de978430981e0031fa42ddcea72cadb8bd4591e3c65"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_value.cpp",
+      "sha256": "c438543024f4b4f05c6476d800af1afd0476df6137ef1b97864b708260c5515a"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_vector_cast.cpp",
+      "sha256": "97d6736ab5c05b9f9c3328c9018f1ab871d0e5f4d911b90da2f00cf772f822e4"
+    },
+    {
+      "path": "test/api/capi/v2/test_capi_v2_vector_write.cpp",
+      "sha256": "fad54dbc9df6b849525a240b664770fb752790f6d851516d46da14667e059b3e"
+    },
+    {
+      "path": "test/api/serialized_plans/test_plan_serialization_bwc.cpp",
+      "sha256": "89080330ae8afc34136fbfe80d8d6af19264a6cf7c667c86fbb05119dc644de0"
+    },
+    {
+      "path": "test/api/test_aggregate_state_bind_data.cpp",
+      "sha256": "5d5b3313e64feb78d25b76e1c383377d6c148f32f0722aeddf5db7cb1061271f"
+    },
+    {
+      "path": "test/api/test_api.cpp",
+      "sha256": "0a00c3f7a905c906a8e4b864c8da52f5d4836f7f990d5cbd59e417804c6a340b"
+    },
+    {
+      "path": "test/api/test_appender_api.cpp",
+      "sha256": "941ff10186290b6a04b2e42e2745ae57f75b36db7b7d8bf7de35ea893d489ace"
+    },
+    {
+      "path": "test/api/test_bignum.cpp",
+      "sha256": "512b7803cfd4143beea0a025c575447537ca2231abd6364f0eba7d645d450ce6"
+    },
+    {
+      "path": "test/api/test_block_allocator_fault_injection.cpp",
+      "sha256": "45d8eecdcef1d6239b9293b4dc8b26edf2abc5d014d1c34c9a44dc71356b4c3a"
+    },
+    {
+      "path": "test/api/test_block_allocator_tls.cpp",
+      "sha256": "162dcb95ef3915a9bdaf5ea6767672c4020d50204870f9dbc75980393cc3f8bc"
+    },
+    {
+      "path": "test/api/test_buffer_pool_eviction.cpp",
+      "sha256": "0fe7aa28c1285f82b0e7e4a9e59c7728e0d1171ef84dc267d1b432850ac38ee0"
+    },
+    {
+      "path": "test/api/test_client_context_register_function.cpp",
+      "sha256": "d5de1d2a0cc15bca46d263c2665755b05b15e4a7ffbdcd08cfa202df2acd5f18"
+    },
+    {
+      "path": "test/api/test_compression_select.cpp",
+      "sha256": "67fd94ec8cf317226946cb8397370c8f415f085cd3d4ad284b66a4c9261775b3"
+    },
+    {
+      "path": "test/api/test_config.cpp",
+      "sha256": "e426c3b03cb3db704080713090f8b4a584245f79ace015447591c5db55c2c7ef"
+    },
+    {
+      "path": "test/api/test_connect_prepare.cpp",
+      "sha256": "795953f724e6bf403a317ae3b639d259f4fe42b2a745b4927523d82c8e125cf8"
+    },
+    {
+      "path": "test/api/test_connection_callbacks.cpp",
+      "sha256": "0d90956f1dc0e8692bd90b2837f15485bb095a6270d46ab709eb88d2d4ac3c32"
+    },
+    {
+      "path": "test/api/test_connection_secrets.cpp",
+      "sha256": "d655ad1f8a6f7f306528557f79672236d664873bbc9431ac9b1622e20ba10cc4"
+    },
+    {
+      "path": "test/api/test_constant_vector_reference.cpp",
+      "sha256": "afa8edc9010e43f02e687a971f0153a09cbf68023522a54a9f225f565e0beaef"
+    },
+    {
+      "path": "test/api/test_context.cpp",
+      "sha256": "ff41b901b278de53f3170c8d1a73ebbfa8bcf9e7e460e2d95785d846cfa7d3fa"
+    },
+    {
+      "path": "test/api/test_copy_output_lifecycle.cpp",
+      "sha256": "a926f787cd490ffd577341fc7508f48a45b865ac0015bcc66d6c40ec20d86454"
+    },
+    {
+      "path": "test/api/test_custom_allocator.cpp",
+      "sha256": "6a1f8f6e0d7a891445b7d9c018918e2e7616005cdb1b75601ab076ed7b82a15c"
+    },
+    {
+      "path": "test/api/test_data_table_scan_without_row_groups.cpp",
+      "sha256": "428a2766e8e6b91f2f4e9275618097229ab8198bd0eac96aad11cc22569926c0"
+    },
+    {
+      "path": "test/api/test_database_instance_partial_init.cpp",
+      "sha256": "bfbb5771f5aeda700161dbe2947ab5d27dabefcd0a3140ce33cbc7e2c54484a3"
+    },
+    {
+      "path": "test/api/test_dbdir.cpp",
+      "sha256": "7ef70e4af3dbff4d533960e73796f328b86169ec0a318bb162d929808c38418d"
+    },
+    {
+      "path": "test/api/test_deferred_checkpoint_publication.cpp",
+      "sha256": "a5ff308bee218f69f72e0228a37f0f4c969e23e152090071ff9542f21c639c57"
+    },
+    {
+      "path": "test/api/test_detach_held_reference.cpp",
+      "sha256": "8ac3e7a3341512194a94ae60c6235ed672c7e4e7ac60beaf2cf283d29d9eef92"
+    },
+    {
+      "path": "test/api/test_dialect_extension.cpp",
+      "sha256": "7dd2631c834237fb580ac4c932d25abc955418c1bd5f7655a059ebc44cb88db7"
+    },
+    {
+      "path": "test/api/test_dictionary_filter_cache.cpp",
+      "sha256": "1804c142ad0405f291024893a54d6eb385805529d509d621f3b014ea7d326ff0"
+    },
+    {
+      "path": "test/api/test_expanding_statements.cpp",
+      "sha256": "ffe3ecfa246f26e8da7a9dc8c9d599bee38c578450c773854067912f04be27ba"
+    },
+    {
+      "path": "test/api/test_extension_install_in_progress.cpp",
+      "sha256": "4461dd017fea49603807f084d63a7c358721607645fd495cd3afc61eb9fe993b"
+    },
+    {
+      "path": "test/api/test_extension_metrics.cpp",
+      "sha256": "95e4fe64d6d88406b44e497cc23657f37cffb48ab0c67f10c33c98f61d404842"
+    },
+    {
+      "path": "test/api/test_extension_repositories.cpp",
+      "sha256": "edbda44043d51b9aebf63de9cbac956fa7289c71df27bf1103ff8bc30e75284e"
+    },
+    {
+      "path": "test/api/test_extension_schema_api.cpp",
+      "sha256": "1ba064580afd66e19f50844da1c4a20c2e9b4025c20e8de6e54cf1875ec688ca"
+    },
+    {
+      "path": "test/api/test_extension_setting_autoload.cpp",
+      "sha256": "024f9c46395e015fc24d4e2fb1f8b225831712903465b4bb3a8b5df2a3bb00d1"
+    },
+    {
+      "path": "test/api/test_extension_signature_check.cpp",
+      "sha256": "0f9439067beeb68935a375092d87d731b8dac81a214283ce976d0ac77e59cd3a"
+    },
+    {
+      "path": "test/api/test_external_extension_provider.cpp",
+      "sha256": "fcdf52fc468330b3cd803cac27e54c2db5c180c43f4e6a28f1748b45f4aed070"
+    },
+    {
+      "path": "test/api/test_function_binding.cpp",
+      "sha256": "d0a64b8fda95f57980d4fc6928dd8ce92185ce756b413a5c849a52923d742eef"
+    },
+    {
+      "path": "test/api/test_function_signature_variadic.cpp",
+      "sha256": "be0ca3b1c10e55ae079c9394facaf0f56322ee49723ac768978dce28c02f3c91"
+    },
+    {
+      "path": "test/api/test_function_transaction.cpp",
+      "sha256": "521312b566077d039a9999800fdd7f568a78b5d5495adb654a80abe4e39f1b6a"
+    },
+    {
+      "path": "test/api/test_get_table_names.cpp",
+      "sha256": "25dde370ff3eb1bcf5d3aa68d8e9c4800078cc0c741d95186aadac705284ab43"
+    },
+    {
+      "path": "test/api/test_grammar_extension.cpp",
+      "sha256": "5bf7eae6cd117a714f84f19328d1cd58b7353232f5cf0216c25480f3911c1952"
+    },
+    {
+      "path": "test/api/test_group_commit_bound.cpp",
+      "sha256": "0cc2a7b42407c0ffadc5d53dcdc130cc1b01ff1236d9c52ff3e2abc00fbaaea7"
+    },
+    {
+      "path": "test/api/test_inherit_transaction.cpp",
+      "sha256": "8f0e9d9fad6cd62fbd843c22a6db985fb14cc686d5eb776c7b7fca3f59537275"
+    },
+    {
+      "path": "test/api/test_insertion_order_preserving_map.cpp",
+      "sha256": "d6b10d3b94c9bfbc115d2959728efe1a2c496d5bad966f586a821b04ce5cef0b"
+    },
+    {
+      "path": "test/api/test_instance_cache.cpp",
+      "sha256": "f5722a81684f024798b418f4d30df6293bf82955ad94b2f97fe08f5f939d8c46"
+    },
+    {
+      "path": "test/api/test_json_execute_serialized_sql.cpp",
+      "sha256": "cf375a7a384cde543ae19f12d91134191ab443ea9a16a55e554059e7d8c3a827"
+    },
+    {
+      "path": "test/api/test_lifecycle_hooks.cpp",
+      "sha256": "1f64bf91218edbcc19c0c590e914105934aa9d611faa2c026a3d6f1be522f4a7"
+    },
+    {
+      "path": "test/api/test_live_query_metrics.cpp",
+      "sha256": "1576306c368121eb8405b5df743ee9acb721abe4646b84b7d2bccce026263a62"
+    },
+    {
+      "path": "test/api/test_metadata_chain_old_readers.cpp",
+      "sha256": "03b1f2fc41f3089d004d4026fbfe2c1cca0a09df30453bbe33da1b8fff4102a6"
+    },
+    {
+      "path": "test/api/test_metadata_pin_race.cpp",
+      "sha256": "9ef77ac046a7e2eb57e3c033c9e8d2520690797ef0e8021db27461fc156e5fcb"
+    },
+    {
+      "path": "test/api/test_monotone_preimage.cpp",
+      "sha256": "666afc4a5dbea990fa8d420a26675391be6a9d3d24e5fa7c629951e44bb24732"
+    },
+    {
+      "path": "test/api/test_multi_file_column_mapper.cpp",
+      "sha256": "4abcbd164f602a93b534c6fa559353cea57b4d6cbbc783e42bfdaa550ef5e2d3"
+    },
+    {
+      "path": "test/api/test_multi_file_lazy_initialization.cpp",
+      "sha256": "bb533f9d04c1b5b1db035fa77b9a8fe30af340e8fe70ec581d090e2461ad118f"
+    },
+    {
+      "path": "test/api/test_native_scan.cpp",
+      "sha256": "3f111035170f71ea1f1f19a8d815f72a9e38e86e158e9feefcc1e5497fa93ab1"
+    },
+    {
+      "path": "test/api/test_nested_schema_capability.cpp",
+      "sha256": "907c846f8a5916b7428b3da4d925bdee1378f5547184cc4fb95ab1a703e4e9d3"
+    },
+    {
+      "path": "test/api/test_no_destructor.cpp",
+      "sha256": "d4fce19e94986b413548d36917c7a43ebf9c9e45f31c2369d5df9b13876068a2"
+    },
+    {
+      "path": "test/api/test_object_cache.cpp",
+      "sha256": "ada42152128de8f7d0c62dd65daad9bfb266ff51d2ebcee339adba6f57db5054"
+    },
+    {
+      "path": "test/api/test_operator_memory_limit.cpp",
+      "sha256": "f2a909a441a923013fe901966c11d3c5417433b6f8ed98a11ad65a93aed80777"
+    },
+    {
+      "path": "test/api/test_os_util.cpp",
+      "sha256": "c6909cf9616d7cbe241873342ddfe1f94a267df5e7b4c84bb02cdec4e82d2928"
+    },
+    {
+      "path": "test/api/test_parse_statement_iterator.cpp",
+      "sha256": "e94e5f67d03d8e11108adf3545bc91e5c8ab6cedc7afce4c74367fab3fc7ab99"
+    },
+    {
+      "path": "test/api/test_parser_query_completeness.cpp",
+      "sha256": "0dc366537fa3b9fef5d853aaac4658e4fd168b0a01f77a61a9e2010a26c50de4"
+    },
+    {
+      "path": "test/api/test_partial_executor.cpp",
+      "sha256": "b3da25ee72824aa946f7aba71ce7d3b130938e0fca720a1565b01cff5e3316ac"
+    },
+    {
+      "path": "test/api/test_passthrough_dialect.cpp",
+      "sha256": "b2c71a3d998b79294211f3e0104e64897a7f33cfa7bbccfa71585aedee2ec8f0"
+    },
+    {
+      "path": "test/api/test_passthrough_token_matcher.cpp",
+      "sha256": "f26c89a2a4ae8c017c02a9629c801001d18f3099b60137bb99ce3a32847131e9"
+    },
+    {
+      "path": "test/api/test_pending_query.cpp",
+      "sha256": "a99409ec3627fe22c3063bc54b65bfe57806482b9b7a8a082a2e9c765d82ac5f"
+    },
+    {
+      "path": "test/api/test_pending_with_parameters.cpp",
+      "sha256": "21b3fd488e4707f5183e8be8936773a5dce299766e811cf437dddc20e9d9f710"
+    },
+    {
+      "path": "test/api/test_persisted_view_over_rows.cpp",
+      "sha256": "a62c1da145d113690bafd8928e32857e1333bc22724a20b82c324804358f2a24"
+    },
+    {
+      "path": "test/api/test_persistent_secret_write_failure.cpp",
+      "sha256": "b0aaac2a1ca378feab5efbdedb8e2f8110562457e3e09ce9b198801cb1416e75"
+    },
+    {
+      "path": "test/api/test_plan_serialization.cpp",
+      "sha256": "d6ecb7fd3b992b291c7ac2019847eef5bb708c0f5d7368c09090febc1ceb7a0b"
+    },
+    {
+      "path": "test/api/test_process_util.cpp",
+      "sha256": "a521088fbe31d4b1f71e667d95af0879135f7dcf4146c712e62d1cd1a2274eb5"
+    },
+    {
+      "path": "test/api/test_progress_bar.cpp",
+      "sha256": "45ae33ff903c2b3d5fc51226ed07bcafba6a7b79ccf413e227ba7e04000906e6"
+    },
+    {
+      "path": "test/api/test_query_node_copy.cpp",
+      "sha256": "53a3c060d4f171bb435b8f3acf852ff0c6dd87457f83f5c40c05274cf0a929cf"
+    },
+    {
+      "path": "test/api/test_query_profiler.cpp",
+      "sha256": "a4c2b45e3f771ae08ba334de952b041ccbd2ea69cb852e918bd31a8ee177be25"
+    },
+    {
+      "path": "test/api/test_query_result.cpp",
+      "sha256": "4c1dc04f1b6da245c8119358fbdf584d698a4d32a3bf42575791d975cffe2526"
+    },
+    {
+      "path": "test/api/test_query_result_arrow.cpp",
+      "sha256": "1c0499d5adc09ea5e7691ac56e647c0ae7b9f3cdc0c94cc336bc6a522b23b92c"
+    },
+    {
+      "path": "test/api/test_query_result_format.cpp",
+      "sha256": "140c5bc4ce0ff56475b66b95846ccab967e013f082d3d888a298bb9511d6bcde"
+    },
+    {
+      "path": "test/api/test_query_result_format_buffer.cpp",
+      "sha256": "1a315cee557fae221d25f34c1d004aad5e6145ef6aea73228923335aae30934a"
+    },
+    {
+      "path": "test/api/test_query_result_stream.cpp",
+      "sha256": "8e45f5ebdd0cfd7d146f4483485042fea9b5132e2d77ff1d12bbd4bed454df96"
+    },
+    {
+      "path": "test/api/test_random_after_clone.cpp",
+      "sha256": "21a5737f91acf5d3fa3993382053cda121495833341bfa5177c049859ea77bcf"
+    },
+    {
+      "path": "test/api/test_read_ahead_abandon.cpp",
+      "sha256": "f069fc1d91f8df888630a20348e49511c821a1332e5d7cf559c2cc96f5b2c952"
+    },
+    {
+      "path": "test/api/test_read_ahead_failure.cpp",
+      "sha256": "28f64c0655a116f84c500b400894a5a83cfc64565df9147aa9055293b4af891e"
+    },
+    {
+      "path": "test/api/test_read_ahead_progress.cpp",
+      "sha256": "f9eab31c62ed94ea971562733290313da13a7479eda0118c90b032c34fc25122"
+    },
+    {
+      "path": "test/api/test_read_head_affinity.cpp",
+      "sha256": "1de024cc316ece57f99cfdb287150b532bc65dacee271a6c606891ab1dc9b28a"
+    },
+    {
+      "path": "test/api/test_read_only.cpp",
+      "sha256": "90fbca49017cc856ec075238d9fad42c20afe74900e01d3ea992c55fee90b9e3"
+    },
+    {
+      "path": "test/api/test_remote_pushdown_macro_arguments.cpp",
+      "sha256": "a381bacbc5af6645a85166240911c1d314b0ec30190ace1a10c686a6427cf2e9"
+    },
+    {
+      "path": "test/api/test_remote_pushdown_merge.cpp",
+      "sha256": "7ec8e7faae33ffaacce0cde764faf8a7d672a3defd89a2358870dead907dadf2"
+    },
+    {
+      "path": "test/api/test_remove_directory_extended.cpp",
+      "sha256": "e1e1f2427548a3bddebfd9bf6e9ace6159e89e548c68f95c19cce697f3453f76"
+    },
+    {
+      "path": "test/api/test_reset.cpp",
+      "sha256": "36121bf1512bbc175eceb1e4eab9ab40afcd3e079ab8b8c4c7eed762c8e5a1bd"
+    },
+    {
+      "path": "test/api/test_result_unit.cpp",
+      "sha256": "63fa634cadea128e030e15fb80b309fcfc788ff0a38859bcefb43bd9b0e19f95"
+    },
+    {
+      "path": "test/api/test_results.cpp",
+      "sha256": "ff526ff9940f363e1cc184f99ea7660a7ab9f8b75d05c79e62259e050e87e954"
+    },
+    {
+      "path": "test/api/test_retained_result_collection.cpp",
+      "sha256": "b40545966376eb868a0923d801d2bcd3bcc27f2cc759306e7a2fb6c797e43d65"
+    },
+    {
+      "path": "test/api/test_rollback_delete_checkpoint_flag.cpp",
+      "sha256": "01340c594be36843215c0d9732789635906fc5445ab34bec27d87f92f762fd06"
+    },
+    {
+      "path": "test/api/test_row_id_deduplicator.cpp",
+      "sha256": "d3e4672a123d3e492b8b4d49c279f177aaefa462fe9ae3b80dda45030d07b886"
+    },
+    {
+      "path": "test/api/test_runtime_filter_input.cpp",
+      "sha256": "cfab09070527b964a2809e1b05b01f41014791670e52d02cf993aba5fd99a7fd"
+    },
+    {
+      "path": "test/api/test_scalar_function_decimal_return.cpp",
+      "sha256": "7bfbe8bc4a3e0161085831bf1a43eb8b91dca18798d3e69be5a5520ad168545e"
+    },
+    {
+      "path": "test/api/test_scheduler_fairness.cpp",
+      "sha256": "f6e52b25ca1b1daf7b1ad9959391d86200f3973c8c3c3c9238d0fe66740339d7"
+    },
+    {
+      "path": "test/api/test_shared_transaction.cpp",
+      "sha256": "354fa8e3c05bf704a01343bf4a4f9c92a9488abd39ea9ccaf23a0566290ed587"
+    },
+    {
+      "path": "test/api/test_shared_transaction_chaos.cpp",
+      "sha256": "9935073e6bf0c4a6417b0c2f74f0a1485d965261c157cf84203d1e3c63dda051"
+    },
+    {
+      "path": "test/api/test_shared_transaction_concurrency.cpp",
+      "sha256": "e1e480c61623600be688b4231b188da929e65e8c68535077cd5ad137a8b76417"
+    },
+    {
+      "path": "test/api/test_simple_table_function.cpp",
+      "sha256": "3d7b3f4912bb424244de99c06c48fc9a5c7d4f681efdff0d65ad8ccccbd0d62a"
+    },
+    {
+      "path": "test/api/test_singleton_group_statistics.cpp",
+      "sha256": "b8df5b039f5843d6ff3d7f6d1a5f6680089e2935ba0355b90ee1026799d7e096"
+    },
+    {
+      "path": "test/api/test_state_layout_finalize.cpp",
+      "sha256": "69146b5f7a482ff1f3ad00bcae4efb7e71d9eecad7ae62983c9bfa27b5375ca2"
+    },
+    {
+      "path": "test/api/test_statement_tostring.cpp",
+      "sha256": "52c59d374b2c08575eebb9f642089a7c639c5a79c58c29b1b15c2a149159347f"
+    },
+    {
+      "path": "test/api/test_static_database_callback.cpp",
+      "sha256": "5dcdaa120ff5870cd5862cdba39e58916c338920084325e51c2cf342b93d4fff"
+    },
+    {
+      "path": "test/api/test_storage_extension_alias.cpp",
+      "sha256": "bb639898fb77c93781d3a705e39168641447bef532477e47f3d9a3b76eb00b6e"
+    },
+    {
+      "path": "test/api/test_storage_extension_remote_path.cpp",
+      "sha256": "b5211d81f2d378289cae9330010a8cd5debaf31c31b2899f81c9d2e5b85ce72b"
+    },
+    {
+      "path": "test/api/test_stream_result_buffer.cpp",
+      "sha256": "29fc7ab2697f91c37caafd8e6ef9ee9f9df1cb31af7f56bc5f3ac376a06e8f6b"
+    },
+    {
+      "path": "test/api/test_table_function_multi_file_list.cpp",
+      "sha256": "99faef57fceb9e083a590ced5e5bc9110b3b4e08f3b9ac63d256a87485191fe1"
+    },
+    {
+      "path": "test/api/test_table_info.cpp",
+      "sha256": "2245e223a1ddf8253c0bb73c71d19827d4ddd788f9ec4a9415f12543cb707400"
+    },
+    {
+      "path": "test/api/test_task_error_out_of_memory.cpp",
+      "sha256": "2a81bd1e1f725e2c43de1a0c07a16eb1a7077760ae4bbaaa7ce80f00352a3956"
+    },
+    {
+      "path": "test/api/test_temporary_file_owner.cpp",
+      "sha256": "0758bb5d6a514be4766b22d7715c64e9ae58e76aaa5be504f2ab27493910da30"
+    },
+    {
+      "path": "test/api/test_threads.cpp",
+      "sha256": "3cae43df1cc2df3d2da1dffad58e09dafd0b7b6d3e890df6da21c2f0a9c46a14"
+    },
+    {
+      "path": "test/api/test_tpcds_with_streaming.cpp",
+      "sha256": "d7fe4421ce4ae5fa8f46961a8f03038ad0b7c961c6431f059e8746370e7f4141"
+    },
+    {
+      "path": "test/api/test_tpch_with_streaming.cpp",
+      "sha256": "66053c8b63d9fe29dacb22722bf1b41e0e0fd677c7a6f086e6f7d81dd555007c"
+    },
+    {
+      "path": "test/api/test_type_info_identity.cpp",
+      "sha256": "b222e648e4f6ad2acd4002258abb316c2135cb6124e3cff4965342fa0e7a50fe"
+    },
+    {
+      "path": "test/api/test_uuid.cpp",
+      "sha256": "2cfb6fd2fb4a81714748e24c3445e6eeb8a1321a1d1995073057d9c8f4f10e9a"
+    },
+    {
+      "path": "test/api/test_windows_header_compatibility.cpp",
+      "sha256": "61bbb20d552537a3672e3f97c59909e0fcabc7b5163529d7482e705fdd4111fc"
+    },
+    {
+      "path": "test/api/test_windows_unicode_path.cpp",
+      "sha256": "96763cf960b35339cbf7222c65c4bfa02e02815758cca302ad8afe91bcdedea7"
+    },
+    {
+      "path": "test/api/test_worker_exception.cpp",
+      "sha256": "afe405dc4a6e024bbf5a5957659c74bc267ce29482765358e504925b9fe95d6b"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_aggregate_function.cpp",
+      "sha256": "ead2a1296a5d347bd126e6536449caff299feae65790ea1738cd90cccec51154"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_appender.cpp",
+      "sha256": "a6fe71e545b97c619c50e416eb129673d9b91528a87cf73f2e91a2e2a9595e59"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_arrow.cpp",
+      "sha256": "1ea1a21d7682e811954e86dcfa0cbc33502cb2fe2079ef572718ee111666ead1"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_arrow_result.cpp",
+      "sha256": "40873c8901c351411850f2b2269decfd3d373c782c683e41d3b878ae502a728e"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_cast_function.cpp",
+      "sha256": "f2f52fa3769bd2813cdd34ef861461875f3b110d0507408dbc4739979f2106a1"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_catalog.cpp",
+      "sha256": "2a5ab5bc3d09ac1877006aa1434010ba36e494638b22398f87e2cc321f8c3b70"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_column_data_collection.cpp",
+      "sha256": "e53a34e4a9c5d0d6a57fb8fe616f044525b44f71f7c313bc2636499b58f1342d"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_connect_in_transaction.cpp",
+      "sha256": "0542edea513e1b738926edb83e562c0f5505eb771795545d070b1dfbe2884adb"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_copy_function.cpp",
+      "sha256": "2ae03e821cb795f77380edc20adca682d51bfde593238d79c6a846a073e91c3d"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_core.cpp",
+      "sha256": "7f72b3b17e9c2406d5232ba640a9c131d512f6d4495e79a83b12915af4bc7f53"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_custom_option.cpp",
+      "sha256": "d95e34f4e3c081819bfc84c8c2f0a27fdd0a3fc4b686bffbf4689ed0a83b9371"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_file_system.cpp",
+      "sha256": "5f2eb9a40d431082462d4fdd4127a29717189aa84aec43ccabc1c589ee69061e"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_function_binding.cpp",
+      "sha256": "4fa4de96033b5c52b6c09664fb3d2093ac9a7d31aef2821e2ba42c97e9612d0e"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_log_sink.cpp",
+      "sha256": "f3bce2d5d1fdd21b91825ff62c5bfebfcc4b6d07f24aaa32fffdcfe2365043aa"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_operator.cpp",
+      "sha256": "73a60c11f7e1cf887db19da374c74da9d8622bc463ec9a4f2b1e26c6c5c4b68d"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_pragma_function.cpp",
+      "sha256": "3e236b11ba9a8bf07a7720b99bccafdc8dfdcd8b72f1c905b7ab6d469d6d0a73"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_prepared_statement.cpp",
+      "sha256": "1a2e42ea3e0d8d9a9c2d115010b6b8da13cd957184f28bd8b18f40e02742a370"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_query.cpp",
+      "sha256": "20e0e56a0dd4c21b92d94a25f2ab761f2b207150bdab62b0e706ca1a17d35faa"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_query_metrics.cpp",
+      "sha256": "b797687c2dd5c124aa0556c33da2be06fff6fdfe46cfefa3e5248e6c172e6f73"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_replacement_scan.cpp",
+      "sha256": "4c44f35e3b1e2b7ddb2093a10546ebaa4c9400986e3b26b57f1755e0497fc670"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_scalar_function.cpp",
+      "sha256": "b4c71a151e17cda1bc2424ea847663dd9e3c72b8dd577b341fbfa5e3d1a22ed6"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_stats.cpp",
+      "sha256": "871b15a3f1c6ac5707051964f0aac5a690640fbbe8b5c9d1a97749992cc75d51"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_table_function.cpp",
+      "sha256": "8a16d39469bae6f949eb28be44c2980be6f1fdf344e2311e1c6e4faf78515305"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_table_function_scan.cpp",
+      "sha256": "d8c31e7fad103f09ef13e95ef675fd7cdac329ee9e9f26bc4daeb06e21fde9cd"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_tokenizer.cpp",
+      "sha256": "edcc9f59e6b08a0f00cb4ec548834de8d02d181f2f642079eef4ca5fbec1bd74"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_types_values.cpp",
+      "sha256": "4fb8a347ce7f09373d6933889dc7b90e82594839ebd7bb2c8d5bf42af3005e61"
+    },
+    {
+      "path": "tools/cpp/tests/test_cpp_api_vector.cpp",
+      "sha256": "0116642c81a3d16356c2fabb0d421bf3744d7c80e78bc3ae8e5578a5d939ebf3"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/approx_quantile_arena_cleanup.test",
+      "sha256": "27376068710f1e36271b04b6ecad48bb0b6a1d64ab66daef245fe1ba357be175"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/approx_quantile_decimal_scalar.test",
+      "sha256": "1fdac4871b16c63a11d81fdf8c0258286fb50d1a73b0c171ae7a66f3211c103a"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/approx_quantile_ns_infinity.test",
+      "sha256": "6f9358a85b9f60c46388bead675446ffd3f53803cac865e7ec89141fb684b498"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/approx_quantile_parallel_finalize.test",
+      "sha256": "2cf43fcb372c6a9fe0a8d3b2259c2452b83c7b4a0b33939f40ee9c7ff8215862"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/approx_top_k.test",
+      "sha256": "a729ba15a832c297058a658a6550b1b90df8f9eddab37fc8a9987f8af10f33f4"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/arena_states_memory_limit.test",
+      "sha256": "d8091897526ac7d3d952f1207b3a23bf219a5c33f705f0dcbf67fcb59e8c0974"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/arg_min_max_n.test",
+      "sha256": "3a9b51d385b8a738c01e85a3653c50b60293cd6fa8639d32eee521d8afd1dfdd"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/arg_min_max_n_tpch.test",
+      "sha256": "615e1a19f5c78be8e8bd0e381efa42ce21c72fb73014389b1b1e085934fa6969"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/arg_min_max_nulls_last.test",
+      "sha256": "b4c79be2978268b82db52ace83278c3d621b160c454580c90d30d02703fa2058"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/avg_interval_large_count.test",
+      "sha256": "2fe70a235aec382e5725034cfbbc42ceaecaf2b3d22715e1614825a55cba063e"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/avg_quantile_lower_precision_timestamps.test",
+      "sha256": "de4e1010674d7af5e8ffde4999383ae7dec8ac398a8e9eb9e39876e73a93d41f"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/binning.test",
+      "sha256": "9af8fcac78447f1a3642fb7a5f43cdf8c142fb8ea901c6a19dccd04a18740814"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/bitagg_fallible.test",
+      "sha256": "1e7eac71d0cd0192a60e5215b6e07db39b587c9bf6f293116b8bddabdb1e67ea"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/bitagg_memory_limit.test",
+      "sha256": "0935878adfb4d5c970c1b0fd7d57caf853cf2249b3c1573bc74dd065cd6e87ff"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/bitstring_agg_empty.test",
+      "sha256": "86aae8a7c2ee9902d30cb1701f596580a056d3bf259cb94596429cccbe27388b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/bitstring_agg_memory_limit.test",
+      "sha256": "ed070d3a7f2d056045b846e084b2d80a925146770e20a45163e94897806c72ed"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/duckdb_fuzzer_4313.test",
+      "sha256": "7f0da7e8c9304414204284e53c9eb8c9ce8fb20497f2adb0c5ec5278c0092155"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/fallible_pivot_default_export.test",
+      "sha256": "52e4fb204e7b23bb6394e66d6bdb9c17e451a0c69818f5500ae545760aa5b21d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/first_last_alloc_reuse.test",
+      "sha256": "0ed61bbb69f65e937fb87a2a738a8636040602edfa7a1a046971e93c820aef7f"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/histogram_exact.test",
+      "sha256": "c3bcc49b6e3d7bd9ecbde7e6b985e854dba42260072aa0eb38df9acc5224eb7c"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/histogram_table_function.test",
+      "sha256": "9b3beb480b5ef28f8d33f072ea0f3219bcd21265c20f89768ae1ff405c068416"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/lttb.test",
+      "sha256": "91b8ac1ed4b579bda87d2e9edbc967787bd926f82edf95201bd1d3f0f75ec3a2"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/max_n_all_types_grouped.test",
+      "sha256": "33aa5153cea27787506e37882e449f6f105b3551e5ffd3ae6f8ca2506db02b5d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/minmax_n_fallible.test",
+      "sha256": "eb375c733f97c1c09a84d85ecb1e5cc1b0f9c36238ee246ecfb3f47b9f69018a"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/minmax_n_int128.test",
+      "sha256": "7ed07914f2268d0285f15700442a2046f196057b259c3ded33b9ea058281efa5"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/minmax_n_interval.test",
+      "sha256": "a4ebd5e38e2a7b7b62b1b2dad00dcb8c48d97123116f9bc07e796aae4eaf7648"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/quantile_fallible.test",
+      "sha256": "c9aaa7f972ed6f10305f59d5094599106484861455ebb3ee10de507a7a603646"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/quantile_fallible_decimal_param.test",
+      "sha256": "b1c68ea83cb56ec5f88b140c6f00bdf505ccd68d3b76a1981e388d74bcb2f9f0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/quantile_infinite_timestamp.test",
+      "sha256": "26aff7ab4c793259676556d00da6f000c0612fa9e1962fd364d96edb9a185c6f"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/quantile_memory_limit.test",
+      "sha256": "f9a9704cdc7f76ee782588b9d67272e39ef493e31cbb46d74163399471ee22b1"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/skewness_fallible.test",
+      "sha256": "a16851b7b82152de0ce4976dda015616414dca9751d04ce332ca356e80489dc1"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/string_agg_fallible.test",
+      "sha256": "da646cd5dae6661be1a7430a3f9f68a5c7ed849760ff7ea9cb59fc630101b184"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/string_agg_union.test",
+      "sha256": "4b2962a07b9a34cfd55f7ca26ad78c1e3b2ddae3673b7283e1a712b8464ccef1"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/sum_avg_overflow_fallible.test",
+      "sha256": "a54c73209754a080b59a5bcf014ff37eb52fb69a63065c4414b75f04be8f2763"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/sum_bigint_carry.test",
+      "sha256": "6bd5c444a31965d6f6196ac4bcc74301f5161aba939228f591ae2afc1a12029e"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/sum_no_overflow_decimal_state.test",
+      "sha256": "bcf52e75bdf141f15d552f032c6064094a42530118ce84f18c820c88234d8879"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/sum_no_overflow_fallible.test",
+      "sha256": "fe39e7e056eb5445d01e8895311259c0681d95e75408586d030a1c25d3a4d304"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/summarize_nanosecond_types.test",
+      "sha256": "c4e9ce2aa90e2151a755ffbecfd38ba9e7be6cc3f9cf3356e4e6e5375fcae1fe"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_aggr_string.test",
+      "sha256": "6ccc8a73428a790726e7a0f2c5673cbbe715fd3bc2dd3a57d1e5ef8f96b50769"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_aggregate_types.test",
+      "sha256": "e9413d117e515aea5c3586f6f5e6d97a2bc3958e83cba96a92440f2f45be9af7"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_aggregate_types_scalar.test",
+      "sha256": "52563e5035c5f358163e74387932417766f32d84d258d599e2af59206920d719"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_any_value.test",
+      "sha256": "59e44a938c6a73a92cab69d39be58f96a8bee4b80adc6f8f6dc6651ebc048d3e"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_any_value_noninlined.test",
+      "sha256": "7636274a8749ef6c755bc62c0e6413c3d7fea31dd1a380d78c965646b4129253"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_approx_quantile.test",
+      "sha256": "36645440c4d2066118d41483b6306af3316a05b8987802d618a3b089b83d366b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_approx_quantile_decimal.test",
+      "sha256": "869b809b1f8769fbf8dd266dbef3fa84d33b1d5edd72c916433e118f9956475b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_approx_quantile_timestamp_infinity.test",
+      "sha256": "90a5bd6751dcf8fabeb3594c10070d6b067b988afdbf4f21336eb5b51c93251d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_approx_quantile_timetz.test",
+      "sha256": "4fe2d72424cbbf0fa26d2b0b5036423d87b353c8e53e65fcfdd25ca8d0753f12"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_approximate_distinct_count.test",
+      "sha256": "fa7d13c41c347ca892ffdc61015fab67207bbfaf99f1837e83674416e939122b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_arg_min_max.test",
+      "sha256": "9977984cfa3164dbbe5b3f0de45d04210d457f7d59d893effbff09168ac370e4"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_arg_min_max_null.test",
+      "sha256": "9a01a5ed95bf27677e232f86c08389e717e9a3781682a4df3511fee6a6230546"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_avg.test",
+      "sha256": "200b7bf4ea8e3a9939d98326bc09f50e6f5631248a197a2bd9bd8d2f22042d7a"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_avg_timestamp_infinity.test",
+      "sha256": "15a4a17b77afbbacb9cf57b2665b9053178fed95f265c3f4bdcccc820ba666b7"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_bigint_avg.test",
+      "sha256": "2027898f9082e71c6855fcf3e658743a62784ac8a605674dd6778b101c619414"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_binned_histogram.test",
+      "sha256": "6b26e76b22c566fc9ab9d1dafd186148116e0c3aa018887e3b280c9a471621e9"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_binned_histogram_decimal.test",
+      "sha256": "1f8c68ff8a838c6432827a3a04099c9c0423386f5a25c783c370c2b819b82295"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_bit_and.test",
+      "sha256": "e6e1f42b14a30a840d463f255914b051ac4620ce700f3286092068d530afbec7"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_bit_or.test",
+      "sha256": "f040d9e817219188859bb1067b06de49af8906459c3277a48a8146d397f09796"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_bit_xor.test",
+      "sha256": "aba4805529dc00f5ed7f531c59bb6e3b7630e470ffab341a342dc8b31db8b92a"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_bitstring_agg.test",
+      "sha256": "58da86707085d5ad7b32f6f7eb0d424678b9aecf43a0d928fa7f9cdde2d57144"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_bitstring_agg_small_types.test",
+      "sha256": "8839402d493781f6b1223302b11271fd2b07704b406b142509e34403bfb4d5c6"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_bool.test",
+      "sha256": "18badd934ecb1545b484f93b1b113b4cecf5f25c9d9aad021317275dc51908e0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_corr.test",
+      "sha256": "b373b5e8d099b21f5ef08686044c7907d1d19774345cf8d6cf6a0fdbf8c44873"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_count.test",
+      "sha256": "837336bdbe5fb924e097221ddb7ff4e596cda4d6fabece9c208ef936a9cf7e55"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_count_all_types.test",
+      "sha256": "41bc7ab2c3f1e392f1499ee8f12e9395df48ca576ca365101d8428d65b39e674"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_count_qualified_star.test",
+      "sha256": "1563e55c98ac9985e45b80e2cfb633a92bd27fb6687ed27b6369c354fe1c6803"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_count_star.test",
+      "sha256": "8e50ca3f1e8c9c753adf6f80ee0a948ea8d4c7620b3b74a36139de92e7598f56"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_covar.test",
+      "sha256": "4791645970e60281df3dc22ac1f3bce1d208cfb5eab644e2e5e7253df72ed39d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_decimal_aggregate_named_argument.test",
+      "sha256": "369c2edcf2d38587e9c8b9f28a79bd22172cde84a5961ae28453c40fef2b7f65"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_empty_aggregate.test",
+      "sha256": "2740738a82098bf93b7501f990b4838ac06c51e871df6b177282db94da6a1956"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_filter_clause_sharing.test",
+      "sha256": "83fb6843d46e6df4d1008e91f3750e071954942acfc6a7cb327268ae98d359b4"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_first_last_any_ordered.test",
+      "sha256": "aa75501ca317d6bb29e0fe9b39e3f98125e7fbd05de26e72313db5ece33129c2"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_first_noninlined.test",
+      "sha256": "50095ee1f948cdb6eddd09a2ab36f94444f7fdd623f2bf2f8afcd4b32cd57d85"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_group_on_expression.test",
+      "sha256": "e10c01e2ecfdc0318de48ced594b5da4d5aefb02cbd322c21b5124097debd45b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_histogram_3529.test",
+      "sha256": "c8e21799d490d5e6a85fb986932f77ac40b6ad4b54549541484341a2e930df26"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_incorrect_aggregate.test",
+      "sha256": "085f8785987e1fc510d2632f866c35938d4df9cf28c6afac26b2e874903e6bd0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_kahan_avg.test",
+      "sha256": "54f35c9251a271f730943a179c0f3c3433b5371f63ccd3683e61c714a07d6b6a"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_kahan_combine.test",
+      "sha256": "a23aaa5b74de1f9e0ff3b9003e1c34c53da062017b883098e91c344b43bf0b6d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_kahan_precision.test",
+      "sha256": "021a56a34ff9c6ba9fd85f5f911fbd70f6ecb7b163327b7d8a62271a98359ae9"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_kahan_sum.test",
+      "sha256": "439a7d8ff9d9d811d3c668713f0f67a8e5e2551e68396fff5b8cfb04b1c29df7"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_kurtosis.test",
+      "sha256": "590fbc39cce5e098c94093eba210b6fe47a97275dd4ae8d532168df25b0d5b1c"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_last.test",
+      "sha256": "67c4faf89c2063cbdbd6973ecedcd290b57f84f5f30763e9c77a34484df0c2ae"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_last_noninlined.test",
+      "sha256": "203d41a8e940e3efaebe4ea7fa0aa092de2ad458cfc30416ed6c8628078d1aa1"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_mad.test",
+      "sha256": "15adcc1670d5e4c0734467ff5e645348651cb2df7d5e7c4f3fc12e0236aba6d4"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_mad_hugeint_range.test",
+      "sha256": "75e44a2ba048ac2893160fa40cafb7c8a3a8c1a962c1df2a6803408e47c37755"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_median.test",
+      "sha256": "77f207dad2699cc66a0aee307926a474df13ab145959cb4dee05d2896c4b90fb"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_minmax.test",
+      "sha256": "a24cc3c10601f6fdc6e074049dd19a1a226670f0ece66cc5977d579b287ee675"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_minmax_14145.test",
+      "sha256": "7f96d8fe3f5110af21efffa6342300e84f32bb63697007d52e0ee7bb6216a167"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_null_aggregates.test",
+      "sha256": "242379de2f1fc21a763388c98ce999b4adb1035d201622ab76b60e4f938806d0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_order_by_aggregate.test",
+      "sha256": "758686b6cf4e8b95b87566c6dd08c1aa4fdca116b8c01cfe6f33f4802dc9577e"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_ordered_aggregate_inner_error.test",
+      "sha256": "2644f0f30543cba3ea5d4a910d69a84aa2b3efdbb85df27720aaa93f8e057436"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_ordered_aggregates.test",
+      "sha256": "d558f5ddb0dd68a6072bc6784b2dca9ac0a75d77256f1906134e0d1af166bff0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_perfect_ht.test",
+      "sha256": "9170da37b8c956106a9c9304936bedbc8d29a6e7a167a7d5c0451a3dd98d5840"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_product.test",
+      "sha256": "3d5c0281f6e6276dbe7cbcf94f7efe8573f7be9389f06f793de116a914afb72d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_quantile_cont.test",
+      "sha256": "65667f4046d35379bc5d5f2d5a211ba7e88533b7985c62c7fec7aa2a609e454a"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_quantile_cont_list.test",
+      "sha256": "fbb49b9c43f268c6ae0981b61b86555c680c4abcbb32577a2815b91756a37bd4"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_quantile_disc.test",
+      "sha256": "f1b26dc1a71c83fd4a91ad7c2beedd72abf4e5c4485f1e897dadd1f9346ee07b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_quantile_disc_double.test",
+      "sha256": "03662d9e5011d21ac6fc04165e5c26c82f0a5d67cc96e06c3d2ff8b4527863bd"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_quantile_disc_list.test",
+      "sha256": "33c11f40d261afb77075523b361734baeb2f9857d679c4d09bd756b89b0e2511"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_quantile_timestamp_exact.test",
+      "sha256": "715abe91d9ffc712e6528cbb36baaef85fcb4940c38e6d3880fef3d752e1823e"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_quantile_timetz.test",
+      "sha256": "d2d6e6b37cf428c3843a398471b65ffa5703d444f827bbe3398d3fe7e734c481"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_regression.test",
+      "sha256": "1934a7e74338087066a0bc131dab1a9138058db4ae177d49db8d911fc756ab48"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_reservoir_quantile_decimal.test",
+      "sha256": "8b55a0e622d625b2bf8bb7b36cf91055d23ab2e68f448ae5ee5ea34d0cc53178"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_reservoir_quantile_sampling.test",
+      "sha256": "91f5c99d5adcf4bae1affb52c0383f3550822290c72bf2f50896c9e2e60e30b0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_scalar_aggr.test",
+      "sha256": "56c7c4164bae2bbc48094ea752051edffc7a9f2e7acea8e455499692c172529d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_sem.test",
+      "sha256": "311967d3d481308cc3db034a86c5c3c2f16f39cf6c31f693c35d0492a72becb0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_simple_filter.test",
+      "sha256": "3ebee76f6dd4a54f52ae78694e1ef3506760c7e59bcd1d8a3b6b3b8e39cf8414"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_skewness.test",
+      "sha256": "2bf28fa981a402c7d4218bcda64ba533839974099f3a8b750da6f6fc1ea4804f"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_stddev.test",
+      "sha256": "01df9ab0b89e3f6a3292d2a9b2f426af4bc668830a68e0b5f4d665f4ba73c109"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_string_agg.test",
+      "sha256": "4daef48d48ad105c139d4d121f405f74481170c68e0123d29b43ca4d3d540329"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_string_agg_big.test",
+      "sha256": "78e24afba95f2cd3e69d2346930272a1c73fd185d398fe5e02ff40bd6771e0b0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_sum.test",
+      "sha256": "3758fc96b3f2bab4faf74593f6e3a697ae5bcee2f8b759b3f9c51e363fb21fd0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_sum_decimal_overflow.test",
+      "sha256": "a74026a02e37ce8f3eb5b6a6da36e6e2311b8954e76e54b588521e066550aca1"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_sum_fastpath.test",
+      "sha256": "a3d58c8031c00ad1894fb5c8739b5457e92143c37172453645dbfff7592d8a1c"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_sum_interval.test",
+      "sha256": "f499da785a1782fc53fc4bfe16914adaf82c2742182d5854d02a180814f30298"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/test_weighted_avg.test",
+      "sha256": "6b872d1a18202ff9a6caae1ac89c7a644b90775fcea20f366de47c4b946f9a2e"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/cube.test",
+      "sha256": "2697ba100d118ee820bdcbee3d0c93ac60071f90e7f6c93eb4f7b4cb2d555f6b"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/duplicate_empty_grouping_sets_distinct.test",
+      "sha256": "19a96f1a9ed3fcd8bcab3605938f70e22115098f25bef1fb80c7ad775148b201"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/grouping.test",
+      "sha256": "80229bca8b542fc0ce11f52aa79cc603dcbe24798b3fcf3d53ea1adf3aea1290"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/grouping_sets.test",
+      "sha256": "b3b3c4335f54d15b433eb8b6e6c5f2a7447690ae3e970334c1f01d338eec4dae"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/grouping_sets_filter.test",
+      "sha256": "6c056276784f1902854a1c97154b44080e2d1941bf02abb1c221b32e3c09f83c"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/grouping_sets_many_sets.test",
+      "sha256": "d3a26029682b28f0736bf9d9274f19c68fdb5f944c2ebb793b50a693a237fcde"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/grouping_sets_sum_having.test",
+      "sha256": "03afb3d09947537104d99ecc103b8787df4f464afb46179e81791877feaa85f3"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/issue_3730.test",
+      "sha256": "35df17294fe417b82b71a3be8d2a458e71e8bf4d4e8da6d5936a75a02db27980"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/many_duplicate_grouping_sets.test",
+      "sha256": "ecce27ca6133b9e5a321f9b6ea163bdff572f67279cbda886ccbd60b29c42326"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/multiple_empty_grouping_sets.test",
+      "sha256": "42008199029f7da396e0327134def8549fa3b1875225770bbff0bebe84b58bb6"
+    },
+    {
+      "path": "test/sql/aggregate/grouping_sets/rollup.test",
+      "sha256": "0addeabf11e1731f835f6eb48da752544e4e97e600d20b0ce0c8f381406d0928"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/aggregate_state_union.test",
+      "sha256": "8d60bd6ed074a26825b66e9c0c397153cf5d5d99e373b68a88ba5cbfb5c5aeb5"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/approx_count_distinct_export_state.test",
+      "sha256": "269cd571f74d28174424ca268dc775f136e08b89b851ad3c1ceeef80472d106e"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/approx_quantile_export_state.test",
+      "sha256": "197abf3f3a422d3781258ecd2fddefbafa96f6284c4112dd5cbebe8772251fda"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/approx_top_k_export_state.test",
+      "sha256": "69c9b8686fe5b41a889f67ef16d5b53b2b9774a71f4df6fa0895f73c493da08a"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/arg_min_max_export_state.test",
+      "sha256": "51a51eefed2168fb81b4206fec259ba2b7b38ad191c3d0cc4e61f7faf574f524"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/avg_time_export_state.test",
+      "sha256": "d201230d2c529e56efda4628826257801aebb950f37ee4defcb567c9fec11bad"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/avg_timestamp_export_state.test",
+      "sha256": "5b005d8a0e72eea84307500d91fd5bccb15608e99b8e2e3ff81c9b34415809c1"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/bignum_sum_export_state.test",
+      "sha256": "1e418abcc9fe09b0d328883b67951bd519bd551021cbee67e3adc7f94cfb94b1"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/bool_and_export_state.test",
+      "sha256": "c1f111a41cb4cc7cbe0d1b47499f4030b82a65756c05be77e6a245d067a3024b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/combine_aggr_count_overflow.test",
+      "sha256": "adb1df83e5b3a326be348eca6e96d0d53c2c3ac75c7a1484b592aecd06b7c7ef"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/combine_aggr_fallible.test",
+      "sha256": "c51addb72eb583b29d060c20942edc071ce63441727375ebe54800940a9e3b6a"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/count_export_state.test",
+      "sha256": "97443325f17eeed94b6870a5d09493aed40c1ce86f72d9d6818c2e24009080b2"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/finalize_null_fields.test",
+      "sha256": "1c855e244682e5915dee75d263b08625285446f3c87e67cffae407853e98337e"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/first_last_export_state.test",
+      "sha256": "2321c56afe3f7e197dc080b742a7f203cd215c47aa89801891b9ec0cfdf8cbdb"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/interval_sum_export_state.test",
+      "sha256": "09b6804e8deaab59667d93b7391e0dbfcf69cd7b548d87be050affeb65953831"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/kahan_avg_export_state.test",
+      "sha256": "79d0203a0db0cd7cf03fa676a52012a33eb6d4b600ed71daefd0613de2c53dba"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/legacy_aggregate_state.test",
+      "sha256": "a1e12bd0c680961e5e2dc92584a2582911a0914c4903c3bd261ccf071a675d35"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/list_export_state.test",
+      "sha256": "978eff432a98e24d933f1d3934aff46980dc906d77f6223fdc3adb608d8c9ce1"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/minmax_export_state.test",
+      "sha256": "aa58bbbd9917b95afde37d935069e15edaf7d4baeeba9e14340b6d2def73a968"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/ordered_aggregate_export_state.test",
+      "sha256": "92b3804f858dd5c9e78367cb8950a5813b2bea25de29970d7c7e5dc739731134"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/ordered_export_empty_state.test",
+      "sha256": "33dbb11f3c4be7a809e0bba779e22a81a477d0ac7ab69c1d04e0b1c7b7e788b8"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/ordered_export_state_layout.test",
+      "sha256": "5ba640b8bfd74345dc3565550c26e17a8e64a586a0dee60b79101c6f79aa0b9c"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/product_export_state.test",
+      "sha256": "2bab8e93a87e5d1a88b4a10aa021e957bb45b92b66bf3753e7130f67b5fe97e7"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/state_export_parquet.test",
+      "sha256": "21cad1d464c9789e37f4998d05fa125b55caf3426fe28edc6c8a0212093cb218"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/sum_export_state.test",
+      "sha256": "9ab68f1b736b0fa1d8abded70cd9b54a971d7229081d811fbaf52eef25ad0d41"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_aggregate_state_type.test",
+      "sha256": "d0675e1fe6c502669264b94960da1e2fdc30477bf2981179ed338c424a7cabc4"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_combine_aggr.test",
+      "sha256": "5396a785d3e174fae430ff40553f9f0eaa7109caa3a481f59e84fc3949674b5c"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_corr_state_export.test",
+      "sha256": "df692ff7020914cc96c01af7baba89e11ad39ccd401daa8f21fcc407ec816a5d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_covar_export_state.test",
+      "sha256": "c521b75c715cb6f8ab2e4117a217d4348dba8e9c995904c3f24d3856ec04746d"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_export_state_distinct.test",
+      "sha256": "455d177783514f2784774c43a5059ceb2aaff737ff66a0c2ec45acfaf3ba1ac0"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_export_state_finalize_limits.test",
+      "sha256": "1293eabdc7cbbf5a6202a61e4723b0a3b515166deb3bb3947e0d11745e95d7db"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_sorted_aggregate_state_bounds.test",
+      "sha256": "919627158989a00cf1f0814175f6b36da44d6a7c64babf9d914d23e93ed2aa3c"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_sorted_aggregate_state_types.test",
+      "sha256": "e827c3a9238871b5c1c978ef6917351371b86dc1ef59f5e408e6c0ded99149fa"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_state_export_opaque.test",
+      "sha256": "0e57a2cc82c8c951f098b907cd0aa07f317602c3302d3bb885e9e434e836f234"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_state_export_quantile.test",
+      "sha256": "f51d173de0085c01bd50fb5c49774faf3243787e679b4833d3d44f11c3045e74"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_state_export_string_agg.test",
+      "sha256": "85c1b1449a58d121c87a2c1bcfde2bc2ee77dc77660a96332b54f14917f4845b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_state_export_struct.test",
+      "sha256": "c9985d0bb9a325035b8e8bea3746eeef0adca857401b60edcbad88ccbb76ba5e"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/test_stddev_export_state.test",
+      "sha256": "1efa91786f1f73d8cc2a6019eb16d85b7a1bf295c5a6bfa408b82e80f238f1fa"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/to_aggregate_state_argument_types.test",
+      "sha256": "af84ed2b917efef519f482656f122fcb9d808b32ecf09359a04860877acfb3b4"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/to_aggregate_state_errors.test",
+      "sha256": "f3dcc3ebcb7f2d6caf2d66384ecdb2d0f30b06fdae2eb4cf9e1fdb14a8d5666b"
+    },
+    {
+      "path": "test/sql/aggregate/aggregate_state_export/vector_minmax_export_state.test",
+      "sha256": "6a791dffa8afb672076e581f4fe83cccda0fd868f3fe1ae6843b8aac993e70f6"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/any_value.test",
+      "sha256": "91205c34203ef83b398ff16744a9dfcaf00efd29705fdd68389dffa97c32f514"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/approx_count_distinct.test",
+      "sha256": "99cba5940b1cec44cfcea5aef2cdf470d2a4b812c4267cdaef4b0a4bfdf60f47"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/avg.test",
+      "sha256": "c222812cfde6de3aa7b36157da70816413952da5dd0b7cef4669892651e65b1d"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/bigints_sum_avg.test",
+      "sha256": "5fdc00743eaa9598f2dff2379a8db510446bc236f9002696cb77ebc892b7b118"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/bit_and.test",
+      "sha256": "fbe018fee7dd3d42435d2f0f83a9e330354315cb95b81b9036807e51c1eb6faa"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/bit_or.test",
+      "sha256": "a3add8fcc6e5bec70a0dfb7d2f4d9748049c0a5b09e01dd1c9c476db0a6c1516"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/bit_xor.test",
+      "sha256": "6da67010732d2a35f1a4dd3dd43f3b5cc51c44070abf36902212dcabb5bf7529"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/bool_and_or.test",
+      "sha256": "6192f7de6316e339ff43bbde3ed55bc226b86fda763aa2bcb0a9785e5bbff5de"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/count.test",
+      "sha256": "3131e984f84dcc99969c8a9d60b316830b2cb21907bc71d23fd40eb4259722a3"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/first.test",
+      "sha256": "1f90e38c55b580972775d3090525db9291b6d13bf7579d0c8f779e533920181f"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/histogram.test",
+      "sha256": "fea743754324437a19c5e7546c6c32765e50dec9d20a052b4f5233b9d762d3cf"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/histogram_decimal.test",
+      "sha256": "406dea928a8f113ff2ffb42a2f10a5dbd3d3f3d5e3bccca45f26376a9f39309e"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/hugeint.test",
+      "sha256": "737932ef201c3782dd68cc19c59367cd72c2becd2d14557631955a50029da10a"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/incorrect.test",
+      "sha256": "3519c08894746d53bbcc8e7cf7a1d56197edaf8a2ffed0a81bc3e9e172105aab"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/kurtosis.test",
+      "sha256": "bdb5ca81755ed4fcea28fd79eda8722ccdb01c552828bfa31366f287fa14ab2f"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/last.test",
+      "sha256": "6ffc02cb8cd4e79606256cf518bf84dac18054a73b8fb35603fa820d23f9100c"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/list_histogram_arena_state.test",
+      "sha256": "ec687b5eea6836e4589a442eaad3ea1400db72d3f2f39a29404b94696c15181b"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/mad.test",
+      "sha256": "80d55931ed4678b75ec36d7a1e1c45bf94950fe139f3b9868e9ade47b6e60ec8"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/max.test",
+      "sha256": "7d6bcc741106a4617eedcacc6871475ad5c691c8dc144e79388e32937346f211"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/median.test",
+      "sha256": "8d1ccc6f03dedf6c235c3ad91295ec1de8a93e3b5ae004d9790cb7f7b12956a1"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/min.test",
+      "sha256": "49a623c9e3d18c0b6d82002a08eec88693c315aee1427cc1fb8a01029a274da6"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/minmax_nested.test",
+      "sha256": "97ffae18f569b1375be46eece51690d08c2196f9a598030a180ecfd03e021599"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/mode.test",
+      "sha256": "8830686feebffd2c9d9b395136b02c07bb3a11c00783a3cad01bae87ef8746be"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/nested.test",
+      "sha256": "e97516ebd022f2e039737d74f9f01b1ff3b8e892e74a9562428738ac7f1fc18e"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/null_or_empty.test",
+      "sha256": "325956de455c4cf27f7e8e479abab69787ebee30f6e37142029ecbf668c0b729"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/product.test",
+      "sha256": "74e3bf515d31d19265b3b6b5174ffdd1f621a099109c524573b4cf2ed3584fd0"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/sem.test",
+      "sha256": "c0acdb4cc16aa9196cf8062227645565f26ee67cf2d3c0aefbe60d5b2ba0c656"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/skewness.test",
+      "sha256": "6b5132111379ef9708106f20d5bafc4d94e07741fdea62405c47bc50f93fac58"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/string_agg.test",
+      "sha256": "c9d9ce19473fe2787df0b9e302156f187b95dfe22c0bbd19d843e056ba6ef70a"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/sum.test",
+      "sha256": "d61bfb5970db4309d093a422c449285aeec60b84ebfffc2bd0f7276ae3b68875"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/sum_bool.test",
+      "sha256": "eefca06f1ff0835a5af92d67e1ab27ae022efc199671334832a0df5e74550698"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/sum_no_overflow.test",
+      "sha256": "0b7ece170c929cab5e957884afdc87aab4c10093c8ac5485e46b0bee08b0799f"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/uhugeint.test",
+      "sha256": "b15cf20d49df17c1ec7d95a35d9176c3a15e0fb550f69ce59de1d27bec743629"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/var_stddev.test",
+      "sha256": "6b40740cb971a9fdac21d61b442229ccc4b4c619102e0439bd179c4485cd5399"
+    },
+    {
+      "path": "test/configs/disable_optimizer.json",
+      "sha256": "fff56e28320b37292cbdd6ac706464f84f5e85af5e472d10d262d1443b2ea7ca"
+    },
+    {
+      "path": "test/configs/warnings_as_errors.json",
+      "sha256": "f93b205f4f7217ed8db3e2bfdae5af8e70802bd1ec3cce7fd5ae01676cbbd06d"
+    },
+    {
+      "path": "test/configs/stats_dependent_tests.json",
+      "sha256": "2339c6aeb1423d16ffe8c027dd6cf4e4a0d058fbe79bfd99715cb102efa5e5c4"
+    },
+    {
+      "path": "src/include/duckdb/main/client_context_state.hpp",
+      "sha256": "cf35bd60c6bedcbd59637561f7c00309ca71665133ed29dcbb23abfc72adc6f7"
+    },
+    {
+      "path": "test/extension/CMakeLists.txt",
+      "sha256": "80779f4409bac9563a3eef2baae3ec2eca9ffae1564361264af472b9d3e65a3b"
+    },
+    {
+      "path": "test/extension/loadable_extension_demo.cpp",
+      "sha256": "7bc2b3f626a4434efc6ef8a1a07a910c25db114db0933075fb01b7635d348dd2"
+    },
+    {
+      "path": "scripts/append_metadata.cmake",
+      "sha256": "1f1788a40a6f68388d7edede576f3775a53b178ae2be266a19fe14e3affaad31"
+    },
+    {
+      "path": "test/configs/verify_serializer.json",
+      "sha256": "9e93bc7674a7be8e8e2ba786bb7c56dd272489e1c792f65e81cb9338b7e12a85"
+    },
+    {
+      "path": "src/planner/binder/query_node/plan_query_node.cpp",
+      "sha256": "4008483376f13efce6f5e65b7c3e77026a15b5c57ebd226999b747e6b006a1de"
+    },
+    {
+      "path": "src/planner/operator/logical_distinct.cpp",
+      "sha256": "bab65cd9a6a8ae29923c18c40ad0b3f83994dc946e885aae59e658b98878b910"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_distinct.hpp",
+      "sha256": "afd14f6b3d0089d313671ccb191ed72b246947af13b4f120d78e55d8012e4737"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_distinct.cpp",
+      "sha256": "1d2af13bd10f314b9f59c591d6215805fcac29151bab1c9a5c49c851209191c9"
+    },
+    {
+      "path": "src/planner/binder/statement/bind_logical_plan.cpp",
+      "sha256": "a81e702ee02bbb21b63028c8bc3055c10ddf5ccb3e6d52a522d1b6d4e96b1059"
+    },
+    {
+      "path": "src/include/duckdb/parser/statement/logical_plan_statement.hpp",
+      "sha256": "b81cdaa62c724eeebe54a4ee9c312b6a5df555e954989ac4f0eb7a6be0729be1"
+    },
+    {
+      "path": "src/planner/logical_operator_visitor.cpp",
+      "sha256": "a5c5c34e8c8fe81cccc17a082d2bd8278da1df4643fb755862a44b682b01427e"
+    },
+    {
+      "path": "src/optimizer/remove_redundant_order.cpp",
+      "sha256": "8b65e1fce5551633945fac0174fbd239b9b614184dc0c6e28e5c2ab0baa708a7"
+    },
+    {
+      "path": "src/include/duckdb/planner/operator/logical_aggregate.hpp",
+      "sha256": "bc1d6e2bf7ec006f09ddcaffd7be49c3cdd50bea5c1a1d1caf57ed5c30edfdf5"
+    },
+    {
+      "path": "tools/utils/plan_serializer.cpp",
+      "sha256": "5965e0c933e7aaa0fc4c6286e753217bd6c55aa1b1d29d6b86d995434c0eb583"
+    },
+    {
+      "path": "test/extension/test_remote_optimizer.cpp",
+      "sha256": "bc332640551067910e0fa2af7d55d7268af7b1f0bcb0dfdf039f329984ec7a3f"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/distinct_limit.test",
+      "sha256": "ed22707d6bfa11088cf135a37125fbc2fd716394e655e2c2cf5a00cf546d98b6"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/distinct_on_nulls.test",
+      "sha256": "aa6ab7fc2473a735f37a392590c7287d0564f080b9bb3b7cbe89c79f463b4e78"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/distinct_on_order_by.test",
+      "sha256": "964a7b07ebf576254ca2d26484d7c5fe97035a0bb619b28cf6535655fc8e2e24"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/distinct_planned_as_aggregate.test",
+      "sha256": "a65cdf374aaee1ffa9389c8a262467cc4d859f48be31014c48519ea74ac806e2"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/grouped/combined_with_grouping.test",
+      "sha256": "e779d1b75f96d3f1287d228457adf2c51b745e03557c6a8d195fe757bb895361"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/grouped/identical_inputs.test",
+      "sha256": "36d2b9d22dd022a6bf2ae44e97194e4f310d6f868af88d80580452859dd987de"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/grouped/issue_5070.test",
+      "sha256": "0eb7894008d6846f7cbbb18c5cd4d1f4cb9cb9464dbee02e51feb9c589420dcf"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/grouped/multiple_grouping_sets.test",
+      "sha256": "2ab716e8763d0bccb35e576a0d2198344d844faa6ece5ae5bbaec05331c643f1"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/grouped/string_agg.test",
+      "sha256": "ebfc970139ef0af433b803ae95009a116e02f88fab6c1836543498eee67e1eba"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/issue19616.test",
+      "sha256": "5cb942eb3c51fc7603f06fbf745b33a0ad32171305ebf325d92f294cde35676a"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/issue2656.test",
+      "sha256": "96ec5492d8aa9e2df42df6559e9bcf4fe4e80d80637e281dd168d873b65fbd34"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/issue8505.test",
+      "sha256": "4e5a06a400ed13f157c7bb70367c619236363f1cd7065c1bd065c1ddd6e42bcd"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/issue9241.test",
+      "sha256": "5a1c611142220e7afa2fdfef040a4c6de15af574eaf75969591084a6565a8a5e"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test",
+      "sha256": "7383ddc673f11c0bfa4c4253bd08d32bf5f2228a9ec8bb098f2dc4a8510e06e1"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_join_order.test",
+      "sha256": "b3fd58bea6ce5e0944085bbdf228de9e8e52ac105d03c9f09c259c65ed844c4c"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test",
+      "sha256": "998fbca98d64c80a2411cef4f7b96ee38f1048400c1b49771e97509f53f9c67a"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test",
+      "sha256": "7c3bf373689291a1152e2c7afb2bc0025d32b94672d85474e89c17af8ce5cc9c"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/test_distinct.test",
+      "sha256": "c9ea2fe12a497771dd80b2d1b3c6f2a1fe260ec29c2fc47f53b9eca6d1fd774d"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/test_distinct_on.test",
+      "sha256": "abef4a16864772588c687cb69423d7573cd781e476dbc4d4d0f6fdeda5c3e97f"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/test_distinct_on_columns.test",
+      "sha256": "7d630ca832f478fd12e1bc2e5d7927534c432800271611012d9a5415b12d624e"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/test_distinct_order_by.test",
+      "sha256": "86bba20a94d8957ad3d99e033ebab8343867eb7d81ca86e451e18e0c0dad603b"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped.test",
+      "sha256": "9120a98ab4b6b33f476ceed78dfc403595054941c1e66952e72d76e1b9d4f289"
+    },
+    {
+      "path": "test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped_shared_input.test",
+      "sha256": "4fee3cc79228a220b58f0aae676ed6101db41453ba0c14a4191283c41caebc99"
+    },
+    {
+      "path": "test/sql_export/bound_expression_sql_export_test_helpers.cpp",
+      "sha256": "ec5dc84125beafae4394e7d89e084106d5934d1239385f9aa69524a40c12e31d"
+    },
+    {
+      "path": "test/sql_export/logical_plan_sql_export_test_helpers.cpp",
+      "sha256": "669738b7262512b128cb566edc106b97a96b81d632949fcfdcc4ebfdb5fee976"
+    },
+    {
+      "path": "test/sql_export/sql_export_expression_aggregates.cpp",
+      "sha256": "2f1b29489e90b6baaca6cfda50cc8ec245cd1058668e10371d916092f7790548"
+    },
+    {
+      "path": "test/sql_export/sql_export_expression_functions.cpp",
+      "sha256": "17823d4c4433c115fc215a4a6b89b1b9b4336776aaa882469d78a68c44cc754c"
+    },
+    {
+      "path": "test/sql_export/sql_export_expression_literals.cpp",
+      "sha256": "cbd344279f913f01adf8317094c510180049014aa06459f6280025eef0a9ee64"
+    },
+    {
+      "path": "test/sql_export/sql_export_expression_structure.cpp",
+      "sha256": "9703140587080331c89f08457ee12501ecdcd52976f6af5308116e037a99b55d"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_chunks.cpp",
+      "sha256": "54cf01593309ce6f484999de652b0fc03f1bb081723f2e9285d232042b795310"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_cte_limit.cpp",
+      "sha256": "419fe6122ef3cd04bebddf89097c26a22be3603c7774f53bec9854b796e6883f"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_extensions.cpp",
+      "sha256": "ce837a22c3d484f83f0f797f6f17b5ac845d2f704282bcd2ab62f769854e36ec"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_joins.cpp",
+      "sha256": "1fc0a62cd11b3c9fe8dcf530c9562d97f5679196338c9ef545c07e52c04290a1"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_pivot.cpp",
+      "sha256": "b021bcc5e227b610d3be05b9450735bf8353f452fd694f13d74b8dd962c90619"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_relations.cpp",
+      "sha256": "138eee8637b9c59e9fb30e5b62a5c89d41353e8c53fdc626364bc48f32276e90"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_sources.cpp",
+      "sha256": "31ba5dace4f43a5d78351fe3ec7a131ffb66bb6170c4bcd03907883fd5abdd5f"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_statements.cpp",
+      "sha256": "f6abe7fd22569642d0ba96d56e1b6966c8e51d5a890ba40cda20343cc1ad9b82"
+    },
+    {
+      "path": "test/sql_export/sql_export_plan_values.cpp",
+      "sha256": "ff9451f47a497635f2d808bcfdc21b3afb1ae3c08dea4b1b7432bde2f38cd1d6"
+    },
+    {
+      "path": "test/sql_export/sql_export_row_id_selection.cpp",
+      "sha256": "9629519d7db9c0779af5d621c1ffde41e88da4de6287bd126275406313772594"
+    },
+    {
+      "path": "test/sql_export/sql_export_statement_verification.cpp",
+      "sha256": "11aac8b7e27df0b0dac7eab9ea302c3e5701cca2f86f90c13448d53fe8f5b08d"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression/bound_comparison_expression.hpp",
+      "sha256": "d288ce691ba8a38f877d5403501976c4000b5c3e7f3861c54a07c5a38bebbd40"
+    },
+    {
+      "path": "src/include/duckdb/planner/distinct_planner.hpp",
+      "sha256": "56951af135f52c107c970a34a11eb0622308705c6a3e3d4c52f8303f6afc5a1b"
+    },
+    {
+      "path": "test/sql/tpch/tpch_setup.test_template",
+      "sha256": "3a1a5d7ff45972fb479c85e04a770c7b310906f8b3f1c51aa56b10b422270020"
+    },
+    {
+      "path": ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+      "sha256": "4b78fc5207afd68fe70fd21b7122d4b2246c7c0e21ba82bea48cc29c6a4ad489"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/remove_redundant_order.hpp",
+      "sha256": "1d53c86448f83fccfc34d26f27fb591970adb52cbffc7da37bf74c86c76f821a"
+    },
+    {
+      "path": "test/optimizer/remove_redundant_order.test",
+      "sha256": "d385240456633b76531ba0cb11acd4f7294a883f28bb628249d4ce3f57169ba8"
+    },
+    {
+      "path": "src/optimizer/aggregate_function_rewriter.cpp",
+      "sha256": "a7a3f9c0086252aaa26141b568aca91d16fe0bb8b1862064a0e50ef9be0314ee"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/aggregate_function_rewriter.hpp",
+      "sha256": "d20217aa66cac4127dfe0d1264c7dc46d6f0a42c72022b69705874a4cd4ae36a"
+    },
+    {
+      "path": "src/optimizer/aggregate_filter_extractor.cpp",
+      "sha256": "b7e701a2fce838bf9398b20d1df32843a26f7fc5fff5a9cb692e15ddbbcfd44e"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/aggregate_filter_extractor.hpp",
+      "sha256": "9f5a2c8d013d53a9ba44c1141244e6ae27cd2cf35bb9ebbe60779160f5ad8ea8"
+    },
+    {
+      "path": "test/optimizer/cbo/native_aggregate_rewrites.test",
+      "sha256": "d1692258d2248b5061776d149d42cfb1c373eaee2cee66e7822aff07fda2ddeb"
+    },
+    {
+      "path": "src/optimizer/common_aggregate_optimizer.cpp",
+      "sha256": "e6bd78611eb62b0705c05e67baeea8d16821c5a67382c800d26917d8ea16adfd"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/common_aggregate_optimizer.hpp",
+      "sha256": "e631ace3c3e2b71830e3c4ab06eba19dcd854767ad9348d83e527309203e91f6"
+    },
+    {
+      "path": "src/optimizer/matcher/expression_matcher.cpp",
+      "sha256": "09c9f63f0f9a464addf5e43e6d18b6f9139e9f5a19948219755c9e5d7a0d9050"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp",
+      "sha256": "806371a47081272974ea5acac145647484043b5b0b9ba87789e94c7ead227bcf"
+    },
+    {
+      "path": "src/execution/operator/aggregate/physical_ungrouped_aggregate.cpp",
+      "sha256": "c678ba5790dbcb0298458a96697d3738427b836ea7cc3df04353a33b7f7b4ba1"
+    },
+    {
+      "path": "test/optimizer/common_aggregate_positional_consumers.test",
+      "sha256": "09202cc445ca96bac6a98a86cd0affc9a7fbe5c7dcd307473efbf8fec3a7b61a"
+    },
+    {
+      "path": "test/optimizer/avg_rewrite_profitability.test",
+      "sha256": "be9d1b62a28744899956e4c28918da38c70af73b3ac5644bbd03cf8bce8a83b3"
+    },
+    {
+      "path": "test/optimizer/cbo/native_count_statistics.test",
+      "sha256": "f0f32ae5fcf1decffcc52a28b0b160df37ff7449355df7297dba1c3181137f80"
+    },
+    {
+      "path": "src/execution/operator/aggregate/physical_hash_aggregate.cpp",
+      "sha256": "f19e86e9c630b5f83e3c7f0b9ce9f5d421fa29efeb38d834e2fbf7375f51377d"
+    },
+    {
+      "path": "src/execution/operator/aggregate/physical_perfecthash_aggregate.cpp",
+      "sha256": "c5ed5ad94d0af81748397543c11ff13991aa78237e2624c0a15ced2c4413a6f0"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/aggregate/grouped_aggregate_data.hpp",
+      "sha256": "954368bb68bba46e6ea39aa052dde6a4ca64670188a37b56c3991bbd146837a4"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp",
+      "sha256": "7bfa6938c8503e147452aabdb5597282f424c18fed187f65bb55be0137efb9b2"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp",
+      "sha256": "104d4171e79fa99d619f9c9f599a34091de2cf2226f2fbdd3d359306bb0e9f24"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression_nullability.hpp",
+      "sha256": "554f31d1f41730367d867ca6345189786131e22b41ecefa5a937a3e0a6762de8"
+    },
+    {
+      "path": "src/include/duckdb/storage/statistics/base_statistics.hpp",
+      "sha256": "78ac95554d7e9bf9e722a34a476ea42b773502d6291ef05179d247437dac05f8"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_aggregate.cpp",
+      "sha256": "036cd9bdc4a9991023350fe01723cddc862fcf526ae5cc3a95d4b57ab036ebae"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_between.cpp",
+      "sha256": "531e43906d0a4d67522fda56e93fda0782c4ba51b19d6518034c3f2c7b28d791"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_case.cpp",
+      "sha256": "417e59c226e01bcf095cba6ab4791f66d20c47d50ec3e297682215b9cfa0ff2c"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_columnref.cpp",
+      "sha256": "a344b39137765efe3245f1ea22e40c45b8a0b24e297178761d4e362b690b5ab4"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_conjunction.cpp",
+      "sha256": "d35a035bb5924bced136a1910d0631146a69315ed8a3bca7034e32660865a940"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_constant.cpp",
+      "sha256": "c9ba8c2ca5b630148ec0a3a0ee819df1717016cc8fc5275f7ad30815deb88236"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_function.cpp",
+      "sha256": "5d7173fa283add47b2593a14ad89fbd2ba113667b6d08b8bd3c1804b661a16a2"
+    },
+    {
+      "path": "src/optimizer/statistics/expression/propagate_operator.cpp",
+      "sha256": "f87289bcd9e9df4e308b95cc5d5b4b13f62f154a5085b7ee187cc55c75bc8549"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_aggregate.cpp",
+      "sha256": "b69682ee8da43613f1e0f873bcbd3918b5453e1588e1efa5fd844c027f94caf1"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_cross_product.cpp",
+      "sha256": "245da3f45ba24a194735fe80a40d348d84bd11d0b7ec9d3a0e3fd6e986d2aa0b"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_cte.cpp",
+      "sha256": "a93c124d1dc035d155d331fb82aa3c18eeaf8d580cd19cb9db101269bed71ec4"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_filter.cpp",
+      "sha256": "ec0a4e89780b461d308e7b15d8cb8b34028a1e0c333c64d593f4624ee3893eae"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_get.cpp",
+      "sha256": "accd58bfbb791002abf677587995c5d18036a2884f3c8e20a96a6f43260c1a18"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_join.cpp",
+      "sha256": "954daa45543e36b57dcdb3a308d81136a46820445884bfba9d658c5336a31729"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_limit.cpp",
+      "sha256": "6bd6fe04c166215355224713e5aed56fd1083cc9b180f49201b7a6823ff98a47"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_order.cpp",
+      "sha256": "6fb545c2284bdc115ba5b2717c79bfaac18181bf9de6d05f65a6b2898c8186c5"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_projection.cpp",
+      "sha256": "ba9ce35a076ef0199567fee2e84bd6c61da2b5551a5bdf7a9bda7395245bf9e0"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_secure_view.cpp",
+      "sha256": "b7b89db3c106d16fa4e4de0a123fb557598c4ccb80c3bb6af839a30e8413fcaa"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_set_operation.cpp",
+      "sha256": "a79ebfb2524e55c2e67d84189e3460726f62fb216dd36208b6602a6d0b1d1d47"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_unnest.cpp",
+      "sha256": "3c5db096834f46c940a67ed21cbccf9ca5ec0399c265298f4269a1ad63450e07"
+    },
+    {
+      "path": "src/optimizer/statistics/operator/propagate_window.cpp",
+      "sha256": "9df90809c26bfb6172e8b1891d138f5da8e2839d860bc50d1c764d82ee86a3ff"
+    },
+    {
+      "path": "src/optimizer/statistics_propagator.cpp",
+      "sha256": "31429e9dba4beff41274394229d20bc9efa3200181edba229b6f3cf1d1f9bc8c"
+    },
+    {
+      "path": "src/planner/expression_nullability.cpp",
+      "sha256": "641b276b1c3c08ce81be18a5323db7eda48dd42dd22c747e4c295561075a8615"
+    },
+    {
+      "path": "src/storage/statistics/base_statistics.cpp",
+      "sha256": "1e9dcd003f689a2a1fe03a362b349287dfa70771d48022f45051eba3dce88379"
+    },
+    {
+      "path": "test/sql/optimizer/statistics/distinct_on_stats_propagation.test",
+      "sha256": "4115b8d586ef183ab0f18bca849fd6570de44afb3fdad47484a2e3d6ac8d85c2"
+    },
+    {
+      "path": "test/sql/optimizer/statistics/list_aggregate_stats_propagation.test",
+      "sha256": "a7e4a2fc94d2c17f5325718f41b2b9a3f7215c5cbb6ac3febe5486aa78581406"
+    },
+    {
+      "path": "test/sql/optimizer/statistics/list_length_stats_functions.test",
+      "sha256": "2033166c68616555e948f051b2f494251f53028462f6d53953c9f00e7947726b"
+    },
+    {
+      "path": "test/sql/optimizer/statistics/list_length_stats_propagation.test",
+      "sha256": "b03a196310b801366ac11241a00a4d7a0f08e74a4b36ee3c97ccf9dc33484d21"
+    },
+    {
+      "path": "test/sql/optimizer/statistics/timestamp_to_time_ns_stats.test",
+      "sha256": "ac8d1c6d61bdd8844db3019323edefd1f8a18624816a8d057b8fc079c7458873"
+    },
+    {
+      "path": "test/sql/optimizer/statistics/unnest_element_stats_propagation.test",
+      "sha256": "18c9a7c1a57beb94dece33da60346aa93e3c83f79c6763fed5e0f9f61e106192"
+    },
+    {
+      "path": "test/optimizer/cte_statistics_propagation.test",
+      "sha256": "9cd550b83c72e51e4e588b4c84f6febc98bfd39c2cbaeea1c53d1b7379c5665c"
+    },
+    {
+      "path": "test/optimizer/constant_folding.test",
+      "sha256": "70dfddffd0d49de72ce3e7b38cf9fad18cd30afac1f963b7ce68c8cde149c44b"
+    },
+    {
+      "path": "test/optimizer/constant_argument_errors.test",
+      "sha256": "23ee1944a3d64778b02ab42d11634acd2d4664081ee89acfcbba76118a3f58e6"
+    },
+    {
+      "path": "test/optimizer/constant_argument_errors_case.test",
+      "sha256": "3f1ad4f89728e09a41320cc43307c53af67b0dba200b473672539363478567ac"
+    },
+    {
+      "path": "test/optimizer/constant_argument_errors_like_regex.test",
+      "sha256": "aa8c857765ab16d77461ffc9a47e62e95a7e8dd712bf599ca9a99d867d2b3f4a"
+    },
+    {
+      "path": "test/optimizer/case_to_filter_aggregate_statistics.test",
+      "sha256": "931dbdcfb63d10667084bd49bc78563ecbeeb14f7fd086027d3f9dbd961d16a8"
+    },
+    {
+      "path": "test/optimizer/correlated_aggregate_recovery_statistics.test",
+      "sha256": "7fe53f11a8b3682be5054ee8043f4d17ff6a3c8fd579b59921200484ba7ad6a3"
+    },
+    {
+      "path": "test/optimizer/pushdown/pushdown_after_statistics.test",
+      "sha256": "ca3540e831c89e4e9bf5560d3aaa2e807ca1dfc1b1cfc10ec64989d8e557de15"
+    },
+    {
+      "path": "test/optimizer/cbo/native_unused_aggregate.test",
+      "sha256": "06a62b47e220bfafdae1e3d8f84840768afb42c6d69ad597bd551f22af082efd"
+    },
+    {
+      "path": "src/optimizer/remove_unused_columns.cpp",
+      "sha256": "9235641093f25ab01171aa179d679636f1fb57ad0da399f57b4b654dd693e25f"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/remove_unused_columns.hpp",
+      "sha256": "7248a09a1581bac755b692986c7b0995f8e249e585585019d785f0c847de1aef"
+    },
+    {
+      "path": "src/include/duckdb/optimizer/column_binding_replacer.hpp",
+      "sha256": "f0f49fd9e18ead76e6ade61cf4fa6184fc6792ebe9408065ce30d091b8a2b517"
+    },
+    {
+      "path": "test/optimizer/joins/child_join_projection_maps.test",
+      "sha256": "a6926504f20163a5b397b817c921141d55732cf56d514bf2c1367c9ea6504d6f"
+    },
+    {
+      "path": "test/optimizer/joins/filter_projection_map_reconstruction.test",
+      "sha256": "f248223ff457e963633e2b4a405825073fa9dd1c037572659fd91d4847268e84"
+    },
+    {
+      "path": "test/optimizer/materialized_cte_sibling_column_pruning.test",
+      "sha256": "f3212c4ffef831f1fde162c6eeb3a29bd80cae10c9edcf2514e71f40d429ac72"
+    },
+    {
+      "path": "test/optimizer/pushdown/filter_projection_map.test",
+      "sha256": "1173e437bd1a55888499b4548b2ae650d8e23c0a546c02129da80dab7b123134"
+    },
+    {
+      "path": "test/optimizer/remove_unused_columns.cpp",
+      "sha256": "960871a56fa2a8991d86a6d0039732303b73d700fc4b2b79405c20b511d4d2f7"
+    },
+    {
+      "path": "test/optimizer/remove_unused_filter_column.test",
+      "sha256": "761a42c797534b3dafd750b2ecad76a1d34a5f70a9de8ba89ed2e745ee47298b"
+    },
+    {
+      "path": "test/optimizer/statistics/statistics_removed_filter_column_pruning.test",
+      "sha256": "164e17600824c0e328cbb0a75b5ffaa96bf131eae728f712cebaf5976a3cdcb3"
+    },
+    {
+      "path": "test/optimizer/unused_columns/cte_unused_columns.test",
+      "sha256": "fbc6cd5b3b4e3c64ce680efbec604ae55389c6cd6ab0edcdc3138cf21ac463ba"
+    },
+    {
+      "path": "test/optimizer/unused_columns/deliver_child_columns.test",
+      "sha256": "59e40c5f073c4d91aad9531b848b1cf4eaec54c7f9b1e5139098f0e375643256"
+    },
+    {
+      "path": "test/optimizer/unused_columns/distinct_on_projection_pushdown.test",
+      "sha256": "da0505a923ac143dda553cc369e042d81190225c0ac1c82c1742f62d50adda81"
+    },
+    {
+      "path": "test/optimizer/unused_columns/unnest_unused_columns.test",
+      "sha256": "7523200dac9e606971f16dd1484fc6e0bbb2eede230d86ea317161a5b13cfcb8"
+    },
+    {
+      "path": "test/optimizer/unused_window_columns.test",
+      "sha256": "ad595306b257b73a1a43ae6d932a73589a145833f8e5514f4c2f65a877fd5cc4"
+    },
+    {
+      "path": "test/sql/cte/recursive_cte_column_pruning.test",
+      "sha256": "3c6a9ef4517b7f3db16f0590df04427adb2f9d45e2e21bf694b53886561d4bdf"
+    },
+    {
+      "path": "test/sql/optimizer/distinct_sibling_column_pruning.test",
+      "sha256": "17f2bc6f8a31094b30bfffaa6ff3e581425937c8561f2e31fc62934c68f71d4e"
+    },
+    {
+      "path": "test/sql/optimizer/remove_unused_columns_nested_struct_cast.test",
+      "sha256": "228ed433ef0a22d041212304a34c3540739abc791c0f3571e16ae44276faf774"
+    },
+    {
+      "path": "test/sql/optimizer/test_rollup_column_pruning.test",
+      "sha256": "94fc392c019097560f66c61698fce3ee895749e35b856a8694ba44c16df71fff"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_unused_cte.test",
+      "sha256": "dbd73192cde67b3c0846b461f12654d51b8317d67422356fdd0f5ffe8da2a353"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/projection/physical_projection.hpp",
+      "sha256": "8d929328d0ea2eb2385dfc10345e1681861c0fd8146a6ce7da08812d3a246d36"
+    },
+    {
+      "path": "src/planner/binder/expression/bind_aggregate_expression.cpp",
+      "sha256": "18f21cab920628a4a7f7ce6d7d8763f064dcc0a23bad2665adfdf2b9c3de1cdc"
+    },
+    {
+      "path": "src/include/duckdb/planner/expression_binder/select_bind_state.hpp",
+      "sha256": "801fd7852559c43ce30f8092c1325256709147e4179893b4b45c6deb6573b3ac"
+    },
+    {
+      "path": "src/planner/expression_binder/select_bind_state.cpp",
+      "sha256": "20b1b7bb8d16297716badb3463aa13610da6cb301fba12850752ef9f218d090e"
+    },
+    {
+      "path": "src/planner/expression_binder/column_alias_binder.cpp",
+      "sha256": "f38876b91f90a38e9956ca3b44cd677a19e32d7579d6593f4021b5c78df645f7"
+    },
+    {
+      "path": "src/planner/expression_binder/select_binder.cpp",
+      "sha256": "1eb9a8d659262beefb3df1dca286927e4c1498abbbca14e8514778c66bf82fcc"
+    },
+    {
+      "path": "src/planner/binder/query_node/bind_select_node.cpp",
+      "sha256": "cf1fee614c295848c319bc904b03b41b8d6eab3dc8f8e7982c52ba76c4f8ccb7"
+    },
+    {
+      "path": "src/planner/expression_binder/having_binder.cpp",
+      "sha256": "6b05b68c7129bac1b48f8e27485976d172ac8d402ddcf9249a82b94558592886"
+    },
+    {
+      "path": "src/planner/expression_binder/qualify_binder.cpp",
+      "sha256": "72e0da62bda33a51e008f787c99cd5749195e6a2e9e6c6b775a5c401d33cb4fd"
+    },
+    {
+      "path": "src/include/duckdb/parser/expression_map.hpp",
+      "sha256": "f2cbfe28d2e8a08274b0e721622bab31bb29e00573a5c4000151ac75d6bb6439"
+    },
+    {
+      "path": "src/planner/expression/bound_aggregate_expression.cpp",
+      "sha256": "bb9f7d46340616681b8d2e6eb7a3512d6e2e23cb64127773901dca43785ae369"
+    },
+    {
+      "path": "src/planner/expression/bound_function_expression.cpp",
+      "sha256": "4e2bd0a3a7a13165fcb9a7f932545d094c65ab339827a440b1cb54988e8ebf91"
+    },
+    {
+      "path": "src/planner/expression.cpp",
+      "sha256": "898ace3a76624147198071cf2ebe42bc60413ecb356ff69fd0b473b437bc3b4f"
+    },
+    {
+      "path": "src/function/aggregate_function.cpp",
+      "sha256": "982387ca5a6121fda0fa4c7339a88afbfad13801cabaedc07c51e7e75e77ff7b"
+    },
+    {
+      "path": "src/include/duckdb/function/aggregate_state.hpp",
+      "sha256": "66aa1b790e9e02f442adee5915efdf5ba68f3d243c9b23e083d608f994941cf9"
+    },
+    {
+      "path": "src/include/duckdb/common/vector/vector_iterator.hpp",
+      "sha256": "561baf7187d104e21581209fae25aa1623c405b47edcff6323201eadaf264003"
+    },
+    {
+      "path": "src/include/duckdb/common/vector/vector_writer.hpp",
+      "sha256": "d57ec138fdcc34d2ec46f4c8edadf8adcd195051cf96b7d747d1dfba8a69fb83"
+    },
+    {
+      "path": "src/include/duckdb/parser/parsed_data/create_aggregate_function_info.hpp",
+      "sha256": "24c22b2a23d5e30f53d1c7a3a7194a0cba17df0f08e66f2723a14ddd36ed355e"
+    },
+    {
+      "path": "test/optimizer/volatile_aggregate_occurrences.test",
+      "sha256": "8317fa46cdbb1dfc05d19e7f9a52352de1eaf0030f7cb4cd76896614eb22ae7f"
+    },
+    {
+      "path": "test/extension/loadable_extension_demo_alt.cpp",
+      "sha256": "d6b3d890a87a0cfc98e17077ba20c66c915929f6a3522e99f1a1c90b75b19775"
+    },
+    {
+      "path": "test/extension/explicit_extension_schema_alias.cpp",
+      "sha256": "361f894f8e14d8257912b28f2210604dbfb49352bce2210270b9727cbda09613"
+    },
+    {
+      "path": "test/optimizer/volatile_comparison_folding.test",
+      "sha256": "0ba386e2940b65ee4987988fd1ac89096d171786b6b33ed27483b3b448ccbd88"
+    },
+    {
+      "path": "test/sql/aggregate/group/group_by_all_having.test",
+      "sha256": "b403d71c8a7904fa9f0dcc93ae0e68116355270813b6cc9f66856a2812e2aa81"
+    },
+    {
+      "path": "test/sql/aggregate/group/group_by_all_having_groups.test",
+      "sha256": "c7a56b8083a676fcee5d9d61a7c1ea777b12f410fb781e88fcc5bc1a72564d40"
+    },
+    {
+      "path": "test/sql/aggregate/group/test_group_by_alias.test",
+      "sha256": "f33f3fb886d43f0aa3e3c93c612db0cc3fc3bdd36ec05781fb336f88c2a42daf"
+    },
+    {
+      "path": "test/sql/aggregate/having/having_alias.test",
+      "sha256": "1fa76d4a9d661841583b8da6329c0c979a6322f0696aaf7e213b3e99af5e8b54"
+    },
+    {
+      "path": "test/sql/aggregate/having/having_without_groupby.test",
+      "sha256": "1eff2f8f68ab7883c47020b14bb9b4f48cec95bef011b187486111d8eedd705b"
+    },
+    {
+      "path": "test/sql/aggregate/having/test_having.test",
+      "sha256": "a9b8d87647a53e6255a7732d82fbe97e47bd30c4af637c97b143d51969db4374"
+    },
+    {
+      "path": "test/sql/aggregate/having/test_scalar_having.test",
+      "sha256": "9a6e24c670c4f126c0f5803f9ad4132965002fcdcde6aca751350fcb7194b0e1"
+    },
+    {
+      "path": "test/sql/aggregate/qualify/test_qualify_macro.test",
+      "sha256": "be4e02ab876688bd44ca42e180191ca6cd5dd26665041c239d7edbd613e92981"
+    },
+    {
+      "path": "test/sql/attach/attach_different_alias.test",
+      "sha256": "fbd508c18fbcda0cb01f555337760a87393ef9354cf7f762e741dfca4a285f83"
+    },
+    {
+      "path": "test/sql/attach/attach_macros.test",
+      "sha256": "e817ff0e2270491a3668a0731e9d34b589d79d500414674fe618ad3793a58537"
+    },
+    {
+      "path": "test/sql/binder/alias_error_10057.test",
+      "sha256": "f6e3476e6d0eea1ac9bfa9bb117ceaf0633d13162f186c5b7faa6edbba95758a"
+    },
+    {
+      "path": "test/sql/binder/alias_qualification_errors.test",
+      "sha256": "faff67426193c394d4e0c34c5da6ce0098a8e69d55dd7b9ae8931803c8d8cba1"
+    },
+    {
+      "path": "test/sql/binder/alias_qualification_group_by.test",
+      "sha256": "e26d3f567038be73286993aa00a7d89b1c53968903d3a6afe49a8c15b13c7098"
+    },
+    {
+      "path": "test/sql/binder/alias_qualification_having.test",
+      "sha256": "d67eeb807afe82fed372149a8f2d940fa75b1d2024a811d2f34b9726dbb45f56"
+    },
+    {
+      "path": "test/sql/binder/alias_qualification_order_by.test",
+      "sha256": "f82ec0f737229e5cdc152c73f881c2c04dcc453d897bc3543246fcfc1a2df10e"
+    },
+    {
+      "path": "test/sql/binder/alias_qualification_qualify.test",
+      "sha256": "8776996cc147d7df4319fd9b317904a079dcd72f57e7d583fe1d438e8e5bd85e"
+    },
+    {
+      "path": "test/sql/binder/alias_qualification_select_projection.test",
+      "sha256": "d26a6f4e342d890fd66e9ce72015e3f19e6c2379055be823040c9ee97dd1ae9a"
+    },
+    {
+      "path": "test/sql/binder/alias_qualification_where.test",
+      "sha256": "ff4de8f847fb4f39d3bccfd5b93b85915c60af150d6a165a92c6db9cbe73994c"
+    },
+    {
+      "path": "test/sql/binder/alias_where_side_effects.test",
+      "sha256": "69bb69b45673e151bd16ec1b123bda0cc77dcc7cd79d8ba828ce3e8d2864d9ab"
+    },
+    {
+      "path": "test/sql/binder/column_ref_as_alias.test",
+      "sha256": "76e02bdb0ffda2d2df4eaca4be35bc28b86954821b32bd74bb5de3440765075b"
+    },
+    {
+      "path": "test/sql/binder/column_value_alias_group.test",
+      "sha256": "792df49d0ed0e3e8cddfbddfb2512525df83d92815e0c04d63f1cda5e9dfc7cf"
+    },
+    {
+      "path": "test/sql/binder/duplicate_alias.test",
+      "sha256": "c70e21447608c81ec86c25f48557a998da66efb3882a0add0b541d401c869636"
+    },
+    {
+      "path": "test/sql/binder/empty_column_alias.test",
+      "sha256": "78ef86f54968afdd060b20bb8c0f2718d645763a2fcb13e88f18586ebc5f431c"
+    },
+    {
+      "path": "test/sql/binder/group_by_incremental_alias.test",
+      "sha256": "72d015257e0c7c674cfc533600c9c9a60f57f54f0aab8d323bee5906589f3ff6"
+    },
+    {
+      "path": "test/sql/binder/qualified_alias_method_call.test",
+      "sha256": "1eb81e2632e1204225b6caa44646a28d73bb5608052cf56dae51e2007440faa1"
+    },
+    {
+      "path": "test/sql/binder/table_alias_single_quotes.test",
+      "sha256": "a611821502f2746603397c8e193ad2182ec3948e148b8a090e6526e36c020094"
+    },
+    {
+      "path": "test/sql/binder/table_view_alias.test",
+      "sha256": "a07f009217dc2bc1c8330493e4210f00a3751d70506e5a760ec80b2a72390ab5"
+    },
+    {
+      "path": "test/sql/binder/test_alias.test",
+      "sha256": "1b153f0cd3b02156f3cb807d09d8d4f1d5735371983b66dbfba3973c219ac436"
+    },
+    {
+      "path": "test/sql/binder/test_alias_map_in_subquery.test",
+      "sha256": "1931a250c3b77c5d53fe2ddecfd4ca6b7795d826c42f12f89ae790e6d2b9646e"
+    },
+    {
+      "path": "test/sql/binder/test_function_chaining_alias.test",
+      "sha256": "00e5fa6e7ec0c481b995a76dbde010d10cd13aae79e071dc7c63abe8becbf926"
+    },
+    {
+      "path": "test/sql/binder/test_having_alias.test",
+      "sha256": "e524cc3cfac3a5f7fb5ce1837e52281313424d1856b9f4a867a0960f87c2a13f"
+    },
+    {
+      "path": "test/sql/binder/test_select_clause_alias.test",
+      "sha256": "9716c60a2b0cd047d620dce0c549eef178f850347980c28e9ef9c7156d9167bd"
+    },
+    {
+      "path": "test/sql/binder/test_string_alias.test",
+      "sha256": "632f31a636353bb92c6f380f674c8aaf169ba67b1bba152dcf50af3533a20188"
+    },
+    {
+      "path": "test/sql/catalog/dependencies/add_column_to_table_referenced_by_macro.test",
+      "sha256": "630088d1623e3b97e2be69485f968b7bd21f32795a6c917aef63d075850919b1"
+    },
+    {
+      "path": "test/sql/catalog/dependencies/rename_view_referenced_by_table_macro.test",
+      "sha256": "69250f770710b0229bf97948c8c17749e22fa2ac7cfb815970b95d45d2759043"
+    },
+    {
+      "path": "test/sql/catalog/function/attached_macro.test",
+      "sha256": "081b92e0fa4ee2ba8d127ef7cbb1d089a0d2fc660b4967ca0670f6b872be1f80"
+    },
+    {
+      "path": "test/sql/catalog/function/builtin_macro_parser_settings.test",
+      "sha256": "631bd2ed4352c2d72439112026dbc9af378de94fc806d38a0aeee1c688fed125"
+    },
+    {
+      "path": "test/sql/catalog/function/default_macro_shadowing.test",
+      "sha256": "5e36a9a88fc25f01e164169dbe4e8c6aff503efba9dbf3cd5d93b15678ffbfec"
+    },
+    {
+      "path": "test/sql/catalog/function/default_macro_shadowing_logging.test",
+      "sha256": "7d701080ea543dfa7aa9ee6886c425efcb344ffdd890d2bc706de891202b6558"
+    },
+    {
+      "path": "test/sql/catalog/function/default_table_macro_shadowing.test",
+      "sha256": "e57c31f5f75a6592d5dd66a2da9cb05854277a047db6d93bedfa3282f4916fb4"
+    },
+    {
+      "path": "test/sql/catalog/function/information_schema_macro.test",
+      "sha256": "aa50d557af78563cf545d6dfee5e399dc5aa8b4cdfbf23d488d1af3cde823739"
+    },
+    {
+      "path": "test/sql/catalog/function/macro_query_table.test",
+      "sha256": "c14467911067ef95ca087d08d789f5f89e46a30adc1b1bc63583505c787c9304"
+    },
+    {
+      "path": "test/sql/catalog/function/macro_returns_type.test",
+      "sha256": "02377c47c9edcd814838b6ef4f855f5a2eff5435e112d0eb56699fa36c1a54fa"
+    },
+    {
+      "path": "test/sql/catalog/function/macro_typed_parameter_rendering.test",
+      "sha256": "00d00a88ace1d6f8429ab8fdfcf26fc841266dc077f911af0553cb9088d7de12"
+    },
+    {
+      "path": "test/sql/catalog/function/python_style_macro_parameters.test",
+      "sha256": "e09ff4c11d5a88779bc7eac28b3b078c1fc59dcd548db6ba4b7dacb66b3329b8"
+    },
+    {
+      "path": "test/sql/catalog/function/struct_extract_macro.test",
+      "sha256": "72bcb5bbf072d553e11bbc603fa66d1b1e1815ae99dcbdebfefd32c0d1ffb39e"
+    },
+    {
+      "path": "test/sql/catalog/function/test_complex_macro.test",
+      "sha256": "4037ada81acb02a608655643a66c9b2514f800c3d0a286adbe7591c9e41d8083"
+    },
+    {
+      "path": "test/sql/catalog/function/test_cross_catalog_macros.test",
+      "sha256": "abedf5056615da609eb982a1c8f429d6dabb44fac7d5225b2a0968a182c80659"
+    },
+    {
+      "path": "test/sql/catalog/function/test_cte_macro.test",
+      "sha256": "3779fe849c487d27b566b63427346e5c0bd35897011c34c418dc426dffb801a3"
+    },
+    {
+      "path": "test/sql/catalog/function/test_drop_macro.test",
+      "sha256": "3c5e2e05ca927ba326f9e19200387c6405b83ae228850002b7dd96cf6fe0e537"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_correlated_cte.test",
+      "sha256": "10467fcfaf6451aa29a5ac8288371e339454459be8858c13386b5799786242e1"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_default_arg.test",
+      "sha256": "4c59d3f2b9115adfd9a63efdfc01ee94e5da9709827332662be301975064652d"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_default_arg_with_dependencies.test",
+      "sha256": "47f16013bf4b2616b30980027a1c16bd6e90640d7a5c0a443ff90befd891de1a"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_issue_13104.test",
+      "sha256": "d95bfbf898b1a440f72d572bb713e0667f3b5c1edf31a687aefeca8285467d7c"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_issue_14276.test",
+      "sha256": "7ead525826e1fa600129b327b163e68ba6977c7a918504561d44c7f9782a3b1c"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_issue_18927.test",
+      "sha256": "23fcb3e33d0b0ddb5ca4fb0dec92b4093c1e7d7a0ac554f8251909dbd5c5e12d"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_issue_19119.test",
+      "sha256": "87a003a78c447da2ed061b56986d551e8e89b249a3feee4e2a14eecccc5609fc"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_overloads.test",
+      "sha256": "3c3ed6c00ffd2c7b0e47b5eebb1d6bc86db0d75b164aaa2d5a38e9c7b4193c23"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_parameter_in_table_ref.test",
+      "sha256": "4e6d8a335a6a1033622f101601e1aa130bd4147d46d931d3d6089eea492438de"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_parameter_named_argument.test",
+      "sha256": "9e91d6eda12b83d87895ef9bab037218cf16aadebc8224ae5cbf9679efadfc5d"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_positional_reference.test",
+      "sha256": "14b3d6f35316ec68b04cf0c0da8bebeedb69ae02e89649c85a4b1262456f1769"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_relpersistence_conflict.test",
+      "sha256": "a707f18023478bd59bf9866d2ea8b61e3e7487139b139003a84f994d9d9dc53c"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_type_overloads.test",
+      "sha256": "928a5b09949ea8f331b41cfd64f960a47f6b7ff468abd65ff393b6ee56206a0a"
+    },
+    {
+      "path": "test/sql/catalog/function/test_macro_with_unknown_types.test",
+      "sha256": "42607a061303d36d297ef4cafebebd1030d20afc6f06e50dc76312623b7591a9"
+    },
+    {
+      "path": "test/sql/catalog/function/test_recursive_macro.test",
+      "sha256": "8320fabd385e28961ae8d7eff1026f8062b94e3c3af0cf91dade14009ba05e23"
+    },
+    {
+      "path": "test/sql/catalog/function/test_recursive_macro_no_dependency.test",
+      "sha256": "e7570259c639e72d3f8e71c62fb9a3eff0b801b12ffa1d61b86c79bc7c288c7f"
+    },
+    {
+      "path": "test/sql/catalog/function/test_recursive_table_macro.test",
+      "sha256": "7d59200a4add6e5ab4304dee8a77f1112f3cd283299450d47e7157d9a190152e"
+    },
+    {
+      "path": "test/sql/catalog/function/test_recursive_typed_macro.test",
+      "sha256": "ad31647d684c9f6a8942a2531a1c839ae1237a05eac02be9c337efe42ad8b561"
+    },
+    {
+      "path": "test/sql/catalog/function/test_sequence_macro.test",
+      "sha256": "bf0446d10b5cb9889e3eb0583e8591b6bd27d99d7708459910281ccdcdfefe15"
+    },
+    {
+      "path": "test/sql/catalog/function/test_simple_macro.test",
+      "sha256": "e4b9d573a12a8ce7b5b35b8833ff51d959e4c8463772db6f149f79aa585d4073"
+    },
+    {
+      "path": "test/sql/catalog/function/test_subquery_macro.test",
+      "sha256": "c4f6fd16e47a2a5520a0174cec4c47651ddceb235ceaba12d10145b578b6e21d"
+    },
+    {
+      "path": "test/sql/catalog/function/test_table_macro.test",
+      "sha256": "fdf4d117ec4a632ec05e1862b949fcf262e91cbe80568428550c0560360f5ab4"
+    },
+    {
+      "path": "test/sql/catalog/function/test_table_macro_args.test",
+      "sha256": "07d35954fa31637f9c1636c8ed8700d043277b58ecd27cf67544ae3d98413a41"
+    },
+    {
+      "path": "test/sql/catalog/function/test_table_macro_complex.test",
+      "sha256": "e3fcddddd4f251f6722a3a275f5bde12bd3a33fee00a7805d38c0fa3aa0230e4"
+    },
+    {
+      "path": "test/sql/catalog/function/test_table_macro_copy.test",
+      "sha256": "9d0cca58292267d56051f87af4ef63ba5ef344093095ca2c8462573adab2828d"
+    },
+    {
+      "path": "test/sql/catalog/function/test_table_macro_groups.test",
+      "sha256": "7c1d89ed37900303fd2ac4b2557a7a618bf84f69bdd0ce3bc7d7d969333073da"
+    },
+    {
+      "path": "test/sql/catalog/function/test_window_macro.test",
+      "sha256": "d80fd9237accf1406c7aae764cb0553c1f0be27eb04fa9b5342666cbb63e7488"
+    },
+    {
+      "path": "test/sql/catalog/view/test_view_alias.test",
+      "sha256": "ed91f5d084d6cc2c7ba1d9aec85c313f63aea24fb47f41e7f8d126a5506ce5e2"
+    },
+    {
+      "path": "test/sql/catalog/view/view_catalog_alias.test",
+      "sha256": "9b8a9e56f110f9b3b3b0369c98a5c414b1a163998919a130b3aa7316d49a451e"
+    },
+    {
+      "path": "test/sql/catalog/view/view_catalog_alias_pivot.test",
+      "sha256": "d7c29a2e2e83ad0e9eac9839c3e7a1b0db90f1ebce11809f7d82f3d209628612"
+    },
+    {
+      "path": "test/sql/collate/collate_order_by_alias.test",
+      "sha256": "452b4e483c1192e9644642e106d7d3c3ae0136379e05d3ab6c5954979d666994"
+    },
+    {
+      "path": "test/sql/copy/csv/test_replacement_scan_alias.test",
+      "sha256": "90013be95628287b4ad1a2c9d8c5cf66b434c68f6bd3453c839bfe98a0cc07aa"
+    },
+    {
+      "path": "test/sql/copy/parquet/parquet_hive_column_alias.test",
+      "sha256": "2d806b6d27d6309d7bac0dd7878584860c804a594bfa66f053c1d93df4726d0c"
+    },
+    {
+      "path": "test/sql/export/export_macros.test",
+      "sha256": "f912bc994d42d1d660a29cc2b7260f9149cc764cf7ae66f03ca35877b996acb6"
+    },
+    {
+      "path": "test/sql/extensions/aliasing.test",
+      "sha256": "cc23c80082b37ee15ec544ce70960f8e2c29ff7d4a8c5c93ad7ca389366f3636"
+    },
+    {
+      "path": "test/sql/extensions/attach_type_alias_conflict.test",
+      "sha256": "95963aa3f8901988028241c9571af337c2e0d10afb7fe24bc734ca6bec86e508"
+    },
+    {
+      "path": "test/sql/extensions/concurrent_failed_aliased_load.test",
+      "sha256": "eb5eb4036f2bc4508f45ed260011b0a55d1ab5abe5750a5ca37d4a11c1880e26"
+    },
+    {
+      "path": "test/sql/filter/test_alias_filter.test",
+      "sha256": "05c0e88e3a348976a8b911948a89a3b05346748231afedd5fedcf30e1c1f862f"
+    },
+    {
+      "path": "test/sql/function/list/lambdas/arrow/lambdas_and_macros_deprecated.test",
+      "sha256": "7b193905615c3d685e23713d81a6fa114d803fcb710140392661bac755a9c6ed"
+    },
+    {
+      "path": "test/sql/function/list/lambdas/lambdas_and_macros.test",
+      "sha256": "ca6a1860e56a3db7328d2e66c462ce4f752f46ee31fa4172b3f2055dede45dd2"
+    },
+    {
+      "path": "test/sql/function/list/lambdas/reduce_alias_initial_value_type.test",
+      "sha256": "2093012dac300864dabd91bc0d06c3eb6e472a18089f48d96136f0b378ec03b3"
+    },
+    {
+      "path": "test/sql/function/list/list_sort_having.test",
+      "sha256": "9e61bf282236ed3166e98797b479aaba84895590606cee1afc04cde98eca3e82"
+    },
+    {
+      "path": "test/sql/function/list/test_lambda_with_struct_aliases.test",
+      "sha256": "e80e650e83711c7097a59d4793d018f14d6ab099b9e2f8290800156b09e15e3a"
+    },
+    {
+      "path": "test/sql/function/numeric/test_arithmetic_aliases.test",
+      "sha256": "19b60501c766baf5fde2856af9cbb3233437ff05db08a73e9593cd67f20bd5f3"
+    },
+    {
+      "path": "test/sql/generated_columns/virtual/select_alias.test",
+      "sha256": "f4cdb8cf1f674ff638a338fef9deccc08f58b47d3b1923ec22b28f0aebd52402"
+    },
+    {
+      "path": "test/sql/index/art/index_macro_dependency.test",
+      "sha256": "261f53bb1e221be989349535226df5daf95ddd711853d5ef20691576b4d606e9"
+    },
+    {
+      "path": "test/sql/json/test_json_arrow_aggregate_macro.test",
+      "sha256": "32f7e8d4999c2e921b5d72bfea2238053eb4d2ff3807b32934a02502270d43ed"
+    },
+    {
+      "path": "test/sql/json/test_json_group_window_macro.test",
+      "sha256": "35b034d6d784af0fcef409c0e6c81e8c4051ace9f8e2a647ec07e65e680994c2"
+    },
+    {
+      "path": "test/sql/json/test_json_macros.test",
+      "sha256": "8ec97cc3b36abf7073d63ec4aa54f08932f1c3c2493b8170daf46153b0c4701d"
+    },
+    {
+      "path": "test/sql/logging/duckdb_log_types_alias.test",
+      "sha256": "b246490bcb7b89a8d9e7652ca5f9f17d7e58d4564a3ea0ecedbcc9d47dc9451f"
+    },
+    {
+      "path": "test/sql/parser/bare_column_alias.test",
+      "sha256": "0061d946938b70f2442af1a6cf6bf0665d9547c179fdc4e3f4ad30b442731c05"
+    },
+    {
+      "path": "test/sql/parser/bare_column_alias_keywords.test",
+      "sha256": "e14da72aae3af9fc810d3f155cb2177161f89d73d332ab311cbee628ecdd497d"
+    },
+    {
+      "path": "test/sql/parser/columns_aliases.test",
+      "sha256": "b34910c14b077a2afb1b105e28cc7979617641ff759ee31028823052eba1b9cc"
+    },
+    {
+      "path": "test/sql/parser/create_macro_tostring.test",
+      "sha256": "73dceb89016b152b046ca1abb26dc25df89ec42e9124227bd1aac7dac15354b8"
+    },
+    {
+      "path": "test/sql/parser/join_alias.test",
+      "sha256": "02d0d467b096588064a570302c03e45f9cbd2cb9a4dfa7a3d55e8ce9a0ce1725"
+    },
+    {
+      "path": "test/sql/peg_parser/parser/colon_alias.test",
+      "sha256": "cca38fc154822f1817e7b787d94b2459d14dde3e653483d30cc034760e8e3ccc"
+    },
+    {
+      "path": "test/sql/peg_parser/parser/create_macro.test",
+      "sha256": "70654b5c4239250054e8f02fefc416019ea381cf1b7a89126286bea5ba393dc1"
+    },
+    {
+      "path": "test/sql/prepared/invalid_prepare.test",
+      "sha256": "fc92f3ed2699f0807fc45decef62f3ff23c7e551b4a487c2aaacacce15fa2051"
+    },
+    {
+      "path": "test/sql/prepared/parameter_order_subquery.test",
+      "sha256": "4575cbeb6b1f9a5ed9be982762c5e7bf6d4d587c3457e3a5460b19643754093c"
+    },
+    {
+      "path": "test/sql/prepared/parameter_variants.test",
+      "sha256": "4330a29e60d03ab2806a07aef049e62c3831216dc0a104e139c06c30912b9c27"
+    },
+    {
+      "path": "test/sql/prepared/prepare_catalog_table_functions.test",
+      "sha256": "bb40d8d5694edc3aa974f3ca21cf8cd046dfc1e4e55bb3126048aadb36fe0f34"
+    },
+    {
+      "path": "test/sql/prepared/prepare_copy.test",
+      "sha256": "aa02783a65e386b5406db5e579139d730a8df949088d72ca18c17d2d9299053e"
+    },
+    {
+      "path": "test/sql/prepared/prepare_default_varchar.test",
+      "sha256": "a44ed24a1a84d7893a0ace2d0e31e9c3da8bce3bc1468e51656d8c1c6635c31e"
+    },
+    {
+      "path": "test/sql/prepared/prepare_from_first.test",
+      "sha256": "e5b21aa59af30bba41e3f1da7b7f3b25de7bba8a506475f258a6337899563506"
+    },
+    {
+      "path": "test/sql/prepared/prepare_in.test",
+      "sha256": "83474fbb2d6c4a5cd3ffbe9f2aa40b25a7f71a0803e6b76eb9c8df3067374ea3"
+    },
+    {
+      "path": "test/sql/prepared/prepare_lambda.test",
+      "sha256": "7863095fe2121e88c8e8857f3fce58f1ede02cb55d82295abeac0315f1902a50"
+    },
+    {
+      "path": "test/sql/prepared/prepare_list_functions.test",
+      "sha256": "a5ddeb10374367e95a04c014fcaddfd3f7274aa04650277f489d57a718ba66a6"
+    },
+    {
+      "path": "test/sql/prepared/prepare_list_sort_untyped_parameter.test",
+      "sha256": "fe52f4fea17939f92819f5d5b6a0b7a6f817934d684a258170272cd037f8a320"
+    },
+    {
+      "path": "test/sql/prepared/prepare_maintain_types.test",
+      "sha256": "a82914278a24c4ffcd82ff9c9a4cab122c6cf8c0aa54060b88640bd364d97017"
+    },
+    {
+      "path": "test/sql/prepared/prepare_mixed_types.test",
+      "sha256": "72504d56413b19f50f180cbcfec6b842a360b4e4308b0026fefebbf383eb1714"
+    },
+    {
+      "path": "test/sql/prepared/prepare_nested_unresolved_parameter.test",
+      "sha256": "5831c2f0d728eef1de3657362f39da72ad29cc4d1bff09d8f434638efe569377"
+    },
+    {
+      "path": "test/sql/prepared/prepare_offset_first.test",
+      "sha256": "bb650a4b7130b42a74f4842c13f103895f444303ff02e148d8c583d3142ec200"
+    },
+    {
+      "path": "test/sql/prepared/prepare_query_function_parameters.test",
+      "sha256": "a9c355619114d3f51457aa9f52d9f5721453777642fbc512b3de09c1fda6f584"
+    },
+    {
+      "path": "test/sql/prepared/prepare_summarize.test",
+      "sha256": "d88833ce18c9193ef725b2c1d73062573c022a1511943995783d5f96cfcba559"
+    },
+    {
+      "path": "test/sql/prepared/prepare_unresolved_any_argument.test",
+      "sha256": "2e29c7ba67d4464b0c1a0142e19b7eecb7917146385d1f5063367c4dc03141db"
+    },
+    {
+      "path": "test/sql/prepared/prepare_window_functions.test",
+      "sha256": "d320f938e90fb8f65f38f96dd141cddfaac3b35138ed3b80b4fabe90e94fb1d7"
+    },
+    {
+      "path": "test/sql/prepared/prepared_named_param.test",
+      "sha256": "4c0e30fb8156f72b6a98f6fc016bbe6970b431e6d06f00c2dab0315a5818eda1"
+    },
+    {
+      "path": "test/sql/prepared/prepared_null_binding.test",
+      "sha256": "32f4f09bec63503a9cfbca456e1c488ab84744de098e295808cfd5905a93c579"
+    },
+    {
+      "path": "test/sql/prepared/prepared_rebind_macro_view.test",
+      "sha256": "59f2db5b99f5f20c0eb66bfb5c208f403dcb04b1840c7dcc86cf9d364b841acf"
+    },
+    {
+      "path": "test/sql/prepared/prepared_select.test",
+      "sha256": "9c2f70404317abccffd28f52da25efc8eaa2640721482f1d8483b8976cbedb08"
+    },
+    {
+      "path": "test/sql/prepared/prepared_stale_statistics.test",
+      "sha256": "58690ac1108d49a772a45cdb108e45e0c6afa168ae81e1caab5a1208f4542826"
+    },
+    {
+      "path": "test/sql/prepared/prepared_statistics_optimization.test",
+      "sha256": "7254dd8edcc7f241906f7b3848381be32ea5233b8eb93f1b4b582f1aa5fdd837"
+    },
+    {
+      "path": "test/sql/prepared/prepared_time_zone.test",
+      "sha256": "73f24ffb046e4d3eef36b06de1f47222e0ad083d7a05385b03dd864fed58cc4b"
+    },
+    {
+      "path": "test/sql/prepared/prepared_time_zone_remote_catalog.test",
+      "sha256": "d414a3d7e06fe11288565b5e072546060a32b891348a2c22152e2b6b86b5d2e2"
+    },
+    {
+      "path": "test/sql/prepared/prepared_update.test",
+      "sha256": "2ba9d0a26d4a385a8277205adf9f3e537cf6edef573f054b8d5e4cb15fd72978"
+    },
+    {
+      "path": "test/sql/prepared/test_basic_prepare.test",
+      "sha256": "a8ff35a2ee503d374e23bb590f2e7c40466bfde45ea40aaf18917fd474ff1651"
+    },
+    {
+      "path": "test/sql/prepared/test_issue_2079.test",
+      "sha256": "ecc581dfa6281dfd55c364d5f6503381fa5e3c1130596cb614fb17a0e0117926"
+    },
+    {
+      "path": "test/sql/prepared/test_issue_21077.test",
+      "sha256": "7aca033139816ec5f18c0dc6576557f86f5ad50a9345c7e6cdcd4246ea8e73d9"
+    },
+    {
+      "path": "test/sql/prepared/test_issue_4010.test",
+      "sha256": "53bd8d5e4a9782a1eccca2da0e2d9cfa10fd70b5930082369f38882ffb6fc174"
+    },
+    {
+      "path": "test/sql/prepared/test_issue_4042.test",
+      "sha256": "985f680f659a7ece9e6d221e760a234c148884e2a66ba2124b083f4aaffab7f2"
+    },
+    {
+      "path": "test/sql/prepared/test_issue_6276.test",
+      "sha256": "49271ea3f50ead80228b6032b0f78a786b14be6f5ec10f34ef4a1314ea9d38e2"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_ambiguous_type.test",
+      "sha256": "1f34ce66c0c59d97e1d84bf7e532431c7e372e078fcfce44c67ef9f690c006aa"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_delete.test",
+      "sha256": "f8d8046a90101ed43bdd6cf440ce1707b443a5c2ed8c65289dc7513125668341"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_delete_update.test",
+      "sha256": "fb04365cdb1b34f01ac235538c6ea2a55abafbe89c668f8563a108cb448224ff"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_drop.test",
+      "sha256": "59d45876cd568724b6a86762f37596895eec5c74d018dd4a418ced29286eff55"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_error.test",
+      "sha256": "69f8591a0d7c08a3e07ec010c9d5b0edcf738e5718e1b94c60c165abfe97b498"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_issue_5132.test",
+      "sha256": "31c9b8fbfbb975d2b1a0d487844c6fd11ea43c06d07f6817d4c30bd79b783087"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_issue_8500.test",
+      "sha256": "c6768549287717395f8e941742a10218fbccf7fef213891fab42682158393e80"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_null.test",
+      "sha256": "c0cf6691be8617f13511aafcd765cd88d3adffe51a9f3370d78eddd398c47416"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_select.test",
+      "sha256": "933cb3f8095dd08254f5e3be12d1dc030e715433c3aa76d8c031f1dacbf07e3a"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_subquery.test",
+      "sha256": "7fe6bac541629b5e0f4472983a8bd5600a8a93590defe5dc09723af17b56638d"
+    },
+    {
+      "path": "test/sql/prepared/test_prepare_types.test",
+      "sha256": "71ca8fbe738f6208854cc2ad49c890b51b14df9ad2901b88579d938d5f72f826"
+    },
+    {
+      "path": "test/sql/select/test_select_alias_prefix_colon.test",
+      "sha256": "43601ea1b399f79763c4617f2a6180d457a4519de4a30823189dd6f3aca066fa"
+    },
+    {
+      "path": "test/sql/settings/setting_alias.test",
+      "sha256": "83ba4f19e9acc7c015201858e4f7e2bf96b752f8fff77ba8f8a640efb76678b3"
+    },
+    {
+      "path": "test/sql/show_select/describe_case_alias.test",
+      "sha256": "668cf33d71b8717afb436436969b01f79207b92575d2bea0652cf2181c45297d"
+    },
+    {
+      "path": "test/sql/sql_export/alias.test",
+      "sha256": "106a5aa828e4f99537b289e5a4294c89aef6cc8a633687ad7d9de72cf71432e2"
+    },
+    {
+      "path": "test/sql/sql_export/list_sort_aliased_elements.test",
+      "sha256": "2a4d9659cd0655907ab59d109d93aa596365d06f2848bbe8eb7a7a9fc67e976b"
+    },
+    {
+      "path": "test/sql/storage/catalog/test_macro_storage.test",
+      "sha256": "e5efabc3658179d9a1e5f8f4ff76e41a17bda3e78ddedfdc7fbe3c97cb1922ca"
+    },
+    {
+      "path": "test/sql/storage/catalog/test_table_macro_storage.test",
+      "sha256": "a1b2a21a0607615a923e254d5b8e31df014d830004da9796c65f4c2e58527e2b"
+    },
+    {
+      "path": "test/sql/storage/catalog/test_view_explicit_aliases.test",
+      "sha256": "ab39a1428f354a87a825db50c9b35a021896244173dc4ce19066f82a6d27de78"
+    },
+    {
+      "path": "test/sql/storage/wal/wal_view_explicit_aliases.test",
+      "sha256": "3bb1990dd2b79080f542554bfc4c413f95ee18de86866af6efb5f7b30bf3e40a"
+    },
+    {
+      "path": "test/sql/storage/wal/wal_view_explicit_aliases_no_view_dependencies.test",
+      "sha256": "a28598bf42d3645d3eefc3de559cb4ea96525f873ef5aee0452ff768a3deb6e9"
+    },
+    {
+      "path": "test/sql/subquery/lateral/lateral_join_macro.test",
+      "sha256": "d500ec852b3aed5c99dcafb5f881d3fc3f7cfd1b5473aca764e139991ee642f7"
+    },
+    {
+      "path": "test/sql/subquery/lateral/lateral_join_typed_macro.test",
+      "sha256": "a0004e7674ae26569b511da5c5df9776898e9d443abb35b3e74f947e32087821"
+    },
+    {
+      "path": "test/sql/subquery/scalar/test_correlated_having.test",
+      "sha256": "8ad119567b82cb0e2badb3795d343737fec08ee155f2e179b44f524638815c17"
+    },
+    {
+      "path": "test/sql/subquery/table/test_aliasing.test",
+      "sha256": "ab2cb5f323eb01d0833dda717d5e1ffecfa7e881bdf1dede87f630daca03f1e8"
+    },
+    {
+      "path": "test/sql/table_function/glob_shadowed_by_macro.test",
+      "sha256": "ca1e0af59baafd002000b94bcec27d6a8c57b927631648e2cf8df1cfa0e537ca"
+    },
+    {
+      "path": "test/sql/types/alias/nested_alias.test",
+      "sha256": "c099dd30a4b5aea64a1bbff1eaa02192e10c6ac4ff6b6f92466e5e9c21862071"
+    },
+    {
+      "path": "test/sql/types/alias/parquet_variant_cast.test",
+      "sha256": "ee7143deae95701e1f37ae0282d30ceea3654ba7bc98c78f6fb7bd371c5e946e"
+    },
+    {
+      "path": "test/sql/types/alias/recursive_alias.test",
+      "sha256": "3cfcc3057e768c53842119cb201f15f6509d2005abb8153a9b25e6e6f77940b1"
+    },
+    {
+      "path": "test/sql/types/alias/test_alias.test",
+      "sha256": "e91a2cd3c12654cdf9bdc56f1037141d5823c045e3294a24ad4fce197da859f8"
+    },
+    {
+      "path": "test/sql/types/alias/test_alias_functions.test",
+      "sha256": "0f06aab58d925c60f7949cd1489a7b4251eb9ac58fd9fff0766d4aeae02f8ac9"
+    },
+    {
+      "path": "test/sql/types/alias/test_alias_map.test",
+      "sha256": "a6fbbf88b3db0f9cdaa1d6ec29f08b4dee120fcf77680d70bd650ddc585113e8"
+    },
+    {
+      "path": "test/sql/types/alias/test_alias_struct.test",
+      "sha256": "3f4c2c6b81b90b130e93016804e07840811de6222dd27b5df4f7162a49399bb2"
+    },
+    {
+      "path": "test/sql/types/alias/test_alias_struct_nested_alias.test",
+      "sha256": "b0cf7518fe56472cafd4eb547a19b5e1667987ca1b8fb50719049dc2dd9859a0"
+    },
+    {
+      "path": "test/sql/types/alias/test_alias_table.test",
+      "sha256": "7f22343691f33348c2c9d168628f2005461e6b54baea70513a7aee4033b0bde2"
+    },
+    {
+      "path": "test/sql/types/alias/type_with_schema.test",
+      "sha256": "bef69993eab755d0426dc4d3246db45b247a3cd71b9973d91c70a68c812af43c"
+    },
+    {
+      "path": "test/sql/types/enum/create_enum_collection_alias.test",
+      "sha256": "12fffcf65e571d8c1809f1e8467d7a75c524d9eb1601f9dffa1a1b78641883c9"
+    },
+    {
+      "path": "test/sql/types/interval/interval_alias.test",
+      "sha256": "2da5ebf05c936a9b8e33d4e48370093c0417df385413c8637c1f8797f831a464"
+    },
+    {
+      "path": "test/sql/types/list/unnest_having_qualify.test",
+      "sha256": "d0df4d60fb82d92c2c68454d93fe293bd35d03929eb08f2a670b24dea8f42b2c"
+    },
+    {
+      "path": "test/sql/upsert/upsert_aliased.test",
+      "sha256": "612760711b34ac6f303247716d6e3fe35bc2c6350ddeba2bd9b266f2cdff4b13"
+    },
+    {
+      "path": "test/sql/window/test_window_aggregate_macro.test",
+      "sha256": "b7c71605b9a5ae98f0738c35a4535e3706f865d6a230858d843a0f08c3a815f8"
+    },
+    {
+      "path": "test/optimizer/cbo_table_in_out_helpers.hpp",
+      "sha256": "cf80ce34760026c8f279f338acdb5349f20351f754a1b9e29d6f36218124dcd1"
+    },
+    {
+      "path": "src/include/duckdb/execution/operator/projection/physical_tableinout_function.hpp",
+      "sha256": "a1d0c049e65d8d5453c75ff3d307dbfa7741b2ead3fa93b9ae640d750bff71d1"
+    },
+    {
+      "path": "src/execution/operator/projection/physical_tableinout_function.cpp",
+      "sha256": "80cb9e70cfe575d577f5c8baa55ed5e827b761acd64fa04f357a448496f643bc"
+    },
+    {
+      "path": "src/execution/physical_plan/plan_get.cpp",
+      "sha256": "a2bcd0829593ac0c0d29837e8988047d10cb005ee60b16798c5bde5d510a8297"
+    },
+    {
+      "path": "src/optimizer/empty_result_pullup.cpp",
+      "sha256": "a098052b10816d624aa59dccc075d50c5eadb5311f813019e8d99d490daa1f90"
+    },
+    {
+      "path": "test/optimizer/cbo/native_table_in_out.test",
+      "sha256": "ea85396e89b0d28b94aba445756b132b4fe3935044786af835a81c805946b948"
+    },
+    {
+      "path": "src/function/table/range.cpp",
+      "sha256": "d2398aa805e187c3590d2b78f315f00de6443e80b23ed91ae39c33094873d3a8"
+    },
+    {
+      "path": "test/sql/function/table/table_in_out.cpp",
+      "sha256": "b3388517f8dfdd30d41ac97576a6c7d0237d75ba1d6892fce423456aaf7157a1"
+    },
+    {
+      "path": "src/optimizer/filter_pushdown.cpp",
+      "sha256": "ec10bc2c2eb8de909a4de272ddea3f4984891993eeb3541ae438f71b9a8ee1b4"
+    },
+    {
+      "path": "src/optimizer/pushdown/pushdown_get.cpp",
+      "sha256": "8eb44b0d5da47ca3ecf1d3b075e0561654791e04e3d40617d4762cae4fd796d6"
+    },
+    {
+      "path": "test/sql/ordinality/ordinality_inout.test",
+      "sha256": "10e4be80009ef4dc50973f328e4c1b5cb466679767df95e3d9a9d187a026571d"
+    },
+    {
+      "path": "test/sql/ordinality/ordinality_constant.test",
+      "sha256": "c4b36b15e79f6ddff3a65dcc54ff280e52f93555dd47f5274df74f8c90b51877"
+    },
+    {
+      "path": "test/sql/table_function/test_range_function.test",
+      "sha256": "9b458ed3083c51ddb40745f4d193f3c26b86c0611aace05e9cc7fb2f380a3c64"
+    },
+    {
+      "path": "test/sql/table_function/range_function_lateral.test",
+      "sha256": "aec326509f9f6bbcb8249da417d83cb962c690f592c42be5ca5360a02070449d"
+    },
+    {
+      "path": "test/sql/table_function/range_named_arguments.test",
+      "sha256": "9998e38c3f7431a320d2a85dda04597984e5e066ae4011800800ff43ac344b4f"
+    },
+    {
+      "path": "test/sql/table_function/range_cardinality_extremes.test",
+      "sha256": "15f873478c3190c84b2b414a95baedcdb928d2932ed6c7b6ede9e1f2f8b34b69"
+    },
+    {
+      "path": "test/sql/function/list/generate_series.test",
+      "sha256": "4b7f9ee7ad16ad96c1cf902362a78dfae31349b39f7ce805ce14827c080e1b3c"
+    },
+    {
+      "path": "test/optimizer/table_in_out_unique_keys.test",
+      "sha256": "4b46db86d7838b0e73821747a9c60e2c0e23d0b700ae475be195ba77de9a2621"
+    },
+    {
+      "path": "test/sql/json/table/json_each_correlated_ordinality.test",
+      "sha256": "eb8a586d1c07ac3123bd489f36e34a8b494478987ecae55d4a8e6d76ad3fd252"
+    },
+    {
+      "path": "test/sql/function/table/table_declined_filter_types.cpp",
+      "sha256": "8853b1deb5c7321b7e400a98caa79a1031c2007f558c4c78faffefac226c0df5"
+    },
+    {
+      "path": "test/sql/function/table/table_partition_info.cpp",
+      "sha256": "c7ae0e88dd0e76af76651c595c2f5e3a26abe493295622f1d3963e5b4128b004"
+    },
+    {
+      "path": "test/sql/function/table/table_bind_replace.cpp",
+      "sha256": "e925dc6f08d5095efa633f8f568e3e66bc90783c723ae0752702dd375d8e8bc4"
+    }
+  ],
+  "runtime": [
+    {
+      "path": "build/reldebug/duckdb",
+      "sha256": "46aba02e82552e8a18f6bff529648e29c109f0d843f686ff5437629af33f8b33"
+    },
+    {
+      "path": "build/reldebug/src/libduckdb.so",
+      "sha256": "abb4915fb8a705ecf8570c7dcdba0c7a4b4fe59aa37c7c9ed6d7685ab3446928"
+    },
+    {
+      "path": "build/reldebug/test/extension/duckdb_tests.duckdb_extension",
+      "sha256": "f3cb5a80964607237b73cd1f3085335d79721d6d2422f9812211bbb28bb27b86"
+    },
+    {
+      "path": "build/reldebug/extension/test/test.duckdb_extension",
+      "sha256": "f68672c30cf26400b8560f6d70d53e27c8491c518a8efcfc5be9dbd3ca303345"
+    },
+    {
+      "path": "build/reldebug/test/unittest",
+      "sha256": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6"
+    },
+    {
+      "path": "scripts/ci/run_tests.py",
+      "sha256": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b"
+    },
+    {
+      "path": "scripts/ci/test_runner_wrapper.py",
+      "sha256": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+    },
+    {
+      "path": "build/reldebug/test/extension/loadable_extension_demo.duckdb_extension",
+      "sha256": "d861b1d9231e43ecc654d0a078d89637ed8bad1af1f0c887f340de4b6a8d377c"
+    },
+    {
+      "path": "build/reldebug/test/extension/loadable_extension_demo_double.duckdb_extension",
+      "sha256": "bb24f4a275475f633315a8013bd6de0d8c028f0646d80019e5ed76b15516e0d1"
+    },
+    {
+      "path": "build/reldebug/test/extension/explicit_extension_schema_alias.duckdb_extension",
+      "sha256": "b112562d08aeb4d70b0d8ac012f19f4dc21defe4a93ac499163bd7f31fae2db7"
+    }
+  ],
+  "original_paths_preserved": 43,
+  "reference": [
+    {
+      "path": "libgpopt/src/base/CCostContext.cpp",
+      "sha256": "42d25f887ef2934192713cccf7a044aea74fb6a4e1686bada119c007042c3c49"
+    },
+    {
+      "path": "libgpopt/src/operators/CExpressionHandle.cpp",
+      "sha256": "0514a24a9cb08bcb5ddffd730e3782b78d278830a2bac869491022f7ab16b585"
+    },
+    {
+      "path": "libgpopt/src/search/CGroupExpression.cpp",
+      "sha256": "8acb20c361421489b29eabbca4a689eef08653a3cd346fa9f17e0b9ca03c345a"
+    },
+    {
+      "path": "libgpopt/src/search/CJobTransformation.cpp",
+      "sha256": "8d8b08787cca692e5bf99eb68d84d8d687a8892b8a0ce942f4521dcfce486319"
+    },
+    {
+      "path": "libgpopt/src/operators/CPhysical.cpp",
+      "sha256": "c3ef5376a34b258752da1e06128a0bab77b0fdcd1ee3b935d6bc4bd70d5bbb64",
+      "baseline": "new A5.3 read snapshot; not in A0 frozen73"
+    },
+    {
+      "path": "libgpopt/include/gpopt/operators/CPhysicalHashJoin.h",
+      "sha256": "bbf28a7c8d305043e4d7fed07c77c3be0f214a94306be1664898e038307a31b7",
+      "baseline": "new A5.3 read snapshot; not in A0 frozen73"
+    },
+    {
+      "path": "libgpopt/include/gpopt/operators/CPhysical.h",
+      "sha256": "ae969c3bc3e25156f5f936b02a504fed8428312a88f6ee0d18f277cec84f72a6",
+      "baseline": "new A5.3 closure read snapshot; not in A0 frozen73"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalProject.cpp",
+      "sha256": "64184e92b9336283562287d252c65cc9005f10fa46195fef274d0e2d5cd76741",
+      "baseline": "new A5.4 actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalSelect.cpp",
+      "sha256": "7a9a6b87f2eaac3ba60e5f27d35422783713c861f94183a06b3461f95f2e92ba",
+      "baseline": "new A5.4 actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libnaucrates/src/statistics/CFilterStatsProcessor.cpp",
+      "sha256": "071494f9cc29a34401d1fc99a66b271cfa922bd62ce01e9c32c7fad5d98fc481",
+      "baseline": "new A5.4 Filter actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libnaucrates/src/statistics/CJoinStatsProcessor.cpp",
+      "sha256": "493b28a7a961d2fe5c5cb7ab7e770c8f8ebab3e6ad77620ca452e1d2eb35e4b1",
+      "baseline": "new A5.4 Filter actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/operators/CPhysicalCTEProducer.cpp",
+      "sha256": "73963e37caaa0d72d004217f8a5a9dea88a7884cfb81377a0d52998d4f9c9b95",
+      "baseline": "new Task6 CTE actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/operators/CPhysicalCTEConsumer.cpp",
+      "sha256": "510f40967878019df9dd599045d24bb0d9569be55b35fada9354737163b13927",
+      "baseline": "new Task6 CTE actual-read snapshot; not an A0 equivalence claim"
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExpressionOptimization.cpp",
+      "sha256": "ffe9932eafe6754bdf7150cdafc56dccdb9d99f9d9f390df2209736d3b6ed030"
+    },
+    {
+      "path": "libgpopt/src/base/COptimizationContext.cpp",
+      "sha256": "8009e672e47457396d1c8c903b917c8becc8434f1fab8498b0eb73b77c0ca40c"
+    },
+    {
+      "path": "libgpopt/src/base/CReqdPropPlan.cpp",
+      "sha256": "25f405235eca67ce0a4c525a96aedd6eb2a09c54fc0fe584203f53c8dc3d563c"
+    },
+    {
+      "path": "libgpopt/src/engine/CEngine.cpp",
+      "sha256": "e5914f3a5499931b280008d8f4cab9def0f9f8abd6b4c5a5d27c7e666ca2bcba"
+    },
+    {
+      "path": "libgpopt/include/gpopt/search/CSearchStage.h",
+      "sha256": "f8c66b860a8d46a1617f1af5fe4c737e34fdc483ab3dfcfbf2ee1e3dead4b045"
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExpressionExploration.cpp",
+      "sha256": "8c484114716db4abfdb208ec82c521fc4273703ab4238e22f916cae6156f7c3a"
+    },
+    {
+      "path": "libgpopt/src/search/CJobGroupExpressionImplementation.cpp",
+      "sha256": "5d058a66ad8f1b91d9cb2c0a975447dbb0c0dbc90332113377b6dd63730856fd"
+    },
+    {
+      "path": "libgpopt/src/search/CSearchStage.cpp",
+      "sha256": "36a7221b27ed59faf58c88a4cbd8ef8308eb5586e4978e35cb895e14e033ec85"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalGbAgg.cpp",
+      "sha256": "bd49645093f31e14eed520ed0fe8a42748a7a77e4b78819cf450ac54bbdce5e8"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalLeftSemiJoin.cpp",
+      "sha256": "1c07afd1ba58ec9c5fcb65cffd496aea94ef001f89b1342a246b86deb6e0122a"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalLeftAntiSemiJoin.cpp",
+      "sha256": "d2e5abf14b72bd576bb6e048180dabbbed22e4363a82cea4294a2a722bb575e1"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalLeftOuterJoin.cpp",
+      "sha256": "2ef463c23e9bc0c8f14a3b747fed0fb6531388e16cef1bfa3d890be4e8a10f9f"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalFullOuterJoin.cpp",
+      "sha256": "7a8831b376fce26f5367199bd7a761d8adcd163a7097a09aa88a08926830ba30"
+    },
+    {
+      "path": "libgpopt/src/operators/CLogicalTVF.cpp",
+      "sha256": "daed85ad6cf522f829ce1bf631e58506256460b7321e74cef150830a9cf420c4"
+    },
+    {
+      "path": "libgpopt/src/operators/CPhysicalTVF.cpp",
+      "sha256": "ac0e7909bf0a671da582fd3aa4933cf34e1149c95f6d0916024b9d3b087de0c7"
+    }
+  ],
+  "preservation_transitions": [
+    {
+      "path": "src/include/duckdb/function/table_function.hpp",
+      "old_sha256": "a83ad98f3c827f22c85191979e1a4cfcd1e9b19da053cd8bda1e10bb85cf19ed",
+      "merged_sha256": "60138ece85f56387b33c7e52e61c9fa985e9c4797315c54c77943dfbff2025b6",
+      "remote_commit": "cc6715257aec45a0d3b1194b92a55e472d8b4c05",
+      "inverse_merge_recovers_original_bytes": true,
+      "remaining_original_files_byte_exact": 42
+    },
+    {
+      "path": "src/include/duckdb/function/table_function.hpp",
+      "old_sha256": "60138ece85f56387b33c7e52e61c9fa985e9c4797315c54c77943dfbff2025b6",
+      "merged_sha256": "20a648f0999102ecc1cb01efb832dcdffd37b01989389d6ae76c23441bb0ef06",
+      "remote_commit": "065b3f5502cae29eba8c5f8cb8d8bc6bc274fa0c",
+      "inverse_merge_recovers_previous_user_bytes": true,
+      "remaining_original_files_byte_exact": 42,
+      "prior_transition": "scan_work_remote_merge/transition.json"
+    },
+    {
+      "path": "src/include/duckdb/function/table_function.hpp",
+      "old_sha256": "20a648f0999102ecc1cb01efb832dcdffd37b01989389d6ae76c23441bb0ef06",
+      "merged_sha256": "3889a7a0b1a4fcb4aef74e2d178ff60eaab1ab55235330e631bddf2c45c58bbe",
+      "remote_commit": "c2a79e4d44cc0a96e1738c488ec4386b214d6624",
+      "inverse_merge_recovers_previous_user_bytes": true,
+      "remaining_original_files_byte_exact": 42,
+      "prior_transition": "staged_scan_remote_merge/transition.json"
+    }
+  ],
+  "original_files_byte_exact": 42,
+  "original_header_user_delta_retained_and_reverse_recoverable": true
+}

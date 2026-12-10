@@ -206,6 +206,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
+[原生 table-in-out 输入与常量参数源](gporca_alignment_a5_table_in_out.md)定向及相邻 11/11 已通过，包含 17 类形态的固定物理重放、选定子统计/剪枝、冻结 CAST、空输入 finalize、源能力和未知内存拒绝；稳定完整 CBO 684/684、0 跳过；原生相邻 21/21、三配置各 1/1。DISTINCT 为 20 通过/3 个计划门失败，新增 LIMITED_DISTINCT 候选缺口列为下一优先项，保留原断言和默认原生完整阳性。raw Delim/LATERAL、完整函数/类型/策略及其余族/规则/入口仍按本 Task 推进，不据此关闭 A5 或 A6。
+
 [VOLATILE 聚合发生身份后续切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已修复共享 Binder 的过早去重，同时保留别名引用同一个原发生；不改 Memo/token/校验。实际注册函数、14 类上下文的 CBO Can/Should 与 56 次双配置 PREPARE 重放、真实固定物理根两状态/准确求值次数通过；稳定 COUNT 继续共享。定向 63/63、当前完整 CBO 674/674、0 跳过；扩大默认 SQL 386 通过，7 条件跳过及 1 部分跳过保留。其他 Window/相关/扩展等 VOLATILE 上下文、完整函数/类型/策略及其余全族/规则继续开放。
 
 [聚合消费者投影清理后续切片](gporca_alignment_a5_aggregate_projection_slots.md)已补状态数不变时原生裁剪的投影槽候选：有效进展计数扩为 Aggregate+Projection 总槽数严格下降，其余合法性/冻结策略/预算合同保持。九入口实际定价、固定物理投影槽及各裁剪根两次完整执行通过，定向/相邻 58/58，该切片纪元完整 CBO 669/669，均 0 跳过。此前四个消费者搜索范例的完整工作量与候选规模未变；其余操作数/关系/上下文及完整规则/族范围继续开放。

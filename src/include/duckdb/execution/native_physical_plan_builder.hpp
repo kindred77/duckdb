@@ -24,6 +24,7 @@ class NativeSampleRecipe;
 class NativeTopNRecipe;
 class NativeTopKeyRecipe;
 class TableScanPlan;
+class NativeTableInOutInputPlan;
 class LogicalMaterializedCTE;
 
 //! Constructor assumptions; the complete native pipeline graph still selects the fanout mode.
@@ -76,6 +77,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	MATERIALIZED_CTE,
 	STAGED_TABLE_SCAN,
 	STAGED_FILTER,
+	TABLE_IN_OUT,
 };
 
 struct NativePhysicalPlanRecipe {
@@ -88,6 +90,7 @@ struct NativePhysicalPlanRecipe {
 	shared_ptr<const NativeTopKeyRecipe> top_key_program;
 	shared_ptr<const NativeCTEParameters> cte_parameters;
 	shared_ptr<const TableScanPlan> scan_program;
+	shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
@@ -109,6 +112,7 @@ private:
 	reference_map_t<LogicalOperator, shared_ptr<const NativeTopKeyRecipe>> top_key_programs;
 	reference_map_t<LogicalOperator, shared_ptr<const NativeCTEParameters>> cte_parameters;
 	reference_map_t<LogicalOperator, shared_ptr<const TableScanPlan>> scan_programs;
+	reference_map_t<LogicalOperator, shared_ptr<const NativeTableInOutInputPlan>> table_in_out_programs;
 
 private:
 	void Validate(ClientContext &context, LogicalOperator &logical, const vector<NativePhysicalPlanRecipe> &recipes);

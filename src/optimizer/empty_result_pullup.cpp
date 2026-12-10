@@ -2,6 +2,7 @@
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 
 namespace duckdb {
@@ -70,6 +71,9 @@ unique_ptr<LogicalOperator> EmptyResultPullup::PullUpEmptyJoinChildren(unique_pt
 unique_ptr<LogicalOperator> EmptyResultPullup::Optimize(unique_ptr<LogicalOperator> op) {
 	for (idx_t i = 0; i < op->children.size(); i++) {
 		op->children[i] = Optimize(std::move(op->children[i]));
+	}
+	if (op->type == LogicalOperatorType::LOGICAL_GET && op->Cast<LogicalGet>().function.in_out_function_final) {
+		return op;
 	}
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION:
