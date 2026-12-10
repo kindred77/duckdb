@@ -15,6 +15,7 @@
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression_nullability.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
@@ -2782,4 +2783,94 @@ TEST_CASE("CBO aggregate statistics local limits preserve atomic retry and origi
 		REQUIRE(CommonAggregateCalls(memo.GetOperatorSnapshot(original).GetOperator(), "count") == 64);
 		con.Rollback();
 	}
+}
+
+TEST_CASE("CBO native aggregate statistics recursive expressions stop within the shared local work limit",
+          "[cbo][cbo_native_rules][cbo_a58_count_statistics_recursion]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE count_inputs(v INTEGER NOT NULL); "
+	                          "INSERT INTO count_inputs VALUES(10),(20),(30)"));
+	con.BeginTransaction();
+	string filter = "coalesce(";
+	for (idx_t i = 0; i < 512; i++) {
+		filter += "NULL::BOOLEAN,";
+	}
+	filter += "true)";
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT count(v) FILTER(WHERE " + filter + "),count(*) FROM count_inputs GROUP BY v%2");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	auto &original_filter = planner.plan->children[0]->expressions[0]->Cast<BoundAggregateExpression>().GetFilter();
+	REQUIRE(original_filter);
+	idx_t expression_nodes = 0;
+	vector<reference<const Expression>> pending {*original_filter};
+	while (!pending.empty()) {
+		auto &node = pending.back().get();
+		pending.pop_back();
+		expression_nodes++;
+		ExpressionIterator::EnumerateChildren(node, [&](const Expression &child) { pending.push_back(child); });
+	}
+	REQUIRE(expression_nodes > 512);
+	auto control = planner.plan->Copy(*con.context);
+	StatisticsPropagator native(optimizer, control);
+	native.PropagateStatistics(control);
+	CommonAggregateOptimizer common;
+	common.VisitOperator(*control);
+	control->ResolveOperatorTypes();
+	REQUIRE(CommonAggregateCalls(*control, "count") == 0);
+	REQUIRE(CommonAggregateCalls(*control, "count_star") == 1);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto positive = con.Query(make_uniq<LogicalPlanStatement>(std::move(control)));
+	CheckCommonAggregateRows(*positive, {{Value::BIGINT(3), Value::BIGINT(3)}});
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto aggregate_group = memo.GetChildGroups(memo.GetLogicalGroupExpressions(root)[0])[0];
+	auto original = memo.GetLogicalGroupExpressions(aggregate_group)[0];
+	auto version = memo.GetVersion();
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRulePolicy policy;
+	policy.work_limit = 128;
+	NativeRuleSearch limited(optimizer, memo, budget, registry, policy);
+	CHECK(limited.ApplyRule(original, RuleId(5)) == NativeRuleResult::WORK_LIMIT);
+	CHECK(budget.GetConsumedWork() == 128);
+	CHECK(limited.GetCandidateRecords().empty());
+	CHECK(memo.GetVersion() == version);
+	REQUIRE_FALSE(budget.IsExhausted());
+	NativeRuleSearch resumed(optimizer, memo, budget, registry);
+	REQUIRE(resumed.ApplyRule(original, RuleId(5)) == NativeRuleResult::COMPLETED);
+	REQUIRE(resumed.GetCandidateRecords().size() == 1);
+	REQUIRE(budget.GetConsumedWork() > 128);
+	auto &normalized = memo.GetOperatorSnapshot(resumed.GetCandidateRecords()[0].insertion.expression).GetOperator();
+	REQUIRE(CommonAggregateCalls(normalized, "count_star") == 2);
+	REQUIRE(CommonAggregateCalls(normalized, "count") == 0);
+	REQUIRE(CommonAggregateCalls(memo.GetOperatorSnapshot(original).GetOperator(), "count") == 1);
+
+	auto cancelled = memo.ExtractLogicalPlan(root, *planner.binder, budget);
+	SearchBudget cancellation_budget(*con.context, 100000);
+	idx_t checkpoints = 0;
+	StatisticsPropagator cancellation(optimizer, cancelled, StatisticsPropagationMode::FULL, [&]() {
+		if (++checkpoints == 100) {
+			con.context->Interrupt();
+		}
+		cancellation_budget.CheckInterrupt();
+	});
+	REQUIRE_THROWS_MATCHES(cancellation.PropagateStatistics(cancelled), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	REQUIRE(checkpoints == 100);
+	con.context->ClearInterrupt();
+	auto recovered = memo.ExtractLogicalPlan(root, *planner.binder, budget);
+	StatisticsPropagator retry(optimizer, recovered);
+	retry.PropagateStatistics(recovered);
+	CommonAggregateOptimizer common_retry;
+	common_retry.VisitOperator(*recovered);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(recovered)));
+	CheckCommonAggregateRows(*actual, {{Value::BIGINT(3), Value::BIGINT(3)}});
+	con.Rollback();
 }

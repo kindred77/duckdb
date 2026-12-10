@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> [COUNT 统计规范化/状态共享](gporca_alignment_a5_count_statistics.md)已验证，完整 CBO 654/654、0 跳过；递归统计回调预算/取消粒度待补针对性验证。原 AVG 盈利性和 DISTINCT 计划门继续开放；完整 Task 8/A6 未关闭。
+> [递归统计表达式 checkpoint](gporca_alignment_a5_count_statistics_bounds.md)已按实际 RED→GREEN 验证，完整 CBO 655/655、0 跳过。下一项未使用聚合状态清理；原 AVG/DISTINCT 计划门及完整 Task 8/A6 继续开放。
 
 
 - 更新：2026-12-11。

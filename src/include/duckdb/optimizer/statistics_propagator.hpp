@@ -20,6 +20,8 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 
+#include <functional>
+
 namespace duckdb {
 
 class Optimizer;
@@ -51,7 +53,8 @@ struct VerificationStatsGuard {
 class StatisticsPropagator {
 public:
 	StatisticsPropagator(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
-	                     StatisticsPropagationMode mode = StatisticsPropagationMode::FULL);
+	                     StatisticsPropagationMode mode = StatisticsPropagationMode::FULL,
+	                     std::function<void()> expression_checkpoint = {});
 
 	//! Propagate bottom-up, returning a subtree with resolved types (including any replacement operators).
 	unique_ptr<NodeStatistics> PropagateStatistics(unique_ptr<LogicalOperator> &node_ptr);
@@ -212,6 +215,8 @@ private:
 	StatisticsPropagationMode mode;
 	//! Reference to the owning pointer so root replacements remain visible
 	unique_ptr<LogicalOperator> &root;
+	//! Optional work and interrupt checkpoint for each propagated expression
+	std::function<void()> expression_checkpoint;
 	//! The map of ColumnBinding -> statistics for the various nodes
 	column_binding_map_t<unique_ptr<BaseStatistics>> statistics_map;
 	//! The statistics of a materialized CTE definition, which hold for every reference to it

@@ -324,7 +324,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 			auto &input = *plan->children[0];
 			auto bindings = input.GetColumnBindings();
 			NotNullExpressionAnalyzer nonnull(context.optimizer.context, *plan);
-			StatisticsPropagator propagator(context.optimizer, plan);
+			StatisticsPropagator propagator(context.optimizer, plan, StatisticsPropagationMode::FULL, checkpoint);
 			bool changed = false;
 			for (auto &expr : plan->expressions) {
 				checkpoint();
