@@ -23,3 +23,5 @@
 ## 远程集成
 
 首次 push 时远程继续增加 Rocks pending payload/batch 与 pending source 读入/退休提交，已正常合并。[集成核对](acceptance/artifacts/alignment/a5_count_statistics_bounds_v1/integration.json)记录 18 个 Rocks/测试/存储文档路径。当前后端禁用且不在 Ninja 活跃闭包，合并前后 781/8/26 身份及原有工作保留检查完全一致，沿用本纪元结果，不声称运行该独立后端门。
+
+后续[未使用聚合状态切片](gporca_alignment_a5_unused_aggregate.md)已验证状态下降的原生清理，当前完整 CBO 663/663；其他消费者上下文与完整规则审计继续保留。

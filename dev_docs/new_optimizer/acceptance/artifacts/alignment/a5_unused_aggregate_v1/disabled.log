@@ -1,0 +1,6 @@
+=== config run: test/configs/disable_optimizer.json ===
+config: test_config=test/configs/disable_optimizer.json, test_flags=--max-threads 2 --test-config test/configs/disable_optimizer.json, patterns=['test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test,test/optimizer/cbo/native_unused_aggregate.test'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 0s
+ran tests: 3 passed, 0 skipped in 0s

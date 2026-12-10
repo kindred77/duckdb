@@ -1,0 +1,421 @@
+{
+  "slice": "Task8 native unused aggregate state alternatives",
+  "base_commit": "22e9fc1e82a2694ded4a0b218419470233e077be",
+  "identity_counts": {
+    "source": 802,
+    "runtime": 8,
+    "reference": 26
+  },
+  "validation": {
+    "identity_stable": true,
+    "phases": [
+      "sql",
+      "pruning",
+      "native",
+      "full_cbo",
+      "disabled",
+      "warnings",
+      "serializer"
+    ],
+    "original_gates": {
+      "order": {
+        "returncode": 0,
+        "identity_stable": true,
+        "interpretation": "Inspect actual failures; a nonzero gate remains open, later statements not proven."
+      },
+      "profitability": {
+        "returncode": 1,
+        "identity_stable": true,
+        "interpretation": "Inspect actual failures; a nonzero gate remains open, later statements not proven."
+      },
+      "distinct": {
+        "returncode": 1,
+        "identity_stable": true,
+        "interpretation": "Inspect actual failures; a nonzero gate remains open, later statements not proven."
+      }
+    }
+  },
+  "logs": {
+    "functional_red": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--env-passthrough",
+          "CBO_AGGREGATE_COST_AUDIT",
+          "[cbo_a58_unused_aggregate]"
+        ],
+        "before_cpu_c": 51.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 38.0
+      },
+      "raw_sha256": "238291f6c82092e3310773bce6e53ac4f19d4e535b0861d3a78b477c60299df5",
+      "published_sha256": "238291f6c82092e3310773bce6e53ac4f19d4e535b0861d3a78b477c60299df5",
+      "summary": [
+        "\u274c ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "target": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--env-passthrough",
+          "CBO_AGGREGATE_COST_AUDIT",
+          "[cbo_a58_unused_aggregate]"
+        ],
+        "before_cpu_c": 68.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 68.0
+      },
+      "raw_sha256": "d5816d70e045bdee6e38e1c24c3f2af77856deac57facd1a2a9814080f7c6dfb",
+      "published_sha256": "d5816d70e045bdee6e38e1c24c3f2af77856deac57facd1a2a9814080f7c6dfb",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 0s"
+      ]
+    },
+    "adjacent": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--env-passthrough",
+          "CBO_AGGREGATE_COST_AUDIT",
+          "[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]"
+        ],
+        "before_cpu_c": 53.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 36.0
+      },
+      "raw_sha256": "3160441124da9cf34ba9f8ccd8411121abaf51cfc4b98a046cbe7f56739244fa",
+      "published_sha256": "3160441124da9cf34ba9f8ccd8411121abaf51cfc4b98a046cbe7f56739244fa",
+      "summary": [
+        "ran tests: 52 passed, 0 skipped in 19s"
+      ]
+    },
+    "build": {
+      "guard": {
+        "command": [
+          "cmake",
+          "--build",
+          "build/reldebug",
+          "--target",
+          "duckdb_tests_loadable_extension",
+          "test_loadable_extension",
+          "shell",
+          "loadable_extension_demo_loadable_extension",
+          "-j1"
+        ],
+        "before_cpu_c": 32.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 51.0
+      },
+      "raw_sha256": "2b6d1e4e0977c31dbd229086564695f96c1ad603c608d3b9b2f264e48aa2b6c2",
+      "published_sha256": "2b6d1e4e0977c31dbd229086564695f96c1ad603c608d3b9b2f264e48aa2b6c2",
+      "summary": []
+    },
+    "test_build": {
+      "guard": {
+        "command": [
+          "cmake",
+          "--build",
+          "build/reldebug",
+          "--target",
+          "duckdb_tests_loadable_extension",
+          "test_loadable_extension",
+          "shell",
+          "loadable_extension_demo_loadable_extension",
+          "-j1"
+        ],
+        "before_cpu_c": 31.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 39.0
+      },
+      "raw_sha256": "3ec7495a109c206d6a75e8d8c4dbc56ce7cae51b7e8eb4afcffa8461793906ae",
+      "published_sha256": "3ec7495a109c206d6a75e8d8c4dbc56ce7cae51b7e8eb4afcffa8461793906ae",
+      "summary": []
+    },
+    "sql": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test,test/optimizer/cbo/native_unused_aggregate.test"
+        ],
+        "before_cpu_c": 43.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 33.0
+      },
+      "raw_sha256": "974e55a83e0fcdeaded1f9006bdd396613643f98b684ab0bd5b11f1d3365f68b",
+      "published_sha256": "974e55a83e0fcdeaded1f9006bdd396613643f98b684ab0bd5b11f1d3365f68b",
+      "summary": [
+        "ran tests: 3 passed, 0 skipped in 1s"
+      ]
+    },
+    "pruning": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[unused_columns],test/optimizer/joins/child_join_projection_maps.test,test/optimizer/joins/filter_projection_map_reconstruction.test,test/optimizer/materialized_cte_sibling_column_pruning.test,test/optimizer/pushdown/filter_projection_map.test,test/optimizer/remove_unused_filter_column.test,test/optimizer/statistics/statistics_removed_filter_column_pruning.test,test/optimizer/unused_window_columns.test,test/sql/cte/recursive_cte_column_pruning.test,test/sql/optimizer/distinct_sibling_column_pruning.test,test/sql/optimizer/remove_unused_columns_nested_struct_cast.test,test/sql/optimizer/test_rollup_column_pruning.test,test/sql/prepared/test_prepare_unused_cte.test"
+        ],
+        "before_cpu_c": 51.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 38.0
+      },
+      "raw_sha256": "a960bf0c0b1910de7693b0d00bc7d114d45f524b57eb3f0872ee9b10bb435d5a",
+      "published_sha256": "a960bf0c0b1910de7693b0d00bc7d114d45f524b57eb3f0872ee9b10bb435d5a",
+      "summary": [
+        "ran tests: 24 passed, 0 skipped in 4s"
+      ]
+    },
+    "native": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/sql/aggregate/aggregates/*.test,test/sql/aggregate/grouping_sets/*.test,test/sql/aggregate/aggregate_state_export/*.test,test/sql/function/list/aggregates/*.test,test/optimizer/common_aggregate_positional_consumers.test,test/optimizer/avg_rewrite_profitability.test"
+        ],
+        "before_cpu_c": 57.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 36.0
+      },
+      "raw_sha256": "1b189841d3e7b740c75bb6731ce702d0d05d4798d09cf1b7ae8c6dda7324ab8d",
+      "published_sha256": "1b189841d3e7b740c75bb6731ce702d0d05d4798d09cf1b7ae8c6dda7324ab8d",
+      "summary": [
+        "ran tests: 206 passed, 3 skipped in 55s"
+      ]
+    },
+    "full_cbo": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo]"
+        ],
+        "before_cpu_c": 53.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 39.0
+      },
+      "raw_sha256": "55bb964f91eb3857f215645bd075d59248442c3971a717a98796c3678810b735",
+      "published_sha256": "55bb964f91eb3857f215645bd075d59248442c3971a717a98796c3678810b735",
+      "summary": [
+        "ran tests: 663 passed, 0 skipped in 172s"
+      ]
+    },
+    "disabled": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/disable_optimizer.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test,test/optimizer/cbo/native_unused_aggregate.test"
+        ],
+        "before_cpu_c": 57.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 42.0
+      },
+      "raw_sha256": "c69084067503831414f87a1252850d23c8fe3cff340dcebcd52824cba7f3567f",
+      "published_sha256": "c69084067503831414f87a1252850d23c8fe3cff340dcebcd52824cba7f3567f",
+      "summary": [
+        "ran tests: 3 passed, 0 skipped in 0s"
+      ]
+    },
+    "warnings": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/warnings_as_errors.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test,test/optimizer/cbo/native_unused_aggregate.test"
+        ],
+        "before_cpu_c": 57.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 43.0
+      },
+      "raw_sha256": "4053101766bf8f2e80115e8b7583a38eb4fe5c60643b7b04ff8c7407b13591f4",
+      "published_sha256": "4053101766bf8f2e80115e8b7583a38eb4fe5c60643b7b04ff8c7407b13591f4",
+      "summary": [
+        "ran tests: 3 passed, 0 skipped in 2s"
+      ]
+    },
+    "serializer": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/verify_serializer.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test,test/optimizer/cbo/native_unused_aggregate.test"
+        ],
+        "before_cpu_c": 57.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 44.0
+      },
+      "raw_sha256": "dba5ed608159f2fc99494ed2332436915b97fde35d6828152d4b239447c7059e",
+      "published_sha256": "dba5ed608159f2fc99494ed2332436915b97fde35d6828152d4b239447c7059e",
+      "summary": [
+        "ran tests: 3 passed, 0 skipped in 2s"
+      ]
+    },
+    "order": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+          "test/optimizer/remove_redundant_order.test"
+        ],
+        "before_cpu_c": 60.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 44.0
+      },
+      "raw_sha256": "028267eb3c22e89927f71d5bf30935212ab3167e083d0d60305f9fd69cc01af6",
+      "published_sha256": "028267eb3c22e89927f71d5bf30935212ab3167e083d0d60305f9fd69cc01af6",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 1s"
+      ]
+    },
+    "profitability": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+          "test/optimizer/avg_rewrite_profitability.test"
+        ],
+        "before_cpu_c": 57.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 45.0
+      },
+      "raw_sha256": "6eadef1afff1771e318a0381619022fc082d36407f4142662fcb4929f47ea561",
+      "published_sha256": "b93638b85fcd55b57c8b4b0a2f25a5d3e63c78155952443089b9e2a14d1e8e22",
+      "summary": [
+        "\u274c ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "distinct": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+          "test/sql/aggregate/distinct/distinct_limit.test,test/sql/aggregate/distinct/distinct_on_nulls.test,test/sql/aggregate/distinct/distinct_on_order_by.test,test/sql/aggregate/distinct/distinct_planned_as_aggregate.test,test/sql/aggregate/distinct/grouped/combined_with_grouping.test,test/sql/aggregate/distinct/grouped/identical_inputs.test,test/sql/aggregate/distinct/grouped/issue_5070.test,test/sql/aggregate/distinct/grouped/multiple_grouping_sets.test,test/sql/aggregate/distinct/grouped/string_agg.test,test/sql/aggregate/distinct/issue19616.test,test/sql/aggregate/distinct/issue2656.test,test/sql/aggregate/distinct/issue8505.test,test/sql/aggregate/distinct/issue9241.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_join_order.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test,test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test,test/sql/aggregate/distinct/test_distinct.test,test/sql/aggregate/distinct/test_distinct_on.test,test/sql/aggregate/distinct/test_distinct_on_columns.test,test/sql/aggregate/distinct/test_distinct_order_by.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped_shared_input.test"
+        ],
+        "before_cpu_c": 62.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 43.0
+      },
+      "raw_sha256": "3a122ca1460465bd9fc5bbad3e0ec7e345dd11bf8f2111cce1aa2d7c45ebee74",
+      "published_sha256": "d39c95fd05c8aed2c52b2d030b137f3b5e8c629ed4c29345ef2ac9c210a3f189",
+      "summary": [
+        "\u274c ran tests: 21 passed, 2 failed, 0 skipped in 7s"
+      ]
+    }
+  },
+  "evidence": [
+    "NativeCommon1COUNT+1LIST -> nativeRemoveUnused0COUNT+1LIST positive preserves full bindings/types/ascending and descending values; old actualSearchEngine missing prunedfixedcandidate RED.",
+    "Independent UNUSED_COLUMNS rule reuses native pruning in bounded parentProjection/projection/aggregate fragment; opaque source and exact occurrence checks preserved.",
+    "Only strictly fewer aggregate states publish; every-state-referenced original emits no candidate.",
+    "Actual current/baseline finite/minimum-cost contexts, fixed nativeUngrouped EXACT1LIST/0COUNT and realExecutor repeated twice with complete typed lists.",
+    "Ten frozen/independent/global/zero policies, three same-query local-work-limit stops/resumes with64-column complete values, native100checkpoint interrupt/freshdefault retry/no leakedcallback.",
+    "Seven fulltyped native-positive and fixedlogical semantic profiles including zero-aggregate grouped result, filters, retainedCOUNTstar, alias duplicates andVARCHAR.",
+    "Scalarvolatile opaque input executes samefixedgraph twice with both sortorders1..5/6..10 andcurrval10; publicPREPARE replay also passes.",
+    "NativeDefaultPruner24 passed; nativeaggregate206 passed with3 explicitconditional skips."
+  ],
+  "limitations": [
+    "FullTask8/A5/A6 remain open.",
+    "This state-decreasing rule does not close all UNUSED_COLUMNS operand/projection cleanup or all consumer contexts.",
+    "Only main and volatile cases claim fixed native physical graph execution; other profiles execute fixedlogical selections with optimizerdisabled for semantics.",
+    "Peroperator/expression/listentry checkpoint does not prove hardbounds inside every nativehelper loop.",
+    "IntrinsicVOLATILE aggregates and complete function/type/policy/input families remain originalscope.",
+    "Original AVG38/DISTINCT2 planassertions retained as incomplete; statements afterfailures notproved.",
+    "No actual fixedcandidate performance/resource/heldout calibration or forcedwinner."
+  ],
+  "log_normalization": "Trailingwhitespace stripped; raw/published SHA256 retained."
+}

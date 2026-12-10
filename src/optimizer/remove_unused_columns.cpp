@@ -57,14 +57,25 @@ static void GatherCTEScans(const TableIndex cte_index, const LogicalOperator &op
 	}
 }
 
-RemoveUnusedColumns::RemoveUnusedColumns(Optimizer &optimizer)
+RemoveUnusedColumns::RemoveUnusedColumns(Optimizer &optimizer, std::function<void()> checkpoint_p)
     : optimizer(optimizer), binder(optimizer.binder), context(optimizer.context), everything_referenced(true),
-      root(*this) {
+      root(*this), checkpoint(std::move(checkpoint_p)) {
 }
 
 RemoveUnusedColumns::RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root)
     : optimizer(parent.optimizer), binder(parent.binder), context(parent.context), everything_referenced(is_root),
       allow_missing_cte_references(parent.allow_missing_cte_references), mode(parent.mode), root(parent.root) {
+}
+
+void RemoveUnusedColumns::Checkpoint() const {
+	if (root.checkpoint) {
+		root.checkpoint();
+	}
+}
+
+void RemoveUnusedColumns::VisitExpression(unique_ptr<Expression> *expression) {
+	Checkpoint();
+	BaseColumnPruner::VisitExpression(expression);
 }
 
 unordered_map<TableIndex, MaterializedCTEInfo> &RemoveUnusedColumns::GetCTEMap() {
@@ -237,6 +248,7 @@ void RemoveUnusedColumns::ClearUnusedExpressions(vector<T> &list, TableIndex tab
 	// entries that are referred to are moved to the front of the list, the rest is erased at the end
 	idx_t kept_count = 0;
 	for (idx_t col_idx = 0; col_idx < list.size(); col_idx++) {
+		Checkpoint();
 		auto current_binding = ColumnBinding(table_idx, ProjectionIndex(col_idx));
 		if (replace && !root.active_secure_views.empty()) {
 			root.secure_view_replacements[current_binding].clear();
@@ -593,6 +605,7 @@ static bool IsDuplicateCondition(const vector<JoinCondition> &conditions, const 
 }
 
 void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
+	Checkpoint();
 	const bool analyze = mode == RemoveUnusedColumnsMode::ANALYZE;
 	auto &op = *op_ref;
 	vector<pair<ColumnBinding, idx_t>> join_key_replacements;

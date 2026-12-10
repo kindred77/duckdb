@@ -43,3 +43,5 @@ COUNT(v) 与 COUNT(*) 的非空统计规范化已有后续切片（见文末）�
 后续[AVG+SUM 成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)已确认该共享候选实际存在于定价上下文、固定执行正确；当前成本仍选原始方案，不能再把第 38 行简单归因为没有共享候选。该成本审计纪元完整 CBO 649/649，仅新增诊断测试，生产模型未改。
 
 后续[COUNT 统计规范化与状态共享](gporca_alignment_a5_count_statistics.md)已通过：非空事实经原生回调生成 COUNTstar 逻辑候选，再由本规则共享状态。该 COUNT 功能纪元完整 CBO 654/654；[递归统计表达式 checkpoint 后续切片](gporca_alignment_a5_count_statistics_bounds.md)已验证，当前完整 CBO 655/655，未使用状态及完整族/规则/入口/A6 范围不变。
+
+后续[未使用聚合状态切片](gporca_alignment_a5_unused_aggregate.md)已将上述 LIST 的 COUNT helper 从实际固定候选中移除，单 LIST/零 COUNT 与 volatile 同图重复执行通过；当前完整 CBO 663/663。其他上下文及完整列裁剪/聚合族仍开放。

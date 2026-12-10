@@ -12,6 +12,7 @@
 #include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
+#include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -39,6 +40,42 @@ void ValidateAggregateShape(const LogicalOperator &root, NativeRuleContext &cont
 			pending.emplace_back(*child, entry.second + 1);
 		}
 	}
+}
+
+bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleContext &context) {
+	vector<reference<const MemoBinding>> pending {binding};
+	while (!pending.empty()) {
+		if (!context.budget.TryConsumeWork(SearchWork::MATCH)) {
+			return false;
+		}
+		auto &node = pending.back().get();
+		pending.pop_back();
+		if (node.expression.IsValid() &&
+		    context.memo.GetOperatorSnapshot(node.expression).RequiresSeparateEvaluation()) {
+			return false;
+		}
+		for (auto &child : node.children) {
+			pending.push_back(child);
+		}
+	}
+	return true;
+}
+
+idx_t CountAggregateStates(const LogicalOperator &root, const std::function<void()> &checkpoint) {
+	idx_t result = 0;
+	vector<reference<const LogicalOperator>> pending {root};
+	while (!pending.empty()) {
+		checkpoint();
+		auto &node = pending.back().get();
+		pending.pop_back();
+		if (node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			result += node.expressions.size();
+		}
+		for (auto &child : node.children) {
+			pending.push_back(*child);
+		}
+	}
+	return result;
 }
 
 void GenerateAggregateFunctions(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
@@ -241,24 +278,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	common.option = OptimizerType::COMMON_AGGREGATE;
 	common.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                    {MemoPattern::CreateProjectionAggregatePattern()});
-	common.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		vector<reference<const MemoBinding>> pending {binding};
-		while (!pending.empty()) {
-			if (!context.budget.TryConsumeWork(SearchWork::MATCH)) {
-				return false;
-			}
-			auto &node = pending.back().get();
-			pending.pop_back();
-			if (node.expression.IsValid() &&
-			    context.memo.GetOperatorSnapshot(node.expression).RequiresSeparateEvaluation()) {
-				return false;
-			}
-			for (auto &child : node.children) {
-				pending.push_back(child);
-			}
-		}
-		return true;
-	};
+	common.legal = AggregateMatchPreservesEvaluation;
 	common.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
 		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
@@ -355,6 +375,43 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(statistics));
+
+	NativeRuleDefinition unused;
+	unused.name = "native_unused_aggregate";
+	unused.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	unused.option = OptimizerType::UNUSED_COLUMNS;
+	unused.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                    {MemoPattern::CreateProjectionAggregatePattern()});
+	unused.legal = AggregateMatchPreservesEvaluation;
+	unused.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
+		if (!fragment) {
+			return;
+		}
+		auto checkpoint = [&]() {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw AggregateGenerationExhausted();
+			}
+		};
+		try {
+			auto &plan = fragment->GetPlan();
+			auto before = CountAggregateStates(*plan, checkpoint);
+			RemoveUnusedColumns generator(context.optimizer, checkpoint);
+			generator.VisitOperator(plan);
+			if (CountAggregateStates(*plan, checkpoint) >= before) {
+				return;
+			}
+			ValidateAggregateShape(*plan, context, checkpoint);
+			plan->ResolveOperatorTypes();
+			auto candidate = fragment->CreateCandidatePlan();
+			if (candidate) {
+				emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
+			}
+		} catch (const AggregateGenerationExhausted &) {
+		}
+	};
+	registry.RegisterRule(std::move(unused));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
