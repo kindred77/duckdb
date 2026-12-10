@@ -1,0 +1,140 @@
+{
+  "scope": "Task7 / A5.5 actual stage policy closure only",
+  "audited_head": "85d07a1c85388766ca9264fb22c45b40c47379a7",
+  "task_base": "bb21a379565e7b26edabdafdb4074e00cc243281",
+  "identity": "../a5_5_stage_time_v1/identity.json",
+  "runtime_evidence": "../a5_5_stage_time_v1/result.json",
+  "full_cbo_passed": 612,
+  "full_cbo_skipped": 0,
+  "full_cbo_seconds": 134,
+  "full_gate_rerun_during_doc_audit": false,
+  "requirements": [
+    {
+      "id": "frozen_policy_and_capabilities",
+      "finding": "阶段规则在回调前冻结，与查询启用集合求交；实际探索 Job 消费，空探索不删物理实现能力。",
+      "status": "verified",
+      "tests": [
+        "CBO frozen stage rule sets defer native Join exploration while retaining complete implementations",
+        "CBO stage rule policies reject invalid IDs and changes to a frozen identity"
+      ]
+    },
+    {
+      "id": "actual_product_strategy",
+      "finding": "产品入口使用同一 Engine；先无探索完整方案再开放变换；显式配置和默认配置都有真实执行。",
+      "status": "verified",
+      "tests": [
+        "CBO product compilation consumes default and explicit search strategies and reuses their fixed plans"
+      ]
+    },
+    {
+      "id": "one_budget_and_local_stops",
+      "finding": "所有阶段共享总工作计数，局部停止保留完整进展并继续或恢复；总预算优先，逐阶段计数不重置。",
+      "status": "verified",
+      "tests": [
+        "CBO stage work limits preserve native plans and keep one query budget across stages",
+        "CBO a locally stopped stage can search again without resetting the query counter",
+        "CBO a stage without an incumbent can stop locally and let a later stage find a plan",
+        "CBO a stage work scope stops search without consuming the remaining query allowance"
+      ]
+    },
+    {
+      "id": "cost_target",
+      "finding": "仅有效完整 winner 能达到有限非负目标；目标冻结、包含等值边界，原始阶段状态保留。",
+      "status": "verified",
+      "tests": [
+        "CBO product stage cost targets stop later search only with a qualifying native plan",
+        "CBO stage cost targets cannot stop without a current complete selection",
+        "CBO rejects nonfinite or negative cost targets before any stage callbacks",
+        "CBO freezes cost targets before callbacks and accepts a cost equal to the target"
+      ]
+    },
+    {
+      "id": "elapsed_time",
+      "finding": "原生经过时间在可选工作边界正常停止；零/正时间、下一阶段、同阶段恢复和查询/中断优先已验证。",
+      "status": "verified",
+      "tests": [
+        "CBO product stage time limits retain fixed native plans and continue with the query budget",
+        "CBO timed stages stop without exhausting the query and can resume the same identity",
+        "CBO a real finite stage deadline preserves a frozen later policy and never publishes a half plan",
+        "CBO timed work scopes restore one shared counter and preserve rule-owned limits"
+      ]
+    },
+    {
+      "id": "contexts_and_invalid_winners",
+      "finding": "阶段根/子请求隔离；统计和实现版本参与身份，旧 winner 不得成为当前选择，旧固定帧保持不可变。最终提取另核对全部孩子阶段、current/baseline 身份及配方 Memo/provider 版本，拒绝旧配方。",
+      "status": "verified",
+      "tests": [
+        "CBO search stages isolate root and child optimization contexts",
+        "CBO root task identity survives context ID reuse across native stages",
+        "CBO context cache isolates environments and invalidates new candidates and merges",
+        "CBO stage budget stop retains a compatible earlier winner",
+        "CBO extraction rejects mixed stage and statistics selection graphs",
+        "CBO native selection rejects malformed or stale graphs and preserves cancellation",
+        "CBO extraction rejects a selection registered by another native provider"
+      ]
+    },
+    {
+      "id": "failure_lifecycle",
+      "finding": "取消、原生错误、被吞掉的重入拒绝仍使搜索失败；保留先前完整结果，释放局部 scope，失败 Engine 不重用。",
+      "status": "verified",
+      "tests": [
+        "CBO context search propagates cancellation and native callback errors",
+        "CBO stage reentry preserves prior results and poisons the owner",
+        "CBO callback cannot conceal a rejected search reentry",
+        "CBO stage work scopes release their limit after cancellation or reentry errors",
+        "CBO stage timers release after cancellation or reentry errors"
+      ]
+    },
+    {
+      "id": "preflight_owned_diagnostics_and_exit",
+      "finding": "产品全策略预检早于元数据/seed；首配置阶段身份、纯值诊断准确，旧 ID-only 阶段接口和旧停止标志已退出。",
+      "status": "verified",
+      "tests": [
+        "CBO product strategies reject all invalid stage configuration before metadata callbacks",
+        "CBO product reports a locally limited search without a plan as limited rather than infeasible",
+        "CBO product reports a timed stage without a plan as a timeout rather than infeasible",
+        "CBO engine freezes the accepted stage sequence before callbacks"
+      ]
+    }
+  ],
+  "historical_red_evidence": [
+    {
+      "artifact": "../a5_5_stage_rules_v1/result.json",
+      "workspace": "stage_rules_red1",
+      "failed_tests": 2,
+      "failed_checks": 9
+    },
+    {
+      "artifact": "../a5_5_stage_budget_v1/result.json",
+      "workspace": "stage_budget_red1",
+      "failed_tests": 2,
+      "failed_checks": 26
+    },
+    {
+      "artifact": "../a5_5_product_stages_v1/result.json",
+      "workspace": "stage_product_red1",
+      "failed_tests": 2,
+      "failed_checks": 46
+    },
+    {
+      "artifact": "../a5_5_cost_threshold_v1/result.json",
+      "workspace": "stage_cost_red2",
+      "failed_tests": 4,
+      "failed_checks": 17
+    },
+    {
+      "artifact": "../a5_5_stage_time_v1/result.json",
+      "workspace": "stage_time_red1",
+      "failed_tests": 4,
+      "failed_checks": 19
+    }
+  ],
+  "limits": [
+    "This verifier checks current identity, test registration, raw log provenance and preservation; semantic findings come from the documented source/test-content audit, not test names or totals alone.",
+    "Current612 is CBO scope. Task6,Task8-10 and full A5/A6 remain open. No claim of complete default/config/product/resource/parallel/performance acceptance.",
+    "Time uses native monotonic elapsed cooperative optional boundaries, adapting reference user CPU time. Mandatory incumbent and callbacks are not hard preempted.",
+    "Default cheap phase min(total/8,4096) is deterministic allocation, not calibrated performance. Physical implementation factories remain available in all phases.",
+    "Reference FAchievedReqdCost is declared but has no active consumer in the inspected local tree; our cost consumer is an explicit contract adaptation with native execution proof.",
+    "A7 remains independent and debug_enable_cbo defaults false."
+  ]
+}
