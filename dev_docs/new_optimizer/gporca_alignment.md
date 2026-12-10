@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-10。
-- 状态：**A0–A4 与上一轮五项交付已完成**。该源码纪元的完整 CBO **510/510、0 跳过**，独立 review 的 7 项 Important 全部修复；证据见 [审计](gporca_alignment_a4_audit.md)、[review 修复](gporca_alignment_a4_review.md)和[适配决定](gporca_alignment_decisions.md)。2026-12-09 后续框架复核新增的五项必要对齐工作已并入 A5.1–A5.5，其中 A5.1–A5.3 已验收（A5.3 验收纪元完整 CBO 547/547、0 跳过）；A5.4 已接入 Projection/Filter/INNER Join 外部统计，以及固定 CTE 构造/执行与选定人口统计切片；并补齐最终提取身份、producer 列布局、内部原生 CTE 搜索、选定物理属性与顺序回推/重优化 Job；并接通选定构造参数校验，三种原生模式固定根重复执行通过；已补上实际中断/异常、提前关闭与同图恢复，并修复条件物化量造成的资源误拒绝；并验证真实 OOM 后恢复、修复同图切回流式时残留物化数据；最新定向 2 项、完整当前 CBO 586/586 和原生 CTE 16 项通过、0 跳过，整项仍进行中，其余工作按 A5 → A6 → A7 推进。
+- 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新实际完整 CBO **612/612、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -34,7 +34,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 | 优先级 | 编号 | 事项与交付物 | 前置 | 验收重点 |
 | --- | --- | --- | --- | --- |
-| 高 | A5 | A5.1–A5.3 已完成；继续相关/CTE 与重扫流程及阶段策略，再按依赖分族迁移 | A4 | 选定子统计进入实际定价；变换有界且保留有效进展；请求/阶段策略实际驱动 Job；固定构造不重选算法 |
+| 高 | A5 | A5.1–A5.3、A5.5 已完成；继续 A5.4 相关/CTE 与重扫物化，再按依赖分族迁移 | A4 | 选定子统计进入实际定价；变换有界且保留有效进展；请求/阶段策略实际驱动 Job；固定构造不重选算法 |
 | 后续验收 | A6 | 在新核心上完成框架对照、全量语义/资源/取消回归及实际成本校准 | A4 起随切片验证；完整关闭依赖 A5 | 小空间候选覆盖和剪枝对照；完整产品门及性能证据绑定新纪元 |
 | 后续验收 | A7 | 收尾来源/许可/依赖/目标平台检查，移除过渡生产搜索路径，更新产品验收状态 | 逐批登记；完整关闭依赖 A5、A6 | 适用声明保留、构建闭包清楚、无遗留双核心；不以本项自动触发默认切换 |
 
@@ -69,7 +69,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。当前推进 A5.4（Task 6），Projection/Filter/INNER Join 外部统计切片见[能力边界](gporca_alignment_a5_4_outer_statistics.md)、[Filter 说明](gporca_alignment_a5_4_filter_statistics.md)、[Join 说明](gporca_alignment_a5_4_join_statistics.md)、[固定 CTE 执行](gporca_alignment_a5_4_cte_execution.md)及[CTE 统计](gporca_alignment_a5_4_cte_statistics.md)及[CTE 提取](gporca_alignment_a5_4_cte_extraction.md)及[CTE 内部搜索](gporca_alignment_a5_4_cte_search.md)及[CTE 物理上下文](gporca_alignment_a5_4_cte_properties.md)及[CTE 重优化](gporca_alignment_a5_4_cte_reoptimization.md)；A5.4–A5.5、全产品族迁移和 A6 仍未完成。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。当前推进 A5.4（Task 6），Projection/Filter/INNER Join 外部统计切片见[能力边界](gporca_alignment_a5_4_outer_statistics.md)、[Filter 说明](gporca_alignment_a5_4_filter_statistics.md)、[Join 说明](gporca_alignment_a5_4_join_statistics.md)、[固定 CTE 执行](gporca_alignment_a5_4_cte_execution.md)及[CTE 统计](gporca_alignment_a5_4_cte_statistics.md)及[CTE 提取](gporca_alignment_a5_4_cte_extraction.md)及[CTE 内部搜索](gporca_alignment_a5_4_cte_search.md)及[CTE 物理上下文](gporca_alignment_a5_4_cte_properties.md)及[CTE 重优化](gporca_alignment_a5_4_cte_reoptimization.md)；A5.5 已按[逐项审计](gporca_alignment_a5_5_audit.md)完成；A5.4、全产品族迁移和 A6 仍未完成。
 
 复核来源：2026-12-09 以 `72a991d1305` 的 CBO 实现为基线，核对当时 73 个冻结 GPORCA 参考文件指纹。这是当时的静态审查记录；A5.1–A5.3 的后续实现与运行证据以各自审计为准。本节继续跟踪未闭合事项，不重复开启已关闭的 R1–R7。
 
@@ -79,7 +79,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 | 已完成 | A5.2 | 规则 Promise、局部限额与正常截断结果发布 | Task 4 审计及其验收纪元完整 CBO 543/543；共享预算、原子候选和实际 Job 消费者已验证 |
 | 已完成 | A5.3 | 显式子优化顺序及前序固定选择消费 | Task 5 审计及其验收纪元完整 CBO 547/547；原生 Hash Join 顺序、固定槽位、统计对、共享及取消已验证 |
 | 1，高，扩展前置 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
-| 2，中，策略扩展 | A5.5 | 搜索阶段的规则集合、局部额度和结束条件 | A5.2；规则规模扩大时支持先廉价方案、再昂贵搜索，共享总预算 |
+| 已完成 | A5.5 | 搜索阶段的规则集合、局部额度、成本目标与时间停止 | Task 7 逐项审计通过，当前 CBO 612/612；不代替 A5.4 或 A6 |
 
 #### A5.1：固定子统计与实际定价（已验收）
 
@@ -131,15 +131,14 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 - [ ] 按 DuckDB 原生执行能力接通重扫/物化的属性请求、构造、成本与内存所有权；可以复用算子内部已有物化，不强制复制 ORCA 物理节点布局。
 - [ ] 覆盖重用、取消、关闭和资源拒绝；未具备原生执行能力的分布式或 mark/restore 等请求继续明确拒绝。
 
-#### A5.5：阶段持有实际搜索策略
+#### A5.5：阶段持有实际搜索策略（已验收）
 
-[阶段规则集合切片](gporca_alignment_a5_5_stage_rules.md)已将 ID 序列替换为 SearchStage 策略描述：Engine 在回调前冻结全部阶段有效探索集合，MemoSearch/探索 Job 实际消费，查询级禁用仍为交集约束；同一阶段身份改换有效策略拒绝。空探索阶段仍保留原生实现工厂与完整 winner，真实 Join 探索可延后到下一阶段。定向 2 项、完整 CBO 594/594 通过，0 跳过。[阶段局部额度](gporca_alignment_a5_5_stage_budget.md)已复用查询工作计数，区分正常局部停止与查询耗尽，支持后续阶段及同阶段恢复；20 个原生图共 40 次固定执行、取消/重入及无 incumbent 边界通过，完整 CBO 599/599、0 跳过。参考 `CSearchStage` 与探索/实现 Job 的集合求交流程；后续[产品阶段策略](gporca_alignment_a5_5_product_stages.md)已接入默认先无探索、后开放查询规则的两阶段及内部显式策略；配置全量预检早于元数据/seed，初始身份与纯值诊断合同已验证。16 个组合共 36 次实际执行、六类配置拒绝及局部无方案边界通过，完整当前 CBO 602/602、0 跳过。其余停止/生命周期/版本矩阵继续待办，A5.5 未关闭；默认 CBO 开关不变。
+Task 7 已按[逐项审计](gporca_alignment_a5_5_audit.md)关闭：阶段冻结实际规则、共享工作额度、成本目标和原生经过时间，产品入口先取得完整方案再开放探索；各阶段结果、当前版本 winner、正常停止与失败生命周期均已核对。
+最新完整 CBO **612/612、0 跳过**，159 源码/测试、7 运行、21 参考身份匹配。具体演进见[规则](gporca_alignment_a5_5_stage_rules.md)、[额度](gporca_alignment_a5_5_stage_budget.md)、[产品入口](gporca_alignment_a5_5_product_stages.md)、[成本目标](gporca_alignment_a5_5_cost_threshold.md)及[时间限制](gporca_alignment_a5_5_stage_time.md)。
 
-[成本目标](gporca_alignment_a5_5_cost_threshold.md)已补阶段边界达标停止、当前完整 winner 校验、冻结/包含边界及查询预算优先；四个原生图共八次固定执行、定向 4 项和相邻 39 项通过、0 跳过。默认不设置目标；[阶段时间限制](gporca_alignment_a5_5_stage_time.md)也已接入原生 TimePoint、同一预算作用域和独立超时诊断，八个原生图共 16 次固定执行、定向 6 项及完整 CBO 612/612 通过、0 跳过。Task 7 进入逐项关闭审计，A5/A6 整体仍未完成。
-
-- [ ] 阶段持有冻结的规则集合、局部工作额度与结束条件，探索/实现 Job 实际消费策略；实现能力不能因阶段配置缺失而被静默遗漏。
-- [ ] 支持先取得廉价完整方案、再开放昂贵变换，保留各阶段结果和有效 incumbent；阶段切换不重置查询总预算，不复用失效 context/统计/配方。
-- [ ] 用真实不同策略验证阶段改变搜索内容及停止时机，覆盖策略快照、切换、预算、取消和旧阶段 winner 失效；不用只更换编号或运行中修改回调代替。
+- [x] 阶段持有冻结的规则集合、局部工作额度与结束条件，探索/实现 Job 实际消费策略；实现能力不能因阶段配置缺失而被静默遗漏。
+- [x] 支持先取得廉价完整方案、再开放昂贵变换，保留各阶段结果和有效 incumbent；阶段切换不重置查询总预算，不复用失效 context/统计/配方。
+- [x] 用真实不同策略验证阶段改变搜索内容及停止时机，覆盖策略快照、切换、预算、取消和旧阶段 winner 失效；不用只更换编号或运行中修改回调代替。
 
 #### 按族迁移与同步清理
 
