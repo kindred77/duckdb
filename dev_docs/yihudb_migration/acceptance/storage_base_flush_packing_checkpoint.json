@@ -354,5 +354,96 @@
     "Real live policy RED: later files used a task-start default snapshot (3 files vs expected 2). Each new output now resolves the original live source/table overrides; an already opened writer retains its own target/hard cap. No cache/lock/version protocol added.",
     "Initial predefined 92 passed, 0 skipped, 18s predates live-policy correction. Final expanded adjacent 94 passed, 0 skipped, 19s belongs to latest source/binary epoch; not summed with controls. Actual host/extension/program closure rebuilt, followed by test-only formatting rebuild.",
     "Pending fixtures reuse one helper installing real original column pages in a native atomic batch. Ordinary INSERT/private pending routing, node payload admission confirmation, background time/pressure triggers, T5/T6 and full P0/P1 remain active. No performance, full-domain, sanitizer, Linux, replication or distributed claim."
-  ]
+  ],
+  "remote_integration": {
+    "reviewed_remote_head": "1736408100b",
+    "merged_head": "fbb9422258d9b4a867ed1e851a9b344a8d84d42d",
+    "source_sha256": {
+      "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "b3d4e16da7725b50bf3f6a507533f6d1f9af507c13b8bf1e2bfba829a7c2d5e0",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "63ae9f61e94e38cb3e36f34eaf7c22cade34493d810295abdf6e301b87cb7838",
+      "extension/rocksdb/io/base_file.cpp": "a1a40a82dc7cf8be2be0d97a9c18eff83d5ec8b067b0242ac29ddb3df58fc7f6",
+      "extension/rocksdb/storage/storage_data.cpp": "b56aaed1b7860fc3907ae1f9370d98c56ceb321a628d6eec04ee7d61e3abcf6f",
+      "extension/rocksdb/storage/storage_domain.cpp": "a755da8bb11f0cf869d716b6bf6162f749716432be87b03bfa0d8d886cf1a06c",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "6290f5e63de0034f3b1fb5511e0a0e4b50693f43a6edf7eaf23fbf6fb6ea3ce3",
+      "test/rocksdb/test_base_file.cpp": "1823d3a0c2acb493e27dd185a7781464b1d9f8f9a8299043d3c0c9d318688a5b",
+      "test/rocksdb/test_delta_transaction.cpp": "d7c538ec6f17fd34064932b6c93144bb9ead4488325c71b39dc9c5de1b3422ac"
+    },
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 90.35570669989102
+      },
+      "log_sha256": "e16b393ae8e59e9b65dda84c80dee7594672e1c2b06583ba8fa5d4d2392879d9"
+    },
+    "run": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_size]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]",
+          "[rocks_base_node_policy]",
+          "[rocks_pending_source]",
+          "[rocks_shared_base_retirement]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "0667327f32045ee88791739332425911a62f8fd0145fc0562f11217ba79d7e4b"
+    },
+    "binaries": {
+      "duckdb.exe": {
+        "sha256": "c79bcb4b3d5c33880d8cd9e604e29ecaabcfdc8c702e2b4f71026b1092675929",
+        "size": 49020928
+      },
+      "src/duckdb.dll": {
+        "sha256": "b9d272bd75b0e5e511325e6ec16f9b29a0a53f9c9bf182d65903bff4f4a8dded",
+        "size": 48414720
+      },
+      "extension/rocksdb/rocksdb.duckdb_extension": {
+        "sha256": "e26091f6b87b02134c8cbe6de8e73ec0369425347f417ec295e59f02b632152b",
+        "size": 45189654
+      },
+      "test/extension/yihudb_rocks_tests.duckdb_extension": {
+        "sha256": "085e72b0e2fb3c73f324906b0ecae453d2ddd4f406a2cd68785350c1b8934da5",
+        "size": 59783702
+      },
+      "test/extension/yihudb_program_tests.duckdb_extension": {
+        "sha256": "ff06dbd72a9714ca35e92a14bfcdf5ea1d532c93f918ad57bad7b0137f0398c1",
+        "size": 49549334
+      },
+      "program/dbclient/dbclient.exe": {
+        "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+        "size": 907264
+      },
+      "program/dbserver/dbserver.exe": {
+        "sha256": "644650537ccfd0c6f17943be7b5dd4cae124d3d45fb4f7215854ab3dc383554e",
+        "size": 48504832
+      }
+    },
+    "interpretation": "Reviewed native unused aggregate alternative and default-empty shared pruner checkpoint changes, no storage/policy conflict. Normal merge and actual host/extension/program closure rebuild succeeded. Predefined independent integration 8 passed, 0 skipped, 4s, not added to prior 94. Pending native payload admission remains unanswered; no source/resource changes depend on assumed approval."
+  }
 }

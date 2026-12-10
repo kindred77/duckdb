@@ -6,6 +6,7 @@
 
 ### 当前实施记录
 
+- 多RG聚合合入远端后的实际host/扩展/program闭包构建完成，size/packing/live节点配置、原pending来源/共享退役及SQL scan/transactions独立集成8项通过、0跳过、4秒，与前批94项按不同源码/二进制阶段记录、不相加。此切片可提交push；Native新载荷准入未收到答复，相关原规则保持，后台触发、生产INSERT及其他P0/P1任务继续，目标不暂停。
 - T4 多RG任务输出最新预定相邻94项通过、0跳过、19秒；[证据](acceptance/storage_base_flush_packing_checkpoint.json)固定API缺失编译RED、live配置真实RED→GREEN、原92项与新94项独立纪元、实际依赖闭包及源码/二进制。已审查远端1736408100b为Native unused aggregate候选、共享pruner默认空checkpoint及优化器证据，无存储/规范冲突；正常合入后重建实际闭包，并补size/packing/live节点配置、原pending source/共享退役和SQL scan/transactions独立集成，不重复94项或全CBO。
 - 首轮预定相邻92项通过、0跳过、18秒后，核对到新文件的live节点默认消费遗漏：任务只在开始读取一次配置，后续文件未刷新。新增真实运行RED为应生成2文件却生成3文件；改为每次启动新文件读取同一既有来源/表覆盖，已打开文件保留其捕获的target/hard cap，未增缓存、锁或版本协议。最终在原预定集合增加rocks_base_flush_live_policy及rocks_base_node_policy直接消费者，重建实际闭包并仅补测试格式化后bundle，不将前批92项当作新修复已验证。
 - T4 多RG任务输出切片：复用现有BaseSegmentWriter::StartRowGroup、原目录serializer、原维护事务/原子批及F引用计数；StageBaseFlush增加同表同tablet的RG选择span，单RG入口委托同一实现。整个选择先作有界元数据/输入校验，按原页写出，多RG可共用本任务文件；达到L0目标在RG边界封口，严格硬上限/原私有及维护输出额度继续叠加，后续任务独立新文件。无新schema同版约束/格式/事务或资源权威。
