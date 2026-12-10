@@ -2,6 +2,8 @@
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/windows.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/physical_operator.hpp"
@@ -18,6 +20,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
+#include <mutex>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -77,14 +81,24 @@ struct CompiledStoragePredicates {
 	vector<ColumnPredicate> values;
 };
 
+struct BoundScanStatistics {
+	explicit BoundScanStatistics(BufferManager &manager) : reservation(manager, sizeof(*this) + 128) {
+	}
+	StorageReservation reservation;
+	std::mutex lock;
+	bool captured = false;
+	std::optional<idx_t> visible_rows;
+};
+
 struct RocksScanBind final : public FunctionData {
 	RocksScanBind(shared_ptr<RocksTableEntry> entry, shared_ptr<StorageSnapshot> view, bool storage_filtering,
+	              shared_ptr<BoundScanStatistics> statistics,
 	              shared_ptr<const CompiledStoragePredicates> predicates = nullptr)
-	    : entry(std::move(entry)), view(std::move(view)), storage_filtering(storage_filtering),
-	      storage_predicates(std::move(predicates)) {
+	    : entry(std::move(entry)), view(std::move(view)), statistics(std::move(statistics)),
+	      storage_filtering(storage_filtering), storage_predicates(std::move(predicates)) {
 	}
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<RocksScanBind>(entry, view, storage_filtering, storage_predicates);
+		return make_uniq<RocksScanBind>(entry, view, storage_filtering, statistics, storage_predicates);
 	}
 	bool Equals(const FunctionData &other) const override {
 		const auto &scan = other.Cast<RocksScanBind>();
@@ -96,9 +110,65 @@ struct RocksScanBind final : public FunctionData {
 	}
 	shared_ptr<RocksTableEntry> entry;
 	const shared_ptr<StorageSnapshot> view;
+	const shared_ptr<BoundScanStatistics> statistics;
 	const bool storage_filtering;
 	const shared_ptr<const CompiledStoragePredicates> storage_predicates;
 };
+
+unique_ptr<NodeStatistics> GetCardinality(ClientContext &context, const FunctionData *data) {
+	if (!data) {
+		return nullptr;
+	}
+	context.InterruptCheck();
+	const auto &binding = data->Cast<RocksScanBind>();
+	auto &captured = *binding.statistics;
+	std::lock_guard<std::mutex> guard(captured.lock);
+	context.InterruptCheck();
+	if (!captured.captured) {
+		std::optional<idx_t> rows;
+		try {
+			StatsOptions limits;
+			limits.collect_visible_rows = true;
+			limits.max_input_bytes = 16ULL << 20;
+			auto remaining_tablets = limits.max_groups;
+			idx_t total = 0;
+			bool complete = true;
+			const auto table = binding.view->Table(binding.entry->oid);
+			for (auto tablet : table.definition.tablets) {
+				context.InterruptCheck();
+				if (!remaining_tablets || !limits.max_groups || !limits.max_input_bytes) {
+					complete = false;
+					break;
+				}
+				--remaining_tablets;
+				const auto stats = binding.view->GetStats(binding.entry->oid, tablet, limits);
+				context.InterruptCheck();
+				if (stats.has_more || !stats.visible_row_count ||
+				    *stats.visible_row_count > std::numeric_limits<idx_t>::max() - total) {
+					complete = false;
+					break;
+				}
+				total += *stats.visible_row_count;
+				limits.max_groups -= uint32_t(stats.group_count);
+				limits.max_input_bytes -= stats.input_bytes;
+			}
+			if (complete) {
+				rows = total;
+			}
+		} catch (const std::bad_alloc &) {
+			context.InterruptCheck();
+		} catch (const std::exception &error) {
+			context.InterruptCheck();
+			if (ErrorData(error).Type() != ExceptionType::OUT_OF_MEMORY) {
+				throw;
+			}
+		}
+		captured.visible_rows = rows;
+		captured.captured = true;
+	}
+	// Complete metadata is an estimate for planning, never an aggregate answer.
+	return captured.visible_rows ? make_uniq<NodeStatistics>(*captured.visible_rows) : nullptr;
+}
 
 void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) noexcept {
 	target.groups_considered += source.groups_considered;
@@ -396,8 +466,8 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 	if (!complete) {
 		captured = make_shared_ptr<CompiledStoragePredicates>(BufferManager::GetBufferManager(*context.db));
 	}
-	get.bind_data =
-	    make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering, std::move(captured));
+	get.bind_data = make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering, binding.statistics,
+	                                         std::move(captured));
 }
 
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
@@ -631,7 +701,8 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) {
 	const auto storage_filtering = CaptureStorageFiltering();
 	auto view = Owner().TransactionFor(context).ReadView(context);
-	bind_data = make_uniq<RocksScanBind>(shared_from_this(), std::move(view), storage_filtering);
+	auto statistics = make_shared_ptr<BoundScanStatistics>(BufferManager::GetBufferManager(*context.db));
+	bind_data = make_uniq<RocksScanBind>(shared_from_this(), std::move(view), storage_filtering, std::move(statistics));
 	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan);
 	function.projection_pushdown = true;
 	function.supports_bind_data_copy = true;
@@ -639,6 +710,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 		return data->Cast<RocksScanBind>().entry.get();
 	};
 	function.get_metrics = GetMetrics;
+	function.cardinality = GetCardinality;
 	function.pushdown_complex_filter = CaptureStoragePredicates;
 	function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {
 		return true;

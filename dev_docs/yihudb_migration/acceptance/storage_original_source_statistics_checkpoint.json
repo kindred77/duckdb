@@ -1,0 +1,574 @@
+{
+  "date": "2026-12-10",
+  "scope": "Connect original bounded visible-slot metadata observation to Native source cardinality, preserving optional capacity fallback and bound-view capture. Complete scan layout costs/modes and migration remain active.",
+  "base_head": "370dec9de21f2433deb2d2c13734e111b8a0ee0a",
+  "integration_head": "63f4aa3610549c0906b7ffc492b81a66bac81e4d",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "source_sha256": {
+    "extension/rocksdb/execution/rocks_scan.cpp": "bdb3ee24e170d66abd6341dbaa97bf317ce717d63b0c016db8eb2b75602c2ba6",
+    "extension/rocksdb/storage/storage_domain.cpp": "667677d7ee006d83f2bd16e078a1ad2ce544baa7f60f39269276b7418981bb3f",
+    "test/rocksdb/test_catalog_scan.cpp": "ecc3e6934894eee8eba1f91f795e5fd621079874278807549e8f634a9303f1c4",
+    "test/rocksdb/test_delta_transaction.cpp": "80dd586df234da3382d2d5c25f1c66f9e98d9cd95511b391ae894b404273d488",
+    "src/optimizer/cbo/statistics_provider.cpp": "8524128f702269ea7792ad33e50a5a7232503d71791d02559e7f8a0f00ab3de5"
+  },
+  "original_sources": {
+    "translator_duckdb/src/RocksCatalogSession.cpp": {
+      "git_blob_sha256": "0b567ff72b3a2f24e3b3d5aa6dad2b6f9b519d38a5964e3dcb6afe47dd0fde8a",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "translator_duckdb/src/RocksTableFunction.cpp": {
+      "git_blob_sha256": "baad0b58862c4d514d12d2de24fe4680009932ca2af4dc35c3ed77ad816c93de",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_tablet.cpp": {
+      "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "optimizer/libgpopt/include/gpopt/metadata/CPlanningFacts.h": {
+      "git_blob_sha256": "0dd498cc379f426df9a1fe9519d69dc9c9f1d9586ae2956a29d30d9633402ac1",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    }
+  },
+  "mapping": [
+    "Original GetStats distinguishes capacity/backpressure from corruption/invalid/cancelled; RocksCatalogSession keeps optional facts unknown only for the former. Native GetStats capacity guards incorrectly used generic InvalidInput. Reuse Native OutOfMemoryException for first descriptor/complete-group input and original container capacity guards; preserve invalid arguments, bad metadata, IO and cancellation propagation. No new exception hierarchy/message matching/setting.",
+    "Use existing TableFunction.cardinality from the exact captured StorageSnapshot. GetStats collects visible slots from original directories and persistent/private delete bitmap only; no Base data, Delta layouts, synopsis extrema, sampling or cumulative next_row_id as row authority.",
+    "Across the source, share original default 64-group limit and original planning-facts 16MiB input cap; at most 64 tablet observations also bounds empty-tablet probes. Any has_more, missing visible count, exhausted total budget or integer overflow yields unknown, never partial count or zero. A fully covered observation yields NodeStatistics estimated cardinality only; has_max_cardinality remains false.",
+    "Query-bound memo captures complete value or unknown once, shared by binding Copy and compiled-predicate replacement; existing StorageReservation charges one owner. Ordinary bound-view semantic equality remains independent of memo filling. Corruption and cancellation are not cached as unknown. Cancellation checked before/after memo lock and every bounded tablet observation.",
+    "Native optional observation uses standard OOM classification (and allocation failure) for missing facts; no text-based error matching. Fresh binding can observe after pressure clears, while an already captured unknown stays frozen.",
+    "Runtime source tests cover empty estimate and a real Full scan for empty COUNT, private Base/Delta/bitmap visibility through later changes/rollback, Copy with no second charge, warm facts under host pressure, fresh observation fallback and frozen unknown after recovery, new binding recovery, and cached observation cancellation.",
+    "65 one-row groups give unknown (not a 64-row estimate); CBO-setting SQL still scans and reports all 65 source rows. Fixture sets valid persisted group_max_rows=1 in an empty tablet before first append, no new SQL option. Corrupt bitmap propagates on repeated calls; missing Base permits metadata estimate 3 but real SUM fails, proving no metadata aggregate answer.",
+    "One exact GetStats implementation and one Native observation consumer; no second statistics engine, public ABI, persistent format, column statistics, cost coefficients or scan-mode candidate change. Existing core statistics provider consumes the callback. Full Base/Delta/synopsis cost facts, original candidate/mode/cost and remaining audits are not complete."
+  ],
+  "builds": {
+    "c4-stats-capacity-native-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 17.47904959996231
+      },
+      "native_log_sha256": "e8945d732888314f1677677f88f6aff95d66b5ba2bb149fa846f419dc22b6db7"
+    },
+    "c4-stats-capacity-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 21.5743177998811
+      },
+      "native_log_sha256": "d59cb42e2e31c3fa1d3ce8d403e1f3e8ec64b8cad36b73bcdf864461257ecc9e"
+    },
+    "c4-stats-capacity-red-code-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 21.6596921000164
+      },
+      "native_log_sha256": "d59cb42e2e31c3fa1d3ce8d403e1f3e8ec64b8cad36b73bcdf864461257ecc9e"
+    },
+    "c4-source-stats-clean-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 30.422433099942282
+      },
+      "native_log_sha256": "11d1b7f09aeca6eedc4f36017b72b3f7de8056c0be3bbf34b17ee4174df128ff"
+    },
+    "c4-source-stats-controls-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 7.334786799969152
+      },
+      "native_log_sha256": "129317b0e59d6c166970982f37c6e65001c3678e9bd87ab5f16e1fe0f89b776f"
+    },
+    "c4-source-stats-controls-fixed-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 22.10905720014125
+      },
+      "native_log_sha256": "e45cec535845ec907838dae7a017a564319e43818859fa37182295edf64fd5e0"
+    },
+    "c4-source-stats-integration-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 71.24801729992032
+      },
+      "native_log_sha256": "e78ba0899ba83b34147e666390b00cce7360a0203fbf6948bd44a38089bccfff"
+    },
+    "c4-source-stats-native-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 15.259948499966413
+      },
+      "native_log_sha256": "fcf12184f67ec72ac97d1d364026f6facf18737fcdd263151aba0e9330f2813d"
+    },
+    "c4-source-stats-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 20.50569749996066
+      },
+      "native_log_sha256": "4cc626f89cf960debc91a1d1fcec1283f0acde373c24874baa845b80447ae54e"
+    }
+  },
+  "runs": {
+    "c4-stats-capacity-missing-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_stats_capacity]",
+        "[rocks_tablet_stats_corruption]"
+      ],
+      "exit_code": 1,
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "reported_seconds": 1,
+      "log_sha256": "582d3693bb07718fab8c36c4cdc801a329a9fc2baa724e3ea994f6223b19d4f7"
+    },
+    "c4-stats-capacity-initial": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_stats_capacity]",
+        "[rocks_tablet_stats_corruption]",
+        "[rocks_tablet_stats]",
+        "[rocks_tablet_stats_private]",
+        "[rocks_tablet_stats_strings]",
+        "[rocks_tablet_stats_metadata]"
+      ],
+      "exit_code": 0,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "reported_seconds": 2,
+      "log_sha256": "30c7da59a957979df5a2e6395fc26e988a52e978da892e7a0216dea716d983c3"
+    },
+    "c4-source-stats-missing-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_source_statistics]"
+      ],
+      "exit_code": 1,
+      "passed": 0,
+      "failed": 1,
+      "skipped": 0,
+      "reported_seconds": 1,
+      "log_sha256": "63d7641818522c53e40695e39f7aa4155336d4106caf1e38d5b11fe088910eb5"
+    },
+    "c4-source-stats-initial": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_source_statistics]",
+        "[rocks_scan_policy_sql]",
+        "[rocks_scan_compiled_sql]",
+        "[rocks_scan_profile_sql]",
+        "[rocks_scan_bound_view]"
+      ],
+      "exit_code": 0,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "reported_seconds": 1,
+      "log_sha256": "abfa45ff52d1819731150581d8ef9880b8144688861a3d196b2fc98f0937e2e3"
+    },
+    "c4-source-stats-controls": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_source_statistics]",
+        "[rocks_scan_source_stats_metadata]",
+        "[rocks_tablet_stats_capacity]",
+        "[rocks_tablet_stats_corruption]"
+      ],
+      "exit_code": 0,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "reported_seconds": 2,
+      "log_sha256": "a9b846777a7f23cbedcc2fd01ff8356664d3233d6cdad7b714131d2edef8e8b4"
+    },
+    "c4-source-stats-final-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_tablet_stats]",
+        "[rocks_tablet_stats_private]",
+        "[rocks_tablet_stats_metadata]",
+        "[rocks_tablet_stats_corruption]",
+        "[rocks_tablet_stats_strings]",
+        "[rocks_tablet_stats_capacity]",
+        "[rocks_scan_source_statistics]",
+        "[rocks_scan_source_stats_metadata]",
+        "[rocks_mysql]",
+        "[rocks_scan_bound_view]",
+        "[rocks_catalog_lifetime]",
+        "[rocks_readonly]",
+        "[rocks_scan_budget]",
+        "[rocks_scan_variable_budget]",
+        "[rocks_schema_match]",
+        "[rocks_filters]",
+        "[rocks_scan_compiled_predicates]",
+        "[rocks_scan_compiled_sql]",
+        "[rocks_scan_policy_identity]",
+        "[rocks_scan_policy_sql]",
+        "[rocks_profile_counter_snapshots]",
+        "[rocks_scan_profile_sql]",
+        "[rocks_scan_profile_source]",
+        "[rocks_scan_metrics]",
+        "[rocks_scan_metrics_failure]",
+        "[rocks_scan_metrics_cache]",
+        "[rocks_scan_metrics_visibility]",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_scan_projection]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_sql_scan]",
+        "[rocks_catalog_capacity]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_retention]",
+        "[rocks_scan_cursor_late]",
+        "[rocks_scan_cursor_private]",
+        "[rocks_original_synopsis]",
+        "[rocks_synopsis_codec]",
+        "[rocks_synopsis_maintenance]",
+        "[rocks_synopsis_corruption]",
+        "[rocks_synopsis_proofs]",
+        "[rocks_synopsis_private]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test"
+      ],
+      "exit_code": 0,
+      "passed": 50,
+      "failed": 0,
+      "skipped": 0,
+      "reported_seconds": 62,
+      "log_sha256": "b917128d8e6754a1c49603e3ff1d0391a18c6ffd2e6fe07ad764d770b23800a1"
+    }
+  },
+  "diagnostics": [
+    "Capacity RED is one failed test in two Catch sections: descriptor and complete-group input incorrectly report InvalidInput. Existing corruption control passed. Workspace rejection is the existing OOM control, not a new RED.",
+    "Missing Native cardinality callback separately fails at runtime. No temporary API probe remains.",
+    "One expanded fixture compilation failed because Key needed domain_detail qualification; corrected before behavior run, not product RED. First red-code build corrected the matcher before first behavior run to assert error code rather than workspace-specific text; both successful builds retained.",
+    "Final changed-range formatting and used closure build; reviewed/FF-integrated remote CBO aggregate-statistics change, then rebuilt actual 20-node host/extension closure. Final 50 passed / 0 skipped / 62s includes real MySQL Rocks consumer. Stage counts overlap and are not summed; test duration is not performance acceptance."
+  ],
+  "binary_sha256": {
+    "duckdb.exe": "0af169f6689c14eff2adf46cd440ad37c32afa13cc8486d7198e152fab6bd22c",
+    "src/duckdb.dll": "d2a9751ea8620d9a3086735655542219f51d30db317473bac4cb4e86258c3a44",
+    "extension/rocksdb/rocksdb.duckdb_extension": "bbb9f85c3b34e9384a18a0e2465fd1f7f460509c15367a63c4a0745f5f3339c2",
+    "test/extension/yihudb_rocks_tests.duckdb_extension": "bbbdd022925caff16eb0e7a40997eb720928b67e4afd628b2875c516f8746f99",
+    "test/extension/yihudb_program_tests.duckdb_extension": "70c3a47c51b64389a7f0721ecfd8eaf9116e2a7dc90fc9e6a3f523fec1bf3958",
+    "program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+    "program/dbserver/dbserver.exe": "6f2438bdc083357ce9d7dbee1aaef05d030bbe2d3fee7e7125304f360869cb54"
+  },
+  "dependencies": {
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan.cpp.obj": {
+      "deps_sha256": "78623e09c069e45120d33eb31df97623824f6b40ab5ea9f53fe4efd370bccca9",
+      "object_sha256": "58e0fa0bd2e4177395c3800523101d5e1c6eff418bec7b20b9dbe1669adec1b8",
+      "mtime_ns": 1796867638306696000
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "deps_sha256": "62ab9b247189180b1dcc82f252308e2209d4b8e2e80aa775f3a18a87ab491b1b",
+      "object_sha256": "3e63ae60ce88e8f06ac372f3e580f3863f9dc6a1f28fd753e066018b5db52683",
+      "mtime_ns": 1796867013037587600
+    },
+    "test/rocksdb/CMakeFiles/yihudb_rocks_tests_loadable_extension.dir/test_catalog_scan.cpp.obj": {
+      "deps_sha256": "85ebc73b67afdc2089c2be548a8a807c1e797a269c62052f6e6edf37f49b2c43",
+      "object_sha256": "6790d6fcd13fa2bb6a431b8725d3b51a6060afa155c3e766ea44b3b52c247287",
+      "mtime_ns": 1796867653979808700
+    },
+    "test/rocksdb/CMakeFiles/yihudb_rocks_tests_loadable_extension.dir/test_delta_transaction.cpp.obj": {
+      "deps_sha256": "8f6d9d9dc5bf8858839066251266e1e7a6513018a72a66627a497e54c8a07b36",
+      "object_sha256": "12da0bf97f5177206174e40c1035317178a5eccd786669eec3b2bf78078d51ea",
+      "mtime_ns": 1796867653839854300
+    },
+    "src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.obj": {
+      "deps_sha256": "8da261c17a802ea24ec5897fba8fb8c32148d41ee831113aad71cf2eb92d0eda",
+      "object_sha256": "df1e8919a9c9a670542a7dbcb8dbff5a24a80bd20c5b75fff23980c6fe2632d1",
+      "mtime_ns": 1796867768950840000
+    }
+  },
+  "integration": "Reviewed and fast-forwarded 63f4aa36105 / 7b81f1bf8ea: core provider enables scoped aggregate statistics using selected native inputs, plus tests/docs/evidence, no Rocks/product-policy overlap or public-header change. Actual Native CBO unity object and used host/extension closure rebuilt. Final 50-test scope is storage/SQL integration, not a claim to run remote full CBO C++ tests (disabled in this configuration); remote evidence retained separately.",
+  "configuration": "Windows MSVC Release C++20 used extension targets, j8/link2. No sanitizer/full DuckDB C++ suite. Existing D9025/shared_ptr warnings do not imply warning-free build.",
+  "remaining": [
+    "Complete bound Base/Delta/synopsis source facts, plan/dependency capture and original Full/early-selection-late candidate, work pricing and SQL profiling.",
+    "Native codec paths and complete C3/C5/C6/C7/C8 audits.",
+    "No formal performance, full-domain, Linux, sanitizer or distributed acceptance. Whole objective remains active."
+  ],
+  "initial_validation_inherited_sql": {
+    "test/sql/rocksdb/scan.test": {
+      "git_blob_sha256": "75b792bf9ebb33b0f6d158bf23f7aa7dce19d426067990df2197800553a0d86e",
+      "git_revision": "31f9d41330d; unchanged from initial base/integration at 50-test run"
+    },
+    "test/sql/rocksdb/dml.test": {
+      "git_blob_sha256": "1b9ca50a2bf553d4a80c6e0c6395591f1cb1ca61190882fc945caad00fecfbbf",
+      "git_revision": "31f9d41330d; unchanged from initial base/integration at 50-test run"
+    },
+    "test/sql/rocksdb/upsert.test": {
+      "git_blob_sha256": "28aa5809a578385a131c28c53c843d5b94998bdd34201494e777f246b6089688",
+      "git_revision": "31f9d41330d; unchanged from initial base/integration at 50-test run"
+    },
+    "test/sql/rocksdb/transactions.test": {
+      "git_blob_sha256": "f31051d71155d4839772d20b5eec33ead4745d7557b04ddcf3805727e9a335be",
+      "git_revision": "31f9d41330d; unchanged from initial base/integration at 50-test run"
+    }
+  },
+  "post_merge_integrations": [
+    {
+      "merge_head": "2a7ace73c6cb1733b73e0f01797d7e8883aaed1f",
+      "reason": "Product 31f9d41330d push rejected because remote e458b964120 advanced; reviewed original-side-preserving scoped SEMI/ANTI statistics with tests/docs, no Rocks/policy/public-header overlap. Normal merge, rebuild actual used CBO/host/extension closure.",
+      "source_sha256": {
+        "extension/rocksdb/execution/rocks_scan.cpp": "bdb3ee24e170d66abd6341dbaa97bf317ce717d63b0c016db8eb2b75602c2ba6",
+        "extension/rocksdb/storage/storage_domain.cpp": "667677d7ee006d83f2bd16e078a1ad2ce544baa7f60f39269276b7418981bb3f",
+        "test/rocksdb/test_catalog_scan.cpp": "ecc3e6934894eee8eba1f91f795e5fd621079874278807549e8f634a9303f1c4",
+        "test/rocksdb/test_delta_transaction.cpp": "80dd586df234da3382d2d5c25f1c66f9e98d9cd95511b391ae894b404273d488",
+        "src/optimizer/cbo/statistics_provider.cpp": "ea39f628e7edbfbe8d294ee085c4d8c7846d3e701dd439033da2f9985dff06d2",
+        "test/sql/rocksdb/scan.test": "907c99c4478d43e404cd99f20d25c7903680461c119adaf96ec7ce21c92af791"
+      },
+      "build": {
+        "command": [
+          "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+          "--build",
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "--target",
+          "duckdb",
+          "shell",
+          "test_loadable_extension",
+          "rocksdb_loadable_extension",
+          "yihudb_rocks_tests_loadable_extension",
+          "yihudb_program_tests_loadable_extension",
+          "dbclient",
+          "dbserver",
+          "duckdb_local_extension_repo",
+          "-j8"
+        ],
+        "result": {
+          "exit_code": 0,
+          "elapsed_seconds": 70.85073710000142
+        },
+        "native_log_sha256": "e78ba0899ba83b34147e666390b00cce7360a0203fbf6948bd44a38089bccfff"
+      },
+      "run": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_scan_source_statistics]",
+          "[rocks_scan_source_stats_metadata]",
+          "[rocks_scan_policy_sql]",
+          "[rocks_scan_compiled_sql]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0,
+        "reported_seconds": 2,
+        "log_sha256": "3759764a6268d40835942b8119140a9f7274f10df03405603666249c9db24153"
+      },
+      "binary_sha256": {
+        "duckdb.exe": "dc3f2b20870abd53136bcb87c30255c97aed32c8161fc0e82b134cd03f37b200",
+        "src/duckdb.dll": "32e7a1b51e69ae0b415f0ad026744307d2cddba380805419bd580f5595da7b06",
+        "extension/rocksdb/rocksdb.duckdb_extension": "8cd3595358d982a35a263b0714f85c6b828f652ce12b6ab635761862b5e8e8bc",
+        "test/extension/yihudb_rocks_tests.duckdb_extension": "c541d74a23dd42d0ebc2831a6722e3ed3498d3ecd1d0da65c64d5facd4f4c55c",
+        "test/extension/yihudb_program_tests.duckdb_extension": "91be67acac8ad417b958ab6f51aeb895da5dcd39af4ef66f71349676c38444a3",
+        "program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+        "program/dbserver/dbserver.exe": "579fb29ff15ddd51d7986ae7946115d30c278303df8d510357acc9f72afbf42a"
+      },
+      "dependencies": {
+        "src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.obj": {
+          "object_sha256": "77f43c4e263d565e34ed38097b834e1d4233bddfdf739580b46561dce100738f",
+          "deps_sha256": "2feba765bcc6ca4ee05b7fb6cd0e9c42fe9ffc047fc6f3566c1de0397fead57a",
+          "mtime_ns": 1796868125261991300
+        },
+        "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan.cpp.obj": {
+          "object_sha256": "58e0fa0bd2e4177395c3800523101d5e1c6eff418bec7b20b9dbe1669adec1b8",
+          "deps_sha256": "78623e09c069e45120d33eb31df97623824f6b40ab5ea9f53fe4efd370bccca9",
+          "mtime_ns": 1796867638306696000
+        }
+      },
+      "scope": "Eight targeted actual consumers after merge; scan.test adds default/CBO-setting SEMI/ANTI with real Base+DOUBLE Delta+bitmap and independent literal expected rows/aggregates. Not a full scoped-statistics service or full CBO acceptance claim. Prior 50-test binaries/SQL remain separately recorded; do not repeat or sum stages."
+    }
+  ]
+}

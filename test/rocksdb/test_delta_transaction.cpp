@@ -1,4 +1,5 @@
 #include "storage_test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../extension/rocksdb/storage/reclamation.hpp"
@@ -4077,7 +4078,8 @@ TEST_CASE("Original statistics keep metadata observation separate from corrupt d
 		REQUIRE(stats.delta_layout->chunks[0].encoded_bytes == 123);
 		REQUIRE_THROWS(view->Read(table, 1, 2, 0, 1, VALUE_ONLY));
 	} else {
-		REQUIRE_THROWS(view->GetStats(table, 1, options));
+		REQUIRE_THROWS_MATCHES(view->GetStats(table, 1, options), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("")));
 	}
 }
 
@@ -4125,4 +4127,58 @@ TEST_CASE("Original synopsis layout owns Native string bounds after snapshots re
 	REQUIRE(retained->ranges[1].values->has_null);
 	REQUIRE(retained->ranges[1].values->minimum->GetValue<string>() == string(100, 'a'));
 	REQUIRE(retained->ranges[1].values->maximum->GetValue<string>() == string(100, 'z'));
+}
+
+TEST_CASE("Original optional statistics distinguish capacity from invalid input and cancellation",
+          "[rocks_tablet_stats_capacity]") {
+	uint32_t mode = 0;
+	SECTION("first descriptor input does not fit") {
+	}
+	SECTION("first complete visible group input does not fit") {
+		mode = 1;
+	}
+	SECTION("working set does not fit") {
+		mode = 2;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("original-stats-capacity-" + std::to_string(mode)), 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto view = domain.CaptureSnapshot();
+	const auto simple = view->GetStats(table, 1);
+	const auto baseline = manager.GetUsedMemory();
+	StatsOptions limits;
+	if (mode == 0) {
+		limits.max_input_bytes = 1;
+	} else if (mode == 1) {
+		limits.max_input_bytes = simple.input_bytes;
+		limits.collect_visible_rows = true;
+	} else {
+		limits.max_workspace_bytes = 1;
+	}
+	REQUIRE_THROWS_MATCHES(view->GetStats(table, 1, limits), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	limits = StatsOptions {};
+	limits.max_groups = 0;
+	REQUIRE_THROWS_MATCHES(view->GetStats(table, 1, limits), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("limits")));
+	std::stop_source stop;
+	stop.request_stop();
+	limits = StatsOptions {};
+	limits.stop_token = stop.get_token();
+	REQUIRE_THROWS_MATCHES(view->GetStats(table, 1, limits), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE(view->GetStats(table, 1).row_count == 2);
 }

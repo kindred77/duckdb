@@ -72,4 +72,38 @@ SELECT count(*), sum(a.id+b.id), sum(a.d) FROM rocks.main.t a JOIN rocks.main.t 
 21.5
 
 statement ok
+SET debug_enable_cbo=false
+
+query IIR
+SELECT count(*), sum(a.id), sum(a.d) FROM rocks.main.t a SEMI JOIN range(3) r(i) ON a.id=r.i
+----
+2
+3
+21.5
+
+query IIR
+SELECT count(*), sum(a.id), sum(a.d) FROM rocks.main.t a ANTI JOIN range(3) r(i) ON a.id=r.i
+----
+1
+4
+NULL
+
+statement ok
+SET debug_enable_cbo=true
+
+query IIR
+SELECT count(*), sum(a.id), sum(a.d) FROM rocks.main.t a SEMI JOIN range(3) r(i) ON a.id=r.i
+----
+2
+3
+21.5
+
+query IIR
+SELECT count(*), sum(a.id), sum(a.d) FROM rocks.main.t a ANTI JOIN range(3) r(i) ON a.id=r.i
+----
+1
+4
+NULL
+
+statement ok
 DETACH rocks

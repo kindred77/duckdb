@@ -482,6 +482,11 @@ TabletStats StorageSnapshot::GetStats(
 		}
 	};
 	check();
+	auto capacity = [](bool condition, const char *message) {
+		if (!condition) {
+			throw OutOfMemoryException(message);
+		}
+	};
 	const auto table = Table(table_id);
 	Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), tablet) !=
 	            table.definition.tablets.end(),
@@ -527,19 +532,19 @@ TabletStats StorageSnapshot::GetStats(
 	};
 	auto reserve = [&](auto &values, idx_t needed) {
 		using Element = typename std::remove_reference_t<decltype(values)>::value_type;
-		Require(needed <= values.max_size(), "Stats layout record capacity");
+		capacity(needed <= values.max_size(), "Stats layout record capacity");
 		if (needed <= values.capacity()) {
 			return;
 		}
 		const auto previous = values.capacity();
 		const auto target = MaxValue(needed, previous <= values.max_size() / 2 ? previous * 2 : needed);
-		Require(target <= UINT64_MAX / sizeof(Element) / 2, "Stats layout byte capacity");
+		capacity(target <= UINT64_MAX / sizeof(Element) / 2, "Stats layout byte capacity");
 		grow(target * sizeof(Element) * 2);
 		values.reserve(target);
 		const auto actual = layout->pages.capacity() * sizeof(BaseScanPageLayout) +
 		                    layout->deltas.capacity() * sizeof(DeltaScanChunkLayout) +
 		                    layout->ranges.capacity() * sizeof(ScanSynopsisRange) + layout->payload;
-		Require(actual <= layout->charge->bytes() - fixed, "Stats layout allocator capacity");
+		capacity(actual <= layout->charge->bytes() - fixed, "Stats layout allocator capacity");
 		shrink(layout->charge->bytes() - fixed - actual);
 	};
 	const MetadataChanges empty;
@@ -600,11 +605,11 @@ TabletStats StorageSnapshot::GetStats(
 		    private_info ? Add(40, private_info->pages.size() * 20, UINT64_MAX) : groups->value().size();
 		const auto descriptor_input = Add(bounds.lower.size() + 8, descriptor_bytes, UINT64_MAX);
 		if (stats.group_count >= limits.max_groups || descriptor_input > limits.max_input_bytes - stats.input_bytes) {
-			Require(stats.group_count > 0, "Stats descriptor exceeds input budget");
+			capacity(stats.group_count > 0, "Stats descriptor exceeds input budget");
 			stats.has_more = true;
 			break;
 		}
-		Require(descriptor_bytes <= (UINT64_MAX - 65536) / 16, "Stats descriptor workspace capacity");
+		capacity(descriptor_bytes <= (UINT64_MAX - 65536) / 16, "Stats descriptor workspace capacity");
 		auto group_charge = ReserveCursor(workspace, 65536 + descriptor_bytes * 16);
 		const auto group =
 		    private_info ? *private_info : DecodeRowGroup(groups->value().ToStringView(), id, head.delta_page_rows);
@@ -616,7 +621,7 @@ TabletStats StorageSnapshot::GetStats(
 		bool incomplete = false;
 		auto input = [&](uint64_t bytes) {
 			if (bytes > limits.max_input_bytes - stats.input_bytes - group_input) {
-				Require(stats.group_count > 0, "Stats complete group exceeds input budget");
+				capacity(stats.group_count > 0, "Stats complete group exceeds input budget");
 				incomplete = true;
 				return false;
 			}
@@ -673,7 +678,7 @@ TabletStats StorageSnapshot::GetStats(
 		const auto range_start = layout ? layout->ranges.size() : 0;
 		const auto payload_start = layout ? layout->payload : 0;
 		if (!incomplete && limits.collect_base_layout) {
-			Require(group.pages.size() <= layout->pages.max_size() - page_start, "Stats Base page capacity");
+			capacity(group.pages.size() <= layout->pages.max_size() - page_start, "Stats Base page capacity");
 			reserve(layout->pages, page_start + group.pages.size());
 			for (const auto &page : group.pages) {
 				layout->pages.push_back({uint32_t(id), page.column_id, page.page_ordinal, page.first_row_ordinal,
