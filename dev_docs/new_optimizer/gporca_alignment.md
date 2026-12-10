@@ -119,6 +119,8 @@ Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证�
 
 #### A5.4：相关输入、CTE 与重扫/物化
 
+当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已将四类原始要求对应到实现和行为证据；合并后验证及旧抽象 enforcer 退出处置仍待完成，Task 6 未关闭。
+
 outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部统计、CTE 固定构造执行、选定人口统计、最终提取及内部原生搜索已有切片证据。
 [选定物理上下文](gporca_alignment_a5_4_cte_properties.md)现区分相同人口下的不同 producer 方案，并将经过验证的排序/源属性映射到 consumer。
 [顺序回推与重优化 Job](gporca_alignment_a5_4_cte_reoptimization.md)已验证 producer 重新优化、query 新上下文和实际依赖等待/恢复；

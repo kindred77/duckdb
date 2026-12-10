@@ -123,6 +123,8 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 ## Task 6 — A5.4：相关输入、CTE 与重扫/物化
 
+当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已将四类原始要求对应到实现和行为证据；合并后验证及旧抽象 enforcer 退出处置仍待完成，Task 6 未关闭。
+
 下列切片段落保留各次验收范围；当前状态以最新切片及本节待办边界为准，不将历史段落的剩余项机械重做。
 
 **Interfaces:** 消费 Task 2/3 的完整统计与 Task 5 的次序；同一请求键及 Memo 拥有 producer/consumer 身份，实际派生服务消费 current/baseline 输入。原生物化能力继续作为权威。
