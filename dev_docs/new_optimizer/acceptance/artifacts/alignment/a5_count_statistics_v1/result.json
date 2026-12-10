@@ -1,0 +1,374 @@
+{
+  "slice": "Task8 native aggregate statistics simplification and shared COUNT states",
+  "base_commit": "8e2c121fbf8",
+  "identity_counts": {
+    "source": 767,
+    "runtime": 8,
+    "reference": 26
+  },
+  "logs": {
+    "functional_red": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--env-passthrough",
+          "CBO_AGGREGATE_COST_AUDIT",
+          "[cbo_a58_count_statistics]"
+        ],
+        "before_cpu_c": 60.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 60.0
+      },
+      "raw_sha256": "645338409d5ccd678680373202d6878b818dfc9b936c1c91f99abf61a4dd941f",
+      "published_sha256": "645338409d5ccd678680373202d6878b818dfc9b936c1c91f99abf61a4dd941f",
+      "summary": [
+        "\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "adjacent_red": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--env-passthrough",
+          "CBO_AGGREGATE_COST_AUDIT",
+          "[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]"
+        ],
+        "before_cpu_c": 61.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 43.0
+      },
+      "raw_sha256": "0bcce52387b82c5bba9cb513482c2441fe7eed809ffcfc5343c0fcdcff119140",
+      "published_sha256": "644a72a0f43528d4953fc8d94b3e86e2087296a267413024a63b8eeeda8a3885",
+      "summary": [
+        "\u274c ran tests: 42 passed, 2 failed, 0 skipped in 12s"
+      ]
+    },
+    "adjacent": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--env-passthrough",
+          "CBO_AGGREGATE_COST_AUDIT",
+          "[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]"
+        ],
+        "before_cpu_c": 66.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 47.0
+      },
+      "raw_sha256": "508e1d6b9cbc1f0e5a6fa2bb907e0e35c8eaacf320b779ec39a3563bcc6b5941",
+      "published_sha256": "508e1d6b9cbc1f0e5a6fa2bb907e0e35c8eaacf320b779ec39a3563bcc6b5941",
+      "summary": [
+        "ran tests: 44 passed, 0 skipped in 11s"
+      ]
+    },
+    "build": {
+      "guard": {
+        "command": [
+          "cmake",
+          "--build",
+          "build/reldebug",
+          "--target",
+          "duckdb_tests_loadable_extension",
+          "test_loadable_extension",
+          "shell",
+          "loadable_extension_demo_loadable_extension",
+          "-j1"
+        ],
+        "before_cpu_c": 40.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 52.0
+      },
+      "raw_sha256": "1a7eed7947c00d3e4e862dd616b14c4e0795eb23ef306833e3c3897faf2bb255",
+      "published_sha256": "1a7eed7947c00d3e4e862dd616b14c4e0795eb23ef306833e3c3897faf2bb255",
+      "summary": []
+    },
+    "sql": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test"
+        ],
+        "before_cpu_c": 65.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 48.0
+      },
+      "raw_sha256": "5681355dec489e34f898f5ed3fe3f853b528dd57c6f6cc0d60ae93e0906a0cd2",
+      "published_sha256": "5681355dec489e34f898f5ed3fe3f853b528dd57c6f6cc0d60ae93e0906a0cd2",
+      "summary": [
+        "ran tests: 2 passed, 0 skipped in 2s"
+      ]
+    },
+    "native": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/sql/aggregate/aggregates/*.test,test/sql/aggregate/grouping_sets/*.test,test/sql/aggregate/aggregate_state_export/*.test,test/sql/function/list/aggregates/*.test,test/optimizer/common_aggregate_positional_consumers.test,test/optimizer/avg_rewrite_profitability.test"
+        ],
+        "before_cpu_c": 62.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 44.0
+      },
+      "raw_sha256": "6a3f618fae23482b41341131b98879d400cd6db3e0d105fdbae0d9a760b46d34",
+      "published_sha256": "6a3f618fae23482b41341131b98879d400cd6db3e0d105fdbae0d9a760b46d34",
+      "summary": [
+        "ran tests: 206 passed, 3 skipped in 59s"
+      ]
+    },
+    "full_cbo": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo]"
+        ],
+        "before_cpu_c": 63.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 42.0
+      },
+      "raw_sha256": "eca183733c2a9684793e0d8b5dbf7416bbb5acc1c2cc6241b5f177c69c657cb1",
+      "published_sha256": "eca183733c2a9684793e0d8b5dbf7416bbb5acc1c2cc6241b5f177c69c657cb1",
+      "summary": [
+        "ran tests: 654 passed, 0 skipped in 178s"
+      ]
+    },
+    "disabled": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/disable_optimizer.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test"
+        ],
+        "before_cpu_c": 58.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 58.0
+      },
+      "raw_sha256": "b6beaa0a9ae14a40c8bbdc8904c217aeb37e361bb71cb89f69bc848004a20b16",
+      "published_sha256": "b6beaa0a9ae14a40c8bbdc8904c217aeb37e361bb71cb89f69bc848004a20b16",
+      "summary": [
+        "ran tests: 2 passed, 0 skipped in 0s"
+      ]
+    },
+    "warnings": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/warnings_as_errors.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test"
+        ],
+        "before_cpu_c": 57.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 45.0
+      },
+      "raw_sha256": "f58f5c1a2cd6654813eac11ab342badfa5060ae2ddd6d5485bd9e482e893ab91",
+      "published_sha256": "f58f5c1a2cd6654813eac11ab342badfa5060ae2ddd6d5485bd9e482e893ab91",
+      "summary": [
+        "ran tests: 2 passed, 0 skipped in 2s"
+      ]
+    },
+    "serializer": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/verify_serializer.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test,test/optimizer/cbo/native_count_statistics.test"
+        ],
+        "before_cpu_c": 58.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 47.0
+      },
+      "raw_sha256": "6f7db75be1ae96364418e56a6b4d838972802a26523ad36d3f0e2123d2016ad4",
+      "published_sha256": "6f7db75be1ae96364418e56a6b4d838972802a26523ad36d3f0e2123d2016ad4",
+      "summary": [
+        "ran tests: 2 passed, 0 skipped in 1s"
+      ]
+    },
+    "order": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+          "test/optimizer/remove_redundant_order.test"
+        ],
+        "before_cpu_c": 59.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 59.0
+      },
+      "raw_sha256": "028267eb3c22e89927f71d5bf30935212ab3167e083d0d60305f9fd69cc01af6",
+      "published_sha256": "028267eb3c22e89927f71d5bf30935212ab3167e083d0d60305f9fd69cc01af6",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 1s"
+      ]
+    },
+    "profitability": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+          "test/optimizer/avg_rewrite_profitability.test"
+        ],
+        "before_cpu_c": 66.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 46.0
+      },
+      "raw_sha256": "6eadef1afff1771e318a0381619022fc082d36407f4142662fcb4929f47ea561",
+      "published_sha256": "b93638b85fcd55b57c8b4b0a2f25a5d3e63c78155952443089b9e2a14d1e8e22",
+      "summary": [
+        "\u274c ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "distinct": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+          "test/sql/aggregate/distinct/distinct_limit.test,test/sql/aggregate/distinct/distinct_on_nulls.test,test/sql/aggregate/distinct/distinct_on_order_by.test,test/sql/aggregate/distinct/distinct_planned_as_aggregate.test,test/sql/aggregate/distinct/grouped/combined_with_grouping.test,test/sql/aggregate/distinct/grouped/identical_inputs.test,test/sql/aggregate/distinct/grouped/issue_5070.test,test/sql/aggregate/distinct/grouped/multiple_grouping_sets.test,test/sql/aggregate/distinct/grouped/string_agg.test,test/sql/aggregate/distinct/issue19616.test,test/sql/aggregate/distinct/issue2656.test,test/sql/aggregate/distinct/issue8505.test,test/sql/aggregate/distinct/issue9241.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_join_order.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test,test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test,test/sql/aggregate/distinct/test_distinct.test,test/sql/aggregate/distinct/test_distinct_on.test,test/sql/aggregate/distinct/test_distinct_on_columns.test,test/sql/aggregate/distinct/test_distinct_order_by.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped_shared_input.test"
+        ],
+        "before_cpu_c": 62.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 44.0
+      },
+      "raw_sha256": "8cf2d57593b98dea3f71e614500d25fdbf2b858fa9a62bcbda504bb01286a4de",
+      "published_sha256": "ff7800d353f05cb1e0d54805674a8d0da894b54be712062978faed08cf3cea92",
+      "summary": [
+        "\u274c ran tests: 21 passed, 2 failed, 0 skipped in 8s"
+      ]
+    }
+  },
+  "validation": {
+    "identity_stable": true,
+    "phases": [
+      "sql",
+      "native",
+      "full_cbo",
+      "disabled",
+      "warnings",
+      "serializer"
+    ],
+    "original_gates": {
+      "order": {
+        "returncode": 0,
+        "identity_stable": true,
+        "interpretation": "Inspect actual failures; a nonzero gate remains open, later statements not proven."
+      },
+      "profitability": {
+        "returncode": 1,
+        "identity_stable": true,
+        "interpretation": "Inspect actual failures; a nonzero gate remains open, later statements not proven."
+      },
+      "distinct": {
+        "returncode": 1,
+        "identity_stable": true,
+        "interpretation": "Inspect actual failures; a nonzero gate remains open, later statements not proven."
+      }
+    }
+  },
+  "evidence": [
+    "Grouped native statistics + common elimination positive, actual pre-change CBO missing shared alternative RED.",
+    "Independent statistics_propagation rule uses real matched non-null facts, unknown ranges/cardinality and native callbacks; no duplicate COUNT semantics.",
+    "Native HasRemovedExpressions guards metadata-only alternatives; prior strict overflow no-candidate assertion unchanged.",
+    "Fixed current/baseline costs and minimum estimate, actual single native COUNTstar state, same fixed physical graph twice returns complete BIGINT(3),BIGINT(3).",
+    "Six native-positive semantic profiles, eight independent/frozen/global/zero policy cases, three atomic local-work stops with same-query-budget retry.",
+    "Public SQL includes NULL, AVG, DISTINCT, FILTER, empty results and PREPARE data/parameter rebinding."
+  ],
+  "limitations": [
+    "Complete Task8/A5/A6 remain open.",
+    "Native recursive expression-statistics checkpoint granularity remains an explicit follow-up; current three caps prove only their actual tested stop points.",
+    "Six additional profiles execute fixed logical choices with optimizer disabled for semantic checks; only main case claims fixed native graph/state proof.",
+    "Native preparation retains metadata-only callback handling with actual selected statistics; no synthetic population/range estimates.",
+    "Intrinsic VOLATILE aggregates, unused states and full functions/types/contexts remain original Task8 scope.",
+    "Original profitability/DISTINCT plan gates retained with actual return codes; later statements after failure are unproven.",
+    "No actual performance/resource/heldout calibration or forced winner."
+  ],
+  "log_normalization": "Trailing whitespace stripped; raw and published SHA256 recorded.",
+  "integration": "integration.json"
+}

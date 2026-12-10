@@ -8,6 +8,9 @@
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/expression_nullability.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -283,6 +286,75 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(common));
+
+	NativeRuleDefinition statistics;
+	statistics.name = "native_aggregate_statistics";
+	statistics.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	statistics.option = OptimizerType::STATISTICS_PROPAGATION;
+	statistics.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                        {MemoPattern::CreateAggregateInputPattern()});
+	statistics.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
+		auto &op = context.memo.GetOperatorSnapshot(expression).GetOperator();
+		if (op.HasVolatileExpressions() || op.HasLocalSideEffects()) {
+			return false;
+		}
+		for (auto &expr : op.expressions) {
+			if (expr->Cast<BoundAggregateExpression>().Function().GetCallbacks().HasStatisticsCallback()) {
+				return true;
+			}
+		}
+		return false;
+	};
+	statistics.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	statistics.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
+		if (!fragment) {
+			return;
+		}
+		auto checkpoint = [&]() {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw AggregateGenerationExhausted();
+			}
+		};
+		try {
+			auto &plan = fragment->GetPlan();
+			auto &input = *plan->children[0];
+			auto bindings = input.GetColumnBindings();
+			NotNullExpressionAnalyzer nonnull(context.optimizer.context, *plan);
+			StatisticsPropagator propagator(context.optimizer, plan);
+			bool changed = false;
+			for (auto &expr : plan->expressions) {
+				checkpoint();
+				column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+				for (idx_t i = 0; i < bindings.size(); i++) {
+					checkpoint();
+					auto stats = BaseStatistics::CreateUnknown(input.types[i]).ToUnique();
+					BoundColumnRefExpression column(input.types[i], bindings[i]);
+					if (nonnull.IsNotNull(input, column)) {
+						stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+					}
+					columns.emplace(bindings[i], std::move(stats));
+				}
+				auto before = expr->Copy();
+				propagator.PropagateExpressionStatistics(expr, std::move(columns));
+				changed |= !Expression::Equals(*before, *expr);
+			}
+			if (!changed || !propagator.HasRemovedExpressions()) {
+				return;
+			}
+			ValidateAggregateShape(*plan, context, checkpoint);
+			plan->ResolveOperatorTypes();
+			auto candidate = fragment->CreateCandidatePlan();
+			if (candidate) {
+				emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
+			}
+		} catch (const AggregateGenerationExhausted &) {
+		}
+	};
+	registry.RegisterRule(std::move(statistics));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

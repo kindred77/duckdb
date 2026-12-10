@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> 当前[AVG+SUM 成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)补齐实际候选/定价证据，完整 CBO 649/649、0 跳过；原冗余排序文件完整通过，AVG 盈利性与 DISTINCT 配置门仍开放。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
+> [COUNT 统计规范化/状态共享](gporca_alignment_a5_count_statistics.md)已验证，完整 CBO 654/654、0 跳过；递归统计回调预算/取消粒度待补针对性验证。原 AVG 盈利性和 DISTINCT 计划门继续开放；完整 Task 8/A6 未关闭。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -206,11 +206,13 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
-[AVG+SUM 实际成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)确认共享候选已进入真实定价并通过固定图执行，当前模型以 45.01953125 对 61.033203125 选择原始方案；未改系数或强选赢家。最新完整 CBO 649/649。盈利性计划断言继续开放，后续按 COUNT 统计准备及真实成本/资源校准推进。
+[COUNT 统计规范化/状态共享](gporca_alignment_a5_count_statistics.md)已复用原生回调接入独立统计传播规则；真实固定物理图确认单状态、重复执行和完整输出，44 定向/相邻与完整 CBO 654/654 通过。原生 metadata-only 回调结果不发布逻辑候选，旧溢出断言保持不变。下一步先补复杂表达式递归回调的预算/取消粒度门，再推进未使用状态清理及其余函数/类型/上下文；不以三个局部额度用例关闭全部预算路径。
 
-[原生公共聚合候选](gporca_alignment_a5_common_aggregate.md)已接入：父投影保留输出槽，原生状态合并与 WasChanged/无变化发布控制通过；最新完整 CBO 648/648。COUNT/COUNT(*) 统计相关准备、未使用状态清理、完整函数/类型/策略及 AVG 盈利性配置门继续开放。下段上下文切片 642 为其历史纪元。
+[AVG+SUM 实际成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)确认共享候选已进入真实定价并通过固定图执行，当前模型以 45.01953125 对 61.033203125 选择原始方案；未改系数或强选赢家。该成本审计纪元完整 CBO 649/649。盈利性计划断言继续开放，后续按 COUNT 统计准备及真实成本/资源校准推进。
 
-[选定聚合输入上下文](gporca_alignment_a5_aggregate_contexts.md)已验证：额外有界 Binding 复用原生函数/排序服务，真实非空证明、冻结策略、预算/取消及固定图执行通过；最新完整 CBO 642/642、0 跳过，原冗余排序文件整份通过。[准备入口](gporca_alignment_a5_distinct_entry.md)、[基础聚合候选](gporca_alignment_a5_aggregate_alternatives.md)及[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)按各自范围保留验收证据。
+[原生公共聚合候选](gporca_alignment_a5_common_aggregate.md)已接入：父投影保留输出槽，原生状态合并与 WasChanged/无变化发布控制通过；公共聚合切片纪元完整 CBO 648/648。非空 COUNT/COUNT(*) 规范化已有上述后续切片；递归回调预算/取消、其余统计准备、未使用状态清理、完整函数/类型/策略及 AVG 盈利性配置门继续开放。下段上下文切片 642 为其历史纪元。
+
+[选定聚合输入上下文](gporca_alignment_a5_aggregate_contexts.md)已验证：额外有界 Binding 复用原生函数/排序服务，真实非空证明、冻结策略、预算/取消及固定图执行通过；输入上下文切片纪元完整 CBO 642/642、0 跳过，原冗余排序文件整份通过。[准备入口](gporca_alignment_a5_distinct_entry.md)、[基础聚合候选](gporca_alignment_a5_aggregate_alternatives.md)及[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)按各自范围保留验收证据。
 
 原 DISTINCT 门仍 21 通过/2 个计划断言失败；完整函数/类型/策略、聚合状态共享与统计相关准备、其他上下文及以下入口范围仍开放，不据这些切片关闭全族、Task 8 或 A6。
 
