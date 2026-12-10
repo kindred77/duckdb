@@ -367,6 +367,28 @@ StorageRowGroupInfo StorageSnapshot::RowGroup(TableId table, TabletId tablet, Ro
 	}
 	return state->core->RowGroup(table, tablet, row_group);
 }
+PendingBaseStats StorageSnapshot::GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const {
+	Require(!state->overlay, "Pending Base statistics require a committed snapshot");
+	auto &core = *state->core;
+	core.RowGroup(table, tablet, row_group);
+	Reservation scratch(core.domain->manager, 0);
+	const auto bases = core.Bases({table, tablet, row_group}, scratch);
+	PendingBaseStats result;
+	for (const auto &entry : bases) {
+		if (!entry.pending) {
+			continue;
+		}
+		Require(entry.pending->commit_ms > 0, "Pending Base source is missing its commit time");
+		++result.source_count;
+		if (!result.oldest_commit_ms || entry.pending->commit_ms < result.oldest_commit_ms) {
+			result.oldest_commit_ms = entry.pending->commit_ms;
+		}
+		for (const auto &page : entry.pending->pages) {
+			result.bytes = Add(result.bytes, page.bytes, UINT64_MAX);
+		}
+	}
+	return result;
+}
 vector<RowGroupId> StorageSnapshot::RowGroups(TableId table, TabletId tablet) const {
 	const auto definition = Table(table).definition;
 	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
@@ -2322,7 +2344,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	};
 	try {
 		const auto status = domain.Write(*item.batch, [&] {
-			item.batch->PublishVersions(descriptor);
+			item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000);
 			item.consumed = true;
 			core.closed = true;
 			for (auto &entry : core.finished.bases) {

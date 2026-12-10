@@ -6,6 +6,17 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T4待落地提交时间持久化切片通过：复用原PreparedWriteBatch盖章，在Native准入后的原送写回调中取同一Env/SystemClock毫秒值，与COMMIT版本及来源/PK/Delta/bitmap/收据同一原子批发布；时间语义沿用提交版本的送写盖章点。旧来源保留时间，新追加仅给新来源盖章，GetPendingBaseStats按当前已提交来源返回原页字节数/来源数/min时间，私有及不存在范围拒绝。Prepare后推进时钟、追加不重置、旧快照/重开、落地后当前清零均验证；时钟0在Native送写前失败，不消费prepared/不进入UNKNOWN，低层API校正后可再提交。内部catalog20、YHP1v2在页目录后追加u64 BE commit_ms；已提交必须正值，旧19开库前拒绝保留，YHM1v5/Base2/原列页和键不变。见[证据](acceptance/storage_pending_commit_age_checkpoint.json)。实际头依赖host/扩展/program闭包及最终冻结存储领域294项通过、0跳过、76秒。自动worker仍未启用，下一步消费最老时间并接后台触发/取消关闭恢复；T5—T8与P0/P1继续。
+
+- 提交前fetch无新远端，最终源码SHA与冻结相符，时间/旧格式/预算/故障及全域结果按独立纪元保存。没有修改RG/ordinal或新建时间/事务/资源权威；不把本切片当30秒后台执行已验收。最老时间、后续worker与关闭恢复按T4继续，已登记资源边界不重做。
+
+- 当前格式20/时间盖章相邻67项通过、0跳过、17秒，含真实WAL故障/重开和全部rocksdb SQL。时钟0在送写前失败、prepared未消费/写尝试数不变/无UNKNOWN，校正后同prepared按新时间提交；旧目录19拒绝且保留。生产/测试已格式化并完成当前实际闭包，源码SHA已冻结，按前述论证现在执行一次全存储功能门，不并行构建或其他测试，不扩大到全DuckDB/CBO。
+
+- 提交时间首轮5项通过、0跳过、1秒：时钟在Prepare后推进，结果按送写时刻记录；后续追加不重置min，重开保留，落地清pending当前统计且旧快照保留。补时钟0在送写前失败不消耗prepared/不进入UNKNOWN且可校正时钟后按新时刻提交、私有/不存在范围拒绝、YHP1旧版本/0及溢出时间拒绝。GetPendingBaseStats复用原RowGroup/Bases先验证存在性，不能把不存在RG当零积压。
+- 本次内部源格式/强制提交盖章进入所有pending生产者/重开消费者，影响超过存储领域10%；最终验证预定先时间/格式/事务/原子WAL/发现/落地/维护/SQL相邻，稳定后冻结源码和二进制，执行一次cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*。旧72项/285项不同源码、格式且不覆盖新增提交时刻，不能冒充当前验收；新完整门只在稳定后一次，不因试跑失败或二进制更新机械重复，不跑全DuckDB/CBO/性能/Linux/sanitizer。
+
+- T4提交时间切片启动：现有Prepare批按原COMMIT/SCHEMA/MANIFEST盖章；待落地尚无可跨重开保留的提交时间。复用原AddStamp/Freeze/PublishVersions及送写前回调，为新pending来源增加提交毫秒时间；与版本/载荷/PK/Delta/bitmap同一原子批，不从Stage或Prepare计时，不以新提交重置旧来源。时间来自既有Native Env/SystemClock，测试用现有NativeDeltaOptions.env注入确定时钟，无新增SQL设置/计时权威。YHP1 pending引用更新为v2、catalog标记20，旧19在Native open前拒绝保留，不回填/双读。补committed-only PendingBaseStats按当前来源求bytes/count/min时间；自动worker仍待接线。先缺统计API编译RED，再真实publication/append/reopen/flush/损坏/失败控制。
+
 - 2026-12-11 T4有界维护选择/执行Native入口通过：StageBaseFlush新增按原CompactionOptions的groups/examined/input/after/through/stop选择重载，复用同表同tablet pending cursor及同一writer；默认只选sealed，显式提前落地包括active并封口。选择/写出共用原encoded scope输入、coverage/目录和reader+writer元数据workspace校验；仅容纳完整RG前缀时保留续扫位置，首个RG本身超限明确失败，续扫字段仅由该重载填充。一任务原子发布，独立任务不共文件，PK/RG/ordinal及Delta/bitmap保留。实际公共头/返回结构消费者与host/扩展/program闭包构建成功，最终相邻72项通过、0跳过、19秒；跨表/tablet、输入/examined/through、取消/旧准备拒绝、私有混写、旧快照和提前封口后RG4/ordinal0有控制。见[证据](acceptance/storage_base_flush_selection_checkpoint.json)。该入口尚未由自动定时/压力worker调用，T4最老已提交时间/后台生命周期/关闭恢复及T5—T8继续，P0/P1保持活跃。
 
 - 提交前fetch无新远端，最终源码/对象/二进制及完整原始构建/测试日志已归档。保留原work/private/native预算与65536行RG生产默认；不把接口验证当自动后台验收，不机械重跑整个领域。下一切片优先接最老已提交数据计时及后台执行/取消关闭，已登记资源边界不重开讨论。
@@ -241,6 +252,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [x] 复用持久pending目录增加恒定状态、受控Native snapshot生命周期的流式候选发现；候选不是当前发布/健康证明。已完成范围见[证据](acceptance/storage_pending_discovery_checkpoint.json)，后台消费者与以下任务仍未完成。
 
 - [x] 将发现接入同表同tablet有界选择与原维护执行，完整RG输入前缀、after/through/examined进度、sealed/显式提前封口及原原子发布验证；[证据](acceptance/storage_base_flush_selection_checkpoint.json)。自动触发/后台生命周期仍未完成。
+
+- [x] 新pending提交时间与原COMMIT版本同批盖章，保留旧来源时间并提供受原快照/元数据预算控制的min/bytes/count；重开及落地退役验证，见[证据](acceptance/storage_pending_commit_age_checkpoint.json)。最老时间的自动调度消费者仍未完成。
 
 - 文件：沿用 T1/T3 文件及现有维护生命周期/资源入口，不新增独立调度框架；测试落地、快照、取消与持久窗口。
 - [ ] RED：跨小事务聚合、低流量提前落地、落地前后 UPDATE/DELETE、重开无漏重。

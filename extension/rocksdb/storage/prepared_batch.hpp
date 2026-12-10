@@ -7,7 +7,7 @@ namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
 
-enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST };
+enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST, PENDING_COMMIT_MILLIS };
 
 // Native Iterate locates fields in the native encoding; only our fixed-width
 // application fields change. Tags, sequence header and native framing stay intact.
@@ -95,7 +95,7 @@ public:
 		        "Incomplete prepared publication stamps");
 		frozen = true;
 	}
-	void PublishVersions(const SnapshotDescriptor &descriptor) {
+	void PublishVersions(const SnapshotDescriptor &descriptor, uint64_t commit_ms = 0) {
 		Require(frozen, "Storage batch was not prepared");
 		for (const auto &stamp : stamps) {
 			uint64_t value;
@@ -108,6 +108,10 @@ public:
 				break;
 			case PublicationField::MANIFEST:
 				value = descriptor.manifest_version;
+				break;
+			case PublicationField::PENDING_COMMIT_MILLIS:
+				Require(commit_ms > 0 && commit_ms <= uint64_t(INT64_MAX), "Invalid pending Base publication time");
+				value = commit_ms;
 				break;
 			default:
 				throw InternalException("Unknown publication field");
@@ -198,6 +202,11 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 			continue;
 		}
 		count = Add(count, entry.second.size() + 1, limit);
+		for (const auto &base : entry.second) {
+			if (base.pending) {
+				count = Add(count, 1, limit);
+			}
+		}
 		if (core.finished.compactions.count(entry.first) || core.finished.base_replacements.count(entry.first)) {
 			count = Add(count, core.snapshot->Bases(entry.first, scratch).size(), limit);
 		}
@@ -380,6 +389,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		}
 		for (auto base : entry.second) {
 			base.commit_version = 0;
+			if (base.pending) {
+				base.pending->commit_ms = 0;
+			}
 			bases.push_back(std::move(base));
 		}
 		if (core.finished.compactions.count(entry.first) || core.finished.base_replacements.count(entry.first)) {
@@ -405,7 +417,11 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		    bytes);
 		idx_t offset = 10;
 		for (idx_t index = 0; index < bases.size(); ++index) {
-			offset += 5 + EncodeBaseSource(bases[index]).size() + 24;
+			const auto source_bytes = EncodeBaseSource(bases[index]).size();
+			if (bases[index].pending && bases[index].commit_version == 0) {
+				batch.AddStamp(false, offset + 5 + source_bytes - 8, PublicationField::PENDING_COMMIT_MILLIS);
+			}
+			offset += 5 + source_bytes + 24;
 			if (bases[index].commit_version == 0) {
 				batch.AddStamp(false, offset, PublicationField::COMMIT);
 			}

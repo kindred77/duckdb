@@ -8,12 +8,29 @@
 #include "duckdb/rocksdb/column_page_codec.hpp"
 
 #include <chrono>
+#include <atomic>
+#include "../../third_party/rocksdb/env/composite_env_wrapper.h"
+#include "rocksdb/system_clock.h"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
+class PendingCommitClock final : public rocksdb::SystemClockWrapper {
+public:
+	PendingCommitClock()
+	    : SystemClockWrapper(rocksdb::SystemClock::Default()),
+	      millis(rocksdb::SystemClock::Default()->NowMicros() / 1000) {
+	}
+	const char *Name() const override {
+		return "PendingCommitClock";
+	}
+	uint64_t NowMicros() override {
+		return millis.load() * 1000;
+	}
+	std::atomic<uint64_t> millis;
+};
 std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs, BufferManager &manager,
                                                                  const string &root, TableId table, TabletId tablet,
                                                                  std::span<const RowGroupId> groups,
@@ -39,6 +56,7 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 				const auto id = core->Allocate(false);
 				installed[group_id].push_back(id);
 				PendingBaseRef pending {1, table, id, info.schema_version};
+				pending.commit_ms = 1;
 				Reservation workspace(manager, 4ULL << 20);
 				StorageReadBatch data;
 				ReadData(source, nullptr, info, tablet, group, entry.scope.first_row, entry.scope.row_count,
@@ -86,6 +104,101 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 	return installed;
 }
 } // namespace
+
+TEST_CASE("Pending Base commit age is stamped at publication and retained across append and reopen",
+          "[rocks_pending_commit_age]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("pending-commit-age");
+	auto clock = std::make_shared<PendingCommitClock>();
+	NativeDeltaOptions native;
+	native.env = std::make_shared<rocksdb::CompositeEnvWrapper>(rocksdb::Env::Default(), clock);
+	const auto first_time = clock->millis.load() + 1234;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, StorageOptions {}, native);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			auto prepared = insert->PrepareCommit();
+			clock->millis = first_time;
+			REQUIRE(insert->Commit(*prepared).state == CommitState::COMMITTED);
+		}
+		const auto first = domain.CaptureSnapshot()->GetPendingBaseStats(table, 1, 1);
+		REQUIRE(first.source_count == 1);
+		REQUIRE(first.bytes > 0);
+		REQUIRE(first.oldest_commit_ms == first_time);
+		auto old = domain.CaptureSnapshot();
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{2, 20}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			clock->millis = first_time + 25000;
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		const auto next = domain.CaptureSnapshot()->GetPendingBaseStats(table, 1, 1);
+		REQUIRE(next.source_count == 2);
+		REQUIRE(next.bytes == first.bytes * 2);
+		REQUIRE(next.oldest_commit_ms == first_time);
+		REQUIRE(old->GetPendingBaseStats(table, 1, 1).source_count == 1);
+	}
+	{
+		StorageDomain domain(fs, manager, root, 1, StorageOptions {}, native);
+		auto old = domain.CaptureSnapshot();
+		REQUIRE(old->GetPendingBaseStats(table, 1, 1).oldest_commit_ms == first_time);
+		FlushBase(domain, table);
+		const auto flushed = domain.CaptureSnapshot()->GetPendingBaseStats(table, 1, 1);
+		REQUIRE(flushed.source_count == 0);
+		REQUIRE(flushed.bytes == 0);
+		REQUIRE(flushed.oldest_commit_ms == 0);
+		REQUIRE(old->GetPendingBaseStats(table, 1, 1).source_count == 2);
+	}
+}
+
+TEST_CASE("Invalid pending commit clock does not submit a prepared batch and permits a fresh publication",
+          "[rocks_pending_commit_clock]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto clock = std::make_shared<PendingCommitClock>();
+	NativeDeltaOptions native;
+	native.env = std::make_shared<rocksdb::CompositeEnvWrapper>(rocksdb::Env::Default(), clock);
+	StorageDomain domain(fs, manager, TestCreatePath("pending-commit-clock"), 1, StorageOptions {}, native);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk data;
+	Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+	insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+	insert->FinishStatement();
+	{
+		StorageSnapshot private_view(*insert);
+		REQUIRE_THROWS(private_view.GetPendingBaseStats(table, 1, 1));
+	}
+	auto prepared = insert->PrepareCommit();
+	const auto attempts = domain.Metrics().write_attempts;
+	const auto good_time = clock->millis.load() + 7;
+	clock->millis = 0;
+	REQUIRE_THROWS(insert->Commit(*prepared));
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	clock->millis = good_time;
+	REQUIRE(insert->Commit(*prepared).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	REQUIRE(view->GetPendingBaseStats(table, 1, 1).oldest_commit_ms == good_time);
+	REQUIRE_THROWS(view->GetPendingBaseStats(table, 1, 99));
+	REQUIRE_THROWS(view->GetPendingBaseStats(table, 99, 1));
+}
 
 TEST_CASE("Bounded Base flush resumes at complete input and examined boundaries",
           "[rocks_base_flush_selection_budget]") {
@@ -799,7 +912,7 @@ TEST_CASE("Private pending Base sources feed original overlays and publish with 
 		auto descriptor = transaction.snapshot->descriptor;
 		descriptor.commit_version = version;
 		++descriptor.manifest_version;
-		REQUIRE(domain->Write(batch, [&] { batch.PublishVersions(descriptor); }).ok());
+		REQUIRE(domain->Write(batch, [&] { batch.PublishVersions(descriptor, domain->env->NowMicros() / 1000); }).ok());
 		SnapshotCore committed(domain);
 		const auto entries = committed.Bases({table, 1, 1});
 		REQUIRE(entries.size() == 1);
@@ -1284,12 +1397,14 @@ TEST_CASE("Pending source directories reject unknown and malformed identities an
 	entry.commit_version = 1;
 	entry.columns = {1};
 	entry.pending = PendingBaseRef {1, 2, 4, 1, {{1, 0, 0, 81}}};
+	entry.pending->commit_ms = 1;
 	const auto encoded = EncodeManifest({entry});
 	const auto decoded = DecodeManifest(encoded);
 	REQUIRE(decoded.size() == 1);
 	REQUIRE(decoded[0].pending);
 	REQUIRE(decoded[0].Object() == 4);
 	REQUIRE(decoded[0].pending->pages[0].bytes == 81);
+	REQUIRE(decoded[0].pending->commit_ms == 1);
 	for (idx_t length = 0; length < encoded.size(); ++length) {
 		REQUIRE_THROWS(DecodeManifest(std::string_view(encoded.data(), length)));
 	}
@@ -1299,6 +1414,14 @@ TEST_CASE("Pending source directories reject unknown and malformed identities an
 	unknown = encoded;
 	unknown[5] = 4;
 	REQUIRE_THROWS(DecodeManifest(unknown));
+	unknown = encoded;
+	unknown[20] = 1;
+	REQUIRE_THROWS(DecodeManifest(unknown));
+	entry.pending->commit_ms = 0;
+	REQUIRE_THROWS(DecodeManifest(EncodeManifest({entry})));
+	entry.pending->commit_ms = UINT64_MAX;
+	REQUIRE_THROWS(EncodeManifest({entry}));
+	entry.pending->commit_ms = 1;
 	entry.pending->object_id = 0;
 	REQUIRE_THROWS(EncodeManifest({entry}));
 	entry.pending->object_id = 4;

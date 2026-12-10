@@ -275,6 +275,12 @@ struct BaseFlushStats {
 	bool has_more = false;
 };
 
+struct PendingBaseStats {
+	uint64_t source_count = 0;
+	uint64_t bytes = 0;
+	uint64_t oldest_commit_ms = 0;
+};
+
 struct PendingBaseCandidate {
 	TableId table_id;
 	TabletId tablet_id;
@@ -313,6 +319,7 @@ public:
 	GetStats(TableId table, TabletId tablet, const StatsOptions &options = {},
 	         const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;
 	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
+	PendingBaseStats GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const;
 	std::optional<AnalyzedStatistics> GetColumnStatistics(TableId table, TabletId tablet,
 	                                                      const ReadRequestOptions &options = {}) const;
 	vector<RowGroupId> RowGroups(TableId table, TabletId tablet) const;
