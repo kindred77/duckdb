@@ -1,0 +1,27 @@
+{
+  "feature_commit": "b1c5b106393",
+  "remote_commits": [
+    "cdaee3c58bf",
+    "f5efd22fc70",
+    "3f1c0cfedff"
+  ],
+  "merge_commit": "5bdd2fdf95b3f2b4009fe8a864b16b1a636d54e1",
+  "changed_paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_base_reference_retirement_checkpoint.json",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/主跟踪文档.md",
+    "extension/rocksdb/storage/dropped_table_reclamation.hpp",
+    "extension/rocksdb/storage/manifest_retirement.hpp",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/reclamation.hpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_domain_metadata.cpp"
+  ],
+  "build_yihudb_rocks_storage": false,
+  "rocks_sources_or_tests_in_build_ninja": false,
+  "source_runtime_reference_and_original_work_identity_unchanged": true,
+  "rebuild_or_retest_required": false,
+  "reason": "Only excluded Rocks storage headers/tests and storage documents changed. All 728 source/8 runtime/26 reference identities and original 43 user changes exactly match verified epoch. Unrun Rocks tests are not counted passing."
+}

@@ -31,3 +31,7 @@
 原 DISTINCT 门再次为 **21 通过、2 个计划断言失败、0 跳过**：`distinct_aggregate_rewrite.test:36` 的 CTE/direct fanout 与 `distinct_ungrouped_filter_plan.test:13` 的过滤/去重形态。基础候选存在性不代替真实成本/资源选择与校准；失败后的其余语句仍未全部运行，不把两文件计通过。配置和 23 文件范围一并发布于验收目录。
 
 上述证据没有关闭完整函数/类型/策略、聚合状态共享与统计相关准备、分组/相关形态或任意扩展回调。其他 Join、表输入、递归/共享状态、动作/扩展入口与全部规则审计继续归 Task 8；A6 仍须完整框架穷举/剪枝、产品/资源/并行/取消/重绑定/恢复及实际成本、资源与留出校准。本切片不声称完整 API、默认产品或性能门已完成。
+
+## 远程集成
+
+功能提交 `b1c5b106393` 首次 push 因远程前进而拒绝，随后正常合并 `3f1c0cfedff`，无冲突。远程十一条路径仅涉及 Rocks 共享 base 文件回收和存储文档；当前后端 OFF，ninja 未包含 Rocks 源码/测试。合并后 728/8/26 及原有用户工作保持身份完全一致，未机械重建/重跑，也不计未运行的 Rocks 测试通过。见[集成记录](acceptance/artifacts/alignment/a5_aggregate_contexts_v1/integration.json)。
