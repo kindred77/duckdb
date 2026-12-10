@@ -16,6 +16,9 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -26,6 +29,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 
 #include <map>
+#include <limits>
 #include <cstdlib>
 #include <cstdio>
 
@@ -35,6 +39,7 @@ using namespace duckdb::rocks_storage::test_support;
 
 namespace {
 unique_ptr<QueryResult> RunQuery(Connection &connection, const string &sql) {
+	INFO(sql);
 	auto result = connection.Query(sql);
 	result->Complete();
 	INFO((result->HasError() ? result->GetError() : string()));
@@ -1543,4 +1548,223 @@ TEST_CASE("Native rebind captures original storage filtering policy for each new
 			REQUIRE(RocksCounter(on, "rocks_scan.native.output_rows") == 2);
 		}
 	}
+}
+
+TEST_CASE("Original compiled scan predicate identity survives runtime hints and explicit absence",
+          "[rocks_scan_compiled_predicates]") {
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("1");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-compiled-predicates")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT, weight DOUBLE, label VARCHAR)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,i*10,i::DOUBLE,'v'||i FROM range(6000) t(i)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	const auto table = *storage.CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> automatic;
+	auto function = entry->GetScanFunction(*connection.context, automatic);
+	REQUIRE(function.pushdown_complex_filter);
+	auto compile = [&](ExpressionType operation, Value value, idx_t column = 0) {
+		LogicalGet get(TableIndex(42), BoundTableFunction(function), automatic->Copy(),
+		               {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::VARCHAR},
+		               {Identifier("id"), Identifier("value"), Identifier("weight"), Identifier("label")});
+		get.SetColumnIds({ColumnIndex(1), ColumnIndex(0), ColumnIndex(2), ColumnIndex(3)});
+		vector<unique_ptr<Expression>> filters;
+		filters.push_back(BoundComparisonExpression::Create(
+		    operation,
+		    make_uniq<BoundColumnRefExpression>(value.type(), ColumnBinding(TableIndex(42), ProjectionIndex(column))),
+		    make_uniq<BoundConstantExpression>(std::move(value))));
+		function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
+		REQUIRE(filters.size() == 1);
+		return get.bind_data->Copy();
+	};
+	auto selected = compile(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(59980));
+	auto changed = compile(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(59990));
+	auto absent = compile(ExpressionType::COMPARE_NOTEQUAL, Value::BIGINT(0));
+	REQUIRE(selected->Copy()->Equals(*selected));
+	REQUIRE_FALSE(selected->Equals(*changed));
+	REQUIRE_FALSE(absent->Equals(*automatic));
+	REQUIRE_FALSE(absent->Equals(*selected));
+	{
+		auto nan = compile(ExpressionType::COMPARE_EQUAL, Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()), 2);
+		REQUIRE(nan->Copy()->Equals(*nan));
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		const auto before = manager.GetUsedMemory();
+		auto text = compile(ExpressionType::COMPARE_EQUAL, Value(string(32768, 'q')), 3);
+		const auto retained = manager.GetUsedMemory();
+		REQUIRE(retained >= before + 32768);
+		auto copy = text->Copy();
+		REQUIRE(copy->Equals(*text));
+		REQUIRE(manager.GetUsedMemory() == retained);
+		text.reset();
+		REQUIRE(manager.GetUsedMemory() == retained);
+		copy.reset();
+		REQUIRE(manager.GetUsedMemory() == before);
+		connection.Interrupt();
+		REQUIRE_THROWS_MATCHES(compile(ExpressionType::COMPARE_EQUAL, Value::BIGINT(1)), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+		connection.context->ClearInterrupt();
+		REQUIRE(manager.GetUsedMemory() == before);
+	}
+	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
+	for (const bool explicit_absence : {false, true}) {
+		auto binding = explicit_absence ? absent->Copy() : selected->Copy();
+		TableFilterSet filters;
+		filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+		                                           ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(59980)));
+		if (!explicit_absence) {
+			filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+			                                           ExpressionType::COMPARE_NOTEQUAL, Value::BIGINT(0)));
+		}
+		TableFunctionInitInput initialize(binding.get(), vector<column_t> {1, 0}, vector<idx_t> {1}, &filters);
+		auto state = function.init_global(*connection.context, initialize);
+		TableFunctionInput input(binding.get(), nullptr, state.get());
+		DataChunk output;
+		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), {LogicalType::BIGINT});
+		vector<int64_t> ids;
+		do {
+			function.function(*connection.context, input, output);
+			for (auto id : output.data[0].Values<int64_t>()) {
+				ids.push_back(id.GetValue());
+			}
+		} while (output.size());
+		REQUIRE(ids == vector<int64_t> {5998, 5999});
+		OperatorMetrics observed;
+		TableFunctionGetMetricsInput measure(*connection.context, binding.get(), nullptr, state.get(), observed);
+		function.get_metrics(measure);
+		REQUIRE((RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.synopsis_gets") > 0) == !explicit_absence);
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") ==
+		        (explicit_absence ? 6000 : 2));
+		state.reset();
+		output.Destroy();
+		transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	}
+	TableFunctionInitInput missing(selected.get(), vector<column_t> {0}, vector<idx_t> {}, nullptr);
+	REQUIRE_THROWS_MATCHES(function.init_global(*connection.context, missing), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("native evaluator")));
+	ClientConfig::GetConfig(*connection.context).enable_profiler = false;
+	connection.Rollback();
+}
+
+TEST_CASE("Default and CBO SQL preserve captured complete-predicate absence and Native residuals",
+          "[rocks_scan_compiled_sql]") {
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("1");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-compiled-sql")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,i*10 FROM range(6000) t(i)");
+	Execute(connection, "SET enable_profiling='no_output'");
+	for (const bool cbo : {false, true}) {
+		Execute(connection, string("SET debug_enable_cbo=") + (cbo ? "true" : "false"));
+		auto result = RunQuery(connection, "SELECT id FROM rocks.main.t WHERE value>=59980 AND value%20=0 ORDER BY id");
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 5998);
+		const auto counters = RocksProfile(connection);
+		REQUIRE(RocksCounter(counters, "rocks_scan.total.synopsis_gets") == 0);
+		REQUIRE(RocksCounter(counters, "rocks_scan.total.predicate_rows") == 0);
+		REQUIRE(RocksCounter(counters, "rocks_scan.total.returned_rows") == 6000);
+		REQUIRE(RocksCounter(counters, "rocks_scan.native.output_rows") == 1);
+	}
+}
+
+TEST_CASE("Original scan binding owns its private read view through later commands and rollback",
+          "[rocks_scan_bound_view]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-bound-view")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
+	connection.BeginTransaction();
+	Execute(connection, "UPDATE rocks.main.t SET value=15 WHERE id=1");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=2");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (3,30)");
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	const auto table = *storage.CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> original;
+	auto function = entry->GetScanFunction(*connection.context, original);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto before_copy = manager.GetUsedMemory();
+	auto frozen = original->Copy();
+	REQUIRE(manager.GetUsedMemory() == before_copy);
+	LogicalGet get(TableIndex(47), BoundTableFunction(function), original->Copy(),
+	               {LogicalType::BIGINT, LogicalType::BIGINT}, {Identifier("id"), Identifier("value")});
+	get.SetColumnIds({ColumnIndex(0), ColumnIndex(1)});
+	vector<unique_ptr<Expression>> filters;
+	filters.push_back(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_NOTEQUAL,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(47), ProjectionIndex(0))),
+	    make_uniq<BoundConstantExpression>(Value::BIGINT(0))));
+	function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
+	auto compiled = get.bind_data->Copy();
+	REQUIRE(frozen->Equals(*original));
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	Execute(connection, "UPDATE rocks.main.t SET value=25 WHERE id=1");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=3");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (4,40)");
+	unique_ptr<FunctionData> latest;
+	entry->GetScanFunction(*connection.context, latest);
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	auto read = [&](FunctionData &binding) {
+		TableFunctionInitInput initialize(&binding, vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
+		auto state = function.init_global(*connection.context, initialize);
+		TableFunctionInput input(&binding, nullptr, state.get());
+		DataChunk output;
+		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+		                  {LogicalType::BIGINT, LogicalType::BIGINT});
+		std::map<int64_t, int64_t> rows;
+		do {
+			function.function(*connection.context, input, output);
+			for (idx_t i = 0; i < output.size(); ++i) {
+				rows.emplace(output.GetValue(0, i).GetValue<int64_t>(), output.GetValue(1, i).GetValue<int64_t>());
+			}
+		} while (output.size());
+		return rows;
+	};
+	const std::map<int64_t, int64_t> old_rows {{1, 15}, {3, 30}};
+	const std::map<int64_t, int64_t> new_rows {{1, 25}, {4, 40}};
+	REQUIRE(read(*frozen) == old_rows);
+	REQUIRE(read(*compiled) == old_rows);
+	REQUIRE_FALSE(frozen->Equals(*latest));
+	REQUIRE(read(*latest) == new_rows);
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+	REQUIRE(read(*frozen) == old_rows);
+	REQUIRE(read(*compiled) == old_rows);
+	REQUIRE(read(*latest) == new_rows);
+	auto committed = RunQuery(connection, "SELECT id,value FROM rocks.main.t ORDER BY id");
+	REQUIRE(committed->RowCount() == 2);
+	REQUIRE(committed->Collection().GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(committed->Collection().GetValue(0, 1).GetValue<int64_t>() == 2);
+	committed.reset();
+	Execute(connection, "DROP TABLE rocks.main.t");
+	catalog.Domain()->Reclaim();
+	REQUIRE(read(*frozen) == old_rows);
+	REQUIRE(read(*latest) == new_rows);
+	REQUIRE(read(*compiled) == old_rows);
 }
