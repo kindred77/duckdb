@@ -41,3 +41,7 @@ Memo 的 occurrence 检查、token 和等价合并限制均未修改，也没有
 2. 当前 `remove_redundant_order.test:29` 仍失败，CBO 选择的 COUNT/AVG 图保留子排序。AVG 等价候选已存在；其输入目前是 opaque Group，尚缺可匹配排序上下文及相应原生处理，不能据函数候选注册关闭该门。
 3. grouped AVG 共享 COUNT(*) 所需的原生非空性证明、其余函数/类型/策略、grouping/相关形态、聚合函数自身的 VOLATILE、全部顶层/表达式规则及旧接口退出，继续按完整矩阵迁移。opaque layout 不能伪造非空性或代表统计。
 4. Task 8 的其他 Join、表输入、递归/共享状态、动作/扩展和全部入口不缩减；Task 9–10 完整 A6 仍须框架穷举/剪枝、完整产品/配置、资源/并行/取消/重绑定/恢复及性能校准，最终全分支独立审查另行完成。
+
+## 远程集成
+
+功能提交 `d7ebaf0ff4e` 首次 push 因远程前进而拒绝；已正常合并 `b968f45b265`，无冲突。远程差异仅九个 Rocks 扫描/测试及存储文档文件；当前后端 OFF，ninja 不含对应源码。合并后 728/8/26 和原有用户工作保持身份完全一致，632 门仍绑定相同活跃代码与运行文件。未机械重建/重复测试，也未把未运行的 Rocks 测试计通过，见[集成记录](acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/integration.json)。

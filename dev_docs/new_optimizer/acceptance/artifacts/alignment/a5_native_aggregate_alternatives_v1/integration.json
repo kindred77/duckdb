@@ -1,0 +1,21 @@
+{
+  "feature_commit": "d7ebaf0ff4e68e0578179ec3f93ce2fddcd02651",
+  "remote_tip": "b968f45b26565767061a2fee12d973b1b5d9cf76",
+  "merge_commit": "7d86b9e4740e6031f19a90f858f41cddb5e878f0",
+  "remote_changed_paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_native_analyzed_consumer_checkpoint.json",
+    "dev_docs/yihudb_migration/decisions_and_open_items.md",
+    "dev_docs/yihudb_migration/storage_base_compaction.md",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/主跟踪文档.md",
+    "dev_docs/yihudb_migration/遗留待办.md",
+    "extension/rocksdb/execution/rocks_scan.cpp",
+    "test/rocksdb/test_catalog_scan.cpp"
+  ],
+  "active_backend_flag": "BUILD_YIHUDB_ROCKS_STORAGE:BOOL=OFF",
+  "cmake_cache_sha256": "6faea141295ac9e3161a46e99aecfd643607b7ef19711ba71f591cf415d2efa7",
+  "active_ninja_excludes_rocks_sources": true,
+  "verified_source_runtime_reference_and_original_preservation_identity_unchanged": true,
+  "validation_scope": "632 CBO pass/23 directed pass/config SQL gates retain exact active source/runtime identity. No rebuild or repeated test required for disabled backend/docs-only merge. Rocks analyzed-statistics test itself was not built/run in this configuration; not counted as passed."
+}
