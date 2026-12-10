@@ -14,7 +14,7 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 
 | 顺序/优先级 | 任务 | 依赖 | 可独立 review 的完成边界 |
 | --- | --- | --- | --- |
-| T0 / 当前收尾 | Native 已分析列统计消费 | 已提交 Analyze API | 接回已有统计 callback，SQL/物理列映射、快照缓存、owner、过期未知和默认/CBO 消费有证据；仅关闭此切片，SQL ANALYZE/完整 facts 归档仍开放 |
+| T0 / 当前切片完成 | Native 已分析列统计消费 | 已提交 Analyze API | 接回已有统计 callback，SQL/物理列映射、快照缓存、owner、过期未知和默认/CBO 消费有证据；仅关闭此切片，SQL ANALYZE/完整 facts 归档仍开放 |
 | T1 / P0 | 多 RG 定位与不可变文件基础 | 无 | writer/reader/目录支持多 RG，RG 身份与物理位置分离，准确校验范围/格式/容量，持久配置及引用可重开；不提前切所有写入 |
 | T2 / P0 | 多 RG 引用发布及安全回收 | T1 | 一个 RG 退役不删共享文件，映射切换/并发校验/快照 pin/DROP/回收证明一致，先持久文件再原子发布 |
 | T3 / P0 | 未落 Base 的已提交数据持久化 | T1、T2 | 批载荷及 PK/Delta/bitmap/事务状态共原子域，查询/lookup/DML/私有视图全消费，重开与 UNKNOWN 可恢复 |
@@ -30,10 +30,10 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 ### T0：遗留 Native 列统计接线
 
 - 文件：`extension/rocksdb/execution/rocks_scan.cpp`、`test/rocksdb/test_catalog_scan.cpp`，复用 `StorageSnapshot::GetColumnStatistics` 与 `BoundScanStatistics`。
-- [ ] 确认工作区 `[rocks_scan_analyzed_statistics]` 缺 callback 的真实 RED，保留运行身份。
-- [ ] 在冻结 scan view 内捕获原已发布统计，按 SQL column ID 映射物理列；Copy 共享不可变持有者，虚拟列/过期/无法可靠覆盖的多 tablet 返回未知。
-- [ ] 验证 NULL/NDV/数值和长字符串端点、更新后旧绑定稳定/新绑定未知、默认与 CBO 实际查询；保留错误/OOM，不能把损坏当未知。
-- [ ] 最终定向加原 Analyze、source stats、scan/DML/事务相邻；更新切片记录并提交 push。不能声称 Native 已消费 null fraction/平均宽度等未映射字段。
+- [x] 确认工作区 `[rocks_scan_analyzed_statistics]` 缺 callback 的真实 RED，保留运行身份。
+- [x] 在冻结 scan view 内捕获原已发布统计，按 SQL column ID 映射物理列；Copy 共享不可变持有者，虚拟列/过期/无法可靠覆盖的多 tablet 返回未知。
+- [x] 验证 NULL/NDV/数值和长字符串端点、更新后旧绑定稳定/新绑定未知、默认与 CBO 实际查询；保留错误/OOM，不能把损坏当未知。
+- [x] 定向及相邻验证完成，切片记录见[证据](acceptance/storage_native_analyzed_consumer_checkpoint.json)，随代码单独提交 push。不能声称 Native 已消费 null fraction/平均宽度等未映射字段。
 
 ### T1：多 RG 文件及配置
 

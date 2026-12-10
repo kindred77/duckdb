@@ -8,6 +8,8 @@
 #include "duckdb/common/windows.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/physical_operator.hpp"
@@ -93,6 +95,9 @@ struct BoundScanStatistics {
 	std::mutex lock;
 	bool captured = false;
 	std::optional<idx_t> visible_rows;
+	bool columns_captured = false;
+	std::optional<AnalyzedStatistics> columns;
+	vector<uint32_t> column_ids;
 };
 
 struct RocksScanBind final : public FunctionData {
@@ -576,6 +581,62 @@ unique_ptr<NodeStatistics> GetCardinality(ClientContext &context, const Function
 	}
 	// Complete metadata is an estimate for planning, never an aggregate answer.
 	return captured.visible_rows ? make_uniq<NodeStatistics>(*captured.visible_rows) : nullptr;
+}
+
+unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, const FunctionData *data, column_t column) {
+	if (!data || column >= COLUMN_IDENTIFIER_ROW_ID) {
+		return nullptr;
+	}
+	context.InterruptCheck();
+	const auto &binding = data->Cast<RocksScanBind>();
+	auto &captured = *binding.statistics;
+	std::lock_guard<std::mutex> guard(captured.lock);
+	if (!captured.columns_captured) {
+		const auto table = binding.view->Table(binding.entry->oid);
+		if (table.definition.tablets.size() == 1) {
+			const auto count = table.definition.columns.size();
+			if (count > ReadRequestOptions().max_workspace_bytes / sizeof(uint32_t)) {
+				throw OutOfMemoryException("Analyzed column mapping exceeds binding capacity");
+			}
+			captured.reservation.Resize(sizeof(captured) + 128 + count * sizeof(uint32_t));
+			captured.column_ids.resize(count);
+			for (idx_t i = 0; i < count; ++i) {
+				captured.column_ids[i] = table.definition.columns[i].column_id;
+			}
+			captured.columns = binding.view->GetColumnStatistics(binding.entry->oid, table.definition.tablets[0]);
+		}
+		context.InterruptCheck();
+		captured.columns_captured = true;
+	}
+	if (!captured.columns) {
+		return nullptr;
+	}
+	const auto &analyzed = *captured.columns;
+	for (idx_t i = 0; i < captured.column_ids.size(); ++i) {
+		if (captured.column_ids[i] != column + 1) {
+			continue;
+		}
+		const auto &source = analyzed.columns[i];
+		auto result =
+		    BaseStatistics::CreateUnknown(binding.entry->GetColumns().GetColumn(PhysicalIndex(column)).Type());
+		result.Set(source.null_count ? StatsInfo::CAN_HAVE_NULL_VALUES : StatsInfo::CANNOT_HAVE_NULL_VALUES);
+		result.Set(source.null_count < analyzed.row_count ? StatsInfo::CAN_HAVE_VALID_VALUES
+		                                                  : StatsInfo::CANNOT_HAVE_VALID_VALUES);
+		if (source.distinct_count) {
+			result.SetDistinctCount(*source.distinct_count);
+		}
+		if (source.bounds_complete && source.minimum && source.maximum) {
+			if (result.GetType().id() == LogicalTypeId::VARCHAR) {
+				StringStats::SetMin(result, string_t(StringValue::Get(*source.minimum)), StringStatsType::EXACT_STATS);
+				StringStats::SetMax(result, string_t(StringValue::Get(*source.maximum)), StringStatsType::EXACT_STATS);
+			} else {
+				NumericStats::SetMin(result, *source.minimum);
+				NumericStats::SetMax(result, *source.maximum);
+			}
+		}
+		return result.ToUnique();
+	}
+	return nullptr;
 }
 
 void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) noexcept {
@@ -1319,6 +1380,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	};
 	function.get_metrics = GetMetrics;
 	function.cardinality = GetCardinality;
+	function.statistics = GetColumnStatistics;
 	function.get_staged_scan = GetStagedScan;
 	function.get_staged_filter = GetStagedFilter;
 	function.get_scan_work = [](ClientContext &context, const LogicalGet &get, shared_ptr<TableFunctionInfo> &state) {
