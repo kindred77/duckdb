@@ -31,3 +31,7 @@
 ## 继续保留的范围
 
 完整函数/类型/策略、其余操作数/输入/消费者上下文、内在 VOLATILE 的其他 Window/相关/扩展形态及全部规则/族/入口仍开放。七个条件跳过和部分 instable 跳过不算已验证。原 AVG 盈利性和 DISTINCT 两个计划断言继续保留。完整 A6 的框架穷举/剪枝、默认与产品域、资源/并行/取消/重绑定/恢复、实际固定候选成本/资源/留出校准和最后整分支审计保持原范围。
+
+## 远程集成
+
+首次 push 遇到远程 pending insert 存储提交前进，已正常合并，无冲突。[集成核对](acceptance/artifacts/alignment/a5_intrinsic_volatile_aggregate_v1/integration.json)记录 18 个 Rocks/测试/存储文档路径；后端及 programs 关闭，Ninja 不包含 Rocks，两个变动 SQL 属 rocks_catalog 且要求 rocksdb，不改变 CBO 范围。合并前后 1006/10/26 身份及原有 43 份文件保留检查完全一致，沿用本纪元证据；未机械重建，亦不声称运行或修复独立存储并发门。
