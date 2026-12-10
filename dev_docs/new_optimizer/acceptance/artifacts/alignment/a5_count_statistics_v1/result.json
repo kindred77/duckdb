@@ -369,5 +369,6 @@
     "Original profitability/DISTINCT plan gates retained with actual return codes; later statements after failure are unproven.",
     "No actual performance/resource/heldout calibration or forced winner."
   ],
-  "log_normalization": "Trailing whitespace stripped; raw and published SHA256 recorded."
+  "log_normalization": "Trailing whitespace stripped; raw and published SHA256 recorded.",
+  "integration": "integration.json"
 }
