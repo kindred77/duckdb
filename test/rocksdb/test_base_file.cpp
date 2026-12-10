@@ -13,6 +13,32 @@
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 
+TEST_CASE("Base writer sizing includes active directories and final root metadata", "[rocks_base_size]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-size");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.compress_pages = false;
+	DataChunk data;
+	data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(data.data[0], 1).WriteValue(7);
+	BaseSegmentWriter writer(fs, manager, root, {1, 1, 1, 1, 1}, {{1, LogicalType::BIGINT}}, options);
+	REQUIRE(writer.SizeIfFinished() == 112);
+	writer.Append(data);
+	const auto first = writer.SizeIfFinished();
+	REQUIRE(first == 112 + BaseSegmentWriter::RowGroupMetadataBytes(1, 1) + 9);
+	writer.StartRowGroup(2, {{1, LogicalType::BIGINT}});
+	writer.Append(data);
+	const auto second = writer.SizeIfFinished();
+	REQUIRE(second == first + BaseSegmentWriter::RowGroupMetadataBytes(1, 1) + 9);
+	auto complete = writer.Finish();
+	REQUIRE(complete.Reference().file_size == second);
+	REQUIRE_THROWS(writer.SizeIfFinished());
+	REQUIRE_THROWS(BaseSegmentWriter::RowGroupMetadataBytes(UINT64_MAX, 1));
+}
+
 TEST_CASE("Base scope input footprints exclude other groups and projections without reading payloads",
           "[rocks_base_scope_input]") {
 	DuckDB db(nullptr);

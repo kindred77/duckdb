@@ -1727,14 +1727,14 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	retained.Resize(Add(planning, output_header, limit));
 }
 
-BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId source,
-                                  const CompactionOptions &limits) {
+BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id, TabletId tablet,
+                                  std::span<const RowGroupId> sources, const CompactionOptions &limits) {
 	transaction.CheckMutation();
 	Require(transaction.finished.Empty() && transaction.pending.Empty(), "Base flush cannot mix with other writes");
-	Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups == 1 && limits.rewrite_batch_rows > 0 &&
-	            limits.max_input_bytes > 0 && limits.max_write_batch_bytes > 0 && limits.max_workspace_bytes > 0 &&
-	            limits.max_write_batch_bytes <= uint64_t(INT64_MAX) &&
-	            limits.max_workspace_bytes <= uint64_t(INT64_MAX),
+	Require(limits.mode == CompactionMode::kAutomatic && !sources.empty() && sources.size() <= limits.max_groups &&
+	            limits.rewrite_batch_rows && limits.max_input_bytes && limits.max_write_batch_bytes &&
+	            limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            limits.max_write_batch_bytes <= uint64_t(INT64_MAX),
 	        "Invalid Base flush limits");
 	auto stop = [&] {
 		if (limits.stop_token.stop_requested()) {
@@ -1746,94 +1746,199 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 	auto &domain = *snapshot.domain;
 	const auto table = snapshot.Table(table_id);
 	const auto policy = snapshot.Head(table_id, tablet);
-	const auto original = snapshot.RowGroup(table_id, tablet, source);
-	const RowGroupCoordinate coordinate {table_id, tablet, source};
-	Reservation preflight(domain.manager, 0);
-	const auto bases = snapshot.Bases(coordinate, preflight);
-	BaseFlushStats stats;
-	stats.input_bytes = EncodeRowGroup(original).size();
-	Require(stats.input_bytes <= limits.max_input_bytes, "Base flush descriptor exceeds input budget");
-	for (const auto &base : bases) {
-		stats.pending_sources += base.pending.has_value();
-	}
-	if (stats.pending_sources == 0) {
-		return stats;
-	}
+	auto options = domain.BaseOptions(policy.page_max_bytes);
+	Require(options.max_metadata_bytes <=
+	            (limits.max_workspace_bytes - MinValue<uint64_t>(65536, limits.max_workspace_bytes)) / 2,
+	        "Base flush workspace cannot fit reader and writer metadata");
+	Require(sources.size() <= limits.max_workspace_bytes / 1024, "Base flush selection exceeds workspace");
+	Reservation selection(domain.manager, sources.size() * 128);
+	const auto batch_rows =
+	    MinValue<idx_t>(limits.rewrite_batch_rows, MinValue(options.page_rows, options.max_read_rows));
+	Require(batch_rows > 0, "Invalid Base flush batch size");
+	struct Plan {
+		StorageRowGroupInfo group;
+		idx_t upper_bytes;
+	};
+	vector<Plan> plans;
+	std::set<RowGroupId> seen;
 	vector<uint32_t> columns;
 	vector<BaseColumnSpec> specs;
 	for (const auto &column : table.definition.columns) {
 		columns.push_back(column.column_id);
 		specs.push_back({column.column_id, column.type});
 	}
-	CheckBaseCoverage(original, table.definition, columns, 0, original.row_count, bases);
-	for (const auto &base : bases) {
+	BaseFlushStats stats;
+	for (auto source : sources) {
 		stop();
-		vector<BaseColumnSpec> projection;
-		for (auto id : base.columns) {
-			projection.push_back({id, Column(table, id).type});
+		Require(seen.insert(source).second, "Duplicate Base flush RG");
+		auto original = snapshot.RowGroup(table_id, tablet, source);
+		stats.input_bytes = Add(stats.input_bytes, EncodeRowGroup(original).size(), limits.max_input_bytes);
+		Reservation scratch(domain.manager, 0);
+		const auto bases = snapshot.Bases({table_id, tablet, source}, scratch);
+		idx_t pending = 0;
+		for (const auto &base : bases) {
+			pending += base.pending.has_value();
 		}
-		StorageBaseReader reader(snapshot, tablet, base, std::move(projection),
-		                         domain.BaseOptions(policy.page_max_bytes));
-		stats.input_bytes = Add(stats.input_bytes, reader.EncodedScopeBytes(), limits.max_input_bytes);
-		for (auto id : base.columns) {
-			CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
-		}
-	}
-	transaction.compaction_options = limits;
-	transaction.Charge(Add(65536, EncodeRowGroup(original).size() * 16, limits.max_workspace_bytes));
-	auto options = domain.BaseOptions(policy.page_max_bytes);
-	const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
-	options.max_file_bytes = MinValue<idx_t>(options.max_file_bytes, files.l0_max_bytes);
-	options.max_file_bytes = MinValue(options.max_file_bytes, domain.options.max_private_base_bytes);
-	options.max_file_bytes = MinValue<idx_t>(options.max_file_bytes, limits.max_write_batch_bytes);
-	BaseSegmentWriter writer(domain.fs, domain.manager, domain.root,
-	                         {domain.catalog, table_id, domain.Allocate(false), table.schema_version, source},
-	                         std::move(specs), options);
-	idx_t next = 0;
-	for (const auto &page : original.pages) {
-		if (page.column_id != 0) {
+		if (!pending) {
 			continue;
 		}
-		Require(page.first_row_ordinal == next, "Base flush original pages are not contiguous");
-		for (idx_t offset = 0; offset < page.row_count;) {
+		CheckBaseCoverage(original, table.definition, columns, 0, original.row_count, bases);
+		for (const auto &base : bases) {
 			stop();
-			const auto length = MinValue<idx_t>(page.row_count - offset,
-			                                    MinValue<idx_t>(limits.rewrite_batch_rows, options.max_read_rows));
-			const auto fixed = Add(transaction.logical_bytes, options.max_metadata_bytes, limits.max_workspace_bytes);
-			const auto remaining = limits.max_workspace_bytes - fixed;
-			const auto work =
-			    ReadPageWorkspaceBound(table, original, page.first_row_ordinal, columns, false, length, 1, remaining);
-			Reservation workspace(domain.manager, work);
-			StorageReadBatch batch;
-			ReadData(snapshot, nullptr, table, tablet, original, page.first_row_ordinal + offset, length, columns,
-			         false, batch, workspace, true, std::nullopt, {}, false, false, nullptr, nullptr, true);
-			Require(batch.data.size() == length, "Base flush lost original row positions");
-			writer.Append(batch.data);
-			offset += length;
+			vector<BaseColumnSpec> projection;
+			for (auto id : base.columns) {
+				projection.push_back({id, Column(table, id).type});
+			}
+			StorageBaseReader reader(snapshot, tablet, base, std::move(projection),
+			                         domain.BaseOptions(policy.page_max_bytes));
+			stats.input_bytes = Add(stats.input_bytes, reader.EncodedScopeBytes(), limits.max_input_bytes);
+			for (auto id : base.columns) {
+				CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
+			}
 		}
-		next += page.row_count;
+		transaction.compaction_options = limits;
+		transaction.Charge(Add(1024, EncodeRowGroup(original).size() * 16, limits.max_workspace_bytes));
+		idx_t pages = 0, payload = 0;
+		for (const auto &page : original.pages) {
+			Require(page.row_count && page.page_bytes >= 64, "Invalid Base flush original page dimensions");
+			const auto full = page.row_count / batch_rows, remainder = page.row_count % batch_rows;
+			const auto parts = full + (remainder != 0);
+			const auto validity = full * ((batch_rows + 7) / 8) + (remainder + 7) / 8;
+			const auto extra = validity - (uint64_t(page.row_count) + 7) / 8;
+			const bool strings = table.definition.columns[page.column_id].type == LogicalType::VARCHAR;
+			payload = Add(payload, page.page_bytes - 64 + extra + (strings ? (parts - 1) * 4 : 0), UINT64_MAX);
+			pages = Add(pages, parts, UINT64_MAX);
+		}
+		stats.pending_sources += pending;
+		plans.push_back({std::move(original),
+		                 Add(payload, BaseSegmentWriter::RowGroupMetadataBytes(columns.size(), pages), UINT64_MAX)});
 	}
-	Require(next == original.row_count, "Base flush original pages do not cover the RG");
-	stop();
-	auto prepared = writer.Finish();
-	stats.rows = original.row_count;
-	stats.output_bytes = prepared.Reference().file_size;
-	transaction.private_base_bytes =
-	    Add(transaction.private_base_bytes, stats.output_bytes, domain.options.max_private_base_bytes);
-	BaseEntry output {prepared.Reference(), {source, original.row_count, 0}, 0, transaction.statement_ordinal, 0};
-	output.prepared = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
-	output.columns = columns;
-	std::sort(output.columns.begin(), output.columns.end());
-	transaction.Charge(Add(1024, output.columns.size() * 64, limits.max_workspace_bytes));
-	transaction.pending.bases[coordinate].push_back(std::move(output));
-	auto group = original;
-	group.sealed = true;
-	transaction.pending.compactions.emplace(coordinate, MetadataChanges::Compaction {std::move(group), false, true});
+	if (plans.empty()) {
+		return stats;
+	}
+	transaction.Charge(65536);
+	auto visit = [&](const StorageRowGroupInfo &group, auto consume) {
+		idx_t next = 0;
+		for (const auto &page : group.pages) {
+			if (page.column_id != 0) {
+				continue;
+			}
+			Require(page.first_row_ordinal == next, "Base flush original pages are not contiguous");
+			for (idx_t offset = 0; offset < page.row_count;) {
+				stop();
+				const auto length = MinValue<idx_t>(page.row_count - offset, batch_rows);
+				const auto fixed = Add(Add(transaction.logical_bytes, selection.bytes, limits.max_workspace_bytes),
+				                       options.max_metadata_bytes * 2, limits.max_workspace_bytes);
+				const auto work = ReadPageWorkspaceBound(table, group, page.first_row_ordinal, columns, false, length,
+				                                         1, limits.max_workspace_bytes - fixed);
+				Reservation workspace(domain.manager, work);
+				StorageReadBatch batch;
+				ReadData(snapshot, nullptr, table, tablet, group, page.first_row_ordinal + offset, length, columns,
+				         false, batch, workspace, true, std::nullopt, {}, false, false, nullptr, nullptr, true);
+				Require(batch.data.size() == length, "Base flush lost original row positions");
+				consume(batch.data);
+				offset += length;
+			}
+			next += page.row_count;
+		}
+		Require(next == group.row_count, "Base flush original pages do not cover the RG");
+	};
+	auto exact_increment = [&](const StorageRowGroupInfo &group) {
+		idx_t payload = 0, pages = 0;
+		visit(group, [&](const DataChunk &batch) {
+			stats.preview_rows += batch.size();
+			for (const auto &column : batch.data) {
+				auto encoded = EncodeColumnPage(column, 0, batch.size(), domain.manager.GetBufferAllocator(),
+				                                options.max_page_bytes, options.compress_pages);
+				payload = Add(payload, encoded.byte_count, UINT64_MAX);
+				++pages;
+			}
+		});
+		return Add(payload, BaseSegmentWriter::RowGroupMetadataBytes(columns.size(), pages), UINT64_MAX);
+	};
+	unique_ptr<BaseSegmentWriter> writer;
+	vector<const Plan *> active;
+	idx_t cap = 0;
+	uint64_t target_bytes = 0;
+	auto finish = [&] {
+		stop();
+		auto prepared = writer->Finish();
+		const auto bytes = prepared.Reference().file_size;
+		transaction.private_base_bytes =
+		    Add(transaction.private_base_bytes, bytes, domain.options.max_private_base_bytes);
+		stats.output_bytes = Add(stats.output_bytes, bytes, limits.max_write_batch_bytes);
+		auto owner = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
+		for (const auto plan : active) {
+			const auto source = plan->group.row_group_id;
+			transaction.Charge(Add(1024, columns.size() * 64, limits.max_workspace_bytes));
+			BaseEntry output {
+			    owner->Reference(), {source, plan->group.row_count, 0}, 0, transaction.statement_ordinal, 0};
+			output.prepared = owner;
+			output.columns = columns;
+			std::sort(output.columns.begin(), output.columns.end());
+			const RowGroupCoordinate coordinate {table_id, tablet, source};
+			transaction.pending.bases[coordinate].push_back(std::move(output));
+			auto group = plan->group;
+			group.sealed = true;
+			transaction.pending.compactions.emplace(coordinate,
+			                                        MetadataChanges::Compaction {std::move(group), false, true});
+			stats.rows = Add(stats.rows, plan->group.row_count, UINT64_MAX);
+			++stats.row_groups;
+		}
+		++stats.files;
+		writer.reset();
+		active.clear();
+	};
+	for (const auto &plan : plans) {
+		stop();
+		auto increment = plan.upper_bytes;
+		bool exact = false;
+		Require(!writer || writer->SizeIfFinished() <= cap, "Base flush output metadata exceeds file capacity");
+		if (writer && increment > cap - writer->SizeIfFinished()) {
+			increment = exact_increment(plan.group);
+			exact = true;
+			if (increment > cap - writer->SizeIfFinished()) {
+				finish();
+			}
+		}
+		if (!writer) {
+			const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
+			target_bytes = files.l0_target_bytes;
+			cap = MinValue<idx_t>(options.max_file_bytes, files.l0_max_bytes);
+			cap = MinValue(cap, domain.options.max_private_base_bytes - transaction.private_base_bytes);
+			cap = MinValue<idx_t>(cap, limits.max_write_batch_bytes - stats.output_bytes);
+			if (cap < 112 || increment > cap - 112) {
+				if (!exact) {
+					increment = exact_increment(plan.group);
+				}
+				Require(cap >= 112 && increment <= cap - 112,
+				        "Complete Base flush RG exceeds remaining output capacity");
+			}
+			auto file_options = options;
+			file_options.max_file_bytes = cap;
+			writer = make_uniq<BaseSegmentWriter>(domain.fs, domain.manager, domain.root,
+			                                      BaseFileLayout {domain.catalog, table_id, domain.Allocate(false),
+			                                                      table.schema_version, plan.group.row_group_id},
+			                                      specs, file_options);
+		} else {
+			writer->StartRowGroup(plan.group.row_group_id, specs);
+		}
+		visit(plan.group, [&](const DataChunk &batch) { writer->Append(batch); });
+		active.push_back(&plan);
+		if (writer->SizeIfFinished() >= target_bytes) {
+			finish();
+		}
+	}
+	if (writer) {
+		finish();
+	}
 	transaction.pending.tables.emplace(table_id, table);
 	transaction.TouchTablet(table_id, tablet);
 	auto &head = transaction.pending.tablet_heads.at({table_id, tablet});
-	if (head.active_group_id == source) {
-		head.active_group_id = 0;
+	for (const auto &plan : plans) {
+		if (head.active_group_id == plan.group.row_group_id) {
+			head.active_group_id = 0;
+		}
 	}
 	return stats;
 }

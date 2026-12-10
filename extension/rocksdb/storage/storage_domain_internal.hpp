@@ -1126,7 +1126,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
                        const ReadRequestOptions &options, ColumnLookupResult &result, Reservation &retained);
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
                                     const CompactionOptions &options);
-BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
+BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
+	                              std::span<const RowGroupId> row_groups,
                                   const CompactionOptions &options);
 
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,

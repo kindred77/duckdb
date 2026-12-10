@@ -2111,10 +2111,15 @@ CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tabl
 
 BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet, RowGroupId row_group,
                                                   const CompactionOptions &options) {
+	return StageBaseFlush(table, tablet, std::span<const RowGroupId>(&row_group, 1), options);
+}
+BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet,
+	                                              std::span<const RowGroupId> row_groups,
+	                                              const CompactionOptions &options) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	try {
-		return StageBaseFlushData(core, table, tablet, row_group, options);
+		return StageBaseFlushData(core, table, tablet, row_groups, options);
 	} catch (...) {
 		core.invalid = true;
 		throw;

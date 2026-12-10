@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 Base落地Native API已扩展同表同tablet的RG选择span，单RG接口委托相同实现。任务独占输出文件，多个完整RG可共享一个文件和prepared owner；target/hard cap含目录/root/footer，不能跨文件拆RG。新文件开始时读取当前节点默认与原表覆盖，现有writer保留其捕获配置；无额外配置缓存/锁/版本。原未压缩页几何用于安全放入上界，需要时同codec按块预览实际编码字节；原目录编码为唯一元数据尺寸来源，无整RG内存/临时文件spool。任务内所有引用/封口/来源退役仍由原事务一起发布，其他任务不追加本文件。原目录/page/行位置、PK/Delta/bitmap及旧快照语义保持；后台触发/生产攒批等继续，数值默认未改变。
+
 2026-12-11 原始Base落地Native API：StageBaseFlush作为原维护事务中的单RG操作，只复制Base层完整原页，不吸收Delta/bitmap或改PK；维护私有视图和stats仍消费原更新/删除。输出按原page set边界追加，manifest可以用整RG文件范围覆盖多个完整原页，逐原页验证目录/长度/新覆盖关系，不能覆盖半个原页或改变行位置。完整同步后按原提交批切换并退役pending范围，同时封口RG/清active槽；原并发fence、UNKNOWN、旧快照与回收证明保持。该标记是事务内状态，不新增持久格式版本；后台调度、多RG装文件及生产INSERT仍待完成。
 
 2026-12-11 待落地来源读取/维护格式切片：当前内部 catalog 标记 v19、RG manifest YHM1 v5。每项在原长度前增加 source kind（0 外置文件、1 待落地载荷）；外置引用编码保持，待落地描述 YHP1 v1 含 catalog/table/object/schema 及列 ID/物理列序/原 page ordinal/完整页字节目录。单项来源互斥，不把待落地数据伪装成 BaseFileRef，不占文件 pin/F 引用；原 RG/ordinal/发布顺序不变。PENDING_BASE namespace（10）沿原 catalog/table/tablet，再接 group/object/column；载荷复用原 64 字节列页封装和 Native 列页 codec，读持有原 Rocks snapshot，吸收/DROP 随同原提交批删除当前来源范围，旧快照由原 MVCC 保留历史值。BaseFiles 只返回实际外置文件。未知/旧内部目录拒绝且保持原文件；当前先接通真实读取/维护消费者，普通 INSERT 分流与后台聚合仍在实施，不能据此声称持久攒批已启用。
