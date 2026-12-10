@@ -167,6 +167,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 [Outer/MARK/SINGLE 外部统计](gporca_alignment_a5_4_outer_preserved_statistics.md)已接入其完整原生 Join 服务，40 组合验证深度、双侧空输入、NULL 扩展、输出类型及 CostContext 统计对；定向 4 项、相邻 207 项通过、0 跳过（计数重叠）。普通比较 Join 的十种类型现有统计服务，额外表达式/duplicate-elimination 特殊形态继续拒绝；原生保守估计不冒充精细参数选择率或新增 SQL 准入。Task 6 其余形态与生命周期边界继续审计。
 
+[CTE 外部线程中断](gporca_alignment_a5_4_cte_external_interrupt.md)已补三模式 × 线程 1/2 的等待中 producer 取消及同图恢复，共 12 次取消、12 次完整恢复；核对原生错误、实际活跃源、完整结果和最终 buffer 基线。新增一项及既有 CTE 联动 38 项通过、0 跳过，无生产修改或功能 RED；不宣称所有 I/O/阻塞事件或并发 Fetch/Close 已覆盖。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

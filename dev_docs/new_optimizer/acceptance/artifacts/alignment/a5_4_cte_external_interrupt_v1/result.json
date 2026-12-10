@@ -1,0 +1,116 @@
+{
+  "slice": "A5.4 external native interrupt during a cooperatively waiting CTE producer",
+  "base_commit": "546d46d2cff",
+  "production_changes": false,
+  "functional_red": false,
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 41.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 51.0,
+    "log_sha256": "0eb4031fddb56f763df133db82e5ae19c815f846f358125d2e2f0e050fb32ec6"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_external_interrupt]"
+    ],
+    "before_cpu_c": 49.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 38.0,
+    "log_sha256": "c82bdda326b7023180ea4502f6dea30c50ca0cfe8080563d1bd6821579c49b72"
+  },
+  "targeted_passed": 1,
+  "controls": {
+    "modes": [
+      "STREAMING_FANOUT",
+      "MATERIALIZED",
+      "HYBRID_FANOUT"
+    ],
+    "threads": [
+      1,
+      2
+    ],
+    "optional_budget": 0,
+    "count": 6,
+    "cycles_per_control": 2,
+    "cancelled_executions": 12,
+    "complete_recovery_executions": 12,
+    "callback_rows_before_interrupt": "3 * STANDARD_VECTOR_SIZE",
+    "callback_and_observer_failure_deadlines_seconds": 10
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_admission],[cbo_a54_cte_client],[cbo_a54_cte_empty_population],[cbo_a54_cte_extraction],[cbo_a54_cte_fixed],[cbo_a54_cte_independent_properties],[cbo_a54_cte_lifecycle],[cbo_a54_cte_parameters],[cbo_a54_cte_properties],[cbo_a54_cte_reoptimization],[cbo_a54_cte_runtime_memory],[cbo_a54_cte_search],[cbo_a54_cte_statistics],[cbo_a54_cte_unknown_statistics]"
+    ],
+    "before_cpu_c": 34.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 35.0,
+    "log_sha256": "bd5390b8d8ce66cf5d9e5bf01218f5f83154b2a6a75754bd69bcf3de1145dd6d"
+  },
+  "regression_selection": {
+    "tags": [
+      "cbo_a54_cte_admission",
+      "cbo_a54_cte_client",
+      "cbo_a54_cte_empty_population",
+      "cbo_a54_cte_extraction",
+      "cbo_a54_cte_fixed",
+      "cbo_a54_cte_independent_properties",
+      "cbo_a54_cte_lifecycle",
+      "cbo_a54_cte_parameters",
+      "cbo_a54_cte_properties",
+      "cbo_a54_cte_reoptimization",
+      "cbo_a54_cte_runtime_memory",
+      "cbo_a54_cte_search",
+      "cbo_a54_cte_statistics",
+      "cbo_a54_cte_unknown_statistics"
+    ],
+    "pattern": "[cbo_a54_cte_admission],[cbo_a54_cte_client],[cbo_a54_cte_empty_population],[cbo_a54_cte_extraction],[cbo_a54_cte_fixed],[cbo_a54_cte_independent_properties],[cbo_a54_cte_lifecycle],[cbo_a54_cte_parameters],[cbo_a54_cte_properties],[cbo_a54_cte_reoptimization],[cbo_a54_cte_runtime_memory],[cbo_a54_cte_search],[cbo_a54_cte_statistics],[cbo_a54_cte_unknown_statistics]",
+    "exclude": "new external interrupt target already ran once"
+  },
+  "regression_passed": 38,
+  "regression_skipped": 0,
+  "regression_seconds": 16,
+  "counts_overlap": false,
+  "distinct_tests": 39,
+  "source_runtime_reference_stable": true,
+  "identity_counts": {
+    "source": 165,
+    "runtime": 7,
+    "reference": 26
+  },
+  "original_work_files_preserved": 43,
+  "format_check": "Scoped scripts/format.py --check and git diff --check passed.",
+  "scope": "Real Connection.Interrupt from an external thread, live producer and native InterruptCheck; same fixed selected graph recovery and full result/owner baseline. No concurrent Fetch/Close or OS I/O / all BLOCKED-event coverage claim.",
+  "identity_preflight_correction": "Before running tests, scratch identity helper named nonexistent src/common/thread.cpp. Corrected to rg-discovered src/common/thread_util.cpp; no build/test repetition or production RED.",
+  "remaining": [
+    "Task6 criterion audit including actual correlated client entry and native materialization boundary",
+    "Task8 full family/rule/entry migration and obsolete interface exit",
+    "Task9-10 A6 full gates/calibration/review"
+  ]
+}

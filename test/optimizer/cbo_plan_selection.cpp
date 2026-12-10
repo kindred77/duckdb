@@ -2,6 +2,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
@@ -30,6 +31,7 @@
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 
 #include <algorithm>
+#include <chrono>
 
 using namespace duckdb;
 
@@ -2053,6 +2055,8 @@ struct CTELifecycleSource {
 		atomic<idx_t> emitted {0};
 		atomic<idx_t> memory_at_fault {0};
 		atomic<Fault> fault {Fault::NONE};
+		atomic<bool> wait_for_interrupt {false};
+		atomic<bool> waiting {false};
 	};
 	struct Info : TableFunctionInfo {
 		explicit Info(shared_ptr<Control> control_p) : control(std::move(control_p)) {
@@ -2076,6 +2080,7 @@ struct CTELifecycleSource {
 			control->initialized++;
 			control->emitted = 0;
 			control->memory_at_fault = 0;
+			control->waiting = false;
 		}
 		~State() override {
 			control->active--;
@@ -2096,6 +2101,18 @@ struct CTELifecycleSource {
 	static void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 		auto &state = input.global_state->Cast<State>();
 		if (state.offset >= 3 * STANDARD_VECTOR_SIZE) {
+			if (state.control->wait_for_interrupt) {
+				state.control->memory_at_fault = BufferManager::GetBufferManager(context).GetUsedMemory();
+				state.control->waiting = true;
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+				while (state.control->wait_for_interrupt) {
+					context.InterruptCheck();
+					if (std::chrono::steady_clock::now() >= deadline) {
+						throw InternalException("Timed out waiting for CTE lifecycle interrupt");
+					}
+					ThreadUtil::SleepMs(1);
+				}
+			}
 			auto fault = state.control->fault.load();
 			if (fault != Fault::NONE) {
 				state.control->memory_at_fault = BufferManager::GetBufferManager(context).GetUsedMemory();
@@ -2723,3 +2740,80 @@ TEST_CASE("CBO fixed CTE graphs release empty populations before and after a non
 	plan.prepared.reset();
 	CHECK(buffers.GetUsedMemory() == baseline);
 }
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("CBO fixed CTE modes recover after an external interrupt during a waiting producer",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_external_interrupt]") {
+	const auto mode =
+	    GENERATE(CTEExecutionMode::STREAMING_FANOUT, CTEExecutionMode::MATERIALIZED, CTEExecutionMode::HYBRID_FANOUT);
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(mode, threads);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	auto expected = CTELifecycleExpected(con, mode);
+	REQUIRE_NO_FAIL(*expected);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	auto plan = PrepareFixedCTEPlan(con, CTELifecycleQuery(mode), 0);
+	CHECK(control->initialized == 0);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(&data.physical_plan->Root() == plan.root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		CAPTURE(repeat);
+		control->waiting = false;
+		control->wait_for_interrupt = true;
+		atomic<bool> finished {false};
+		atomic<bool> interrupted_while_active {false};
+		thread interrupter([&]() {
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+			while (!finished && std::chrono::steady_clock::now() < deadline) {
+				if (control->waiting) {
+					interrupted_while_active = control->active == 1 && control->emitted == 3 * STANDARD_VECTOR_SIZE;
+					con.Interrupt();
+					return;
+				}
+				ThreadUtil::SleepMs(1);
+			}
+		});
+		unique_ptr<QueryResult> failed;
+		try {
+			failed = plan.prepared->Execute();
+		} catch (...) {
+			finished = true;
+			interrupter.join();
+			throw;
+		}
+		finished = true;
+		interrupter.join();
+		control->wait_for_interrupt = false;
+		REQUIRE(interrupted_while_active);
+		REQUIRE(failed);
+		REQUIRE(failed->HasError());
+		CHECK(failed->GetErrorObject().Type() == ExceptionType::INTERRUPT);
+		failed.reset();
+		CHECK(control->emitted == 3 * STANDARD_VECTOR_SIZE);
+		CHECK(control->active == 0);
+		if (mode != CTEExecutionMode::STREAMING_FANOUT) {
+			CHECK(control->memory_at_fault > baseline);
+		}
+		{
+			auto recovered = plan.prepared->Execute();
+			CheckCTELifecycleResult(*recovered, *expected, *plan.root, mode);
+		}
+		CHECK(control->emitted == CTELifecycleSource::ROWS);
+		CHECK(control->active == 0);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 4);
+	CHECK(control->initialized == 4);
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedMemory() == baseline);
+}
+#endif
