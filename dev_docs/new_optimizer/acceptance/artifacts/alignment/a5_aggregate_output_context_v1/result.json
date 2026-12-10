@@ -442,5 +442,6 @@
     "OriginalAVGprofitability andDISTINCTtwo planassertions retained; no forcedwinner/mockcost or changed assertions.",
     "A6 actualfixedcandidate performance/resources/heldout calibration and finalwholebranch review remain."
   ],
-  "log_normalization": "Trailing whitespace stripped; raw/published SHA256 retained."
+  "log_normalization": "Trailing whitespace stripped; raw/published SHA256 retained.",
+  "integration": "integration.json"
 }
