@@ -6,6 +6,16 @@
 
 ### 当前实施记录
 
+- P0共享写绑定顺序修复相邻56项通过、0跳过、12秒；原确定性并发用例现包括合法CTE/UPDATE/预备执行/DELETE/INSERT SELECT/scalar subquery/冲突MERGE/DDL/取消全部通过，Native两种失效策略和规划不执行控制通过。旧读视图/frozen work/staged/事务与全部存储SQL同批通过。见[证据](acceptance/storage_shared_write_admission_checkpoint.json)。已审查远端69f751c92bf/d470679b443为volatile aggregate occurrence/alias绑定修复，无规范或存储冲突；先提交有界已验证切片，再正常合入、实际闭包构建后执行已预定285项领域最终门，不在合入前重复全清单。
+
+- 精简后并发身份组合4通过/1失败：并发原用例含全部新增合法section已通过（CTE已改无RETURNING），唯一失败是新增生命周期fixture假设Native默认BinderError不使事务失效。现有Native STANDARD_POLICY明确所有错误使事务失效，诊断实际Current transaction is aborted，不能改生产语义迎合夹具。拆成原默认失效/ROLLBACK控制与显式原生SYNTACTIC_ERRORS_DO_NOT_INVALIDATE控制，后者验证adapter未提前Begin/Rollback；生产代码保持。
+
+- 本P0修复最终验证预定：先运行原rocks_dml_identity与新增rocks_dml_admission，确认原有UPDATE11/12与其他真实RED转GREEN，新增绑定失败/PREPARE/EXPLAIN不改数据且释放租约、Native只读AST控制通过。随后相邻原transaction/snapshot/prepare、pending三路、frozen bound/work/staged source/identity、catalog lifetime/readonly和全部rocksdb SQL。该pre-bind注册和原写lease生命周期改变所有SQL写入及预备执行，影响存储领域超过10%，初始仅4项或上轮旧源码283通过/1失败不能证明当前边界正确；相邻稳定后冻结当前源码/二进制，执行一次原领域cpp:yihudb_rocks_tests:*与test/sql/rocksdb/*（预计新增用例后285项），消除仍开放的并发UPDATE并检查其他消费者。不跑全DuckDB/CBO/性能/Linux/sanitizers，失败先定向处理，不因二进制变化或失败机械重跑全清单。
+
+- 原并发扩展用例运行RED：普通/预备UPDATE、DELETE及INSERT SELECT/scalar subquery均观察旧值；CTE首份夹具误用后端原不支持的RETURNING，不能算CTE行为RED。首次接入后其余全部section通过，组合3通过/1失败仅剩该夹具。修正CTE为原支持的无RETURNING计数输出，不增加RETURNING能力。代码复核发现Native BindNode已明确DML CTE只能在顶层，现直接复用QueryNode.cte_map及既有语句wrapper；撤销本轮临时Native iterator扩展（精确恢复HEAD，未提交），不为该修复扩展原生AST API或对普通SELECT全树再遍历。COPY FROM沿同写入口，绑定失败/EXPLAIN/PREPARE不启动后端语句。
+
+- P0共享写语句冻结顺序修复启动：已复现第二条UPDATE在BuildPipelines取得原写lease之前绑定旧ReadView，等待后仍按10计算得到11。检索原生PlannerExtension.pre_bind、ParsedExpressionIterator、RocksStatementState及AcquireWrite；拟在原pre-bind入口对写目标取得同一既有lease，再冻结catalog/scan事实，执行时才BeginStatement，绑定失败只释放permit。复用原AST遍历并补可选QueryNode回调以覆盖DML CTE，不解析SQL文本、不运行时换源、不新建版本/锁/资源权威；PREPARE/EXECUTE、INSERT SELECT、DELETE、scalar subquery及原cancel/nested/shared-reader需要相邻控制。先扩展原确定性gate用例观察RED，再改生产代码。
+
 - 生产INSERT切片6f201c0c611正常合入远端至93f342e46db后，实际host/扩展/program闭包构建成功；生产小/大批及压力、原事务、冻结扫描work/bound view/staged source/identity/filter、共享读视图和SQL scan/transactions/dml/upsert独立集成36项通过、0跳过、8秒，不与前284领域结果相加。证据补入同一checkpoint；既有并发UPDATE仍P0开放，下一切片处理。首次stage命令因PowerShell输入未设UTF8导致中文pathspec失败，未提交/合并；随后外层仍调用的一次no-work构建不当集成证据，已改为UTF8及Python成功路径内串行commit/merge/build；本记录仅认merged_build_01与merged_integration_01。
 
 - 2026-12-11 T3 生产 INSERT 分流已接通：同语句同 tablet 原列页累计不足128 MiB在原Rocks原子域持久pending，达到阈值复用T4完整RG/多RG文件生成；超过原private256 MiB暂存容量前有界生成私有文件，单个原批自身达到128 MiB沿原writer直接生成新RG并封口。RG/ordinal/PK/Delta/bitmap不变，来源替换与退役同批发布，失败无前缀提交；普通metadata16 MiB及组合private256 MiB未扩大。定向19项通过，最终存储领域284项为283通过/1失败/0跳过、74秒；唯一失败为旧producer基线已复现的共享事务并发UPDATE11而非12，保持P0活跃，不能宣称全绿。见[证据](acceptance/storage_pending_insert_checkpoint.json)。下一切片先修原写gate准入与冻结规划视图顺序；后台触发/背压、维护预算与新RG默认等T4—T8继续，P0/P1未完成。以下“未启动生产INSERT”仅为历史前置阶段。

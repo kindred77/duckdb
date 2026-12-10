@@ -62,6 +62,22 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 		update = true;
 		merge = true;
 	}
+	bool prepared = false, cte = false, removing = false, insert_select = false, subquery = false;
+	SECTION("prepared updates capture input after admission") {
+		update = prepared = true;
+	}
+	SECTION("data modifying CTE captures input after admission") {
+		update = cte = true;
+	}
+	SECTION("delete predicates capture input after admission") {
+		update = removing = true;
+	}
+	SECTION("insert select captures input after admission") {
+		update = insert_select = true;
+	}
+	SECTION("scalar subqueries capture input after admission") {
+		update = subquery = true;
+	}
 	bool cancel = false;
 	bool ddl = false;
 	SECTION("waiter cancellation releases admission") {
@@ -88,11 +104,16 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 	                "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"))
 	            .empty());
 	REQUIRE(execute(first, "ATTACH " +
-	                           SQLString::ToString(TestCreatePath(merge    ? "rocks-shared-merge"
-	                                                              : update ? "rocks-shared-updates"
-	                                                              : cancel ? "rocks-shared-cancel"
-	                                                              : ddl    ? "rocks-shared-ddl"
-	                                                                       : "rocks-shared-writes")) +
+	                           SQLString::ToString(TestCreatePath(prepared        ? "rocks-shared-prepared"
+	                                                              : cte           ? "rocks-shared-cte"
+	                                                              : removing      ? "rocks-shared-delete"
+	                                                              : insert_select ? "rocks-shared-insert-select"
+	                                                              : subquery      ? "rocks-shared-subquery"
+	                                                              : merge         ? "rocks-shared-merge"
+	                                                              : update        ? "rocks-shared-updates"
+	                                                              : cancel        ? "rocks-shared-cancel"
+	                                                              : ddl           ? "rocks-shared-ddl"
+	                                                                              : "rocks-shared-writes")) +
 	                           " AS rocks (TYPE rocksdb)")
 	            .empty());
 	REQUIRE(execute(first, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, n BIGINT)").empty());
@@ -123,6 +144,9 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 	    [&] { Catalog::GetSystemCatalog(*first.context).CreateFunction(*first.context, info); });
 	REQUIRE(execute(first, "BEGIN").empty());
 	auto second = Connection::CreateInTransaction(*first.context);
+	if (prepared) {
+		REQUIRE(execute(second, "PREPARE shared_update AS UPDATE rocks.main.t SET n=n+1").empty());
+	}
 	if (cancel) {
 		REQUIRE(execute(second, "SET max_execution_time=50").empty());
 	}
@@ -138,7 +162,12 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 		entered = gate->changed.wait_for(guard, std::chrono::seconds(3), [&] { return gate->entered; });
 	}
 	auto other = std::async(std::launch::async, [&] {
-		return execute(second, merge    ? "INSERT INTO rocks.main.t VALUES (1,0) ON CONFLICT(id) DO UPDATE SET n=t.n+1"
+		return execute(second, prepared        ? "EXECUTE shared_update"
+		                       : cte           ? "WITH changed AS (UPDATE rocks.main.t SET n=n+1) SELECT * FROM changed"
+		                       : removing      ? "DELETE FROM rocks.main.t WHERE n=11"
+		                       : insert_select ? "INSERT INTO rocks.main.t SELECT 2,n+1 FROM rocks.main.t"
+		                       : subquery      ? "UPDATE rocks.main.t SET n=(SELECT max(n) FROM rocks.main.t)+1"
+		                       : merge  ? "INSERT INTO rocks.main.t VALUES (1,0) ON CONFLICT(id) DO UPDATE SET n=t.n+1"
 		                       : update ? "UPDATE rocks.main.t SET n=n+1"
 		                       : ddl    ? "CREATE TABLE rocks.main.other(id BIGINT PRIMARY KEY)"
 		                                : "INSERT INTO rocks.main.t VALUES (2,20)");
@@ -167,12 +196,89 @@ TEST_CASE("Rocks inherited connections serialize overlapping write statements", 
 	REQUIRE(waiter_status == std::future_status::timeout);
 	REQUIRE(first_error.empty());
 	REQUIRE(second_error.empty());
-	auto result = first.Query("SELECT count(*), sum(n) FROM rocks.main.t");
+	auto result = first.Query("SELECT count(*), coalesce(sum(n),0) FROM rocks.main.t");
 	result->Complete();
 	REQUIRE_FALSE(result->HasError());
-	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == (update || ddl ? 1 : 2));
-	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == (update ? 12 : ddl ? 10 : 30));
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == (removing        ? 0
+	                                                                    : insert_select ? 2
+	                                                                    : update || ddl ? 1
+	                                                                                    : 2));
+	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == (removing        ? 0
+	                                                                    : insert_select ? 23
+	                                                                    : update        ? 12
+	                                                                    : ddl           ? 10
+	                                                                                    : 30));
 	REQUIRE(execute(first, "ROLLBACK").empty());
+}
+
+TEST_CASE("Rocks planning admission releases without starting a storage statement", "[rocks_dml_admission]") {
+	bool strict = false;
+	SECTION("native syntactic-error recovery preserves the storage transaction") {
+	}
+	SECTION("native default invalidation still requires rollback") {
+		strict = true;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB database(nullptr, &config);
+	Connection first(database);
+	auto execute = [](Connection &connection, const string &sql) {
+		auto result = connection.Query(sql);
+		result->Complete();
+		return result->HasError() ? result->GetError() : string();
+	};
+	REQUIRE(execute(first,
+	                "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"))
+	            .empty());
+	REQUIRE(execute(first, "ATTACH " +
+	                           SQLString::ToString(TestCreatePath(strict ? "rocks-planning-admission-strict"
+	                                                                     : "rocks-planning-admission")) +
+	                           " AS rocks (TYPE rocksdb)")
+	            .empty());
+	REQUIRE(execute(first, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, n BIGINT)").empty());
+	if (!strict) {
+		REQUIRE(
+		    execute(first, "SET default_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'").empty());
+	}
+	REQUIRE(execute(first, "BEGIN").empty());
+	REQUIRE(execute(first, "INSERT INTO rocks.main.t VALUES (1,10)").empty());
+	REQUIRE_FALSE(execute(first, "UPDATE rocks.main.t SET unknown_column=1").empty());
+	if (strict) {
+		const auto read_error = execute(first, "SELECT * FROM rocks.main.t");
+		REQUIRE(read_error.find("aborted") != string::npos);
+		REQUIRE(execute(first, "ROLLBACK").empty());
+		auto result = first.Query("SELECT count(*) FROM rocks.main.t");
+		result->Complete();
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+		REQUIRE(execute(first, "INSERT INTO rocks.main.t VALUES (2,20)").empty());
+		return;
+	}
+	const auto prepared_error = execute(first, "PREPARE planned_write AS UPDATE rocks.main.t SET n=n+1");
+	INFO(prepared_error);
+	REQUIRE(prepared_error.empty());
+	REQUIRE(execute(first, "EXPLAIN UPDATE rocks.main.t SET n=n+1").empty());
+	auto second = Connection::CreateInTransaction(*first.context);
+	REQUIRE(execute(second, "SET max_execution_time=1000").empty());
+	REQUIRE(execute(second, "UPDATE rocks.main.t SET n=n+1").empty());
+	REQUIRE(execute(first, "EXECUTE planned_write").empty());
+	auto result = first.Query("SELECT n FROM rocks.main.t");
+	result->Complete();
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 12);
+	REQUIRE(execute(first, "ROLLBACK").empty());
+	result = first.Query("SELECT count(*) FROM rocks.main.t");
+	result->Complete();
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	REQUIRE(execute(first, "CREATE TABLE native_t AS SELECT 42 AS n").empty());
+	REQUIRE(execute(first, "WITH x AS (SELECT n FROM native_t) SELECT * FROM x UNION ALL SELECT (SELECT 7)").empty());
+	REQUIRE(
+	    execute(first, "WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x WHERE n<3) SELECT sum(n) FROM x")
+	        .empty());
+	REQUIRE(execute(first, "SELECT * FROM (PIVOT native_t ON n USING count(*))").empty());
+	REQUIRE(execute(first, "SHOW TABLES").empty());
+	REQUIRE(execute(first, "DESCRIBE native_t").empty());
 }
 
 TEST_CASE("Rocks statement snapshots retain private Base and Delta after transaction rollback",
