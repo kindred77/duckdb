@@ -13,8 +13,11 @@ enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST };
 // application fields change. Tags, sequence header and native framing stay intact.
 class PreparedWriteBatch final : public rocksdb::WriteBatch {
 public:
-	PreparedWriteBatch(Reservation &buffer, Reservation &metadata, idx_t stamp_count, idx_t limit)
-	    : rocksdb::WriteBatch(0, limit), buffer(buffer), metadata(metadata), limit(limit) {
+	PreparedWriteBatch(Reservation &buffer, Reservation &metadata, idx_t stamp_count, idx_t limit,
+	                   idx_t payload_limit = 0)
+	    : rocksdb::WriteBatch(0, Add(limit, payload_limit, UINT64_MAX)), buffer(buffer), metadata(metadata),
+	      metadata_limit(limit), payload_limit(payload_limit) {
+		Require(GetDataSize() <= metadata_limit, "Prepared batch header exceeds metadata budget");
 		buffer.Resize(rep_.capacity() + 1);
 		stamps.reserve(stamp_count);
 		Require(stamps.capacity() <= metadata.bytes / sizeof(Stamp), "Prepared stamp capacity exceeds reservation");
@@ -22,6 +25,12 @@ public:
 	void PutRecord(const string &key, std::string_view value) {
 		ReserveRecord(key.size(), value.size());
 		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
+	}
+	void PutPayloadRecord(const string &key, std::string_view value) {
+		ReserveRecord(key.size(), value.size(), true);
+		const auto before = GetDataSize();
+		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
+		payload_bytes = Add(payload_bytes, GetDataSize() - before, payload_limit);
 	}
 	void DeleteRecord(const string &key) {
 		ReserveRecord(key.size(), 0);
@@ -118,8 +127,14 @@ public:
 	};
 
 private:
-	void ReserveRecord(idx_t key_bytes, idx_t value_bytes) {
+	void ReserveRecord(idx_t key_bytes, idx_t value_bytes, bool payload = false) {
 		Require(!frozen, "Cannot append to a prepared batch");
+		const auto used = payload ? payload_bytes : GetDataSize() - payload_bytes;
+		const auto allowance = payload ? payload_limit : metadata_limit;
+		Require(used <= allowance, "Prepared batch exceeds its record budget");
+		const auto limit = Add(GetDataSize(), allowance - used, UINT64_MAX);
+		// Native encoding and its local savepoint enforce the exact framed record size.
+		SetMaxBytes(limit);
 		const auto upper = Add(limit, 32, UINT64_MAX);
 		const auto needed = Add(GetDataSize(), Add(Add(key_bytes, value_bytes, upper), 16, upper), upper);
 		if (needed > rep_.capacity()) {
@@ -131,7 +146,9 @@ private:
 	}
 	Reservation &buffer;
 	Reservation &metadata;
-	idx_t limit;
+	idx_t metadata_limit;
+	idx_t payload_limit;
+	idx_t payload_bytes = 0;
 	vector<Stamp> stamps;
 	bool frozen = false;
 };

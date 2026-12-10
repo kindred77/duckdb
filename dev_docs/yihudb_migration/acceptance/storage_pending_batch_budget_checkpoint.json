@@ -1,0 +1,185 @@
+{
+  "date": "2026-12-11",
+  "status": "T3 separate prepared-batch allowance foundation; pending INSERT/source/flush not active; full P0/P1 incomplete",
+  "base_head": "f95f1ef367d295b8b6a12b75e917f0eff9ba80dc",
+  "source_sha256": {
+    "extension/rocksdb/storage/prepared_batch.hpp": "703e24ad9b9fa822b66dd78b195b095b7c9219c0134549229c677ea7aef87b10",
+    "test/rocksdb/test_native_resources.cpp": "95eef668db5b0327c73b8570e01d9fde3252ce17fb231da034eddf2f2d8fb776"
+  },
+  "builds": {
+    "base-t3-batch-budget-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 5.9880854999646544
+      },
+      "log_sha256": "cbcbf059d5db13442296a54d0b9cc6fb8667694db53969c43d7ed5da5ae02cec"
+    },
+    "base-t3-batch-budget-green-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 26.6375387001317
+      },
+      "log_sha256": "595275bf6d9ad8d8a1b3fb94e566fd27e980a9b2f60b2b3e728786d0a2da88f7"
+    },
+    "base-t3-batch-budget-controls-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 6.009278799872845
+      },
+      "log_sha256": "a42df76ab672585d6f91e07e5e27f4cba97627778010b8302eff6bd2a3467fa2"
+    },
+    "base-t3-batch-budget-controls-fixed-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 16.26264229998924
+      },
+      "log_sha256": "bdcf09fc3a7261704798272b86afe1c2fae5e1ac36b607ce909cc7681f1e3b8a"
+    }
+  },
+  "runs": {
+    "base-t3-batch-budget-green": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_batch_budget]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "2a716eecaaf6e45c3bf51620980a4b50bcacc4c42a28f9a898d43fa4511115c3"
+    },
+    "base-t3-batch-budget-controls": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_batch_budget]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "f60354803879a4c14394ad615c5a294feebc7d0360d5b15d36f39dd34a5459ee"
+    },
+    "base-t3-batch-budget-final": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_batch_budget]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_native_consumers]",
+          "[rocks_wal_fault]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_drop_reclamation]",
+          "[rocks_reclamation]",
+          "[rocks_base_reference_records]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_base_policy]",
+          "[rocks_catalog]",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/scan.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "f2582db2d0787ce9b9410cea538ba58160204b83333ae0ad4a522bc6d0a77ab7"
+    }
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "c996a76ef784b88ea34ba24bb2ca5655de40e46ac34df7b1e8cffcef70ba3ab9",
+      "size": 49011712
+    },
+    "src/duckdb.dll": {
+      "sha256": "e0e1f0dccca1ab64661cd15c56df4821d1d8b2d7881413651d597b597e8c6cd8",
+      "size": 48403968
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "66fac12a55027a75d09cc701955e452358a7bbb67cdf373983e52d00cb664445",
+      "size": 45164566
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "4346a7b3b2211a56716658c0543609ffc4d9f48e45bea86d9f431cdb7189c3d8",
+      "size": 59619862
+    },
+    "test/extension/yihudb_program_tests.duckdb_extension": {
+      "sha256": "649eb20ae65bf6ad0fbb647716d3040fe2a293fc30da6595791432187ce87a03",
+      "size": 49538070
+    },
+    "program/dbclient/dbclient.exe": {
+      "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "size": 907264
+    },
+    "program/dbserver/dbserver.exe": {
+      "sha256": "74319842f52dc9aa4add931f1e2786a213e1f199250b1f69c4a6fadb5b984530",
+      "size": 48492544
+    }
+  },
+  "interpretation": [
+    "Observed API absence compile RED, not a runtime behavior RED. Corrected unrelated fixture Metrics field and DuckDB exception matcher usage; these fixture compile errors are not product failures.",
+    "Native WriteBatch SetMaxBytes and LocalSavePoint enforce exact framed sizes without a second serializer; batch header belongs to ordinary budget and each payload record including key/framing belongs to payload allowance. Neither allowance borrows from the other.",
+    "Existing production callers have default zero payload allowance. They keep the ordinary limit. Future pending consumer must supply only remaining original private Base capacity after external outputs; capacity is not activated by enlarging BatchLimit.",
+    "4 targeted controls include exact native-size oracle, both insertion orders, unchanged batch after every budget failure, freeze, overflow, host OOM/retry and reservation release; real DomainCore native write admission refusal before version publication, retry same batch, old snapshot and read-only WAL reopen. This is native atomic-batch durability, not completed pending data source integration.",
+    "Final predefined adjacent 71 passed, 0 skipped, 37s. Independent from 2/4-test controls and not summed; no full-domain, performance, sanitizer, Linux, replication or distributed claim."
+  ]
+}
