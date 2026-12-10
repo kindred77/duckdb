@@ -3706,3 +3706,423 @@ TEST_CASE("Original tablet head survives reopen and continues its active group w
 	REQUIRE(snapshot->TabletHead(table, 1).next_row_id == 4);
 	REQUIRE(snapshot->TabletHead(table, 1).publication_revision == 3);
 }
+
+namespace {
+void CheckOriginalStats(StorageSnapshot &view, TableId table) {
+	const auto simple = view.GetStats(table, 1);
+	REQUIRE(simple.group_count == 3);
+	REQUIRE(simple.page_count == 3);
+	REQUIRE(simple.row_count == 5);
+	REQUIRE(simple.page_bytes == 470);
+	REQUIRE(simple.next_group_id == 3);
+	REQUIRE(simple.through_group_id == 3);
+	REQUIRE_FALSE(simple.has_more);
+	REQUIRE_FALSE(simple.base_layout);
+	REQUIRE_FALSE(simple.delta_layout);
+	REQUIRE_FALSE(simple.visible_row_count);
+	REQUIRE_FALSE(simple.synopsis_layout);
+	StatsOptions small;
+	small.collect_visible_rows = true;
+	small.max_workspace_bytes = 80 * 1024;
+	const auto sparse = view.GetStats(table, 1, small);
+	REQUIRE(sparse.group_count == 3);
+	REQUIRE(*sparse.visible_row_count == 5);
+	StatsOptions options;
+	options.collect_base_layout = options.collect_delta_layout = true;
+	options.collect_visible_rows = options.collect_synopsis = true;
+	const auto all = view.GetStats(table, 1, options);
+	REQUIRE(*all.visible_row_count == 5);
+	REQUIRE(all.base_layout->publication_revision == 3);
+	REQUIRE(all.base_layout->delta_page_rows == 1);
+	REQUIRE(all.base_layout->pages.size() == 6);
+	REQUIRE(all.base_layout->pages[4].group_id == 3);
+	REQUIRE(all.base_layout->pages[4].column_ordinal == 0);
+	REQUIRE(all.base_layout->pages[4].encoded_bytes == 73);
+	REQUIRE(all.delta_layout->chunks.empty());
+	REQUIRE(all.synopsis_layout->ranges.size() == 12);
+	REQUIRE(all.synopsis_layout->ranges[0].page_ordinal == UINT32_MAX);
+	REQUIRE(all.synopsis_layout->ranges[0].values->minimum->GetValue<int64_t>() == 1);
+	REQUIRE(all.synopsis_layout->ranges[1].values->maximum->GetValue<int64_t>() == 20);
+	REQUIRE(all.base_layout->owner == all.delta_layout->owner);
+	REQUIRE(all.base_layout->owner == all.synopsis_layout->owner);
+	options.max_groups = 1;
+	const auto first = view.GetStats(table, 1, options);
+	REQUIRE(first.group_count == 1);
+	REQUIRE(first.next_group_id == 1);
+	REQUIRE(first.through_group_id == 3);
+	REQUIRE(first.has_more);
+	options.max_groups = 64;
+	options.max_input_bytes = first.input_bytes + 500;
+	const auto bounded = view.GetStats(table, 1, options);
+	REQUIRE(bounded.group_count == 1);
+	REQUIRE(bounded.input_bytes == first.input_bytes);
+	REQUIRE(bounded.base_layout->pages.size() == 2);
+	REQUIRE(bounded.synopsis_layout->ranges.size() == 4);
+	REQUIRE(bounded.has_more);
+	options.max_input_bytes = 64ULL << 20;
+	options.after_group_id = first.next_group_id;
+	options.through_group_id = 2;
+	const auto second = view.GetStats(table, 1, options);
+	REQUIRE(second.group_count == 1);
+	REQUIRE(second.next_group_id == 2);
+	REQUIRE_FALSE(second.has_more);
+	REQUIRE(second.row_count == 2);
+	options.after_group_id = 3;
+	const auto empty = view.GetStats(table, 1, options);
+	REQUIRE(empty.group_count == 0);
+	REQUIRE(empty.base_layout->pages.empty());
+	REQUIRE_FALSE(empty.has_more);
+	options.after_group_id = 0;
+	options.max_input_bytes = 1;
+	REQUIRE_THROWS(view.GetStats(table, 1, options));
+	options.max_input_bytes = 64ULL << 20;
+	options.max_workspace_bytes = 65536;
+	REQUIRE_THROWS(view.GetStats(table, 1, options));
+	options.max_workspace_bytes = 128ULL << 20;
+	options.max_groups = 0;
+	REQUIRE_THROWS(view.GetStats(table, 1, options));
+	options.max_groups = 64;
+	std::stop_source stop;
+	stop.request_stop();
+	options.stop_token = stop.get_token();
+	REQUIRE_THROWS(view.GetStats(table, 1, options));
+}
+} // namespace
+TEST_CASE("Original tablet statistics retain complete groups layouts and bounded continuation",
+          "[rocks_tablet_stats]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	options.delta_rows_per_range = 1;
+	StorageDomain domain(fs, manager, TestCreatePath("original-tablet-stats"), 1, options);
+	const auto table = Seed(domain, true);
+	for (int64_t id : {1, 3, 5}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		if (id == 5) {
+			Rows(input, manager.GetBufferAllocator(), {{5, 50}});
+		} else {
+			Rows(input, manager.GetBufferAllocator(), {{id, id * 10}, {id + 1, (id + 1) * 10}});
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto view = domain.CaptureSnapshot();
+	CheckOriginalStats(*view, table);
+
+	const auto target = *view->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	auto update = domain.Begin();
+	update->BeginStatement();
+	DataChunk values;
+	values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(values.data[0], 1).WriteValue(99);
+	update->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&target, 1});
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	view = domain.CaptureSnapshot();
+	StatsOptions cap;
+	cap.collect_base_layout = cap.collect_delta_layout = true;
+	cap.max_groups = 1;
+	const auto first = view->GetStats(table, 1, cap);
+	cap.max_groups = 64;
+	cap.max_input_bytes = first.input_bytes + 120;
+	const auto limited = view->GetStats(table, 1, cap);
+	REQUIRE(limited.next_group_id == 1);
+	REQUIRE(limited.group_count == 1);
+	REQUIRE(limited.input_bytes == first.input_bytes);
+	REQUIRE(limited.base_layout->pages.size() == 2);
+	REQUIRE(limited.delta_layout->chunks.empty());
+	REQUIRE(limited.has_more);
+
+	auto fold = domain.Begin();
+	fold->BeginStatement();
+	fold->StageCompaction(table, 1, 2);
+	fold->FinishStatement();
+	StorageSnapshot folded(*fold);
+	StatsOptions all;
+	all.collect_base_layout = all.collect_delta_layout = all.collect_synopsis = true;
+	const auto facts = folded.GetStats(table, 1, all);
+	REQUIRE(facts.group_count == 3);
+	REQUIRE(facts.base_layout->publication_revision == 5);
+	REQUIRE(facts.delta_layout->chunks.empty());
+	REQUIRE(facts.synopsis_layout->ranges[5].values->maximum->GetValue<int64_t>() == 99);
+	fold->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->GetStats(table, 1, all).delta_layout->chunks.size() == 1);
+}
+
+TEST_CASE("Original tablet statistics share frozen private facts through rollback and retained owners",
+          "[rocks_tablet_stats_private]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions settings;
+	settings.delta_rows_per_range = 2;
+	StorageDomain domain(fs, manager, TestCreatePath("original-stats-private"), 1, settings);
+	const auto table = Seed(domain, true);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}, {3, 30}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	StatsOptions options;
+	options.collect_base_layout = options.collect_delta_layout = true;
+	options.collect_visible_rows = options.collect_synopsis = true;
+	auto old = domain.CaptureSnapshot();
+	const auto before = old->GetStats(table, 1, options);
+	auto foreign = std::make_shared<domain_detail::HostNativeAdmission>(manager);
+	REQUIRE_THROWS(old->GetStats(table, 1, options, foreign));
+	REQUIRE(before.synopsis_layout->ranges[1].values->has_null);
+	const auto empty = old->GetStats(table, 2, options);
+	REQUIRE(empty.through_group_id == 0);
+	REQUIRE(empty.group_count == 0);
+	REQUIRE(*empty.visible_row_count == 0);
+	REQUIRE(empty.base_layout->publication_revision == 0);
+	REQUIRE(empty.base_layout->pages.empty());
+	REQUIRE(empty.delta_layout->chunks.empty());
+	REQUIRE(empty.synopsis_layout->ranges.empty());
+	const auto changed = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	const auto removed = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	DataChunk update;
+	update.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(update.data[0], 1).WriteValue(99);
+	transaction->Stage(table, 1, MutationKind::UPDATE, update, VALUE_ONLY, {&changed, 1});
+	transaction->FinishStatement();
+	auto frozen = make_uniq<StorageSnapshot>(*transaction);
+	const auto private_facts = frozen->GetStats(table, 1, options);
+	REQUIRE(private_facts.delta_layout->publication_revision == 2);
+	REQUIRE(private_facts.delta_layout->chunks.size() == 1);
+	const auto &chunk = private_facts.delta_layout->chunks[0];
+	REQUIRE(chunk.column_ordinal == 1);
+	REQUIRE(chunk.chunk_ordinal == 1);
+	REQUIRE(chunk.first_row_ordinal == 2);
+	REQUIRE(chunk.covered_rows == 1);
+	REQUIRE(chunk.encoded_bytes == 123);
+	REQUIRE_FALSE(private_facts.synopsis_layout->ranges[1].values);
+	REQUIRE_FALSE(private_facts.synopsis_layout->ranges[3].values);
+	REQUIRE(private_facts.synopsis_layout->ranges[0].values->maximum->GetValue<int64_t>() == 3);
+	transaction->BeginStatement();
+	DataChunk no_values;
+	transaction->Stage(table, 1, MutationKind::DELETE, no_values, {}, {&removed, 1});
+	transaction->FinishStatement();
+	auto deleted = make_uniq<StorageSnapshot>(*transaction);
+	const auto after = deleted->GetStats(table, 1, options);
+	REQUIRE(after.row_count == 3);
+	REQUIRE(*after.visible_row_count == 2);
+	REQUIRE(after.base_layout->publication_revision == 3);
+	transaction->Rollback();
+	REQUIRE(*frozen->GetStats(table, 1, options).visible_row_count == 3);
+	REQUIRE(*deleted->GetStats(table, 1, options).visible_row_count == 2);
+	REQUIRE(old->GetStats(table, 1, options).delta_layout->chunks.empty());
+	REQUIRE(domain.CaptureSnapshot()->GetStats(table, 1, options).base_layout->publication_revision == 1);
+	frozen.reset();
+	deleted.reset();
+	REQUIRE(private_facts.delta_layout->chunks[0].encoded_bytes == 123);
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto facts = old->GetStats(table, 1, options);
+		auto retained = facts.base_layout;
+		facts = TabletStats {};
+		REQUIRE(manager.GetUsedMemory() > baseline);
+		REQUIRE(retained->pages[0].row_count == 3);
+		retained.reset();
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+
+	{
+		auto committed = domain.Begin();
+		committed->BeginStatement();
+		committed->Stage(table, 1, MutationKind::UPDATE, update, VALUE_ONLY, {&changed, 1});
+		committed->Stage(table, 1, MutationKind::DELETE, no_values, {}, {&removed, 1});
+		committed->FinishStatement();
+		REQUIRE(Commit(*committed).state == CommitState::COMMITTED);
+	}
+	const auto native = domain.CaptureSnapshot()->GetStats(table, 1, options);
+	REQUIRE(native.row_count == 3);
+	REQUIRE(*native.visible_row_count == 2);
+	REQUIRE(native.base_layout->publication_revision == 2);
+	REQUIRE(native.delta_layout->chunks[0].first_row_ordinal == 2);
+	REQUIRE_FALSE(native.synopsis_layout->ranges[1].values);
+	REQUIRE(*old->GetStats(table, 1, options).visible_row_count == 3);
+
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	maintenance->StageCompaction(table, 1, 1);
+	maintenance->FinishStatement();
+	StorageSnapshot rewritten(*maintenance);
+	const auto replacement = rewritten.GetStats(table, 1, options);
+	REQUIRE(replacement.group_count == 1);
+	REQUIRE(replacement.row_count == 2);
+	REQUIRE(*replacement.visible_row_count == 2);
+	REQUIRE(replacement.next_group_id == 2);
+	REQUIRE(replacement.base_layout->publication_revision == 3);
+	REQUIRE(replacement.delta_layout->chunks.empty());
+	REQUIRE(replacement.synopsis_layout->ranges[1].values->maximum->GetValue<int64_t>() == 99);
+	maintenance->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->GetStats(table, 1, options).row_count == 3);
+}
+
+TEST_CASE("Original tablet statistics do not scan Base data or fill the snapshot group cache",
+          "[rocks_tablet_stats_metadata]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.max_metadata_bytes = 8192;
+	options.rowgroup_max_rows = 1;
+	const auto root = TestCreatePath("original-stats-metadata");
+	StorageDomain domain(fs, manager, root, 1, options);
+	const auto table = Seed(domain);
+	for (int64_t id = 1; id <= 40; ++id) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{id, id * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto view = domain.CaptureSnapshot();
+	const auto file = view->BaseFiles(table, 1, 1)[0];
+	fs.RemoveFile(fs.JoinPath(root, file.relative_locator));
+	view = domain.CaptureSnapshot();
+	StatsOptions collect;
+	collect.collect_base_layout = true;
+	const auto stats = view->GetStats(table, 1, collect);
+	REQUIRE(stats.group_count == 40);
+	REQUIRE(stats.row_count == 40);
+	REQUIRE(stats.base_layout->pages.size() == 80);
+	REQUIRE(stats.base_layout->pages[78].group_id == 40);
+	REQUIRE_FALSE(stats.has_more);
+	REQUIRE_THROWS(view->Read(table, 1, 1, 0, 1, BOTH));
+}
+
+TEST_CASE("Original statistics keep metadata observation separate from corrupt data and optional sources",
+          "[rocks_tablet_stats_corruption]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("bad Delta payload is observable metadata but invalid data") {
+	}
+	SECTION("bad Delta envelope") {
+		mode = 1;
+	}
+	SECTION("missing required synopsis") {
+		mode = 2;
+	}
+	SECTION("bad delete bitmap") {
+		mode = 3;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("original-stats-corruption-" + std::to_string(mode));
+	TableId table;
+	StorageOptions settings;
+	settings.rowgroup_max_rows = 1;
+	{
+		StorageDomain domain(fs, manager, root, 1, settings);
+		table = Seed(domain);
+		for (int64_t id : {1, 2}) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{id, id * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		auto update = domain.Begin();
+		update->BeginStatement();
+		DataChunk values;
+		values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(values.data[0], 1).WriteValue(99);
+		update->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&target, 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, settings, NativeDeltaOptions {});
+		rocksdb::WriteBatch batch;
+		if (mode < 2) {
+			const auto key = EncodeDeltaKey({{KeyDomain::DELTA, 1, table, 1}, 2, 1, 0});
+			auto bytes = core->GetRequired({}, key);
+			bytes[mode == 0 ? 32 : 0] = 0;
+			Check(batch.Put(key, bytes));
+		} else if (mode == 2) {
+			Check(batch.Delete(SynopsisKey(1, table, 1, 2, 0, UINT32_MAX)));
+		} else {
+			Check(batch.Put(BitmapKey(1, table, 1, 2), "bad"));
+		}
+		Check(core->Write(batch));
+	}
+	StorageDomain domain(fs, manager, root, 1, settings);
+	auto view = domain.CaptureSnapshot();
+	REQUIRE(view->GetStats(table, 1).group_count == 2);
+	StatsOptions options;
+	options.collect_base_layout = options.collect_delta_layout = options.collect_synopsis = true;
+	options.collect_visible_rows = true;
+	if (mode == 0) {
+		const auto stats = view->GetStats(table, 1, options);
+		REQUIRE(stats.delta_layout->chunks.size() == 1);
+		REQUIRE(stats.delta_layout->chunks[0].encoded_bytes == 123);
+		REQUIRE_THROWS(view->Read(table, 1, 2, 0, 1, VALUE_ONLY));
+	} else {
+		REQUIRE_THROWS(view->GetStats(table, 1, options));
+	}
+}
+
+TEST_CASE("Original synopsis layout owns Native string bounds after snapshots release",
+          "[rocks_tablet_stats_strings]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("original-stats-strings"), 1);
+	TableId table;
+	{
+		auto create = domain.Begin();
+		create->BeginStatement();
+		table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	}
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+		{
+			auto keys = FlatVector::Writer<int64_t>(input.data[0], 3);
+			keys.WriteValue(1);
+			keys.WriteValue(2);
+			keys.WriteValue(3);
+			auto values = FlatVector::Writer<string_t>(input.data[1], 3);
+			values.WriteValue(string(100, 'a'));
+			values.WriteNull();
+			values.WriteValue(string(100, 'z'));
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	StatsOptions collect;
+	collect.collect_synopsis = true;
+	auto view = domain.CaptureSnapshot();
+	auto facts = view->GetStats(table, 1, collect);
+	auto retained = facts.synopsis_layout;
+	facts = TabletStats {};
+	view.reset();
+	REQUIRE(retained->ranges[1].type == LogicalType::VARCHAR);
+	REQUIRE(retained->ranges[1].values->has_null);
+	REQUIRE(retained->ranges[1].values->minimum->GetValue<string>() == string(100, 'a'));
+	REQUIRE(retained->ranges[1].values->maximum->GetValue<string>() == string(100, 'z'));
+}

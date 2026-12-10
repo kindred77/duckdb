@@ -10,7 +10,9 @@ BIGINT PK恢复原符号位翻转的8字节BE，字符串PK为原字节（含空
 
 Delta值恢复原格式6：32字节LE头（magic 0x59484433、format、group、schema列序号、chunk、位置字节数、列页字节数、delta_page_rows），随后原portable位置集和64字节原列页头/未压缩载荷。位置是group内绝对ordinal；NULL位图为1表示NULL，列类型/offset布局复用原规则，经现有Vector注册表适配。完整记录必须满足tablet持久page_max_bytes；private同一group/column/chunk累计合并为一页，冻结视图保留旧不可变页。持久与私有索引都使用固定BE32 group/schema列序号/chunk键（已批准catalog/table/tablet命名空间前缀保留），首次私有修改加载snapshot中的累计页；提交覆盖同一key，旧snapshot由原生Rocks版本保留。删除Delta的commit/statement/piece字段和stamp；读一次固定Get或不可变overlay，不再遍历历史键。
 
-原InspectColumnDeltaEnvelope恢复为借用式元数据观察：验证身份、32字节头、非零位置/值长度、完整封装长度及chunk覆盖域，不解码位置集或值。完整DecodeDeltaRecord共用封装检查并继续验证page_max_bytes、64字节列页下限、位置及值；观察成功不能证明单元格有效或授权剪枝。此入口是原有界统计/布局采集的前置，GetStats整体仍待接入。
+原InspectColumnDeltaEnvelope恢复为借用式元数据观察：验证身份、32字节头、非零位置/值长度、完整封装长度及chunk覆盖域，不解码位置集或值。完整DecodeDeltaRecord共用封装检查并继续验证page_max_bytes、64字节列页下限、位置及值；观察成功不能证明单元格有效或授权剪枝。此入口是原有界统计/布局采集的前置，原有界GetStats已接入，见下述统计合同；规划消费者继续迁移。
+
+原有界GetStats恢复独立元数据观察：max_groups/input/workspace及after/through按原整组续传，超限组不贡献计数、布局或continuation。row_count/page_count是物理槽与page-set；可见槽由可选delete bitmap合并采集，不能冒充谓词匹配、NDV或SQL count(*)。Base布局是原逻辑页字节/物理schema序号，Delta布局是已存chunk的完整覆盖域与编码长度，空布局不表示零缺失键探测；synopsis未知/dirty没有已知值范围。所有布局共享不可变已准入owner，字符串保留容量计入同一租约。使用真实tablet publication_revision；synopsis snapshot_sequence仅为本地副本token。input_bytes计已接受Native key/value（含命名空间前缀），不是物理IO上限。枚举不读Base数据，也不填充SnapshotCore长期group/manifest缓存；私有overlay、fold/retired组与同一读取视图一致。SQL profiler及原CBO模式/计划成本消费者继续迁移。
 
 物理schema恢复第0列为PK的原约束；直接存储Create/Encode/Decode拒绝非规范顺序。SQL catalog在约束解析完后稳定移动PK到首项，其他列相对顺序不变，逻辑column ID及DuckDB CreateTableInfo保持SQL顺序；Base与Delta使用同一映射。Delta键禁止物理列0，读和维护跳过PK Delta探测。中间/末尾SQL PK、PK更改、普通更新、冲突更新、CBO及重开均有真实消费者证据；原维护列折叠/行重写及目录重算的当前切片见下段；完整调度及tablet head恢复仍待完成。
 

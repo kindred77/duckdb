@@ -14,6 +14,7 @@
 #include "utf8proc_wrapper.hpp"
 #include <random>
 #include <exception>
+#include <type_traits>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -461,6 +462,346 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 
 } // namespace
 
+TabletStats StorageSnapshot::GetStats(
+    TableId table_id, TabletId tablet, const StatsOptions &limits,
+    const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace) const {
+	Require(limits.max_groups && limits.max_input_bytes && limits.max_workspace_bytes, "Invalid original stats limits");
+	auto &core = *state->core;
+	auto &domain = *core.domain;
+	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> parent = domain.read_workspace;
+	if (shared_workspace) {
+		auto shared = std::dynamic_pointer_cast<migration::WorkspaceLimit>(shared_workspace);
+		Require(shared && (shared->hasParent(parent) || shared->hasPrepaidScanParent(parent)),
+		        "Shared stats authority belongs to another runtime");
+		parent = shared;
+	}
+	auto workspace = std::make_shared<migration::WorkspaceLimit>(parent, limits.max_workspace_bytes, limits.stop_token);
+	auto check = [&]() {
+		if (workspace->cancelled()) {
+			throw InterruptException("Storage statistics cancelled");
+		}
+	};
+	check();
+	const auto table = Table(table_id);
+	Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), tablet) !=
+	            table.definition.tablets.end(),
+	        "Unknown storage tablet");
+	const auto head = ReadTabletHead(core, state->overlay.get(), table_id, tablet);
+	TabletStats stats;
+	stats.next_group_id = limits.after_group_id;
+	stats.through_group_id = MinValue(limits.through_group_id, head.next_group_id - 1);
+	if (limits.collect_visible_rows) {
+		stats.visible_row_count = 0;
+	}
+	struct LayoutStorage {
+		CursorCharge charge;
+		std::vector<BaseScanPageLayout> pages;
+		std::vector<DeltaScanChunkLayout> deltas;
+		std::vector<ScanSynopsisRange> ranges;
+		uint64_t payload = 0;
+	};
+	std::shared_ptr<LayoutStorage> layout;
+	idx_t fixed = 0;
+	if (limits.collect_base_layout || limits.collect_delta_layout || limits.collect_synopsis) {
+		auto charge = ReserveCursor(workspace, sizeof(LayoutStorage) + 1024);
+		layout = std::make_shared<LayoutStorage>();
+		layout->charge = std::move(charge);
+		fixed = layout->charge->bytes();
+	}
+	auto grow = [&](idx_t bytes) {
+		if (!bytes) {
+			return;
+		}
+		check();
+		auto status = layout->charge->tryGrow(bytes, workspace->context());
+		if (!status.isOk()) {
+			check();
+			throw OutOfMemoryException("Stats layout workspace is occupied: %s", status.message());
+		}
+	};
+	auto shrink = [&](idx_t bytes) {
+		if (bytes) {
+			const auto status = layout->charge->shrink(bytes);
+			Require(status.isOk(), "Stats layout charge underflow");
+		}
+	};
+	auto reserve = [&](auto &values, idx_t needed) {
+		using Element = typename std::remove_reference_t<decltype(values)>::value_type;
+		Require(needed <= values.max_size(), "Stats layout record capacity");
+		if (needed <= values.capacity()) {
+			return;
+		}
+		const auto previous = values.capacity();
+		const auto target = MaxValue(needed, previous <= values.max_size() / 2 ? previous * 2 : needed);
+		Require(target <= UINT64_MAX / sizeof(Element) / 2, "Stats layout byte capacity");
+		grow(target * sizeof(Element) * 2);
+		values.reserve(target);
+		const auto actual = layout->pages.capacity() * sizeof(BaseScanPageLayout) +
+		                    layout->deltas.capacity() * sizeof(DeltaScanChunkLayout) +
+		                    layout->ranges.capacity() * sizeof(ScanSynopsisRange) + layout->payload;
+		Require(actual <= layout->charge->bytes() - fixed, "Stats layout allocator capacity");
+		shrink(layout->charge->bytes() - fixed - actual);
+	};
+	const MetadataChanges empty;
+	const auto &overlay = state->overlay ? *state->overlay : empty;
+	const auto bounds = NamespaceRange({KeyDomain::ROW_GROUP_INDEX, domain.catalog, table_id, tablet});
+	rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+	auto reads = core.Reads();
+	reads.fill_cache = false;
+	reads.iterate_lower_bound = &lower;
+	reads.iterate_upper_bound = &upper;
+	std::unique_ptr<rocksdb::Iterator> groups(domain.NewIterator(reads));
+	const auto start = limits.after_group_id ? bounds.lower + Number(limits.after_group_id) : bounds.lower;
+	groups->Seek(start);
+	if (limits.after_group_id && groups->Valid() && groups->key() == start) {
+		groups->Next();
+	}
+	auto private_group = overlay.row_groups.upper_bound({table_id, tablet, limits.after_group_id});
+	auto private_valid = [&]() {
+		return private_group != overlay.row_groups.end() && std::get<0>(private_group->first) == table_id &&
+		       std::get<1>(private_group->first) == tablet;
+	};
+	while (groups->Valid() || private_valid()) {
+		check();
+		uint64_t native_id = UINT64_MAX;
+		if (groups->Valid()) {
+			const auto key = groups->key().ToStringView();
+			Require(key.size() == bounds.lower.size() + 8, "Invalid stats group directory key");
+			native_id = ReadNumber(key.substr(bounds.lower.size()));
+			Require(native_id > 0 && native_id < UINT32_MAX, "Invalid stats group identity");
+		}
+		const auto id = MinValue(native_id, private_valid() ? std::get<2>(private_group->first) : UINT64_MAX);
+		if (id > stats.through_group_id) {
+			break;
+		}
+		const RowGroupCoordinate coordinate {table_id, tablet, id};
+		const auto compact = overlay.compactions.find(coordinate);
+		const bool native = native_id == id;
+		const bool staged = private_valid() && std::get<2>(private_group->first) == id;
+		auto advance = [&]() {
+			if (native) {
+				groups->Next();
+			}
+			if (staged) {
+				++private_group;
+			}
+		};
+		if (compact != overlay.compactions.end() && compact->second.retired) {
+			advance();
+			continue;
+		}
+		optional_ptr<const StorageRowGroupInfo> private_info;
+		if (compact != overlay.compactions.end()) {
+			private_info = &compact->second.group;
+		} else if (staged) {
+			private_info = &private_group->second;
+		}
+		const auto descriptor_bytes =
+		    private_info ? Add(40, private_info->pages.size() * 20, UINT64_MAX) : groups->value().size();
+		const auto descriptor_input = Add(bounds.lower.size() + 8, descriptor_bytes, UINT64_MAX);
+		if (stats.group_count >= limits.max_groups || descriptor_input > limits.max_input_bytes - stats.input_bytes) {
+			Require(stats.group_count > 0, "Stats descriptor exceeds input budget");
+			stats.has_more = true;
+			break;
+		}
+		Require(descriptor_bytes <= (UINT64_MAX - 65536) / 16, "Stats descriptor workspace capacity");
+		auto group_charge = ReserveCursor(workspace, 65536 + descriptor_bytes * 16);
+		const auto group =
+		    private_info ? *private_info : DecodeRowGroup(groups->value().ToStringView(), id, head.delta_page_rows);
+		if (layout || limits.collect_visible_rows) {
+			const auto valid = migration::codec::ValidateGroup(table.definition.columns.size(), group);
+			Require(valid.ok(), valid.ok() ? "" : valid.error().message.c_str());
+		}
+		uint64_t group_input = descriptor_input, visible = group.row_count;
+		bool incomplete = false;
+		auto input = [&](uint64_t bytes) {
+			if (bytes > limits.max_input_bytes - stats.input_bytes - group_input) {
+				Require(stats.group_count > 0, "Stats complete group exceeds input budget");
+				incomplete = true;
+				return false;
+			}
+			group_input += bytes;
+			return true;
+		};
+		if (limits.collect_visible_rows) {
+			const auto key = BitmapKey(domain.catalog, table_id, tablet, id);
+			rocksdb::PinnableSlice stored;
+			const auto status = domain.db->Get(reads, domain.db->DefaultColumnFamily(), key, &stored);
+			if (!status.IsNotFound()) {
+				CheckRead(status);
+			}
+			const auto found = overlay.deleted.find(coordinate);
+			auto operands = [&](auto consume) {
+				if (status.ok()) {
+					consume(stored.ToStringView());
+				}
+				if (found != overlay.deleted.end()) {
+					for (const auto &value : found->second) {
+						consume(std::string_view(*value));
+					}
+				}
+			};
+			uint64_t bytes = key.size();
+			operands([&](std::string_view value) { bytes = Add(bytes, value.size(), UINT64_MAX); });
+			if (input(bytes)) {
+				migration::PositionSetResourceUsage usage;
+				uint64_t chain_bytes = 0, count = 0;
+				operands([&](std::string_view value) {
+					const auto payload = migration::codec::InspectDeleteBitmapEnvelope(
+					    rocksdb::Slice(value.data(), value.size()), uint32_t(id));
+					Require(payload.ok(), "Invalid stats bitmap envelope");
+					const auto item = migration::InspectPositionSet(payload.value(), uint32_t(group.row_count));
+					Require(item.ok() && migration::AddPositionSetChainInput(usage, chain_bytes, count, item.value(),
+					                                                         value.size()),
+					        "Invalid stats bitmap usage");
+				});
+				if (count) {
+					auto bitmap_charge = ReserveCursor(workspace, Add(Add(65536, usage.decoded_bytes * 8, UINT64_MAX),
+					                                                  usage.containers * 65536, UINT64_MAX));
+					migration::DeleteBitmap bitmap(uint32_t(id), uint32_t(group.row_count));
+					operands([&](std::string_view value) {
+						auto decoded = migration::codec::DecodeDeleteBitmap(rocksdb::Slice(value.data(), value.size()),
+						                                                    uint32_t(id), uint32_t(group.row_count));
+						Require(decoded.ok() && bitmap.UnionWith(decoded.value()).ok(), "Invalid stats bitmap union");
+					});
+					visible -= bitmap.cardinality();
+				}
+			}
+		}
+		const auto page_start = layout ? layout->pages.size() : 0;
+		const auto delta_start = layout ? layout->deltas.size() : 0;
+		const auto range_start = layout ? layout->ranges.size() : 0;
+		const auto payload_start = layout ? layout->payload : 0;
+		if (!incomplete && limits.collect_base_layout) {
+			Require(group.pages.size() <= layout->pages.max_size() - page_start, "Stats Base page capacity");
+			reserve(layout->pages, page_start + group.pages.size());
+			for (const auto &page : group.pages) {
+				layout->pages.push_back({uint32_t(id), page.column_id, page.page_ordinal, page.first_row_ordinal,
+				                         page.row_count, page.page_bytes});
+			}
+		}
+		if (!incomplete && limits.collect_delta_layout && compact == overlay.compactions.end()) {
+			const auto delta_bounds = DeltaGroupRange(domain.catalog, table_id, tablet, id);
+			rocksdb::Slice delta_lower(delta_bounds.lower), delta_upper(delta_bounds.upper);
+			auto delta_reads = core.Reads();
+			delta_reads.fill_cache = false;
+			delta_reads.iterate_lower_bound = &delta_lower;
+			delta_reads.iterate_upper_bound = &delta_upper;
+			std::unique_ptr<rocksdb::Iterator> deltas(domain.NewIterator(delta_reads));
+			deltas->SeekToFirst();
+			auto staged_delta = overlay.deltas.lower_bound(delta_bounds.lower);
+			auto delta_valid = [&]() {
+				return staged_delta != overlay.deltas.end() && staged_delta->first < delta_bounds.upper;
+			};
+			while (deltas->Valid() || delta_valid()) {
+				check();
+				const bool use_private =
+				    delta_valid() && (!deltas->Valid() || staged_delta->first <= deltas->key().ToStringView());
+				const auto key = use_private ? std::string_view(staged_delta->first) : deltas->key().ToStringView();
+				const auto value = use_private ? staged_delta->second->record.View() : deltas->value().ToStringView();
+				if (!input(Add(key.size(), value.size(), UINT64_MAX))) {
+					break;
+				}
+				const auto decoded_key = DecodeDeltaKey(key);
+				Require(decoded_key.row_group_id == id, "Stats Delta outside group");
+				const auto envelope = InspectColumnDeltaEnvelope(
+				    decoded_key, value, {head.delta_page_rows, group.row_count, decoded_key.column_id},
+				    table.definition.columns.size());
+				reserve(layout->deltas, layout->deltas.size() + 1);
+				const auto first = uint32_t(decoded_key.row_range * head.delta_page_rows);
+				layout->deltas.push_back({uint32_t(id), decoded_key.column_id, uint32_t(decoded_key.row_range), first,
+				                          envelope.end_row - first, value.size()});
+				if (deltas->Valid() && deltas->key().ToStringView() == key) {
+					deltas->Next();
+				}
+				if (use_private) {
+					++staged_delta;
+				}
+			}
+			CheckRead(deltas->status());
+		}
+		if (!incomplete && limits.collect_synopsis) {
+			auto append = [&](uint32_t ordinal, uint32_t page, uint32_t rows) {
+				if (incomplete) {
+					return;
+				}
+				check();
+				const auto &column = table.definition.columns[ordinal];
+				uint64_t bytes = 0;
+				auto summary = ReadSynopsis(core, state->overlay.get(), nullptr, column, table_id, tablet, id, ordinal,
+				                            page, rows, nullptr, &bytes, false);
+				if (!input(bytes)) {
+					return;
+				}
+				reserve(layout->ranges, layout->ranges.size() + 1);
+				ScanSynopsisRange range;
+				range.group_id = uint32_t(id);
+				range.column_ordinal = ordinal;
+				range.page_ordinal = page;
+				range.row_count = rows;
+				range.type = column.type;
+				range.nullable = column.nullable;
+				idx_t payload = 0;
+				if (summary.coverage == synopsis::Coverage::SUPPORTED) {
+					const auto endpoint_bytes = [](const std::optional<Value> &endpoint) -> idx_t {
+						return endpoint && endpoint->type().id() == LogicalTypeId::VARCHAR
+						           ? StringValue::Get(*endpoint).capacity() + 1
+						           : 0;
+					};
+					payload = Add(endpoint_bytes(summary.minimum), endpoint_bytes(summary.maximum), UINT64_MAX);
+					grow(payload);
+					range.values.emplace();
+					range.values->has_null = summary.has_null;
+					range.values->minimum = std::move(summary.minimum);
+					range.values->maximum = std::move(summary.maximum);
+				}
+				layout->ranges.push_back(std::move(range));
+				layout->payload += payload;
+			};
+			for (uint32_t ordinal = 0; ordinal < table.definition.columns.size(); ++ordinal) {
+				append(ordinal, synopsis::GROUP_PAGE, uint32_t(group.row_count));
+			}
+			for (const auto &page : group.pages) {
+				append(page.column_id, page.page_ordinal, page.row_count);
+			}
+		}
+		if (incomplete) {
+			if (layout) {
+				layout->pages.resize(page_start);
+				layout->deltas.resize(delta_start);
+				layout->ranges.resize(range_start);
+				shrink(layout->payload - payload_start);
+				layout->payload = payload_start;
+			}
+			stats.has_more = true;
+			break;
+		}
+		if (stats.visible_row_count) {
+			*stats.visible_row_count += visible;
+		}
+		++stats.group_count;
+		stats.page_count += group.page_set_count;
+		stats.row_count += group.row_count;
+		stats.page_bytes += group.bytes;
+		stats.input_bytes += group_input;
+		stats.next_group_id = uint32_t(id);
+		advance();
+	}
+	CheckRead(groups->status());
+	check();
+	if (limits.collect_base_layout) {
+		stats.base_layout = BaseScanLayout {head.publication_revision, head.delta_page_rows, layout, layout->pages};
+	}
+	if (limits.collect_delta_layout) {
+		stats.delta_layout = DeltaScanLayout {head.publication_revision, head.delta_page_rows, layout, layout->deltas};
+	}
+	if (limits.collect_synopsis) {
+		stats.synopsis_layout =
+		    ScanSynopsisLayout {head.publication_revision, core.snapshot->GetSequenceNumber(), layout, layout->ranges};
+	}
+	return stats;
+}
+
 struct ColumnScanCursor::State {
 	struct Page {
 		StorageReadBatch batch;
@@ -520,8 +861,7 @@ struct ColumnScanCursor::State {
 	};
 	State(const StorageSnapshot &snapshot, TableId table, TabletId tablet, const ReadRequestOptions &options)
 	    : snapshot(snapshot), table(table), tablet(tablet), options(options) {
-		auto &manager = snapshot.state->core->domain->manager;
-		workspace = std::make_shared<migration::WorkspaceLimit>(std::make_shared<HostNativeAdmission>(manager),
+		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot.state->core->domain->read_workspace,
 		                                                        options.max_workspace_bytes, options.stop_token);
 	}
 	void Check() const {

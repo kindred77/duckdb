@@ -469,7 +469,8 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const MetadataChanges *overlay,
                                       const MetadataChanges *pending, const StorageColumn &column, TableId table,
                                       TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
-                                      optional_ptr<ScanReadMetrics> metrics) {
+                                      optional_ptr<ScanReadMetrics> metrics, optional_ptr<uint64_t> input_bytes,
+                                      bool fill_cache) {
 	const auto key = SynopsisKey(snapshot.domain->catalog, table, tablet, group, ordinal, page);
 	if (metrics) {
 		++metrics->synopsis_gets;
@@ -487,10 +488,15 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 		}
 	}
 	if (!owned) {
-		native = snapshot.domain->Get(snapshot.Reads(), key);
+		auto reads = snapshot.Reads();
+		reads.fill_cache = fill_cache;
+		native = snapshot.domain->Get(reads, key);
 	}
 	Require(owned || native, "Required column synopsis is missing");
 	const auto &bytes = owned ? *owned : *native;
+	if (input_bytes) {
+		*input_bytes = key.size() + bytes.size();
+	}
 	if (metrics) {
 		metrics->synopsis_bytes += bytes.size();
 	}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/rocksdb/scan_read_metrics.hpp"
+#include "duckdb/rocksdb/tablet_statistics.hpp"
 
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/compaction.hpp"
@@ -236,6 +237,9 @@ public:
 	vector<TableId> Tables() const;
 	StorageTableInfo Table(TableId table) const;
 	TabletMetadata TabletHead(TableId table, TabletId tablet) const;
+	TabletStats
+	GetStats(TableId table, TabletId tablet, const StatsOptions &options = {},
+	         const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;
 	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
 	vector<RowGroupId> RowGroups(TableId table, TabletId tablet) const;
 	std::optional<string> CatalogRecord(ObjectId object) const;
