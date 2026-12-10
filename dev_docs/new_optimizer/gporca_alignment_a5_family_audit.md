@@ -12,7 +12,7 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 | 范围 | 当前源码事实 | 必须完成的后续工作 |
 | --- | --- | --- |
-| DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | 冗余 ORDER 流程与 DISTINCT 聚合改写候选仍缺失，额外 CBO SQL 门 20 通过/3 计划断言失败；原生兼容分派仍有实际用途。全族不能据入口切片关闭。 |
+| DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [共享冗余 ORDER 流程已接入](gporca_alignment_a5_redundant_order.md)，额外 DISTINCT CBO SQL 门 21 通过/2 个聚合计划断言失败；更广排序门还缺 AVG 前置改写。聚合等价候选及原生兼容分派的完整迁移仍待完成。 |
 | 表函数完整路径 | snapshot 明确拒绝有 child、projected_input/input_table_types 或 opaque/live state 的 GET。 | 接通原生 table-in-out 的复制/绑定/输入布局及固定执行；按实际扩展合同处理 opaque 源，不通过放宽复制保护强行准入。 |
 | Join 的其余实现 | 工厂只有普通 comparison Join 的 HASH/NESTED_LOOP；snapshot 未接 ASOF、ANY、POSITIONAL、非默认 Delim 等节点。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
@@ -25,6 +25,6 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 ## 执行顺序
 
-Task 6 已按[逐项审计](gporca_alignment_a5_4_audit.md)关闭，最新输出列接口及源能力修复完整 CBO 622/622、0 跳过；旧 enforcer 已退出。mandatory 与 DISTINCT 准备入口已完成；Task 8 先补冗余 ORDER / DISTINCT 聚合规则缺口，再从关系输入向 Join、共享状态和动作/扩展入口推进，每个切片验证后提交 push。规则与退出审计随迁移同步进行。
+Task 6 已按[逐项审计](gporca_alignment_a5_4_audit.md)关闭，最新输出列接口及源能力修复完整 CBO 622/622、0 跳过；旧 enforcer 已退出。mandatory 与 DISTINCT 准备入口已完成；Task 8 先补聚合函数 / 多阶段 DISTINCT 等价候选缺口，再从关系输入向 Join、共享状态和动作/扩展入口推进，每个切片验证后提交 push。规则与退出审计随迁移同步进行。
 
 A6 仍须框架穷举/剪枝对照、完整默认与配置/产品语义、资源/并行/取消/重绑定/恢复，以及实际固定候选成本与留出校准。当前库存不缩减任何验收门。

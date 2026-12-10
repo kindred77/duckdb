@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
+#include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/main/settings.hpp"
 
@@ -34,6 +35,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		optimizer.rewriter.VisitOperator(*plan);
 		ConstantOrNullSimplification simplifier(optimizer.context);
 		plan = simplifier.Optimize(std::move(plan));
+	}
+	budget.CheckInterrupt();
+	if (!optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
+		RemoveRedundantOrder remove_redundant_order;
+		remove_redundant_order.Optimize(plan);
 	}
 	budget.CheckInterrupt();
 	return plan;

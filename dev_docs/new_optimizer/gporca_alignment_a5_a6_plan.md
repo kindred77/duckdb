@@ -206,7 +206,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
-[DISTINCT 准备入口](gporca_alignment_a5_distinct_entry.md)已验证，完整 CBO 624/624、0 跳过。额外 CBO SQL 门 20 通过/3 个计划断言失败，冗余 ORDER 和 DISTINCT 聚合改写候选是下一批明确待办；不据入口切片关闭全族或 Task 8。
+[DISTINCT 准备入口](gporca_alignment_a5_distinct_entry.md)及[原生冗余排序接入](gporca_alignment_a5_redundant_order.md)已验证，最新完整 CBO 625/625、0 跳过。额外 DISTINCT CBO SQL 门 21 通过/2 个聚合计划断言失败；更广排序门又确认 AVG 前置改写尚缺。下一批迁移原生聚合函数与多阶段 DISTINCT 等价候选；不据这些切片关闭全族或 Task 8。
 
 [mandatory 准备入口切片](gporca_alignment_a5_mandatory_entry.md)已完成；原有下列三项全族/规则/退出合同继续开放，不以该入口或通过数关闭 Task 8。
 
