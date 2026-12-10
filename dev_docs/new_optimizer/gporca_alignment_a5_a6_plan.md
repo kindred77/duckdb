@@ -1,4 +1,6 @@
 # A5/A6 Implementation Plan
+> 当前[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已合并，合并后 406 目标重建及后续回归尚在进行；624 项结果属于合并前量词 MARK 纪元。
+
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
 

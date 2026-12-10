@@ -1,4 +1,6 @@
 # GPORCA 核心框架对齐与优先级
+> 当前[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已合并，合并后 406 目标重建及后续回归尚在进行；624 项结果属于合并前量词 MARK 纪元。
+
 
 - 更新：2026-12-10。
 - 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
