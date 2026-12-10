@@ -25,12 +25,14 @@ public:
 	LogicalFilter();
 
 	vector<ProjectionIndex> projection_map;
+	//! Emit only row cardinality while retaining every predicate input in the child.
+	bool project_none = false;
 
 public:
 	vector<ColumnBinding> GetColumnBindings() override;
 
 	bool HasProjectionMap() const override {
-		return !projection_map.empty();
+		return project_none || !projection_map.empty();
 	}
 
 	void Serialize(Serializer &serializer) const override;

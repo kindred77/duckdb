@@ -35,7 +35,7 @@ static optional_ptr<LogicalOperator> GetLayoutInput(LogicalOperator &op) {
 		return nullptr;
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_LIMIT ||
-	    (op.type == LogicalOperatorType::LOGICAL_FILTER && op.Cast<LogicalFilter>().projection_map.empty()) ||
+	    (op.type == LogicalOperatorType::LOGICAL_FILTER && !op.Cast<LogicalFilter>().HasProjectionMap()) ||
 	    (op.type == LogicalOperatorType::LOGICAL_ORDER_BY && op.Cast<LogicalOrder>().projection_map.empty())) {
 		return *op.children[0];
 	}

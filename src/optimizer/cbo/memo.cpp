@@ -750,7 +750,8 @@ void Memo::RemapInputBindings(const GroupExpression &expression, LogicalOperator
 			}
 		}
 		auto projection = LogicalOperatorVisitor::GetProjectionMap(node, i);
-		if (projection) {
+		if (projection &&
+		    !(node.type == LogicalOperatorType::LOGICAL_FILTER && node.Cast<LogicalFilter>().project_none)) {
 			if (projection->empty()) {
 				for (idx_t j = 0; j < slots.size(); j++) {
 					projection->emplace_back(slots[j]);
@@ -880,7 +881,8 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		return a.window_index == b.window_index && a.partition_limit == b.partition_limit;
 	}
 	case LogicalOperatorType::LOGICAL_FILTER:
-		return left.Cast<LogicalFilter>().projection_map == right.Cast<LogicalFilter>().projection_map;
+		return left.Cast<LogicalFilter>().projection_map == right.Cast<LogicalFilter>().projection_map &&
+		       left.Cast<LogicalFilter>().project_none == right.Cast<LogicalFilter>().project_none;
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		auto &a = left.Cast<LogicalAggregate>();
 		auto &b = right.Cast<LogicalAggregate>();

@@ -562,7 +562,15 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 		}
 		get.types = op.types;
 		get.estimated_cardinality = op.estimated_cardinality;
-		return generator.CreatePlan(get);
+		auto &scan = generator.CreatePlan(get);
+		if (op.types.empty()) {
+			if (scan.type != PhysicalOperatorType::TABLE_SCAN) {
+				throw InternalException("Zero-output staged Filter requires a direct native source");
+			}
+			// Native Get's empty projection means identity; the selected Filter explicitly emits no columns.
+			scan.types.clear();
+		}
+		return scan;
 	}
 	case NativePhysicalImplementation::FILTER:
 		return generator.CreatePlan(op.Cast<LogicalFilter>());

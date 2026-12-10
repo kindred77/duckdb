@@ -20,6 +20,9 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
@@ -2592,6 +2595,52 @@ TEST_CASE("Native planner exposes original staged scan candidates with immutable
 	connection.Rollback();
 }
 
+TEST_CASE("Zero-output Filter preserves its explicit layout through capture and serialization",
+          "[rocks_scan_zero_output_plan]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	for (bool project_none : {false, true}) {
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->project_none = project_none;
+		filter->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(80)));
+		filter->ResolveOperatorTypes();
+		REQUIRE(filter->types.size() == (project_none ? 0 : 1));
+		REQUIRE(filter->GetColumnBindings().size() == filter->types.size());
+		MemoryStream stream(Allocator::Get(*connection.context));
+		BinarySerializer::Serialize(*filter, stream);
+		stream.Rewind();
+		bound_parameter_map_t parameters;
+		auto restored = BinaryDeserializer::Deserialize<LogicalOperator>(stream, *connection.context, parameters);
+		restored->ResolveOperatorTypes();
+		REQUIRE(restored->Cast<LogicalFilter>().project_none == project_none);
+		REQUIRE(restored->types == filter->types);
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(restored));
+		auto copied = captured.snapshot->CopyOperatorWithoutChildren();
+		copied->children = std::move(captured.children);
+		copied->ResolveOperatorTypes();
+		REQUIRE(copied->Cast<LogicalFilter>().project_none == project_none);
+		REQUIRE(copied->GetColumnBindings().size() == filter->types.size());
+		REQUIRE(copied->types == filter->types);
+		if (project_none) {
+			for (bool replacement : {false, true}) {
+				const auto old_binding = copied->children[0]->GetColumnBindings()[0];
+				ColumnBindingRewrite::RewriteChild(
+				    copied, 0, [&](unique_ptr<LogicalOperator> &child, BindingReplacementGraph &replacements) {
+					    child = make_uniq<LogicalDummyScan>(TableIndex(replacement ? 82 : 81));
+					    child->ResolveOperatorTypes();
+					    if (replacement) {
+						    replacements.Add(old_binding, child->GetColumnBindings()[0]);
+					    }
+				    });
+			}
+			copied->ResolveOperatorTypes();
+			REQUIRE(copied->types.empty());
+			REQUIRE(copied->GetColumnBindings().empty());
+			REQUIRE(copied->Cast<LogicalFilter>().projection_map.empty());
+		}
+	}
+}
+
 TEST_CASE("Native staged Filter preserves the original complete per-column conjunction contract",
           "[rocks_scan_staged_filter]") {
 	bool pruning = false;
@@ -2777,10 +2826,13 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 	for (const auto &sql : vector<string> {
 	         "SELECT id,value FROM rocks.main.t WHERE id>=1 AND value>15", "SELECT id FROM rocks.main.t WHERE value>15",
 	         "SELECT id,value FROM rocks.main.t WHERE id>=1 AND list_contains([15,20],value)",
-	         "SELECT value,id,id FROM rocks.main.t WHERE value>15"}) {
+	         "SELECT value,id,id FROM rocks.main.t WHERE value>15", "SELECT count(*) FROM rocks.main.t WHERE value>15",
+	         "SELECT 77 FROM rocks.main.t WHERE value>15", "SELECT count(*) FROM rocks.main.t WHERE value>100",
+	         "SELECT 77 FROM rocks.main.t WHERE value>100"}) {
 		for (idx_t mode : {0, 1, 2}) {
 			const bool disabled_columns = mode == 2;
-			if (disabled_columns && sql != "SELECT id FROM rocks.main.t WHERE value>15") {
+			if (disabled_columns && sql != "SELECT id FROM rocks.main.t WHERE value>15" &&
+			    sql != "SELECT count(*) FROM rocks.main.t WHERE value>15") {
 				continue;
 			}
 			const bool discounted = mode != 0;
@@ -2788,6 +2840,14 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 			        disabled_columns ? "SET disabled_optimizers='column_lifetime'" : "SET disabled_optimizers=''");
 			staged_filter_output_limit =
 			    sql == "SELECT id FROM rocks.main.t WHERE value>15" ? 1 : DConstants::INVALID_INDEX;
+			const bool zero_output = sql == "SELECT count(*) FROM rocks.main.t WHERE value>15" ||
+			                         sql == "SELECT 77 FROM rocks.main.t WHERE value>15" ||
+			                         sql == "SELECT count(*) FROM rocks.main.t WHERE value>100" ||
+			                         sql == "SELECT 77 FROM rocks.main.t WHERE value>100";
+			if (zero_output) {
+				staged_filter_output_limit = 0;
+			}
+			CAPTURE(sql, disabled_columns, discounted);
 			Parser parser(*connection.context);
 			parser.ParseQuery(sql);
 			Planner planner(*connection.context);
@@ -2814,15 +2874,33 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 			CostBasedOptimizer optimizer(*planner.binder, *connection.context, options);
 			auto physical = optimizer.Optimize(std::move(planner.plan));
 			const auto &implementations = optimizer.GetInfo().implementations;
-			REQUIRE((std::find(implementations.begin(), implementations.end(),
-			                   NativePhysicalImplementation::STAGED_FILTER) != implementations.end()) ==
-			        (discounted && !disabled_columns));
+			const bool pruned_empty = sql == "SELECT count(*) FROM rocks.main.t WHERE value>100" ||
+			                          sql == "SELECT 77 FROM rocks.main.t WHERE value>100";
+			if (!(pruning && pruned_empty && !discounted)) {
+				REQUIRE((std::find(implementations.begin(), implementations.end(),
+				                   NativePhysicalImplementation::STAGED_FILTER) != implementations.end()) ==
+				        (discounted && !disabled_columns));
+			}
 			if (discounted && !disabled_columns) {
-				auto sources = physical->Root().GetSources();
+				vector<const PhysicalOperator *> pending_sources {&physical->Root()};
+				vector<const PhysicalTableScan *> sources;
+				while (!pending_sources.empty()) {
+					auto &node = *pending_sources.back();
+					pending_sources.pop_back();
+					if (node.type == PhysicalOperatorType::TABLE_SCAN) {
+						sources.push_back(&node.Cast<PhysicalTableScan>());
+					}
+					for (auto &child : node.children) {
+						pending_sources.push_back(&child.get());
+					}
+				}
 				REQUIRE(sources.size() == 1);
-				auto &source = sources[0].get().Cast<PhysicalTableScan>();
+				auto &source = *sources[0];
 				if (sql == "SELECT id FROM rocks.main.t WHERE value>15") {
 					REQUIRE(source.GetTypes().size() == 1);
+				}
+				if (zero_output) {
+					REQUIRE(source.GetTypes().empty());
 				}
 				TableFunctionInitInput initialize(source.bind_data.get(), source.column_ids, source.projection_ids,
 				                                  source.table_filters.get(), nullptr, &source);
@@ -2832,7 +2910,17 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 				result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 				                  source.GetTypes());
 				source.function.function(*connection.context, read, result);
-				REQUIRE(result.size() == 1);
+				const bool empty_selection = sql == "SELECT count(*) FROM rocks.main.t WHERE value>100" ||
+				                             sql == "SELECT 77 FROM rocks.main.t WHERE value>100";
+				REQUIRE(result.size() == (empty_selection ? 0 : 1));
+				if (zero_output) {
+					OperatorMetrics metrics;
+					TableFunctionGetMetricsInput measured(*connection.context, source.bind_data.get(), nullptr,
+					                                      execution.get(), metrics);
+					source.function.get_metrics(measured);
+					REQUIRE(metrics.GetExtraInfo().at("rocks_scan.late.base_bytes") == "0");
+					REQUIRE(metrics.GetExtraInfo().at("rocks_scan.late.delta_bytes") == "0");
+				}
 				for (idx_t i = 0; i < result.ColumnCount(); ++i) {
 					const auto input_index = source.projection_ids.empty() ? i : source.projection_ids[i];
 					const auto logical_column = source.column_ids[input_index].GetPrimaryIndex();

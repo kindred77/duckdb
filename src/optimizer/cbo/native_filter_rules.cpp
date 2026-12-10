@@ -185,7 +185,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		if (!fragment) {
 			return;
 		}
-		vector<pair<reference<LogicalFilter>, vector<ProjectionIndex>>> filters;
+		vector<pair<reference<LogicalFilter>, pair<vector<ProjectionIndex>, bool>>> filters;
 		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
 		while (!pending.empty()) {
 			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -195,18 +195,19 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			pending.pop_back();
 			if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
 				auto &filter = op.Cast<LogicalFilter>();
-				filters.emplace_back(filter, filter.projection_map);
+				filters.emplace_back(filter, make_pair(filter.projection_map, filter.project_none));
 			}
 			for (auto &child : op.children) {
 				pending.emplace_back(*child);
 			}
 		}
-		ColumnLifetimeAnalyzer analyzer(context.optimizer, *fragment->GetPlan(), true);
+		ColumnLifetimeAnalyzer analyzer(context.optimizer, *fragment->GetPlan(), true, true);
 		analyzer.VisitOperator(*fragment->GetPlan());
 		context.budget.CheckInterrupt();
 		bool changed = false;
 		for (auto &filter : filters) {
-			changed = changed || filter.first.get().projection_map != filter.second;
+			changed = changed || filter.first.get().projection_map != filter.second.first ||
+			          filter.first.get().project_none != filter.second.second;
 		}
 		if (!changed) {
 			return;

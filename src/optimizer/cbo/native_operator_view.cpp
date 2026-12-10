@@ -278,6 +278,7 @@ unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(
 	case LogicalOperatorType::LOGICAL_FILTER:
 		result = make_uniq<LogicalFilter>();
 		result->Cast<LogicalFilter>().projection_map = node->Cast<LogicalFilter>().projection_map;
+		result->Cast<LogicalFilter>().project_none = node->Cast<LogicalFilter>().project_none;
 		break;
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		result = make_uniq<LogicalCrossProduct>(nullptr, nullptr);

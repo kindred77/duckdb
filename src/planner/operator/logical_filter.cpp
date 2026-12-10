@@ -12,11 +12,14 @@ LogicalFilter::LogicalFilter() : LogicalOperator(LogicalOperatorType::LOGICAL_FI
 }
 
 void LogicalFilter::ResolveTypes() {
-	types = MapTypes(children[0]->types, projection_map);
+	if (project_none && !projection_map.empty()) {
+		throw InternalException("Zero-output Filter has a nonempty projection map");
+	}
+	types = project_none ? vector<LogicalType>() : MapTypes(children[0]->types, projection_map);
 }
 
 vector<ColumnBinding> LogicalFilter::GetColumnBindings() {
-	return MapBindings(children[0]->GetColumnBindings(), projection_map);
+	return project_none ? vector<ColumnBinding>() : MapBindings(children[0]->GetColumnBindings(), projection_map);
 }
 
 // Split the predicates separated by AND statements
