@@ -8,6 +8,8 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 
+#include <thread>
+
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 
@@ -235,6 +237,101 @@ TEST_CASE("Base file packs distinct immutable rowgroups with independent physica
 	unaffected.ReadRange(0, 3, output);
 	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
 	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {11, 2}, {{1, LogicalType::VARCHAR}}, options));
+}
+
+TEST_CASE("Base readers share authenticated file metadata across independent rowgroup scopes",
+          "[rocks_base_shared_metadata]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-shared-file-metadata");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.max_metadata_bytes = 64 * 1024;
+	DataChunk input;
+	FillChunk(input, manager.GetBufferAllocator());
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, Columns(), options);
+	writer.Append(input);
+	writer.StartRowGroup(9, Columns(), 100);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	const auto baseline = manager.GetUsedMemory();
+	DataChunk output;
+	std::shared_ptr<const BaseFileMetadata> retained;
+	{
+		auto first = make_uniq<BaseSegmentReader>(fs, manager, root, prepared.Reference(), BaseReadScope {7, 3},
+		                                          vector<BaseColumnSpec> {{1, LogicalType::BIGINT}}, options);
+		auto second = make_uniq<BaseSegmentReader>(first->Metadata(), BaseReadScope {9, 3, 100},
+		                                           vector<BaseColumnSpec> {{4, LogicalType::VARCHAR}});
+		REQUIRE(manager.GetUsedMemory() < baseline + 2 * options.max_metadata_bytes);
+		{
+			BaseSegmentReader independent(fs, manager, root, prepared.Reference(), {9, 3, 100},
+			                              {{4, LogicalType::VARCHAR}}, options);
+			REQUIRE(second->Metrics().metadata_bytes < independent.Metrics().metadata_bytes);
+		}
+		REQUIRE_THROWS(BaseSegmentReader(first->Metadata(), {10, 3}, {}));
+		REQUIRE_THROWS(BaseSegmentReader(first->Metadata(), {9, 2, 100}, {{1, LogicalType::BIGINT}}));
+		REQUIRE_THROWS(BaseSegmentReader(first->Metadata(), {9, 3, 100}, {{1, LogicalType::VARCHAR}}));
+		REQUIRE_THROWS(BaseSegmentReader(nullptr, {9, 3, 100}, {{1, LogicalType::BIGINT}}));
+		retained = first->Metadata();
+		first.reset();
+		second->ReadRange(100, 3, output);
+		REQUIRE(output.GetValue(0, 0).GetValue<string>() == string("a\0z", 3));
+		REQUIRE(output.GetValue(0, 1).IsNull());
+		REQUIRE(output.GetValue(0, 2).GetValue<string>().empty());
+	}
+	REQUIRE(output.GetValue(0, 0).GetValue<string>() == string("a\0z", 3));
+	output.Destroy();
+	REQUIRE(manager.GetUsedMemory() > baseline);
+	retained.reset();
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Independent Base scopes concurrently read one authenticated file handle", "[rocks_base_shared_metadata]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-shared-file-concurrent");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	FillChunk(input, manager.GetBufferAllocator());
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, Columns());
+	writer.Append(input);
+	writer.StartRowGroup(9, Columns(), 100);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	BaseSegmentReader first(fs, manager, root, prepared.Reference(), {7, 3}, {{1, LogicalType::BIGINT}});
+	const auto metadata = first.Metadata();
+	std::array<std::exception_ptr, 2> errors;
+	auto read = [&](idx_t worker) {
+		try {
+			const bool strings = worker != 0;
+			BaseSegmentReader reader(metadata, strings ? BaseReadScope {9, 3, 100} : BaseReadScope {7, 3},
+			                         strings ? vector<BaseColumnSpec> {{4, LogicalType::VARCHAR}}
+			                                 : vector<BaseColumnSpec> {{1, LogicalType::BIGINT}});
+			for (idx_t iteration = 0; iteration < 64; ++iteration) {
+				DataChunk output;
+				reader.ReadRange(strings ? 100 : 0, 3, output);
+				const bool valid = output.GetValue(0, 1).IsNull() &&
+				                   (strings ? output.GetValue(0, 0).GetValue<string>() == string("a\0z", 3)
+				                            : output.GetValue(0, 2).GetValue<int64_t>() == 42);
+				if (!valid) {
+					throw InternalException("Concurrent Base scope read returned another range");
+				}
+			}
+		} catch (...) {
+			errors[worker] = std::current_exception();
+		}
+	};
+	std::thread first_worker(read, 0);
+	std::thread second_worker(read, 1);
+	first_worker.join();
+	second_worker.join();
+	for (const auto &error : errors) {
+		if (error) {
+			std::rethrow_exception(error);
+		}
+	}
 }
 
 TEST_CASE("Base writer bounds metadata across many small appends and sealed rowgroups", "[rocks_base_group_scale]") {

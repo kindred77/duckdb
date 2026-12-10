@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+T1 文件元数据复用：BaseSegmentReader::Metadata 返回已校验的不可变文件 owner，可为不同 RG scope/投影构造独立 reader；原构造入口也使用同一校验实现。文件句柄、根目录与目录范围共享，页目录/解码缓存/指标仍按 scope 独立，不新增全局缓存。文件元数据保留准入计一次，首个文件+scope 总准入不超过原 max_metadata_bytes，后续 scope 使用剩余有界工作区；文件 root IO 只计实际读取方，复用方仅计自己读取的列目录。filesystem/DB 生命周期必须覆盖全部元数据 owner；owner 不能代替 snapshot/file pin 或持久回收证明。见[切片证据](acceptance/storage_base_shared_metadata_checkpoint.json)。
+
 T1 文件模块当前实现：Base v2 既有 RG/列/物理类型及目录摘要字段支持多 RG；writer 显式 StartRowGroup 封口旧组，每 RG/列聚合目录，在封口时写出并释放页元数据，后续 RG 页可与既有目录交错。reader 校验全文件目录范围互不重叠，以及选中页与任意目录均不重叠，只读取目标 RG/投影目录；文件身份、目录/page 校验、原逻辑页长度证明及资源准入继续沿用。该模块能力不代表生产 INSERT/compaction 已切换多 RG 装文件或共享文件回收；见[规模切片](acceptance/storage_base_directory_scale_checkpoint.json)。
 
 2026-12-10 最终 review 及碎片/落地/背压阈值已确认，完整数值与行为以[方案](storage_base_compaction.md)为准，覆盖下方相反历史描述。RG 524,288 行/128 MiB 是原整批追加封口阈值，保留空组接收完整合法超阈值批后封口，字节含原用户列页头；文件大小仍为严格硬上限。提前落地同时封口 RG；大批保留直落 Base；独立 compaction 任务不共享输出文件；原 schema 转换和并发机制保持，无既定安全转换就拒绝合并。新增配置作用域/接口、大小批路径选择条件尚待明确，不静默改设计。
