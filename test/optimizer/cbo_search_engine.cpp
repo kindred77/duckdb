@@ -28,6 +28,8 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <limits>
 
 using namespace duckdb;
@@ -4150,5 +4152,125 @@ TEST_CASE("CBO freezes cost targets before callbacks and accepts a cost equal to
 	CHECK(engine.GetStageResults().size() == 1);
 	CHECK(budget.GetConsumedWork() > 0);
 	CHECK_FALSE(budget.IsExhausted());
+	con.Rollback();
+}
+
+TEST_CASE("CBO timed stages stop without exhausting the query and can resume the same identity",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_time]") {
+	const auto seed = GENERATE(false, true);
+	const auto quota = GENERATE(0, 10000);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	SearchBudget budget(*con.context, quota);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	if (seed) {
+		provider.seeds = {1};
+	}
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result =
+	    engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(10), nullopt, nullopt, nullopt, idx_t(0)}});
+	CHECK((result.best != nullptr) == seed);
+	CHECK(budget.GetConsumedWork() == 0);
+	if (!quota) {
+		CHECK(result.outcome == (seed ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN));
+		CHECK(budget.IsExhausted());
+	} else {
+		CHECK(result.outcome ==
+		      (seed ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN));
+		CHECK_FALSE(budget.IsExhausted());
+		CHECK(budget.GetRemainingWork() == idx_t(quota));
+		auto resumed = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(10));
+		REQUIRE(resumed.best);
+		CHECK(resumed.outcome == SearchOutcome::COMPLETED);
+		CHECK(resumed.best->cost.total == 2);
+		CHECK(budget.GetConsumedWork() > 0);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO a real finite stage deadline preserves a frozen later policy and never publishes a half plan",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_time]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	vector<SearchStage> stages {{SearchStageId(10), nullopt, nullopt, nullopt, idx_t(100)}, {SearchStageId(20)}};
+	bool called = false;
+	provider.on_templates = [&]() {
+		if (!called) {
+			called = true;
+			stages[1].time_limit_ms = 0;
+			std::this_thread::sleep_for(std::chrono::milliseconds(110));
+		}
+	};
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
+	auto result = engine.OptimizeStages(root, FrameworkRequest(), stages);
+	REQUIRE(called);
+	REQUIRE(result.best);
+	const auto &finished = engine.GetStageResults();
+	REQUIRE(finished.size() == 2);
+	CHECK(finished[0].result.outcome == SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN);
+	CHECK_FALSE(finished[0].result.best);
+	CHECK(finished[0].optional_work > 0);
+	CHECK(finished[1].result.outcome == SearchOutcome::COMPLETED);
+	CHECK(finished[1].result.best == result.best);
+	CHECK(result.outcome == SearchOutcome::STAGE_TIMEOUT_WITH_PLAN);
+	CHECK(result.best->cost.total == 2);
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(finished[0].optional_work + finished[1].optional_work == budget.GetConsumedWork());
+	for (auto &event : engine.GetJobEvents()) {
+		if (event.stage == 10 && event.key.type == SearchTaskType::OPTIMIZE && event.type == SearchEventType::STATE) {
+			CHECK(event.state != idx_t(GroupOptimizationState::COMPLETED));
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO stage timers release after cancellation or reentry errors",
+          "[cbo][cbo_stage_sequence][cbo_a55_stage_time]") {
+	const auto cancel = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	provider.seeds = {1};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto incumbent = engine.CreateIncumbent(root, FrameworkRequest(), {}, SearchStageId(10));
+	REQUIRE(incumbent);
+	bool called = false;
+	provider.on_templates = [&]() {
+		called = true;
+		if (cancel) {
+			con.Interrupt();
+			con.context->InterruptCheck();
+		} else {
+			engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(10));
+		}
+	};
+	CHECK_THROWS_MATCHES(engine.OptimizeStages(root, FrameworkRequest(),
+	                                           {{SearchStageId(10), nullopt, nullopt, nullopt, idx_t(100000)}}),
+	                     std::exception,
+	                     ExceptionMatches(cancel ? ExceptionType::INTERRUPT : ExceptionType::INTERNAL,
+	                                      Catch::Contains(cancel ? "Interrupted" : "reenter")));
+	CHECK(called);
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(budget.GetConsumedWork() > 0);
+	CHECK(budget.GetRemainingWork() == 10000 - budget.GetConsumedWork());
+	CHECK(engine.GetOptimizationContext(incumbent->context).best == incumbent);
 	con.Rollback();
 }

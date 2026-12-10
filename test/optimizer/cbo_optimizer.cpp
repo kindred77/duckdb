@@ -3369,3 +3369,123 @@ TEST_CASE("CBO product stage cost targets stop later search only with a qualifyi
 	config.get_result_collector = nullptr;
 	CHECK(collections == 2);
 }
+
+TEST_CASE("CBO product stage time limits retain fixed native plans and continue with the query budget",
+          "[cbo][cbo_optimizer][cbo_a55_stage_time]") {
+	const auto time_ms = GENERATE(0, 1);
+	const auto quota = GENERATE(0, 200000);
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(time_ms, quota, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ps_a(k INTEGER); INSERT INTO ps_a VALUES(1),(2),(NULL); "
+	                          "CREATE TABLE ps_b(k INTEGER); INSERT INTO ps_b VALUES(1),(1),(2); "
+	                          "CREATE TABLE ps_c(k INTEGER); INSERT INTO ps_c VALUES(1),(2)"));
+	const string sql = "SELECT a.k,b.k,c.k FROM ps_a a JOIN ps_b b ON a.k=b.k JOIN ps_c c ON b.k=c.k "
+	                   "ORDER BY a.k,b.k,c.k";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> fixed;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		options.enable_pruning = pruning;
+		options.stages = vector<SearchStage> {{SearchStageId(10), nullopt, nullopt, nullopt, idx_t(time_ms)},
+		                                      {SearchStageId(20), vector<RuleId> {}}};
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		options.stages->at(0).time_limit_ms = nullopt;
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		const auto &info = optimizer.GetInfo();
+		REQUIRE(info.physical_built);
+		REQUIRE(info.search_finished);
+		REQUIRE(info.had_incumbent);
+		REQUIRE(info.stages.size() == (quota ? 2 : 1));
+		CHECK(info.stages[0].stage == SearchStageId(10));
+		CHECK(info.stages[0].had_plan);
+		idx_t charged = 0;
+		for (auto &stage : info.stages) {
+			charged += stage.optional_work;
+			CHECK(stage.had_plan);
+		}
+		CHECK(charged == info.optional_work);
+		CHECK(info.optional_work <= idx_t(quota));
+		if (!quota) {
+			CHECK(info.outcome == SearchOutcome::BUDGET_WITH_PLAN);
+			CHECK(info.stages[0].outcome == SearchOutcome::BUDGET_WITH_PLAN);
+			CHECK(info.optional_work == 0);
+		} else {
+			if (!time_ms) {
+				CHECK(info.stages[0].outcome == SearchOutcome::STAGE_TIMEOUT_WITH_PLAN);
+				CHECK(info.stages[0].optional_work == 0);
+			}
+			CHECK(info.stages[1].stage == SearchStageId(20));
+			CHECK(info.stages[1].optional_work > 0);
+			const auto expected = info.stages[1].outcome == SearchOutcome::BUDGET_WITH_PLAN
+			                          ? SearchOutcome::BUDGET_WITH_PLAN
+			                      : info.stages[0].outcome == SearchOutcome::STAGE_TIMEOUT_WITH_PLAN
+			                          ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN
+			                          : SearchOutcome::COMPLETED;
+			CHECK(info.outcome == expected);
+		}
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		fixed = owner.physical_plan->Root();
+	}
+	con.Commit();
+	auto check = [](QueryResult &result) {
+		REQUIRE_NO_FAIL(result);
+		CHECK(result.GetTypes() ==
+		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		REQUIRE(result.Collection().Count() == 3);
+		for (idx_t row = 0; row < 3; row++) {
+			for (idx_t col = 0; col < 3; col++) {
+				CHECK(result.Collection().GetValue(col, row) == Value::INTEGER(row < 2 ? 1 : 2));
+			}
+		}
+	};
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(&data.physical_plan->Root() == fixed.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		check(*result);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 2);
+}
+
+TEST_CASE("CBO product reports a timed stage without a plan as a timeout rather than infeasible",
+          "[cbo][cbo_optimizer][cbo_a55_stage_time]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ps_no_plan(k INTEGER); INSERT INTO ps_no_plan VALUES(1),(2)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT a.k FROM ps_no_plan a JOIN ps_no_plan b ON a.k=b.k", binder);
+	CostBasedOptimizerOptions options;
+	options.environment.resources.require_known_memory = true;
+	options.stages = vector<SearchStage> {{SearchStageId(10), nullopt, nullopt, nullopt, idx_t(0)}};
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	CHECK_THROWS_MATCHES(optimizer.Optimize(std::move(logical)), std::exception,
+	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("stage time limit")));
+	CHECK_FALSE(optimizer.GetInfo().had_incumbent);
+	CHECK(optimizer.GetInfo().search_finished);
+	CHECK_FALSE(optimizer.GetInfo().physical_built);
+	CHECK(optimizer.GetInfo().outcome == SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN);
+	REQUIRE(optimizer.GetInfo().stages.size() == 1);
+	CHECK_FALSE(optimizer.GetInfo().stages[0].had_plan);
+	CHECK(optimizer.GetInfo().stages[0].optional_work == 0);
+	con.Rollback();
+}

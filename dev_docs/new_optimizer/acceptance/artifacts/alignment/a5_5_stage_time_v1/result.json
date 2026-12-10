@@ -1,0 +1,203 @@
+{
+  "slice": "Task7 / A5.5 native elapsed stage limits",
+  "base_commit": "94cb5f359b33db6d3899d45f25f6beb72b104ec8",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_stage_time]"
+    ],
+    "before_cpu_c": 54.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 48.0,
+    "tests_log_sha256": "9b07c2988d0bdb7c2c23b5cddd2a7124ca1c1909b8d2d0fccfe210b5bcd840f9"
+  },
+  "red_failed_tests": 4,
+  "red_failed_checks": 19,
+  "red_passed_tests": 1,
+  "red_reasons": [
+    "Ignored time permits optional work and false completion.",
+    "Earlier ignored deadline exhausts total and prevents later stage.",
+    "No-plan timeout reported as infeasible; finite callback wait does not stop first stage or prevent half-state completion."
+  ],
+  "first_green_build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 41.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 50.0,
+    "build_log_sha256": "a70b06fe8c78c902014593affcc66d7a6297e90222a6542acea62241fc8f2045"
+  },
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 42.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 53.0,
+    "build_log_sha256": "1faf333e8a22ab62623c56dbc5d409b8f1098f554c399be5327690b2606ab328"
+  },
+  "fixture_note": "First green build compiled production but failed on new unit CHECK_THROWS_AS DuckDB exception, which repository forbids. Replaced with std::exception/ExceptionMatches. No production change after first green implementation. Positive callback fixture raised from1/2ms to100/110ms to avoid scheduling sensitivity; native grid stays0/1ms.",
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a55_stage_time]"
+    ],
+    "before_cpu_c": 46.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 60.0,
+    "tests_log_sha256": "cc0ac077cc4e1750f293a63758befaf6c610126747be85e98295ee85b8f5578e"
+  },
+  "targeted_passed": 6,
+  "targeted_seconds": 1,
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 43.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 44.0,
+    "tests_log_sha256": "6e495c2babec46e2cd08b1e53e743b955837d93919892b825b140fdea53c4f36"
+  },
+  "full_cbo_passed": 612,
+  "full_cbo_seconds": 134,
+  "skipped": 0,
+  "counts_overlap": true,
+  "implementation": [
+    "Optional time_limit_ms on owned accepted SearchStage; unset defaults unchanged and reads no clock.",
+    "Reuse DuckDB TimePoint monotonic elapsed/clamped nonnegative intervals, compare elapsed not absolute deadline addition. Adapt reference user CPU timer to native elapsed including callback wait.",
+    "Extend existing WorkScope STOP_SEARCH; replace stopped bool with NONE/WORK_LIMIT/TIME_LIMIT. No second query budget or resets. Default rule-owned THROW unchanged; timed THROW rejected before installing scope.",
+    "Mandatory seed before timed optional scope. TryConsumeWork checks interrupt/query total before time then local work; cooperative boundaries do not preempt callbacks.",
+    "Distinct STAGE_TIMEOUT_WITH/WITHOUT_PLAN and accurate product error; continue later stages/shared counter or same stage after scope exit. Raw stage outcomes retained; aggregate timeout if any phase timed out unless query budget or explicit achieved cost target returns earlier."
+  ],
+  "native_controls": {
+    "time_limit_ms": [
+      0,
+      1
+    ],
+    "query_optional_limit": [
+      0,
+      200000
+    ],
+    "pruning": [
+      false,
+      true
+    ],
+    "graphs": 8,
+    "fixed_executions": 16,
+    "replays_per_graph": 2,
+    "optimizer_binder_planner_released_before_execution": true,
+    "same_root_checked": true,
+    "full_results_checked": true,
+    "oracle_types": [
+      "INTEGER",
+      "INTEGER",
+      "INTEGER"
+    ],
+    "oracle_rows": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        2,
+        2,
+        2
+      ]
+    ],
+    "query_budget_priority": true,
+    "phase_charges_sum_to_query_counter": true,
+    "zero_time_optional_work_zero": true,
+    "positive_limit_may_finish_before_expiry": true,
+    "caller_mutation_after_constructor_ignored": true,
+    "strict_known_memory_no_seed_timeout_error": true
+  },
+  "framework_controls": {
+    "seed": [
+      false,
+      true
+    ],
+    "query_limits": [
+      0,
+      10000
+    ],
+    "zero_time_resume_same_id": true,
+    "positive_ms": 100,
+    "actual_callback_wait_ms": 110,
+    "no_seed_first_phase_without_plan": true,
+    "no_half_plan_or_completed_root_state": true,
+    "input_later_time_mutated_to_zero_but_frozen_original_consumed": true,
+    "next_stage_finds_complete_plan": true,
+    "actual_cancel_and_reentry_active_timer_errors_propagate": true,
+    "failed_engine_not_claimed_reusable": true,
+    "note": "Controlled feasibility only; native execution proof is the8 actual graphs above."
+  },
+  "scope_controls": [
+    "time0/work0 tie => time",
+    "actual time1ms/wait2ms then consume => timeout and remaining0",
+    "scope exit restores shared remaining5",
+    "nested rule THROW0 ownership under timed work2; then work2 stop is not timeout, remaining3 after scope",
+    "timed THROW constructor rejection leaves chain usable",
+    "2+3 total consumption5; no reset",
+    "query total0 overrides time0",
+    "largest idx_t time limit does not overflow into immediate expiry",
+    "actual Interrupt overrides already expired time0"
+  ],
+  "verification": {
+    "source_files": 159,
+    "runtime_files": 7,
+    "reference_files": 21,
+    "original_paths_preserved": 43,
+    "identity_stable_through_full_gate": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "scope_reason": "Shared SearchBudget WorkScope stop representation/GetRemainingWork/time consumers affect every rule/candidate factory/job/default untimed scope. One fresh full612 gate; no duplicate adjacent/default/config/performance gates. This is CBO scope, not full A6 product acceptance.",
+    "reference_note": "Same21 frozen reference snapshots; source additions are three native DuckDB TimePoint/chrono files, no GPORCA/GPOS dependencies."
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_5_stage_time.md",
+  "remaining": "Task7 row-by-row closure audit of existing current strategy/version/lifecycle evidence; Task6 remaining CTE/correlated/materialization/lifecycle,Task8full families/rules/entries/obsolete exit,Task9-10full A6/default/config/resources/cost/performance/final whole-branch review. CBO default false."
+}

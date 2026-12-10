@@ -178,6 +178,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 成本目标切片已验证：[说明](gporca_alignment_a5_5_cost_threshold.md)、[结果](acceptance/artifacts/alignment/a5_5_cost_threshold_v1/result.json)。阶段可选目标在全序列预检中要求有限非负；阶段边界仅当前有效完整 winner 成本不超过目标时结束后续阶段，整体使用独立 COST_THRESHOLD_WITH_PLAN，保留阶段实际结果，查询总预算及异常优先。四个原生图共八次固定执行验证达标停止与未达标继续真实 Join 搜索；有/无 seed、查询零额度、恰等目标、回调修改输入目标及三类非法值已覆盖。初始四测试 17 处 RED，最终定向 4 项、阶段/产品入口相邻 39 项通过、0 跳过；156 源码/测试、7 运行、21 参考及原有 43 文件保持。默认目标未设置，不重复完整 CBO/默认/配置/性能门。时间停止与其余生命周期/版本矩阵继续开放，Task 7 未关闭。
 
+阶段时间限制切片已验证：[说明](gporca_alignment_a5_5_stage_time.md)、[结果](acceptance/artifacts/alignment/a5_5_stage_time_v1/result.json)。time_limit_ms 复用原生 TimePoint 与同一预算作用域，仅显式设置时计时，适配为包含回调等待的经过时间；必需 incumbent 不受可选时间额度限制，在既有工作边界协作停止。独立 STAGE_TIMEOUT 状态、产品无方案诊断与每阶段原状态保留，超时后可继续下一阶段或同阶段恢复；查询总预算及中断优先。八个原生图共 16 次固定执行、真实 100 ms/110 ms 回调等待与冻结后续策略、嵌套规则额度、最大时间值和错误清理均验证。初始四测试 19 处 RED；最终定向 6 项、完整当前 CBO 612/612 通过、0 跳过；159 源码/测试、7 运行、21 参考及原有 43 文件保持。Task 7 进入逐项关闭审计，Task 6、8–10 与完整 A5/A6 仍开放。
+
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
 - [ ] 依主覆盖矩阵迁完 Join、Aggregate、Order/TopN、SetOp、Window、Sample、TopKey，以及相关/CTE/递归/共享状态和原生扩展/特殊入口的既定能力；逐项消费所需合同，不按单个成功 SQL 关闭一族。

@@ -1465,7 +1465,7 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 		if (state->contexts[id.index]->state != OptimizationContextState::OPTIMIZED ||
 		    state->jobs.GetState(group) < MemoState::IMPLEMENTED) {
 			SearchBudget::WorkScope work(state->budget, stage.optional_work_limit,
-			                             SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			                             SearchBudget::WorkScope::LimitMode::STOP_SEARCH, stage.time_limit_ms);
 			state->context_tasks.clear();
 			state->scheduler = make_uniq<SearchScheduler>(
 			    state->budget, 100000, state->collect_trace ? &state->events : nullptr, stage.id.index);
@@ -1479,7 +1479,9 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 				auto best = state->contexts[state->root_context.index]->best;
 				state->running = false;
 				const auto outcome =
-				    work.IsSearchStopped()
+				    work.IsTimedOut()
+				        ? (best ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN)
+				    : work.IsSearchStopped()
 				        ? (best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN)
 				        : (best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN);
 				return {outcome, std::move(best)};
@@ -1522,11 +1524,14 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 		state->stage_results.clear();
 		shared_ptr<const CostContext> best;
 		bool limited = false;
+		bool timed_out = false;
 		for (idx_t i = 0; i < sequence.size(); i++) {
 			const auto &stage = sequence[i];
 			const auto before = state->budget.GetConsumedWork();
 			auto result = OptimizeStage(group, required, environment, stage, exploration_rules[i], inputs);
 			const auto used = state->budget.GetConsumedWork() - before;
+			timed_out = timed_out || result.outcome == SearchOutcome::STAGE_TIMEOUT_WITH_PLAN ||
+			            result.outcome == SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN;
 			limited = limited || result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN ||
 			          result.outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN;
 			state->budget.CheckInterrupt();
@@ -1559,6 +1564,10 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			}
 		}
 		state->staging = false;
+		if (timed_out) {
+			return {best ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN,
+			        std::move(best)};
+		}
 		const auto outcome =
 		    limited ? (best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN)
 		            : (best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN);

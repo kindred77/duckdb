@@ -399,6 +399,9 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 		if (result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
 			throw InvalidInputException("CBO budget exhausted without a feasible physical plan");
 		}
+		if (result.outcome == SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN) {
+			throw InvalidInputException("CBO stage time limit reached without a feasible physical plan");
+		}
 		if (result.outcome == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN) {
 			throw InvalidInputException("CBO stage work limit reached without a feasible physical plan");
 		}

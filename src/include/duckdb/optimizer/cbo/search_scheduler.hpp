@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/deque.hpp"
+#include "duckdb/common/time_point.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/typed_index.hpp"
@@ -50,7 +51,8 @@ private:
 class SearchBudget::WorkScope {
 public:
 	enum class LimitMode : uint8_t { THROW, STOP_SEARCH };
-	WorkScope(SearchBudget &budget, optional<idx_t> limit, LimitMode mode = LimitMode::THROW);
+	WorkScope(SearchBudget &budget, optional<idx_t> limit, LimitMode mode = LimitMode::THROW,
+	          optional<idx_t> time_limit_ms = nullopt);
 	~WorkScope();
 	WorkScope(const WorkScope &) = delete;
 	WorkScope &operator=(const WorkScope &) = delete;
@@ -58,13 +60,17 @@ public:
 	WorkScope &operator=(WorkScope &&) = delete;
 	bool OwnsLimit(const WorkLimitReached &stop) const;
 	bool IsSearchStopped() const;
+	bool IsTimedOut() const;
 
 private:
 	friend class SearchBudget;
 	SearchBudget &budget;
 	optional<idx_t> limit;
 	LimitMode mode;
-	bool stopped = false;
+	enum class StopReason : uint8_t { NONE, WORK_LIMIT, TIME_LIMIT };
+	StopReason stop_reason = StopReason::NONE;
+	optional<idx_t> time_limit_ms;
+	TimePoint start_time;
 	idx_t start;
 	optional_ptr<WorkScope> previous;
 };

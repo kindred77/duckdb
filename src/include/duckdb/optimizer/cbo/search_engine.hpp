@@ -21,6 +21,7 @@ struct SearchStage {
 	optional<vector<RuleId>> exploration_rules;
 	optional<idx_t> optional_work_limit;
 	optional<double> cost_threshold;
+	optional<idx_t> time_limit_ms;
 	static void Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget);
 };
 
@@ -241,7 +242,9 @@ enum class SearchOutcome : uint8_t {
 	BUDGET_WITHOUT_PLAN,
 	STAGE_LIMIT_WITH_PLAN,
 	STAGE_LIMIT_WITHOUT_PLAN,
-	COST_THRESHOLD_WITH_PLAN
+	COST_THRESHOLD_WITH_PLAN,
+	STAGE_TIMEOUT_WITH_PLAN,
+	STAGE_TIMEOUT_WITHOUT_PLAN
 };
 
 struct SearchResult {

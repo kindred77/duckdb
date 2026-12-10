@@ -9,8 +9,16 @@ SearchBudget::SearchBudget(ClientContext &context_p, idx_t optional_limit_p)
     : context(context_p), optional_limit(optional_limit_p) {
 }
 
-SearchBudget::WorkScope::WorkScope(SearchBudget &budget_p, optional<idx_t> limit_p, LimitMode mode_p)
-    : budget(budget_p), limit(limit_p), mode(mode_p), start(budget.used), previous(budget.work_scope) {
+SearchBudget::WorkScope::WorkScope(SearchBudget &budget_p, optional<idx_t> limit_p, LimitMode mode_p,
+                                   optional<idx_t> time_limit_ms_p)
+    : budget(budget_p), limit(limit_p), mode(mode_p), time_limit_ms(time_limit_ms_p), start(budget.used),
+      previous(budget.work_scope) {
+	if (time_limit_ms) {
+		if (mode != LimitMode::STOP_SEARCH) {
+			throw InvalidInputException("CBO timed work scope requires search stop mode");
+		}
+		start_time = TimePoint::Tick();
+	}
 	budget.work_scope = *this;
 }
 
@@ -24,7 +32,11 @@ bool SearchBudget::WorkScope::OwnsLimit(const WorkLimitReached &stop) const {
 }
 
 bool SearchBudget::WorkScope::IsSearchStopped() const {
-	return stopped;
+	return stop_reason != StopReason::NONE;
+}
+
+bool SearchBudget::WorkScope::IsTimedOut() const {
+	return stop_reason == StopReason::TIME_LIMIT;
 }
 
 void SearchBudget::CheckInterrupt() const {
@@ -41,9 +53,13 @@ bool SearchBudget::TryConsumeWork(SearchWork kind) {
 		return false;
 	}
 	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->time_limit_ms && idx_t(scope->start_time.ElapsedMillis()) >= *scope->time_limit_ms) {
+			scope->stop_reason = WorkScope::StopReason::TIME_LIMIT;
+			return false;
+		}
 		if (scope->limit && used - scope->start >= *scope->limit) {
 			if (scope->mode == WorkScope::LimitMode::STOP_SEARCH) {
-				scope->stopped = true;
+				scope->stop_reason = WorkScope::StopReason::WORK_LIMIT;
 				return false;
 			}
 			throw WorkLimitReached {*scope};
@@ -69,6 +85,9 @@ idx_t SearchBudget::GetConsumedWork() const {
 idx_t SearchBudget::GetRemainingWork() const {
 	auto remaining = optional_limit - used;
 	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->IsSearchStopped()) {
+			return 0;
+		}
 		if (scope->mode == WorkScope::LimitMode::STOP_SEARCH && scope->limit) {
 			auto consumed = used - scope->start;
 			auto local = consumed >= *scope->limit ? idx_t(0) : *scope->limit - consumed;
@@ -94,7 +113,7 @@ bool SearchBudget::IsExhausted() const {
 		return true;
 	}
 	for (auto scope = work_scope; scope; scope = scope->previous) {
-		if (scope->stopped) {
+		if (scope->IsSearchStopped()) {
 			return true;
 		}
 	}

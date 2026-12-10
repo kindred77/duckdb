@@ -1,10 +1,13 @@
 #include "cbo_test_helpers.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/cbo/search_scheduler.hpp"
 
 #include <type_traits>
+#include <chrono>
+#include <thread>
 
 using namespace duckdb;
 
@@ -360,4 +363,82 @@ TEST_CASE("CBO a stage work scope stops search without consuming the remaining q
 	CHECK_FALSE(empty.TryConsumeWork(SearchWork::MATCH));
 	CHECK(empty.IsExhausted());
 	CHECK_FALSE(stage.IsSearchStopped());
+}
+
+TEST_CASE("CBO timed work scopes restore one shared counter and preserve rule-owned limits",
+          "[cbo][cbo_scheduler][cbo_a55_stage_time]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 5);
+	{
+		SearchBudget::WorkScope timed(budget, idx_t(0), SearchBudget::WorkScope::LimitMode::STOP_SEARCH, idx_t(0));
+		CHECK_FALSE(budget.TryConsumeWork(SearchWork::MATCH));
+		CHECK(timed.IsSearchStopped());
+		CHECK(timed.IsTimedOut());
+		CHECK(budget.IsExhausted());
+		CHECK(budget.GetRemainingWork() == 0);
+		CHECK(budget.GetConsumedWork() == 0);
+	}
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(budget.GetRemainingWork() == 5);
+	{
+		SearchBudget::WorkScope timed(budget, nullopt, SearchBudget::WorkScope::LimitMode::STOP_SEARCH, idx_t(1));
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		CHECK_FALSE(budget.TryConsumeWork(SearchWork::GENERATE));
+		CHECK(timed.IsTimedOut());
+		CHECK(budget.GetRemainingWork() == 0);
+	}
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(budget.GetRemainingWork() == 5);
+	{
+		SearchBudget::WorkScope timed(budget, idx_t(2), SearchBudget::WorkScope::LimitMode::STOP_SEARCH, idx_t(100000));
+		{
+			SearchBudget::WorkScope rule(budget, idx_t(0));
+			bool owned = false;
+			try {
+				budget.TryConsumeWork(SearchWork::GENERATE);
+			} catch (const SearchBudget::WorkLimitReached &stop) {
+				owned = rule.OwnsLimit(stop);
+			}
+			CHECK(owned);
+			CHECK_FALSE(budget.IsExhausted());
+		}
+		CHECK(budget.TryConsumeWork(SearchWork::MATCH));
+		CHECK(budget.TryConsumeWork(SearchWork::INSERT));
+		CHECK_FALSE(budget.TryConsumeWork(SearchWork::MATCH));
+		CHECK(timed.IsSearchStopped());
+		CHECK_FALSE(timed.IsTimedOut());
+	}
+	CHECK(budget.GetRemainingWork() == 3);
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK_THROWS_MATCHES(
+	    (SearchBudget::WorkScope(budget, nullopt, SearchBudget::WorkScope::LimitMode::THROW, idx_t(0))), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("search stop mode")));
+	for (idx_t i = 0; i < 3; i++) {
+		CHECK(budget.TryConsumeWork(SearchWork::MATCH));
+	}
+	CHECK_FALSE(budget.TryConsumeWork(SearchWork::MATCH));
+	CHECK(budget.IsExhausted());
+	CHECK(budget.GetConsumedWork() == 5);
+	SearchBudget empty(*con.context, 0);
+	SearchBudget::WorkScope timed(empty, nullopt, SearchBudget::WorkScope::LimitMode::STOP_SEARCH, idx_t(0));
+	CHECK_FALSE(empty.TryConsumeWork(SearchWork::MATCH));
+	CHECK_FALSE(timed.IsSearchStopped());
+	CHECK_FALSE(timed.IsTimedOut());
+	CHECK(empty.IsExhausted());
+	SearchBudget large(*con.context, 1);
+	{
+		SearchBudget::WorkScope far(large, nullopt, SearchBudget::WorkScope::LimitMode::STOP_SEARCH,
+		                            DConstants::INVALID_INDEX);
+		CHECK(large.TryConsumeWork(SearchWork::MATCH));
+		CHECK_FALSE(far.IsTimedOut());
+	}
+	Connection cancelled(db);
+	SearchBudget interrupted(*cancelled.context, 1);
+	SearchBudget::WorkScope expired(interrupted, nullopt, SearchBudget::WorkScope::LimitMode::STOP_SEARCH, idx_t(0));
+	cancelled.Interrupt();
+	CHECK_THROWS_MATCHES(interrupted.TryConsumeWork(SearchWork::MATCH), std::exception,
+	                     ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	CHECK_FALSE(expired.IsSearchStopped());
+	CHECK(interrupted.GetConsumedWork() == 0);
 }
