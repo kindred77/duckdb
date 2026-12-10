@@ -9,6 +9,7 @@ namespace domain_detail {
 inline void QueueDroppedTableFiles(const shared_ptr<DomainCore> &owner, idx_t max_records) {
 	auto &domain = *owner;
 	auto snapshot = make_shared_ptr<SnapshotCore>(owner);
+	BaseReferenceUpdates references(*snapshot, domain.options.max_metadata_bytes);
 	Reservation scratch(domain.manager, domain.options.max_metadata_bytes);
 	Reservation buffer(domain.manager, 0);
 	Reservation batch_metadata(domain.manager, 128);
@@ -70,8 +71,7 @@ inline void QueueDroppedTableFiles(const shared_ptr<DomainCore> &owner, idx_t ma
 				Require(entry.reference.catalog_id == domain.catalog && entry.reference.table_id == table &&
 				            entry.scope.row_group_id == row_group && entry.commit_version < version,
 				        "Dropped Base identity or version mismatch");
-				batch.PutRecord(RetiredBaseKey(domain.catalog, entry.reference.object_id),
-				                EncodeRetiredBase({entry.reference, coordinate.tablet_id, entry.scope, version}));
+				references.Remove(entry, coordinate.tablet_id, version);
 			}
 			remaining -= MaxValue<idx_t>(take, 1);
 			if (take == entries.size()) {
@@ -97,6 +97,7 @@ inline void QueueDroppedTableFiles(const shared_ptr<DomainCore> &owner, idx_t ma
 		next_table = 0;
 	}
 	if (batch.Count()) {
+		WriteBaseReferenceUpdates(batch, references);
 		batch.Freeze();
 		std::lock_guard<std::mutex> guard(domain.gate);
 		Require(!domain.recovery, "Storage domain requires recovery");

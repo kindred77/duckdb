@@ -132,6 +132,8 @@ inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {
 		if (!eligible) {
 			continue;
 		}
+		const auto references = ReadBaseReferences(*snapshot, retired.reference, retired.tablet);
+		Require(references && references->count == 0, "Retired Base still has live references or no reference proof");
 		CheckRetiredBaseReferences(*snapshot, retired);
 		const auto path = domain.fs.JoinPath(domain.root, retired.reference.relative_locator);
 		if (domain.fs.FileExists(path)) {
@@ -144,6 +146,7 @@ inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {
 		domain.fs.DirectorySync(domain.fs.JoinPath(domain.root, "base"));
 		rocksdb::WriteBatch cleanup;
 		Check(cleanup.Delete(RetiredBaseKey(domain.catalog, object)));
+		Check(cleanup.Delete(BaseReferenceKey(domain.catalog, object)));
 		{
 			std::lock_guard<std::mutex> guard(domain.gate);
 			Require(!domain.recovery, "Storage domain requires recovery");

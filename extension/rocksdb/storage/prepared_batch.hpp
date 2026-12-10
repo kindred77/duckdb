@@ -136,6 +136,24 @@ private:
 	bool frozen = false;
 };
 
+inline void WriteBaseReferenceUpdates(PreparedWriteBatch &batch, const BaseReferenceUpdates &references) {
+	for (const auto &entry : references.Changes()) {
+		const auto &change = entry.second;
+		if (!change.created && change.value.count == change.original_count) {
+			continue;
+		}
+		const auto catalog = change.value.reference.catalog_id;
+		batch.PutRecord(BaseReferenceKey(catalog, entry.first), EncodeBaseReferences(change.value));
+		if (change.value.count == 0) {
+			Require(change.retired.has_value(), "Zero Base references require a retirement proof");
+			batch.PutRecord(RetiredBaseKey(catalog, entry.first), EncodeRetiredBase(*change.retired));
+			if (change.retired->version == 0) {
+				batch.AddStamp(false, 6, PublicationField::COMMIT);
+			}
+		}
+	}
+}
+
 inline idx_t PublicationStampCount(const TransactionCore &core) {
 	Reservation scratch(core.snapshot->domain->manager, 0);
 	const auto limit = core.snapshot->domain->options.max_metadata_bytes / sizeof(PreparedWriteBatch::Stamp);
@@ -160,6 +178,7 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch) {
 	auto &domain = *core.snapshot->domain;
 	Reservation scratch(domain.manager, 0);
+	BaseReferenceUpdates references(*core.snapshot, domain.options.max_metadata_bytes);
 	auto reserve_scratch = [&](idx_t bytes) {
 		Require(bytes <= core.Budget(), "Prepared serialization scratch exceeds budget");
 		scratch.Resize(MaxValue(scratch.bytes, bytes));
@@ -288,9 +307,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			batch.DeleteRecord(ManifestKey(domain.catalog, table, tablet, group));
 			batch.DeleteRecord(ManifestGenerationKey(domain.catalog, table, tablet, group));
 			for (const auto &base : core.snapshot->Bases(entry.first, scratch)) {
-				RetiredBase file {base.reference, tablet, base.scope, 0};
-				batch.PutRecord(RetiredBaseKey(domain.catalog, base.reference.object_id), EncodeRetiredBase(file));
-				batch.AddStamp(false, 6, PublicationField::COMMIT);
+				references.Remove(base, tablet);
 			}
 		} else {
 			batch.PutRecord(RowGroupKey(domain.catalog, table, tablet, group), EncodeRowGroup(entry.second.group));
@@ -302,6 +319,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			continue;
 		}
 		auto previous = core.snapshot->Bases(entry.first, scratch);
+		for (const auto &base : previous) {
+			references.Remove(base, std::get<1>(entry.first));
+		}
 		const auto old_count = previous.size();
 		reserve_scratch(Add(BaseScratchBytes(previous, core.Budget()), BaseScratchBytes(entry.second, core.Budget()),
 		                    core.Budget()));
@@ -311,10 +331,10 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			bases.push_back(std::move(base));
 		}
 		if (core.finished.compactions.count(entry.first)) {
-			for (const auto &file : RetireCoveredBases(bases, old_count, std::get<1>(entry.first))) {
-				batch.PutRecord(RetiredBaseKey(domain.catalog, file.reference.object_id), EncodeRetiredBase(file));
-				batch.AddStamp(false, 6, PublicationField::COMMIT);
-			}
+			RetireCoveredBases(bases, old_count);
+		}
+		for (const auto &base : bases) {
+			references.Add(base, std::get<1>(entry.first));
 		}
 		const auto bytes = EncodeManifest(bases);
 		Require(bytes.size() <= domain.options.max_metadata_bytes, "Base manifest exceeds metadata budget");
@@ -338,6 +358,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		                Number(0));
 		batch.AddStamp(false, 0, PublicationField::MANIFEST);
 	}
+	WriteBaseReferenceUpdates(batch, references);
 	for (const auto &entry : core.finished.tables) {
 		if (entry.second) {
 			continue;
