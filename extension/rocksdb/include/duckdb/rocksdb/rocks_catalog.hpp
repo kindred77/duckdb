@@ -12,6 +12,8 @@ namespace rocks_storage {
 class RocksSchemaEntry;
 class RocksTableEntry;
 
+enum class ScanReadMode : uint8_t { Full, EarlySelectionLate };
+
 class RocksCatalog final : public Catalog {
 public:
 	RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path);
@@ -75,6 +77,7 @@ public:
 	const ColumnList &GetColumns() const override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column) override;
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
+	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data, ScanReadMode mode);
 	TableStorageInfo GetStorageInfo(ClientContext &context) override;
 	virtual_column_map_t GetVirtualColumns() const override;
 	RocksCatalog &Owner();
