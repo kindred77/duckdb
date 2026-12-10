@@ -199,7 +199,8 @@ CompileResidualStoragePredicates(ClientContext &context, const LogicalGet &get, 
 
 shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const LogicalGet &get,
                                                  shared_ptr<TableFunctionInfo> &state,
-                                                 shared_ptr<const FrozenScanPredicate> residual = nullptr) {
+                                                 shared_ptr<const FrozenScanPredicate> residual = nullptr,
+                                                 optional_ptr<const vector<idx_t>> final_output = nullptr) {
 	try {
 		context.InterruptCheck();
 		const auto &binding = get.bind_data->Cast<RocksScanBind>();
@@ -267,7 +268,17 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 			};
 			collect(*residual->expression);
 		}
-		if (!get.types.empty()) {
+		if (final_output) {
+			for (auto index : *final_output) {
+				if (index >= get.GetColumnIds().size()) {
+					return nullptr;
+				}
+				const auto id = get.GetColumnIds()[index].GetPrimaryIndex();
+				if (id != COLUMN_IDENTIFIER_EMPTY) {
+					request.final_columns.push_back(uint32_t(id + 1));
+				}
+			}
+		} else if (!get.types.empty()) {
 			if (get.projection_ids.empty()) {
 				request.final_columns = all;
 			} else {
@@ -330,9 +341,12 @@ shared_ptr<const TableScanPlan> GetStagedScan(ClientContext &context, const Logi
 }
 
 struct StagedFilterPlan final : public TableScanPlan {
-	StagedFilterPlan(shared_ptr<const TableScanPlan> source, shared_ptr<const FrozenScanPredicate> predicate)
+	StagedFilterPlan(shared_ptr<const TableScanPlan> source, shared_ptr<const FrozenScanPredicate> predicate,
+	                 const vector<idx_t> &final_output)
 	    : source(std::move(source)), predicate(std::move(predicate)) {
 		work = this->source->work;
+		compact_output = true;
+		final_columns = final_output;
 	}
 	void Bind(ClientContext &context, LogicalOperator &op) const override {
 		if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
@@ -368,6 +382,23 @@ struct StagedFilterPlan final : public TableScanPlan {
 		auto complete = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(normalized));
 		if (!predicate->expression->Equals(*complete)) {
 			throw InvalidInputException("Staged Filter changed its complete captured predicate");
+		}
+		auto outputs = filter.GetColumnBindings();
+		if (outputs.size() != final_columns.size() || filter.types.size() != outputs.size()) {
+			throw InvalidInputException("Staged Filter changed its final output layout");
+		}
+		for (idx_t i = 0; i < outputs.size(); ++i) {
+			BoundColumnRefExpression reference(filter.types[i], outputs[i]);
+			auto index = ScanReferenceIndex(reference, *filter.children[0], get);
+			if (!index.IsValid() || index.GetIndex() != final_columns[i]) {
+				throw InvalidInputException("Staged Filter changed its final column dependencies");
+			}
+			if (index.GetIndex() >= get.GetColumnIds().size() ||
+			    !filter.types[i].EqualsIncludingCollation(get.GetColumnType(get.GetColumnIds()[index.GetIndex()])) ||
+			    (get.GetColumnIds()[index.GetIndex()].GetPrimaryIndex() == COLUMN_IDENTIFIER_EMPTY &&
+			     filter.types[i] != LogicalType::BOOLEAN)) {
+				throw InvalidInputException("Staged Filter changed its final output type");
+			}
 		}
 		source->Bind(context, get);
 		filter.expressions.clear();
@@ -426,13 +457,17 @@ bool ExactResidualConjunction(const Expression &expression, const LogicalGet &ge
 
 shared_ptr<const TableScanPlan> GetStagedFilter(ClientContext &context, const LogicalGet &get,
                                                 const vector<unique_ptr<Expression>> &predicates,
+                                                const vector<idx_t> &final_columns,
                                                 shared_ptr<TableFunctionInfo> &state) {
 	try {
 		context.InterruptCheck();
-		if (predicates.empty()) {
+		if (predicates.empty() || final_columns.size() > ReadRequestOptions().max_workspace_bytes / sizeof(idx_t) / 2 ||
+		    !get.function.projection_pushdown ||
+		    (!get.function.filter_pushdown && get.table_filters.ColumnFilterCount())) {
 			return nullptr;
 		}
-		idx_t bytes = sizeof(FrozenScanPredicate) + get.GetColumnIds().size() * sizeof(ColumnIndex) * 2 + 2048;
+		idx_t bytes = sizeof(FrozenScanPredicate) + get.GetColumnIds().size() * sizeof(ColumnIndex) * 2 +
+		              final_columns.size() * sizeof(idx_t) * 2 + 2048;
 		for (const auto &predicate : predicates) {
 			if (!MeasureScanExpression(*predicate, bytes)) {
 				return nullptr;
@@ -448,8 +483,9 @@ shared_ptr<const TableScanPlan> GetStagedFilter(ClientContext &context, const Lo
 			return nullptr;
 		}
 		auto frozen = make_shared_ptr<FrozenScanPredicate>(context, get.GetColumnIds(), *complete, bytes);
-		auto source = PlanStagedSource(context, get, state, frozen);
-		return source ? make_shared_ptr<StagedFilterPlan>(std::move(source), std::move(frozen)) : nullptr;
+		auto source = PlanStagedSource(context, get, state, frozen, &final_columns);
+		return source ? make_shared_ptr<StagedFilterPlan>(std::move(source), std::move(frozen), final_columns)
+		              : nullptr;
 	} catch (const std::bad_alloc &) {
 		context.InterruptCheck();
 	} catch (const std::exception &error) {

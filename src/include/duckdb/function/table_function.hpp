@@ -399,7 +399,7 @@ typedef shared_ptr<const TableScanPlan> (*table_function_get_staged_scan_t)(Clie
 //! Predicates use the selected scan's physical input coordinates.
 typedef shared_ptr<const TableScanPlan> (*table_function_get_staged_filter_t)(
     ClientContext &context, const LogicalGet &get, const vector<unique_ptr<Expression>> &predicates,
-    shared_ptr<TableFunctionInfo> &state);
+    const vector<idx_t> &final_columns, shared_ptr<TableFunctionInfo> &state);
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,
                                                          vector<unique_ptr<Expression>> &filters);

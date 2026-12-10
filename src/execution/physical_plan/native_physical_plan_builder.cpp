@@ -431,6 +431,7 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 				throw InternalException("Missing frozen staged source program");
 			}
 			recipe.scan_program->Bind(context, current.get());
+			scan_programs.emplace(current, recipe.scan_program);
 		} else if (recipe.scan_program) {
 			throw InternalException("Unexpected staged source program on another implementation");
 		}
@@ -537,7 +538,32 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 		return generator.CreatePlan(op.Cast<LogicalGet>());
 	case NativePhysicalImplementation::DUMMY_SCAN:
 		return generator.CreatePlan(op.Cast<LogicalDummyScan>());
-	case NativePhysicalImplementation::STAGED_FILTER:
+	case NativePhysicalImplementation::STAGED_FILTER: {
+		auto program = scan_programs.find(op);
+		if (program == scan_programs.end() || !program->second->compact_output ||
+		    program->second->final_columns.size() != op.types.size()) {
+			throw InternalException("Staged Filter has no frozen final source projection");
+		}
+		optional_ptr<LogicalOperator> source = op.children[0].get();
+		while (source->type == LogicalOperatorType::LOGICAL_PROJECTION && source->children.size() == 1) {
+			source = source->children[0].get();
+		}
+		if (source->type != LogicalOperatorType::LOGICAL_GET) {
+			throw InternalException("Staged Filter lost its validated scan");
+		}
+		auto &get = source->Cast<LogicalGet>();
+		if (!get.function.projection_pushdown) {
+			throw InternalException("Staged source requires native projection support");
+		}
+		// Binding resolution is complete; emit the validated compact source in the Filter's output layout.
+		get.projection_ids.clear();
+		for (auto index : program->second->final_columns) {
+			get.projection_ids.emplace_back(index);
+		}
+		get.types = op.types;
+		get.estimated_cardinality = op.estimated_cardinality;
+		return generator.CreatePlan(get);
+	}
 	case NativePhysicalImplementation::FILTER:
 		return generator.CreatePlan(op.Cast<LogicalFilter>());
 	case NativePhysicalImplementation::PROJECTION:

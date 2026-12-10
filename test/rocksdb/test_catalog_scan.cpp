@@ -50,8 +50,11 @@ using namespace duckdb::rocks_storage::test_support;
 namespace {
 static table_function_get_staged_scan_t staged_plan_delegate = nullptr;
 static table_function_get_staged_filter_t staged_filter_delegate = nullptr;
+static idx_t staged_filter_output_limit = DConstants::INVALID_INDEX;
 struct DiscountedStagePlan final : public TableScanPlan {
 	explicit DiscountedStagePlan(shared_ptr<const TableScanPlan> original) : original(std::move(original)) {
+		compact_output = this->original->compact_output;
+		final_columns = this->original->final_columns;
 	}
 	void Bind(ClientContext &context, LogicalOperator &get) const override {
 		original->Bind(context, get);
@@ -65,8 +68,12 @@ shared_ptr<const TableScanPlan> DiscountStagedPlan(ClientContext &context, const
 }
 shared_ptr<const TableScanPlan> DiscountStagedFilter(ClientContext &context, const LogicalGet &get,
                                                      const vector<unique_ptr<Expression>> &predicates,
+                                                     const vector<idx_t> &final_columns,
                                                      shared_ptr<TableFunctionInfo> &facts) {
-	auto plan = staged_filter_delegate(context, get, predicates, facts);
+	auto plan = staged_filter_delegate(context, get, predicates, final_columns, facts);
+	if (final_columns.size() > staged_filter_output_limit) {
+		return plan;
+	}
 	return plan ? make_shared_ptr<DiscountedStagePlan>(std::move(plan)) : nullptr;
 }
 } // namespace
@@ -2639,14 +2646,14 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 	    ProjectionIndex(0),
 	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(2)));
 	shared_ptr<TableFunctionInfo> facts;
-	auto program = function.get_staged_filter(*connection.context, *get, predicates, facts);
+	auto program = function.get_staged_filter(*connection.context, *get, predicates, vector<idx_t> {0, 1}, facts);
 	REQUIRE(program);
 	REQUIRE(program->work.base_bytes == 324);
 	vector<unique_ptr<Expression>> cross_column;
 	cross_column.push_back(BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
 	    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1)));
-	REQUIRE_FALSE(function.get_staged_filter(*connection.context, *get, cross_column, facts));
+	REQUIRE_FALSE(function.get_staged_filter(*connection.context, *get, cross_column, vector<idx_t> {0, 1}, facts));
 	CostInput fused;
 	fused.operation = CostOperation::FILTER_SCAN;
 	fused.inputs = {{2, 2, 16}};
@@ -2683,6 +2690,17 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 	REQUIRE_THROWS_MATCHES(program->Bind(*connection.context, filter), std::exception,
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("captured predicate")));
 	parameter->SetValue(Value::BIGINT(15));
+	filter.projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
+	filter.ResolveOperatorTypes();
+	REQUIRE_THROWS_MATCHES(
+	    program->Bind(*connection.context, filter), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("final column dependencies")));
+	filter.projection_map.clear();
+	filter.ResolveOperatorTypes();
+	filter.types[0] = LogicalType::VARCHAR;
+	REQUIRE_THROWS_MATCHES(program->Bind(*connection.context, filter), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("final output type")));
+	filter.ResolveOperatorTypes();
 	program->Bind(*connection.context, filter);
 	REQUIRE(filter.expressions.empty());
 	parameter->SetValue(Value::BIGINT(100));
@@ -2704,10 +2722,72 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 	state.reset();
 	program.reset();
 	facts.reset();
-	for (const auto &sql :
-	     vector<string> {"SELECT id,value FROM rocks.main.t WHERE id>=1 AND value>15",
-	                     "SELECT id,value FROM rocks.main.t WHERE id>=1 AND list_contains([15,20],value)"}) {
-		for (bool discounted : {false, true}) {
+	for (const auto &outputs : vector<vector<idx_t>> {{0}, {1, 0, 1}, {2}}) {
+		auto selected_get = create_get();
+		selected_get->virtual_columns = entry->GetVirtualColumns();
+		selected_get->SetColumnIds({ColumnIndex(0), ColumnIndex(1), ColumnIndex(COLUMN_IDENTIFIER_EMPTY)});
+		selected_get->ResolveOperatorTypes();
+		vector<unique_ptr<Expression>> condition;
+		condition.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(15))));
+		auto selected = function.get_staged_filter(*connection.context, *selected_get, condition, outputs, facts);
+		REQUIRE(selected);
+		REQUIRE(selected->compact_output);
+		REQUIRE(selected->final_columns == outputs);
+		REQUIRE(selected->work.base_bytes == (outputs == vector<idx_t> {2} ? 162 : 324));
+		LogicalFilter selected_filter;
+		selected_filter.expressions.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHAN,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(80), ProjectionIndex(1))),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(15))));
+		for (auto index : outputs) {
+			selected_filter.projection_map.emplace_back(index);
+		}
+		selected_filter.children.push_back(std::move(selected_get));
+		selected_filter.ResolveOperatorTypes();
+		selected->Bind(*connection.context, selected_filter);
+		auto &selected_scan = selected_filter.children[0]->Cast<LogicalGet>();
+		TableFunctionInitInput initialize(selected_scan.bind_data.get(), selected_scan.GetColumnIds(), outputs,
+		                                  &selected_scan.table_filters);
+		auto execution = function.init_global(*connection.context, initialize);
+		TableFunctionInput read(selected_scan.bind_data.get(), nullptr, execution.get());
+		DataChunk result;
+		result.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(), selected_filter.types);
+		function.function(*connection.context, read, result);
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.ColumnCount() == outputs.size());
+		for (idx_t i = 0; i < outputs.size(); ++i) {
+			if (outputs[i] == 2) {
+				REQUIRE(result.GetValue(i, 0).GetValue<bool>());
+			} else {
+				REQUIRE(result.GetValue(i, 0).GetValue<int64_t>() == (outputs[i] == 0 ? 2 : 20));
+			}
+		}
+		if (outputs == vector<idx_t> {2}) {
+			OperatorMetrics metrics;
+			TableFunctionGetMetricsInput measured(*connection.context, selected_scan.bind_data.get(), nullptr,
+			                                      execution.get(), metrics);
+			function.get_metrics(measured);
+			REQUIRE(metrics.GetExtraInfo().at("rocks_scan.late.base_bytes") == "0");
+			REQUIRE(metrics.GetExtraInfo().at("rocks_scan.late.delta_bytes") == "0");
+		}
+	}
+	facts.reset();
+	for (const auto &sql : vector<string> {
+	         "SELECT id,value FROM rocks.main.t WHERE id>=1 AND value>15", "SELECT id FROM rocks.main.t WHERE value>15",
+	         "SELECT id,value FROM rocks.main.t WHERE id>=1 AND list_contains([15,20],value)",
+	         "SELECT value,id,id FROM rocks.main.t WHERE value>15"}) {
+		for (idx_t mode : {0, 1, 2}) {
+			const bool disabled_columns = mode == 2;
+			if (disabled_columns && sql != "SELECT id FROM rocks.main.t WHERE value>15") {
+				continue;
+			}
+			const bool discounted = mode != 0;
+			Execute(connection,
+			        disabled_columns ? "SET disabled_optimizers='column_lifetime'" : "SET disabled_optimizers=''");
+			staged_filter_output_limit =
+			    sql == "SELECT id FROM rocks.main.t WHERE value>15" ? 1 : DConstants::INVALID_INDEX;
 			Parser parser(*connection.context);
 			parser.ParseQuery(sql);
 			Planner planner(*connection.context);
@@ -2735,11 +2815,15 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 			auto physical = optimizer.Optimize(std::move(planner.plan));
 			const auto &implementations = optimizer.GetInfo().implementations;
 			REQUIRE((std::find(implementations.begin(), implementations.end(),
-			                   NativePhysicalImplementation::STAGED_FILTER) != implementations.end()) == discounted);
-			if (discounted) {
+			                   NativePhysicalImplementation::STAGED_FILTER) != implementations.end()) ==
+			        (discounted && !disabled_columns));
+			if (discounted && !disabled_columns) {
 				auto sources = physical->Root().GetSources();
 				REQUIRE(sources.size() == 1);
 				auto &source = sources[0].get().Cast<PhysicalTableScan>();
+				if (sql == "SELECT id FROM rocks.main.t WHERE value>15") {
+					REQUIRE(source.GetTypes().size() == 1);
+				}
 				TableFunctionInitInput initialize(source.bind_data.get(), source.column_ids, source.projection_ids,
 				                                  source.table_filters.get(), nullptr, &source);
 				auto execution = source.function.init_global(*connection.context, initialize);
@@ -2757,7 +2841,9 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 			}
 		}
 	}
+	Execute(connection, "SET disabled_optimizers=''");
 	staged_filter_delegate = nullptr;
+	staged_filter_output_limit = DConstants::INVALID_INDEX;
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 	connection.Rollback();
 }

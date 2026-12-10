@@ -2369,10 +2369,24 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					predicates.push_back(std::move(predicate));
 				}
+				vector<idx_t> final_columns;
+				for (const auto &binding : parent.GetOutputBindings()) {
+					work.Step();
+					auto at = std::find(bindings.begin(), bindings.end(), binding);
+					if (at == bindings.end()) {
+						return nullopt;
+					}
+					const auto slot = parent_slots[idx_t(at - bindings.begin())];
+					auto source = std::find(child_slots.begin(), child_slots.end(), slot);
+					if (source == child_slots.end()) {
+						return nullopt;
+					}
+					final_columns.push_back(scan_bindings[idx_t(source - child_slots.begin())].column_index.GetIndex());
+				}
 				auto &facts = get.function.get_scan_work ? scan_work_states[get.function.get_scan_work]
 				                                         : staged_filter_states[get.function.get_staged_filter];
 				budget.CheckInterrupt();
-				auto program = get.function.get_staged_filter(context, get, predicates, facts);
+				auto program = get.function.get_staged_filter(context, get, predicates, final_columns, facts);
 				budget.CheckInterrupt();
 				if (!program) {
 					return nullopt;

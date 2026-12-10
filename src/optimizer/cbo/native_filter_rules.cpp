@@ -3,6 +3,8 @@
 #include "duckdb/optimizer/filter_pullup.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/column_lifetime_analyzer.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
@@ -170,5 +172,51 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(rule));
+
+	NativeRuleDefinition columns;
+	columns.name = "native_filter_output_columns";
+	columns.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	columns.option = OptimizerType::COLUMN_LIFETIME;
+	columns.pattern = MemoPattern::CreateFilterRegionPattern();
+	columns.legal = IsFilterRegionLegal;
+	columns.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+		                                                64, 64, true);
+		if (!fragment) {
+			return;
+		}
+		vector<pair<reference<LogicalFilter>, vector<ProjectionIndex>>> filters;
+		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
+		while (!pending.empty()) {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return;
+			}
+			auto &op = pending.back().get();
+			pending.pop_back();
+			if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+				auto &filter = op.Cast<LogicalFilter>();
+				filters.emplace_back(filter, filter.projection_map);
+			}
+			for (auto &child : op.children) {
+				pending.emplace_back(*child);
+			}
+		}
+		ColumnLifetimeAnalyzer analyzer(context.optimizer, *fragment->GetPlan(), true);
+		analyzer.VisitOperator(*fragment->GetPlan());
+		context.budget.CheckInterrupt();
+		bool changed = false;
+		for (auto &filter : filters) {
+			changed = changed || filter.first.get().projection_map != filter.second;
+		}
+		if (!changed) {
+			return;
+		}
+		fragment->GetPlan()->ResolveOperatorTypes();
+		auto candidate = fragment->CreateCandidatePlan();
+		if (candidate) {
+			emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
+		}
+	};
+	registry.RegisterRule(std::move(columns));
 }
 } // namespace duckdb
