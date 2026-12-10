@@ -1752,8 +1752,7 @@ TEST_CASE("CBO scoped INNER Join statistics condition selected children without 
 
 TEST_CASE("CBO scoped Join statistics preserve unsupported join semantics at admission",
           "[cbo][cbo_statistics][cbo_a54_outer_join]") {
-	const auto type = GENERATE(JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::SEMI, JoinType::ANTI,
-	                           JoinType::RIGHT_SEMI, JoinType::RIGHT_ANTI, JoinType::MARK, JoinType::SINGLE);
+	const auto type = GENERATE(JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::MARK, JoinType::SINGLE);
 	CAPTURE(type);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2151,6 +2150,105 @@ TEST_CASE("CBO scoped ungrouped selector preserves one result row and parameter 
 		CHECK(base.relation.columns[0].current_domain.distinct_count == 1);
 	}
 	CHECK(outer_current->columns[0].distinct_count == optional_idx(null_parameter ? 0 : 7));
+	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));
+	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO scoped semi and anti joins bind parameters on the preserved side without filtering the result",
+          "[cbo][cbo_statistics][cbo_a54_outer_semi_join]") {
+	const auto type = GENERATE(JoinType::SEMI, JoinType::ANTI, JoinType::RIGHT_SEMI, JoinType::RIGHT_ANTI);
+	const auto depth = GENERATE(1, 2);
+	const auto empty_rhs = GENERATE(false, true);
+	CAPTURE(type, depth, empty_rhs);
+	const bool right_preserved = type == JoinType::RIGHT_SEMI || type == JoinType::RIGHT_ANTI;
+	const bool anti = type == JoinType::ANTI || type == JoinType::RIGHT_ANTI;
+	const idx_t preserved = right_preserved ? 1 : 0;
+	const idx_t rhs = 1 - preserved;
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto join = make_uniq<LogicalComparisonJoin>(type);
+	auto parameter = make_uniq<BoundColumnRefExpression>(
+	    LogicalType::INTEGER, ColumnBinding(TableIndex(preserved + 1), ProjectionIndex(0)), depth);
+	auto local = make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+	                                                 ColumnBinding(TableIndex(rhs + 1), ProjectionIndex(0)));
+	if (right_preserved) {
+		join->conditions.emplace_back(std::move(local), std::move(parameter), ExpressionType::COMPARE_EQUAL);
+	} else {
+		join->conditions.emplace_back(std::move(parameter), std::move(local), ExpressionType::COMPARE_EQUAL);
+	}
+	join->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true));
+	auto right = StatisticsScan(make_shared_ptr<idx_t>(0), true);
+	right->table_index = TableIndex(2);
+	join->children.push_back(std::move(right));
+	auto root = memo.InsertLogicalPlan(std::move(join));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> current(2), baseline(2);
+	current[preserved] = ScopedAggregateFrame(provider, groups[preserved], budget, 60, 2, 4);
+	baseline[preserved] = ScopedAggregateFrame(provider, groups[preserved], budget, 120, 4, 4);
+	auto rhs_frame = [&](idx_t rows, idx_t domain, bool known_empty) {
+		auto snapshot = ScopedAggregateFrame(provider, groups[rhs], budget, rows, domain, 50, known_empty);
+		auto view = snapshot->CopyStatistics(budget);
+		view.relation.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(domain);
+		return make_shared_ptr<const NativeStatisticsSnapshot>(provider.GetVersion(), groups[rhs], view, budget);
+	};
+	current[rhs] = rhs_frame(empty_rhs ? 0 : 10, empty_rhs ? 0 : 5, empty_rhs);
+	baseline[rhs] = rhs_frame(20, 10, false);
+	auto outer_current = ScopedAggregateFrame(provider, groups[preserved], budget, 100, 7, 50);
+	auto outer_baseline = ScopedAggregateFrame(provider, groups[preserved], budget, 200, 20, 50);
+	shared_ptr<const NativeStatisticsSnapshot> selected;
+	shared_ptr<const NativeStatisticsSnapshot> reference;
+	CHECK_NOTHROW(selected =
+	                  provider.GetPlanStatisticsSnapshot(expression, root, current, {{outer_current, idx_t(depth)}}));
+	CHECK_NOTHROW(reference =
+	                  provider.GetPlanStatisticsSnapshot(expression, root, baseline, {{outer_baseline, idx_t(depth)}}));
+	PhysicalExpressionDescriptor physical;
+	physical.origin = expression;
+	physical.implementation = PhysicalOperatorId(0);
+	auto insertion = memo.InsertPhysicalExpression(physical, groups);
+	CostContext cost;
+	cost.state = CostContextState::COSTING;
+	cost.derive_plan_statistics = true;
+	cost.expression = expression;
+	cost.physical_expression = insertion->expression;
+	cost.key.group = root;
+	cost.key.statistics = provider.GetVersion();
+	cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+	for (idx_t i = 0; i < groups.size(); i++) {
+		auto child = make_shared_ptr<CostContext>();
+		child->state = CostContextState::COSTED;
+		child->key.group = groups[i];
+		child->key.statistics = provider.GetVersion();
+		child->statistics = current[i];
+		child->baseline_statistics = baseline[i];
+		cost.children.push_back(std::move(child));
+	}
+	CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+	if (selected && reference && cost.statistics && cost.baseline_statistics) {
+		CHECK(selected->estimated_rows == (empty_rhs ? (anti ? 60 : 0) : (anti ? 54 : 6)));
+		CHECK(reference->estimated_rows == (anti ? 96 : 24));
+		CHECK(selected->bindings == memo.GetOriginalOutputBindings(root));
+		CHECK(selected->bindings == current[preserved]->bindings);
+		CHECK(selected->columns.size() == 1);
+		CHECK(*cost.statistics == *selected);
+		CHECK(*cost.baseline_statistics == *reference);
+		CHECK(cost.OwnsStatistics());
+		CHECK_FALSE(reference->max_cardinality.IsValid());
+		if (empty_rhs && !anti) {
+			CHECK(selected->max_cardinality == optional_idx(0));
+		} else {
+			CHECK_FALSE(selected->max_cardinality.IsValid());
+		}
+	}
+	CHECK(current[preserved]->estimated_rows == 60);
+	CHECK(current[rhs]->estimated_rows == (empty_rhs ? 0 : 10));
+	CHECK(outer_current->estimated_rows == 100);
+	CHECK(outer_current->columns[0].distinct_count == optional_idx(7));
 	CHECK(outer_baseline->columns[0].distinct_count == optional_idx(20));
 	CHECK(budget.GetConsumedWork() == 0);
 	con.Rollback();
