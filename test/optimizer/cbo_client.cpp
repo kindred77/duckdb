@@ -1,6 +1,13 @@
 #include <algorithm>
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
@@ -484,4 +491,159 @@ TEST_CASE("CBO client CTE capability checks reject invalid scopes and recursive 
 		CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
 	}
 	con.Rollback();
+}
+
+TEST_CASE("CBO client searches correlated native plans and repeats the selected prepared graph",
+          "[cbo][cbo_client][cbo_a54_correlated_client]") {
+	const auto quota = GENERATE(0, 300000);
+	const auto kind = GENERATE(0, 1, 2, 3, 4);
+	CAPTURE(quota, kind);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_corr_outer(id INTEGER,k INTEGER,v INTEGER); "
+	                          "INSERT INTO cc_corr_outer VALUES(1,1,10),(2,1,10),(3,1,20),(4,2,10),(5,NULL,0),(6,3,0); "
+	                          "CREATE TABLE cc_corr_inner(k INTEGER,v INTEGER,p INTEGER[]); "
+	                          "INSERT INTO cc_corr_inner VALUES(1,15,[1,NULL]),(1,25,[]),(1,25,[2]),"
+	                          "(2,5,NULL),(NULL,7,[7]),(3,NULL,[3])"));
+	string sql;
+	string oracle;
+	if (kind == 0) {
+		sql = "SELECT o.id,l.v,l.p FROM cc_corr_outer o, LATERAL "
+		      "(SELECT i.v,i.p FROM cc_corr_inner i WHERE i.k=o.k AND i.v>o.v GROUP BY i.v,i.p) l "
+		      "ORDER BY o.id,l.v,l.p";
+		oracle = "SELECT * FROM (VALUES (1,15,[1,NULL]),(1,25,[]),(1,25,[2]),"
+		         "(2,15,[1,NULL]),(2,25,[]),(2,25,[2]),(3,25,[]),(3,25,[2])) t(id,v,p) ORDER BY id,v,p";
+	} else if (kind == 1) {
+		sql = "SELECT o.id FROM cc_corr_outer o WHERE EXISTS "
+		      "(SELECT 1 FROM cc_corr_inner i WHERE i.k=o.k AND i.v>o.v) ORDER BY o.id";
+		oracle = "SELECT * FROM (VALUES (1),(2),(3)) t(id) ORDER BY id";
+	} else if (kind == 2) {
+		sql = "SELECT o.id FROM cc_corr_outer o WHERE NOT EXISTS "
+		      "(SELECT 1 FROM cc_corr_inner i WHERE i.k=o.k AND i.v>o.v) ORDER BY o.id";
+		oracle = "SELECT * FROM (VALUES (4),(5),(6)) t(id) ORDER BY id";
+	} else if (kind == 3) {
+		sql = "SELECT o.id,(SELECT sum(i.v) FROM cc_corr_inner i WHERE i.k=o.k AND i.v>o.v) s "
+		      "FROM cc_corr_outer o ORDER BY o.id";
+		oracle = "SELECT * FROM (VALUES (1,65::HUGEINT),(2,65::HUGEINT),(3,50::HUGEINT),"
+		         "(4,NULL),(5,NULL),(6,NULL)) t(id,s) ORDER BY id";
+	} else {
+		sql = "SELECT o.id,(SELECT count(*) FROM cc_corr_inner i WHERE i.k=o.k AND i.v>o.v) n "
+		      "FROM cc_corr_outer o ORDER BY o.id";
+		oracle = "SELECT * FROM (VALUES (1,3::BIGINT),(2,3::BIGINT),(3,2::BIGINT),"
+		         "(4,0::BIGINT),(5,0::BIGINT),(6,0::BIGINT)) t(id,n) ORDER BY id";
+	}
+	auto expected = con.Query(oracle);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+	auto describe = [](const PhysicalOperator &root) {
+		vector<PhysicalOperatorType> result;
+		vector<reference<const PhysicalOperator>> pending {root};
+		while (!pending.empty()) {
+			auto &op = pending.back().get();
+			pending.pop_back();
+			result.push_back(op.type);
+			for (auto &child : op.children) {
+				pending.emplace_back(child.get());
+			}
+		}
+		return result;
+	};
+	vector<PhysicalOperatorType> expected_operators;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		INFO(planner.plan->ToString());
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(physical);
+		expected_operators = describe(physical->Root());
+		CHECK(optimizer.GetInfo().physical_built);
+		CHECK(optimizer.GetInfo().had_incumbent);
+	}
+	con.Commit();
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	optional_ptr<PhysicalOperator> fixed_root;
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(describe(data.physical_plan->Root()) == expected_operators);
+		if (!fixed_root) {
+			fixed_root = data.physical_plan->Root();
+		}
+		REQUIRE(&data.physical_plan->Root() == fixed_root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() == expected->GetTypes());
+		CHECK(result->GetNames() == expected->GetNames());
+		REQUIRE(result->Collection().Count() == expected->Collection().Count());
+		for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+			for (idx_t col = 0; col < expected->ColumnCount(); col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected->Collection().GetValue(col, row)));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
+}
+
+TEST_CASE("CBO key-only mark metadata requires native hash keys without extra grouped state",
+          "[cbo][cbo_client][cbo_a54_correlated_client]") {
+	LogicalComparisonJoin join(JoinType::MARK);
+	join.mark_index = TableIndex(3);
+	join.children.push_back(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	join.children.push_back(make_uniq<LogicalDummyScan>(TableIndex(2)));
+	auto condition = [&](ExpressionType comparison) {
+		return JoinCondition(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex(0))),
+		    comparison);
+	};
+	join.conditions.push_back(condition(ExpressionType::COMPARE_NOT_DISTINCT_FROM));
+	join.mark_types = {LogicalType::INTEGER};
+	CHECK(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::NESTED_LOOP_JOIN, 2));
+	join.mark_types[0] = LogicalType::VARCHAR;
+	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	join.mark_types[0] = LogicalType::INTEGER;
+	join.conditions[0] = condition(ExpressionType::COMPARE_EQUAL);
+	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	join.conditions[0] = condition(ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	join.conditions.push_back(condition(ExpressionType::COMPARE_EQUAL));
+	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	join.conditions.pop_back();
+	join.duplicate_eliminated_columns.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+}
+
+TEST_CASE("CBO singleton preparation does not turn an empty preserving join into a cross product",
+          "[cbo][cbo_client][cbo_a54_correlated_client]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	LogicalComparisonJoin join(JoinType::LEFT);
+	join.children.push_back(make_uniq<LogicalDummyScan>(TableIndex(1)));
+	join.children.push_back(
+	    make_uniq<LogicalEmptyResult>(vector<LogicalType> {LogicalType::INTEGER},
+	                                  vector<ColumnBinding> {ColumnBinding(TableIndex(2), ProjectionIndex(0))}));
+	join.ResolveOperatorTypes();
+	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, join));
+	auto grouped = make_uniq<LogicalAggregate>(TableIndex(2), TableIndex(4), vector<unique_ptr<Expression>> {});
+	grouped->groups.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+	grouped->children.push_back(std::move(join.children[1]));
+	join.children[1] = std::move(grouped);
+	join.ResolveOperatorTypes();
+	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, join));
 }

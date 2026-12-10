@@ -210,13 +210,26 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		if (join.join_type == JoinType::INVALID || join.conditions.empty() ||
-		    (join.join_type == JoinType::MARK && !join.mark_types.empty()) ||
 		    !join.duplicate_eliminated_columns.empty()) {
 			return "Native physical recipe requires an ordinary comparison join without delim state";
 		}
 		for (auto &condition : join.conditions) {
 			if (!IsColumnJoinCondition(condition)) {
 				return "Native physical join recipe requires column comparisons";
+			}
+		}
+		if (join.join_type == JoinType::MARK && !join.mark_types.empty()) {
+			if (implementation != NativePhysicalImplementation::HASH_JOIN ||
+			    join.mark_types.size() != join.conditions.size()) {
+				return "Native MARK metadata requires key-only hash join state";
+			}
+			for (idx_t i = 0; i < join.mark_types.size(); i++) {
+				auto &condition = join.conditions[i];
+				if (condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM ||
+				    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(join.mark_types[i]) ||
+				    !condition.GetRHS().GetReturnType().EqualsIncludingCollation(join.mark_types[i])) {
+					return "Native MARK metadata requires matching null-safe key types";
+				}
 			}
 		}
 		idx_t range_count = 0;

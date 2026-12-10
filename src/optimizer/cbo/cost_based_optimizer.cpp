@@ -5,6 +5,9 @@
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -56,6 +59,50 @@ bool HasOptimizerCallbacks(ClientContext &context) {
 		}
 	}
 	return false;
+}
+
+bool IsSingletonOuterJoin(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op.children.size() != 2) {
+		return false;
+	}
+	auto &join = op.Cast<LogicalComparisonJoin>();
+	if (join.join_type != JoinType::LEFT || !join.conditions.empty() || !join.expressions.empty() ||
+	    !join.mark_types.empty() || !join.duplicate_eliminated_columns.empty() || join.delim_flipped ||
+	    !join.left_projection_map.empty() || !join.right_projection_map.empty() ||
+	    join.children[1]->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		return false;
+	}
+	auto &aggregate = join.children[1]->Cast<LogicalAggregate>();
+	return aggregate.children.size() == 1 && aggregate.groups.empty() && aggregate.grouping_functions.empty() &&
+	       (aggregate.grouping_sets.empty() ||
+	        (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].empty()));
+}
+
+void NormalizeSingletonOuterJoins(unique_ptr<LogicalOperator> &plan, SearchBudget &budget) {
+	vector<pair<reference<unique_ptr<LogicalOperator>>, idx_t>> pending;
+	pending.emplace_back(plan, 0);
+	idx_t nodes = 0;
+	while (!pending.empty()) {
+		auto entry = pending.back();
+		pending.pop_back();
+		budget.RecordMandatoryWork();
+		if (entry.second >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("CBO singleton join preparation traversal limit exceeded");
+		}
+		auto &node = entry.first.get();
+		if (IsSingletonOuterJoin(*node)) {
+			auto replacement =
+			    make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
+			replacement->types = std::move(node->types);
+			if (node->has_estimated_cardinality) {
+				replacement->SetEstimatedCardinality(node->estimated_cardinality);
+			}
+			node = std::move(replacement);
+		}
+		for (auto &child : node->children) {
+			pending.emplace_back(child, entry.second + 1);
+		}
+	}
 }
 
 bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth) {
@@ -130,9 +177,10 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		} catch (const NotImplementedException &) {
 			return false;
 		}
-		bool supported = op.type == LogicalOperatorType::LOGICAL_CTE_REF &&
-		                 NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
-		                                                        op.children.size());
+		bool supported = IsSingletonOuterJoin(op) ||
+		                 (op.type == LogicalOperatorType::LOGICAL_CTE_REF &&
+		                  NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
+		                                                         op.children.size()));
 		for (auto implementation :
 		     {NativePhysicalImplementation::TABLE_SCAN,      NativePhysicalImplementation::DUMMY_SCAN,
 		      NativePhysicalImplementation::FILTER,          NativePhysicalImplementation::PROJECTION,
@@ -341,6 +389,7 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	Optimizer native(binder, context);
 	plan = native.LowerMandatoryAggregateRewrites(std::move(plan));
 	CTEFilterDependency::Clear(*plan);
+	NormalizeSingletonOuterJoins(plan, budget);
 	if (policy.enabled) {
 		plan = NativeRuleAdapter::NormalizeInput(native, std::move(plan), budget);
 	}
