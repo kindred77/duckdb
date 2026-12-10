@@ -1,7 +1,7 @@
 # GPORCA 核心框架对齐与优先级
 
 - 更新：2026-12-10。
-- 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新实际完整 CBO **612/612、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
+- 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新[集成纪元](gporca_alignment_a5_4_cte_empty_integration.md)实际完整 CBO **613/613、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -124,7 +124,7 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 [基础生命周期](gporca_alignment_a5_4_cte_lifecycle.md)已验证实际中断/异常、单线程提前关闭与同图恢复。
 [条件物化与准入](gporca_alignment_a5_4_cte_admission.md)已区分必需峰值与条件估计，修复流式路径的硬额度误拒绝，保留运行时准入与严格已知请求拒绝；
 [运行时资源与模式切换](gporca_alignment_a5_4_cte_runtime_memory.md)已验证真实 OOM 后同图恢复及随预算重选模式，修复切回流式时旧物化集合残留。[非递归 CTE 客户端入口](gporca_alignment_a5_4_cte_client.md)已接通，验证共享/嵌套求值次数、参数及目录重绑定，非法作用域/布局与递归继续拒绝；该入口切片完整 CBO 589/589 通过。[独立 consumer 属性](gporca_alignment_a5_4_cte_independent_properties.md)已验证兼容排序直接继承、不兼容排序独立 Sort、native batch 声明及 rescan/replay/mark_restore 明确拒绝；修复 CTE scan 派生覆盖 Sort 交付属性的问题，定向 2 项及相邻 148 项通过。[未知源基数](gporca_alignment_a5_4_cte_unknown_statistics.md)已验证三模式 × 两预算 × 两线程的统计未知标记、严格已知内存拒绝及 48 次实际执行/最终释放，CTE 联动 37 项通过。其余完整属性组合、重扫物化 owner、其他未知列域及相关形态，以及阻塞/并发关闭等其余生命周期范围仍未完成；原生自适应模式的精确定价与性能校准继续归 A6。
-[固定图空人口](gporca_alignment_a5_4_cte_empty_population.md)已补空→2051 行→再空的重复执行：24 图共 144 次固定根和 24 次正常客户端查询，验证三模式、已知/未知统计、两预算/线程、完整结果与最终 owner 释放；定向 1 项及既有 CTE 联动 37 项通过、0 跳过，无生产修改。该边界不关闭 Task 6，也不重新开启已验收的 A5.5。
+[固定图空人口](gporca_alignment_a5_4_cte_empty_population.md)已补空→2051 行→再空的重复执行：24 图共 144 次固定根和 24 次正常客户端查询，验证三模式、已知/未知统计、两预算/线程、完整结果与最终 owner 释放；定向 1 项及既有 CTE 联动 37 项通过、0 跳过，无生产修改。该边界不关闭 Task 6，也不重新开启已验收的 A5.5。 合并通用 profiler 布局更新后，86 个目标重新构建并完成[613/613 集成验证](gporca_alignment_a5_4_cte_empty_integration.md)，0 跳过。
 参考 `CStatsContext` 的统计对传播，以及 `FScheduleCTEOptimization` 与 `PrppCTEProducer` 的要求映射、重优化及等待流程。
 
 - [ ] 接入实际相关输入的 current/baseline 原生派生服务，验证深度、绑定、参数和发生身份，不以 canonical group 统计代替必要输入。

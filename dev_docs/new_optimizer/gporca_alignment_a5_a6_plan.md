@@ -159,6 +159,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 空人口与固定图所有权边界已验证：[说明](gporca_alignment_a5_4_cte_empty_population.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_empty_population_v1/result.json)。三模式 × 两预算 × 两线程 × 已知/未知统计的 24 图，在不改规划元数据、不重规划的条件下依次执行空、2051 行、再空，各两次，共 144 次固定根执行；另有 24 次正常客户端空查询。完整类型/元组、空聚合 NULL、单次 producer、consumer/working table 状态及最终 buffer 基线均正确。首次实际行为运行通过，无生产修改或功能 RED；定向 1 项和不含新用例的既有 CTE 联动 37 项通过、0 跳过，159 源码/测试、7 运行、21 参考及原有 43 文件保持。仅测试源码与 bundle 变化，未重跑完整 CBO/默认/配置/性能。Task 6 其余范围继续审计；Task 7 / A5.5 保持已验收，Task 8–10 开放。
 
+空人口切片的集成证据：[说明](gporca_alignment_a5_4_cte_empty_integration.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_empty_integration_v1/result.json)。首次 push 因远程继续前进而拒绝；新提交除 Rocks 外还改动通用 OperatorMetrics 布局和 query_profiler.cpp，审阅后正常合并。86 个目标重新构建通过，随后完整当前 CBO 613/613、0 跳过、152 秒；160 源码/测试、7 运行、21 参考前后一致，原有 43 文件保持。此门由实际活跃核心 ABI 变化触发，未因禁用扩展机械重跑，亦未改写原切片 38 项旧身份。其余 Task 6 与 Task 8–10 保持开放。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

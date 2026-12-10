@@ -1,0 +1,94 @@
+{
+  "scope": "Task6 empty-population slice integration after remote common profiler ABI update",
+  "feature_commit": "a1624b305c2",
+  "core_merge_commit": "65e0d3833fb",
+  "core_upstream_commit": "be6fea40c56",
+  "tested_head": "71eb1cc22e7",
+  "preintegration_evidence": "../a5_4_cte_empty_population_v1/result.json",
+  "why_rebuild": [
+    "Incoming common OperatorMetrics header adds snapshot/totals owned fields and APIs; query_profiler.cpp changes reset/merge/extra-info consumers.",
+    "Core sources are active despite BUILD_YIHUDB_ROCKS_STORAGE OFF; old binaries cannot prove new ABI integration.",
+    "Inspected no overlap with original43 preserved paths or owned CTE source; normal merges only."
+  ],
+  "active_core_sources": [
+    "src/main/query_profiler.cpp",
+    "src/include/duckdb/main/profiler/profiling_node.hpp"
+  ],
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 26.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 58.0,
+    "build_log_sha256": "8c67afad9edf1454985bce2534276a5bd15f18e73810779c0281438942d27b00"
+  },
+  "build_targets_completed": 86,
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 63.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 43.0,
+    "tests_log_sha256": "e9e6cfac37d43d1ed8ce1552162f8e48a8054fe8c53130620902363d1a22d519"
+  },
+  "full_cbo_passed": 613,
+  "skipped": 0,
+  "full_cbo_seconds": 152,
+  "full_cbo_includes_new_empty_population_test": true,
+  "new_empty_execution_controls": {
+    "fixed_graphs": 24,
+    "fixed_executions": 144,
+    "normal_client_empty_executions": 24,
+    "total": 168
+  },
+  "verification": {
+    "source_files": 160,
+    "runtime_files": 7,
+    "reference_files": 21,
+    "original_paths_preserved": 43,
+    "identity_stable_before_after_full_gate": true,
+    "added_dependency": "src/include/duckdb/main/profiler/profiling_node.hpp",
+    "query_profiler_cpp_already_in_previous_identity": true,
+    "scope_reason": "One fresh fullCBO after actual active core ABI/layout rebuild. Do not repeat separate38/37 tags, full default/config/product/performance, or disabledRocks gates. Full613 covers current CBO scope and does not close A6.",
+    "format_check": "passed",
+    "diff_check": "passed",
+    "changes_since_preintegration": {
+      "source": [
+        "src/include/duckdb/main/profiler/profiling_node.hpp",
+        "src/main/query_profiler.cpp"
+      ],
+      "runtime": [
+        "build/reldebug/duckdb",
+        "build/reldebug/extension/test/test.duckdb_extension",
+        "build/reldebug/src/libduckdb.so",
+        "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+      ],
+      "reference": []
+    }
+  },
+  "disabled_rocks_merge_after_build": {
+    "commit": "704f3c657e1",
+    "paths": 5,
+    "no_frozen_source_or_preservation_overlap": true,
+    "requires_another_rebuild": false
+  },
+  "remaining": "Task6 correlated/rescan/materialization/lifecycle requirements still open, Task8-10/full A5/A6 open. Task7/A5.5 remains closed. No CBO default switch or source/storage/profile subsystem-wide acceptance claim."
+}
