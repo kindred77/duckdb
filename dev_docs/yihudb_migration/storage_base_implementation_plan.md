@@ -6,6 +6,63 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T4时间触发维护入口通过：StageDueBaseFlush复用原有界选择/writer；sealed立即可落地，active按有效表/节点flush_wait_ms与当前来源min(commit_ms)判断，默认30秒。后续追加/重开不重置，回拨不提前触发，差值比较避免溢出；未到期RG仅推进本轮游标，后台下轮须以新快照重扫，不能永久跳过。原显式sealed-only/强制入口、输入/工作区/取消/发布fence均保留，无新格式。API编译RED及sealed-only转发真实运行2失败后修复；最终相邻61项通过、0跳过、11秒，含Delta/bitmap/PK/旧快照保留、取消与并发追加旧准备拒绝及原事务/WAL/SQL。见[证据](acceptance/storage_base_flush_due_checkpoint.json)。自动worker、压力准入及取消关闭恢复仍未完成，T4/T7与P0/P1继续。
+
+- T4最老时间消费切片启动：沿用原有界pending选择和同一StageBaseFlushData，为已封口RG立即落地、活动RG达到有效表/节点flush_wait_ms后提前封口落地提供维护入口。取既有Env/SystemClock的当前毫秒值，与当前来源min(commit_ms)比较；回拨时不提前触发，减法比较避免溢出。不改变原显式sealed-only/强制落地入口，仍受原输入/工作区/取消/发布fence约束。本轮先API编译RED，再以sealed-only转发观察时间到期仍不落地的运行RED，随后实现并验证；相邻覆盖原落地/事务/时间/SQL，不重复全存储。自动worker/压力准入/关闭恢复仍在T4/T7后续，不能把新入口当作后台已启用。
+
+- 2026-12-11 T4待落地提交时间持久化切片通过：复用原PreparedWriteBatch盖章，在Native准入后的原送写回调中取同一Env/SystemClock毫秒值，与COMMIT版本及来源/PK/Delta/bitmap/收据同一原子批发布；时间语义沿用提交版本的送写盖章点。旧来源保留时间，新追加仅给新来源盖章，GetPendingBaseStats按当前已提交来源返回原页字节数/来源数/min时间，私有及不存在范围拒绝。Prepare后推进时钟、追加不重置、旧快照/重开、落地后当前清零均验证；时钟0在Native送写前失败，不消费prepared/不进入UNKNOWN，低层API校正后可再提交。内部catalog20、YHP1v2在页目录后追加u64 BE commit_ms；已提交必须正值，旧19开库前拒绝保留，YHM1v5/Base2/原列页和键不变。见[证据](acceptance/storage_pending_commit_age_checkpoint.json)。实际头依赖host/扩展/program闭包及最终冻结存储领域294项通过、0跳过、76秒。自动worker仍未启用，下一步消费最老时间并接后台触发/取消关闭恢复；T5—T8与P0/P1继续。
+
+- 提交前fetch无新远端，最终源码SHA与冻结相符，时间/旧格式/预算/故障及全域结果按独立纪元保存。没有修改RG/ordinal或新建时间/事务/资源权威；不把本切片当30秒后台执行已验收。最老时间、后续worker与关闭恢复按T4继续，已登记资源边界不重做。
+
+- 当前格式20/时间盖章相邻67项通过、0跳过、17秒，含真实WAL故障/重开和全部rocksdb SQL。时钟0在送写前失败、prepared未消费/写尝试数不变/无UNKNOWN，校正后同prepared按新时间提交；旧目录19拒绝且保留。生产/测试已格式化并完成当前实际闭包，源码SHA已冻结，按前述论证现在执行一次全存储功能门，不并行构建或其他测试，不扩大到全DuckDB/CBO。
+
+- 提交时间首轮5项通过、0跳过、1秒：时钟在Prepare后推进，结果按送写时刻记录；后续追加不重置min，重开保留，落地清pending当前统计且旧快照保留。补时钟0在送写前失败不消耗prepared/不进入UNKNOWN且可校正时钟后按新时刻提交、私有/不存在范围拒绝、YHP1旧版本/0及溢出时间拒绝。GetPendingBaseStats复用原RowGroup/Bases先验证存在性，不能把不存在RG当零积压。
+- 本次内部源格式/强制提交盖章进入所有pending生产者/重开消费者，影响超过存储领域10%；最终验证预定先时间/格式/事务/原子WAL/发现/落地/维护/SQL相邻，稳定后冻结源码和二进制，执行一次cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*。旧72项/285项不同源码、格式且不覆盖新增提交时刻，不能冒充当前验收；新完整门只在稳定后一次，不因试跑失败或二进制更新机械重复，不跑全DuckDB/CBO/性能/Linux/sanitizer。
+
+- T4提交时间切片启动：现有Prepare批按原COMMIT/SCHEMA/MANIFEST盖章；待落地尚无可跨重开保留的提交时间。复用原AddStamp/Freeze/PublishVersions及送写前回调，为新pending来源增加提交毫秒时间；与版本/载荷/PK/Delta/bitmap同一原子批，不从Stage或Prepare计时，不以新提交重置旧来源。时间来自既有Native Env/SystemClock，测试用现有NativeDeltaOptions.env注入确定时钟，无新增SQL设置/计时权威。YHP1 pending引用更新为v2、catalog标记20，旧19在Native open前拒绝保留，不回填/双读。补committed-only PendingBaseStats按当前来源求bytes/count/min时间；自动worker仍待接线。先缺统计API编译RED，再真实publication/append/reopen/flush/损坏/失败控制。
+
+- 2026-12-11 T4有界维护选择/执行Native入口通过：StageBaseFlush新增按原CompactionOptions的groups/examined/input/after/through/stop选择重载，复用同表同tablet pending cursor及同一writer；默认只选sealed，显式提前落地包括active并封口。选择/写出共用原encoded scope输入、coverage/目录和reader+writer元数据workspace校验；仅容纳完整RG前缀时保留续扫位置，首个RG本身超限明确失败，续扫字段仅由该重载填充。一任务原子发布，独立任务不共文件，PK/RG/ordinal及Delta/bitmap保留。实际公共头/返回结构消费者与host/扩展/program闭包构建成功，最终相邻72项通过、0跳过、19秒；跨表/tablet、输入/examined/through、取消/旧准备拒绝、私有混写、旧快照和提前封口后RG4/ordinal0有控制。见[证据](acceptance/storage_base_flush_selection_checkpoint.json)。该入口尚未由自动定时/压力worker调用，T4最老已提交时间/后台生命周期/关闭恢复及T5—T8继续，P0/P1保持活跃。
+
+- 提交前fetch无新远端，最终源码/对象/二进制及完整原始构建/测试日志已归档。保留原work/private/native预算与65536行RG生产默认；不把接口验证当自动后台验收，不机械重跑整个领域。下一切片优先接最老已提交数据计时及后台执行/取消关闭，已登记资源边界不重开讨论。
+
+- 选择/输入边界/guard及原发现/聚合9项通过、0跳过、3秒；新增跨表/tablet真实pending隔离、同RG Delta+bitmap保留、提前落地后新写入RG4/ordinal0，selector校验scoped候选身份。最终相邻预定：新增selection/budget/guards、discovery四项、base_flush_groups/live_policy、pending source/private/owner/生产insert三路、snapshot/transaction、compaction、WAL、drop/reclamation、游标owner/retention/private及全部rocksdb SQL。共用preflight helper为原校验下沉，持久格式/默认算法不变，公开结构及头依赖全闭包重建；范围覆盖共享输入/发布/生命周期消费者，不重复全存储/全CBO/性能，不扩大Native限额或改RG默认。
+
+- 缺选择重载及进度字段的API编译RED已确认；初版生产/发现/聚合7项通过、0跳过、2秒。补精确完整RG输入边界/首个超限、examined/through续扫、取消/prepare后取消/并发旧准备拒绝/私有混写/无效限额，并将原reader+writer元数据workspace检查下沉共享，在选择探查前执行，防止小workspace请求先探查过大文件元数据。默认参数和资源上限不扩大。
+
+- T4有界维护消费者切片启动：扩展同一StageBaseFlush入口，复用CompactionOptions的examined/groups/input/after/through/stop，按同表同tablet pending目录选择完整RG，默认只选sealed；已确认的时间/压力提前落地可显式包括active。选择与写出共用原scope输入计量及coverage/page directory校验，输入预算只容纳前缀时发布该前缀并保留未选择RG的续扫位置，首个完整RG本身超限则明确失败。仍由原维护事务一次发布，不新建队列/事务/版本权威。先真实缺重载/进度字段的编译RED；再补字节边界、examined续扫、through、取消/冲突/私有混写和Delta/bitmap/ordinal/旧快照控制。自动定时/压力worker尚未启用，T4后续继续。
+
+- 2026-12-11 T4待落地候选发现前置切片通过：复用PENDING_BASE目录、原Native snapshot/治理iterator和WorkspaceLimit，不取应用载荷值、不遍历整表RG目录；每次返回原table/tablet/RG身份后Seek跳过同RG全部page set/列，状态及64 KiB控制租约不随RG数增长。旧快照跨落地/DROP保持；当前DROP仍原子DeleteRange删除pending；私有overlay拒绝，候选不代替当前manifest/页/发布验证。EOF/取消/错误释放租约，失败重复调用仍失败。实际公共头host/扩展/program闭包构建成功，相邻40项通过、0跳过、12秒；32RG在原1 KiB snapshot元数据额度下流式遍历，domain handle销毁后cursor持有Native生命周期。见[证据](acceptance/storage_pending_discovery_checkpoint.json)。后台时间/压力触发、实际执行与关闭恢复消费者仍待T4继续，不能据此宣称后台已启用；其余T5—T8/P0/P1保持活跃。
+
+- 提交前fetch无新远端，源码/对象/二进制及各轮诊断已记录；未机械重复上一轮285项领域。下一切片将发现cursor接入有界维护选择与原StageBaseFlush消费者，再接时间/压力/关闭恢复；不重新处理已登记的节点资源复用边界，不改变既有原子发布/计时阈值。
+
+- 新发现API定向3项通过、0跳过、1秒。补DROP快照边界（旧cursor仍见7组，当前DeleteRange后只剩3组）、原1024字节snapshot元数据额度下流式32RG和原domain handle销毁后保持Native snapshot/DB生命周期、EOF最后lease释放。最终相邻范围预定rocks_pending_discovery/owner/keys/lifetime、rocks_pending_source、rocks_pending_private_source、rocks_pending_insert及routing/stream、rocks_base_flush_groups/live_policy、rocks_snapshot、rocks_scan_cursor/owner/retention/private、rocks_scan_late_budget、rocks_drop_reclamation、rocks_wal_fault及SQL scan/transactions/ddl；公共头虽全闭包重建，但新增独立API不改变默认生产写/读/规划，影响未超领域10%，旧285项无须机械重复，按此范围验证共享snapshot、治理iterator和待落地生命周期消费者。
+
+- 首轮控制构建仅新测试使用REQUIRE_THROWS_AS(DuckDB异常)被仓库既有Catch约束拒绝，已改沿用test_exception_matcher的ExceptionMatches(INTERRUPT,"cancelled")，不改生产异常/取消语义；保留该编译错误，不计产品行为RED。
+
+- 缺OpenPendingBaseScan的编译RED已确认。首份实现构建错误为NewIterator原本返回unique_ptr而误用reset，已改直接移动赋值，不计行为RED；取消/EOF复用原WorkspaceLimit租约，失败后重复Next仍重抛且释放cursor资源。补坏键与坏payload区分：发现只核对固定目录key和catalog范围，真实Read/StageBaseFlush仍必须拒绝坏payload，不能将候选当健康数据证明。检索确认DROP当前版本已DeleteRange清pending，文档相反假设已纠正，不改变现有删除设计。
+
+- T4后台发现前置切片启动：当前只有显式StageBaseFlush，后台不能通过Tables/RowGroups全量枚举定位少量pending。复用现有PENDING_BASE目录和CatalogDomainRange、原Rocks snapshot/治理iterator、WorkspaceLimit及取消；新增流式cursor只返回旧table/tablet/RG候选，每次Seek越过该RG所有page set/列，不取payload值、不缓存整表元数据，不新增持久索引/格式或事务权威。候选只表示该快照存在pending键，旧快照可能仍保留已在当前版本DROP/落地的候选（当前DROP已原子DeleteRange删除pending），实际维护必须再按当前表/RG/manifest验证，不能把候选当当前可发布证明。先真实缺API编译RED，再覆盖多表/tablet/多page set去重、旧快照/落地/EOF、预算/取消/坏键/私有来源；该切片不是后台调度已启用，T4定时/压力/生命周期继续。
+
+- 2026-12-11 P0共享事务并发写绑定顺序已修复：在原生pre_bind入口取得原Rocks写lease后再冻结scan/catalog/统计事实，执行阶段才BeginStatement；PREPARE/EXPLAIN/绑定失败只释放规划permit，沿用Native失效策略。预备写EXECUTE通过原回调请求Native重新绑定，不运行时替换来源。普通/预备UPDATE、DELETE、INSERT SELECT、CTE、scalar subquery和冲突MERGE、空表新行与CBO空表预备输入、取消/嵌套拒绝/共享旧读视图均通过。正常合入远端d470679b443并重建实际依赖闭包，最终预定存储领域285项通过、0跳过、74秒，消除上一轮唯一失败；见[证据](acceptance/storage_shared_write_admission_checkpoint.json)。没有改变tablet/RG/ordinal、PK/Delta/bitmap、事务或资源权威；临时Native iterator扩展已撤销。T3生产持久攒批/大小批分流已有Windows功能证据，下一优先T4后台时间/压力/关闭恢复落地与T5维护预算适配，再推进T6—T8；RG新默认尚未启用，P0/P1目标持续。
+
+- 提交前fetch无新远端；最终源码SHA与冻结一致。实际公共头消费者rocks_transaction/catalog/dml及host/扩展/program闭包构建和最终对象/二进制SHA已记录，未以no-work证明ABI。该P0问题可关闭，T3五项按累积原始证据标记完成；T4—T8和其余原设计迁移项保持活跃，不以领域全绿替代尚未实现的功能。
+
+- 合入后最终源码稳定：普通空表新行与CBO空表预备UPDATE两份控制均通过，身份/准入5项通过、0跳过、3秒。production三份源码SHA与56项切片一致，测试仅补两section及正确oracle；当前merge93986df4a2a及源码SHA已冻结。现在执行此前登记的一次285项存储领域门，不并行构建/其他测试，结果与旧56项/初始失败纪元独立记录。
+
+- 新空表控制首次4通过/1失败来自新增oracle替换未匹配已格式化的多行条件：两份新section实际均得到正确11（INSERT10再UPDATE+1），旧非空表oracle仍要求12。明确expected_rows/expected_sum并按fresh_target选择11；不改生产代码、不当行为RED。待重新运行后再冻结领域门。
+
+- 合入后复核补强最后两份同族控制：前一写在原空表INSERT、后一普通UPDATE应看到新行；在空表预备的CBO UPDATE也必须重新绑定到该新行。既有非空表值11/12反例不足以单独证明此前被规划为空的输入会恢复；只扩展原确定性并发用例section，不改生产代码或扩大最终285项范围。重建测试bundle后运行身份/准入控制，再冻结执行原已预定一次领域门。
+
+- P0共享写绑定顺序修复相邻56项通过、0跳过、12秒；原确定性并发用例现包括合法CTE/UPDATE/预备执行/DELETE/INSERT SELECT/scalar subquery/冲突MERGE/DDL/取消全部通过，Native两种失效策略和规划不执行控制通过。旧读视图/frozen work/staged/事务与全部存储SQL同批通过。见[证据](acceptance/storage_shared_write_admission_checkpoint.json)。已审查远端69f751c92bf/d470679b443为volatile aggregate occurrence/alias绑定修复，无规范或存储冲突；先提交有界已验证切片，再正常合入、实际闭包构建后执行已预定285项领域最终门，不在合入前重复全清单。
+
+- 精简后并发身份组合4通过/1失败：并发原用例含全部新增合法section已通过（CTE已改无RETURNING），唯一失败是新增生命周期fixture假设Native默认BinderError不使事务失效。现有Native STANDARD_POLICY明确所有错误使事务失效，诊断实际Current transaction is aborted，不能改生产语义迎合夹具。拆成原默认失效/ROLLBACK控制与显式原生SYNTACTIC_ERRORS_DO_NOT_INVALIDATE控制，后者验证adapter未提前Begin/Rollback；生产代码保持。
+
+- 本P0修复最终验证预定：先运行原rocks_dml_identity与新增rocks_dml_admission，确认原有UPDATE11/12与其他真实RED转GREEN，新增绑定失败/PREPARE/EXPLAIN不改数据且释放租约、Native只读AST控制通过。随后相邻原transaction/snapshot/prepare、pending三路、frozen bound/work/staged source/identity、catalog lifetime/readonly和全部rocksdb SQL。该pre-bind注册和原写lease生命周期改变所有SQL写入及预备执行，影响存储领域超过10%，初始仅4项或上轮旧源码283通过/1失败不能证明当前边界正确；相邻稳定后冻结当前源码/二进制，执行一次原领域cpp:yihudb_rocks_tests:*与test/sql/rocksdb/*（预计新增用例后285项），消除仍开放的并发UPDATE并检查其他消费者。不跑全DuckDB/CBO/性能/Linux/sanitizers，失败先定向处理，不因二进制变化或失败机械重跑全清单。
+
+- 原并发扩展用例运行RED：普通/预备UPDATE、DELETE及INSERT SELECT/scalar subquery均观察旧值；CTE首份夹具误用后端原不支持的RETURNING，不能算CTE行为RED。首次接入后其余全部section通过，组合3通过/1失败仅剩该夹具。修正CTE为原支持的无RETURNING计数输出，不增加RETURNING能力。代码复核发现Native BindNode已明确DML CTE只能在顶层，现直接复用QueryNode.cte_map及既有语句wrapper；撤销本轮临时Native iterator扩展（精确恢复HEAD，未提交），不为该修复扩展原生AST API或对普通SELECT全树再遍历。COPY FROM沿同写入口，绑定失败/EXPLAIN/PREPARE不启动后端语句。
+
+- P0共享写语句冻结顺序修复启动：已复现第二条UPDATE在BuildPipelines取得原写lease之前绑定旧ReadView，等待后仍按10计算得到11。检索原生PlannerExtension.pre_bind、ParsedExpressionIterator、RocksStatementState及AcquireWrite；拟在原pre-bind入口对写目标取得同一既有lease，再冻结catalog/scan事实，执行时才BeginStatement，绑定失败只释放permit。复用原AST遍历并补可选QueryNode回调以覆盖DML CTE，不解析SQL文本、不运行时换源、不新建版本/锁/资源权威；PREPARE/EXECUTE、INSERT SELECT、DELETE、scalar subquery及原cancel/nested/shared-reader需要相邻控制。先扩展原确定性gate用例观察RED，再改生产代码。
+
 - 生产INSERT切片6f201c0c611正常合入远端至93f342e46db后，实际host/扩展/program闭包构建成功；生产小/大批及压力、原事务、冻结扫描work/bound view/staged source/identity/filter、共享读视图和SQL scan/transactions/dml/upsert独立集成36项通过、0跳过、8秒，不与前284领域结果相加。证据补入同一checkpoint；既有并发UPDATE仍P0开放，下一切片处理。首次stage命令因PowerShell输入未设UTF8导致中文pathspec失败，未提交/合并；随后外层仍调用的一次no-work构建不当集成证据，已改为UTF8及Python成功路径内串行commit/merge/build；本记录仅认merged_build_01与merged_integration_01。
 
 - 2026-12-11 T3 生产 INSERT 分流已接通：同语句同 tablet 原列页累计不足128 MiB在原Rocks原子域持久pending，达到阈值复用T4完整RG/多RG文件生成；超过原private256 MiB暂存容量前有界生成私有文件，单个原批自身达到128 MiB沿原writer直接生成新RG并封口。RG/ordinal/PK/Delta/bitmap不变，来源替换与退役同批发布，失败无前缀提交；普通metadata16 MiB及组合private256 MiB未扩大。定向19项通过，最终存储领域284项为283通过/1失败/0跳过、74秒；唯一失败为旧producer基线已复现的共享事务并发UPDATE11而非12，保持P0活跃，不能宣称全绿。见[证据](acceptance/storage_pending_insert_checkpoint.json)。下一切片先修原写gate准入与冻结规划视图顺序；后台触发/背压、维护预算与新RG默认等T4—T8继续，P0/P1未完成。以下“未启动生产INSERT”仅为历史前置阶段。
@@ -183,16 +240,26 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 
 ### T3：持久待落地数据
 
-实施接线核对（2026-12-11）：`BaseEntry`/YHM1 目前只有外置文件引用，SnapshotCore::RowGroup 会打开/校验文件并取得 pin；`ReadData` 的普通/selected/缓存读取和 StageCompactionData 均直接构造 BaseSegmentReader；PreparedWriteBatch 的版本盖章偏移、BaseReferenceUpdates、DROP 有界队列以及 BaseFiles API 也都假定外置来源。后续必须在同一切片区分真实待落地来源并接通上述消费者，不能伪造文件引用绕过原证明。复用原 ColumnPage codec、Rocks snapshot、既有私有 overlay/读取 owner、RG 页目录、提交 fence 和 native Write 入口；待落地记录随原子发布/吸收/DROP 处理，旧 Rocks 快照保留历史值。普通 Charge/Budget 保持原元数据额度，载荷编码 owner/原子批复制按既有宿主 reservation 准入，原私有 Base 与待落地载荷共用原容量。按同语句同 tablet 选择路径时必须在上层完整语句边界判定，不能擅改成每个 DataChunk 128 MiB；新默认 RG 大小待维护预算适配后启用。
+初始历史接线核对（2026-12-11，已由顶部T3生产切片及证据覆盖，下述仅保留当时差距）：`BaseEntry`/YHM1 目前只有外置文件引用，SnapshotCore::RowGroup 会打开/校验文件并取得 pin；`ReadData` 的普通/selected/缓存读取和 StageCompactionData 均直接构造 BaseSegmentReader；PreparedWriteBatch 的版本盖章偏移、BaseReferenceUpdates、DROP 有界队列以及 BaseFiles API 也都假定外置来源。后续必须在同一切片区分真实待落地来源并接通上述消费者，不能伪造文件引用绕过原证明。复用原 ColumnPage codec、Rocks snapshot、既有私有 overlay/读取 owner、RG 页目录、提交 fence 和 native Write 入口；待落地记录随原子发布/吸收/DROP 处理，旧 Rocks 快照保留历史值。普通 Charge/Budget 保持原元数据额度，载荷编码 owner/原子批复制按既有宿主 reservation 准入，原私有 Base 与待落地载荷共用原容量。按同语句同 tablet 选择路径时必须在上层完整语句边界判定，不能擅改成每个 DataChunk 128 MiB；新默认 RG 大小待维护预算适配后启用。
 
 - 文件：现有 `storage/storage_data.cpp`、`storage/storage_domain.cpp`、`storage/storage_domain_internal.hpp`、`execution/rocks_scan.cpp` 及 PK/bitmap 现有消费者；测试事务/WAL/私有视图/真实 SQL。
-- [ ] RED：提交后没有 Base 仍可重开读、lookup、UPDATE/DELETE；回滚不可见、旧快照稳定。
-- [ ] 在既有原子域增加待落地载荷编码/namespace，提交一次持久化完整数据与关联状态，稳定 RG/ordinal；不另建 WAL 或恢复权威。
-- [ ] 接通全部读取、更新、删除、统计与规划消费者；明确资源计量、损坏和编码版本。
-- [ ] 保留大批直落 Base，与小批持久攒批共享事务/定位/发布；按已确认 128 MiB 分界，不擅自强制全量先暂存。
-- [ ] 验证默认同步提交、UNKNOWN/收据核实、跨本机 tablet 原子性及边界失败不部分发布；提交。
+- [x] RED：提交后没有 Base 仍可重开读、lookup、UPDATE/DELETE；回滚不可见、旧快照稳定。
+- [x] 在既有原子域增加待落地载荷编码/namespace，提交一次持久化完整数据与关联状态，稳定 RG/ordinal；不另建 WAL 或恢复权威。
+- [x] 接通全部读取、更新、删除、统计与规划消费者；明确资源计量、损坏和编码版本。
+- [x] 保留大批直落 Base，与小批持久攒批共享事务/定位/发布；按已确认 128 MiB 分界，不擅自强制全量先暂存。
+- [x] 验证默认同步提交、UNKNOWN/收据核实、跨本机 tablet 原子性及边界失败不部分发布；提交。
+
+当前T3验收入口：[Native载荷准入](acceptance/storage_pending_native_admission_checkpoint.json)、[私有页owner/序列化](acceptance/storage_pending_private_source_checkpoint.json)、[生产分流/真实WAL/跨表tablet原子性领域](acceptance/storage_pending_insert_checkpoint.json)、[最终全存储285项及并发修复](acceptance/storage_shared_write_admission_checkpoint.json)。后台落地与治理仍属T4/T7，进程崩溃组合属T8；不宣称这些后续功能已完成。
 
 ### T4：后台生成不可变 Base
+
+- [x] 消费原持久提交时间，实现sealed立即/active到期的有界维护入口；有效表/节点配置、边界/回拨/追加/重开及原事务发布保护通过，见[证据](acceptance/storage_base_flush_due_checkpoint.json)。自动worker/压力/关闭仍在以下任务，不据此打勾。
+
+- [x] 复用持久pending目录增加恒定状态、受控Native snapshot生命周期的流式候选发现；候选不是当前发布/健康证明。已完成范围见[证据](acceptance/storage_pending_discovery_checkpoint.json)，后台消费者与以下任务仍未完成。
+
+- [x] 将发现接入同表同tablet有界选择与原维护执行，完整RG输入前缀、after/through/examined进度、sealed/显式提前封口及原原子发布验证；[证据](acceptance/storage_base_flush_selection_checkpoint.json)。自动触发/后台生命周期仍未完成。
+
+- [x] 新pending提交时间与原COMMIT版本同批盖章，保留旧来源时间并提供受原快照/元数据预算控制的min/bytes/count；重开及落地退役验证，见[证据](acceptance/storage_pending_commit_age_checkpoint.json)。最老时间的自动调度消费者仍未完成。
 
 - 文件：沿用 T1/T3 文件及现有维护生命周期/资源入口，不新增独立调度框架；测试落地、快照、取消与持久窗口。
 - [ ] RED：跨小事务聚合、低流量提前落地、落地前后 UPDATE/DELETE、重开无漏重。

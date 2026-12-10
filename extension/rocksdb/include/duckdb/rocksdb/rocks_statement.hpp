@@ -9,6 +9,7 @@ namespace duckdb {
 namespace rocks_storage {
 
 class RocksTransaction;
+void RegisterRocksStatementPlanning(DBConfig &config);
 struct RocksWriteCoordinator;
 struct StorageReservation;
 
@@ -27,7 +28,10 @@ class RocksStatementState final : public ClientContextState {
 public:
 	explicit RocksStatementState(BufferManager &manager);
 	~RocksStatementState() override;
+	void Admit(RocksTransaction &transaction, ClientContext &context);
 	void Begin(RocksTransaction &transaction, ClientContext &context);
+	RebindQueryInfo OnRebindPreparedStatement(ClientContext &context, BindPreparedStatementCallbackInfo &info,
+	                                          RebindQueryInfo current_rebind) override;
 	shared_ptr<StorageSnapshot> ReadView(const shared_ptr<StorageTransaction> &owner);
 	void RefreshReadView(const shared_ptr<StorageTransaction> &owner);
 	void StatementEnd(ClientContext &context, optional_ptr<ErrorData> error) override;
@@ -44,6 +48,7 @@ private:
 	unique_ptr<StorageReservation> read_metadata;
 	vector<ReadEntry> reads;
 	unique_ptr<RocksWriteLease> writer;
+	shared_ptr<StorageTransaction> admitted;
 	unique_ptr<StorageReservation> thread_metadata;
 	std::map<std::thread::id, idx_t> task_threads;
 };

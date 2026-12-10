@@ -1,7 +1,27 @@
 #include "duckdb/rocksdb/rocks_transaction.hpp"
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
+#include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/parser/query_node/update_query_node.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
+#include "duckdb/parser/query_node/delete_query_node.hpp"
+#include "duckdb/parser/query_node/merge_query_node.hpp"
+#include "duckdb/parser/query_node/statement_node.hpp"
+#include "duckdb/parser/statement/copy_statement.hpp"
+#include "duckdb/parser/statement/update_statement.hpp"
+#include "duckdb/parser/statement/insert_statement.hpp"
+#include "duckdb/parser/statement/delete_statement.hpp"
+#include "duckdb/parser/statement/merge_into_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/statement/explain_statement.hpp"
+#include "duckdb/parser/statement/prepare_statement.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/parser/statement/execute_statement.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "../storage/storage_reservation.hpp"
@@ -70,27 +90,39 @@ RocksStatementState::RocksStatementState(BufferManager &manager)
       thread_metadata(make_uniq<StorageReservation>(manager, 0)) {
 }
 RocksStatementState::~RocksStatementState() = default;
-void RocksStatementState::Begin(RocksTransaction &transaction, ClientContext &context) {
+void RocksStatementState::Admit(RocksTransaction &transaction, ClientContext &context) {
 	lock_guard<mutex> guard(lock);
 	auto owner = transaction.StorageOwner();
-	if (storage) {
-		if (storage != owner) {
+	if (admitted) {
+		if (admitted != owner) {
 			throw TransactionException("A Rocks statement cannot write multiple catalogs");
 		}
 		return;
 	}
 	auto permit = transaction.AcquireWrite(context);
-	owner->BeginStatement();
-	writer = std::move(permit);
-	storage = owner;
 	for (auto read = reads.begin(); read != reads.end();) {
 		read = read->owner == owner ? reads.erase(read) : read + 1;
 	}
 	for (const auto &thread : task_threads) {
 		for (idx_t i = 0; i < thread.second; ++i) {
-			writer->AddThread(thread.first);
+			permit->AddThread(thread.first);
 		}
 	}
+	admitted = std::move(owner);
+	writer = std::move(permit);
+}
+void RocksStatementState::Begin(RocksTransaction &transaction, ClientContext &context) {
+	Admit(transaction, context);
+	lock_guard<mutex> guard(lock);
+	if (!storage) {
+		admitted->BeginStatement();
+		storage = admitted;
+	}
+}
+RebindQueryInfo RocksStatementState::OnRebindPreparedStatement(ClientContext &, BindPreparedStatementCallbackInfo &,
+                                                               RebindQueryInfo) {
+	lock_guard<mutex> guard(lock);
+	return admitted ? RebindQueryInfo::ATTEMPT_TO_REBIND : RebindQueryInfo::DO_NOT_REBIND;
 }
 shared_ptr<StorageSnapshot> RocksStatementState::ReadView(const shared_ptr<StorageTransaction> &owner) {
 	lock_guard<mutex> guard(lock);
@@ -115,6 +147,7 @@ void RocksStatementState::StatementEnd(ClientContext &context, optional_ptr<Erro
 	lock_guard<mutex> guard(lock);
 	auto owner = std::move(storage);
 	auto permit = std::move(writer);
+	admitted.reset();
 	reads.clear();
 	vector<ReadEntry>().swap(reads);
 	read_metadata->Resize(0);
@@ -157,6 +190,107 @@ void RocksStatementState::OnTaskStop(Context &) {
 			thread_metadata->Resize(task_threads.size() * THREAD_NODE_BYTES);
 		}
 	}
+}
+
+namespace {
+void AdmitWriteTarget(ClientContext &context, const QualifiedName &name) {
+	if (name.Name().empty()) {
+		return;
+	}
+	auto entry =
+	    Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, name), OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->ParentCatalog().GetCatalogType() != "rocksdb") {
+		return;
+	}
+	auto &transaction = entry->ParentCatalog().Cast<RocksCatalog>().TransactionFor(context);
+	transaction.Statement(context)->Admit(transaction, context);
+}
+void AdmitWriteTarget(ClientContext &context, const unique_ptr<TableRef> &target) {
+	if (target && target->type == TableReferenceType::BASE_TABLE) {
+		AdmitWriteTarget(context, target->Cast<BaseTableRef>().GetQualifiedName());
+	}
+}
+void AdmitStatementWrites(ClientContext &context, SQLStatement &statement);
+void AdmitQueryWrites(ClientContext &context, QueryNode &node) {
+	context.InterruptCheck();
+	switch (node.type) {
+	case QueryNodeType::INSERT_QUERY_NODE:
+		AdmitWriteTarget(context, node.Cast<InsertQueryNode>().qualified_name);
+		break;
+	case QueryNodeType::UPDATE_QUERY_NODE:
+		AdmitWriteTarget(context, node.Cast<UpdateQueryNode>().table);
+		break;
+	case QueryNodeType::DELETE_QUERY_NODE:
+		AdmitWriteTarget(context, node.Cast<DeleteQueryNode>().table);
+		break;
+	case QueryNodeType::MERGE_QUERY_NODE:
+		AdmitWriteTarget(context, node.Cast<MergeQueryNode>().target);
+		break;
+	case QueryNodeType::STATEMENT_NODE:
+		AdmitStatementWrites(context, node.Cast<StatementNode>().stmt);
+		break;
+	default:
+		break;
+	}
+	// Native binding only allows data-modifying CTEs at the top level.
+	for (const auto &cte : node.cte_map.map) {
+		if (cte.second->query_node) {
+			AdmitQueryWrites(context, *cte.second->query_node);
+		}
+	}
+}
+void AdmitStatementWrites(ClientContext &context, SQLStatement &statement) {
+	switch (statement.type) {
+	case StatementType::SELECT_STATEMENT:
+		AdmitQueryWrites(context, *statement.Cast<SelectStatement>().node);
+		break;
+	case StatementType::INSERT_STATEMENT:
+		AdmitQueryWrites(context, *statement.Cast<InsertStatement>().node);
+		break;
+	case StatementType::UPDATE_STATEMENT:
+		AdmitQueryWrites(context, *statement.Cast<UpdateStatement>().node);
+		break;
+	case StatementType::DELETE_STATEMENT:
+		AdmitQueryWrites(context, *statement.Cast<DeleteStatement>().node);
+		break;
+	case StatementType::MERGE_INTO_STATEMENT:
+		AdmitQueryWrites(context, *statement.Cast<MergeIntoStatement>().node);
+		break;
+	case StatementType::COPY_STATEMENT: {
+		auto &copy = *statement.Cast<CopyStatement>().info;
+		if (copy.is_from) {
+			AdmitWriteTarget(context, copy.GetQualifiedName());
+		} else if (copy.select_statement) {
+			AdmitQueryWrites(context, *copy.select_statement);
+		}
+		break;
+	}
+	case StatementType::EXECUTE_STATEMENT: {
+		auto &statements = ClientData::Get(context).prepared_statements;
+		const auto found = statements.find(statement.Cast<ExecuteStatement>().name);
+		if (found != statements.end()) {
+			AdmitStatementWrites(context, *found->second->unbound_statement);
+		}
+		break;
+	}
+	case StatementType::PREPARE_STATEMENT:
+		AdmitStatementWrites(context, *statement.Cast<PrepareStatement>().statement);
+		break;
+	case StatementType::EXPLAIN_STATEMENT:
+		AdmitStatementWrites(context, *statement.Cast<ExplainStatement>().stmt);
+		break;
+	default:
+		break;
+	}
+}
+
+} // namespace
+void RegisterRocksStatementPlanning(DBConfig &config) {
+	PlannerExtension planning;
+	planning.pre_bind_function = [](PlannerExtensionInput &input, SQLStatement &statement) {
+		AdmitStatementWrites(input.context, statement);
+	};
+	PlannerExtension::Register(config, std::move(planning));
 }
 
 struct RocksTransaction::CatalogState {

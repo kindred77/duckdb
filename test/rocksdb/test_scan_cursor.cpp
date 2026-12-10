@@ -8,6 +8,219 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+TEST_CASE("Pending Base discovery enumerates logical groups across committed page sets", "[rocks_pending_discovery]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("pending-discovery"), 1,
+	                     options);
+	vector<TableId> tables {Seed(domain, true), Seed(domain, true)};
+	for (auto table : tables) {
+		for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+			for (int64_t row = 0; row < 3; ++row) {
+				auto insert = domain.Begin();
+				insert->BeginStatement();
+				DataChunk input;
+				Rows(input, manager.GetBufferAllocator(), {{int64_t(tablet * 10) + row, row}});
+				insert->Stage(table, tablet, MutationKind::INSERT, input, BOTH);
+				insert->FinishStatement();
+				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			}
+		}
+	}
+	auto view = domain.CaptureSnapshot();
+	auto cursor = view->OpenPendingBaseScan();
+	view.reset();
+	FlushBase(domain, tables[0], 1, 1);
+	using Coordinate = std::tuple<TableId, TabletId, RowGroupId>;
+	vector<Coordinate> old_groups;
+	while (auto item = cursor->Next()) {
+		old_groups.emplace_back(item->table_id, item->tablet_id, item->row_group_id);
+	}
+	REQUIRE(old_groups.size() == 8);
+	REQUIRE(std::is_sorted(old_groups.begin(), old_groups.end()));
+	REQUIRE(std::adjacent_find(old_groups.begin(), old_groups.end()) == old_groups.end());
+	REQUIRE_FALSE(cursor->Next());
+	auto fresh = domain.CaptureSnapshot()->OpenPendingBaseScan();
+	{
+		auto drop = domain.Begin();
+		drop->BeginStatement();
+		drop->DropTable(tables[1]);
+		drop->FinishStatement();
+		REQUIRE(Commit(*drop).state == CommitState::COMMITTED);
+	}
+	vector<Coordinate> current;
+	while (auto item = fresh->Next()) {
+		current.emplace_back(item->table_id, item->tablet_id, item->row_group_id);
+	}
+	REQUIRE(current.size() == 7);
+	REQUIRE(std::find(current.begin(), current.end(), Coordinate {tables[0], 1, 1}) == current.end());
+	auto after_drop = domain.CaptureSnapshot()->OpenPendingBaseScan();
+	idx_t remaining = 0;
+	while (auto item = after_drop->Next()) {
+		REQUIRE(item->table_id == tables[0]);
+		++remaining;
+	}
+	REQUIRE(remaining == 3);
+	for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+		FlushBase(domain, tables[0], tablet);
+	}
+	REQUIRE_FALSE(domain.CaptureSnapshot()->OpenPendingBaseScan()->Next());
+}
+
+TEST_CASE("Pending Base discovery retains bounded leases and releases on EOF or cancellation",
+          "[rocks_pending_discovery_owner]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("pending-discovery-owner"),
+	                     1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	{
+		StorageSnapshot private_view(*insert);
+		REQUIRE_THROWS(private_view.OpenPendingBaseScan());
+	}
+	REQUIRE_FALSE(domain.CaptureSnapshot()->OpenPendingBaseScan()->Next());
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	REQUIRE_THROWS(view->OpenPendingBaseScan({0}));
+	REQUIRE_THROWS(view->OpenPendingBaseScan({65535}));
+	std::stop_source stopped;
+	stopped.request_stop();
+	REQUIRE_THROWS_MATCHES(view->OpenPendingBaseScan({65536, stopped.get_token()}), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+	{
+		auto cursor = view->OpenPendingBaseScan({65536});
+		const auto charged = manager.GetUsedMemory();
+		auto item = cursor->Next();
+		REQUIRE(item);
+		REQUIRE(item->row_group_id == 1);
+		REQUIRE(charged - manager.GetUsedMemory() >= 65536);
+		REQUIRE_FALSE(cursor->Next());
+	}
+	std::stop_source stop;
+	auto cursor = view->OpenPendingBaseScan({65536, stop.get_token()});
+	const auto charged = manager.GetUsedMemory();
+	stop.request_stop();
+	REQUIRE_THROWS_MATCHES(cursor->Next(), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+	REQUIRE(charged - manager.GetUsedMemory() >= 65536);
+	REQUIRE_THROWS_MATCHES(cursor->Next(), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+}
+
+TEST_CASE("Pending Base discovery validates keys without decoding candidate payloads",
+          "[rocks_pending_discovery_keys]") {
+	using namespace duckdb::rocks_storage::domain_detail;
+	uint32_t mode = 0;
+	SECTION("payload corruption remains for source validation") {
+	}
+	SECTION("truncated key") {
+		mode = 1;
+	}
+	SECTION("zero group") {
+		mode = 2;
+	}
+	SECTION("zero source object") {
+		mode = 3;
+	}
+	SECTION("zero column") {
+		mode = 4;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("pending-discovery-keys-" + std::to_string(mode));
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto sources = DecodeManifest(core->GetRequired({}, ManifestKey(1, table, 1, 1)));
+		REQUIRE(sources.size() == 1);
+		REQUIRE(sources[0].pending);
+		auto key = PendingBaseKey(1, table, 1, 1, sources[0].Object(), 1);
+		if (mode) {
+			key = Key(KeyDomain::PENDING_BASE, 1, table, 1);
+			UInt(key, mode == 2 ? 0 : 1);
+			UInt(key, mode == 3 ? 0 : sources[0].Object());
+			UInt(key, mode == 4 ? 0 : 1, 4);
+			if (mode == 1) {
+				key.resize(key.size() - 1);
+			}
+		}
+		Check(core->db->Put(migration::ForegroundWriteOptions(true), key, "invalid-column-page"));
+		Check(core->db->Put(migration::ForegroundWriteOptions(true), PendingBaseKey(2, table, 1, 1, 1, 1), "foreign"));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	auto cursor = domain.CaptureSnapshot()->OpenPendingBaseScan();
+	if (mode) {
+		REQUIRE_THROWS(cursor->Next());
+		REQUIRE_THROWS(cursor->Next());
+	} else {
+		auto item = cursor->Next();
+		REQUIRE(item);
+		REQUIRE(item->table_id == table);
+		REQUIRE_FALSE(cursor->Next());
+		REQUIRE_THROWS(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH));
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		REQUIRE_THROWS(flush->StageBaseFlush(table, 1, 1));
+		flush->Rollback();
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+	}
+}
+
+TEST_CASE("Pending Base discovery streams with a small metadata quota after the domain handle closes",
+          "[rocks_pending_discovery_lifetime]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("pending-discovery-lifetime");
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		const auto table = Seed(domain);
+		for (int64_t row = 0; row < 32; ++row) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(), {{row, row}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+	}
+	options.max_metadata_bytes = 1024;
+	auto domain = make_uniq<StorageDomain>(fs, manager, root, 1, options);
+	auto cursor = domain->CaptureSnapshot()->OpenPendingBaseScan({65536});
+	domain.reset();
+	const auto charged = manager.GetUsedMemory();
+	idx_t groups = 0;
+	while (auto item = cursor->Next()) {
+		REQUIRE(item->row_group_id == ++groups);
+	}
+	REQUIRE(groups == 32);
+	REQUIRE(charged - manager.GetUsedMemory() >= 65536);
+	REQUIRE_FALSE(cursor->Next());
+}
+
 TEST_CASE("Original column cursor shares full and staged traversal across groups and deletes", "[rocks_scan_cursor]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);

@@ -367,6 +367,28 @@ StorageRowGroupInfo StorageSnapshot::RowGroup(TableId table, TabletId tablet, Ro
 	}
 	return state->core->RowGroup(table, tablet, row_group);
 }
+PendingBaseStats StorageSnapshot::GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const {
+	Require(!state->overlay, "Pending Base statistics require a committed snapshot");
+	auto &core = *state->core;
+	core.RowGroup(table, tablet, row_group);
+	Reservation scratch(core.domain->manager, 0);
+	const auto bases = core.Bases({table, tablet, row_group}, scratch);
+	PendingBaseStats result;
+	for (const auto &entry : bases) {
+		if (!entry.pending) {
+			continue;
+		}
+		Require(entry.pending->commit_ms > 0, "Pending Base source is missing its commit time");
+		++result.source_count;
+		if (!result.oldest_commit_ms || entry.pending->commit_ms < result.oldest_commit_ms) {
+			result.oldest_commit_ms = entry.pending->commit_ms;
+		}
+		for (const auto &page : entry.pending->pages) {
+			result.bytes = Add(result.bytes, page.bytes, UINT64_MAX);
+		}
+	}
+	return result;
+}
 vector<RowGroupId> StorageSnapshot::RowGroups(TableId table, TabletId tablet) const {
 	const auto definition = Table(table).definition;
 	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
@@ -493,6 +515,124 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 }
 
 } // namespace
+
+struct PendingBaseCursor::State {
+	State(const StorageSnapshot &view, const ReadRequestOptions &options,
+	      std::optional<PendingBaseCandidate> scope = std::nullopt)
+	    : snapshot(view.state), stop_token(options.stop_token) {
+		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot->core->domain->read_workspace,
+		                                                        options.max_workspace_bytes, stop_token);
+		control = ReserveCursor(workspace, 65536);
+		if (scope) {
+			bounds = NamespaceRange(
+			    {KeyDomain::PENDING_BASE, snapshot->core->domain->catalog, scope->table_id, scope->tablet_id});
+			if (scope->row_group_id) {
+				bounds.lower += Number(scope->row_group_id + 1);
+			}
+		} else {
+			bounds = CatalogDomainRange(KeyDomain::PENDING_BASE, snapshot->core->domain->catalog);
+		}
+		lower = bounds.lower;
+		upper = bounds.upper;
+		auto reads = snapshot->core->Reads();
+		reads.fill_cache = false;
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		iterator = snapshot->core->domain->NewIterator(reads);
+		iterator->SeekToFirst();
+		CheckRead(iterator->status());
+	}
+	void Close() {
+		iterator.reset();
+		snapshot.reset();
+		lower = {};
+		upper = {};
+		bounds = {};
+		control.reset();
+		workspace.reset();
+		done = true;
+	}
+	std::shared_ptr<migration::WorkspaceLimit> workspace;
+	CursorCharge control;
+	shared_ptr<StorageSnapshot::State> snapshot;
+	KeyRange bounds;
+	rocksdb::Slice lower, upper;
+	std::unique_ptr<rocksdb::Iterator> iterator;
+	std::stop_token stop_token;
+	std::exception_ptr failure;
+	bool done = false;
+};
+
+PendingBaseCursor::PendingBaseCursor(unique_ptr<State> state) : state(std::move(state)) {
+}
+PendingBaseCursor::~PendingBaseCursor() = default;
+std::optional<PendingBaseCandidate> PendingBaseCursor::Next() {
+	auto &s = *state;
+	if (s.failure) {
+		std::rethrow_exception(s.failure);
+	}
+	if (s.done) {
+		return std::nullopt;
+	}
+	try {
+		if (s.stop_token.stop_requested()) {
+			throw InterruptException("Pending Base discovery cancelled");
+		}
+		if (!s.iterator->Valid()) {
+			CheckRead(s.iterator->status());
+			s.Close();
+			return std::nullopt;
+		}
+		const auto key = s.iterator->key().ToStringView();
+		Require(key.size() == STORAGE_NAMESPACE_BYTES + 20, "Invalid pending Base key length");
+		const auto name = DecodeNamespace(key.substr(0, STORAGE_NAMESPACE_BYTES));
+		Reader fields(key.substr(STORAGE_NAMESPACE_BYTES));
+		const auto group = fields.Get(8), object = fields.Get(8);
+		const auto column = uint32_t(fields.Get(4));
+		fields.End();
+		Require(name.domain == KeyDomain::PENDING_BASE && name.catalog_id == s.snapshot->core->domain->catalog &&
+		            key == PendingBaseKey(name.catalog_id, name.table_id, name.tablet_id, group, object, column),
+		        "Invalid pending Base key identity");
+		const PendingBaseCandidate result {name.table_id, name.tablet_id, group};
+		// Skip every page set and column of this RG without accessing their values.
+		s.iterator->Seek(Key(KeyDomain::PENDING_BASE, name.catalog_id, name.table_id, name.tablet_id) +
+		                 Number(group + 1));
+		CheckRead(s.iterator->status());
+		if (!s.iterator->Valid()) {
+			s.Close();
+		}
+		return result;
+	} catch (...) {
+		s.failure = std::current_exception();
+		s.Close();
+		throw;
+	}
+}
+unique_ptr<PendingBaseCursor> StorageSnapshot::OpenPendingBaseScan(const ReadRequestOptions &options) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Pending Base discovery cancelled");
+	}
+	Require(!state->overlay, "Pending Base discovery requires a committed snapshot");
+	Require(options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX),
+	        "Invalid pending Base discovery workspace");
+	return unique_ptr<PendingBaseCursor>(new PendingBaseCursor(make_uniq<PendingBaseCursor::State>(*this, options)));
+}
+
+unique_ptr<PendingBaseCursor> StorageSnapshot::OpenPendingBaseScan(TableId table, TabletId tablet,
+                                                                   const ReadRequestOptions &options,
+                                                                   RowGroupId after_group) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Pending Base discovery cancelled");
+	}
+	Require(!state->overlay && options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            after_group <= UINT32_MAX,
+	        "Invalid scoped pending Base discovery request");
+	const auto definition = Table(table).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown pending Base discovery tablet");
+	return unique_ptr<PendingBaseCursor>(new PendingBaseCursor(
+	    make_uniq<PendingBaseCursor::State>(*this, options, PendingBaseCandidate {table, tablet, after_group})));
+}
 
 std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
 StorageSnapshot::CreateReadWorkspace(const ReadRequestOptions &options) const {
@@ -2117,6 +2257,33 @@ CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tabl
 	}
 }
 
+namespace {
+BaseFlushStats SelectBaseFlush(StorageTransaction &owner, TransactionCore &core, TableId table, TabletId tablet,
+                               const CompactionOptions &options, bool include_active, bool only_due) {
+	std::lock_guard<std::recursive_mutex> operation_guard(core.operation_gate);
+	try {
+		core.CheckMutation();
+		Require(core.finished.Empty() && core.pending.Empty(), "Base flush cannot mix with other writes");
+		StorageSnapshot view(owner);
+		auto cursor = view.OpenPendingBaseScan(table, tablet, {options.max_workspace_bytes, options.stop_token},
+		                                       options.after_group_id);
+		return StageSelectedBaseFlushData(core, table, tablet, std::move(cursor), options, include_active, only_due);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+} // namespace
+
+BaseFlushStats StorageTransaction::StageDueBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options) {
+	return SelectBaseFlush(*this, *state->core, table, tablet, options, false, true);
+}
+
+BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options,
+                                                  bool include_active) {
+	return SelectBaseFlush(*this, *state->core, table, tablet, options, include_active, false);
+}
+
 BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet, RowGroupId row_group,
                                                   const CompactionOptions &options) {
 	return StageBaseFlush(table, tablet, std::span<const RowGroupId>(&row_group, 1), options);
@@ -2187,7 +2354,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	};
 	try {
 		const auto status = domain.Write(*item.batch, [&] {
-			item.batch->PublishVersions(descriptor);
+			item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000);
 			item.consumed = true;
 			core.closed = true;
 			for (auto &entry : core.finished.bases) {

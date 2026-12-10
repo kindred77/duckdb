@@ -308,6 +308,7 @@ struct PendingBaseRef {
 		uint64_t bytes;
 	};
 	vector<Page> pages;
+	uint64_t commit_ms = 0;
 };
 class PendingBaseData {
 public:
@@ -401,7 +402,7 @@ inline string EncodeBaseSource(const BaseEntry &entry) {
 	Require(entry.reference == BaseFileRef {} && !entry.prepared && !entry.pin,
 	        "Pending Base cannot also own an external file");
 	const auto &source = *entry.pending;
-	string output("YHP1\0\1", 6);
+	string output("YHP1\0\2", 6);
 	for (auto id : {source.catalog_id, source.table_id, source.object_id, source.schema_version}) {
 		Require(id > 0 && id != UINT64_MAX, "Invalid pending Base source identity");
 		UInt(output, id);
@@ -420,6 +421,8 @@ inline string EncodeBaseSource(const BaseEntry &entry) {
 		UInt(output, page.page_ordinal, 4);
 		UInt(output, page.bytes);
 	}
+	Require(source.commit_ms <= uint64_t(INT64_MAX), "Invalid pending Base commit time");
+	UInt(output, source.commit_ms);
 	return output;
 }
 inline idx_t BaseScratchBytes(const vector<BaseEntry> &entries, idx_t limit) {
@@ -474,7 +477,7 @@ inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 			entry.reference = DecodeBaseFileRef(source);
 		} else {
 			Reader pending(source);
-			pending.ReadHeader("YHP1", 1);
+			pending.ReadHeader("YHP1", 2);
 			PendingBaseRef ref {pending.Get(8), pending.Get(8), pending.Get(8), pending.Get(8)};
 			const auto pages = pending.Get(4);
 			Require(pages <= source.size() / 20, "Invalid pending Base page count");
@@ -482,6 +485,8 @@ inline vector<BaseEntry> DecodeManifest(std::string_view bytes) {
 				ref.pages.push_back(
 				    {uint32_t(pending.Get(4)), uint32_t(pending.Get(4)), uint32_t(pending.Get(4)), pending.Get(8)});
 			}
+			ref.commit_ms = pending.Get(8);
+			Require(ref.commit_ms > 0 && ref.commit_ms <= uint64_t(INT64_MAX), "Invalid committed pending Base time");
 			pending.End();
 			entry.pending = std::move(ref);
 		}
@@ -553,7 +558,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\23", 6);
+		string identity("YHC1\0\24", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -1196,6 +1201,9 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
                        const ReadRequestOptions &options, ColumnLookupResult &result, Reservation &retained);
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
                                     const CompactionOptions &options);
+BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
+                                          unique_ptr<PendingBaseCursor> cursor, const CompactionOptions &options,
+                                          bool include_active, bool only_due);
 BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
 	                              std::span<const RowGroupId> row_groups,
                                   const CompactionOptions &options);

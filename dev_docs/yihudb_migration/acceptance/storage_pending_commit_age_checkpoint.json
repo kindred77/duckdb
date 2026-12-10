@@ -1,0 +1,210 @@
+{
+  "date": "2026-12-11",
+  "status": "T4 durable pending commit-age foundation verified:294 storage tests pass; automatic background time/pressure worker not enabled; overall P0/P1 active",
+  "freeze": {
+    "head": "f91419d5c2e4d80c0c4d47a5cbfc651d0148723b",
+    "sources": {
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "ef957996e91573ff0cabad23851b3aa8b6c45a384dfb7fd13a59a0ca83d25509",
+      "extension/rocksdb/storage/prepared_batch.hpp": "49288f48a56998427631884a0cebbea14fd747d9a3778eb129f7124bb5bcdc34",
+      "extension/rocksdb/storage/storage_domain.cpp": "bf487da0c9cee930e48d247866968ff008316b70610c2c63deb0b2b5888fa672",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "6a48f4fe72168dfa03899f91946d60e4d11cbd11edb8779ad8c4a2ca644b8b50",
+      "test/rocksdb/test_delta_transaction.cpp": "9a33234d5c113dca9af35fbc0d2e0f047d86e0265f1e1079ba8a003c8907df1c",
+      "test/rocksdb/test_domain_metadata.cpp": "3a5ea9107436cc4a03e3d53d96b274753ba95ab01f5b789e53d03b8e1c3d4478"
+    }
+  },
+  "builds": {
+    "pending_commit_age_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 6.730088799959049
+      },
+      "log_sha256": "64ba60b9d9e70b0f64cb73a472012337ca5305b449d442df9cf93ceabb7ace2e"
+    },
+    "pending_commit_age_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 77.62135319993831
+      },
+      "log_sha256": "c6df51aebf27a15bb1c7f5c95499a636dc0f3a58340431d53fb496b655477979"
+    },
+    "pending_commit_age_controls_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 29.86282470007427
+      },
+      "log_sha256": "d1340c35ab818b3133e219c137dc6acc625e5440131dab37f7bfed7d0cad59fb"
+    }
+  },
+  "tests": {
+    "pending_commit_age_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_commit_age]",
+          "[rocks_pending_source_format]",
+          "[rocks_pending_private_source]",
+          "[rocks_catalog_format]",
+          "[rocks_base_flush_selection]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 5 passed, 0 skipped in 1s",
+      "log_sha256": "25d8a5e4b177ceea26c18c2f1069f3652b109cdbd5a923c73c2c40cb5cd848cf"
+    },
+    "pending_commit_age_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_commit_age]",
+          "[rocks_pending_commit_clock]",
+          "[rocks_pending_source_format]",
+          "[rocks_catalog_format]",
+          "[rocks_pending_private_source]",
+          "[rocks_pending_private_owner]",
+          "[rocks_pending_source]",
+          "[rocks_pending_insert]",
+          "[rocks_pending_insert_routing]",
+          "[rocks_pending_insert_stream]",
+          "[rocks_pending_discovery]",
+          "[rocks_pending_discovery_owner]",
+          "[rocks_pending_discovery_keys]",
+          "[rocks_pending_discovery_lifetime]",
+          "[rocks_base_flush_selection]",
+          "[rocks_base_flush_selection_budget]",
+          "[rocks_base_flush_selection_guards]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_compaction]",
+          "[rocks_wal_fault]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 67 passed, 0 skipped in 17s",
+      "log_sha256": "b86718c42179456fb4550fdcac3aba4a9d21d29a4d32bc70899063717a91711a"
+    },
+    "pending_commit_age_final_domain_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:*",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 294 passed, 0 skipped in 76s",
+      "log_sha256": "f137e2005a00e3a59ed4a80f0a49ee2b0b99b4c2cb53ae5efdab6b8c7d1fef04"
+    }
+  },
+  "artifacts": {
+    "build/yihudb-migration-release/duckdb.exe": {
+      "sha256": "dacf9d5b8d40bd0efa014480408aa55c01b74bee756a9d8455a840fe513da6a9",
+      "bytes": 49028096,
+      "mtime_ns": 1796938030313788300
+    },
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "5bd11e4a57807e30d8182339c18ebdb946109d962d1440b0f3ad6b2483a17342",
+      "bytes": 45249046,
+      "mtime_ns": 1796942542012378000
+    },
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "c983d8ce36a23589fa49af41f86fffe24ea18fc266e5d5221d4df22729d96818",
+      "bytes": 60099094,
+      "mtime_ns": 1796942548119352800
+    },
+    "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "sha256": "84ab2921fe77493525a9200ce0704222a7d56908a83fdb5a13b7fc4edd6b54ed",
+      "bytes": 7859878,
+      "mtime_ns": 1796942529452020900
+    },
+    "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_data.cpp.obj": {
+      "sha256": "7e851a3b1dff1d460d7d880726b69f704d1986b162b9525881905580ff39b723",
+      "bytes": 6628125,
+      "mtime_ns": 1796942261983771200
+    }
+  },
+  "contract": {
+    "publication": "existing prepared batch AddStamp/Freeze/PublishVersions adds PENDING_COMMIT_MILLIS; one native Env NowMicros/1000 value at original before_write callback, after native admission and immediately before submission, with commit/schema/manifest stamps and original atomic payload/PK/Delta/bitmap/receipt",
+    "time_origin": "uses existing native SystemClock system time in milliseconds, same logical publication stamp point as COMMIT version, not Stage/Prepare; no extra WAL/time database or SQL option",
+    "append": "only newly published pending sources get a new commit time; existing references retain their original time; committed-only getter sums raw page bytes/source count and minimum timestamp",
+    "lifecycle": "old snapshots keep old source times; reopen retains values; Base materialization removes current pending stats while old snapshots remain valid; missing RG and private overlay refused",
+    "failure": "invalid clock0 fails before native write_attempt/consumed/recovery transition; low-level prepared object remains retryable with a corrected clock, existing SQL manager failure semantics unchanged",
+    "format": "catalog identity20; nested YHP1v2 appends u64BE commit_ms after original page directory,0 only permitted in private encoding; committed decoder requires1..INT64_MAX. YHM1v5/base2/original pages/keys unchanged. Catalog19 rejected before native open without overwrite/backfill."
+  },
+  "controls": [
+    "deterministic SystemClock injected through existing NativeDeltaOptions.env; clock changes after Prepare and committed stamp equals submission time",
+    "later append retains minimum, source counts/raw bytes, old snapshot, reopen, flush and empty current stats",
+    "clock0 refuses before submission with no writes or UNKNOWN, correction reuses prepared object and stamps fresh time",
+    "previous pending codec version,0/out-of-range times, truncation, unknown catalog19 refused",
+    "original actual WAL faults/receipts/reopen and full storage lifecycle/SQL consumers in final294 scope"
+  ],
+  "validation_scope": "Internal pending wire format and publication stamping affect more than10% of storage domain. After67 adjacent pass, once-only frozen full cpp:yihudb_rocks_tests:* + test/sql/rocksdb/* gate executed; older72/285 results not substituted. Epochs5/67/294 not summed.",
+  "remaining": [
+    "T4 automatic policy timer/pressure trigger, oldest-time consumption, job cancellation/shutdown/recovery",
+    "T5 streaming maintenance budgets and new RG defaults activation",
+    "T6 relocation/fragment organization",
+    "T7 backpressure",
+    "T8 crash/recovery and remaining original design migration"
+  ]
+}

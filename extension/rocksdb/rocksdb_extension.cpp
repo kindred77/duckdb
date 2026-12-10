@@ -2,6 +2,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "duckdb/rocksdb/rocks_statement.hpp"
 #include "storage/node_base_policy.hpp"
 
 extern "C" {
@@ -15,6 +16,7 @@ DUCKDB_CPP_EXTENSION_ENTRY(rocksdb, loader) {
 	    duckdb::SetScope::GLOBAL, false, false);
 	policy.supports_session = false;
 	config.AddExtensionOption("rocksdb_base_policy", std::move(policy));
+	duckdb::rocks_storage::RegisterRocksStatementPlanning(config);
 	duckdb::StorageExtension::Register(config, "rocksdb", duckdb::rocks_storage::CreateRocksStorageExtension());
 }
 }

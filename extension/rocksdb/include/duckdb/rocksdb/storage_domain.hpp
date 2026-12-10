@@ -269,6 +269,35 @@ struct BaseFlushStats {
 	uint64_t input_bytes = 0;
 	uint64_t output_bytes = 0;
 	uint64_t preview_rows = 0;
+	uint32_t groups_examined = 0;
+	uint32_t next_group_id = 0;
+	uint32_t through_group_id = 0;
+	bool has_more = false;
+};
+
+struct PendingBaseStats {
+	uint64_t source_count = 0;
+	uint64_t bytes = 0;
+	uint64_t oldest_commit_ms = 0;
+};
+
+struct PendingBaseCandidate {
+	TableId table_id;
+	TabletId tablet_id;
+	RowGroupId row_group_id;
+};
+
+class PendingBaseCursor {
+public:
+	~PendingBaseCursor();
+	// Candidates need current table/manifest validation before maintenance publication.
+	std::optional<PendingBaseCandidate> Next();
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	explicit PendingBaseCursor(unique_ptr<State> state);
+	unique_ptr<State> state;
 };
 
 class StorageSnapshot {
@@ -278,6 +307,10 @@ public:
 	~StorageSnapshot();
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
+	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(const ReadRequestOptions &options = {}) const;
+	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(TableId table, TabletId tablet,
+	                                                  const ReadRequestOptions &options = {},
+	                                                  RowGroupId after_group = 0) const;
 	StorageTableInfo Table(TableId table) const;
 	TabletMetadata TabletHead(TableId table, TabletId tablet) const;
 	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
@@ -286,6 +319,7 @@ public:
 	GetStats(TableId table, TabletId tablet, const StatsOptions &options = {},
 	         const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;
 	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
+	PendingBaseStats GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const;
 	std::optional<AnalyzedStatistics> GetColumnStatistics(TableId table, TabletId tablet,
 	                                                      const ReadRequestOptions &options = {}) const;
 	vector<RowGroupId> RowGroups(TableId table, TabletId tablet) const;
@@ -308,6 +342,7 @@ private:
 	friend class StorageTransaction;
 	friend class StorageDomain;
 	friend class ColumnScanCursor;
+	friend class PendingBaseCursor;
 	struct State;
 	shared_ptr<State> state;
 };
@@ -343,6 +378,9 @@ public:
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {});
 	CompactionStats StageCompaction(TableId table, TabletId tablet, RowGroupId row_group,
 	                                const CompactionOptions &options = {});
+	BaseFlushStats StageDueBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options = {});
+	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options,
+	                              bool include_active = false);
 	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, RowGroupId row_group,
 	                              const CompactionOptions &options = {});
 	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,
