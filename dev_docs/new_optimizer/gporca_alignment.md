@@ -1,9 +1,10 @@
 # GPORCA 核心框架对齐与优先级
-> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口与[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已完成 407 目标重建、定向 7、相邻 23 及完整 CBO 621/621 验证，0 跳过；CTE 非 SQL 排序源能力的 producer 备选传播仍待核对。后续 `c2a79e4d44c` 输出列需求改动已正常合并，验证尚未完成；621 项结果只属于旧接口退出纪元，A5/A6 继续开放。
+> [原生冗余排序接入](gporca_alignment_a5_redundant_order.md)已验证：完整 CBO 625/625、0 跳过。额外 DISTINCT CBO SQL 门剩 2 个聚合计划断言失败；更广排序门还缺 AVG 前置改写。全族与 A6 未关闭。
+> [Task 8 mandatory 准备入口](gporca_alignment_a5_mandatory_entry.md)已验证：默认/API/配置门及完整 CBO 622/622 通过，三个原生条件跳过明确保留。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
 
 
 - 更新：2026-12-10。
-- 状态：**A0–A4、A5.1–A5.3 与 A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。最新[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明其当前覆盖范围。A5.4 的相关/CTE/重扫物化仍在推进，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
+- 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。历史[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
 
@@ -36,7 +37,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 | 优先级 | 编号 | 事项与交付物 | 前置 | 验收重点 |
 | --- | --- | --- | --- | --- |
-| 高 | A5 | A5.1–A5.3、A5.5 已完成；继续 A5.4 相关/CTE 与重扫物化，再按依赖分族迁移 | A4 | 选定子统计进入实际定价；变换有界且保留有效进展；请求/阶段策略实际驱动 Job；固定构造不重选算法 |
+| 高 | A5 | A5.1–A5.5 已完成；按依赖继续全族、规则与入口迁移 | A4 | 选定子统计进入实际定价；变换有界且保留有效进展；请求/阶段策略实际驱动 Job；固定构造不重选算法 |
 | 后续验收 | A6 | 在新核心上完成框架对照、全量语义/资源/取消回归及实际成本校准 | A4 起随切片验证；完整关闭依赖 A5 | 小空间候选覆盖和剪枝对照；完整产品门及性能证据绑定新纪元 |
 | 后续验收 | A7 | 收尾来源/许可/依赖/目标平台检查，移除过渡生产搜索路径，更新产品验收状态 | 逐批登记；完整关闭依赖 A5、A6 | 适用声明保留、构建闭包清楚、无遗留双核心；不以本项自动触发默认切换 |
 
@@ -73,7 +74,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 
 ### A5：后续框架对齐与算子迁移（进行中）
 
-用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。当前推进 A5.4（Task 6），Projection/Filter/INNER Join 外部统计切片见[能力边界](gporca_alignment_a5_4_outer_statistics.md)、[Filter 说明](gporca_alignment_a5_4_filter_statistics.md)、[Join 说明](gporca_alignment_a5_4_join_statistics.md)、[固定 CTE 执行](gporca_alignment_a5_4_cte_execution.md)及[CTE 统计](gporca_alignment_a5_4_cte_statistics.md)及[CTE 提取](gporca_alignment_a5_4_cte_extraction.md)及[CTE 内部搜索](gporca_alignment_a5_4_cte_search.md)及[CTE 物理上下文](gporca_alignment_a5_4_cte_properties.md)及[CTE 重优化](gporca_alignment_a5_4_cte_reoptimization.md)；A5.5 已按[逐项审计](gporca_alignment_a5_5_audit.md)完成；A5.4、全产品族迁移和 A6 仍未完成。
+用户已授权完成 A5、A6，按 [A5/A6 实施计划](gporca_alignment_a5_a6_plan.md)逐切片推进。Task 1–5（A5.1–A5.3）已验收，A5.3 验收纪元完整 `[cbo]` 为 547/547、0 跳过，见 [A5.1 审计](gporca_alignment_a5_1c_audit.md)、[A5.2 审计](gporca_alignment_a5_2_audit.md)和 [A5.3 审计](gporca_alignment_a5_3_audit.md)。Task 6 / A5.4 已验收，当前推进 Task 8 全族迁移，Projection/Filter/INNER Join 外部统计切片见[能力边界](gporca_alignment_a5_4_outer_statistics.md)、[Filter 说明](gporca_alignment_a5_4_filter_statistics.md)、[Join 说明](gporca_alignment_a5_4_join_statistics.md)、[固定 CTE 执行](gporca_alignment_a5_4_cte_execution.md)及[CTE 统计](gporca_alignment_a5_4_cte_statistics.md)及[CTE 提取](gporca_alignment_a5_4_cte_extraction.md)及[CTE 内部搜索](gporca_alignment_a5_4_cte_search.md)及[CTE 物理上下文](gporca_alignment_a5_4_cte_properties.md)及[CTE 重优化](gporca_alignment_a5_4_cte_reoptimization.md)；A5.5 已按[逐项审计](gporca_alignment_a5_5_audit.md)完成；全产品族迁移和 A6 仍未完成。
 
 复核来源：2026-12-09 以 `72a991d1305` 的 CBO 实现为基线，核对当时 73 个冻结 GPORCA 参考文件指纹。这是当时的静态审查记录；A5.1–A5.3 的后续实现与运行证据以各自审计为准。本节继续跟踪未闭合事项，不重复开启已关闭的 R1–R7。
 
@@ -82,7 +83,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 | 已完成 | A5.1 | 当前已接纳实现的固定子统计、计划统计与定价合同 | Task 1–3 及逐项审计已关闭，A5.1 验收纪元 CBO 527/527；不代替 S5 全产品域或 A6 |
 | 已完成 | A5.2 | 规则 Promise、局部限额与正常截断结果发布 | Task 4 审计及其验收纪元完整 CBO 543/543；共享预算、原子候选和实际 Job 消费者已验证 |
 | 已完成 | A5.3 | 显式子优化顺序及前序固定选择消费 | Task 5 审计及其验收纪元完整 CBO 547/547；原生 Hash Join 顺序、固定槽位、统计对、共享及取消已验证 |
-| 1，高，扩展前置 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
+| 已完成 | A5.4 | 相关统计、CTE producer/consumer、重扫/物化的实际流程 | A5.1、A5.3；能力未接通前继续明确拒绝，不伪造支持 |
 | 已完成 | A5.5 | 搜索阶段的规则集合、局部额度、成本目标与时间停止 | Task 7 逐项审计通过，其验收纪元 CBO 612/612；不代替 A5.4 或 A6 |
 
 #### A5.1：固定子统计与实际定价（已验收）
@@ -121,7 +122,7 @@ Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证�
 
 #### A5.4：相关输入、CTE 与重扫/物化
 
-当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已完成合并后验证与旧 enforcer 退出；CTE 非 SQL 排序源能力要求下的 producer 备选竞争尚待真实对照，Task 6 未关闭。
+Task 6 / A5.4 已按[逐项合同审计](gporca_alignment_a5_4_audit.md)关闭。[原生源能力对照与修复](gporca_alignment_a5_4_cte_source_requirements.md)补齐零预算 producer 备选；最终定向 3、完整 CBO 622/622，0 跳过。以下切片段落保留当时范围，当前状态以本行及逐项审计为准；Task 8–10 与完整 A5/A6 仍开放。
 
 outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部统计、CTE 固定构造执行、选定人口统计、最终提取及内部原生搜索已有切片证据。
 [选定物理上下文](gporca_alignment_a5_4_cte_properties.md)现区分相同人口下的不同 producer 方案，并将经过验证的排序/源属性映射到 consumer。
@@ -141,10 +142,10 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 
 参考 `CStatsContext` 的统计对传播，以及 `FScheduleCTEOptimization` 与 `PrppCTEProducer` 的要求映射、重优化及等待流程。
 
-- [ ] 接入实际相关输入的 current/baseline 原生派生服务，验证深度、绑定、参数和发生身份，不以 canonical group 统计代替必要输入。
-- [ ] 建立 CTE producer/consumer 请求、统计、要求回推、重优化及等待/恢复流程，验证共享 producer 与不同 consumer 要求的正确性。
-- [ ] 按 DuckDB 原生执行能力接通重扫/物化的属性请求、构造、成本与内存所有权；可以复用算子内部已有物化，不强制复制 ORCA 物理节点布局。
-- [ ] 覆盖重用、取消、关闭和资源拒绝；未具备原生执行能力的分布式或 mark/restore 等请求继续明确拒绝。
+- [x] 接入实际相关输入的 current/baseline 原生派生服务，验证深度、绑定、参数和发生身份，不以 canonical group 统计代替必要输入。
+- [x] 建立 CTE producer/consumer 请求、统计、要求回推、重优化及等待/恢复流程，验证共享 producer 与不同 consumer 要求的正确性。
+- [x] 按 DuckDB 原生执行能力接通重扫/物化的属性请求、构造、成本与内存所有权；可以复用算子内部已有物化，不强制复制 ORCA 物理节点布局。
+- [x] 覆盖重用、取消、关闭和资源拒绝；未具备原生执行能力的分布式或 mark/restore 等请求继续明确拒绝。
 
 #### A5.5：阶段持有实际搜索策略（已验收）
 

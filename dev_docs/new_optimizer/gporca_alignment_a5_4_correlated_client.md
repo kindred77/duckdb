@@ -14,7 +14,7 @@ COUNT 会产生 LEFT ON TRUE，右侧直接为无分组聚合；原生语义保�
 
 ## 客户端执行证明
 
-直接 CBO 搜索要求 physical_built 和完整 incumbent，记录选定物理算子序列后释放优化器/图。配置和目录保持不变，由正常 Connection.Prepare 编译并执行三次，每次物理序列必须匹配真实 CBO 选择，collector 核对同一预备物理根；没有手工替换正常客户端图或强选 Join 内核。
+直接 CBO 搜索要求 physical_built 和完整 incumbent，记录选定物理算子序列后释放优化器/图。配置和目录保持不变，由正常 Connection.Prepare 编译并执行三次，每次物理序列必须匹配真实 CBO 选择，collector 核对物理序列，原生读取表的 SQL PREPARE 继续要求重绑定；没有手工替换正常客户端图或强选 Join 内核。
 
 十组合共 30 次正常预备图执行，独立 VALUES oracle 核对完整类型、名称和元组，包括外层重复键、NULL、LIST 内 NULL/空列表、无匹配 SUM 的 NULL 与 COUNT 的零。两个附加用例保护纯键 MARK 的构造边界和空/分组右侧不能当作 singleton 的边界。
 
@@ -33,3 +33,5 @@ Planner post-bind 回调发生在完整去相关化之前，不能拿所有回�
 
 
 后续更新：[相关量词 MARK](gporca_alignment_a5_4_quantified_mark.md)已接通额外分组计数状态的选定统计、成本及资源合同，并验证正常客户端量词执行。上文额外 ANY 拒绝仅记录本切片当时边界；新能力仍要求 typed null-safe HASH 前缀及至多一个标准比较，不放宽其余保护。
+
+入口审计校正：此前根地址相同不足以证明固定图复用；原始结果保留其历史身份，30 次正常公共执行不作为固定图证据。当前测试已改为明确检查原生重绑定合同，见[Task 8 入口审计](gporca_alignment_a5_mandatory_entry.md)。独立选定图构造/执行证据另行保留。

@@ -5,6 +5,7 @@
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
@@ -1599,4 +1600,63 @@ TEST_CASE("CBO expression exploration schedules only compatible rule roots", "[c
 	REQUIRE(search.GetRuleTriggers().size() == 1);
 	REQUIRE(search.GetRuleTriggers()[0].rule == observer_id);
 	REQUIRE(search.GetRuleTriggers()[0].expression == memo.GetRepresentativeExpressionId(root));
+}
+
+TEST_CASE("CBO native order preparation preserves order consumers and optimizer policy",
+          "[cbo][cbo_normalize][cbo_a58_redundant_order]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rule_order(k INTEGER, v INTEGER); "
+	                          "INSERT INTO rule_order VALUES (1,10),(1,20),(2,30)"));
+	vector<string> queries {"SELECT DISTINCT k FROM (SELECT * FROM rule_order ORDER BY v DESC)",
+	                        "SELECT DISTINCT ON(k) v FROM (SELECT * FROM rule_order ORDER BY v DESC)",
+	                        "SELECT sum(v) FROM (SELECT * FROM rule_order ORDER BY v DESC)",
+	                        "SELECT first(v) FROM (SELECT * FROM rule_order ORDER BY v DESC)",
+	                        "SELECT DISTINCT k FROM (SELECT * FROM rule_order ORDER BY v DESC LIMIT 2)",
+	                        "SELECT row_number() OVER () FROM (SELECT * FROM rule_order ORDER BY v DESC)",
+	                        "SELECT k FROM (SELECT * FROM rule_order ORDER BY v DESC) ORDER BY k"};
+	vector<idx_t> enabled_orders {0, 1, 0, 1, 1, 1, 1};
+	for (idx_t policy = 0; policy < 3; policy++) {
+		REQUIRE_NO_FAIL(con.Query(policy == 2 ? "SET enable_optimizer=false" : "SET enable_optimizer=true"));
+		REQUIRE_NO_FAIL(
+		    con.Query(policy == 1 ? "SET disabled_optimizers='redundant_order'" : "SET disabled_optimizers=''"));
+		for (idx_t query = 0; query < queries.size(); query++) {
+			INFO("policy " << policy << " query " << queries[query]);
+			con.context->RunFunctionInTransaction([&]() {
+				Parser parser(*con.context);
+				parser.ParseQuery(queries[query]);
+				Planner planner(*con.context);
+				planner.CreatePlan(std::move(parser.statements[0]));
+				planner.plan->ResolveOperatorTypes();
+				auto bindings = planner.plan->GetColumnBindings();
+				auto types = planner.plan->types;
+				auto count_orders = [](const LogicalOperator &root) {
+					idx_t count = 0;
+					vector<reference<const LogicalOperator>> pending {root};
+					while (!pending.empty()) {
+						auto &op = pending.back().get();
+						pending.pop_back();
+						count += op.type == LogicalOperatorType::LOGICAL_ORDER_BY;
+						for (auto &child : op.children) {
+							pending.emplace_back(*child);
+						}
+					}
+					return count;
+				};
+				REQUIRE(count_orders(*planner.plan) == (query == 6 ? 2 : 1));
+				auto native_plan = planner.plan->Copy(*con.context);
+				RemoveRedundantOrder native;
+				native.Optimize(native_plan);
+				REQUIRE(count_orders(*native_plan) == enabled_orders[query]);
+				Optimizer optimizer(*planner.binder, *con.context);
+				SearchBudget budget(*con.context, 0);
+				auto normalized = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+				CHECK(count_orders(*normalized) == (policy == 0 ? enabled_orders[query] : (query == 6 ? 2 : 1)));
+				REQUIRE(normalized->GetColumnBindings() == bindings);
+				REQUIRE(normalized->types == types);
+				REQUIRE(budget.GetConsumedWork() == 0);
+				REQUIRE_FALSE(budget.IsExhausted());
+			});
+		}
+	}
 }

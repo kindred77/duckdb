@@ -21,6 +21,11 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/statement/logical_plan_statement.hpp"
+#include "duckdb/planner/operator/logical_distinct.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
@@ -265,19 +270,80 @@ TEST_CASE("CBO client rejects scans without registered bind data copy support be
 	REQUIRE(result->Collection().GetValue(0, 0) == expected->Collection().GetValue(0, 0));
 }
 
-TEST_CASE("CBO client routes mandatory aggregate DAG lowering before entry", "[cbo][cbo_client]") {
+TEST_CASE("CBO client routes mandatory aggregate DAG lowering before entry",
+          "[cbo][cbo_client][cbo_a58_mandatory_entry]") {
+	const auto quota = GENERATE(0, 300000);
+	const auto population = GENERATE(0, 1, 2);
+	CAPTURE(quota, population);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_mandatory(k INTEGER); INSERT INTO cc_mandatory VALUES(1),(2),(3)"));
-	const string sql = "SELECT approx_count_distinct(k),histogram(k) FROM cc_mandatory";
-	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_mandatory(k INTEGER); "
+	                          "INSERT INTO cc_mandatory VALUES(1),(1),(2),(3),(NULL)"));
+	const string sql = "SELECT approx_count_distinct(k) a,histogram(k) h,mode(k) m,entropy(k) e FROM cc_mandatory" +
+	                   string(population == 1   ? " WHERE false"
+	                          : population == 2 ? " WHERE k IS NULL"
+	                                            : "");
+	auto expected =
+	    con.Query(population == 0 ? "SELECT 3::BIGINT a,map([1,2,3],[2::UBIGINT,1::UBIGINT,1::UBIGINT]) h,"
+	                                "1::INTEGER m,1.5::DOUBLE e"
+	                              : "SELECT 0::BIGINT a,NULL::MAP(INTEGER,UBIGINT) h,NULL::INTEGER m,0::DOUBLE e");
 	REQUIRE_NO_FAIL(*expected);
-	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
-	auto result = con.Query(sql);
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->GetTypes() == expected->GetTypes());
-	for (idx_t col = 0; col < result->ColumnCount(); col++) {
-		REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, 0), expected->Collection().GetValue(col, 0)));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+	vector<PhysicalOperatorType> expected_operators;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		INFO(planner.plan->ToString());
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		REQUIRE(optimizer.GetInfo().search_finished);
+		REQUIRE(optimizer.GetInfo().physical_built);
+		expected_operators = ClientPhysicalSequence(physical->Root());
+	}
+	con.Commit();
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	REQUIRE(prepared->GetStatementProperties().always_require_rebind);
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(ClientPhysicalSequence(data.physical_plan->Root()) == expected_operators);
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->GetTypes() == expected->GetTypes());
+		REQUIRE(result->GetNames() == expected->GetNames());
+		REQUIRE(result->Collection().Count() == 1);
+		for (idx_t col = 0; col < expected->ColumnCount(); col++) {
+			REQUIRE(
+			    Value::NotDistinctFrom(result->Collection().GetValue(col, 0), expected->Collection().GetValue(col, 0)));
+		}
+	}
+	config.get_result_collector = nullptr;
+	REQUIRE(collections == 3);
+	if (population == 0) {
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM cc_mandatory"));
+		auto changed = prepared->Execute();
+		REQUIRE_NO_FAIL(*changed);
+		REQUIRE(changed->GetTypes() == expected->GetTypes());
+		REQUIRE(changed->GetNames() == expected->GetNames());
+		REQUIRE(changed->Collection().Count() == 1);
+		REQUIRE(changed->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		REQUIRE(changed->Collection().GetValue(1, 0).IsNull());
+		REQUIRE(changed->Collection().GetValue(2, 0).IsNull());
+		REQUIRE(changed->Collection().GetValue(3, 0) == Value::DOUBLE(0));
 	}
 }
 
@@ -571,16 +637,12 @@ TEST_CASE("CBO client searches correlated native plans and repeats the selected 
 	con.Commit();
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
-	optional_ptr<PhysicalOperator> fixed_root;
+	REQUIRE(prepared->GetStatementProperties().always_require_rebind);
 	idx_t collections = 0;
 	auto &config = ClientConfig::GetConfig(*con.context);
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		collections++;
 		CHECK(ClientPhysicalSequence(data.physical_plan->Root()) == expected_operators);
-		if (!fixed_root) {
-			fixed_root = data.physical_plan->Root();
-		}
-		REQUIRE(&data.physical_plan->Root() == fixed_root.get());
 		return PhysicalResultCollector::GetResultCollector(context, data);
 	};
 	for (idx_t repeat = 0; repeat < 3; repeat++) {
@@ -702,16 +764,12 @@ TEST_CASE("CBO correlated quantified MARK plans keep per-group empty and NULL se
 	con.Commit();
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
-	optional_ptr<PhysicalOperator> fixed_root;
+	REQUIRE(prepared->GetStatementProperties().always_require_rebind);
 	idx_t collections = 0;
 	auto &config = ClientConfig::GetConfig(*con.context);
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		collections++;
 		CHECK(ClientPhysicalSequence(data.physical_plan->Root()) == expected_operators);
-		if (!fixed_root) {
-			fixed_root = data.physical_plan->Root();
-		}
-		REQUIRE(&data.physical_plan->Root() == fixed_root.get());
 		return PhysicalResultCollector::GetResultCollector(context, data);
 	};
 	for (idx_t repeat = 0; repeat < 3; repeat++) {
@@ -729,4 +787,268 @@ TEST_CASE("CBO correlated quantified MARK plans keep per-group empty and NULL se
 	}
 	config.get_result_collector = nullptr;
 	CHECK(collections == 3);
+}
+
+namespace {
+void ClientDistinctData(Connection &con, idx_t threads) {
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(threads) +
+	                          "; CREATE TABLE cc_distinct(k INTEGER,v INTEGER,s VARCHAR,l INTEGER[]); "
+	                          "INSERT INTO cc_distinct VALUES "
+	                          "(1,10,'a',[1,NULL]),(1,10,'a',[1,NULL]),(1,30,'A',[2]),"
+	                          "(2,20,'b',[]),(2,NULL,'B',NULL),(NULL,40,NULL,[NULL]),(NULL,50,NULL,[NULL])"));
+}
+
+void ClientDistinctRows(QueryResult &result, QueryResult &expected, bool ordered = true, int64_t sequence_offset = 0) {
+	REQUIRE_NO_FAIL(result);
+	REQUIRE(result.GetTypes() == expected.GetTypes());
+	REQUIRE(result.GetNames() == expected.GetNames());
+	REQUIRE(result.Collection().Count() == expected.Collection().Count());
+	vector<bool> seen(expected.Collection().Count(), false);
+	for (idx_t row = 0; row < result.Collection().Count(); row++) {
+		bool found = false;
+		for (idx_t target = 0; target < expected.Collection().Count(); target++) {
+			if (seen[target] || (ordered && target != row)) {
+				continue;
+			}
+			bool equal = true;
+			for (idx_t col = 0; col < result.ColumnCount(); col++) {
+				auto expected_value = expected.Collection().GetValue(col, target);
+				if (sequence_offset && col == 1) {
+					expected_value = Value::BIGINT(expected_value.GetValue<int64_t>() + sequence_offset);
+				}
+				equal = equal && Value::NotDistinctFrom(result.Collection().GetValue(col, row), expected_value);
+			}
+			if (equal) {
+				seen[target] = found = true;
+				break;
+			}
+		}
+		REQUIRE(found);
+	}
+}
+} // namespace
+
+TEST_CASE("CBO DISTINCT follows the native binder aggregate and FIRST preparation",
+          "[cbo][cbo_client][cbo_a5_distinct_entry]") {
+	const auto quota = GENERATE(0, 300000);
+	const auto kind = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	CAPTURE(quota, kind);
+	DuckDB db(nullptr);
+	Connection con(db);
+	ClientDistinctData(con, kind == 4 || kind == 6 ? 1 : 2);
+	const vector<string> queries {
+	    "SELECT DISTINCT k,l FROM cc_distinct ORDER BY k NULLS LAST,l NULLS LAST",
+	    "SELECT DISTINCT ON(k) k,v,s FROM cc_distinct ORDER BY k NULLS LAST,v DESC NULLS FIRST",
+	    "SELECT k,v FROM (SELECT DISTINCT ON(k%2) k,v FROM cc_distinct "
+	    "ORDER BY k%2 NULLS LAST,k DESC NULLS LAST,v DESC NULLS LAST) q ORDER BY k NULLS LAST",
+	    "SELECT v FROM (SELECT DISTINCT ON(s COLLATE NOCASE) v FROM cc_distinct "
+	    "ORDER BY s COLLATE NOCASE,v DESC NULLS LAST) q ORDER BY v",
+	    "SELECT k,v FROM (SELECT DISTINCT ON(k) k,v FROM "
+	    "(SELECT k,v FROM cc_distinct ORDER BY v DESC NULLS LAST) t) q ORDER BY k NULLS LAST",
+	    "SELECT DISTINCT k,l FROM cc_distinct WHERE false ORDER BY k NULLS LAST,l NULLS LAST",
+	    "SELECT DISTINCT ON(k) k,nextval('cc_distinct_seq') n FROM cc_distinct "
+	    "ORDER BY k NULLS LAST,v DESC NULLS LAST"};
+	const vector<string> oracles {"SELECT k::INTEGER k,l::INTEGER[] l FROM (VALUES (1,[1,NULL]),(1,[2]),"
+	                              "(2,[]),(2,NULL),(NULL,[NULL])) t(k,l) ORDER BY k NULLS LAST,l NULLS LAST",
+	                              "SELECT * FROM (VALUES (1,30,'A'),(2,NULL,'B'),(NULL,50,NULL)) t(k,v,s)",
+	                              "SELECT * FROM (VALUES (1,30),(2,20),(NULL,50)) t(k,v)",
+	                              "SELECT * FROM (VALUES (20),(30),(50)) t(v)",
+	                              "SELECT * FROM (VALUES (1,30),(2,20),(NULL,50)) t(k,v)",
+	                              "SELECT NULL::INTEGER k,NULL::INTEGER[] l WHERE false",
+	                              "SELECT * FROM (VALUES (1,4::BIGINT),(2,5::BIGINT),(NULL,8::BIGINT)) t(k,n)"};
+	if (kind == 6) {
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE cc_distinct_seq; SELECT nextval('cc_distinct_seq')"));
+	}
+	auto expected = con.Query(oracles[kind]);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+	vector<PhysicalOperatorType> operators;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(queries[kind]);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		idx_t aggregates = 0;
+		idx_t preserves_input = 0;
+		vector<reference<LogicalOperator>> pending {*planner.plan};
+		while (!pending.empty()) {
+			auto &op = pending.back().get();
+			pending.pop_back();
+			REQUIRE(op.type != LogicalOperatorType::LOGICAL_DISTINCT);
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				aggregates++;
+				preserves_input += op.Cast<LogicalAggregate>().preserve_input_order;
+			}
+			for (auto &child : op.children) {
+				pending.emplace_back(*child);
+			}
+		}
+		REQUIRE(aggregates == 1);
+		REQUIRE(preserves_input == (kind == 4 ? 1 : 0));
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		REQUIRE(optimizer.GetInfo().physical_built);
+		operators = ClientPhysicalSequence(physical->Root());
+	}
+	con.Commit();
+	if (kind == 6) {
+		auto current = con.Query("SELECT currval('cc_distinct_seq')");
+		REQUIRE_NO_FAIL(*current);
+		REQUIRE(current->Collection().GetValue(0, 0) == Value::BIGINT(1));
+	}
+	auto prepared = con.Prepare(queries[kind]);
+	REQUIRE_FALSE(prepared->HasError());
+	REQUIRE(prepared->GetStatementProperties().always_require_rebind);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(ClientPhysicalSequence(data.physical_plan->Root()) == operators);
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		ClientDistinctRows(*result, *expected, true, kind == 6 ? int64_t(7 * repeat) : 0);
+	}
+	config.get_result_collector = nullptr;
+	REQUIRE(collections == 3);
+	if (kind == 6) {
+		auto current = con.Query("SELECT currval('cc_distinct_seq')");
+		REQUIRE_NO_FAIL(*current);
+		REQUIRE(current->Collection().GetValue(0, 0) == Value::BIGINT(22));
+	}
+}
+
+TEST_CASE("CBO prepares valid legacy DISTINCT logical inputs before admission",
+          "[cbo][cbo_client][cbo_a5_distinct_legacy]") {
+	const auto quota = GENERATE(0, 300000);
+	const auto kind = GENERATE(0, 1, 2, 3, 4);
+	CAPTURE(quota, kind);
+	DuckDB db(nullptr);
+	Connection con(db);
+	ClientDistinctData(con, 1);
+	auto legacy = [&]() {
+		unique_ptr<LogicalOperator> result;
+		con.context->RunFunctionInTransaction([&]() {
+			Parser parser(*con.context);
+			parser.ParseQuery(kind == 0   ? "SELECT k,l FROM cc_distinct"
+			                  : kind == 2 ? "SELECT k,v FROM cc_distinct ORDER BY v DESC NULLS LAST"
+			                  : kind == 4 ? "SELECT a.k,a.v,b.v FROM cc_distinct a "
+			                                "JOIN cc_distinct b ON a.k=b.k"
+			                              : "SELECT k,v FROM cc_distinct");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			planner.plan->ResolveOperatorTypes();
+			auto wrap = [&](unique_ptr<LogicalOperator> child) {
+				auto bindings = child->GetColumnBindings();
+				auto types = child->types;
+				auto distinct =
+				    make_uniq<LogicalDistinct>(kind == 0 ? DistinctType::DISTINCT : DistinctType::DISTINCT_ON);
+				for (idx_t col = 0; col < (kind == 0 ? bindings.size() : 1); col++) {
+					distinct->distinct_targets.push_back(
+					    make_uniq<BoundColumnRefExpression>(types[col], bindings[col]));
+				}
+				if (kind == 1 || kind == 3 || kind == 4) {
+					distinct->order_by = make_uniq<BoundOrderModifier>();
+					distinct->order_by->orders.emplace_back(OrderType::DESCENDING, OrderByNullType::NULLS_FIRST,
+					                                        make_uniq<BoundColumnRefExpression>(types[1], bindings[1]));
+				}
+				distinct->children.push_back(std::move(child));
+				distinct->ResolveOperatorTypes();
+				return distinct;
+			};
+			if (kind == 4) {
+				auto join = ClientFindLogicalType(*planner.plan, LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+				REQUIRE(join);
+				join->children[0] = wrap(std::move(join->children[0]));
+				result = std::move(planner.plan);
+			} else {
+				result = wrap(std::move(planner.plan));
+				if (kind == 3) {
+					auto bindings = result->GetColumnBindings();
+					auto filter = make_uniq<LogicalFilter>(BoundComparisonExpression::Create(
+					    ExpressionType::COMPARE_GREATERTHAN,
+					    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[1]),
+					    make_uniq<BoundConstantExpression>(Value::INTEGER(20))));
+					filter->children.push_back(std::move(result));
+					vector<unique_ptr<Expression>> expressions;
+					expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[1]));
+					expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
+					auto projection =
+					    make_uniq<LogicalProjection>(planner.binder->GenerateTableIndex(), std::move(expressions));
+					projection->children.push_back(std::move(filter));
+					projection->ResolveOperatorTypes();
+					result = std::move(projection);
+				}
+			}
+		});
+		return result;
+	};
+	const vector<string> oracles {
+	    "SELECT k::INTEGER col0,l::INTEGER[] col1 FROM (VALUES (1,[1,NULL]),(1,[2]),"
+	    "(2,[]),(2,NULL),(NULL,[NULL])) t(k,l)",
+	    "SELECT * FROM (VALUES (1,30),(2,NULL),(NULL,50)) t(col0,col1)",
+	    "SELECT * FROM (VALUES (1,30),(2,20),(NULL,50)) t(col0,col1)",
+	    "SELECT * FROM (VALUES (30,1),(50,NULL)) t(col0,col1)",
+	    "SELECT * FROM (VALUES (1,30,10),(1,30,10),(1,30,30),(2,NULL,20),(2,NULL,NULL)) t(col0,col1,col2)"};
+	auto expected = con.Query(oracles[kind]);
+	REQUIRE_NO_FAIL(*expected);
+	auto control = con.Query(make_uniq<LogicalPlanStatement>(legacy()));
+	ClientDistinctRows(*control, *expected, false);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+	vector<PhysicalOperatorType> operators;
+	con.BeginTransaction();
+	{
+		Planner planner(*con.context);
+		planner.CreatePlan(make_uniq<LogicalPlanStatement>(legacy()));
+		INFO(planner.plan->ToString());
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		idx_t aggregates = 0;
+		idx_t preserves_input = 0;
+		vector<reference<LogicalOperator>> pending {*planner.plan};
+		while (!pending.empty()) {
+			auto &op = pending.back().get();
+			pending.pop_back();
+			REQUIRE(op.type != LogicalOperatorType::LOGICAL_DISTINCT);
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				aggregates++;
+				preserves_input += op.Cast<LogicalAggregate>().preserve_input_order;
+			}
+			for (auto &child : op.children) {
+				pending.emplace_back(*child);
+			}
+		}
+		REQUIRE(aggregates == 1);
+		REQUIRE(preserves_input == (kind == 2 ? 1 : 0));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		REQUIRE(optimizer.GetInfo().physical_built);
+		operators = ClientPhysicalSequence(physical->Root());
+	}
+	con.Commit();
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(ClientPhysicalSequence(data.physical_plan->Root()) == operators);
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(legacy()));
+		ClientDistinctRows(*result, *expected, false);
+	}
+	config.get_result_collector = nullptr;
+	REQUIRE(collections == 3);
 }

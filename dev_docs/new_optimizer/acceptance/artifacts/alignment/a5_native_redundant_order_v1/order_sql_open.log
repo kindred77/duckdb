@@ -1,0 +1,91 @@
+=== config run: .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json ===
+config: test_config=.superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json, test_flags=--max-threads 2 --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json, patterns=['test/optimizer/remove_redundant_order.test,test/sql/aggregate/distinct/distinct_planned_as_aggregate.test'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m sql:test/optimizer/remove_redundant_order.test
+test/optimizer/remove_redundant_order.test:29
+    [90m26[0m  9   100 999
+    [90m27[0m
+    [90m28[0m  # so does an ungrouped aggregate; avg is rewritten to sum/count before this pass runs
+  [31m>[0m [90m29[0m  query II
+    [90m30[0m  EXPLAIN SELECT count(*), avg(v) FROM (SELECT v FROM t ORDER BY v);
+    [90m31[0m  ----
+    [90m32[0m  physical_plan   <!REGEX>:.*Order By.*
+
+1. test/optimizer/remove_redundant_order.test:29
+================================================================================
+Wrong result in query! (test/optimizer/remove_redundant_order.test:29)!
+================================================================================
+EXPLAIN SELECT count(*), avg(v) FROM (SELECT v FROM t ORDER BY v);
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ Ungrouped Aggregate ─────────────╮
+│ Aggregates: count_star(), avg(#0) │
+│ ~1 row                            │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Projections: v                    │
+│ ~1,000 rows                       │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Projections: CAST(#0 AS BIGINT)   │
+│ ~1,000 rows                       │
+╰─────────────────┬─────────────────╯
+╭─ Order By ──────┴─────────────────╮
+│ Order By: v ASC                   │
+│ ~1,000 rows                       │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Projections: CAST(#0 AS SMALLINT) │
+│ ~1,000 rows                       │
+╰─────────────────┬─────────────────╯
+╭─ Seq Scan ──────┴─────────────────╮
+│ Table: memory.main.t              │
+│ Type: Sequential Scan             │
+│ ~1,000 rows                       │
+╰───────────────────────────────────╯
+ <> <!REGEX>:.*Order By.*
+================================================================================
+Expected result:
+================================================================================
+physical_plan	<!REGEX>:.*Order By.*
+
+================================================================================
+Actual result:
+================================================================================
+physical_plan	╭─ Ungrouped Aggregate ─────────────╮
+│ Aggregates: count_star(), avg(#0) │
+│ ~1 row                            │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Projections: v                    │
+│ ~1,000 rows                       │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Projections: CAST(#0 AS BIGINT)   │
+│ ~1,000 rows                       │
+╰─────────────────┬─────────────────╯
+╭─ Order By ──────┴─────────────────╮
+│ Order By: v ASC                   │
+│ ~1,000 rows                       │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Projections: CAST(#0 AS SMALLINT) │
+│ ~1,000 rows                       │
+╰─────────────────┬─────────────────╯
+╭─ Seq Scan ──────┴─────────────────╮
+│ Table: memory.main.t              │
+│ Type: Sequential Scan             │
+│ ~1,000 rows                       │
+╰───────────────────────────────────╯
+
+
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/optimizer/remove_redundant_order.test","sql:test/sql/aggregate/distinct/distinct_planned_as_aggregate.test"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 1 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/optimizer/remove_redundant_order.test"'

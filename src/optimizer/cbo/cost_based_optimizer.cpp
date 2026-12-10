@@ -387,7 +387,6 @@ NativeSelectedPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pl
 	                                                    {SearchStageId(1)}};
 	SearchStage::Validate(stages, registry.GetRuleCount(), budget);
 	Optimizer native(binder, context);
-	plan = native.LowerMandatoryAggregateRewrites(std::move(plan));
 	CTEFilterDependency::Clear(*plan);
 	NormalizeSingletonOuterJoins(plan, budget);
 	if (policy.enabled) {

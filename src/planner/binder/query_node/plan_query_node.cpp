@@ -1,5 +1,7 @@
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/distinct_planner.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -64,6 +66,71 @@ static void ReplaceTableIndex(BoundOrderModifier &modifier, TableIndex old_index
 	}
 }
 
+unique_ptr<LogicalOperator> PlanDistinctAsAggregate(Binder &binder, vector<unique_ptr<Expression>> targets,
+                                                    DistinctType distinct_type,
+                                                    unique_ptr<BoundOrderModifier> first_order,
+                                                    unique_ptr<LogicalOperator> root, TableIndex result_index) {
+	root->ResolveOperatorTypes();
+	auto child_bindings = root->GetColumnBindings();
+	auto child_types = root->types;
+	D_ASSERT(child_bindings.size() == child_types.size());
+
+	// every distinct target becomes a group
+	auto group_index = binder.GenerateTableIndex();
+	auto aggregate_index = binder.GenerateTableIndex();
+	vector<unique_ptr<Expression>> groups;
+	column_binding_map_t<idx_t> group_references;
+	for (auto &target : targets) {
+		if (target->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+			auto &colref = target->Cast<BoundColumnRefExpression>();
+			group_references[colref.Binding()] = groups.size();
+		}
+		groups.push_back(std::move(target));
+	}
+	// all other columns are the first value of the group
+	vector<unique_ptr<Expression>> aggregates;
+	vector<unique_ptr<Expression>> projections;
+	FunctionBinder function_binder(binder.context);
+	for (idx_t i = 0; i < child_types.size(); i++) {
+		auto &type = child_types[i];
+		auto entry = group_references.find(child_bindings[i]);
+		if (entry != group_references.end()) {
+			projections.push_back(
+			    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(group_index, ProjectionIndex(entry->second))));
+			continue;
+		}
+		if (distinct_type == DistinctType::DISTINCT && first_order) {
+			throw InternalException("Entry that is not a group, but not a DISTINCT ON aggregate");
+		}
+		vector<unique_ptr<Expression>> first_children;
+		first_children.push_back(make_uniq<BoundColumnRefExpression>(type, child_bindings[i]));
+		auto first_aggregate =
+		    function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(binder.context, FirstFun::Name, {type}),
+		                                          std::move(first_children), nullptr, AggregateType::NON_DISTINCT);
+		first_aggregate->GetOrderBysMutable() = first_order ? first_order->Copy() : nullptr;
+		projections.push_back(make_uniq<BoundColumnRefExpression>(
+		    type, ColumnBinding(aggregate_index, ProjectionIndex(aggregates.size()))));
+		aggregates.push_back(std::move(first_aggregate));
+	}
+
+	auto aggregate = make_uniq<LogicalAggregate>(group_index, aggregate_index, std::move(aggregates));
+	// a single grouping set over all groups, as for GROUP BY, so statistics use the distinct counts of the groups
+	GroupingSet all_groups;
+	for (idx_t i = 0; i < groups.size(); i++) {
+		all_groups.insert(ProjectionIndex(i));
+	}
+	aggregate->grouping_sets.push_back(std::move(all_groups));
+	aggregate->groups = std::move(groups);
+	// without an ORDER BY, DISTINCT ON takes the first row of every group in input order
+	aggregate->preserve_input_order =
+	    distinct_type == DistinctType::DISTINCT_ON && !first_order && !aggregate->expressions.empty();
+	aggregate->AddChild(std::move(root));
+
+	auto projection = make_uniq<LogicalProjection>(result_index, std::move(projections));
+	projection->AddChild(std::move(aggregate));
+	return std::move(projection);
+}
+
 unique_ptr<LogicalOperator> Binder::PlanDistinct(BoundDistinctModifier &distinct,
                                                  optional_ptr<BoundOrderModifier> order,
                                                  unique_ptr<LogicalOperator> root) {
@@ -84,74 +151,18 @@ unique_ptr<LogicalOperator> Binder::PlanDistinct(BoundDistinctModifier &distinct
 			try_indexes.projection_index = child_index;
 		}
 	}
-	root->ResolveOperatorTypes();
-	auto child_bindings = root->GetColumnBindings();
-	auto child_types = root->types;
-	D_ASSERT(child_bindings.size() == child_types.size());
-
-	// every distinct target becomes a group
-	auto group_index = GenerateTableIndex();
-	auto aggregate_index = GenerateTableIndex();
-	vector<unique_ptr<Expression>> groups;
-	unordered_map<idx_t, idx_t> group_references;
 	for (auto &target : distinct.target_distincts) {
 		ReplaceTableIndex(target, result_index, child_index);
-		if (target->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
-			auto &colref = target->Cast<BoundColumnRefExpression>();
-			group_references[colref.Binding().column_index.GetIndexUnsafe()] = groups.size();
-		}
-		groups.push_back(std::move(target));
 	}
-	distinct.target_distincts.clear();
-
 	unique_ptr<BoundOrderModifier> first_order;
 	if (distinct.distinct_type == DistinctType::DISTINCT_ON && order) {
-		first_order = make_uniq<BoundOrderModifier>();
-		for (auto &order_node : order->orders) {
-			first_order->orders.push_back(order_node.Copy());
-		}
+		first_order = order->Copy();
 		ReplaceTableIndex(*first_order, result_index, child_index);
 	}
-
-	// all other columns are the first value of the group
-	vector<unique_ptr<Expression>> aggregates;
-	vector<unique_ptr<Expression>> projections;
-	FunctionBinder function_binder(context);
-	for (idx_t i = 0; i < child_types.size(); i++) {
-		auto &type = child_types[i];
-		auto entry = group_references.find(child_bindings[i].column_index.GetIndexUnsafe());
-		if (entry != group_references.end()) {
-			projections.push_back(
-			    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(group_index, ProjectionIndex(entry->second))));
-			continue;
-		}
-		vector<unique_ptr<Expression>> first_children;
-		first_children.push_back(make_uniq<BoundColumnRefExpression>(type, child_bindings[i]));
-		auto first_aggregate =
-		    function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(context, FirstFun::Name, {type}),
-		                                          std::move(first_children), nullptr, AggregateType::NON_DISTINCT);
-		first_aggregate->GetOrderBysMutable() = first_order ? first_order->Copy() : nullptr;
-		projections.push_back(make_uniq<BoundColumnRefExpression>(
-		    type, ColumnBinding(aggregate_index, ProjectionIndex(aggregates.size()))));
-		aggregates.push_back(std::move(first_aggregate));
-	}
-
-	auto aggregate = make_uniq<LogicalAggregate>(group_index, aggregate_index, std::move(aggregates));
-	// a single grouping set over all groups, as for GROUP BY, so statistics use the distinct counts of the groups
-	GroupingSet all_groups;
-	for (idx_t i = 0; i < groups.size(); i++) {
-		all_groups.insert(ProjectionIndex(i));
-	}
-	aggregate->grouping_sets.push_back(std::move(all_groups));
-	aggregate->groups = std::move(groups);
-	// without an ORDER BY, DISTINCT ON takes the first row of every group in input order
-	aggregate->preserve_input_order =
-	    distinct.distinct_type == DistinctType::DISTINCT_ON && !first_order && !aggregate->expressions.empty();
-	aggregate->AddChild(std::move(root));
-
-	auto projection = make_uniq<LogicalProjection>(result_index, std::move(projections));
-	projection->AddChild(std::move(aggregate));
-	return std::move(projection);
+	auto result = PlanDistinctAsAggregate(*this, std::move(distinct.target_distincts), distinct.distinct_type,
+	                                      std::move(first_order), std::move(root), result_index);
+	distinct.target_distincts.clear();
+	return result;
 }
 
 unique_ptr<LogicalOperator> Binder::VisitQueryNode(BoundQueryNode &node, unique_ptr<LogicalOperator> root) {
