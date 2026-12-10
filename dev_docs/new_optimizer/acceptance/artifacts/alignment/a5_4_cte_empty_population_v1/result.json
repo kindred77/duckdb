@@ -1,0 +1,135 @@
+{
+  "slice": "Task6 / A5.4 fixed native CTE empty/nonempty population ownership",
+  "base_commit": "27a27dbae16853f1dc18a97530170379d790d9f3",
+  "production_change": false,
+  "functional_red": false,
+  "first_behavior_run_passed": true,
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 32.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 41.0,
+    "build_log_sha256": "0eb4031fddb56f763df133db82e5ae19c815f846f358125d2e2f0e050fb32ec6"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_empty_population]"
+    ],
+    "before_cpu_c": 41.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 55.0,
+    "tests_log_sha256": "a90577cc3f900742d0e1f8e92b936853966e67e484108d0b190c3211efbbf8a8"
+  },
+  "targeted_passed": 1,
+  "targeted_seconds": 1,
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_cte_unknown_statistics],[cbo_a54_cte_lifecycle],[cbo_a54_cte_runtime_memory],[cbo_a54_cte_admission],[cbo_a54_cte_independent_properties],[cbo_a54_cte_client],[cbo_a54_cte_properties],[cbo_a54_cte_parameters],[cbo_a54_cte_reoptimization],[cbo_a54_cte_search],[cbo_a54_cte_fixed],[cbo_a54_cte_extraction],[cbo_a54_cte_statistics]"
+    ],
+    "before_cpu_c": 42.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 33.0,
+    "tests_log_sha256": "b3b237577596cb40e6134a74406b73426b88d4ecaf25072e32c7c00c96cc3225"
+  },
+  "regression_passed": 37,
+  "regression_seconds": 13,
+  "counts_overlap": false,
+  "skipped": 0,
+  "controls": {
+    "modes": [
+      "STREAMING_FANOUT",
+      "MATERIALIZED",
+      "HYBRID_FANOUT"
+    ],
+    "optional_query_work_limits": [
+      0,
+      200000
+    ],
+    "threads": [
+      1,
+      2
+    ],
+    "source_cardinality": [
+      "unknown",
+      "fixed estimate 200000"
+    ],
+    "combinations": 24,
+    "runtime_population_sequence": [
+      0,
+      "STANDARD_VECTOR_SIZE+3",
+      0
+    ],
+    "actual_nonempty_rows_this_build": 2051,
+    "fixed_graphs": 24,
+    "repeats_per_population": 2,
+    "fixed_executions": 144,
+    "normal_client_empty_executions": 24,
+    "total_new_executions": 168,
+    "source_initializations_per_combination": 7,
+    "source_active_after_each_execution": 0,
+    "planning_source_initializations": 0,
+    "source_population_snapshotted_at_execution_init": true,
+    "no_metadata_changes_or_replanning_between_fixed_replays": true,
+    "same_physical_root_checked_at_all_fixed_collectors": true,
+    "optimizer_memo_binder_planner_released_before_replay": true,
+    "bound_input_actual_can_and_should_optimize_checked": true,
+    "normal_client_debug_cbo_enabled_with_selected_budget": true,
+    "unknown_statistics_and_strict_memory_rejection_checked_by_existing_helper": true,
+    "full_types_and_tuples_checked": true,
+    "empty_aggregate_result": "one row of two NULL HUGEINT sums",
+    "empty_materialized_result": "zero rows, BIGINT/VARCHAR/BIGINT/VARCHAR",
+    "empty_hybrid_result": "zero rows, HUGEINT/BIGINT/VARCHAR",
+    "nonempty_oracle": "independent arithmetic sum/nonnull string bytes; literal first two rows produce sorted consumer tuples",
+    "native_mode_consumer_registration_resolution_and_working_table_rows_checked": true,
+    "final_buffer_memory_after_prepared_teardown_equals_preplanning_baseline": true,
+    "runtime_counts_do_not_exceed_frozen_estimate": true
+  },
+  "fixture_note": "Before any behavior run, review noticed that creating oracle queries under the fixed-root collector would count oracle roots. Moved independent oracles before collector and baseline, rebuilt test bundle, then first actual behavior run passed. No manufactured RED and no production bug claim.",
+  "verification": {
+    "source_files": 159,
+    "runtime_files": 7,
+    "reference_files": 21,
+    "original_paths_preserved": 43,
+    "identity_stable_through_regression": true,
+    "format_check": "passed",
+    "diff_check": "passed",
+    "scope_reason": "Only shared CTE test source/expected/fixed-plan helpers changed; default runtime rows remain200000. Existing37 linked CTE tags cover helper users, admission/stats/selection/builder/lifecycle/resource/client flows and exclude new empty-population tag. No repeat full CBO/default/config/performance gates. Previous612 is A5.5 epoch, not a new full result for this test slice.",
+    "changes_since_prior_full": {
+      "source": [
+        "test/optimizer/cbo_plan_selection.cpp"
+      ],
+      "runtime": [
+        "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+      ],
+      "reference": []
+    }
+  },
+  "audit": "dev_docs/new_optimizer/gporca_alignment_a5_4_cte_empty_population.md",
+  "remaining": "Task6 native materialization/rescan ownership and remaining correlated/special shape/lifecycle boundaries still require requirement audit; do not repeat delivered CTE or closedTask7. Task8-10/full A5/A6 remain open. No generic rescan/mark_restore capability or performance calibration claim."
+}

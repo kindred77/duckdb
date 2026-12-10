@@ -157,6 +157,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 未知源基数切片已验证：[说明](gporca_alignment_a5_4_cte_unknown_statistics.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_unknown_statistics_v1/result.json)。真实 200000 行源不提供 cardinality 回调；三模式 × 两预算 × 两线程十二组合中，source/consumer current 与 baseline 行数保持未知，成本保留 unknown/estimated/deferred 标记，严格已知内存请求拒绝。36 次固定图与 12 次正常客户端查询核对完整结果、单次求值、状态释放与最终 buffer 基线。首次测试源遗漏既有 Copy 的能力声明，按保护被拒绝；仅补 fixture 声明，不计生产 RED 或放宽保护。定向 1 项、CTE 联动 37 项通过、0 跳过；156 源码/测试、7 运行、17 参考及原有 43 文件保持，相对前切片仅测试源码/bundle 改变，无生产修改。其余未知列域、物化 owner、相关/特殊入口及生命周期边界仍按矩阵推进，Task 6 与 Task 7–10 保持开放。
 
+空人口与固定图所有权边界已验证：[说明](gporca_alignment_a5_4_cte_empty_population.md)、[结果](acceptance/artifacts/alignment/a5_4_cte_empty_population_v1/result.json)。三模式 × 两预算 × 两线程 × 已知/未知统计的 24 图，在不改规划元数据、不重规划的条件下依次执行空、2051 行、再空，各两次，共 144 次固定根执行；另有 24 次正常客户端空查询。完整类型/元组、空聚合 NULL、单次 producer、consumer/working table 状态及最终 buffer 基线均正确。首次实际行为运行通过，无生产修改或功能 RED；定向 1 项和不含新用例的既有 CTE 联动 37 项通过、0 跳过，159 源码/测试、7 运行、21 参考及原有 43 文件保持。仅测试源码与 bundle 变化，未重跑完整 CBO/默认/配置/性能。Task 6 其余范围继续审计；Task 7 / A5.5 保持已验收，Task 8–10 开放。
+
 - [ ] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。

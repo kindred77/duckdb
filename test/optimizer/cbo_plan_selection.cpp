@@ -2048,6 +2048,7 @@ struct CTELifecycleSource {
 	enum class Fault : uint8_t { NONE, INTERRUPT, CONVERSION };
 	struct Control {
 		atomic<idx_t> active {0};
+		atomic<idx_t> rows {ROWS};
 		atomic<idx_t> initialized {0};
 		atomic<idx_t> emitted {0};
 		atomic<idx_t> memory_at_fault {0};
@@ -2070,7 +2071,7 @@ struct CTELifecycleSource {
 		}
 	};
 	struct State : GlobalTableFunctionState {
-		explicit State(shared_ptr<Control> control_p) : control(std::move(control_p)) {
+		explicit State(shared_ptr<Control> control_p) : control(std::move(control_p)), rows(control->rows.load()) {
 			control->active++;
 			control->initialized++;
 			control->emitted = 0;
@@ -2081,6 +2082,7 @@ struct CTELifecycleSource {
 		}
 		shared_ptr<Control> control;
 		idx_t offset = 0;
+		idx_t rows;
 	};
 	static unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &types,
 	                                     vector<Identifier> &names) {
@@ -2104,7 +2106,7 @@ struct CTELifecycleSource {
 				throw ConversionException("CTE lifecycle source failure");
 			}
 		}
-		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, ROWS - state.offset);
+		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.rows - state.offset);
 		{
 			auto integers = FlatVector::Writer<int64_t>(output.data[0], count);
 			auto strings = FlatVector::Writer<string_t>(output.data[1], count);
@@ -2158,22 +2160,24 @@ string CTELifecycleQuery(CTEExecutionMode mode) {
 	return body + "SELECT a.n,b.i,b.s FROM (SELECT sum(i) n FROM q) a," + sorted + " b ORDER BY b.i";
 }
 
-unique_ptr<QueryResult> CTELifecycleExpected(Connection &con, CTEExecutionMode mode) {
-	const auto rows = CTELifecycleSource::ROWS;
-	const auto sum = std::to_string(rows * (rows - 1) / 2) + "::HUGEINT";
+unique_ptr<QueryResult> CTELifecycleExpected(Connection &con, CTEExecutionMode mode,
+                                             idx_t rows = CTELifecycleSource::ROWS) {
+	const auto sum = rows ? std::to_string(rows * (rows - 1) / 2) + "::HUGEINT" : "NULL::HUGEINT";
 	if (mode == CTEExecutionMode::STREAMING_FANOUT) {
-		const auto bytes = std::to_string(64 * (rows - (rows + 16) / 17)) + "::HUGEINT";
+		const auto bytes = rows ? std::to_string(64 * (rows - (rows + 16) / 17)) + "::HUGEINT" : "NULL::HUGEINT";
 		return con.Query("SELECT " + sum + " n," + bytes + " bytes");
 	}
+	const string first_rows = "(SELECT i,s FROM (VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) t(i,s) "
+	                          "WHERE i < " +
+	                          std::to_string(rows) + ")";
 	if (mode == CTEExecutionMode::MATERIALIZED) {
-		return con.Query("SELECT a.i,a.s,b.i,b.s FROM (VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) a(i,s),"
-		                 "(VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) b(i,s) ORDER BY a.i,b.i");
+		return con.Query("SELECT a.i,a.s,b.i,b.s FROM " + first_rows + " a," + first_rows + " b ORDER BY a.i,b.i");
 	}
-	return con.Query("SELECT " + sum +
-	                 " n,i,s FROM (VALUES (0::BIGINT,NULL::VARCHAR),(1,repeat('b',64))) t(i,s) ORDER BY i");
+	return con.Query("SELECT " + sum + " n,i,s FROM " + first_rows + " t ORDER BY i");
 }
 
-CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t quota, bool unknown_source = false) {
+CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t quota, bool unknown_source = false,
+                                     bool verify_client_input = false) {
 	CTELifecyclePlan result;
 	result.prepared = con.Prepare(sql);
 	REQUIRE_FALSE(result.prepared->HasError());
@@ -2183,7 +2187,7 @@ CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t q
 		parser.ParseQuery(sql);
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
-		if (unknown_source) {
+		if (unknown_source || verify_client_input) {
 			CHECK(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
 			CHECK(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
 		}
@@ -2243,8 +2247,8 @@ CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t q
 	return result;
 }
 
-void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, PhysicalOperator &root,
-                             CTEExecutionMode mode) {
+void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, PhysicalOperator &root, CTEExecutionMode mode,
+                             idx_t rows = CTELifecycleSource::ROWS) {
 	REQUIRE_NO_FAIL(result);
 	CHECK(result.GetTypes() == expected.GetTypes());
 	REQUIRE(result.Collection().Count() == expected.Collection().Count());
@@ -2261,7 +2265,7 @@ void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, Physica
 	CHECK(cte.exchange->RegisteredConsumerCount() == (mode == CTEExecutionMode::STREAMING_FANOUT ? 1 : 2));
 	CHECK(cte.exchange->GetConsumerSummary().unresolved == 0);
 	REQUIRE(cte.working_table);
-	CHECK(cte.working_table->Count() == (mode == CTEExecutionMode::STREAMING_FANOUT ? 0 : CTELifecycleSource::ROWS));
+	CHECK(cte.working_table->Count() == (mode == CTEExecutionMode::STREAMING_FANOUT ? 0 : rows));
 }
 } // namespace
 
@@ -2648,6 +2652,73 @@ TEST_CASE("CBO CTE unknown source cardinality stays unknown through fixed execut
 	}
 	CHECK(control->initialized == 4);
 	CHECK(control->emitted == CTELifecycleSource::ROWS);
+	CHECK(control->active == 0);
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("CBO fixed CTE graphs release empty populations before and after a nonempty execution",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_empty_population]") {
+	const auto mode =
+	    GENERATE(CTEExecutionMode::STREAMING_FANOUT, CTEExecutionMode::MATERIALIZED, CTEExecutionMode::HYBRID_FANOUT);
+	const auto quota = GENERATE(0, 200000);
+	const auto threads = GENERATE(1, 2);
+	const auto known = GENERATE(false, true);
+	CAPTURE(mode, quota, threads, known);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto control = CTELifecycleSource::Register(con, known);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(threads)));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='128MB'; SET max_temp_directory_size='0B'; "
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=" +
+	                          std::to_string(quota)));
+	const auto nonempty_rows = STANDARD_VECTOR_SIZE + idx_t(3);
+	auto empty_expected = CTELifecycleExpected(con, mode, 0);
+	auto nonempty_expected = CTELifecycleExpected(con, mode, nonempty_rows);
+	REQUIRE_NO_FAIL(*empty_expected);
+	REQUIRE_NO_FAIL(*nonempty_expected);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	const auto sql = CTELifecycleQuery(mode);
+	auto plan = PrepareFixedCTEPlan(con, sql, quota, !known, true);
+	CHECK(control->initialized == 0);
+	CHECK(control->active == 0);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		CHECK(&data.physical_plan->Root() == plan.root.get());
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (auto rows : {idx_t(0), nonempty_rows, idx_t(0)}) {
+		CAPTURE(rows);
+		control->rows = rows;
+		auto &expected = rows ? *nonempty_expected : *empty_expected;
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = plan.prepared->Execute();
+			CheckCTELifecycleResult(*result, expected, *plan.root, mode, rows);
+			CHECK(control->emitted == rows);
+			CHECK(control->active == 0);
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 6);
+	CHECK(control->initialized == 6);
+	{
+		auto &expected = *empty_expected;
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() == expected.GetTypes());
+		REQUIRE(result->Collection().Count() == expected.Collection().Count());
+		for (idx_t row = 0; row < expected.Collection().Count(); row++) {
+			for (idx_t col = 0; col < expected.ColumnCount(); col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected.Collection().GetValue(col, row)));
+			}
+		}
+	}
+	CHECK(control->initialized == 7);
+	CHECK(control->emitted == 0);
 	CHECK(control->active == 0);
 	plan.prepared.reset();
 	CHECK(buffers.GetUsedMemory() == baseline);
