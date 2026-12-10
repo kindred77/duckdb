@@ -12,6 +12,7 @@
 #include <optional>
 #include <cstddef>
 #include <memory>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -62,6 +63,8 @@ struct StorageOptions {
 	uint64_t bitmap_merge_max_bytes = 65536;
 	BaseFileOptions base;
 	BaseStoragePolicy base_storage;
+	// Live node defaults must be thread-safe; the node must outlive this domain.
+	std::function<BaseStoragePolicy()> base_storage_source;
 };
 
 struct StorageColumn {
@@ -374,6 +377,7 @@ public:
 	bool IsFilePinned(ObjectId object) const;
 	StorageDomainMetrics Metrics() const;
 	const StorageOptions &Options() const;
+	BaseStoragePolicy BaseStorageDefaults() const;
 	void Flush();
 	idx_t Reclaim(idx_t max_records = 64);
 

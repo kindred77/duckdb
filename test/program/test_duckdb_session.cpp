@@ -2,6 +2,9 @@
 #include "dbserver/engine/duckdb_session.hpp"
 #include "dbserver/engine/mysql_type_mapping.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/config.hpp"
+#include "duckdb/common/sql_identifier.hpp"
+#include "test_helpers.hpp"
 #include <functional>
 #include <system_error>
 
@@ -58,6 +61,41 @@ TEST_CASE("MySQL backend propagates transport failure instead of generating SQL 
 	};
 	REQUIRE_THROWS_AS(session.Execute("SELECT * FROM range(10000)", capture), std::system_error);
 	REQUIRE(capture.ends == 0);
+}
+
+TEST_CASE("MySQL backend clients share live Rocks node defaults and retain table overrides",
+          "[mysql_rocks_node_policy]") {
+	duckdb::DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	duckdb::DuckDB database(nullptr, &config);
+	DuckDbSession admin(database), worker(database);
+	auto command = [](DuckDbSession &session, const std::string &sql) {
+		Capture capture;
+		const auto result = session.Execute(sql, capture);
+		INFO(result.error);
+		REQUIRE(result.ok);
+	};
+	command(admin, "LOAD " + duckdb::SQLString::ToString(duckdb::TestBuildDirectory() +
+	                                                     "/extension/rocksdb/rocksdb.duckdb_extension"));
+	command(admin, "ATTACH " + duckdb::SQLString::ToString(duckdb::TestCreatePath("mysql-node-base-policy")) +
+	                   " AS rocks (TYPE rocksdb)");
+	command(worker, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
+	command(worker, "INSERT INTO rocks.main.t VALUES (1)");
+	command(admin, "SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256}");
+	Capture rejected;
+	const auto failure = worker.Execute("INSERT INTO rocks.main.t VALUES (2)", rejected);
+	REQUIRE_FALSE(failure.ok);
+	REQUIRE(failure.error.find("Base") != std::string::npos);
+	command(admin, "ALTER TABLE rocks.main.t SET (base_l0_target_bytes=524288, base_l0_max_bytes=1048576)");
+	command(worker, "INSERT INTO rocks.main.t VALUES (2)");
+	Capture rows;
+	REQUIRE(worker.Execute("SELECT id FROM rocks.main.t ORDER BY id", rows).ok);
+	REQUIRE(rows.first_rows.size() == 2);
+	REQUIRE(rows.first_rows[0][0] == "1");
+	REQUIRE(rows.first_rows[1][0] == "2");
+	command(admin, "RESET GLOBAL rocksdb_base_policy");
+	command(admin, "ALTER TABLE rocks.main.t RESET (base_l0_target_bytes, base_l0_max_bytes)");
+	command(worker, "INSERT INTO rocks.main.t VALUES (3)");
 }
 
 TEST_CASE("MySQL backend uses native DuckDB statements and drains writes", "[mysql_session]") {

@@ -47,6 +47,9 @@
 #include <limits>
 #include <cstdlib>
 #include <cstdio>
+#include <atomic>
+#include <thread>
+#include <stdexcept>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -122,6 +125,101 @@ void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, strin
 	}));
 }
 } // namespace
+
+TEST_CASE("Node Base defaults outlive their configuring client and remain coherent across global changes",
+          "[rocks_base_node_policy]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection observer(db);
+	{
+		Connection creator(db);
+		Execute(creator,
+		        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+		Execute(creator, "ATTACH " + SQLString::ToString(TestCreatePath("base-node-policy-clients")) +
+		                     " AS rocks (TYPE rocksdb)");
+		Execute(creator, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+		Execute(creator, "INSERT INTO rocks.main.t VALUES (1, 10)");
+		Execute(creator, "SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256}");
+	}
+	auto rejected = observer.Query("INSERT INTO rocks.main.t(id) VALUES (2)");
+	rejected->Complete();
+	REQUIRE(rejected->HasError());
+	Execute(observer, "SELECT * FROM rocks.main.t");
+	Execute(observer, "ALTER TABLE rocks.main.t SET (base_l0_target_bytes=524288, base_l0_max_bytes=1048576)");
+	Execute(observer, "INSERT INTO rocks.main.t(id) VALUES (2)");
+	observer.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*observer.context, "rocks").Cast<RocksCatalog>().Domain();
+	observer.Commit();
+	Execute(observer, "ALTER TABLE rocks.main.t RESET (base_l0_target_bytes, base_l0_max_bytes)");
+	Execute(observer, "SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256, "
+	                  "'base_l1_target_bytes':128, 'base_l1_max_bytes':256}");
+	Execute(observer, "UPDATE rocks.main.t SET value=99 WHERE id=1");
+	{
+		const auto view = domain->CaptureSnapshot();
+		const auto table = *view->CatalogName(*view->CatalogName(0, "main"), "t");
+		const auto group = view->RowGroups(table, 1)[0];
+		for (auto mode : {CompactionMode::kAutomatic, CompactionMode::kRewriteRows}) {
+			auto maintenance = domain->Begin();
+			maintenance->BeginStatement();
+			CompactionOptions compact;
+			compact.mode = mode;
+			REQUIRE_THROWS(maintenance->StageCompaction(table, 1, group, compact));
+			maintenance->Rollback();
+			REQUIRE(domain->CaptureSnapshot()
+			            ->Read(table, 1, group, 0, 2, VALUE_ONLY)
+			            .data.GetValue(0, 0)
+			            .GetValue<int64_t>() == 99);
+		}
+	}
+	const string first =
+	    "SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':1048576, 'base_l0_max_bytes':2097152}";
+	const string second =
+	    "SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':4194304, 'base_l0_max_bytes':8388608}";
+	Execute(observer, first);
+	Connection setter(db);
+	std::atomic<bool> done {false};
+	std::exception_ptr writer_failure;
+	std::jthread writer([&] {
+		try {
+			for (idx_t index = 0; index < 64; ++index) {
+				auto result = setter.Query(index % 2 ? first : second);
+				result->Complete();
+				if (result->HasError()) {
+					throw std::runtime_error("Node policy setter failed: " + result->GetError());
+				}
+			}
+		} catch (...) {
+			writer_failure = std::current_exception();
+		}
+		done = true;
+	});
+	bool mixed = false;
+	idx_t samples = 0;
+	std::exception_ptr reader_failure;
+	try {
+		do {
+			const auto policy = domain->BaseStorageDefaults();
+			mixed = mixed || !((policy.l0_target_bytes == 1048576 && policy.l0_max_bytes == 2097152) ||
+			                   (policy.l0_target_bytes == 4194304 && policy.l0_max_bytes == 8388608));
+			mixed = mixed || policy.l1_max_bytes != 2ULL << 30;
+			++samples;
+		} while (!done || samples < 2000);
+	} catch (...) {
+		reader_failure = std::current_exception();
+	}
+	writer.join();
+	if (writer_failure) {
+		std::rethrow_exception(writer_failure);
+	}
+	if (reader_failure) {
+		std::rethrow_exception(reader_failure);
+	}
+	REQUIRE_FALSE(mixed);
+	REQUIRE(samples >= 2000);
+	Execute(observer, "RESET GLOBAL rocksdb_base_policy");
+	REQUIRE(domain->BaseStorageDefaults().l0_max_bytes == 512ULL << 20);
+}
 
 TEST_CASE("SQL Base policy uses physical metadata without a second persisted configuration",
           "[rocks_base_policy_sql]") {

@@ -1,0 +1,289 @@
+{
+  "date": "2026-12-11",
+  "status": "T1 global live node Base defaults Windows slice; full P0/P1 incomplete",
+  "base_head": "ce337f1b591356fc1dec1ba23aa99451034853cb",
+  "source_sha256": {
+    "extension/rocksdb/rocksdb_extension.cpp": "01d58f688007130b75050b00c2b8a460d6357a0f1cb390449f98879480abed4a",
+    "extension/rocksdb/storage/node_base_policy.hpp": "d8a53bf86cbdf3012bce740f5f90fd875c7e8ae11de7433c65aabed9074c166b",
+    "extension/rocksdb/storage/base_policy_options.hpp": "52cb3fd15b39975dc87446098c781f870d1216ed65a74368c331265d52c2eb4f",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "16fd01c58382f837ba6e7a27f3db94c7e661a40702e3d8ecbfd09dd01b5fbc13",
+    "extension/rocksdb/storage/storage_domain.cpp": "48cd461544e04551054af8f54ec725ec590d133b54d2d5664b2c2c4788cec544",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "3db791255f2ff0e31c8841b017747954948d0c3dd04e2c93fe6707c2f7aed3b4",
+    "extension/rocksdb/storage/storage_data.cpp": "06c7d6277166a6153070547f24c2c277b54025cca7b3daa07978a666449b1eb4",
+    "extension/rocksdb/catalog/rocks_catalog.cpp": "de2c6cedc78d6258a1025604b67b5cdcb13b2131b12595e9a14f4b5cb33edebf",
+    "test/rocksdb/test_catalog_scan.cpp": "0c1e089e53c0a847d220a1d7b8213f70bdd55813353e7a9a7934d292b04576e6",
+    "test/program/test_duckdb_session.cpp": "13e806845d038d4d1714e7fdfc9063e65fc7a9235dfe9381ee311a154d3f1084",
+    "test/sql/rocksdb/base_node_policy.test": "6b43fdbcb72ac2b56a6d97f38bf4b451d8da7bdd08aecf3d9bc3923bbe66ff35"
+  },
+  "builds": {
+    "base-t1-node-policy-green-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 69.29455789993517
+      },
+      "log_sha256": "6cfb8a58d795e59e8818afa45ef3c4115b9b82c8b217dcfaf5c1d509cc18052f"
+    },
+    "base-t1-node-policy-controls-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 25.62071179994382
+      },
+      "log_sha256": "4d7febc8a10a38967a091cbe74fb9bf3730afae6605cd1630a75e9b731197d48"
+    },
+    "base-t1-node-policy-server-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_program_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 12.446280600037426
+      },
+      "log_sha256": "54520d80d482cce33de116af201dc8226b0bd04c918b3b3144b1a2761b798a59"
+    },
+    "base-t1-node-policy-maintenance-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 7.443997700000182
+      },
+      "log_sha256": "ebd253c8ccf50d857674e1cccea93d240d4f38bba0f97aba61bfa8ebdd5525a3"
+    },
+    "base-t1-node-policy-maintenance-fix-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 25.728631799807772
+      },
+      "log_sha256": "4d7febc8a10a38967a091cbe74fb9bf3730afae6605cd1630a75e9b731197d48"
+    }
+  },
+  "runs": {
+    "base-t1-node-policy-red": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "test/sql/rocksdb/base_node_policy.test"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "5c49b34989800fdc1c04a38839ef29602a77c3bca344a3d3f6af942d8e6c7ac2"
+    },
+    "base-t1-node-policy-green": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "test/sql/rocksdb/base_node_policy.test",
+          "test/sql/rocksdb/base_policy.test",
+          "[rocks_base_policy]",
+          "[rocks_base_policy_sql]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "1ae5062cfe106ce4b81c73cbe34dddf5ca5f38323f96686e8c41458ca54f08f2"
+    },
+    "base-t1-node-policy-controls": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_node_policy]",
+          "test/sql/rocksdb/base_node_policy.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "ce57b5f55313c8f0399d78f2a28eb7ab64c57b1419b1b34ac03647849912a342"
+    },
+    "base-t1-node-policy-server": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[mysql_rocks_node_policy]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "285e4a6b525af30f88e570c743f440676e32b3e4ce04eb520a9e0b99c38cb013"
+    },
+    "base-t1-node-policy-maintenance": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_node_policy]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "4a7f81688505ee36ddb0a5c3db8e10ff2614776771b6176fa1acc29d00f4af0b"
+    },
+    "base-t1-node-policy-final": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_node_policy]",
+          "[rocks_base_policy]",
+          "[rocks_base_policy_sql]",
+          "[rocks_catalog]",
+          "[rocks_schema_match]",
+          "[rocks_original_primary_schema]",
+          "[rocks_native_transaction]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_wal_fault]",
+          "[rocks_compaction]",
+          "[mysql_rocks_node_policy]",
+          "[mysql_session]",
+          "test/sql/rocksdb/attach.test",
+          "test/sql/rocksdb/ddl.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/predicates.test",
+          "test/sql/rocksdb/readonly.test",
+          "test/sql/rocksdb/rowgroups.test",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/base_policy.test",
+          "test/sql/rocksdb/base_node_policy.test",
+          "test/sql/alter/alter_table_set_table_options.test",
+          "test/sql/create/create_as_partition_sorted_options.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "d6c00ab51c9ebf73a82002c29537c989717168ef733f6ff2867acd3960b85ff5"
+    }
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "832c739ec00d39e333e0b33f8449b3da345becbb31cba9768046122e72bb28bb",
+      "size": 49007104
+    },
+    "src/duckdb.dll": {
+      "sha256": "c7ed561c595fe197965202b53bdd287b395d8dd68ad90016689e59805a36f77a",
+      "size": 48399360
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "3356f4142578ef351923a588d7091456e48bb1413adb8bcaaf8d9bc391363b66",
+      "size": 45159446
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "2ae070eb54c794df667256068ce5c02cefaf278a196b65ad98a9c75f9bcdaa72",
+      "size": 59565078
+    },
+    "test/extension/yihudb_program_tests.duckdb_extension": {
+      "sha256": "56d000e39e4ddc4229a12b24101829b657853e865b42bf988ebb2c7a66fbe89b",
+      "size": 49533462
+    },
+    "program/dbclient/dbclient.exe": {
+      "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "size": 907264
+    },
+    "program/dbserver/dbserver.exe": {
+      "sha256": "2611d9c209f17ad5223c016303cf17ad5ed3c13b5da9ec9d8b18d8c8aa248abf",
+      "size": 48487936
+    }
+  },
+  "scope": [
+    "GLOBAL-only typed MAP option in existing Native global settings; one Value replacement for coherent related size fields",
+    "Same option registry for node/table names and original persisted bit order; duplicate catalog lookup removed",
+    "No shadow node cache, extra locks/version protocol or persistent format change",
+    "Runtime source borrows DBConfig rather than creator ClientContext; fallback Native options retained without source",
+    "Existing attachments and clients see new generation defaults; table overrides win; old Base reads do not use generation policy",
+    "Unknown/case-duplicate keys, NULL/invalid/contradictory values and session scope reject without changing previous global map",
+    "Creator connection closes; 64 global map changes sampled at least 2000 times with coherent target/max and omitted L1 defaults",
+    "Dynamic L1 limits reject both fold and rewrite while UPDATE and old data remain readable",
+    "Actual MySQL DuckDbSession backend clients observe shared node changes and table precedence; not TCP/distributed acceptance"
+  ],
+  "interpretation": "Runtime SQL RED 0/1: new global setting unrecognized. Initial 6 passed; owner/concurrency 2 passed; MySQL backend 1 passed. Expanded maintenance fixture compilation failed by treating RowGroups ID as a structure; corrected to documented ID, actual test bundle rebuilt, maintenance control 1 passed. Final predefined adjacent 81 passed, 0 skipped, 35s. Independent runs not summed.",
+  "limitations": [
+    "Generation targets, flush/fragmentation/small-file/file-count triggers still need T4/T6/T7 consumers",
+    "Production multi-RG packing, durable pending payload, T3-T8 and new RG defaults/maintenance budget incomplete",
+    "Node setting is runtime Native state; no separate persistent node configuration or replication added",
+    "No TCP integration, scale/performance, Linux, sanitizer, distributed or true power-loss claim"
+  ]
+}

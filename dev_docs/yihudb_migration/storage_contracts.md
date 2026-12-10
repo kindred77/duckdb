@@ -1,5 +1,9 @@
 # 存储合同与复用审计
 
+2026-12-11 T1 节点配置入口：`SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':268435456, 'base_l0_max_bytes':536870912}` 复用 Native ExtensionOption/GlobalUserSettings；普通 SET/RESET 默认 GLOBAL，SESSION 不支持。类型为 MAP(VARCHAR, UBIGINT)，沿用 Native 设置类型转换；键复用下方同一 10 项注册表、大小写不敏感，未知键、大小写重复、NULL、非法值/组合整组拒绝。每次 SET 替换整个 map，未指定项恢复已确认默认值；RESET GLOBAL 恢复空覆盖。这是节点运行时设置，不写入表/tablet 或另建持久节点配置库，表级覆盖仍持久在 YHT1 v2。
+
+SQL attach 的动态来源只引用 DBConfig，不引用创建连接；每次新文件生成及表策略校验读取一个完整全局 Value，再应用表覆盖，已挂载数据库和其他连接随之生效。无额外全局配置副本/缓存/锁/版本协议；Native 独立 domain 没有来源时继续用 StorageOptions.base_storage。BaseStorageDefaults 返回当前解析后的节点默认值；读取旧文件不套用后来生成策略，现有预算和 L0/L1 硬上限仍叠加，原磁盘格式不变。DB/节点生命周期须覆盖 domain，外部提供的运行时来源须线程安全。来源一致性、创建连接销毁、跨客户端、动态 L1 fold/rewrite、真实 MySQL DuckDbSession 双客户端控制及相邻验证见[证据](acceptance/storage_base_node_policy_checkpoint.json)；不据此宣称 TCP、分布式或 T3—T8 完成。
+
 2026-12-11 T1 SQL 表配置入口：Rocks catalog 接通原 CREATE TABLE WITH、ALTER TABLE SET/RESET 回调，不改 Native 语法。选项名为 `base_l0_target_bytes`、`base_l0_max_bytes`、`base_l1_target_bytes`、`base_l1_max_bytes`、`base_flush_wait_ms`、`base_l0_merge_wait_ms`、`base_l0_merge_min_bytes`、`base_fragmentation_percent`、`base_fragmentation_min_bytes`、`base_max_files`，与原 10 个 presence bit/成员共用 constexpr 注册表，名称不区分大小写。表达式复用 Native ConstantBinder/EvaluateScalar，只接收非 NULL 整数，组合约束仍由原策略解析校验；SET 只更新指定项，RESET 删除指定覆盖并恢复继承，未知项或非法组合整体拒绝。
 
 表覆盖仍只持久在原物理 YHT1 v2；SQL CreateInfo 的持久副本不保存配置表达式，重开及 catalog 加载不重新求值。RocksTableEntry::GetInfo 按其已捕获的物理覆盖生成 WITH；配置修改在原事务发布并刷新 read view/current entry cache，旧 entry owner 由同事务按原 EntryBudget 保留，旧绑定和已返回 metadata 不被修改/提前释放。无新格式或版本协议，不支持无关 ALTER/CTAS/partition/sort 功能。实际 INSERT 硬上限、回滚/多选项失败、prepared query、只读、重开、SQL/Native 同一物理权威和旧 entry 稳定见[证据](acceptance/storage_base_policy_sql_checkpoint.json)。节点 SQL/server 设置入口及后续触发/攒批仍活跃。

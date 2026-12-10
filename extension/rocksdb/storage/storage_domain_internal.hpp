@@ -385,12 +385,17 @@ struct NativeLockDeleter {
 };
 
 struct DomainCore {
+	BaseStoragePolicy BaseStorageDefaults() const {
+		const auto policy = options.base_storage_source ? options.base_storage_source() : options.base_storage;
+		return ResolveBaseStoragePolicy(policy, {});
+	}
+
 	DomainCore(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
 	           const NativeDeltaOptions &native_options)
 	    : fs(fs), manager(manager), root(std::move(root)), catalog(catalog), options(options),
 	      read_workspace(std::make_shared<HostNativeAdmission>(manager)) {
 		EncodeSnapshot({catalog, 1, 0, 0});
-		ResolveBaseStoragePolicy(options.base_storage, {});
+		BaseStorageDefaults();
 		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
 		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
 		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0 &&

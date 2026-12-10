@@ -138,6 +138,9 @@ idx_t StorageDomain::Reclaim(idx_t max_records) {
 const StorageOptions &StorageDomain::Options() const {
 	return state->core->options;
 }
+BaseStoragePolicy StorageDomain::BaseStorageDefaults() const {
+	return state->core->BaseStorageDefaults();
+}
 unique_ptr<StorageSnapshot> StorageDomain::CaptureSnapshot() {
 	return make_uniq<StorageSnapshot>(*this);
 }
@@ -1863,7 +1866,7 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 		core.Charge(
 		    Add(metadata_cost, definition.tablets.size() * 512, core.snapshot->domain->options.max_transaction_bytes));
 		ValidateDefinition(definition);
-		ResolveBaseStoragePolicy(core.snapshot->domain->options.base_storage, definition.base_storage);
+		ResolveBaseStoragePolicy(core.snapshot->domain->BaseStorageDefaults(), definition.base_storage);
 		const auto id = core.snapshot->domain->Allocate(false);
 		StorageTableInfo table {id, NextVersion(core.snapshot->descriptor.schema_version), 0, definition};
 		core.pending.tables.emplace(id, std::move(table));
@@ -1889,7 +1892,7 @@ void StorageTransaction::SetBaseStoragePolicy(TableId table_id, const BaseStorag
 	auto &core = *state->core;
 	core.CheckMutation();
 	try {
-		ResolveBaseStoragePolicy(core.snapshot->domain->options.base_storage, overrides);
+		ResolveBaseStoragePolicy(core.snapshot->domain->BaseStorageDefaults(), overrides);
 		auto table = core.Table(table_id, true);
 		const auto limit = core.snapshot->domain->options.max_metadata_bytes;
 		const auto bytes =

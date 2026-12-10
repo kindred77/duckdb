@@ -1,0 +1,127 @@
+# name: test/sql/rocksdb/base_node_policy.test
+# description: Node Base defaults use one global setting and affect new outputs on existing attachments
+# group: [rocks_catalog]
+
+require rocksdb
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_base_node_policy' AS rocks (TYPE rocksdb)
+
+statement ok
+CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value VARCHAR)
+
+statement ok
+INSERT INTO rocks.main.t VALUES (1, 'before node policy change')
+
+statement ok
+SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256}
+
+query I
+SELECT count(*) FROM rocks.main.t
+----
+1
+
+statement error
+INSERT INTO rocks.main.t VALUES (2, 'rejected new output')
+----
+Base
+
+statement ok
+ALTER TABLE rocks.main.t SET (base_l0_target_bytes=524288, base_l0_max_bytes=1048576)
+
+statement ok
+INSERT INTO rocks.main.t VALUES (2, 'table override')
+
+statement ok
+CREATE TABLE rocks.main.other(id BIGINT PRIMARY KEY)
+
+statement error
+INSERT INTO rocks.main.other VALUES (9)
+----
+Base
+
+statement ok
+ALTER TABLE rocks.main.t RESET (base_l0_target_bytes, base_l0_max_bytes)
+
+statement error
+INSERT INTO rocks.main.t VALUES (3, 'inherits node again')
+----
+Base
+
+statement error
+SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':1024, 'base_l0_max_bytes':256}
+----
+Base
+
+statement error
+SET GLOBAL rocksdb_base_policy = MAP {'base_unknown':100}
+----
+Unknown Rocks Base option
+
+statement error
+SET GLOBAL rocksdb_base_policy = MAP {'base_l0_max_bytes':NULL}
+----
+NULL
+
+statement error
+SET GLOBAL rocksdb_base_policy = NULL
+----
+NULL
+
+statement error
+SET GLOBAL rocksdb_base_policy = MAP {'base_max_files':0, 'BASE_MAX_FILES':1}
+----
+Duplicate Rocks Base option
+
+statement error
+SET SESSION rocksdb_base_policy = MAP {'base_max_files':0}
+----
+<REGEX>:.*[Gg]lobal.*
+
+query I
+SELECT map_extract_value(current_setting('rocksdb_base_policy'), 'base_l0_max_bytes')
+----
+256
+
+statement ok
+RESET GLOBAL rocksdb_base_policy
+
+statement ok
+INSERT INTO rocks.main.t VALUES (3, 'reset node default')
+
+statement ok
+INSERT INTO rocks.main.other VALUES (9)
+
+query IT
+SELECT id, value FROM rocks.main.t ORDER BY id
+----
+1	before node policy change
+2	table override
+3	reset node default
+
+statement ok
+DETACH rocks
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_base_node_policy' AS rocks (TYPE rocksdb)
+
+statement ok
+SET rocksdb_base_policy = MAP {'base_l0_target_bytes':128, 'base_l0_max_bytes':256}
+
+statement error
+INSERT INTO rocks.main.other VALUES (10)
+----
+Base
+
+query I
+SELECT count(*) FROM rocks.main.other
+----
+1
+
+statement ok
+RESET rocksdb_base_policy
+
+statement ok
+DETACH rocks
