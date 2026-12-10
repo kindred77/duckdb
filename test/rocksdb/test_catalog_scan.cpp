@@ -1,4 +1,6 @@
 #include "storage_test_helpers.hpp"
+#include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "../../extension/rocksdb/storage/tablet_metadata.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/main/config.hpp"
@@ -7,6 +9,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
@@ -1767,4 +1770,186 @@ TEST_CASE("Original scan binding owns its private read view through later comman
 	REQUIRE(read(*frozen) == old_rows);
 	REQUIRE(read(*latest) == new_rows);
 	REQUIRE(read(*compiled) == old_rows);
+}
+
+TEST_CASE("Native scan cardinality observes complete frozen visible slots without an exact-count promise",
+          "[rocks_scan_source_statistics]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-source-statistics")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	const auto table = *storage.CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> empty;
+	auto function = entry->GetScanFunction(*connection.context, empty);
+	REQUIRE(function.cardinality);
+	auto zero = function.cardinality(*connection.context, empty.get());
+	REQUIRE(zero);
+	REQUIRE(zero->has_estimated_cardinality);
+	REQUIRE(zero->estimated_cardinality == 0);
+	REQUIRE_FALSE(zero->has_max_cardinality);
+	Execute(connection, "SET enable_profiling='no_output'");
+	auto empty_result = RunQuery(connection, "SELECT count(*) FROM rocks.main.t");
+	REQUIRE(empty_result->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	REQUIRE(RocksProfile(connection).at("rocks_scan.read_mode") == "full");
+	empty_result.reset();
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20),(3,30)");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=2");
+	unique_ptr<FunctionData> frozen;
+	entry->GetScanFunction(*connection.context, frozen);
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (4,40)");
+	auto before = function.cardinality(*connection.context, frozen.get());
+	REQUIRE(before);
+	REQUIRE(before->estimated_cardinality == 2);
+	REQUIRE_FALSE(before->has_max_cardinality);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	auto copy = frozen->Copy();
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE(function.cardinality(*connection.context, copy.get())->estimated_cardinality == 2);
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	unique_ptr<FunctionData> latest;
+	entry->GetScanFunction(*connection.context, latest);
+	REQUIRE(function.cardinality(*connection.context, latest.get())->estimated_cardinality == 3);
+	unique_ptr<FunctionData> constrained;
+	entry->GetScanFunction(*connection.context, constrained);
+	const auto memory_limit = manager.GetMaxMemory();
+	unique_ptr<NodeStatistics> unavailable, cached;
+	try {
+		manager.SetMemoryLimit(manager.GetUsedMemory() + 1);
+		unavailable = function.cardinality(*connection.context, constrained.get());
+		cached = function.cardinality(*connection.context, copy.get());
+	} catch (...) {
+		manager.SetMemoryLimit(memory_limit);
+		throw;
+	}
+	manager.SetMemoryLimit(memory_limit);
+	REQUIRE_FALSE(unavailable);
+	REQUIRE(cached);
+	REQUIRE(cached->estimated_cardinality == 2);
+	REQUIRE_FALSE(function.cardinality(*connection.context, constrained.get()));
+	unique_ptr<FunctionData> recovered;
+	entry->GetScanFunction(*connection.context, recovered);
+	REQUIRE(function.cardinality(*connection.context, recovered.get())->estimated_cardinality == 3);
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+	REQUIRE(function.cardinality(*connection.context, frozen.get())->estimated_cardinality == 2);
+	REQUIRE(function.cardinality(*connection.context, latest.get())->estimated_cardinality == 3);
+	connection.Interrupt();
+	REQUIRE_THROWS_MATCHES(function.cardinality(*connection.context, copy.get()), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	connection.context->ClearInterrupt();
+	REQUIRE(function.cardinality(*connection.context, copy.get())->estimated_cardinality == 2);
+}
+
+TEST_CASE("Native source statistics keep incomplete facts unknown and propagate corrupt metadata",
+          "[rocks_scan_source_stats_metadata]") {
+	uint32_t mode = 0;
+	SECTION("more than the bounded group count stays unknown") {
+	}
+	SECTION("corrupt bitmap is not a capacity fallback") {
+		mode = 1;
+	}
+	SECTION("metadata observation does not read Base data") {
+		mode = 2;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("rocks-source-stats-metadata-" + std::to_string(mode));
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)";
+	Execute(connection, attach);
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value BIGINT)");
+	TableId table;
+	{
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &storage = catalog.TransactionFor(*connection.context).Storage();
+		table = *storage.CatalogName(*storage.CatalogName(0, "main"), "t");
+		connection.Rollback();
+	}
+	Execute(connection, "DETACH rocks");
+	if (mode == 0) {
+		auto core =
+		    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = domain_detail::Key(KeyDomain::TABLET_METADATA, 1, table, 1);
+		auto head = domain_detail::DecodeTabletMetadata(core->GetRequired({}, key));
+		head.group_max_rows = 1;
+		rocksdb::WriteBatch batch;
+		domain_detail::Check(batch.Put(key, domain_detail::EncodeTabletMetadata(head)));
+		domain_detail::Check(core->Write(batch));
+	}
+	Execute(connection, attach);
+	if (mode == 0) {
+		for (idx_t i = 0; i < 65; ++i) {
+			Execute(connection, "INSERT INTO rocks.main.t VALUES (" + std::to_string(i) + ",10)");
+		}
+	} else {
+		Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20),(3,30)");
+	}
+	Execute(connection, "DETACH rocks");
+	if (mode == 1) {
+		auto core =
+		    make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		rocksdb::WriteBatch batch;
+		domain_detail::Check(batch.Put(domain_detail::BitmapKey(1, table, 1, 1), "bad"));
+		domain_detail::Check(core->Write(batch));
+	} else if (mode == 2) {
+		string file;
+		{
+			StorageDomain domain(fs, manager, root, 1);
+			file = domain.CaptureSnapshot()->BaseFiles(table, 1, 1)[0].relative_locator;
+		}
+		fs.RemoveFile(fs.JoinPath(root, file));
+	}
+	Execute(connection, attach);
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> binding;
+	auto function = entry->GetScanFunction(*connection.context, binding);
+	if (mode == 1) {
+		for (idx_t attempt = 0; attempt < 2; ++attempt) {
+			REQUIRE_THROWS_MATCHES(function.cardinality(*connection.context, binding.get()), std::exception,
+			                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("bitmap")));
+		}
+	} else if (mode == 0) {
+		REQUIRE_FALSE(function.cardinality(*connection.context, binding.get()));
+	} else {
+		auto stats = function.cardinality(*connection.context, binding.get());
+		REQUIRE(stats);
+		REQUIRE(stats->estimated_cardinality == 3);
+		REQUIRE_FALSE(stats->has_max_cardinality);
+	}
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+	if (mode == 0) {
+		Execute(connection, "SET enable_profiling='no_output'; SET debug_enable_cbo=true");
+		auto count = RunQuery(connection, "SELECT count(*) FROM rocks.main.t");
+		REQUIRE(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 65);
+		REQUIRE(RocksCounter(RocksProfile(connection), "rocks_scan.total.returned_rows") == 65);
+	} else if (mode == 2) {
+		auto result = connection.Query("SELECT sum(value) FROM rocks.main.t");
+		result->Complete();
+		REQUIRE(result->HasError());
+	}
 }
