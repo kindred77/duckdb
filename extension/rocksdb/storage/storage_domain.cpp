@@ -12,6 +12,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "utf8proc_wrapper.hpp"
+#include <array>
 #include <random>
 #include <exception>
 #include <type_traits>
@@ -893,6 +894,7 @@ struct ColumnScanCursor::State {
 		late_page.reset();
 		page.reset();
 		page_ordinals_charge.reset();
+		synopsis_values.Destroy();
 		deleted.reset();
 		group_metadata.reset();
 		group_charge.reset();
@@ -982,9 +984,11 @@ struct ColumnScanCursor::State {
 			const auto column = std::find_if(schema.definition.columns.begin(), schema.definition.columns.end(),
 			                                 [&](const StorageColumn &column) { return column.column_id == logical; });
 			const auto physical = uint32_t(column - schema.definition.columns.begin());
-			auto summary = ReadSynopsis(*snapshot.state->core, snapshot.state->overlay.get(), nullptr, *column, table,
-			                            tablet, group->row_group_id, physical, ordinal,
-			                            whole_group ? uint32_t(group->row_count) : page_entry->row_count, Metrics());
+			auto summary =
+			    ReadSynopsis(*snapshot.state->core, snapshot.state->overlay.get(), nullptr, *column, table, tablet,
+			                 group->row_group_id, physical, ordinal,
+			                 whole_group ? uint32_t(group->row_count) : page_entry->row_count, Metrics(), nullptr, true,
+			                 synopsis::DecodeScratchEnabled() ? &synopsis_values : nullptr, synopsis_bytes);
 			bool all_pages_candidates = whole_group && synopsis::GroupPageProofEnabled();
 			for (auto &binding : predicates) {
 				if (binding.column.column_id != logical) {
@@ -1431,6 +1435,8 @@ struct ColumnScanCursor::State {
 	vector<PredicateBinding> predicates;
 	vector<uint32_t> predicate_columns;
 	vector<uint8_t> page_probe_needed;
+	DataChunk synopsis_values;
+	std::array<uint8_t, synopsis::MAX_ENCODED_BYTES> synopsis_bytes {};
 	bool allow_pruning = false;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
 	uint32_t last_page = 0;

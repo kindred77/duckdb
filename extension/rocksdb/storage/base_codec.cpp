@@ -4,6 +4,7 @@
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "lz4.hpp"
 
 #include <bit>
@@ -285,7 +286,8 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
 	}
 	return result;
 }
-void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t limit) {
+static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &allocator, DataChunk &staging,
+                                   std::span<uint8_t> scratch_bytes, idx_t limit) {
 	const auto &codec = Codec(page.physical_type);
 	CheckLimit(page.decoded_length, limit);
 	CheckLimit(page.bytes.size(), limit);
@@ -314,15 +316,21 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 		    (page.row_count % 8 && (data[ValidityBytes(page.row_count) - 1] >> (page.row_count % 8)))) {
 			throw InvalidInputException("Invalid original column page NULL bitmap");
 		}
-		decoded = allocator.Allocate(MaxValue<idx_t>(page.decoded_length, 1));
-		memcpy(decoded.get(), data, page.decoded_length);
+		data_ptr_t normalized;
+		if (scratch_bytes.size() >= MaxValue<idx_t>(page.decoded_length, 1)) {
+			normalized = scratch_bytes.data();
+		} else {
+			decoded = allocator.Allocate(MaxValue<idx_t>(page.decoded_length, 1));
+			normalized = decoded.get();
+		}
+		memcpy(normalized, data, page.decoded_length);
 		for (idx_t index = 0; index < ValidityBytes(page.row_count); ++index) {
-			decoded.get()[index] = ~decoded.get()[index];
+			normalized[index] = ~normalized[index];
 		}
 		if (page.row_count % 8) {
-			decoded.get()[ValidityBytes(page.row_count) - 1] &= uint8_t((1U << (page.row_count % 8)) - 1);
+			normalized[ValidityBytes(page.row_count) - 1] &= uint8_t((1U << (page.row_count % 8)) - 1);
 		}
-		data = decoded.get();
+		data = normalized;
 	}
 	uint32_t nulls = 0;
 	for (idx_t i = 0; i < page.row_count; ++i) {
@@ -333,10 +341,30 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 	    (tail_bits != 0 && (data[ValidityBytes(page.row_count) - 1] >> tail_bits) != 0)) {
 		throw InvalidInputException("Invalid column page validity or NULL count");
 	}
-	DataChunk staging;
-	staging.Initialize(allocator, {LogicalType(codec.logical_type)}, MaxValue<idx_t>(page.row_count, 1));
+	const auto type = LogicalType(codec.logical_type);
+	if (staging.ColumnCount() != 1 || staging.data[0].GetType() != type ||
+	    staging.GetCapacity() < MaxValue<idx_t>(page.row_count, 1)) {
+		staging.Destroy();
+		staging.Initialize(allocator, {type}, MaxValue<idx_t>(page.row_count, 1));
+	} else if (type.id() == LogicalTypeId::VARCHAR) {
+		// Keep the private string arena capacity across scratch reuse.
+		StringVector::GetStringAllocator(staging.data[0]).Reset();
+		FlatVector::ValidityMutable(staging.data[0]).SetAllValid(staging.GetCapacity());
+		staging.SetChildCardinality(0);
+	} else {
+		staging.Reset();
+	}
 	codec.decode(data, page.row_count, page.decoded_length, staging.data[0]);
+	staging.CheckCardinality(page.row_count);
+}
+void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t limit) {
+	DataChunk staging;
+	DecodeColumnPageBuffer(page, allocator, staging, {}, limit);
 	output.ReferenceAndSetType(staging.data[0]);
+}
+void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &scratch,
+                          std::span<uint8_t> scratch_bytes, idx_t limit) {
+	DecodeColumnPageBuffer(page, allocator, scratch, scratch_bytes, limit);
 }
 
 } // namespace rocks_storage

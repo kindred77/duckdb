@@ -28,7 +28,9 @@ bool AllNonNullValuesMatch(const StorageColumn &column, const ColumnSynopsis &su
 bool EveryPageMayMatch(const StorageColumn &column, const ColumnSynopsis &summary, const ColumnPredicate &predicate);
 string Encode(const StorageColumn &column, const ColumnSynopsis &summary, Allocator &allocator);
 ColumnSynopsis Decode(const StorageColumn &column, std::string_view bytes, uint32_t group, uint32_t ordinal,
-                      uint32_t page, uint32_t rows, Allocator &allocator);
+                      uint32_t page, uint32_t rows, Allocator &allocator, optional_ptr<DataChunk> scratch = nullptr,
+                      std::span<uint8_t> scratch_bytes = {});
+bool DecodeScratchEnabled();
 bool GroupPageProofEnabled();
 bool FilterProofEnabled();
 } // namespace synopsis

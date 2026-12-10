@@ -2,6 +2,7 @@
 #include "storage_test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include <array>
 #include <limits>
 #include <cmath>
 #include <cstdlib>
@@ -12,6 +13,38 @@ using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
+struct SynopsisAllocationCounts {
+	idx_t calls = 0, live = 0, peak = 0;
+};
+struct SynopsisAllocatorData : public PrivateAllocatorData {
+	explicit SynopsisAllocatorData(SynopsisAllocationCounts &counts) : counts(counts) {
+	}
+	SynopsisAllocationCounts &counts;
+};
+data_ptr_t SynopsisAllocate(PrivateAllocatorData *data, idx_t size) {
+	auto pointer = data_ptr_cast(std::malloc(size));
+	if (pointer) {
+		auto &counts = data->Cast<SynopsisAllocatorData>().counts;
+		++counts.calls;
+		counts.live += size;
+		counts.peak = MaxValue(counts.peak, counts.live);
+	}
+	return pointer;
+}
+void SynopsisFree(PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
+	data->Cast<SynopsisAllocatorData>().counts.live -= size;
+	std::free(pointer);
+}
+data_ptr_t SynopsisReallocate(PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
+	auto result = data_ptr_cast(std::realloc(pointer, size));
+	if (result || !size) {
+		auto &counts = data->Cast<SynopsisAllocatorData>().counts;
+		++counts.calls;
+		counts.live = counts.live - old_size + size;
+		counts.peak = MaxValue(counts.peak, counts.live);
+	}
+	return result;
+}
 void CheckPredicateCursor(StorageDomain &domain, TableId table, uint32_t mode) {
 	ScanReadPlan plan;
 	plan.output_columns = mode == 1 ? vector<uint32_t> {} : vector<uint32_t> {1};
@@ -408,6 +441,93 @@ TEST_CASE("Original synopsis pruning respects physical pages and dirty update vi
 	insert->FinishStatement();
 	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	CheckOriginalSynopsisPruning(domain, table, manager.GetBufferAllocator());
+}
+
+TEST_CASE("Original synopsis scratch reuses native allocations after bounded warmup", "[rocks_synopsis_scratch]") {
+	SynopsisAllocationCounts counts;
+	{
+		Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+		                    make_uniq<SynopsisAllocatorData>(counts));
+		DataChunk scratch;
+		std::array<uint8_t, synopsis::MAX_ENCODED_BYTES> bytes {};
+		vector<synopsis::ColumnSynopsis> retained;
+		for (const auto &type : vector<LogicalType> {LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::DOUBLE,
+		                                             LogicalType::BOOLEAN}) {
+			vector<Value> endpoints;
+			if (type.id() == LogicalTypeId::VARCHAR) {
+				endpoints = {Value(string(100, 'a')), Value(string(120, 'z'))};
+			} else if (type.id() == LogicalTypeId::BIGINT) {
+				endpoints = {Value::BIGINT(10), Value::BIGINT(20)};
+			} else if (type.id() == LogicalTypeId::DOUBLE) {
+				endpoints = {Value::DOUBLE(1.25), Value::DOUBLE(5.5)};
+			} else {
+				endpoints = {Value::BOOLEAN(false), Value::BOOLEAN(true)};
+			}
+			StorageColumn column {2, type, true};
+			Vector input(type);
+			input.SetValue(0, endpoints[0]);
+			input.SetValue(1, endpoints[1]);
+			FlatVector::SetSize(input, 2);
+			auto summary = synopsis::Build(column, 1, 1, synopsis::GROUP_PAGE, input);
+			auto encoded = synopsis::Encode(column, summary, Allocator::DefaultAllocator());
+			auto first = synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
+			REQUIRE(Value::NotDistinctFrom(*first.minimum, endpoints[0]));
+			const auto warm_calls = counts.calls;
+			for (idx_t i = 0; i < 100; ++i) {
+				auto decoded =
+				    synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
+				REQUIRE(Value::NotDistinctFrom(*decoded.maximum, endpoints[1]));
+			}
+			CAPTURE(type, counts.calls, warm_calls, counts.peak);
+			REQUIRE(counts.calls == warm_calls);
+			const auto owned_start = counts.calls;
+			for (idx_t i = 0; i < 100; ++i) {
+				auto decoded = synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator);
+				REQUIRE(Value::NotDistinctFrom(*decoded.maximum, endpoints[1]));
+			}
+			REQUIRE(counts.calls - owned_start >= 100);
+			REQUIRE(counts.peak <= 16384);
+			auto corrupt = encoded;
+			corrupt.back() ^= 1;
+			const auto before_corrupt = counts.calls;
+			REQUIRE_THROWS(
+			    synopsis::Decode(column, corrupt, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes));
+			REQUIRE(counts.calls == before_corrupt);
+			Vector nulls(type);
+			nulls.SetValue(0, Value(type));
+			nulls.SetValue(1, Value(type));
+			FlatVector::SetSize(nulls, 2);
+			auto null_summary = synopsis::Build(column, 1, 1, synopsis::GROUP_PAGE, nulls);
+			auto null_encoded = synopsis::Encode(column, null_summary, Allocator::DefaultAllocator());
+			auto null_decoded =
+			    synopsis::Decode(column, null_encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
+			REQUIRE(null_decoded.has_null);
+			REQUIRE_FALSE(null_decoded.has_non_null);
+			REQUIRE_FALSE(null_decoded.minimum);
+			REQUIRE_FALSE(null_decoded.maximum);
+			Vector empty(type);
+			FlatVector::SetSize(empty, 0);
+			auto empty_summary = synopsis::Build(column, 1, 1, synopsis::GROUP_PAGE, empty);
+			auto empty_encoded = synopsis::Encode(column, empty_summary, Allocator::DefaultAllocator());
+			auto empty_decoded =
+			    synopsis::Decode(column, empty_encoded, 1, 1, synopsis::GROUP_PAGE, 0, allocator, &scratch, bytes);
+			REQUIRE_FALSE(empty_decoded.has_null);
+			REQUIRE_FALSE(empty_decoded.has_non_null);
+			REQUIRE_FALSE(empty_decoded.minimum);
+			REQUIRE_FALSE(empty_decoded.maximum);
+			auto recovered =
+			    synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
+			REQUIRE(Value::NotDistinctFrom(*recovered.maximum, endpoints[1]));
+			retained.push_back(std::move(first));
+		}
+		scratch.Destroy();
+		std::fill(bytes.begin(), bytes.end(), 0xEE);
+		REQUIRE(StringValue::Get(*retained[0].minimum) == string(100, 'a'));
+		REQUIRE(StringValue::Get(*retained[0].maximum) == string(120, 'z'));
+		REQUIRE(retained[1].maximum->GetValue<int64_t>() == 20);
+		REQUIRE(counts.live == 0);
+	}
+	REQUIRE(counts.live == 0);
 }
 
 TEST_CASE("Original synopsis codec retains bounded checksummed coverage and Page intersection proofs",

@@ -470,7 +470,8 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
                                       const MetadataChanges *pending, const StorageColumn &column, TableId table,
                                       TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
                                       optional_ptr<ScanReadMetrics> metrics, optional_ptr<uint64_t> input_bytes,
-                                      bool fill_cache) {
+                                      bool fill_cache, optional_ptr<DataChunk> scratch,
+                                      std::span<uint8_t> scratch_bytes) {
 	const auto key = SynopsisKey(snapshot.domain->catalog, table, tablet, group, ordinal, page);
 	if (metrics) {
 		++metrics->synopsis_gets;
@@ -501,7 +502,7 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 		metrics->synopsis_bytes += bytes.size();
 	}
 	auto result = synopsis::Decode(column, bytes, uint32_t(group), ordinal, page, rows,
-	                               snapshot.domain->manager.GetBufferAllocator());
+	                               snapshot.domain->manager.GetBufferAllocator(), scratch, scratch_bytes);
 	if (metrics) {
 		++metrics->synopsis_decodes;
 	}
