@@ -468,5 +468,107 @@
     "Complete bound Base/Delta/synopsis source facts, plan/dependency capture and original Full/early-selection-late candidate, work pricing and SQL profiling.",
     "Native codec paths and complete C3/C5/C6/C7/C8 audits.",
     "No formal performance, full-domain, Linux, sanitizer or distributed acceptance. Whole objective remains active."
+  ],
+  "initial_validation_inherited_sql": {
+    "test/sql/rocksdb/scan.test": {
+      "git_blob_sha256": "75b792bf9ebb33b0f6d158bf23f7aa7dce19d426067990df2197800553a0d86e",
+      "git_revision": "31f9d41330d; unchanged from initial base/integration at 50-test run"
+    },
+    "test/sql/rocksdb/dml.test": {
+      "git_blob_sha256": "1b9ca50a2bf553d4a80c6e0c6395591f1cb1ca61190882fc945caad00fecfbbf",
+      "git_revision": "31f9d41330d; unchanged from initial base/integration at 50-test run"
+    },
+    "test/sql/rocksdb/upsert.test": {
+      "git_blob_sha256": "28aa5809a578385a131c28c53c843d5b94998bdd34201494e777f246b6089688",
+      "git_revision": "31f9d41330d; unchanged from initial base/integration at 50-test run"
+    },
+    "test/sql/rocksdb/transactions.test": {
+      "git_blob_sha256": "f31051d71155d4839772d20b5eec33ead4745d7557b04ddcf3805727e9a335be",
+      "git_revision": "31f9d41330d; unchanged from initial base/integration at 50-test run"
+    }
+  },
+  "post_merge_integrations": [
+    {
+      "merge_head": "2a7ace73c6cb1733b73e0f01797d7e8883aaed1f",
+      "reason": "Product 31f9d41330d push rejected because remote e458b964120 advanced; reviewed original-side-preserving scoped SEMI/ANTI statistics with tests/docs, no Rocks/policy/public-header overlap. Normal merge, rebuild actual used CBO/host/extension closure.",
+      "source_sha256": {
+        "extension/rocksdb/execution/rocks_scan.cpp": "bdb3ee24e170d66abd6341dbaa97bf317ce717d63b0c016db8eb2b75602c2ba6",
+        "extension/rocksdb/storage/storage_domain.cpp": "667677d7ee006d83f2bd16e078a1ad2ce544baa7f60f39269276b7418981bb3f",
+        "test/rocksdb/test_catalog_scan.cpp": "ecc3e6934894eee8eba1f91f795e5fd621079874278807549e8f634a9303f1c4",
+        "test/rocksdb/test_delta_transaction.cpp": "80dd586df234da3382d2d5c25f1c66f9e98d9cd95511b391ae894b404273d488",
+        "src/optimizer/cbo/statistics_provider.cpp": "ea39f628e7edbfbe8d294ee085c4d8c7846d3e701dd439033da2f9985dff06d2",
+        "test/sql/rocksdb/scan.test": "907c99c4478d43e404cd99f20d25c7903680461c119adaf96ec7ce21c92af791"
+      },
+      "build": {
+        "command": [
+          "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+          "--build",
+          "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+          "--target",
+          "duckdb",
+          "shell",
+          "test_loadable_extension",
+          "rocksdb_loadable_extension",
+          "yihudb_rocks_tests_loadable_extension",
+          "yihudb_program_tests_loadable_extension",
+          "dbclient",
+          "dbserver",
+          "duckdb_local_extension_repo",
+          "-j8"
+        ],
+        "result": {
+          "exit_code": 0,
+          "elapsed_seconds": 70.85073710000142
+        },
+        "native_log_sha256": "e78ba0899ba83b34147e666390b00cce7360a0203fbf6948bd44a38089bccfff"
+      },
+      "run": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_scan_source_statistics]",
+          "[rocks_scan_source_stats_metadata]",
+          "[rocks_scan_policy_sql]",
+          "[rocks_scan_compiled_sql]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0,
+        "reported_seconds": 2,
+        "log_sha256": "3759764a6268d40835942b8119140a9f7274f10df03405603666249c9db24153"
+      },
+      "binary_sha256": {
+        "duckdb.exe": "dc3f2b20870abd53136bcb87c30255c97aed32c8161fc0e82b134cd03f37b200",
+        "src/duckdb.dll": "32e7a1b51e69ae0b415f0ad026744307d2cddba380805419bd580f5595da7b06",
+        "extension/rocksdb/rocksdb.duckdb_extension": "8cd3595358d982a35a263b0714f85c6b828f652ce12b6ab635761862b5e8e8bc",
+        "test/extension/yihudb_rocks_tests.duckdb_extension": "c541d74a23dd42d0ebc2831a6722e3ed3498d3ecd1d0da65c64d5facd4f4c55c",
+        "test/extension/yihudb_program_tests.duckdb_extension": "91be67acac8ad417b958ab6f51aeb895da5dcd39af4ef66f71349676c38444a3",
+        "program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+        "program/dbserver/dbserver.exe": "579fb29ff15ddd51d7986ae7946115d30c278303df8d510357acc9f72afbf42a"
+      },
+      "dependencies": {
+        "src/optimizer/cbo/CMakeFiles/duckdb_optimizer_cbo.dir/ub_duckdb_optimizer_cbo.cpp.obj": {
+          "object_sha256": "77f43c4e263d565e34ed38097b834e1d4233bddfdf739580b46561dce100738f",
+          "deps_sha256": "2feba765bcc6ca4ee05b7fb6cd0e9c42fe9ffc047fc6f3566c1de0397fead57a",
+          "mtime_ns": 1796868125261991300
+        },
+        "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan.cpp.obj": {
+          "object_sha256": "58e0fa0bd2e4177395c3800523101d5e1c6eff418bec7b20b9dbe1669adec1b8",
+          "deps_sha256": "78623e09c069e45120d33eb31df97623824f6b40ab5ea9f53fe4efd370bccca9",
+          "mtime_ns": 1796867638306696000
+        }
+      },
+      "scope": "Eight targeted actual consumers after merge; scan.test adds default/CBO-setting SEMI/ANTI with real Base+DOUBLE Delta+bitmap and independent literal expected rows/aggregates. Not a full scoped-statistics service or full CBO acceptance claim. Prior 50-test binaries/SQL remain separately recorded; do not repeat or sum stages."
+    }
   ]
 }
