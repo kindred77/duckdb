@@ -2,6 +2,15 @@
 
 2026-12-10；依据用户已确认的[方案](storage_base_compaction.md)。本轮授权：保存任务及重排优先级，完成工作区遗留有界切片，提交并 push；不据此自动启动全部新方案施工。
 
+2026-12-10 最新授权：用户设定并激活“推进 P0，P1”目标，开始按 T1—T8 顺序实施，覆盖上方旧暂停/未启动描述。配置作用域及大小批选择条件已提出，等待用户确认；不阻塞独立文件读写工作，也不提前执行依赖未决项的改动。
+
+### 当前实施记录
+
+- T1 文件基础切片：现有 v2 footer 已有 RG/列物理类型及独立目录校验，可扩展原 writer/reader；不先增加格式、rowset 或平行元数据框架。先用同文件多 RG、非顺序 RG ID、非零 ordinal、不同 RG 物理列类型、投影/选择/错误 scope 的真实反例，再增加显式切换 RG 的 writer 入口。所有目录/页继续受既有元数据及文件上限约束。
+- 初始 RED 测试使用临时测试侧入口探测，在 API 不存在时明确运行失败；生产实现接入后删除探测，不留兼容包装。首次定向仅 `[rocks_base_groups]`，GREEN 后按 Base/目录/codec/资源及实际 SQL 消费的影响面预定相邻范围；不自动跑全领域、性能或暂停平台。
+- T1 尚未完成配置/目录规模、全消费与 T2 生命周期；单文件模块通过不能标记 T1—T8 或 P0/P1 完成。每个切片同步记录证据与提交，持续推进剩余事项。
+- 多 RG 定向已从真实缺入口 RED 转 GREEN，临时测试探测已删除，新增转组失败/私有清理/文件硬限额及未选中 RG 目录损坏隔离均有控制。最终相邻预定：`rocks_base`、`rocks_base_groups`、`rocks_base_admission`、`rocks_base_directory_proof`、`rocks_compaction`、`rocks_column_base`、`rocks_durability`、`rocks_base_parent_sync`、`rocks_chunk`、`rocks_contracts`，加实际 `test/sql/rocksdb/{scan,dml,upsert,transactions,rowgroups}.test`。公共 Base 头及根目录筛选影响这些读取/维护/文件持久化直接消费者；两项新测试不足，按此去重组合验证，不跑完整存储/CBO/性能。
+
 执行方式：逐任务使用 executing-plans；不启动子代理或另建 worktree。每项先写实际失败反例，再做最小生产改造、定向验证及必要相邻回归，更新证据后单独英文 commit/push。不得提交永久失败的半成品测试，也不通过删除有效断言制造通过。
 
 目标：同表同 tablet 的 L0/L1 多 RG 不可变文件，RG 数据合并与文件整理分离，现有 RocksDB 原子域持久攒批，快照与恢复一致。技术沿用 C++/Native DataChunk、RocksDB WriteBatch/WAL、现有 FileSystem/manifest/准入；没有新 rowset、事务或资源权威。

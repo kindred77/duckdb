@@ -123,6 +123,7 @@ struct Page {
 };
 
 struct ColumnDirectory {
+	RowGroupId row_group;
 	uint64_t batch_index;
 	uint32_t column_id;
 	uint8_t physical_type;
@@ -207,6 +208,7 @@ struct BaseSegmentWriter::State {
 		CheckColumns(this->columns);
 		budget.Take(Add(1024, this->columns.size() * 256));
 		EncodeRowLocation({1, layout.row_group_id, 0});
+		row_groups.push_back(layout.row_group_id);
 		Add(layout.first_row, 0, UINT64_MAX - 1);
 		BaseFileRef reference {layout.catalog_id, layout.table_id, layout.object_id, layout.schema_version};
 		reference.file_size = 112;
@@ -257,6 +259,7 @@ struct BaseSegmentWriter::State {
 	MetadataBudget budget;
 	unique_ptr<PreparedBaseFile::State> owner;
 	vector<ColumnDirectory> directories;
+	vector<RowGroupId> row_groups;
 	idx_t position = 0;
 	idx_t row_count = 0;
 	uint64_t batch_index = 0;
@@ -268,6 +271,30 @@ BaseSegmentWriter::BaseSegmentWriter(FileSystem &fs, BufferManager &manager, str
     : state(make_uniq<State>(fs, manager, std::move(root), layout, std::move(columns), options)) {
 }
 BaseSegmentWriter::~BaseSegmentWriter() = default;
+
+void BaseSegmentWriter::StartRowGroup(RowGroupId group, vector<BaseColumnSpec> columns, idx_t first_row) {
+	Require(state && !state->failed, "Base writer is closed or failed");
+	auto &s = *state;
+	try {
+		EncodeRowLocation({1, group, 0});
+		Add(first_row, 0, UINT64_MAX - 1);
+		Require(s.row_count > 0, "Cannot close an empty Base rowgroup");
+		Require(std::find(s.row_groups.begin(), s.row_groups.end(), group) == s.row_groups.end(),
+		        "Base rowgroup cannot be reopened in the same file");
+		Require(columns.size() <= s.options.max_metadata_bytes / 256, "Base schema exceeds its metadata budget");
+		CheckColumns(columns);
+		s.budget.Take(Add(128, columns.size() * 256));
+		s.row_groups.push_back(group);
+		s.columns = std::move(columns);
+		s.layout.row_group_id = group;
+		s.layout.first_row = first_row;
+		s.row_count = 0;
+		s.batch_index = 0;
+	} catch (...) {
+		s.failed = true;
+		throw;
+	}
+}
 
 void BaseSegmentWriter::Append(const DataChunk &input) {
 	Require(state && !state->failed, "Base writer is closed or failed");
@@ -285,7 +312,8 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 		const auto group = NextVersion(s.batch_index);
 		for (idx_t i = 0; i < s.columns.size(); ++i) {
 			s.budget.Take(1024);
-			ColumnDirectory directory {group, s.columns[i].column_id, StoragePhysicalType(s.columns[i].type)};
+			ColumnDirectory directory {s.layout.row_group_id, group, s.columns[i].column_id,
+			                           StoragePhysicalType(s.columns[i].type)};
 			for (idx_t offset = 0; offset < input.size();) {
 				s.budget.Take(512);
 				const auto count = MinValue<idx_t>(s.options.page_rows, input.size() - offset);
@@ -313,7 +341,8 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 	auto &s = *state;
 	try {
 		std::sort(s.directories.begin(), s.directories.end(), [](const ColumnDirectory &a, const ColumnDirectory &b) {
-			return std::tie(a.batch_index, a.column_id) < std::tie(b.batch_index, b.column_id);
+			return std::tie(a.row_group, a.batch_index, a.column_id) <
+			       std::tie(b.row_group, b.batch_index, b.column_id);
 		});
 		for (auto &directory : s.directories) {
 			auto bytes = SerializeDirectory(directory);
@@ -327,7 +356,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 		UInt(root, 0, 2);
 		UInt(root, s.directories.size(), 4);
 		for (const auto &directory : s.directories) {
-			UInt(root, s.layout.row_group_id, 8);
+			UInt(root, directory.row_group, 8);
 			UInt(root, directory.batch_index, 8);
 			UInt(root, directory.column_id, 4);
 			UInt(root, directory.physical_type, 1);
@@ -415,6 +444,7 @@ struct BaseSegmentReader::State {
 		vector<std::pair<idx_t, idx_t>> directory_ranges;
 		std::tuple<uint64_t, uint64_t, uint32_t> previous {};
 		idx_t payload_end = root_offset;
+		bool group_found = count == 0;
 		for (idx_t i = 0; i < count; ++i) {
 			budget.Take(1024);
 			const auto row_group = cursor.UInt(8);
@@ -423,8 +453,9 @@ struct BaseSegmentReader::State {
 			const auto physical_type = uint8_t(cursor.UInt(1));
 			StorageLogicalType(physical_type);
 			const auto coordinate = std::make_tuple(row_group, group, column);
-			Require(row_group == scope.row_group_id && group > 0 && group != UINT64_MAX && column != UINT32_MAX &&
-			            (column != 0 || physical_type == 4) && (i == 0 || previous < coordinate) && cursor.UInt(3) == 0,
+			EncodeRowLocation({1, row_group, 0});
+			Require(group > 0 && group != UINT64_MAX && column != UINT32_MAX && (column != 0 || physical_type == 4) &&
+			            (i == 0 || previous < coordinate) && cursor.UInt(3) == 0,
 			        "Invalid Base footer coordinate or ordering");
 			previous = coordinate;
 			const auto offset = cursor.UInt(8);
@@ -436,6 +467,10 @@ struct BaseSegmentReader::State {
 			Range(offset, length, root_offset);
 			directory_ranges.emplace_back(offset, offset + length);
 			payload_end = MinValue(payload_end, offset);
+			if (row_group != scope.row_group_id) {
+				continue;
+			}
+			group_found = true;
 			for (idx_t col = 0; col < this->projection.size(); ++col) {
 				if (column != this->projection[col].column_id) {
 					continue;
@@ -482,6 +517,7 @@ struct BaseSegmentReader::State {
 			}
 		}
 		cursor.End();
+		Require(group_found, "Base rowgroup is not present in the file");
 		std::sort(directory_ranges.begin(), directory_ranges.end());
 		for (idx_t i = 1; i < directory_ranges.size(); ++i) {
 			Require(directory_ranges[i].first >= directory_ranges[i - 1].second, "Overlapping Base column directories");

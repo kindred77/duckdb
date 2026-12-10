@@ -1,0 +1,192 @@
+{
+  "date": "2026-12-10",
+  "status": "T1 multi-RG file module Windows slice; T1 scale/config and T2-T8 remain active",
+  "base_head": "b968f45b26565767061a2fee12d973b1b5d9cf76",
+  "design": "storage_base_compaction.md",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "528c9fa424f452b6c431e7f57a7bc479112aa2a0d1b85e870f7804b69900a651",
+    "extension/rocksdb/io/base_file.cpp": "6c7649ab2f2d8d8e6c2fcaee30c3a6b9cfee61c7b8017ab11aec0f9104f64cb1",
+    "test/rocksdb/test_base_file.cpp": "3edbcaf833174f51ebcff577156dfc3182c7c37b7412c125432ca22e744eab3b"
+  },
+  "builds": {
+    "base-t1-groups-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 19.458036500029266
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "f4ad69b583f0dce76156d085d87e3ad33390b0dc7a87728fbe5b003f2e592d57"
+    },
+    "base-t1-groups-green-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 98.9531065998599
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "8125d5ab50820b734ac9c405ce0f7e45b8d0757b8aa7da90d6b0f5ea2169e4e4"
+    },
+    "base-t1-groups-controls-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 24.189597900025547
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "f4ad69b583f0dce76156d085d87e3ad33390b0dc7a87728fbe5b003f2e592d57"
+    }
+  },
+  "tests": {
+    "base-t1-groups-red": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_groups]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "fdf043631c11fac9d5f2566ae45ab55ac85f25d031d1e966ff64f1508964a3bf"
+    },
+    "base-t1-groups-green": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_groups]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "835d26d4eb781809d59ad25a5dc6db2fdeb8ea89b934722563543fc97b05e0d3"
+    },
+    "base-t1-groups-controls": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_groups]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "a529bff50d3f533a6e824750d8254efa6d699b88c1155f1ce6df9bf2f7751753"
+    },
+    "base-t1-groups-final-controls": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_admission]",
+          "[rocks_base_directory_proof]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_durability]",
+          "[rocks_base_parent_sync]",
+          "[rocks_chunk]",
+          "[rocks_contracts]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/rowgroups.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "b359edcecd82001c6709a6de60bc997809cb89b469a5604ced0e4e6c300bed0e"
+    },
+    "interpretation": "Missing writer entry point: runtime RED (0 passed, 1 failed). Temporary test-side requires probe removed in production implementation. Initial new test 1 passed, expanded controls 2 passed, final independent adjacent combination 47 passed, 0 skipped, 10s; runs not added together."
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "65cb8235f84327802efdb30cdb18367c6c0be6f7752c7b340827182e39fc8206",
+      "size": 48986624
+    },
+    "src/duckdb.dll": {
+      "sha256": "a9fe6b634ae3d7d1dbdb351f8d9d49325a730953ef11b657e1c171ee0d6f91a8",
+      "size": 48377344
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "1b9dd7efa192b047159b98ce41859b86e5c17d26ea3bba8ff1cda9fc23dac2d2",
+      "size": 45112854
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "180d66906b7c4f4326dcdaf44571c80e06468e3897c951b6412cb49fff4e47c3",
+      "size": 59358742
+    },
+    "test/extension/yihudb_program_tests.duckdb_extension": {
+      "sha256": "de1bce581d522c10fd74cd07e9fd5b19ae3dd122584fcf48569b7371ecf04856",
+      "size": 49502230
+    },
+    "program/dbclient/dbclient.exe": {
+      "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "size": 907264
+    },
+    "program/dbserver/dbserver.exe": {
+      "sha256": "848a2588863422f303862c24340523df8537a3b29a693c99e536ebbc6028866b",
+      "size": 48468480
+    }
+  },
+  "scope": [
+    "Existing v2 footer RG/physical-type fields reused; no persistent format change",
+    "StartRowGroup explicit transition, duplicate/invalid transition poisons private writer",
+    "Non-sorted RG IDs, distinct physical schemas, nonzero ordinal, projected/selected reads",
+    "Unselected RG directory corruption isolated, selected corruption rejected",
+    "Hard file limit and private owner cleanup; SQL/maintenance/durability adjacent consumers"
+  ],
+  "remaining": [
+    "Writer directory scale/coalescing and reader metadata sharing",
+    "Configuration scope and large/small batch routing confirmation pending",
+    "T2 shared-file publication and retirement",
+    "T3-T8 durable batching/maintenance/governance/recovery"
+  ]
+}

@@ -163,6 +163,121 @@ std::array<uint8_t, 32> RangeHash(FileSystem &fs, FileHandle &file, idx_t offset
 }
 } // namespace
 
+TEST_CASE("Base file packs distinct immutable rowgroups with independent physical schemas", "[rocks_base_groups]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-multiple-groups");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.page_rows = 2;
+	DataChunk input;
+	FillChunk(input, manager.GetBufferAllocator());
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 9}, Columns(), options);
+	writer.Append(input);
+	writer.StartRowGroup(7, Columns(), 100);
+	writer.Append(input);
+	writer.Append(input);
+	writer.StartRowGroup(11, {{1, LogicalType::VARCHAR}}, 0);
+	DataChunk changed;
+	changed.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+	{
+		auto strings = FlatVector::Writer<string_t>(changed.data[0], 2);
+		strings.WriteValue(string_t("new schema"));
+		strings.WriteNull();
+	}
+	writer.Append(changed);
+	auto prepared = writer.Finish();
+	const auto ref = prepared.Reference();
+	DataChunk output;
+	{
+		BaseSegmentReader first(fs, manager, root, ref, {9, 3}, {{1, LogicalType::BIGINT}}, options);
+		REQUIRE(first.Metrics().directories_read == 1);
+		first.ReadRange(0, 3, output);
+		REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
+	}
+	{
+		BaseSegmentReader second(fs, manager, root, ref, {7, 6, 100}, {{4, LogicalType::VARCHAR}}, options);
+		REQUIRE(second.Metrics().directories_read == 2);
+		second.ReadRange(102, 3, output);
+		REQUIRE(output.GetValue(0, 0).GetValue<string>().empty());
+		REQUIRE(output.GetValue(0, 1).GetValue<string>() == string("a\0z", 3));
+		REQUIRE(output.GetValue(0, 2).IsNull());
+		const std::array<uint32_t, 3> selected {105, 100, 101};
+		second.ReadSelected(selected, output);
+		REQUIRE(output.GetValue(0, 0).GetValue<string>().empty());
+		REQUIRE(output.GetValue(0, 1).GetValue<string>() == string("a\0z", 3));
+		REQUIRE(output.GetValue(0, 2).IsNull());
+	}
+	BaseSegmentReader third(fs, manager, root, ref, {11, 2}, {{1, LogicalType::VARCHAR}}, options);
+	third.ReadRange(0, 2, output);
+	REQUIRE(output.GetValue(0, 0).GetValue<string>() == "new schema");
+	REQUIRE(output.GetValue(0, 1).IsNull());
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {11, 2}, {{1, LogicalType::BIGINT}}, options));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {7, 5, 100}, Columns(), options));
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {10, 3}, {}, options));
+	{
+		auto file = fs.OpenFile(fs.JoinPath(root, ref.relative_locator), FileFlags::FILE_FLAGS_READ);
+		const auto footer = ReadLE(fs, *file, ref.file_size - 32, 8);
+		const auto entries = ReadLE(fs, *file, footer + 12, 4);
+		idx_t changed_directory = 0;
+		for (idx_t i = 0; i < entries; ++i) {
+			const auto entry = footer + 16 + i * 80;
+			if (ReadLE(fs, *file, entry, 8) == 11) {
+				changed_directory = ReadLE(fs, *file, entry + 24, 8);
+			}
+		}
+		REQUIRE(changed_directory > 0);
+		file.reset();
+		FlipByte(fs, fs.JoinPath(root, ref.relative_locator), changed_directory);
+	}
+	BaseSegmentReader unaffected(fs, manager, root, ref, {9, 3}, {{1, LogicalType::BIGINT}}, options);
+	unaffected.ReadRange(0, 3, output);
+	REQUIRE(output.GetValue(0, 2).GetValue<int64_t>() == 42);
+	REQUIRE_THROWS(BaseSegmentReader(fs, manager, root, ref, {11, 2}, {{1, LogicalType::VARCHAR}}, options));
+}
+
+TEST_CASE("Base group transitions preserve failure fences file limits and private ownership", "[rocks_base_groups]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-group-transition-fences");
+	fs.CreateDirectory(root);
+	DataChunk input;
+	FillChunk(input, manager.GetBufferAllocator());
+	const auto baseline = manager.GetUsedMemory();
+	for (idx_t variant = 0; variant < 5; ++variant) {
+		CAPTURE(variant);
+		const auto object = variant + 1;
+		{
+			BaseFileOptions options;
+			if (variant == 4) {
+				options.max_file_bytes = 128;
+				options.compress_pages = false;
+			}
+			BaseSegmentWriter writer(fs, manager, root, {1, 2, object, 1, 7}, Columns(), options);
+			if (variant == 0) {
+				REQUIRE_THROWS(writer.StartRowGroup(9, Columns()));
+			} else if (variant == 4) {
+				REQUIRE_THROWS(writer.Append(input));
+			} else {
+				writer.Append(input);
+				if (variant == 1) {
+					REQUIRE_THROWS(writer.StartRowGroup(7, Columns()));
+				} else if (variant == 2) {
+					REQUIRE_THROWS(writer.StartRowGroup(9, {{1, LogicalType::BIGINT}, {1, LogicalType::BIGINT}}));
+				} else {
+					REQUIRE_THROWS(writer.StartRowGroup(9, Columns(), UINT64_MAX));
+				}
+			}
+			REQUIRE_THROWS(writer.Finish());
+			REQUIRE_THROWS(writer.Append(input));
+		}
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, BaseObjectLocator(object))));
+		REQUIRE(manager.GetUsedMemory() == baseline);
+	}
+}
+
 TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with independent outputs", "[rocks_base]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
