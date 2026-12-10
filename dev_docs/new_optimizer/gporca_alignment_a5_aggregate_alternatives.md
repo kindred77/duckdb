@@ -38,8 +38,8 @@ Memo 的 occurrence 检查、token 和等价合并限制均未修改，也没有
 ## 继续保持的待办与失败
 
 1. 原 DISTINCT SQL 在额外 CBO 配置下仍为 **21 通过、2 个计划断言失败**：`distinct_aggregate_rewrite.test:36` 的 CTE/direct fanout 和 `distinct_ungrouped_filter_plan.test:13` 的过滤/去重形态。基础候选已接入，后续仍需完整上下文/策略覆盖及真实成本、资源与留出校准；不能以强选 RBO 胜者满足同形断言。失败后的其余语句尚未全部执行，不能声称原文件全通过。
-2. 当前 `remove_redundant_order.test:29` 仍失败，CBO 选择的 COUNT/AVG 图保留子排序。AVG 等价候选已存在；其输入目前是 opaque Group，尚缺可匹配排序上下文及相应原生处理，不能据函数候选注册关闭该门。
-3. grouped AVG 共享 COUNT(*) 所需的原生非空性证明、其余函数/类型/策略、grouping/相关形态、聚合函数自身的 VOLATILE、全部顶层/表达式规则及旧接口退出，继续按完整矩阵迁移。opaque layout 不能伪造非空性或代表统计。
+2. 基础切片当时 `remove_redundant_order.test:29` 失败，CBO 选择的 COUNT/AVG 图保留子排序。当时 AVG 输入仍是 opaque Group；后续[输入上下文切片](gporca_alignment_a5_aggregate_contexts.md)已补原生排序/非空处理，原文件整份通过，当前状态以该切片为准。
+3. grouped AVG 从真实 GET/Filter 获得非空证明已由[输入上下文](gporca_alignment_a5_aggregate_contexts.md)补齐；完整聚合状态共享、其余函数/类型/策略、grouping/相关形态、聚合函数自身的 VOLATILE、全部顶层/表达式规则及旧接口退出，继续按完整矩阵迁移。opaque layout 不能伪造非空性或代表统计。
 4. Task 8 的其他 Join、表输入、递归/共享状态、动作/扩展和全部入口不缩减；Task 9–10 完整 A6 仍须框架穷举/剪枝、完整产品/配置、资源/并行/取消/重绑定/恢复及性能校准，最终全分支独立审查另行完成。
 
 ## 远程集成
@@ -47,3 +47,5 @@ Memo 的 occurrence 检查、token 和等价合并限制均未修改，也没有
 功能提交 `d7ebaf0ff4e` 首次 push 因远程前进而拒绝；已正常合并 `b968f45b265`，无冲突。远程差异仅九个 Rocks 扫描/测试及存储文档文件；当前后端 OFF，ninja 不含对应源码。合并后 728/8/26 和原有用户工作保持身份完全一致，632 门仍绑定相同活跃代码与运行文件。未机械重建/重复测试，也未把未运行的 Rocks 测试计通过，见[集成记录](acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/integration.json)。
 
 第二次 push 又遇远程前进，随后正常合并 `c08e010cfaa`（Rocks 多 rowgroup 基础文件及相关存储文档，共六个路径），并已 push `3e2aa679064`。对应后端仍 OFF，合并后全部验证/用户保留身份再次完全一致；未运行的后端测试不计通过。集成记录保留两次合并的独立范围。
+
+后续聚合输入上下文及最新 642/642 证据见[专页](gporca_alignment_a5_aggregate_contexts.md)；本页 632 和输入布局限制保留为基础切片的历史纪元，不重复开启已修复的排序缺口。

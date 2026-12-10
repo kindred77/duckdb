@@ -1,0 +1,75 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO aggregate function expansion preserves its original at shape limits
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:1672
+    [90m1669[0m  NativeRuleSearch search(optimizer, memo, budget, registry);
+    [90m1670[0m  REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(3)) == NativeRuleResult::COMPLETED);
+    [90m1671[0m  REQUIRE_FALSE(budget.IsExhausted());
+  [31m>[0m [90m1672[0m  REQUIRE(search.GetCandidateRecords().empty());
+    [90m1673[0m  REQUIRE(memo.GetVersion() == version);
+    [90m1674[0m  REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+    [90m1675[0m  con.Rollback();
+false
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO fragment roots report mappings in requested group coordinates
+[1/10] (10%): CBO fragment roots report mappings in requested group coordinates took 0.024s
+[2/10] (20%): CBO aggregate promise rejects ordered input before enumerating bindings took 0.029s
+[3/10] (30%): CBO aggregate rules preserve correlated expression scope took 0.026s
+[4/10] (40%): CBO aggregate generation does not expose overflow from rows discarded by the join took 0.052s
+[5/10] (50%): CBO aggregate generation preserves inequality and null-safe join predicates took 0.052s
+[6/10] (60%): CBO distinct aggregate staging preserves volatile evaluation occurrences took 0.034s
+[7/10] (70%): CBO aggregate scalar preparation respects options without evaluating inputs took 0.155s
+[8/10] (80%): CBO aggregate alternatives consume native order and non-null input contexts took 0.065s
+[9/10] (90%): CBO aggregate function contexts stop atomically at local limits and resume with the same query budget took 0.143s
+[10/10] (100%): CBO aggregate function expansion preserves its original at shape limits took 0.107s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO aggregate alternatives consume native order and non-null input contexts","cpp:duckdb_tests:CBO aggregate function contexts stop atomically at local limits and resume with the same query budget","cpp:duckdb_tests:CBO aggregate function expansion preserves its original at shape limits","cpp:duckdb_tests:CBO aggregate generation does not expose overflow from rows discarded by the join","cpp:duckdb_tests:CBO aggregate generation preserves inequality and null-safe join predicates","cpp:duckdb_tests:CBO aggregate promise rejects ordered input before enumerating bindings","cpp:duckdb_tests:CBO aggregate rules preserve correlated expression scope","cpp:duckdb_tests:CBO aggregate scalar preparation respects options without evaluating inputs","cpp:duckdb_tests:CBO distinct aggregate staging preserves volatile evaluation occurrences","cpp:duckdb_tests:CBO fragment roots report mappings in requested group coordinates"'[0m
+
+.........................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:1553
+    [90m1550[0m  REQUIRE(memo.GetLogicalGroupExpressions(root)[0] == original);
+    [90m1551[0m  const bool rewritten = mode == 0 || mode >= 7 && mode != 9;
+    [90m1552[0m  if (mode == 5 || mode == 6) {
+  [31m>[0m [90m1553[0m      REQUIRE(budget.GetConsumedWork() == 0);
+    [90m1554[0m      REQUIRE(search.GetCandidateRecords().empty());
+    [90m1555[0m  }
+    [90m1556[0m  auto check = [&](QueryResult &actual) {
+84 == 0
+6
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO native scalar preparation respects query options without optional quota
+[1/10] (10%): CBO native scalar preparation respects query options without optional quota took 0.086s
+[2/10] (20%): CBO native order preparation preserves order consumers and optimizer policy took 0.181s
+[3/10] (30%): CBO owned fragments copy only explicit bindings and reuse leaf groups took 0.145s
+[4/10] (40%): CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction took 0.128s
+[5/10] (50%): CBO opaque fragment layouts preserve permuted group aliases took 0.139s
+[6/10] (60%): CBO generated CTE fragments validate consumer ownership and layout took 0.522s
+[7/10] (70%): CBO native aggregate alternatives respect disabling and atomic budget exhaustion took 0.212s
+[8/10] (80%): CBO native DISTINCT generation stops atomically at rule limits and resumes took 0.547s
+[9/10] (90%): CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape took 0.030s
+[10/10] (100%): CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries took 0.169s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout","cpp:duckdb_tests:CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape","cpp:duckdb_tests:CBO native DISTINCT generation stops atomically at rule limits and resumes","cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion","cpp:duckdb_tests:CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries","cpp:duckdb_tests:CBO native order preparation preserves order consumers and optimizer policy","cpp:duckdb_tests:CBO native scalar preparation respects query options without optional quota","cpp:duckdb_tests:CBO opaque fragment layouts preserve permuted group aliases","cpp:duckdb_tests:CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction","cpp:duckdb_tests:CBO owned fragments copy only explicit bindings and reuse leaf groups"'[0m
+
+......................... [ 50%]
+.................................................. [100%]
+❌ ran tests: 30 passed, 2 failed, 0 skipped in 7s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO aggregate function expansion preserves its original at shape limits","cpp:duckdb_tests:CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries"'

@@ -7,6 +7,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -18,6 +19,54 @@ namespace duckdb {
 namespace {
 struct RowNumberGenerationExhausted {};
 struct AggregateGenerationExhausted {};
+
+void ValidateAggregateShape(const LogicalOperator &root, NativeRuleContext &context,
+                            const std::function<void()> &checkpoint) {
+	vector<pair<reference<const LogicalOperator>, idx_t>> pending {{root, 0}};
+	idx_t nodes = 0;
+	while (!pending.empty()) {
+		checkpoint();
+		auto entry = pending.back();
+		pending.pop_back();
+		if (entry.second >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
+			throw AggregateGenerationExhausted();
+		}
+		for (auto &child : entry.first.get().children) {
+			pending.emplace_back(*child, entry.second + 1);
+		}
+	}
+}
+
+void GenerateAggregateFunctions(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
+                                bool input_context) {
+	auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+	                                                context.memo.GetMaximumNodes(), context.memo.GetMaximumDepth());
+	if (!fragment) {
+		return;
+	}
+	auto checkpoint = [&]() {
+		if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+			throw AggregateGenerationExhausted();
+		}
+	};
+	try {
+		AggregateFunctionRewriter generator(context.optimizer);
+		generator.Optimize(fragment->GetPlan(), checkpoint,
+		                   [&](OptimizerType type) { return context.OptimizerDisabled(type); });
+		ValidateAggregateShape(*fragment->GetPlan(), context, checkpoint);
+		if (input_context && !context.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
+			RemoveRedundantOrder order;
+			order.Optimize(fragment->GetPlan());
+		}
+		context.budget.CheckInterrupt();
+		fragment->GetPlan()->ResolveOperatorTypes();
+		auto plan = fragment->CreateCandidatePlan();
+		if (plan) {
+			emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
+		}
+	} catch (const AggregateGenerationExhausted &) {
+	}
+}
 } // namespace
 
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
@@ -116,19 +165,16 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		return true;
 	};
 	functions.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto fragment =
-		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
-		if (!fragment) {
-			return;
-		}
-		AggregateFunctionRewriter generator(context.optimizer);
-		generator.Optimize(fragment->GetPlan());
-		context.budget.CheckInterrupt();
-		fragment->GetPlan()->ResolveOperatorTypes();
-		auto plan = fragment->CreateCandidatePlan();
-		if (plan) {
-			emit.EmitPlanCandidate(std::move(*plan), fragment->GetOutputMapping());
-		}
+		GenerateAggregateFunctions(binding, context, emit, false);
+	};
+	NativeRuleDefinition input_functions = functions;
+	input_functions.name = "native_aggregate_input_functions";
+	input_functions.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	input_functions.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                             {MemoPattern::CreateAggregateInputPattern()});
+	input_functions.generate = [](const MemoBinding &binding, NativeRuleContext &context,
+	                              NativeCandidateEmitter &emit) {
+		GenerateAggregateFunctions(binding, context, emit, true);
 	};
 	registry.RegisterRule(std::move(functions));
 
@@ -165,19 +211,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 			}
 		};
 		auto validate = [&](const LogicalOperator &root) {
-			vector<pair<reference<const LogicalOperator>, idx_t>> pending {{root, 0}};
-			idx_t nodes = 0;
-			while (!pending.empty()) {
-				checkpoint();
-				auto entry = pending.back();
-				pending.pop_back();
-				if (entry.second >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
-					throw AggregateGenerationExhausted();
-				}
-				for (auto &child : entry.first.get().children) {
-					pending.emplace_back(*child, entry.second + 1);
-				}
-			}
+			ValidateAggregateShape(root, context, checkpoint);
 		};
 		try {
 			MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true,
@@ -195,6 +229,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(distinct));
+	registry.RegisterRule(std::move(input_functions));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

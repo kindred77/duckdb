@@ -1,0 +1,227 @@
+=== config run: .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json ===
+config: test_config=.superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json, test_flags=--max-threads 2 --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json, patterns=['test/sql/aggregate/distinct/distinct_limit.test,test/sql/aggregate/distinct/distinct_on_nulls.test,test/sql/aggregate/distinct/distinct_on_order_by.test,test/sql/aggregate/distinct/distinct_planned_as_aggregate.test,test/sql/aggregate/distinct/grouped/combined_with_grouping.test,test/sql/aggregate/distinct/grouped/identical_inputs.test,test/sql/aggregate/distinct/grouped/issue_5070.test,test/sql/aggregate/distinct/grouped/multiple_grouping_sets.test,test/sql/aggregate/distinct/grouped/string_agg.test,test/sql/aggregate/distinct/issue19616.test,test/sql/aggregate/distinct/issue2656.test,test/sql/aggregate/distinct/issue8505.test,test/sql/aggregate/distinct/issue9241.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_join_order.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test,test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test,test/sql/aggregate/distinct/test_distinct.test,test/sql/aggregate/distinct/test_distinct_on.test,test/sql/aggregate/distinct/test_distinct_on_columns.test,test/sql/aggregate/distinct/test_distinct_order_by.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped_shared_input.test'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................
+================================================================
+error: [31mFAIL[0m sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test
+test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:36
+    [90m33[0m  7   11  21  495
+    [90m34[0m
+    [90m35[0m  # optimizer-generated CTEs use direct streaming fan-out
+  [31m>[0m [90m36[0m  query II
+    [90m37[0m  EXPLAIN ANALYZE
+    [90m38[0m  SELECT count(DISTINCT x), count(DISTINCT y)
+    [90m39[0m  FROM distinct_rewrite;
+
+1. test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:36
+================================================================================
+Wrong result in query! (test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:36)!
+================================================================================
+EXPLAIN ANALYZE
+SELECT count(DISTINCT x), count(DISTINCT y)
+FROM distinct_rewrite;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+╭─ Summary ───────────╮
+│ Total Time: 0.0196s │
+╰─────────────────────╯
+╭─ Ungrouped Aggregate ───────────────╮
+│ Aggregates: count(DISTINCT #0),     │
+│             count(DISTINCT #1)      │
+│ 1 row                           0µs │
+╰──────────────────┒┎─────────────────╯
+╭─ Projection ─────┚┖─────────────────╮
+│ Projections: x, y                   │
+│ 100 rows                        0µs │
+╰──────────────────┒┎─────────────────╯
+╭─ Table Scan ─────┚┖─────────────────╮
+│ Table: memory.main.distinct_rewrite │
+│ Type: Sequential Scan               │
+│ Row Groups Scanned: 1 / 1           │
+│ 100 rows                        0µs │
+╰─────────────────────────────────────╯
+ <> <REGEX>:.*Execution Mode: STREAMING_FANOUT.*Fanout Mode: DIRECT.*Direct Consumers: 2.*Buffered Consumers: 0.*
+================================================================================
+Expected result:
+================================================================================
+analyzed_plan	<REGEX>:.*Execution Mode: STREAMING_FANOUT.*Fanout Mode: DIRECT.*Direct Consumers: 2.*Buffered Consumers: 0.*
+
+================================================================================
+Actual result:
+================================================================================
+analyzed_plan	╭─ Summary ───────────╮
+│ Total Time: 0.0196s │
+╰─────────────────────╯
+╭─ Ungrouped Aggregate ───────────────╮
+│ Aggregates: count(DISTINCT #0),     │
+│             count(DISTINCT #1)      │
+│ 1 row                           0µs │
+╰──────────────────┒┎─────────────────╯
+╭─ Projection ─────┚┖─────────────────╮
+│ Projections: x, y                   │
+│ 100 rows                        0µs │
+╰──────────────────┒┎─────────────────╯
+╭─ Table Scan ─────┚┖─────────────────╮
+│ Table: memory.main.distinct_rewrite │
+│ Type: Sequential Scan               │
+│ Row Groups Scanned: 1 / 1           │
+│ 100 rows                        0µs │
+╰─────────────────────────────────────╯
+
+
+================================================================
+error: [31mFAIL[0m sql:test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test
+test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test:13
+    [90m10[0m  statement ok
+    [90m11[0m  SET explain_output='optimized_only';
+    [90m12[0m
+  [31m>[0m [90m13[0m  query II
+    [90m14[0m  EXPLAIN (FORMAT JSON)
+    [90m15[0m  SELECT count(DISTINCT x) FILTER (WHERE keep)
+    [90m16[0m  FROM distinct_ungrouped_filter;
+
+2. test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test:13
+================================================================================
+Wrong result in query! (test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test:13)!
+================================================================================
+EXPLAIN (FORMAT JSON)
+SELECT count(DISTINCT x) FILTER (WHERE keep)
+FROM distinct_ungrouped_filter;
+================================================================================
+Mismatch on row 1, column explain_value(index 2)
+[
+    {
+        "name": "PROJECTION",
+        "children": [
+            {
+                "name": "PROJECTION",
+                "children": [
+                    {
+                        "name": "PROJECTION",
+                        "children": [
+                            {
+                                "name": "AGGREGATE",
+                                "children": [
+                                    {
+                                        "name": "AGGREGATE",
+                                        "children": [
+                                            {
+                                                "name": "SEQ_SCAN",
+                                                "children": [],
+                                                "extra_info": {
+                                                    "Filters": "keep",
+                                                    "Table": "memory.main.distinct_ungrouped_filter",
+                                                    "Type": "Sequential Scan",
+                                                    "Estimated Cardinality": "4"
+                                                }
+                                            }
+                                        ],
+                                        "extra_info": {
+                                            "Groups": "x",
+                                            "Expressions": "",
+                                            "Estimated Cardinality": "4"
+                                        }
+                                    }
+                                ],
+                                "extra_info": {
+                                    "Groups": "",
+                                    "Expressions": "count(#[30.0])",
+                                    "Estimated Cardinality": "1"
+                                }
+                            }
+                        ],
+                        "extra_info": {
+                            "Expressions": "#[33.0]",
+                            "Estimated Cardinality": "1"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Expressions": "#[34.0]",
+                    "Estimated Cardinality": "1"
+                }
+            }
+        ],
+        "extra_info": {
+            "Expressions": "count(DISTINCT x) FILTER (WHERE keep)",
+            "Estimated Cardinality": "1"
+        }
+    }
+] <> <REGEX>:.*"Filters":\s*"keep".*"Groups":\s*"x".*"Expressions":\s*"count_star\(\)".*
+================================================================================
+Expected result:
+================================================================================
+logical_opt	<REGEX>:.*"Filters":\s*"keep".*"Groups":\s*"x".*"Expressions":\s*"count_star\(\)".*
+
+================================================================================
+Actual result:
+================================================================================
+logical_opt	[
+    {
+        "name": "PROJECTION",
+        "children": [
+            {
+                "name": "PROJECTION",
+                "children": [
+                    {
+                        "name": "PROJECTION",
+                        "children": [
+                            {
+                                "name": "AGGREGATE",
+                                "children": [
+                                    {
+                                        "name": "AGGREGATE",
+                                        "children": [
+                                            {
+                                                "name": "SEQ_SCAN",
+                                                "children": [],
+                                                "extra_info": {
+                                                    "Filters": "keep",
+                                                    "Table": "memory.main.distinct_ungrouped_filter",
+                                                    "Type": "Sequential Scan",
+                                                    "Estimated Cardinality": "4"
+                                                }
+                                            }
+                                        ],
+                                        "extra_info": {
+                                            "Groups": "x",
+                                            "Expressions": "",
+                                            "Estimated Cardinality": "4"
+                                        }
+                                    }
+                                ],
+                                "extra_info": {
+                                    "Groups": "",
+                                    "Expressions": "count(#[30.0])",
+                                    "Estimated Cardinality": "1"
+                                }
+                            }
+                        ],
+                        "extra_info": {
+                            "Expressions": "#[33.0]",
+                            "Estimated Cardinality": "1"
+                        }
+                    }
+                ],
+                "extra_info": {
+                    "Expressions": "#[34.0]",
+                    "Estimated Cardinality": "1"
+                }
+            }
+        ],
+        "extra_info": {
+            "Expressions": "count(DISTINCT x) FILTER (WHERE keep)",
+            "Estimated Cardinality": "1"
+        }
+    }
+]
+
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/sql/aggregate/distinct/issue2656.test","sql:test/sql/aggregate/distinct/issue8505.test","sql:test/sql/aggregate/distinct/issue9241.test","sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test","sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_join_order.test","sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test","sql:test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test","sql:test/sql/aggregate/distinct/test_distinct.test","sql:test/sql/aggregate/distinct/test_distinct_on.test","sql:test/sql/aggregate/distinct/test_distinct_on_columns.test"'[0m
+
+................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 21 passed, 2 failed, 0 skipped in 5s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' --test-config .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json '"sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test","sql:test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test"'

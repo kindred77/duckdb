@@ -1,0 +1,9 @@
+config: test_flags=--max-threads 2, patterns=['test/sql/aggregate/aggregates/*.test,test/sql/aggregate/grouping_sets/*.test,test/sql/aggregate/aggregate_state_export/*.test,test/sql/function/list/aggregates/*.test'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 56s (3 skipped tests)
+
+Skipped tests (3):
+require longdouble: 2
+require tpch: 1
+ran tests: 204 passed, 3 skipped in 56s
