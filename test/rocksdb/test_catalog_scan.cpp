@@ -123,6 +123,76 @@ void CaptureDirectory(FileSystem &fs, const string &path, std::map<string, strin
 }
 } // namespace
 
+TEST_CASE("SQL Base policy uses physical metadata without a second persisted configuration",
+          "[rocks_base_policy_sql]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto root = TestCreatePath("base-policy-sql-authority");
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)";
+	Execute(connection, attach);
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY) WITH (base_flush_wait_ms=1000)");
+	string original_record;
+	{
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &native = catalog.TransactionFor(*connection.context);
+		auto &storage = native.Storage();
+		const auto schema = *storage.CatalogName(0, "main");
+		const auto table = *storage.CatalogName(schema, "t");
+		original_record = *storage.CatalogRecord(table);
+		MemoryStream input(reinterpret_cast<data_ptr_t>(original_record.data()), original_record.size());
+		auto info = BinaryDeserializer::Deserialize<CreateInfo>(input);
+		REQUIRE(info->Cast<CreateTableInfo>().options.empty());
+		Execute(connection, "SELECT sql FROM duckdb_tables() WHERE database_name='rocks' AND table_name='t'");
+		auto previous_entry = native.CachedEntry(table);
+		REQUIRE(previous_entry);
+		const auto previous_sql = previous_entry->ToSQL();
+		REQUIRE(previous_sql.find("1000") != string::npos);
+		Execute(connection, "ALTER TABLE rocks.main.t SET (base_flush_wait_ms=2000)");
+		REQUIRE(storage.Table(table).definition.base_storage.flush_wait_ms == 2000);
+		REQUIRE(*storage.CatalogRecord(table) == original_record);
+		Execute(connection, "SELECT sql FROM duckdb_tables() WHERE database_name='rocks' AND table_name='t'");
+		const auto current_entry = native.CachedEntry(table);
+		REQUIRE(current_entry);
+		REQUIRE(current_entry->ToSQL().find("2000") != string::npos);
+		REQUIRE(previous_entry->ToSQL() == previous_sql);
+		connection.Commit();
+	}
+	{
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &native = catalog.TransactionFor(*connection.context);
+		auto &storage = native.Storage();
+		const auto table = *storage.CatalogName(*storage.CatalogName(0, "main"), "t");
+		auto overrides = storage.Table(table).definition.base_storage;
+		overrides.flush_wait_ms = 3000;
+		native.SetReadWrite();
+		storage.BeginStatement();
+		storage.SetBaseStoragePolicy(table, overrides);
+		storage.FinishStatement();
+		connection.Commit();
+	}
+	Execute(connection, "DETACH rocks");
+	Execute(connection, attach);
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &storage = catalog.TransactionFor(*connection.context).Storage();
+	const auto table = *storage.CatalogName(*storage.CatalogName(0, "main"), "t");
+	REQUIRE(storage.Table(table).definition.base_storage.flush_wait_ms == 3000);
+	REQUIRE(*storage.CatalogRecord(table) == original_record);
+	auto result = connection.Query("SELECT sql FROM duckdb_tables() WHERE database_name='rocks' AND table_name='t'");
+	result->Complete();
+	REQUIRE_FALSE(result->HasError());
+	const auto data = result->Fetch();
+	REQUIRE(data);
+	REQUIRE(data->GetValue(0, 0).GetValue<string>().find("3000") != string::npos);
+	connection.Commit();
+}
+
 TEST_CASE("SQL column order maps to the original PK first physical schema across reopen",
           "[rocks_original_primary_schema]") {
 	bool last = false;

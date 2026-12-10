@@ -1,0 +1,173 @@
+# name: test/sql/rocksdb/base_policy.test
+# description: Rocks Base policy uses native table options and transactional SET/RESET
+# group: [rocks_catalog]
+
+require rocksdb
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_base_policy_sql' AS rocks (TYPE rocksdb)
+
+statement ok
+SET VARIABLE policy_wait=1000
+
+statement ok
+CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value VARCHAR)
+WITH (base_l0_target_bytes=128, base_l0_max_bytes=256, base_flush_wait_ms=getvariable('policy_wait'))
+
+statement error
+INSERT INTO rocks.main.t VALUES (1, 'first')
+----
+Base
+
+query I
+SELECT count(*) FROM rocks.main.t
+----
+0
+
+statement ok
+ALTER TABLE rocks.main.t SET (base_l0_target_bytes=524288, base_l0_max_bytes=1048576)
+
+statement ok
+INSERT INTO rocks.main.t VALUES (1, 'first')
+
+statement ok
+PREPARE old_query AS SELECT id, value FROM rocks.main.t ORDER BY id
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE rocks.main.t SET (BASE_L0_TARGET_BYTES=128, BASE_L0_MAX_BYTES=256)
+
+query II
+SELECT regexp_matches(sql, 'base_l0_max_bytes[^0-9]+256'), regexp_matches(sql, 'base_flush_wait_ms[^0-9]+1000')
+FROM duckdb_tables() WHERE database_name='rocks' AND table_name='t'
+----
+true	true
+
+query IT
+EXECUTE old_query
+----
+1	first
+
+statement error
+INSERT INTO rocks.main.t VALUES (2, 'second')
+----
+Base
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT INTO rocks.main.t VALUES (2, 'second')
+
+query IT
+SELECT id, value FROM rocks.main.t ORDER BY id
+----
+1	first
+2	second
+
+statement error
+ALTER TABLE rocks.main.t SET (base_l0_max_bytes=1)
+----
+Base
+
+statement error
+ALTER TABLE rocks.main.t SET (base_unknown=100)
+----
+Unknown Rocks Base option
+
+statement error
+ALTER TABLE rocks.main.t SET (base_l0_max_bytes=256, base_l0_target_bytes=128, base_unknown=100)
+----
+Unknown Rocks Base option
+
+query I
+SELECT regexp_matches(sql, 'base_l0_max_bytes[^0-9]+1048576')
+FROM duckdb_tables() WHERE database_name='rocks' AND table_name='t'
+----
+true
+
+statement error
+ALTER TABLE rocks.main.t SET (base_flush_wait_ms=1.5)
+----
+integer
+
+statement error
+ALTER TABLE rocks.main.t SET (base_flush_wait_ms=NULL)
+----
+integer
+
+statement error
+CREATE TABLE rocks.main.bad(id BIGINT PRIMARY KEY) WITH (base_l0_max_bytes='invalid')
+----
+integer
+
+statement error
+ALTER TABLE rocks.main.t RESET (base_unknown)
+----
+Unknown Rocks Base option
+
+statement ok
+ALTER TABLE rocks.main.t RESET (base_l0_max_bytes)
+
+query II
+SELECT contains(sql, 'base_l0_max_bytes'), regexp_matches(sql, 'base_flush_wait_ms[^0-9]+1000')
+FROM duckdb_tables() WHERE database_name='rocks' AND table_name='t'
+----
+false	true
+
+statement ok
+SET VARIABLE policy_wait=2000
+
+statement ok
+DETACH rocks
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_base_policy_sql' AS rocks (TYPE rocksdb)
+
+query II
+SELECT contains(sql, 'base_l0_max_bytes'), regexp_matches(sql, 'base_flush_wait_ms[^0-9]+1000')
+FROM duckdb_tables() WHERE database_name='rocks' AND table_name='t'
+----
+false	true
+
+statement ok
+ALTER TABLE rocks.main.t RESET (base_l0_target_bytes, base_flush_wait_ms)
+
+query I
+SELECT contains(sql, 'base_') FROM duckdb_tables() WHERE database_name='rocks' AND table_name='t'
+----
+false
+
+query IT
+SELECT id, value FROM rocks.main.t ORDER BY id
+----
+1	first
+2	second
+
+statement ok
+DETACH rocks
+
+statement ok
+ATTACH '{TEST_DIR}/rocks_base_policy_sql' AS rocks (TYPE rocksdb, READ_ONLY)
+
+statement error
+ALTER TABLE rocks.main.t SET (base_flush_wait_ms=1000)
+----
+<REGEX>:.*[Rr]ead.only.*
+
+statement error
+ALTER TABLE rocks.main.t RESET (base_flush_wait_ms)
+----
+<REGEX>:.*[Rr]ead.only.*
+
+query I
+SELECT count(*) FROM rocks.main.t
+----
+2
+
+statement ok
+DETACH rocks

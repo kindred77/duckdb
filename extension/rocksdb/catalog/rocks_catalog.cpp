@@ -3,6 +3,7 @@
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "../storage/host_native_resources.hpp"
+#include "../storage/base_policy_options.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
@@ -13,9 +14,14 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_binder/constant_binder.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -121,6 +127,36 @@ StorageTableDefinition Definition(CreateTableInfo &info, StorageReservation &scr
 	std::rotate(result.columns.begin(), primary, primary + 1);
 	return result;
 }
+
+const domain_detail::BasePolicyOption &BaseOption(const string &name) {
+	for (const auto &option : domain_detail::BASE_POLICY_OPTIONS) {
+		if (StringUtil::CIEquals(name, option.name)) {
+			return option;
+		}
+	}
+	throw InvalidInputException("Unknown Rocks Base option \"%s\"", name);
+}
+
+BaseStorageOverrides BindBaseOptions(ClientContext &context,
+                                     const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,
+                                     BaseStorageOverrides overrides = {}) {
+	if (options.size() > domain_detail::BASE_POLICY_OPTIONS.size()) {
+		throw InvalidInputException("Too many Rocks Base options");
+	}
+	auto binder = Binder::CreateBinder(context);
+	ConstantBinder constants(*binder, context, "Rocks Base option");
+	for (const auto &entry : options) {
+		const auto &option = BaseOption(entry.first);
+		auto expression = entry.second->Copy();
+		auto bound = constants.Bind(expression);
+		const auto value = ExpressionExecutor::EvaluateScalar(context, *bound);
+		if (value.IsNull() || !value.type().IsIntegral()) {
+			throw InvalidInputException("Rocks Base option \"%s\" requires a non-NULL integer", entry.first);
+		}
+		overrides.*option.override = value.DefaultCastAs(LogicalType::UBIGINT).GetValue<uint64_t>();
+	}
+	return overrides;
+}
 } // namespace
 
 RocksCatalog::RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path)
@@ -154,6 +190,12 @@ void RocksCatalog::Initialize(bool) {
 }
 string RocksCatalog::GetCatalogType() {
 	return "rocksdb";
+}
+ErrorData RocksCatalog::SupportsCreateTable(BoundCreateTableInfo &info) {
+	if (!info.Base().partition_keys.empty() || !info.Base().sort_keys.empty()) {
+		return Catalog::SupportsCreateTable(info);
+	}
+	return ErrorData();
 }
 RocksTransaction &RocksCatalog::TransactionFor(ClientContext &context) {
 	return Transaction::Get(context, *this).Cast<RocksTransaction>();
@@ -224,7 +266,7 @@ shared_ptr<RocksTableEntry> RocksCatalog::Table(RocksTransaction &transaction,
 		    }
 		    budget->used = before;
 		    return make_shared_ptr<RocksTableEntry>(*this, schema, object, info.Cast<CreateTableInfo>(),
-		                                            std::move(budget));
+		                                            std::move(budget), actual.base_storage);
 	    });
 	if (entry->ParentSchema().oid != schema->oid) {
 		throw IOException("Rocks table entry belongs to a different schema");
@@ -374,14 +416,28 @@ optional_ptr<CatalogEntry> RocksSchemaEntry::CreateTable(CatalogTransaction tran
 	}
 	StorageReservation scratch(BufferManager::GetBufferManager(Owner().GetAttached()),
 	                           Owner().Domain()->Options().max_metadata_bytes);
-	auto definition = Definition(base, scratch);
+	const auto overrides =
+	    base.options.empty() ? BaseStorageOverrides {} : BindBaseOptions(transaction.GetContext(), base.options);
+	unique_ptr<CreateInfo> persisted;
+	if (!base.options.empty()) {
+		const auto count = base.columns.PhysicalColumnCount();
+		if (count > scratch.bytes / (sizeof(StorageColumn) * 4)) {
+			throw OutOfMemoryException("Rocks table options schema copy exceeds metadata budget");
+		}
+		scratch.Take(count * sizeof(StorageColumn) * 4);
+		persisted = base.Copy();
+		persisted->Cast<CreateTableInfo>().options.clear();
+	}
+	auto &record = persisted ? persisted->Cast<CreateTableInfo>() : base;
+	auto definition = Definition(record, scratch);
+	definition.base_storage = overrides;
 	native.SetReadWrite();
 	auto &storage = native.Storage();
 	storage.BeginStatement();
 	try {
 		const auto object = storage.CreateTable(definition);
 		StoreInfo(storage, BufferManager::GetBufferManager(Owner().GetAttached()),
-		          Owner().Domain()->Options().max_metadata_bytes, object, base);
+		          Owner().Domain()->Options().max_metadata_bytes, object, record);
 		storage.SetCatalogName(oid, base.GetTableName(), object);
 		storage.FinishStatement();
 		native.RefreshReadView(transaction.GetContext());
@@ -419,8 +475,46 @@ void RocksSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 		throw;
 	}
 }
-void RocksSchemaEntry::Alter(CatalogTransaction, AlterInfo &) {
-	Unsupported("ALTER");
+void RocksSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
+	if (info.type != AlterType::ALTER_TABLE) {
+		Unsupported("ALTER");
+	}
+	auto &table_info = info.Cast<AlterTableInfo>();
+	if (table_info.alter_table_type != AlterTableType::SET_TABLE_OPTIONS &&
+	    table_info.alter_table_type != AlterTableType::RESET_TABLE_OPTIONS) {
+		Unsupported("ALTER");
+	}
+	auto &context = transaction.GetContext();
+	auto &native = NativeTransaction(transaction);
+	auto permit = native.AcquireWrite(context);
+	auto &storage = native.Storage();
+	const auto &name = info.GetQualifiedName().Name();
+	const auto object = storage.CatalogName(oid, name);
+	if (!object) {
+		if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
+			return;
+		}
+		throw CatalogException("Table %s does not exist", name);
+	}
+	auto overrides = storage.Table(*object).definition.base_storage;
+	if (table_info.alter_table_type == AlterTableType::SET_TABLE_OPTIONS) {
+		overrides = BindBaseOptions(context, table_info.Cast<SetTableOptionsInfo>().table_options, overrides);
+	} else {
+		for (const auto &option : table_info.Cast<ResetTableOptionsInfo>().table_options) {
+			overrides.*BaseOption(option.GetIdentifierName()).override = std::nullopt;
+		}
+	}
+	native.SetReadWrite();
+	storage.BeginStatement();
+	try {
+		storage.SetBaseStoragePolicy(*object, overrides);
+		storage.FinishStatement();
+		native.InvalidateEntry(*object);
+		native.RefreshReadView(context);
+	} catch (...) {
+		storage.Rollback();
+		throw;
+	}
 }
 optional_ptr<CatalogEntry> RocksSchemaEntry::CreateIndex(CatalogTransaction, CreateIndexInfo &, TableCatalogEntry &) {
 	Unsupported("CREATE INDEX");
@@ -439,10 +533,22 @@ optional_ptr<CatalogEntry> RocksSchemaEntry::CreateType(CatalogTransaction, Crea
 }
 
 RocksTableEntry::RocksTableEntry(RocksCatalog &catalog, shared_ptr<RocksSchemaEntry> schema, ObjectId object,
-                                 CreateTableInfo &info, shared_ptr<StorageReservation> budget)
+                                 CreateTableInfo &info, shared_ptr<StorageReservation> budget,
+                                 const BaseStorageOverrides &base_storage)
     : TableCatalogEntry(catalog, *schema, info), schema_owner(std::move(schema)), budget(std::move(budget)),
-      columns(std::move(info.columns)) {
+      columns(std::move(info.columns)), base_storage(base_storage) {
 	oid = object;
+}
+unique_ptr<CreateInfo> RocksTableEntry::GetInfo() const {
+	auto result = TableCatalogEntry::GetInfo();
+	auto &options = result->Cast<CreateTableInfo>().options;
+	for (const auto &option : domain_detail::BASE_POLICY_OPTIONS) {
+		const auto &value = base_storage.*option.override;
+		if (value) {
+			options.emplace(option.name, ConstantExpression::Integer(int64_t(*value)));
+		}
+	}
+	return result;
 }
 const ColumnList &RocksTableEntry::GetColumns() const {
 	return columns;

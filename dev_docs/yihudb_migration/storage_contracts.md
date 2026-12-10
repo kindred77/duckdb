@@ -1,5 +1,9 @@
 # 存储合同与复用审计
 
+2026-12-11 T1 SQL 表配置入口：Rocks catalog 接通原 CREATE TABLE WITH、ALTER TABLE SET/RESET 回调，不改 Native 语法。选项名为 `base_l0_target_bytes`、`base_l0_max_bytes`、`base_l1_target_bytes`、`base_l1_max_bytes`、`base_flush_wait_ms`、`base_l0_merge_wait_ms`、`base_l0_merge_min_bytes`、`base_fragmentation_percent`、`base_fragmentation_min_bytes`、`base_max_files`，与原 10 个 presence bit/成员共用 constexpr 注册表，名称不区分大小写。表达式复用 Native ConstantBinder/EvaluateScalar，只接收非 NULL 整数，组合约束仍由原策略解析校验；SET 只更新指定项，RESET 删除指定覆盖并恢复继承，未知项或非法组合整体拒绝。
+
+表覆盖仍只持久在原物理 YHT1 v2；SQL CreateInfo 的持久副本不保存配置表达式，重开及 catalog 加载不重新求值。RocksTableEntry::GetInfo 按其已捕获的物理覆盖生成 WITH；配置修改在原事务发布并刷新 read view/current entry cache，旧 entry owner 由同事务按原 EntryBudget 保留，旧绑定和已返回 metadata 不被修改/提前释放。无新格式或版本协议，不支持无关 ALTER/CTAS/partition/sort 功能。实际 INSERT 硬上限、回滚/多选项失败、prepared query、只读、重开、SQL/Native 同一物理权威和旧 entry 稳定见[证据](acceptance/storage_base_policy_sql_checkpoint.json)。节点 SQL/server 设置入口及后续触发/攒批仍活跃。
+
 T1 Base 配置持久合同：StorageOptions.base_storage 为节点默认，StorageTableDefinition.base_storage 按字段可选覆盖，未覆盖字段在生成文件时继承节点默认，不写入 tablet head；默认数值沿用已确认方案。StorageTransaction::SetBaseStoragePolicy 复用原表元数据事务、可见性、回滚和 table fence，空覆盖恢复继承；不修改已发布 Base 或原 RG 持久策略。普通 INSERT 新文件按 L0 硬上限，rewrite/fold 输出按 L1 硬上限，同时保留原 private Base、批次及 reader/writer 资源上限。读取旧文件不套用后来生成策略，无法容纳完整合法单元时写入明确失败且原数据保留。
 
 内部 catalog.identity 版本 18；YHT1 表记录版本 2 保留原固定字段和 schema/commit 盖章偏移，在原列/tablet 列表后追加 u16 BE presence mask，bit 0—9 依次为 L0 target/max、L1 target/max、flush_wait_ms、l0_merge_wait_ms、l0_merge_min_bytes、fragmentation_percent、fragmentation_min_bytes、max_files；仅对置位字段依序写 u64 BE 值。max_files=0 的显式覆盖与缺失继承不同，未知 bit/版本、截断/尾随、非法值和不一致大小拒绝；新增解码对象计入原元数据准入。旧开发目录在 native open 前拒绝并保留，不回填或双读旧格式。该切片仅完成 Native 配置 API/存储和硬上限消费；SQL/server 配置入口、目标大小封口、时间/整理/文件数触发随后续任务接入，不冒充后台攒批或 P0/P1 完成。见[证据](acceptance/storage_base_policy_checkpoint.json)。

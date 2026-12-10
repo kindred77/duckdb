@@ -26,6 +26,7 @@ public:
 	std::unique_lock<std::recursive_mutex> LockCatalog();
 	shared_ptr<CatalogEntry> CachedEntry(ObjectId object) const;
 	void CacheEntry(const shared_ptr<CatalogEntry> &entry);
+	void InvalidateEntry(ObjectId object);
 	shared_ptr<StorageReservation> EntryBudget();
 
 private:
