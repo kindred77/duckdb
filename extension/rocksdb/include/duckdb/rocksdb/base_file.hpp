@@ -75,6 +75,8 @@ public:
 	                  vector<BaseColumnSpec> columns, BaseFileOptions options = {});
 	~BaseSegmentWriter();
 	void Append(const DataChunk &input);
+	// Close the current group before appending a distinct immutable group to this file.
+	void StartRowGroup(RowGroupId group, vector<BaseColumnSpec> columns, idx_t first_row = 0);
 	PreparedBaseFile Finish();
 
 private:
