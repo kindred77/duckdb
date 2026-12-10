@@ -127,10 +127,16 @@ public:
 	}
 
 	void Add(const BaseEntry &base, TabletId tablet) {
+		if (base.pending) {
+			return;
+		}
 		auto &change = Get(base, tablet, bool(base.prepared));
 		change.value.count = domain_detail::Add(change.value.count, 1, UINT64_MAX - 1);
 	}
 	void Remove(const BaseEntry &base, TabletId tablet, CommitVersion version = 0) {
+		if (base.pending) {
+			return;
+		}
 		auto &change = Get(base, tablet, false);
 		Require(change.value.count > 0, "Base file reference count underflow");
 		--change.value.count;
@@ -164,7 +170,8 @@ private:
 	std::map<ObjectId, Change> changes;
 };
 
-inline void RetireCoveredBases(vector<BaseEntry> &bases, idx_t old_count) {
+template <class RETIRE>
+inline void RetireCoveredBases(vector<BaseEntry> &bases, idx_t old_count, RETIRE retire) {
 	vector<bool> keep(bases.size(), true);
 	vector<std::pair<idx_t, idx_t>> intervals;
 	intervals.reserve(bases.size());
@@ -201,6 +208,7 @@ inline void RetireCoveredBases(vector<BaseEntry> &bases, idx_t old_count) {
 			}
 		}
 		if (covered) {
+			retire(entry);
 			keep[index] = false;
 		}
 	}

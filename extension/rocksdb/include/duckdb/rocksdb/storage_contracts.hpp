@@ -30,7 +30,8 @@ enum class KeyDomain : uint8_t {
 	DELETE = 6,
 	COMMIT_RECEIPT = 7,
 	MANIFEST = 8,
-	ROW_GROUP_INDEX = 9
+	ROW_GROUP_INDEX = 9,
+	PENDING_BASE = 10
 };
 
 struct KeyNamespace {

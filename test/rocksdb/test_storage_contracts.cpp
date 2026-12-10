@@ -219,7 +219,7 @@ TEST_CASE("Rocks catalog domain ranges cover exactly one validated domain and ca
 	      KeyNamespace {KeyDomain::TABLET_METADATA, 1, 2, 3}, KeyNamespace {KeyDomain::PRIMARY_KEY, 1, 2, 3},
 	      KeyNamespace {KeyDomain::DELTA, 1, 2, 3}, KeyNamespace {KeyDomain::DELETE, 1, 2, 3},
 	      KeyNamespace {KeyDomain::COMMIT_RECEIPT, 1, 0, 0}, KeyNamespace {KeyDomain::MANIFEST, 1, 2, 3},
-	      KeyNamespace {KeyDomain::ROW_GROUP_INDEX, 1, 2, 3}}) {
+	      KeyNamespace {KeyDomain::ROW_GROUP_INDEX, 1, 2, 3}, KeyNamespace {KeyDomain::PENDING_BASE, 1, 2, 3}}) {
 		const auto range = CatalogDomainRange(ns.domain, ns.catalog_id);
 		const auto key = EncodeNamespace(ns) + "record";
 		REQUIRE(range.lower.size() == 15);

@@ -13,8 +13,11 @@ enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST };
 // application fields change. Tags, sequence header and native framing stay intact.
 class PreparedWriteBatch final : public rocksdb::WriteBatch {
 public:
-	PreparedWriteBatch(Reservation &buffer, Reservation &metadata, idx_t stamp_count, idx_t limit)
-	    : rocksdb::WriteBatch(0, limit), buffer(buffer), metadata(metadata), limit(limit) {
+	PreparedWriteBatch(Reservation &buffer, Reservation &metadata, idx_t stamp_count, idx_t limit,
+	                   idx_t payload_limit = 0)
+	    : rocksdb::WriteBatch(0, Add(limit, payload_limit, UINT64_MAX)), buffer(buffer), metadata(metadata),
+	      metadata_limit(limit), payload_limit(payload_limit) {
+		Require(GetDataSize() <= metadata_limit, "Prepared batch header exceeds metadata budget");
 		buffer.Resize(rep_.capacity() + 1);
 		stamps.reserve(stamp_count);
 		Require(stamps.capacity() <= metadata.bytes / sizeof(Stamp), "Prepared stamp capacity exceeds reservation");
@@ -22,6 +25,12 @@ public:
 	void PutRecord(const string &key, std::string_view value) {
 		ReserveRecord(key.size(), value.size());
 		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
+	}
+	void PutPayloadRecord(const string &key, std::string_view value) {
+		ReserveRecord(key.size(), value.size(), true);
+		const auto before = GetDataSize();
+		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
+		payload_bytes = Add(payload_bytes, GetDataSize() - before, payload_limit);
 	}
 	void DeleteRecord(const string &key) {
 		ReserveRecord(key.size(), 0);
@@ -118,8 +127,14 @@ public:
 	};
 
 private:
-	void ReserveRecord(idx_t key_bytes, idx_t value_bytes) {
+	void ReserveRecord(idx_t key_bytes, idx_t value_bytes, bool payload = false) {
 		Require(!frozen, "Cannot append to a prepared batch");
+		const auto used = payload ? payload_bytes : GetDataSize() - payload_bytes;
+		const auto allowance = payload ? payload_limit : metadata_limit;
+		Require(used <= allowance, "Prepared batch exceeds its record budget");
+		const auto limit = Add(GetDataSize(), allowance - used, UINT64_MAX);
+		// Native encoding and its local savepoint enforce the exact framed record size.
+		SetMaxBytes(limit);
 		const auto upper = Add(limit, 32, UINT64_MAX);
 		const auto needed = Add(GetDataSize(), Add(Add(key_bytes, value_bytes, upper), 16, upper), upper);
 		if (needed > rep_.capacity()) {
@@ -131,7 +146,9 @@ private:
 	}
 	Reservation &buffer;
 	Reservation &metadata;
-	idx_t limit;
+	idx_t metadata_limit;
+	idx_t payload_limit;
+	idx_t payload_bytes = 0;
 	vector<Stamp> stamps;
 	bool frozen = false;
 };
@@ -308,6 +325,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			batch.DeleteRecord(ManifestGenerationKey(domain.catalog, table, tablet, group));
 			for (const auto &base : core.snapshot->Bases(entry.first, scratch)) {
 				references.Remove(base, tablet);
+				if (base.pending) {
+					batch.DeleteRangeRecords(PendingBaseRange(domain.catalog, table, tablet, group, base.Object()));
+				}
 			}
 		} else {
 			batch.PutRecord(RowGroupKey(domain.catalog, table, tablet, group), EncodeRowGroup(entry.second.group));
@@ -331,7 +351,13 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			bases.push_back(std::move(base));
 		}
 		if (core.finished.compactions.count(entry.first)) {
-			RetireCoveredBases(bases, old_count);
+			RetireCoveredBases(bases, old_count, [&](const BaseEntry &base) {
+				if (base.pending) {
+					batch.DeleteRangeRecords(PendingBaseRange(domain.catalog, std::get<0>(entry.first),
+					                                          std::get<1>(entry.first), std::get<2>(entry.first),
+					                                          base.Object()));
+				}
+			});
 		}
 		for (const auto &base : bases) {
 			references.Add(base, std::get<1>(entry.first));
@@ -347,7 +373,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		    bytes);
 		idx_t offset = 10;
 		for (idx_t index = 0; index < bases.size(); ++index) {
-			offset += 4 + EncodeBaseFileRef(bases[index].reference).size() + 24;
+			offset += 5 + EncodeBaseSource(bases[index]).size() + 24;
 			if (bases[index].commit_version == 0) {
 				batch.AddStamp(false, offset, PublicationField::COMMIT);
 			}
@@ -364,7 +390,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			continue;
 		}
 		for (auto kind : {KeyDomain::TABLET_METADATA, KeyDomain::PRIMARY_KEY, KeyDomain::DELTA, KeyDomain::DELETE,
-		                  KeyDomain::ROW_GROUP_INDEX}) {
+		                  KeyDomain::ROW_GROUP_INDEX, KeyDomain::PENDING_BASE}) {
 			batch.DeleteRangeRecords(TableDomainRange(kind, domain.catalog, entry.first));
 		}
 	}

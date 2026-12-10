@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 待落地来源读取/维护格式切片：当前内部 catalog 标记 v19、RG manifest YHM1 v5。每项在原长度前增加 source kind（0 外置文件、1 待落地载荷）；外置引用编码保持，待落地描述 YHP1 v1 含 catalog/table/object/schema 及列 ID/物理列序/原 page ordinal/完整页字节目录。单项来源互斥，不把待落地数据伪装成 BaseFileRef，不占文件 pin/F 引用；原 RG/ordinal/发布顺序不变。PENDING_BASE namespace（10）沿原 catalog/table/tablet，再接 group/object/column；载荷复用原 64 字节列页封装和 Native 列页 codec，读持有原 Rocks snapshot，吸收/DROP 随同原提交批删除当前来源范围，旧快照由原 MVCC 保留历史值。BaseFiles 只返回实际外置文件。未知/旧内部目录拒绝且保持原文件；当前先接通真实读取/维护消费者，普通 INSERT 分流与后台聚合仍在实施，不能据此声称持久攒批已启用。
+
 2026-12-11 T1 节点配置入口：`SET GLOBAL rocksdb_base_policy = MAP {'base_l0_target_bytes':268435456, 'base_l0_max_bytes':536870912}` 复用 Native ExtensionOption/GlobalUserSettings；普通 SET/RESET 默认 GLOBAL，SESSION 不支持。类型为 MAP(VARCHAR, UBIGINT)，沿用 Native 设置类型转换；键复用下方同一 10 项注册表、大小写不敏感，未知键、大小写重复、NULL、非法值/组合整组拒绝。每次 SET 替换整个 map，未指定项恢复已确认默认值；RESET GLOBAL 恢复空覆盖。这是节点运行时设置，不写入表/tablet 或另建持久节点配置库，表级覆盖仍持久在 YHT1 v2。
 
 SQL attach 的动态来源只引用 DBConfig，不引用创建连接；每次新文件生成及表策略校验读取一个完整全局 Value，再应用表覆盖，已挂载数据库和其他连接随之生效。无额外全局配置副本/缓存/锁/版本协议；Native 独立 domain 没有来源时继续用 StorageOptions.base_storage。BaseStorageDefaults 返回当前解析后的节点默认值；读取旧文件不套用后来生成策略，现有预算和 L0/L1 硬上限仍叠加，原磁盘格式不变。DB/节点生命周期须覆盖 domain，外部提供的运行时来源须线程安全。来源一致性、创建连接销毁、跨客户端、动态 L1 fold/rewrite、真实 MySQL DuckDbSession 双客户端控制及相邻验证见[证据](acceptance/storage_base_node_policy_checkpoint.json)；不据此宣称 TCP、分布式或 T3—T8 完成。

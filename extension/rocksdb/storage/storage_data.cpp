@@ -1,4 +1,5 @@
 #include "storage_domain_internal.hpp"
+#include "duckdb/rocksdb/column_page_codec.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -20,6 +21,175 @@ idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableD
 	return Add(overhead, column_count * 96, options.max_metadata_bytes);
 }
 
+class StorageBaseReader {
+public:
+	StorageBaseReader(const SnapshotCore &snapshot, TabletId tablet, const BaseEntry &entry,
+	                  vector<BaseColumnSpec> projection, BaseFileOptions options)
+	    : snapshot(snapshot), tablet(tablet), entry(entry), projection(std::move(projection)),
+	      options(std::move(options)) {
+		if (!entry.pending) {
+			file = make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
+			                                    entry.reference, entry.scope, this->projection, this->options);
+		} else {
+			Require(entry.scope.row_count > 0 && entry.scope.row_count <= UINT32_MAX, "Invalid pending Base row count");
+			for (const auto &column : this->projection) {
+				const auto &page = Page(column.column_id);
+				Require(page.bytes <= this->options.max_page_bytes, "Pending Base page exceeds byte limit");
+			}
+		}
+	}
+	void RetainDecodedPages(std::shared_ptr<const void> owner) {
+		if (file) {
+			file->RetainDecodedPages(std::move(owner));
+		} else {
+			retained = std::move(owner);
+		}
+	}
+	const BaseReadMetrics &Metrics() const {
+		return file ? file->Metrics() : metrics;
+	}
+	idx_t EncodedScopeBytes() const {
+		if (file) {
+			return file->EncodedScopeBytes();
+		}
+		idx_t bytes = EncodeBaseSource(entry).size();
+		for (const auto &column : projection) {
+			bytes = Add(bytes, Page(column.column_id).bytes, UINT64_MAX);
+			bytes = Add(bytes,
+			            PendingBaseKey(entry.Catalog(), entry.Table(), tablet, entry.scope.row_group_id, entry.Object(),
+			                           column.column_id)
+			                .size(),
+			            UINT64_MAX);
+		}
+		return bytes;
+	}
+	idx_t LogicalPageBytes(uint32_t column, idx_t first, idx_t count) const {
+		if (file) {
+			return file->LogicalPageBytes(column, first, count);
+		}
+		Require(first == entry.scope.first_row && count == entry.scope.row_count, "Invalid pending Base logical page");
+		return Page(column).bytes;
+	}
+	bool MatchesOriginalPage(uint32_t column, uint32_t ordinal, uint32_t page) const {
+		return file || (Page(column).column_ordinal == ordinal && Page(column).page_ordinal == page);
+	}
+	void ReadRange(idx_t first, idx_t count, DataChunk &output, optional_ptr<ScanReadMetrics> scan = nullptr) {
+		if (file) {
+			file->ReadRange(first, count, output, scan);
+			return;
+		}
+		Read(first, count, {}, output, scan);
+	}
+	void ReadSelected(std::span<const uint32_t> rows, DataChunk &output, optional_ptr<ScanReadMetrics> scan = nullptr) {
+		if (file) {
+			file->ReadSelected(rows, output, scan);
+			return;
+		}
+		Read(entry.scope.first_row, rows.size(), rows, output, scan);
+	}
+
+private:
+	const PendingBaseRef::Page &Page(uint32_t column) const {
+		for (const auto &page : entry.pending->pages) {
+			if (page.column_id == column) {
+				return page;
+			}
+		}
+		throw InvalidInputException("Pending Base projection has no page");
+	}
+	Vector Decode(const BaseColumnSpec &column, BaseReadMetrics &sample, optional_ptr<ScanReadMetrics> scan) {
+		const auto found = decoded.find(column.column_id);
+		if (found != decoded.end()) {
+			return Vector::Ref(found->second);
+		}
+		const auto &page = Page(column.column_id);
+		const auto key = PendingBaseKey(entry.Catalog(), entry.Table(), tablet, entry.scope.row_group_id,
+		                                entry.Object(), column.column_id);
+		rocksdb::PinnableSlice value;
+		if (scan) {
+			++scan->base_gets;
+		}
+		const auto status =
+		    snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(), key, &value);
+		Require(!status.IsNotFound(), "Committed pending Base page is missing");
+		CheckRead(status);
+		Require(value.size() == page.bytes, "Pending Base page length differs from its directory");
+		Reservation encoded(snapshot.domain->manager, value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
+		const auto view =
+		    ReadOriginalColumnPage(value.ToStringView(), uint32_t(entry.scope.row_group_id), page.column_ordinal,
+		                           page.page_ordinal, uint32_t(entry.scope.row_count), options.max_page_bytes);
+		Require(StorageLogicalType(view.physical_type) == column.type,
+		        "Pending Base type differs from physical schema");
+		Vector values(column.type, nullptr);
+		DecodeColumnPage(view, snapshot.domain->manager.GetBufferAllocator(), values, options.max_page_bytes);
+		sample.payload_bytes = Add(sample.payload_bytes, page.bytes, UINT64_MAX);
+		++sample.pages_decoded;
+		if (scan) {
+			scan->base_bytes += page.bytes;
+			++scan->base_pages_decoded;
+			scan->base_rows_decoded += entry.scope.row_count;
+		}
+		if (retained) {
+			decoded.emplace(column.column_id, Vector::Ref(values));
+		}
+		return values;
+	}
+	void Read(idx_t first, idx_t count, std::span<const uint32_t> selected, DataChunk &output,
+	          optional_ptr<ScanReadMetrics> scan) {
+		Require(count <= options.max_read_rows && first >= entry.scope.first_row,
+		        "Pending Base read exceeds row budget");
+		const auto end = Add(entry.scope.first_row, entry.scope.row_count, UINT64_MAX - 1);
+		if (selected.empty()) {
+			Require(first <= end && count <= end - first, "Pending Base read exceeds coverage");
+		} else {
+			for (auto row : selected) {
+				Require(row >= entry.scope.first_row && row < end, "Pending Base selected row exceeds coverage");
+			}
+		}
+		vector<LogicalType> types;
+		for (const auto &column : projection) {
+			types.push_back(column.type);
+		}
+		DataChunk staging;
+		staging.Initialize(snapshot.domain->manager.GetBufferAllocator(), types, MaxValue<idx_t>(count, 1));
+		auto sample = metrics;
+		for (idx_t column = 0; column < projection.size(); ++column) {
+			if (count == 0) {
+				FlatVector::SetSize(staging.data[column], 0);
+				continue;
+			}
+			auto values = Decode(projection[column], sample, scan);
+			if (selected.empty()) {
+				Vector slice(values, first - entry.scope.first_row, first - entry.scope.first_row + count);
+				staging.data[column].Append(slice, count);
+			} else {
+				FlatVector::SetSize(staging.data[column], count);
+				vector<ColumnScatterPosition> positions;
+				for (idx_t slot = 0; slot < selected.size(); ++slot) {
+					positions.push_back({selected[slot] - entry.scope.first_row, slot});
+				}
+				ScatterStorageColumn(values, positions, staging.data[column]);
+			}
+		}
+		if (types.empty()) {
+			staging.SetChildCardinality(count);
+		}
+		staging.CheckCardinality(count);
+		sample.rows_returned = Add(sample.rows_returned, count, UINT64_MAX);
+		output.Move(staging);
+		metrics = sample;
+	}
+	const SnapshotCore &snapshot;
+	TabletId tablet;
+	BaseEntry entry;
+	vector<BaseColumnSpec> projection;
+	BaseFileOptions options;
+	unique_ptr<BaseSegmentReader> file;
+	BaseReadMetrics metrics;
+	std::shared_ptr<const void> retained;
+	std::map<uint32_t, Vector> decoded;
+};
+
 struct ReadDataCache::State {
 	struct Delta {
 		string encoded;
@@ -39,7 +209,7 @@ struct ReadDataCache::State {
 	vector<uint32_t> columns;
 	bool targets = false;
 	std::optional<TabletMetadata> policy;
-	std::map<ObjectId, unique_ptr<BaseSegmentReader>> bases;
+	std::map<ObjectId, unique_ptr<StorageBaseReader>> bases;
 	std::map<string, unique_ptr<Delta>> deltas;
 };
 ReadDataCache::ReadDataCache(std::shared_ptr<const void> owner) : state(make_uniq<State>(std::move(owner))) {
@@ -180,7 +350,7 @@ void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefin
 	}
 }
 
-void CheckBasePageDirectory(const BaseSegmentReader &reader, const StorageRowGroupInfo &group,
+void CheckBasePageDirectory(const StorageBaseReader &reader, const StorageRowGroupInfo &group,
                             const StorageTableDefinition &schema, const BaseEntry &entry, uint32_t column,
                             std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {}) {
 	const auto first =
@@ -203,7 +373,8 @@ void CheckBasePageDirectory(const BaseSegmentReader &reader, const StorageRowGro
 	Require(physical != schema.columns.end(), "Unknown Base column in original page directory");
 	const auto page =
 	    migration::codec::FindGroupPage(group, uint32_t(physical - schema.columns.begin()), first->page_ordinal);
-	Require(page && reader.LogicalPageBytes(column, entry.scope.first_row, entry.scope.row_count) == page->page_bytes,
+	Require(page && reader.MatchesOriginalPage(column, page->column_id, page->page_ordinal) &&
+	            reader.LogicalPageBytes(column, entry.scope.first_row, entry.scope.row_count) == page->page_bytes,
 	        "Base page encoded length differs from its original directory");
 }
 
@@ -1107,23 +1278,19 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 			if (selection || page_admitted) {
 				base_options.max_read_rows = MaxValue<idx_t>(base_options.max_read_rows, cache ? count : slots);
 			}
-			unique_ptr<BaseSegmentReader> transient;
-			optional_ptr<BaseSegmentReader> source;
+			unique_ptr<StorageBaseReader> transient;
+			optional_ptr<StorageBaseReader> source;
 			bool validate = true;
 			if (cache) {
-				auto &cached = cache->bases[entry.reference.object_id];
+				auto &cached = cache->bases[entry.Object()];
 				validate = !cached;
 				if (!cached) {
-					cached = make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager,
-					                                      snapshot.domain->root, entry.reference, entry.scope,
-					                                      std::move(projection), base_options);
+					cached = make_uniq<StorageBaseReader>(snapshot, tablet, entry, std::move(projection), base_options);
 					cached->RetainDecodedPages(cache->owner);
 				}
 				source = cached.get();
 			} else {
-				transient =
-				    make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
-				                                 entry.reference, entry.scope, std::move(projection), base_options);
+				transient = make_uniq<StorageBaseReader>(snapshot, tablet, entry, std::move(projection), base_options);
 				source = transient.get();
 			}
 			auto &reader = *source;
@@ -1603,14 +1770,15 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	}
 	CheckBaseCoverage(original, table.definition, columns, 0, original.row_count, bases);
 	for (const auto &base : bases) {
-		input(base.reference.relative_locator.size());
-		bound(base.reference.relative_locator.size(), 32);
+		if (!base.pending) {
+			input(base.reference.relative_locator.size());
+			bound(base.reference.relative_locator.size(), 32);
+		}
 		vector<BaseColumnSpec> projection;
 		for (auto id : base.columns) {
 			projection.push_back({id, Column(table, id).type});
 		}
-		BaseSegmentReader reader(domain.fs, domain.manager, domain.root, base.reference, base.scope,
-		                         std::move(projection), domain.BaseOptions(policy.page_max_bytes));
+		StorageBaseReader reader(snapshot, tablet, base, std::move(projection), domain.BaseOptions(policy.page_max_bytes));
 		input(reader.EncodedScopeBytes());
 		for (auto id : base.columns) {
 			CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
@@ -1644,8 +1812,9 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	CompactionStats stats;
 	stats.input_bytes = input_bytes;
 	if (!deleted.cardinality() && std::find(touched.begin(), touched.end(), true) == touched.end() &&
-	    compact.mode == CompactionMode::kAutomatic)
+	    compact.mode == CompactionMode::kAutomatic) {
 		return stats;
+	}
 	transaction.compaction_options = compact;
 	transaction.TouchTablet(table_id, tablet);
 	transaction.Charge(Add(1024, original.pages.size() * sizeof(StoragePageEntry) * 6, transaction.Budget()));

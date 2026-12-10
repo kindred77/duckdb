@@ -48,6 +48,7 @@ uint8_t DomainScope(KeyDomain domain) {
 	case KeyDomain::DELETE:
 	case KeyDomain::MANIFEST:
 	case KeyDomain::ROW_GROUP_INDEX:
+	case KeyDomain::PENDING_BASE:
 		return 2;
 	}
 	throw std::invalid_argument("unknown storage key domain");

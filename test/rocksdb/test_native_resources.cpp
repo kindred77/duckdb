@@ -5,12 +5,173 @@
 #include "../../extension/rocksdb/storage/bitmap_merge.h"
 #include "../../extension/rocksdb/storage/bitmap_namespace.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include "../../extension/rocksdb/storage/prepared_batch.hpp"
 #include "duckdb/main/config.hpp"
 #include "rocksdb/advanced_cache.h"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::migration;
+
+TEST_CASE("Prepared atomic batches keep metadata and pending payload capacities separate",
+          "[rocks_pending_batch_budget]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	{
+		rocksdb::WriteBatch native;
+		const auto header = native.GetDataSize();
+		REQUIRE(native.Put("m", "v").ok());
+		const auto metadata_limit = native.GetDataSize();
+		const string payload(2048, 'x');
+		rocksdb::WriteBatch payload_oracle;
+		REQUIRE(payload_oracle.Put("p", payload).ok());
+		const auto payload_limit = payload_oracle.GetDataSize() - header;
+		Reservation buffer(manager, 0), metadata(manager, 0);
+		PreparedWriteBatch batch(buffer, metadata, 0, metadata_limit, payload_limit);
+		SECTION("metadata first") {
+			batch.PutRecord("m", "v");
+			batch.PutPayloadRecord("p", payload);
+		}
+		SECTION("payload first") {
+			batch.PutPayloadRecord("p", payload);
+			batch.PutRecord("m", "v");
+		}
+		REQUIRE(batch.GetDataSize() == metadata_limit + payload_limit);
+		REQUIRE(batch.Count() == 2);
+		const auto saved = batch.Data();
+		REQUIRE_THROWS(batch.PutRecord("n", "v"));
+		REQUIRE_THROWS(batch.MergeRecord("n", "v"));
+		REQUIRE_THROWS(batch.DeleteRecord("n"));
+		REQUIRE_THROWS(batch.DeleteRangeRecords({"a", "z"}));
+		REQUIRE_THROWS(batch.PutPayloadRecord("q", ""));
+		REQUIRE(batch.Data() == saved);
+		REQUIRE(batch.Count() == 2);
+		REQUIRE(batch.Metrics().reserved_bytes >= batch.Metrics().serialized_bytes);
+		batch.Freeze();
+		REQUIRE_THROWS(batch.PutPayloadRecord("q", ""));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Pending payload allowance cannot enlarge ordinary batches or borrow unused metadata capacity",
+          "[rocks_pending_batch_budget]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	Reservation buffer(manager, 0), metadata(manager, 0);
+	SECTION("ordinary records cannot borrow payload capacity") {
+		PreparedWriteBatch batch(buffer, metadata, 0, 128, 4096);
+		REQUIRE_THROWS(batch.PutRecord("m", string(256, 'x')));
+		REQUIRE(batch.Count() == 0);
+		batch.PutPayloadRecord("p", string(1024, 'x'));
+		batch.PutRecord("m", "v");
+		batch.Freeze();
+	}
+	SECTION("payload cannot borrow ordinary capacity") {
+		PreparedWriteBatch batch(buffer, metadata, 0, 4096, 128);
+		REQUIRE_THROWS(batch.PutPayloadRecord("p", string(256, 'x')));
+		REQUIRE(batch.Count() == 0);
+		batch.PutRecord("m", string(1024, 'x'));
+		batch.PutPayloadRecord("p", "v");
+		batch.Freeze();
+	}
+	SECTION("existing constructor has no payload allowance") {
+		PreparedWriteBatch batch(buffer, metadata, 0, 4096);
+		REQUIRE_THROWS(batch.PutPayloadRecord("p", "v"));
+		REQUIRE(batch.Count() == 0);
+		batch.PutRecord("m", "v");
+	}
+	SECTION("combined allowance overflow is rejected") {
+		REQUIRE_THROWS(PreparedWriteBatch(buffer, metadata, 0, UINT64_MAX, 1));
+	}
+}
+
+TEST_CASE("Mixed prepared batches retain native write admission publication and WAL durability",
+          "[rocks_pending_batch_budget]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	const auto root = TestCreatePath("pending-batch-wal");
+	const auto commit_key = TaggedKey(KeyDomain::CATALOG, 1, 'Q', 1);
+	const auto payload_key = TaggedKey(KeyDomain::CATALOG, 1, 'Q', 2);
+	const string payload(2048, 'x');
+	{
+		auto domain = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, backend);
+		auto before = make_shared_ptr<SnapshotCore>(domain);
+		Reservation buffer(manager, 0), metadata(manager, 128);
+		PreparedWriteBatch batch(buffer, metadata, 1, 128, 4096);
+		batch.PutRecord(commit_key, Number(0));
+		batch.AddStamp(false, 0, PublicationField::COMMIT);
+		batch.PutPayloadRecord(payload_key, payload);
+		batch.Freeze();
+		std::vector<NativeResources::WriteLease> held;
+		for (idx_t index = 0; index < 3; ++index) {
+			auto lease = native->TryAdmitWrite(0, 0);
+			REQUIRE(lease.ok());
+			held.emplace_back(std::move(lease.value()));
+		}
+		bool published = false;
+		auto publish = [&] {
+			published = true;
+			batch.PublishVersions({1, 1, 1, 7});
+		};
+		const auto attempts = domain->write_attempts;
+		REQUIRE_THROWS_MATCHES(domain->Write(batch, publish), std::exception,
+		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
+		REQUIRE_FALSE(published);
+		REQUIRE_FALSE(domain->recovery);
+		REQUIRE(domain->write_attempts == attempts);
+		REQUIRE_FALSE(domain->Get(ForegroundReadOptions(), commit_key));
+		REQUIRE_FALSE(domain->Get(ForegroundReadOptions(), payload_key));
+		held.clear();
+		REQUIRE(domain->Write(batch, publish).ok());
+		REQUIRE(published);
+		REQUIRE(domain->GetRequired(ForegroundReadOptions(), commit_key) == Number(7));
+		REQUIRE(domain->GetRequired(ForegroundReadOptions(), payload_key) == payload);
+		REQUIRE_FALSE(domain->Get(before->Reads(), commit_key));
+		REQUIRE_FALSE(domain->Get(before->Reads(), payload_key));
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	}
+	{
+		StorageOptions options;
+		options.read_only = true;
+		DomainCore reopened(fs, manager, root, 1, options, backend);
+		REQUIRE(reopened.GetRequired(ForegroundReadOptions(), commit_key) == Number(7));
+		REQUIRE(reopened.GetRequired(ForegroundReadOptions(), payload_key) == payload);
+	}
+}
+
+TEST_CASE("Pending prepared buffer growth obeys the host memory budget before native mutation",
+          "[rocks_pending_batch_budget]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	Reservation buffer(manager, 0), metadata(manager, 0);
+	PreparedWriteBatch batch(buffer, metadata, 0, 128, 4096);
+	const auto saved = batch.Data();
+	struct RestoreLimit {
+		BufferManager &manager;
+		idx_t limit;
+		~RestoreLimit() {
+			manager.SetMemoryLimit(limit);
+		}
+	} restore {manager, manager.GetMaxMemory()};
+	manager.SetMemoryLimit(manager.GetUsedMemory() + 128);
+	REQUIRE_THROWS_MATCHES(batch.PutPayloadRecord("p", string(2048, 'x')), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("reservation")));
+	REQUIRE(batch.Data() == saved);
+	REQUIRE(batch.Count() == 0);
+	manager.SetMemoryLimit(restore.limit);
+	batch.PutPayloadRecord("p", string(2048, 'x'));
+	batch.PutRecord("m", "v");
+	batch.Freeze();
+}
 
 TEST_CASE("External Base IO retains the original shared foreground byte limiter", "[rocks_native_base_io]") {
 	using namespace domain_detail;

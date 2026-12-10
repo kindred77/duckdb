@@ -68,7 +68,7 @@ inline void QueueDroppedTableFiles(const shared_ptr<DomainCore> &owner, idx_t ma
 			const auto take = MinValue<idx_t>(entries.size(), remaining);
 			for (idx_t index = 0; index < take; ++index) {
 				const auto &entry = entries[index];
-				Require(entry.reference.catalog_id == domain.catalog && entry.reference.table_id == table &&
+				Require(entry.Catalog() == domain.catalog && entry.Table() == table &&
 				            entry.scope.row_group_id == row_group && entry.commit_version < version,
 				        "Dropped Base identity or version mismatch");
 				references.Remove(entry, coordinate.tablet_id, version);
