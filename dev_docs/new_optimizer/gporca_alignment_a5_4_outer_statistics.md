@@ -10,10 +10,11 @@
 | current/baseline 输出统计 | CostContext 分别传递两组外部输入与选定孩子；派生完整快照对，请求键继续拥有输入身份。 |
 | Filter 外部条件 | [后续切片](gporca_alignment_a5_4_filter_statistics.md)已接入本地/参数两阶段原生统计、NULL/null-safe 及成对派生；相邻 222 项通过。 |
 | INNER Join 外部条件 | [后续切片](gporca_alignment_a5_4_join_statistics.md)已接入本地 Join/CrossProduct → 外部参数条件的原生派生；隐藏谓词列、原始输出槽位及成对统计已验证。 |
+| Aggregate 外部统计 | [后续切片](gporca_alignment_a5_4_outer_aggregate_statistics.md)已验证原生分组/grouping sets、空输入与 first 参数域及 CostContext 统计对；不扩展相关 SQL 准入。 |
 | 其他含外部引用节点/Join 语义 | 尚未接通的原生服务继续明确拒绝；不能用 canonical group 统计替代必要输入。 |
-| 相关固定物理执行 | [CTE 后续切片](gporca_alignment_a5_4_cte_execution.md)已验证默认去相关化形态的固定构造、完整结果与重复执行；CTE 图的 Memo/搜索接纳仍待接入，不宣称 CBO 主入口已支持整类相关 SQL。 |
-| CTE producer/consumer 回推与重优化 | 固定原生构造及[选定人口统计](gporca_alignment_a5_4_cte_statistics.md)已接通；要求回推、重优化和完整搜索等待仍待实现，统计服务不代替流程。 |
-| rescan/replay/物化 | 待接通实际原生构造、成本和内存 owner；现有能力拒绝保留。 |
+| 相关固定物理执行 | [CTE 后续切片](gporca_alignment_a5_4_cte_execution.md)已验证默认去相关化形态的固定构造、完整结果与重复执行；[非递归 CTE 主入口](gporca_alignment_a5_4_cte_client.md)已接通其支持子集，不宣称覆盖整类相关 SQL。 |
+| CTE producer/consumer 回推与重优化 | 固定原生构造及[选定人口统计](gporca_alignment_a5_4_cte_statistics.md)已接通；[要求回推、重优化和依赖等待/恢复](gporca_alignment_a5_4_cte_reoptimization.md)已有实际 Job 验证；其余能力边界以最新 Task 6 为准。 |
+| rescan/replay/物化 | CTE 内部物化的构造、条件成本与 owner 已有切片证据；通用重扫/replay 仍待原生能力审计，现有请求拒绝保留。 |
 | 分布式、mark/restore | 没有对应原生执行能力时继续明确拒绝。 |
 
 ## 实现合同

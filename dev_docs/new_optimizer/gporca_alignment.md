@@ -125,6 +125,7 @@ outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部�
 [条件物化与准入](gporca_alignment_a5_4_cte_admission.md)已区分必需峰值与条件估计，修复流式路径的硬额度误拒绝，保留运行时准入与严格已知请求拒绝；
 [运行时资源与模式切换](gporca_alignment_a5_4_cte_runtime_memory.md)已验证真实 OOM 后同图恢复及随预算重选模式，修复切回流式时旧物化集合残留。[非递归 CTE 客户端入口](gporca_alignment_a5_4_cte_client.md)已接通，验证共享/嵌套求值次数、参数及目录重绑定，非法作用域/布局与递归继续拒绝；该入口切片完整 CBO 589/589 通过。[独立 consumer 属性](gporca_alignment_a5_4_cte_independent_properties.md)已验证兼容排序直接继承、不兼容排序独立 Sort、native batch 声明及 rescan/replay/mark_restore 明确拒绝；修复 CTE scan 派生覆盖 Sort 交付属性的问题，定向 2 项及相邻 148 项通过。[未知源基数](gporca_alignment_a5_4_cte_unknown_statistics.md)已验证三模式 × 两预算 × 两线程的统计未知标记、严格已知内存拒绝及 48 次实际执行/最终释放，CTE 联动 37 项通过。其余完整属性组合、重扫物化 owner、其他未知列域及相关形态，以及阻塞/并发关闭等其余生命周期范围仍未完成；原生自适应模式的精确定价与性能校准继续归 A6。
 [固定图空人口](gporca_alignment_a5_4_cte_empty_population.md)已补空→2051 行→再空的重复执行：24 图共 144 次固定根和 24 次正常客户端查询，验证三模式、已知/未知统计、两预算/线程、完整结果与最终 owner 释放；定向 1 项及既有 CTE 联动 37 项通过、0 跳过，无生产修改。该边界不关闭 Task 6，也不重新开启已验收的 A5.5。 合并通用 profiler 布局更新后，86 个目标重新构建并完成[613/613 集成验证](gporca_alignment_a5_4_cte_empty_integration.md)，0 跳过。
+[Aggregate 外部统计](gporca_alignment_a5_4_outer_aggregate_statistics.md)已接入原生分组、grouping sets 与无分组 first 的选定孩子派生，验证深度 1/2、NULL/空输入及独立 current/baseline；两项测试含 40 个组合，定向和相邻统计/定价门共 163 项通过、0 跳过（计数重叠）。这是统计服务与 CostContext 合同，不新增相关 SQL 准入或物理执行证明；非 INNER 外部 Join、原生重扫/物化与其余 Task 6 边界仍开放。
 参考 `CStatsContext` 的统计对传播，以及 `FScheduleCTEOptimization` 与 `PrppCTEProducer` 的要求映射、重优化及等待流程。
 
 - [ ] 接入实际相关输入的 current/baseline 原生派生服务，验证深度、绑定、参数和发生身份，不以 canonical group 统计代替必要输入。

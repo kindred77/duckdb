@@ -1,0 +1,129 @@
+{
+  "slice": "A5.4 native scoped Aggregate statistics and CostContext pairs",
+  "base_commit": "f7a8bf6b285f64cf4d705ee0f3ba229c41a70dd9",
+  "red": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_aggregate]"
+    ],
+    "before_cpu_c": 28.0,
+    "thermal_abort": false,
+    "returncode": 1,
+    "after_cpu_c": 29.0,
+    "log_sha256": "d535d4e177a44585695ee996ca3b90f631ba933be74f4f93422d5509e894fccd"
+  },
+  "red_failed_tests": 2,
+  "red_failed_checks": 112,
+  "red_reason": "NativeStatisticsProvider rejects AGGREGATE outer references before native derivation. Initial private-field fixture compilation error was corrected before functional RED.",
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 30.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 43.0,
+    "log_sha256": "0c5c94d7774521f974c8a4bb84c162277ebe0ef921dda5e7fb56e9a8d88c56e7"
+  },
+  "targeted": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_outer_aggregate]"
+    ],
+    "before_cpu_c": 57.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 42.0,
+    "log_sha256": "96473bd10576e3d74f103171a4672ad30d6db59f51716bc5d1e31fc2d827a43a"
+  },
+  "targeted_passed": 2,
+  "controls": {
+    "grouped": 32,
+    "ungrouped_first": 8,
+    "depths": [
+      1,
+      2
+    ],
+    "null_parameter": [
+      false,
+      true
+    ],
+    "empty_input": [
+      false,
+      true
+    ],
+    "grouped_extra_axes": [
+      "local group sharing original binding",
+      "grouping sets plus empty set"
+    ],
+    "optional_budget": 0,
+    "current_child_rows": 6,
+    "baseline_child_rows": 12,
+    "current_child_ndv": 2,
+    "baseline_child_ndv": 4,
+    "outer_rows": 100,
+    "outer_total_domain": 50,
+    "current_outer_ndv": [
+      7,
+      0
+    ],
+    "baseline_outer_ndv": 20
+  },
+  "regression": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_statistics],[cbo_complete_statistics],[cbo_plan_statistics],[cbo_cost_statistics],[cbo_child_statistics],[cbo_input_contexts],[cbo_aggregate],[relation_statistics]"
+    ],
+    "before_cpu_c": 46.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 40.0,
+    "log_sha256": "c62341fe8b42090c7fb6eb85fc49e9f6317a2f02c085ad7cae8301bf0678a700"
+  },
+  "regression_passed": 163,
+  "regression_skipped": 0,
+  "regression_seconds": 17,
+  "counts_overlap": true,
+  "source_runtime_reference_stable": true,
+  "identity_counts": {
+    "source": 160,
+    "runtime": 7,
+    "reference": 22
+  },
+  "original_work_files_preserved": 43,
+  "format_check": "Scoped scripts/format.py --check passed; git diff --check passed.",
+  "implementation": "Admit one-child Aggregate in existing scoped binding; use native ExtractAggregationStats before generic bound_outer dispatch and remove the old duplicate branch. Clear stat-only placeholder children as in prior uncorrelated path.",
+  "scope": "Native service and actual CostContext pair derivation; not additional physical execution, correlated SQL admission, ranking or performance proof.",
+  "remaining": [
+    "Non-INNER outer Join statistics and other necessary correlated shapes",
+    "Native rescan/materialization ownership and remaining Task6 lifecycle/property boundaries",
+    "Task8 all-family/rule/entry migration",
+    "Task9-10 full A6 gates/calibration/review"
+  ],
+  "reference_note": "CLogicalGbAgg::PstatsDerive consumes selected child statistics but does not use its outer-statistics argument. Native estimator remains DuckDB; reference separately frozen."
+}

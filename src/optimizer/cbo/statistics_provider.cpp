@@ -746,7 +746,8 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	if (correlated.empty()) {
 		return false;
 	}
-	if ((node.type != LogicalOperatorType::LOGICAL_PROJECTION && node.type != LogicalOperatorType::LOGICAL_FILTER) ||
+	if ((node.type != LogicalOperatorType::LOGICAL_PROJECTION && node.type != LogicalOperatorType::LOGICAL_FILTER &&
+	     node.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) ||
 	    children.size() != 1) {
 		throw NotImplementedException("No native outer statistics service for %s", node.GetName());
 	}
@@ -967,6 +968,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		relation = RelationStatisticsHelper::ExtractGetStats(get, context, known_rows ? result.rows.GetIndex() : 1,
 		                                                     partition_rows);
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
+	} else if (node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		// Structural refinements need real children. Derive from supplied column domains only.
+		node->children.clear();
+		relation =
+		    RelationStatisticsHelper::ExtractAggregationStats(node->Cast<LogicalAggregate>(), child_stats[0], context);
 	} else if (bound_outer && (node->type == LogicalOperatorType::LOGICAL_FILTER || !scoped_join.expressions.empty())) {
 		vector<optional_ptr<const BaseStatistics>> metadata;
 		for (auto &column : children[0].columns) {
@@ -982,11 +988,6 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	} else if (node->type == LogicalOperatorType::LOGICAL_FILTER && partition_rows.IsValid()) {
 		relation =
 		    RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], partition_rows);
-	} else if (node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		// Structural refinements need real children. Derive from supplied column domains only.
-		node->children.clear();
-		relation =
-		    RelationStatisticsHelper::ExtractAggregationStats(node->Cast<LogicalAggregate>(), child_stats[0], context);
 	} else if (node->type == LogicalOperatorType::LOGICAL_UNION || node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	           node->type == LogicalOperatorType::LOGICAL_INTERSECT) {
 		relation = RelationStatisticsHelper::ExtractSetOperationStats(node->Cast<LogicalSetOperation>(), child_stats,
