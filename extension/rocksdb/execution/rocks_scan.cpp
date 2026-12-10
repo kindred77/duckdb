@@ -2,6 +2,7 @@
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -30,6 +31,115 @@ struct RocksScanBind final : public FunctionData {
 	shared_ptr<RocksTableEntry> entry;
 };
 
+void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) noexcept {
+	target.groups_considered += source.groups_considered;
+	target.pages_considered += source.pages_considered;
+	target.candidate_rows += source.candidate_rows;
+	target.visible_rows += source.visible_rows;
+	target.predicate_rows += source.predicate_rows;
+	target.predicate_evaluations += source.predicate_evaluations;
+	target.predicate_null_checks += source.predicate_null_checks;
+	target.matched_rows += source.matched_rows;
+	target.returned_rows += source.returned_rows;
+	target.output_batches += source.output_batches;
+	target.base_gets += source.base_gets;
+	target.base_bytes += source.base_bytes;
+	target.delta_gets += source.delta_gets;
+	target.delta_bytes += source.delta_bytes;
+	target.base_pages_decoded += source.base_pages_decoded;
+	target.base_rows_decoded += source.base_rows_decoded;
+	target.delta_pages_decoded += source.delta_pages_decoded;
+	target.delta_rows_decoded += source.delta_rows_decoded;
+	target.group_synopsis_checks += source.group_synopsis_checks;
+	target.page_synopsis_checks += source.page_synopsis_checks;
+	target.synopsis_gets += source.synopsis_gets;
+	target.synopsis_bytes += source.synopsis_bytes;
+	target.synopsis_decodes += source.synopsis_decodes;
+	target.groups_skipped += source.groups_skipped;
+	target.pages_skipped += source.pages_skipped;
+	target.rows_pruned += source.rows_pruned;
+	target.candidate_rows_after_pruning += source.candidate_rows_after_pruning;
+	if (source.stages) {
+		if (!target.stages) {
+			target.stages.emplace();
+		}
+		target.stages->early.base_gets += source.stages->early.base_gets;
+		target.stages->early.base_bytes += source.stages->early.base_bytes;
+		target.stages->early.delta_gets += source.stages->early.delta_gets;
+		target.stages->early.delta_bytes += source.stages->early.delta_bytes;
+		target.stages->early.base_pages_decoded += source.stages->early.base_pages_decoded;
+		target.stages->early.base_rows_decoded += source.stages->early.base_rows_decoded;
+		target.stages->early.delta_pages_decoded += source.stages->early.delta_pages_decoded;
+		target.stages->early.delta_rows_decoded += source.stages->early.delta_rows_decoded;
+		target.stages->late.base_gets += source.stages->late.base_gets;
+		target.stages->late.base_bytes += source.stages->late.base_bytes;
+		target.stages->late.delta_gets += source.stages->late.delta_gets;
+		target.stages->late.delta_bytes += source.stages->late.delta_bytes;
+		target.stages->late.base_pages_decoded += source.stages->late.base_pages_decoded;
+		target.stages->late.base_rows_decoded += source.stages->late.base_rows_decoded;
+		target.stages->late.delta_pages_decoded += source.stages->late.delta_pages_decoded;
+		target.stages->late.delta_rows_decoded += source.stages->late.delta_rows_decoded;
+		target.stages->candidate_batches += source.stages->candidate_batches;
+		target.stages->candidate_rows += source.stages->candidate_rows;
+		target.stages->selected_batches += source.stages->selected_batches;
+		target.stages->empty_selections += source.stages->empty_selections;
+	}
+}
+
+OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) {
+	OperatorMetrics::CounterSnapshot counters;
+	counters["rocks_scan.total.base_gets"] = metrics.base_gets;
+	counters["rocks_scan.total.base_bytes"] = metrics.base_bytes;
+	counters["rocks_scan.total.delta_gets"] = metrics.delta_gets;
+	counters["rocks_scan.total.delta_bytes"] = metrics.delta_bytes;
+	counters["rocks_scan.total.base_pages_decoded"] = metrics.base_pages_decoded;
+	counters["rocks_scan.total.base_rows_decoded"] = metrics.base_rows_decoded;
+	counters["rocks_scan.total.delta_pages_decoded"] = metrics.delta_pages_decoded;
+	counters["rocks_scan.total.delta_rows_decoded"] = metrics.delta_rows_decoded;
+	counters["rocks_scan.total.groups_considered"] = metrics.groups_considered;
+	counters["rocks_scan.total.pages_considered"] = metrics.pages_considered;
+	counters["rocks_scan.total.candidate_rows"] = metrics.candidate_rows;
+	counters["rocks_scan.total.visible_rows"] = metrics.visible_rows;
+	counters["rocks_scan.total.predicate_rows"] = metrics.predicate_rows;
+	counters["rocks_scan.total.predicate_evaluations"] = metrics.predicate_evaluations;
+	counters["rocks_scan.total.predicate_null_checks"] = metrics.predicate_null_checks;
+	counters["rocks_scan.total.matched_rows"] = metrics.matched_rows;
+	counters["rocks_scan.total.returned_rows"] = metrics.returned_rows;
+	counters["rocks_scan.total.output_batches"] = metrics.output_batches;
+	counters["rocks_scan.total.group_synopsis_checks"] = metrics.group_synopsis_checks;
+	counters["rocks_scan.total.page_synopsis_checks"] = metrics.page_synopsis_checks;
+	counters["rocks_scan.total.synopsis_gets"] = metrics.synopsis_gets;
+	counters["rocks_scan.total.synopsis_bytes"] = metrics.synopsis_bytes;
+	counters["rocks_scan.total.synopsis_decodes"] = metrics.synopsis_decodes;
+	counters["rocks_scan.total.groups_skipped"] = metrics.groups_skipped;
+	counters["rocks_scan.total.pages_skipped"] = metrics.pages_skipped;
+	counters["rocks_scan.total.rows_pruned"] = metrics.rows_pruned;
+	counters["rocks_scan.total.candidate_rows_after_pruning"] = metrics.candidate_rows_after_pruning;
+	if (metrics.stages) {
+		counters["rocks_scan.early.base_gets"] = metrics.stages->early.base_gets;
+		counters["rocks_scan.early.base_bytes"] = metrics.stages->early.base_bytes;
+		counters["rocks_scan.early.delta_gets"] = metrics.stages->early.delta_gets;
+		counters["rocks_scan.early.delta_bytes"] = metrics.stages->early.delta_bytes;
+		counters["rocks_scan.early.base_pages_decoded"] = metrics.stages->early.base_pages_decoded;
+		counters["rocks_scan.early.base_rows_decoded"] = metrics.stages->early.base_rows_decoded;
+		counters["rocks_scan.early.delta_pages_decoded"] = metrics.stages->early.delta_pages_decoded;
+		counters["rocks_scan.early.delta_rows_decoded"] = metrics.stages->early.delta_rows_decoded;
+		counters["rocks_scan.late.base_gets"] = metrics.stages->late.base_gets;
+		counters["rocks_scan.late.base_bytes"] = metrics.stages->late.base_bytes;
+		counters["rocks_scan.late.delta_gets"] = metrics.stages->late.delta_gets;
+		counters["rocks_scan.late.delta_bytes"] = metrics.stages->late.delta_bytes;
+		counters["rocks_scan.late.base_pages_decoded"] = metrics.stages->late.base_pages_decoded;
+		counters["rocks_scan.late.base_rows_decoded"] = metrics.stages->late.base_rows_decoded;
+		counters["rocks_scan.late.delta_pages_decoded"] = metrics.stages->late.delta_pages_decoded;
+		counters["rocks_scan.late.delta_rows_decoded"] = metrics.stages->late.delta_rows_decoded;
+		counters["rocks_scan.stage.candidate_batches"] = metrics.stages->candidate_batches;
+		counters["rocks_scan.stage.candidate_rows"] = metrics.stages->candidate_rows;
+		counters["rocks_scan.stage.selected_batches"] = metrics.stages->selected_batches;
+		counters["rocks_scan.stage.empty_selections"] = metrics.stages->empty_selections;
+	}
+	return counters;
+}
+
 struct RocksScanState final : public GlobalTableFunctionState {
 	struct ProjectionColumn {
 		column_t column_id;
@@ -50,6 +160,19 @@ struct RocksScanState final : public GlobalTableFunctionState {
 	bool include_targets = false;
 	idx_t tablet = 0;
 	idx_t batch_rows = 0;
+	bool profiled = false, failed = false;
+	std::optional<ScanReadMetrics> completed_metrics;
+	idx_t metrics_source = 0;
+	uint64_t native_filter_input_rows = 0, native_selected_rows = 0, native_output_rows = 0;
+	void CloseCursor() noexcept {
+		if (cursor && cursor->metrics()) {
+			if (!completed_metrics) {
+				completed_metrics.emplace();
+			}
+			AccumulateMetrics(*completed_metrics, *cursor->metrics());
+		}
+		cursor.reset();
+	}
 };
 
 bool AppendStoragePredicates(const Expression &expression, const RocksScanState &scan,
@@ -146,6 +269,7 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	auto &catalog = bind.entry->Owner();
 	auto storage = catalog.TransactionFor(context).ReadView(context);
 	auto state = make_uniq<RocksScanState>(storage);
+	state->profiled = QueryProfiler::Get(context).IsEnabled();
 	state->tablets = storage->Table(bind.entry->oid).definition.tablets;
 	for (const auto &column : input.column_indexes) {
 		if (column.HasChildren()) {
@@ -215,7 +339,7 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	return std::move(state);
 }
 
-void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	const auto &bind = input.bind_data->Cast<RocksScanBind>();
 	auto &state = input.global_state->Cast<RocksScanState>();
 	if (output.ColumnCount() != state.output_projection.size()) {
@@ -226,6 +350,7 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 		const auto tablet = state.tablets[state.tablet];
 		if (!state.cursor) {
 			ScanReadPlan plan;
+			plan.collect_metrics = state.profiled;
 			plan.project_all_when_empty = false;
 			plan.output_columns = state.columns;
 			plan.predicates = state.predicates;
@@ -236,7 +361,7 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 		auto next = state.cursor->Next();
 		if (!next) {
 			++state.tablet;
-			state.cursor.reset();
+			state.CloseCursor();
 			continue;
 		}
 		auto batch = std::move(*next);
@@ -267,6 +392,9 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			batch.Pin(scanned.data[index]);
 		}
 		scanned.SetChildCardinality(batch.data.size());
+		if (state.profiled && !state.filters.empty()) {
+			state.native_filter_input_rows += scanned.size();
+		}
 		idx_t remaining = scanned.size();
 		SelectionVector selection;
 		selection.Initialize(nullptr);
@@ -276,6 +404,9 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			}
 			ColumnSegment::FilterSelection(selection, scanned.data[filter.first], *filter.second, scanned.size(),
 			                               remaining);
+		}
+		if (state.profiled) {
+			state.native_selected_rows += remaining;
 		}
 		if (remaining == 0) {
 			continue;
@@ -287,9 +418,52 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 			output.data[column].Reference(scanned.data[state.output_projection[column]]);
 		}
 		output.SetChildCardinality(scanned.size());
+		if (state.profiled) {
+			state.native_output_rows += output.size();
+		}
 		return;
 	}
+	output.Reset();
 	output.SetChildCardinality(0);
+}
+void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	auto &state = input.global_state->Cast<RocksScanState>();
+	if (state.failed) {
+		throw InvalidInputException("Rocks scan cannot resume after failure");
+	}
+	try {
+		ScanInternal(context, input, output);
+	} catch (...) {
+		state.failed = true;
+		state.CloseCursor();
+		throw;
+	}
+}
+
+void GetMetrics(TableFunctionGetMetricsInput &input) {
+	if (!input.global_state) {
+		return;
+	}
+	auto &state = input.global_state->Cast<RocksScanState>();
+	if (!state.completed_metrics && (!state.cursor || !state.cursor->metrics())) {
+		return;
+	}
+	auto metrics = state.completed_metrics.value_or(ScanReadMetrics {});
+	if (state.cursor && state.cursor->metrics()) {
+		AccumulateMetrics(metrics, *state.cursor->metrics());
+	}
+	auto counters = CursorCounters(metrics);
+	counters["rocks_scan.native.scan_rows_copied"] = 0;
+	counters["rocks_scan.native.filter_input_rows"] = state.native_filter_input_rows;
+	counters["rocks_scan.native.selected_rows"] = state.native_selected_rows;
+	counters["rocks_scan.native.output_rows"] = state.native_output_rows;
+	auto info = input.operator_metrics.GetExtraInfo();
+	info["rocks_scan.read_mode"] = "full";
+	input.operator_metrics.SetExtraInfo(std::move(info));
+	if (!state.metrics_source) {
+		state.metrics_source = OperatorMetrics::CreateCounterSource();
+	}
+	input.operator_metrics.SetCounterSnapshot(state.metrics_source, counters);
 }
 } // namespace
 
@@ -301,6 +475,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &, unique_ptr<Funct
 	function.get_table_entry = [](optional_ptr<const FunctionData> data) -> optional_ptr<TableCatalogEntry> {
 		return data->Cast<RocksScanBind>().entry.get();
 	};
+	function.get_metrics = GetMetrics;
 	function.filter_pushdown = true;
 	function.filter_prune = true;
 	return function;

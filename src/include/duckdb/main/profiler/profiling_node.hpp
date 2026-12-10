@@ -21,6 +21,10 @@ class GlobalSourceState;
 class LocalSourceState;
 
 struct OperatorMetrics {
+	using CounterSnapshot = InsertionOrderPreservingMap<uint64_t>;
+	DUCKDB_API static idx_t CreateCounterSource();
+	// Same-source maxima and distinct-source sums make repeated flushes idempotent.
+	DUCKDB_API void SetCounterSnapshot(idx_t source, const CounterSnapshot &snapshot);
 	explicit OperatorMetrics() {
 		ResetMetrics();
 	}
@@ -54,12 +58,15 @@ struct OperatorMetrics {
 		bytes_scanned_reported = false;
 		operator_type = PhysicalOperatorType::INVALID;
 		extra_info.clear();
+		counter_snapshots.clear();
+		counter_totals.clear();
 	}
 	void AddExtraInfo(string key, string value) {
 		extra_info.insert(make_pair(std::move(key), std::move(value)));
 	}
 	void SetExtraInfo(InsertionOrderPreservingMap<string> info) {
 		extra_info = std::move(info);
+		RefreshCounterInfo();
 	}
 	const InsertionOrderPreservingMap<string> &GetExtraInfo() const {
 		return extra_info;
@@ -70,6 +77,9 @@ struct OperatorMetrics {
 
 private:
 	InsertionOrderPreservingMap<string> extra_info;
+	unordered_map<idx_t, CounterSnapshot> counter_snapshots;
+	CounterSnapshot counter_totals;
+	DUCKDB_API void RefreshCounterInfo();
 	void MergeInternal(const OperatorMetrics &other);
 };
 

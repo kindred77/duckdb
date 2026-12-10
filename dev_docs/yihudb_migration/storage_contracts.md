@@ -12,7 +12,9 @@ Delta值恢复原格式6：32字节LE头（magic 0x59484433、format、group、s
 
 原InspectColumnDeltaEnvelope恢复为借用式元数据观察：验证身份、32字节头、非零位置/值长度、完整封装长度及chunk覆盖域，不解码位置集或值。完整DecodeDeltaRecord共用封装检查并继续验证page_max_bytes、64字节列页下限、位置及值；观察成功不能证明单元格有效或授权剪枝。此入口是原有界统计/布局采集的前置，原有界GetStats已接入，见下述统计合同；规划消费者继续迁移。
 
-原有界GetStats恢复独立元数据观察：max_groups/input/workspace及after/through按原整组续传，超限组不贡献计数、布局或continuation。row_count/page_count是物理槽与page-set；可见槽由可选delete bitmap合并采集，不能冒充谓词匹配、NDV或SQL count(*)。Base布局是原逻辑页字节/物理schema序号，Delta布局是已存chunk的完整覆盖域与编码长度，空布局不表示零缺失键探测；synopsis未知/dirty没有已知值范围。所有布局共享不可变已准入owner，字符串保留容量计入同一租约。使用真实tablet publication_revision；synopsis snapshot_sequence仅为本地副本token。input_bytes计已接受Native key/value（含命名空间前缀），不是物理IO上限。枚举不读Base数据，也不填充SnapshotCore长期group/manifest缓存；私有overlay、fold/retired组与同一读取视图一致。SQL profiler及原CBO模式/计划成本消费者继续迁移。
+原有界GetStats恢复独立元数据观察：max_groups/input/workspace及after/through按原整组续传，超限组不贡献计数、布局或continuation。row_count/page_count是物理槽与page-set；可见槽由可选delete bitmap合并采集，不能冒充谓词匹配、NDV或SQL count(*)。Base布局是原逻辑页字节/物理schema序号，Delta布局是已存chunk的完整覆盖域与编码长度，空布局不表示零缺失键探测；synopsis未知/dirty没有已知值范围。所有布局共享不可变已准入owner，字符串保留容量计入同一租约。使用真实tablet publication_revision；synopsis snapshot_sequence仅为本地副本token。input_bytes计已接受Native key/value（含命名空间前缀），不是物理IO上限。枚举不读Base数据，也不填充SnapshotCore长期group/manifest缓存；私有overlay、fold/retired组与同一读取视图一致。Full SQL profiler已有消费入口；原CBO模式/计划成本及early-late SQL消费者继续迁移。
+
+Full SQL profiler沿用原rocks_scan.total.*、native.*和read_mode名称，使用原OperatorMetrics累计CounterSnapshot：同来源取max、不同来源求和，重复/乱序/部分刷新不重复累加，溢出先验后才改数值，普通extra_info覆盖不丢累计计数。profile关闭时不输出未测零值；开启后保留活动cursor及已完成tablet的真实累计工作，EOF/失败关闭cursor但保留纯值，失败不恢复。EOF先Reset输出再置0行，消费者已保留的向量由各自owner继续保护。当前Native Full引用向量，无旧中立批次到Native的复制，scan_rows_copied如实为0；native filter_input/selected/output是Native阶段实际行数，不能替代storage返回/查询结果或设备IO。early-late SQL指标随原捕获扫描模式/CBO消费者继续迁移。
 
 物理schema恢复第0列为PK的原约束；直接存储Create/Encode/Decode拒绝非规范顺序。SQL catalog在约束解析完后稳定移动PK到首项，其他列相对顺序不变，逻辑column ID及DuckDB CreateTableInfo保持SQL顺序；Base与Delta使用同一映射。Delta键禁止物理列0，读和维护跳过PK Delta探测。中间/末尾SQL PK、PK更改、普通更新、冲突更新、CBO及重开均有真实消费者证据；原维护列折叠/行重写及目录重算的当前切片见下段；完整调度及tablet head恢复仍待完成。
 

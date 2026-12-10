@@ -1,4 +1,5 @@
 #include "storage_test_helpers.hpp"
+#include "duckdb/main/profiler/profiling_node.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 
@@ -306,4 +307,54 @@ TEST_CASE("Scan metrics separate directory visibility AND work and zero-column o
 	REQUIRE(zero->metrics()->predicate_rows == 0);
 	REQUIRE(zero->metrics()->matched_rows == 3);
 	REQUIRE(zero->metrics()->returned_rows == 3);
+}
+
+namespace {
+void CheckOriginalCounterSnapshots() {
+	using Metrics = OperatorMetrics;
+	Metrics counters;
+	const auto first = Metrics::CreateCounterSource(), second = Metrics::CreateCounterSource();
+	REQUIRE(first != second);
+	REQUIRE(first != 0);
+	typename Metrics::CounterSnapshot values;
+	values["work"] = 5;
+	counters.SetCounterSnapshot(first, values);
+	counters.SetCounterSnapshot(first, values);
+	values["work"] = 3;
+	counters.SetCounterSnapshot(first, values);
+	REQUIRE(counters.GetExtraInfo().at("work") == "5");
+	values["work"] = 7;
+	counters.SetCounterSnapshot(second, values);
+	REQUIRE(counters.GetExtraInfo().at("work") == "12");
+	values["work"] = 9;
+	counters.SetCounterSnapshot(first, values);
+	REQUIRE(counters.GetExtraInfo().at("work") == "16");
+	Metrics::CounterSnapshot partial;
+	partial["other"] = 2;
+	counters.SetCounterSnapshot(first, partial);
+	REQUIRE(counters.GetExtraInfo().at("work") == "16");
+	REQUIRE(counters.GetExtraInfo().at("other") == "2");
+	InsertionOrderPreservingMap<string> info;
+	info["source"] = "test";
+	counters.SetExtraInfo(std::move(info));
+	REQUIRE(counters.GetExtraInfo().at("work") == "16");
+	REQUIRE(counters.GetExtraInfo().at("source") == "test");
+	REQUIRE_THROWS(counters.SetCounterSnapshot(0, values));
+	counters.ResetMetrics();
+	REQUIRE(counters.GetExtraInfo().empty());
+	counters.SetCounterSnapshot(first, typename Metrics::CounterSnapshot {});
+	REQUIRE(counters.GetExtraInfo().empty());
+	values["work"] = UINT64_MAX;
+	counters.SetCounterSnapshot(first, values);
+	Metrics::CounterSnapshot overflow;
+	overflow["new"] = 1;
+	overflow["work"] = 1;
+	REQUIRE_THROWS(counters.SetCounterSnapshot(second, overflow));
+	REQUIRE(counters.GetExtraInfo().at("work") == "18446744073709551615");
+	REQUIRE(counters.GetExtraInfo().find("new") == counters.GetExtraInfo().end());
+}
+} // namespace
+TEST_CASE("Original profiler counter snapshots do not duplicate repeated or stale observations",
+          "[rocks_profile_counter_snapshots]") {
+	CheckOriginalCounterSnapshots();
 }

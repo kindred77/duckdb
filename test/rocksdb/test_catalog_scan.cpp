@@ -3,7 +3,9 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
@@ -1192,6 +1194,199 @@ TEST_CASE("Rocks Full compiles complete original predicates before slicing SQL b
 	REQUIRE(output.size() == 0);
 	state.reset();
 	bind.reset();
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+}
+
+namespace {
+InsertionOrderPreservingMap<string> RocksProfile(Connection &connection) {
+	InsertionOrderPreservingMap<string> result;
+	for (const auto &node : QueryProfiler::Get(*connection.context).GetTreeMap()) {
+		const auto &info = node.second.get().GetOperatorMetrics().GetExtraInfo();
+		if (info.find("rocks_scan.read_mode") != info.end()) {
+			REQUIRE(result.empty());
+			result = info;
+		}
+	}
+	return result;
+}
+uint64_t RocksCounter(const InsertionOrderPreservingMap<string> &info, const string &name) {
+	const auto value = info.find(name);
+	INFO(name);
+	REQUIRE(value != info.end());
+	return std::stoull(value->second);
+}
+} // namespace
+TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF", "[rocks_scan_profile_sql]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-scan-profile")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,i*10 FROM range(6000) t(i)");
+	Execute(connection, "SET enable_profiling='no_output'");
+	for (const bool cbo : {false, true}) {
+		Execute(connection, string("SET debug_enable_cbo=") + (cbo ? "true" : "false"));
+		for (idx_t run = 0; run < 2; ++run) {
+			auto rows = RunQuery(connection, "SELECT id,value FROM rocks.main.t ORDER BY id");
+			REQUIRE(rows->RowCount() == 6000);
+			REQUIRE(rows->Collection().GetValue(1, 5999).GetValue<int64_t>() == 59990);
+			const auto info = RocksProfile(connection);
+			REQUIRE_FALSE(info.empty());
+			REQUIRE(info.at("rocks_scan.read_mode") == "full");
+			REQUIRE(RocksCounter(info, "rocks_scan.total.candidate_rows") == 6000);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.returned_rows") == 6000);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.base_rows_decoded") == 12000);
+			REQUIRE(RocksCounter(info, "rocks_scan.native.output_rows") == 6000);
+			REQUIRE(RocksCounter(info, "rocks_scan.native.scan_rows_copied") == 0);
+			REQUIRE(info.find("rocks_scan.early.base_gets") == info.end());
+			const auto repeated = RocksProfile(connection);
+			REQUIRE(repeated.at("rocks_scan.total.returned_rows") == "6000");
+		}
+
+		auto selected = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE value>=59980 ORDER BY id");
+		REQUIRE(selected->RowCount() == 2);
+		const auto selective = RocksProfile(connection);
+		REQUIRE(RocksCounter(selective, "rocks_scan.total.returned_rows") == 2);
+		REQUIRE(RocksCounter(selective, "rocks_scan.total.rows_pruned") == 4096);
+		REQUIRE(RocksCounter(selective, "rocks_scan.native.output_rows") == 2);
+		auto limited = RunQuery(connection, "SELECT id FROM rocks.main.t LIMIT 1");
+		REQUIRE(limited->RowCount() == 1);
+		const auto partial = RocksProfile(connection);
+		const auto delivered = RocksCounter(partial, "rocks_scan.total.returned_rows");
+		REQUIRE(delivered > 0);
+		REQUIRE(delivered < 6000);
+		REQUIRE(RocksCounter(partial, "rocks_scan.native.output_rows") == delivered);
+	}
+}
+
+TEST_CASE("Original SQL source metrics preserve EOF failure and disabled observations", "[rocks_scan_profile_source]") {
+	uint32_t mode = 0;
+	SECTION("disabled metrics") {
+	}
+	SECTION("profiled EOF") {
+		mode = 1;
+	}
+	SECTION("Native residual filtering") {
+		mode = 2;
+	}
+	SECTION("measured empty pruning") {
+		mode = 3;
+	}
+	SECTION("failed source retains work and cannot resume") {
+		mode = 4;
+	}
+	SECTION("independent sources sum once") {
+		mode = 5;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " +
+	                        SQLString::ToString(TestCreatePath("rocks-profile-source-" + std::to_string(mode))) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20),(3,30),(4,NULL)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	const auto table = *storage.CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	ClientConfig::GetConfig(*connection.context).enable_profiler = mode != 0;
+	unique_ptr<FunctionData> bind;
+	auto function = entry->GetScanFunction(*connection.context, bind);
+	REQUIRE(function.get_metrics);
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(1),
+	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+	                                                            Value::BIGINT(mode == 3 ? 100 : 20)));
+	if (mode == 2) {
+		filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+		                                           ExpressionType::COMPARE_NOTEQUAL, Value::BIGINT(-1)));
+	}
+	TableFunctionInitInput initialize(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, &filters);
+	auto state = function.init_global(*connection.context, initialize);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	DataChunk output;
+	output.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
+	const auto baseline = manager.GetUsedMemory();
+	OperatorMetrics observed;
+	TableFunctionInput input(bind.get(), nullptr, state.get());
+	TableFunctionGetMetricsInput measure(*connection.context, bind.get(), nullptr, state.get(), observed);
+	function.function(*connection.context, input, output);
+	REQUIRE(output.size() == (mode == 3 ? 0 : 2));
+	if (output.size()) {
+		REQUIRE(output.GetValue(0, 0).GetValue<int64_t>() == 2);
+	}
+	DataChunk retained;
+	if (mode == 1) {
+		retained.InitializeEmpty(output.GetTypes());
+		retained.Reference(output);
+	}
+	function.get_metrics(measure);
+	if (mode == 4) {
+		connection.Interrupt();
+		REQUIRE_THROWS_MATCHES(function.function(*connection.context, input, output), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+		connection.context->ClearInterrupt();
+		REQUIRE_THROWS_MATCHES(function.function(*connection.context, input, output), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("cannot resume")));
+		function.get_metrics(measure);
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") == 2);
+	} else {
+		if (output.size()) {
+			function.function(*connection.context, input, output);
+			REQUIRE(output.size() == 0);
+		}
+		function.get_metrics(measure);
+		if (mode == 1) {
+			REQUIRE(retained.GetValue(1, 0).GetValue<int64_t>() == 20);
+			retained.Destroy();
+		}
+		REQUIRE(manager.GetUsedMemory() == baseline);
+	}
+	function.get_metrics(measure);
+	if (mode == 0) {
+		REQUIRE(observed.GetExtraInfo().find("rocks_scan.total.returned_rows") == observed.GetExtraInfo().end());
+	} else {
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") == (mode == 2   ? 4
+		                                                                                    : mode == 3 ? 0
+		                                                                                                : 2));
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.output_rows") == (mode == 3 ? 0 : 2));
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.filter_input_rows") == (mode == 2   ? 4
+		                                                                                         : mode == 3 ? 0
+		                                                                                                     : 2));
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.scan_rows_copied") == 0);
+		if (mode == 3) {
+			REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.base_gets") == 0);
+		}
+	}
+	if (mode == 5) {
+		auto second = function.init_global(*connection.context, initialize);
+		TableFunctionInput second_input(bind.get(), nullptr, second.get());
+		do {
+			function.function(*connection.context, second_input, output);
+		} while (output.size());
+		TableFunctionGetMetricsInput second_measure(*connection.context, bind.get(), nullptr, second.get(), observed);
+		function.get_metrics(second_measure);
+		function.get_metrics(second_measure);
+		function.get_metrics(measure);
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") == 4);
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.output_rows") == 4);
+	}
+	state.reset();
+	bind.reset();
+	output.Destroy();
+	ClientConfig::GetConfig(*connection.context).enable_profiler = false;
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 	connection.Rollback();
 }
