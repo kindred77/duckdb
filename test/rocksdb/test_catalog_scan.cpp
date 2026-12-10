@@ -1683,3 +1683,88 @@ TEST_CASE("Default and CBO SQL preserve captured complete-predicate absence and 
 		REQUIRE(RocksCounter(counters, "rocks_scan.native.output_rows") == 1);
 	}
 }
+
+TEST_CASE("Original scan binding owns its private read view through later commands and rollback",
+          "[rocks_scan_bound_view]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-bound-view")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
+	connection.BeginTransaction();
+	Execute(connection, "UPDATE rocks.main.t SET value=15 WHERE id=1");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=2");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (3,30)");
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	const auto table = *storage.CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> original;
+	auto function = entry->GetScanFunction(*connection.context, original);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto before_copy = manager.GetUsedMemory();
+	auto frozen = original->Copy();
+	REQUIRE(manager.GetUsedMemory() == before_copy);
+	LogicalGet get(TableIndex(47), BoundTableFunction(function), original->Copy(),
+	               {LogicalType::BIGINT, LogicalType::BIGINT}, {Identifier("id"), Identifier("value")});
+	get.SetColumnIds({ColumnIndex(0), ColumnIndex(1)});
+	vector<unique_ptr<Expression>> filters;
+	filters.push_back(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_NOTEQUAL,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(TableIndex(47), ProjectionIndex(0))),
+	    make_uniq<BoundConstantExpression>(Value::BIGINT(0))));
+	function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
+	auto compiled = get.bind_data->Copy();
+	REQUIRE(frozen->Equals(*original));
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	Execute(connection, "UPDATE rocks.main.t SET value=25 WHERE id=1");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=3");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (4,40)");
+	unique_ptr<FunctionData> latest;
+	entry->GetScanFunction(*connection.context, latest);
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	auto read = [&](FunctionData &binding) {
+		TableFunctionInitInput initialize(&binding, vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
+		auto state = function.init_global(*connection.context, initialize);
+		TableFunctionInput input(&binding, nullptr, state.get());
+		DataChunk output;
+		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+		                  {LogicalType::BIGINT, LogicalType::BIGINT});
+		std::map<int64_t, int64_t> rows;
+		do {
+			function.function(*connection.context, input, output);
+			for (idx_t i = 0; i < output.size(); ++i) {
+				rows.emplace(output.GetValue(0, i).GetValue<int64_t>(), output.GetValue(1, i).GetValue<int64_t>());
+			}
+		} while (output.size());
+		return rows;
+	};
+	const std::map<int64_t, int64_t> old_rows {{1, 15}, {3, 30}};
+	const std::map<int64_t, int64_t> new_rows {{1, 25}, {4, 40}};
+	REQUIRE(read(*frozen) == old_rows);
+	REQUIRE(read(*compiled) == old_rows);
+	REQUIRE_FALSE(frozen->Equals(*latest));
+	REQUIRE(read(*latest) == new_rows);
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
+	REQUIRE(read(*frozen) == old_rows);
+	REQUIRE(read(*compiled) == old_rows);
+	REQUIRE(read(*latest) == new_rows);
+	auto committed = RunQuery(connection, "SELECT id,value FROM rocks.main.t ORDER BY id");
+	REQUIRE(committed->RowCount() == 2);
+	REQUIRE(committed->Collection().GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(committed->Collection().GetValue(0, 1).GetValue<int64_t>() == 2);
+	committed.reset();
+	Execute(connection, "DROP TABLE rocks.main.t");
+	catalog.Domain()->Reclaim();
+	REQUIRE(read(*frozen) == old_rows);
+	REQUIRE(read(*latest) == new_rows);
+	REQUIRE(read(*compiled) == old_rows);
+}

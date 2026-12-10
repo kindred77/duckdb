@@ -78,22 +78,24 @@ struct CompiledStoragePredicates {
 };
 
 struct RocksScanBind final : public FunctionData {
-	RocksScanBind(shared_ptr<RocksTableEntry> entry, bool storage_filtering,
+	RocksScanBind(shared_ptr<RocksTableEntry> entry, shared_ptr<StorageSnapshot> view, bool storage_filtering,
 	              shared_ptr<const CompiledStoragePredicates> predicates = nullptr)
-	    : entry(std::move(entry)), storage_filtering(storage_filtering), storage_predicates(std::move(predicates)) {
+	    : entry(std::move(entry)), view(std::move(view)), storage_filtering(storage_filtering),
+	      storage_predicates(std::move(predicates)) {
 	}
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<RocksScanBind>(entry, storage_filtering, storage_predicates);
+		return make_uniq<RocksScanBind>(entry, view, storage_filtering, storage_predicates);
 	}
 	bool Equals(const FunctionData &other) const override {
 		const auto &scan = other.Cast<RocksScanBind>();
 		return entry->oid == scan.entry->oid && entry->Owner().GetOid() == scan.entry->Owner().GetOid() &&
-		       storage_filtering == scan.storage_filtering &&
+		       view == scan.view && storage_filtering == scan.storage_filtering &&
 		       ((!storage_predicates && !scan.storage_predicates) ||
 		        (storage_predicates && scan.storage_predicates &&
 		         storage_predicates->Equals(*scan.storage_predicates)));
 	}
 	shared_ptr<RocksTableEntry> entry;
+	const shared_ptr<StorageSnapshot> view;
 	const bool storage_filtering;
 	const shared_ptr<const CompiledStoragePredicates> storage_predicates;
 };
@@ -394,13 +396,14 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 	if (!complete) {
 		captured = make_shared_ptr<CompiledStoragePredicates>(BufferManager::GetBufferManager(*context.db));
 	}
-	get.bind_data = make_uniq<RocksScanBind>(binding.entry, binding.storage_filtering, std::move(captured));
+	get.bind_data =
+	    make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering, std::move(captured));
 }
 
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
 	const auto &bind = input.bind_data->Cast<RocksScanBind>();
 	auto &catalog = bind.entry->Owner();
-	auto storage = catalog.TransactionFor(context).ReadView(context);
+	auto storage = bind.view;
 	auto state = make_uniq<RocksScanState>(storage);
 	state->profiled = QueryProfiler::Get(context).IsEnabled();
 	state->tablets = storage->Table(bind.entry->oid).definition.tablets;
@@ -625,9 +628,10 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 }
 } // namespace
 
-TableFunction RocksTableEntry::GetScanFunction(ClientContext &, unique_ptr<FunctionData> &bind_data) {
+TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) {
 	const auto storage_filtering = CaptureStorageFiltering();
-	bind_data = make_uniq<RocksScanBind>(shared_from_this(), storage_filtering);
+	auto view = Owner().TransactionFor(context).ReadView(context);
+	bind_data = make_uniq<RocksScanBind>(shared_from_this(), std::move(view), storage_filtering);
 	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan);
 	function.projection_pushdown = true;
 	function.supports_bind_data_copy = true;
