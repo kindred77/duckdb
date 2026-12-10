@@ -181,5 +181,87 @@
     "Existing production callers have default zero payload allowance. They keep the ordinary limit. Future pending consumer must supply only remaining original private Base capacity after external outputs; capacity is not activated by enlarging BatchLimit.",
     "4 targeted controls include exact native-size oracle, both insertion orders, unchanged batch after every budget failure, freeze, overflow, host OOM/retry and reservation release; real DomainCore native write admission refusal before version publication, retry same batch, old snapshot and read-only WAL reopen. This is native atomic-batch durability, not completed pending data source integration.",
     "Final predefined adjacent 71 passed, 0 skipped, 37s. Independent from 2/4-test controls and not summed; no full-domain, performance, sanitizer, Linux, replication or distributed claim."
-  ]
+  ],
+  "remote_integration": {
+    "reviewed_remote_head": "1ce3257a348",
+    "merged_head": "367b525f30cc5da8f31a47e06f1f247254a913d6",
+    "source_sha256": {
+      "extension/rocksdb/storage/prepared_batch.hpp": "703e24ad9b9fa822b66dd78b195b095b7c9219c0134549229c677ea7aef87b10",
+      "test/rocksdb/test_native_resources.cpp": "95eef668db5b0327c73b8570e01d9fde3252ce17fb231da034eddf2f2d8fb776"
+    },
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 73.05847710021771
+      },
+      "log_sha256": "e78ba0899ba83b34147e666390b00cce7360a0203fbf6948bd44a38089bccfff"
+    },
+    "run": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_batch_budget]",
+          "Production commit refuses exhausted native write headroom before consuming prepared Base ownership",
+          "[rocks_wal_fault]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "f9288a57e88db9fa5543eb8cde2a34ae292514137dc4ffb0bf49b09b3c1b7dd1"
+    },
+    "binaries": {
+      "duckdb.exe": {
+        "sha256": "9370c1cdad377e8aa6a986c971a49c3b3039ea4ddc3759ffee84db82718d8e26",
+        "size": 49017856
+      },
+      "src/duckdb.dll": {
+        "sha256": "0efd5850c22bc304ffd2f7e2f94d2fc48f824a513b112fb62977c4dfa5dce037",
+        "size": 48410112
+      },
+      "extension/rocksdb/rocksdb.duckdb_extension": {
+        "sha256": "ed2fa3b748490390a7093a14c93feb0ba85927996fe7ed74280c303674e8a5e0",
+        "size": 45170710
+      },
+      "test/extension/yihudb_rocks_tests.duckdb_extension": {
+        "sha256": "aa0c21496961e1f98825cf98d005f4c2260dd50b74860b0db465da1b02cdc833",
+        "size": 59626006
+      },
+      "test/extension/yihudb_program_tests.duckdb_extension": {
+        "sha256": "9c221a72128d728481c8903bc9c02bbde93a52ea060b09cbac3ab6b218e9195a",
+        "size": 49544214
+      },
+      "program/dbclient/dbclient.exe": {
+        "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+        "size": 907264
+      },
+      "program/dbserver/dbserver.exe": {
+        "sha256": "21ad0704d53c219220c9f6adeb2380497682d82d122bdb33216bde86ad9ac884",
+        "size": 48499712
+      }
+    },
+    "interpretation": "Reviewed native COUNT statistics candidate/optimizer tests/docs, no storage or product-policy conflict. Normal merge and actual host/extension closure rebuild succeeded. Predefined integration 13 passed, 0 skipped, 2s; independent source/binary epoch, not added to prior 71."
+  }
 }

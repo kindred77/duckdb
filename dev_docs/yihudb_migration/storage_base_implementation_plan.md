@@ -6,6 +6,7 @@
 
 ### 当前实施记录
 
+- 合入远端后的实际依赖闭包构建完成，独立预算/native commit 准入/WAL 与两项真实 SQL 集成 13 项通过、0 跳过、2 秒；与前批 71 项按不同源码/二进制纪元记录，不相加。T3 原子批预算前置切片可以提交 push，持久待落地数据来源接线继续，不关闭 T3 或 P0/P1。
 - 原子批预算前置切片最终预定相邻 71 项通过、0 跳过、37 秒；[证据](acceptance/storage_pending_batch_budget_checkpoint.json)固定 API 缺失编译 RED、夹具修正、实际闭包及独立运行/二进制身份。普通生产调用默认零载荷额度，尚不改变 INSERT 数据来源。fetch 发现远端 1ce3257a348，已审查新增 Native COUNT 统计候选及优化器文档/测试，无存储或规范冲突；正常合入后重建 host/扩展实际闭包，并以预算/native write consumer/WAL 与 SQL scan/transactions 做独立集成控制，不重复前批 71 项或全 CBO。
 - 原子批预算定向 4 项通过（含 exact native framed-size oracle、双向禁止借额、默认零载荷、宿主 OOM 前置失败后可重试，以及真实 DomainCore 原节点准入拒绝/原批重试、提交盖章、旧 Rocks 快照和同步 WAL 只读重开）。扩展夹具一度用 REQUIRE_THROWS_AS 匹配 DuckDB 异常，违反现有测试静态断言，改用原 ExceptionMatches；不计作产品失败。最终预定相邻：rocks_pending_batch_budget、rocks_transaction、rocks_snapshot、rocks_native_consumers、rocks_wal_fault、rocks_compaction、rocks_column_base、rocks_drop_reclamation、rocks_reclamation、rocks_base_reference_records、rocks_shared_base_retirement、rocks_base_policy、rocks_catalog，以及实际 SQL transactions/dml/upsert/scan。PreparedWriteBatch 的共用 ReserveRecord 影响所有提交及维护/回收批；4 项新控制不足以证明原普通记录、故障窗口与 DROP 路径，因此补上述直接/相邻去重集合，不重复全领域/codec/性能，也不宣称 T3 持久数据来源已接通。
 - T3 原子批预算前置切片：检索 PreparedWriteBatch、TransactionCore::BatchLimit/Charge、私有 Base 计量、NativeResources::TryAdmitWriteBatch 及 RocksDB WriteBatch::SetMaxBytes/LocalSavePoint。现有原子批只支持一个额度；复用 Native SetMaxBytes 和失败回退精确计原生记录占用，不复制 framing/serializer，不新增节点资源权威。PreparedWriteBatch 增加可选的待落地载荷额度及 PutPayloadRecord，默认 0；普通记录含批头继续受原额度，载荷含原生 key/记录开销单独计量，不能双向借用。生产事务尚不领取载荷额度，后续必须从原私有 Base 剩余额度供给，不能仅扩大 BatchLimit。
@@ -102,6 +103,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证并发搬迁/退役/DROP 不复活、不误删，坏当前引用 fail-closed；提交。
 
 ### T3：持久待落地数据
+
+实施接线核对（2026-12-11）：`BaseEntry`/YHM1 目前只有外置文件引用，SnapshotCore::RowGroup 会打开/校验文件并取得 pin；`ReadData` 的普通/selected/缓存读取和 StageCompactionData 均直接构造 BaseSegmentReader；PreparedWriteBatch 的版本盖章偏移、BaseReferenceUpdates、DROP 有界队列以及 BaseFiles API 也都假定外置来源。后续必须在同一切片区分真实待落地来源并接通上述消费者，不能伪造文件引用绕过原证明。复用原 ColumnPage codec、Rocks snapshot、既有私有 overlay/读取 owner、RG 页目录、提交 fence 和 native Write 入口；待落地记录随原子发布/吸收/DROP 处理，旧 Rocks 快照保留历史值。普通 Charge/Budget 保持原元数据额度，载荷编码 owner/原子批复制按既有宿主 reservation 准入，原私有 Base 与待落地载荷共用原容量。按同语句同 tablet 选择路径时必须在上层完整语句边界判定，不能擅改成每个 DataChunk 128 MiB；新默认 RG 大小待维护预算适配后启用。
 
 - 文件：现有 `storage/storage_data.cpp`、`storage/storage_domain.cpp`、`storage/storage_domain_internal.hpp`、`execution/rocks_scan.cpp` 及 PK/bitmap 现有消费者；测试事务/WAL/私有视图/真实 SQL。
 - [ ] RED：提交后没有 Base 仍可重开读、lookup、UPDATE/DELETE；回滚不可见、旧快照稳定。
