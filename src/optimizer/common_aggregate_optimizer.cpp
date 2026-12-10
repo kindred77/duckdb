@@ -6,6 +6,20 @@
 
 namespace duckdb {
 
+CommonAggregateOptimizer::CommonAggregateOptimizer(std::function<void()> checkpoint_p)
+    : checkpoint(std::move(checkpoint_p)) {
+}
+
+bool CommonAggregateOptimizer::WasChanged() const {
+	return changed;
+}
+
+void CommonAggregateOptimizer::Checkpoint() const {
+	if (checkpoint) {
+		checkpoint();
+	}
+}
+
 void CommonAggregateOptimizer::StandardVisitOperator(LogicalOperator &op) {
 	VisitOperatorChildren(op);
 	if (!aggregate_map.empty()) {
@@ -14,13 +28,15 @@ void CommonAggregateOptimizer::StandardVisitOperator(LogicalOperator &op) {
 }
 
 void CommonAggregateOptimizer::VisitOperator(LogicalOperator &op) {
+	Checkpoint();
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
-		CommonAggregateOptimizer common_aggregate;
+		CommonAggregateOptimizer common_aggregate(checkpoint);
 		common_aggregate.StandardVisitOperator(op);
+		changed = changed || common_aggregate.WasChanged();
 		return;
 	}
 	default:
@@ -35,6 +51,7 @@ void CommonAggregateOptimizer::VisitOperator(LogicalOperator &op) {
 
 unique_ptr<Expression> CommonAggregateOptimizer::VisitReplace(BoundColumnRefExpression &expr,
                                                               unique_ptr<Expression> *expr_ptr) {
+	Checkpoint();
 	// check if this column ref points to an aggregate that was remapped; if it does we remap it
 	auto entry = aggregate_map.find(expr.Binding());
 	if (entry != aggregate_map.end()) {
@@ -47,6 +64,7 @@ void CommonAggregateOptimizer::ExtractCommonAggregates(LogicalAggregate &aggr) {
 	expression_map_t<ProjectionIndex> aggregate_remap;
 	idx_t total_erased = 0;
 	for (idx_t i = 0; i < aggr.expressions.size(); i++) {
+		Checkpoint();
 		ProjectionIndex original_index(i + total_erased);
 		ProjectionIndex new_index(i);
 		// volatile aggregates must not be deduplicated: each call is independent
@@ -71,6 +89,7 @@ void CommonAggregateOptimizer::ExtractCommonAggregates(LogicalAggregate &aggr) {
 			}
 		} else {
 			// aggregate already exists! we can remove this entry
+			changed = true;
 			total_erased++;
 			aggr.expressions.erase_at(i);
 			i--;

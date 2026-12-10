@@ -1,0 +1,6 @@
+--- a/src/optimizer/cbo/native_rules.cpp
++++ b/src/optimizer/cbo/native_rules.cpp
+@@ -222,3 +221,0 @@
+-			if (!generator.WasChanged()) {
+-				return;
+-			}

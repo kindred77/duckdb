@@ -25,8 +25,10 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 ## 执行顺序
 
-Task 6 已按[逐项审计](gporca_alignment_a5_4_audit.md)关闭；旧 enforcer 已退出，mandatory 与 DISTINCT 准备入口已完成。[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)和[选定排序/非空上下文](gporca_alignment_a5_aggregate_contexts.md)已验证，最新完整 CBO 642/642；聚合当前四条规则不是全族验收证明。
+Task 6 已按[逐项审计](gporca_alignment_a5_4_audit.md)关闭；旧 enforcer 已退出，mandatory 与 DISTINCT 准备入口已完成。[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)和[选定排序/非空上下文](gporca_alignment_a5_aggregate_contexts.md)按各自范围保留验收；[原生公共聚合候选](gporca_alignment_a5_common_aggregate.md)追加第五条规则，最新完整 CBO 648/648；注册数不是全族验收证明。
 
-Task 8 继续补完整聚合函数/类型/策略、状态共享与统计相关准备及其余上下文，再从关系输入向其他 Join、共享状态和动作/扩展入口推进。range/generate_series 的原生 table-in-out 准入缺口继续保留。规则及旧接口退出随迁移同步审计，每个切片验证后提交 push。
+Task 8 继续补完整聚合函数/类型/策略、COUNT/COUNT(*) 统计相关准备、未使用状态清理、内在 VOLATILE 及其余上下文，并按新增 AVG 盈利性门检查真实候选/成本；再从关系输入向其他 Join、共享状态和动作/扩展入口推进。range/generate_series 的原生 table-in-out 准入缺口继续保留。规则及旧接口退出随迁移同步审计，每个切片验证后提交 push。
 
 A6 仍须框架穷举/剪枝对照、完整默认与配置/产品语义、资源/并行/取消/重绑定/恢复，以及实际固定候选成本与留出校准。当前库存不缩减任何验收门。
+
+[AVG+SUM 后续成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)确认共享方案已进入实际定价并固定执行正确，当前模型仍选原始方案；新增诊断后完整 CBO 649/649，生产模型未改，原盈利性/其他计划断言门继续开放。

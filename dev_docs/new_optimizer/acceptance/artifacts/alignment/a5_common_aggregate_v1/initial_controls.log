@@ -1,0 +1,75 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.........................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO native common aggregate layouts preserve distinct filter order collation and grouping semantics
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:2116
+    [90m2113[0m  CommonAggregateOptimizer native;
+    [90m2114[0m  native.VisitOperator(*control);
+    [90m2115[0m  control->ResolveOperatorTypes();
+  [31m>[0m [90m2116[0m  REQUIRE(CommonAggregateCalls(*control, "count") == profile.counts);
+    [90m2117[0m  REQUIRE(CommonAggregateCalls(*control, "list") == profile.lists);
+    [90m2118[0m  REQUIRE(control->types == types);
+    [90m2119[0m  REQUIRE(control->GetColumnBindings() == bindings);
+1 == 0
+SELECT list(v ORDER BY v),list(v ORDER BY v DESC) FROM aggregate_common
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO fragment roots report mappings in requested group coordinates
+[1/10] (10%): CBO fragment roots report mappings in requested group coordinates took 0.024s
+[2/10] (20%): CBO generated CTE fragments validate consumer ownership and layout took 0.457s
+[3/10] (30%): CBO native aggregate alternatives respect disabling and atomic budget exhaustion took 0.213s
+[4/10] (40%): CBO distinct aggregate staging preserves volatile evaluation occurrences took 0.031s
+[5/10] (50%): CBO native DISTINCT generation stops atomically at rule limits and resumes took 0.489s
+[6/10] (60%): CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape took 0.030s
+[7/10] (70%): CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries took 0.366s
+[8/10] (80%): CBO native common aggregate alternatives share generated helper states without changing result slots took 0.033s
+[9/10] (90%): CBO native common aggregate layouts preserve distinct filter order collation and grouping semantics took 1.004s
+[10/10] (100%): CBO native common aggregate policy is independent and frozen without changing original slots took 1.246s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO distinct aggregate staging preserves volatile evaluation occurrences","cpp:duckdb_tests:CBO fragment roots report mappings in requested group coordinates","cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout","cpp:duckdb_tests:CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape","cpp:duckdb_tests:CBO native DISTINCT generation stops atomically at rule limits and resumes","cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion","cpp:duckdb_tests:CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries","cpp:duckdb_tests:CBO native common aggregate alternatives share generated helper states without changing result slots","cpp:duckdb_tests:CBO native common aggregate layouts preserve distinct filter order collation and grouping semantics","cpp:duckdb_tests:CBO native common aggregate policy is independent and frozen without changing original slots"'[0m
+
+......................... [ 50%]
+.........................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO registered aggregate alternatives converge and execute with original scans
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:86
+    [90m83[0m  REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+    [90m84[0m  REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+    [90m85[0m  REQUIRE(memo.GetLogicalGroupExpressions(root)[0] == original);
+  [31m>[0m [90m86[0m  REQUIRE(search.GetCandidateRecords().size() == 1);
+    [90m87[0m  idx_t scans = 0;
+    [90m88[0m  for (idx_t e = 0; e < memo.GetExpressionCount(); e++) {
+    [90m89[0m      if (!memo.IsLogicalExpression(GroupExpressionId(e))) {
+2 == 1
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/9] (0%): CBO scalar preparation freezes secure view statistics before simplification
+[1/9] (11%): CBO scalar preparation freezes secure view statistics before simplification took 0.061s
+[2/9] (22%): CBO registered aggregate alternatives converge and execute with original scans took 0.030s
+[3/9] (33%): CBO single-side aggregate pushdown preserves semantic barriers took 0.027s
+[4/9] (44%): CBO single-side aggregate pushdown obeys its native disabled option at zero quota took 0.069s
+[5/9] (55%): CBO registers native aggregate function and distinct stage alternatives took 0.120s
+[6/9] (66%): CBO wide native DISTINCT alternatives preserve valid query execution took 0.692s
+[7/9] (77%): Native aggregate generation checkpoints propagate cancellation and recover took 0.052s
+[8/9] (88%): Native aggregate function work checkpoints propagate interrupt and allow recovery took 0.044s
+[9/9] (100%): Native common aggregate checkpoints propagate cancellation and preserve fresh retry execution took 0.063s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO registered aggregate alternatives converge and execute with original scans","cpp:duckdb_tests:CBO registers native aggregate function and distinct stage alternatives","cpp:duckdb_tests:CBO scalar preparation freezes secure view statistics before simplification","cpp:duckdb_tests:CBO single-side aggregate pushdown obeys its native disabled option at zero quota","cpp:duckdb_tests:CBO single-side aggregate pushdown preserves semantic barriers","cpp:duckdb_tests:CBO wide native DISTINCT alternatives preserve valid query execution","cpp:duckdb_tests:Native aggregate function work checkpoints propagate interrupt and allow recovery","cpp:duckdb_tests:Native aggregate generation checkpoints propagate cancellation and recover","cpp:duckdb_tests:Native common aggregate checkpoints propagate cancellation and preserve fresh retry execution"'[0m
+
+......................... [100%]
+❌ ran tests: 37 passed, 2 failed, 0 skipped in 12s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO native common aggregate layouts preserve distinct filter order collation and grouping semantics","cpp:duckdb_tests:CBO registered aggregate alternatives converge and execute with original scans"'

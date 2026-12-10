@@ -1,0 +1,43 @@
+# Task 8：原生公共聚合候选与状态共享
+
+状态：选定稳定绑定切片已验证；完整聚合族、Task 8 与 A5/A6 继续开放。
+基线 `22ab958ad67`；[结果与范围](acceptance/artifacts/alignment/a5_common_aggregate_v1/result.json)、[源码/运行身份](acceptance/artifacts/alignment/a5_common_aggregate_v1/identity.json)。
+
+## 原生职责与 Memo 边界
+
+原生 AVG 改写的阳性对照产生 SUM(v)、原 COUNT(v) 和 helper COUNT(v)。随后同一原生 CommonAggregateOptimizer 把两个 COUNT 合为一个，保留结果类型、列绑定及 17.5/4 的完整结果；当时 CBO 缺少这个候选，存在性检查实际失败。
+
+新增第五条聚合规则 `native_common_aggregate`，使用 COMMON_AGGREGATE 选项和现有冻结策略。匹配区域必须以 Projection 开始，经过投影链到 Aggregate，输入保持不透明 Group；共享原生消除与父投影的列引用重映射后，保持根输出槽发布完整候选。不能直接把减少了列数的 Aggregate 合入原有 Group，也不另外实现一套聚合表达式相等判断。
+
+原始及既有函数/上下文候选继续保留，同一 Job、Memo、current/baseline、CostContext 和固定配方流程消费新候选。显式匹配且需要独立求值的节点不复制；标准 volatile 标量输入可保持在原输入 Group，不新增发生身份豁免。聚合函数自身的 VOLATILE 与其余需要独立求值的改写仍须完成原定 Task 8 范围，不以本切片关闭。
+
+## 有界执行与无变化结果
+
+原生 CommonAggregateOptimizer 增加默认空的检查点，以及跨投影/集合操作作用域传播的 WasChanged。检查点覆盖原生遍历、聚合消除及列引用重映射，消费同一查询/阶段/规则预算；未发布的自有片段在正常限额停止时销毁，中断及真正原生错误继续传播。
+
+只有原生消除实际删除状态时才捕获、发布候选。初次相邻回归发现旧 partial aggregate 测试多了一条无变化记录；引入变更标志后，原有严格成员数、候选数及再次探索不变的断言未修改并通过。没有为通过旧测试禁用新规则或放宽计数。
+
+## 运行验证
+
+- 定向及相邻 39/39、0 跳过。十二组完整原生/候选对照覆盖 FILTER、DISTINCT、collation、分组 NULL、空输入、LIST 不同排序、FIRST、输入 Filter 和重复输出别名；类型与完整元组一致，不能合并的状态保留。
+- 真实 SearchEngine 同时比较原始及替代 CostContext，验证 current/baseline、有限成本和已产生候选中的最小成本。新共享候选以 NativePlanSelection/NativePhysicalPlanBuilder 构造，每个可行固定图用真实 Executor 执行两次；显式检查实际 Ungrouped 内核的向量只有一个 COUNT 和一个 SUM。不是用重规划 SQL 代替固定图执行，也未声称测得性能提升。
+- 十种独立/禁用/冻结/零预算策略、四档局部额度 32/128/512/2048、同一累计查询预算恢复、真实检查点 100 中断与新实例恢复通过。volatile 标量输入在原生阳性执行后 currval=5，生成不求值，候选执行后 currval=10，结果分别 avg=3/8、count=5。
+- 公共矩阵扩至六形态 × 两预算：12 次实际完整 Planner/Can/Should/CBO 构造和 24 次正常 PREPARE/Execute，保留表查询原生重绑定。SQL 文件补充 NULL 分组及重复输出槽，普通、disable_optimizer、warnings_as_errors、verify_serializer 各 1/1、0 跳过。
+- 完整 CBO 648/648、0 跳过，150 秒。共享原生聚合及公共聚合位置消费者/AVG 盈利性默认 SQL 范围 206 通过、3 条件跳过，60 秒；两个 longdouble、一个 TPCH 跳过不计通过。
+- 最终 SQL/配置门冻结 735 源码/测试/配置、8 运行、26 参考文件。相邻 C++ 门的 733 份源码与此一致，新增两份未修改的优化器 SQL 文件仅扩展验收范围。原有 42 文件字节保持，另一个头文件的用户差异经既有三次合并仍可逆向恢复。
+
+## 未完成门与后续
+
+原冗余排序文件在开发 CBO 配置下整份通过。原 DISTINCT 门仍 21 通过、2 个计划断言失败：`distinct_aggregate_rewrite.test:36`、`distinct_ungrouped_filter_plan.test:13`，失败后的其余语句未全部验证。
+
+新增开发 CBO 配置审计发现 `avg_rewrite_profitability.test:38` 的 grouped AVG+SUM 计划断言失败，实际仍选 AVG+SUM；默认原生文件通过。该配置此前不是本切片的绿色基线，不把它称为已证明的新回归或宣称已经解决。下一步须检查真实候选、成本与固定执行，区分覆盖缺口和模型/选择差异，不能强选 RBO 胜者；后续语句仍未全部验证。
+
+COUNT(v) 与 COUNT(*) 的统计相关规范化、未使用状态清理、完整函数/类型/策略及其余上下文继续开放。LIST 原生函数改写会生成 COUNT helper，本切片只将重复 helper 合为一个，不把未使用状态当成已经移除。其他族/入口、全部规则、旧接口退出及完整 A6 的穷举/剪枝、产品/资源/并行/取消/重绑定/恢复、真实资源/成本/留出校准和最终独立审查均不缩减。
+
+## 远程集成
+
+功能提交 `2e6c7c84d7a` 首次 push 因远程前进而拒绝，随后正常合并 `6a9bd2afe54`，无冲突。远程十四条路径仅涉及 Rocks base 回收/生成策略及存储文档；后端 OFF，ninja 未含 Rocks 源码/测试。合并后 735/8/26 及原有用户工作保持身份完全一致，未机械重建/重跑，也不把未运行的 Rocks 测试计通过。见[集成记录](acceptance/artifacts/alignment/a5_common_aggregate_v1/integration.json)。
+
+再次 push 时远程前进到 `ce337f1b591`，已正常合并：十二条路径仅含 Rocks 表选项实现/测试及存储文档，新增 Rocks SQL 未执行且不计通过。后端仍 OFF，全部活跃及用户工作身份再次完全一致；集成记录保留两次合并的各自范围。
+
+后续[AVG+SUM 成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)已确认该共享候选实际存在于定价上下文、固定执行正确；当前成本仍选原始方案，不能再把第 38 行简单归因为没有共享候选。最新完整 CBO 649/649，仅新增诊断测试，生产模型未改。

@@ -1,8 +1,8 @@
 # GPORCA 核心框架对齐与优先级
-> [聚合排序/非空上下文](gporca_alignment_a5_aggregate_contexts.md)已验证：完整 CBO 642/642，原冗余排序文件完整通过；DISTINCT 两个计划断言仍开放。完整全族/规则/入口与 A6 未完成。
+> [AVG+SUM 成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)已证明共享候选已定价且固定执行正确；当前模型仍选原始方案。完整 CBO 649/649、0 跳过；完整 Task 8/A6 与原计划断言门继续开放。
 
 
-- 更新：2026-12-10。
+- 更新：2026-12-11。
 - 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。历史[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。

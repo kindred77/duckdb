@@ -1,0 +1,167 @@
+{
+  "slice": "Task8/Task10 actual nullable grouped AVG+SUM candidate and price audit",
+  "base_commit": "954c15fd849394bad1560e614f351ecbb1753840",
+  "identity_counts": {
+    "source": 735,
+    "runtime": 8,
+    "reference": 26
+  },
+  "logs": {
+    "audit": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--env-passthrough",
+          "CBO_AGGREGATE_COST_AUDIT",
+          "[cbo_a58_avg_sum_cost]"
+        ],
+        "before_cpu_c": 53.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 53.0
+      },
+      "raw_sha256": "5ba0d1a929411da0c3a5288c8f62d6cf2c8867186c36a6ca43ed56d9c42a2a2b",
+      "published_sha256": "5ba0d1a929411da0c3a5288c8f62d6cf2c8867186c36a6ca43ed56d9c42a2a2b",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 0s"
+      ]
+    },
+    "adjacent": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--env-passthrough",
+          "CBO_AGGREGATE_COST_AUDIT",
+          "[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]"
+        ],
+        "before_cpu_c": 53.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 36.0
+      },
+      "raw_sha256": "1559b4163fb0f0700b67f7e90473e6868651f65297ce8e5419ce1bc6f833b0ac",
+      "published_sha256": "1559b4163fb0f0700b67f7e90473e6868651f65297ce8e5419ce1bc6f833b0ac",
+      "summary": [
+        "ran tests: 40 passed, 0 skipped in 11s"
+      ]
+    },
+    "full_cbo": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo]"
+        ],
+        "before_cpu_c": 51.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 39.0
+      },
+      "raw_sha256": "c5b7df668dc7a33468167c1bf52c75dae5592fcb520f39ffc7cead87c37771cd",
+      "published_sha256": "c5b7df668dc7a33468167c1bf52c75dae5592fcb520f39ffc7cead87c37771cd",
+      "summary": [
+        "ran tests: 649 passed, 0 skipped in 161s"
+      ]
+    },
+    "build": {
+      "guard": {
+        "command": [
+          "cmake",
+          "--build",
+          "build/reldebug",
+          "--target",
+          "duckdb_tests_loadable_extension",
+          "test_loadable_extension",
+          "shell",
+          "loadable_extension_demo_loadable_extension",
+          "-j1"
+        ],
+        "before_cpu_c": 28.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 38.0
+      },
+      "raw_sha256": "3ec7495a109c206d6a75e8d8c4dbc56ce7cae51b7e8eb4afcffa8461793906ae",
+      "published_sha256": "3ec7495a109c206d6a75e8d8c4dbc56ce7cae51b7e8eb4afcffa8461793906ae",
+      "summary": []
+    }
+  },
+  "production_unchanged": true,
+  "changes_from_common_slice": {
+    "source": [
+      "test/optimizer/cbo_native_rules.cpp"
+    ],
+    "runtime": [
+      "build/reldebug/test/extension/duckdb_tests.duckdb_extension"
+    ]
+  },
+  "actual_costs": [
+    {
+      "avg": 1,
+      "sum": 1,
+      "count": 0,
+      "selected": false,
+      "total": 46.01953125
+    },
+    {
+      "avg": 1,
+      "sum": 1,
+      "count": 0,
+      "selected": false,
+      "total": 46.01953125
+    },
+    {
+      "avg": 1,
+      "sum": 1,
+      "count": 0,
+      "selected": true,
+      "total": 45.01953125
+    },
+    {
+      "avg": 0,
+      "sum": 1,
+      "count": 1,
+      "selected": false,
+      "total": 62.033203125
+    },
+    {
+      "avg": 0,
+      "sum": 1,
+      "count": 1,
+      "selected": false,
+      "total": 61.033203125
+    }
+  ],
+  "costs_json_sha256": "4c80f388990291f8e43456711a02ba2260d9bf4cdc3ba88495f69a9f5804ad87",
+  "evidence": [
+    "Native decomposition/common elimination positive matches both nullable groups, full types/values.",
+    "Actual SearchEngine produces original and shared executable CostContexts, complete current/baseline, and chooses the minimum estimated cost.",
+    "Every executable root follows fixed recipes through NativePhysicalPlanBuilder and real Executor twice with independent complete bag/type oracles.",
+    "Representative-only extraction does not cover fixed child choices; representative_extract_shared=false is not a missing-candidate proof."
+  ],
+  "limitations": [
+    "No production coefficients or winner policy changed.",
+    "These are relative model estimates, not elapsed time or validated runtime profitability.",
+    "No balanced native performance/resource/heldout calibration yet; full Task8/A5/A6 remain open.",
+    "Original CBO AVG profitability plan assertion38 and DISTINCT2 plan assertions remain open; no original SQL assertions weakened.",
+    "No repeat/default/nativeSQL gate claims: all production source and seven unchanged runtime inputs are byte-identical to prior common aggregate epoch."
+  ],
+  "log_normalization": "Trailing whitespace stripped; raw/published hashes retained."
+}
