@@ -28,3 +28,7 @@ DISTINCT 规则现在按实际 Memo 节点/深度限制复制片段，并把同�
 最初用 range 建表前的输入阳性对照在 CBO 准入处被拒，尚未进入候选生成；其原生注册实际为 table-in-out。该现象属于原定表函数输入待办，本次改用普通真实表隔离生成边界问题，不把 range/generate_series 排除出 Task 8。
 
 下一步继续聚合排序/非空上下文，然后依[全族审计](gporca_alignment_a5_family_audit.md)推进剩余入口；废弃接口随替代切片删除，每个验证通过的切片及时提交、push。
+
+## 远程集成
+
+功能提交 `2292a81a334` 首次 push 因远程前进而拒绝，随后正常合并 `a2bce9846f4`、`4bf4346ef68`，无冲突。远程八个路径仅涉及 Rocks base 文件元数据和存储文档；当前后端 OFF，ninja 未包含对应源码。合并后全部活跃源码、运行、参考与用户工作保持身份完全一致，因此未机械重建/重测，也不将未运行的 Rocks 测试计通过。见[集成记录](acceptance/artifacts/alignment/a5_aggregate_generation_bounds_v1/integration.json)。
