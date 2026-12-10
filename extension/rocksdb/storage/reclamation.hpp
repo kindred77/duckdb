@@ -11,68 +11,36 @@ inline void CheckRetiredBaseReferences(SnapshotCore &snapshot, const RetiredBase
 	auto &domain = *snapshot.domain;
 	const auto table_id = retired.reference.table_id;
 	const auto bytes = domain.Get(snapshot.Reads(), Key(KeyDomain::TABLE_METADATA, domain.catalog, table_id));
-	optional_ptr<const StorageTableInfo> live_table;
-	StorageTableInfo table;
 	if (bytes) {
 		TableMetadataCost(*bytes, domain.options.max_metadata_bytes / 4);
-		table = DecodeTable(*bytes);
+		const auto table = DecodeTable(*bytes);
 		Require(table.table_id == table_id && table.write_version >= retired.version,
 		        "Retired Base table identity or version mismatch");
 		Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), retired.tablet) !=
 		            table.definition.tablets.end(),
 		        "Retired Base tablet is not part of the table");
-		live_table = &table;
-		if (!domain.Get(snapshot.Reads(),
-		                ManifestKey(domain.catalog, table_id, retired.tablet, retired.scope.row_group_id))) {
-			Require(!domain.Get(snapshot.Reads(),
-			                    RowGroupKey(domain.catalog, table_id, retired.tablet, retired.scope.row_group_id)),
-			        "Current Base manifest is missing");
-		}
 	}
-	const auto range = TableDomainRange(KeyDomain::MANIFEST, domain.catalog, table_id);
-	rocksdb::Slice lower(range.lower), upper(range.upper);
-	auto reads = snapshot.Reads();
-	reads.iterate_lower_bound = &lower;
-	reads.iterate_upper_bound = &upper;
-	std::unique_ptr<rocksdb::Iterator> manifests(domain.NewIterator(reads));
-	const auto namespace_bytes = Key(KeyDomain::MANIFEST, domain.catalog, table_id, 1).size();
-	for (manifests->SeekToFirst(); manifests->Valid(); manifests->Next()) {
-		const auto key = manifests->key().ToStringView();
-		Require(key.size() == namespace_bytes + 8 || key.size() == namespace_bytes + 9,
-		        "Invalid reclamation manifest key");
-		const auto coordinate = DecodeNamespace(key.substr(0, namespace_bytes));
-		const auto group = ReadNumber(key.substr(namespace_bytes, 8));
-		Require(coordinate.domain == KeyDomain::MANIFEST && coordinate.catalog_id == domain.catalog &&
-		            coordinate.table_id == table_id && coordinate.tablet_id > 0 && coordinate.tablet_id != UINT64_MAX &&
-		            group > 0 && group != UINT64_MAX,
+	const auto manifest =
+	    domain.Get(snapshot.Reads(), ManifestKey(domain.catalog, table_id, retired.tablet, retired.scope.row_group_id));
+	if (!manifest) {
+		Require(!domain.Get(snapshot.Reads(),
+		                    RowGroupKey(domain.catalog, table_id, retired.tablet, retired.scope.row_group_id)),
+		        "Current Base manifest is missing");
+		return;
+	}
+	Require(manifest->size() <= domain.options.max_metadata_bytes / 16, "Reclamation manifest exceeds budget");
+	const auto generation = ReadNumber(domain.GetRequired(
+	    snapshot.Reads(), ManifestGenerationKey(domain.catalog, table_id, retired.tablet, retired.scope.row_group_id)));
+	Require(generation > 0 && generation <= snapshot.descriptor.manifest_version,
+	        "Invalid reclamation manifest generation");
+	for (const auto &entry : DecodeManifest(*manifest)) {
+		Require(entry.reference.catalog_id == domain.catalog && entry.reference.table_id == table_id &&
+		            entry.scope.row_group_id == retired.scope.row_group_id &&
+		            entry.commit_version <= snapshot.descriptor.commit_version,
 		        "Reclamation manifest identity mismatch");
-		if (live_table) {
-			Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), coordinate.tablet_id) !=
-			            table.definition.tablets.end(),
-			        "Current manifest tablet is not part of the table");
-		}
-		if (key.size() == namespace_bytes + 9) {
-			Require(key == ManifestGenerationKey(domain.catalog, table_id, coordinate.tablet_id, group),
-			        "Unknown reclamation manifest record");
-			const auto generation = ReadNumber(manifests->value().ToStringView());
-			Require(generation > 0 && generation <= snapshot.descriptor.manifest_version,
-			        "Invalid reclamation manifest generation");
-			continue;
-		}
-		Require(manifests->value().size() <= domain.options.max_metadata_bytes / 16,
-		        "Reclamation manifest exceeds budget");
-		for (const auto &entry : DecodeManifest(manifests->value().ToStringView())) {
-			Require(entry.reference.catalog_id == domain.catalog && entry.reference.table_id == table_id &&
-			            entry.scope.row_group_id == group && entry.commit_version <= snapshot.descriptor.commit_version,
-			        "Reclamation manifest identity mismatch");
-			Require(entry.reference.object_id != retired.reference.object_id,
-			        "Retired Base is still referenced by a current manifest");
-			auto file = domain.fs.OpenFile(domain.fs.JoinPath(domain.root, entry.reference.relative_locator),
-			                               FileFlags::FILE_FLAGS_READ);
-			Require(file->GetFileSize() == int64_t(entry.reference.file_size), "Current Base is missing or truncated");
-		}
+		Require(entry.reference.object_id != retired.reference.object_id,
+		        "Retired Base is still referenced by a current manifest");
 	}
-	CheckRead(manifests->status());
 }
 
 inline idx_t ReclaimFiles(shared_ptr<DomainCore> owner, idx_t max_records) {

@@ -2252,7 +2252,7 @@ TEST_CASE("Reclamation checks pins current references and replay after file remo
 	SECTION("retirement record still referenced by the current manifest") {
 		mode = 1;
 	}
-	SECTION("missing live Base fails before deletion") {
+	SECTION("missing unrelated current Base does not block safe target reclamation") {
 		mode = 2;
 	}
 	SECTION("replay after physical deletion before record cleanup") {
@@ -2266,6 +2266,12 @@ TEST_CASE("Reclamation checks pins current references and replay after file remo
 	}
 	SECTION("retirement record has a different table from the physical file") {
 		mode = 6;
+	}
+	SECTION("unrelated corrupt manifest is diagnosed by reads rather than target reclamation") {
+		mode = 7;
+	}
+	SECTION("corrupt target scope manifest prevents reclamation") {
+		mode = 8;
 	}
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
@@ -2320,17 +2326,41 @@ TEST_CASE("Reclamation checks pins current references and replay after file remo
 		Check(batch.Put(
 		    RetiredBaseKey(1, file.object_id),
 		    EncodeRetiredBase({file, 1, {mode == 5 ? RowGroupId(1) : live_group, 2}, mode == 5 ? 4ULL : 3ULL})));
+		if (mode == 1) {
+			Check(batch.Put(BaseReferenceKey(1, file.object_id), EncodeBaseReferences({file, 1, 0})));
+		}
 		Check(core->Write(batch));
 		REQUIRE_THROWS(ReclaimFiles(core, 64));
 		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
 	} else if (mode == 2) {
 		fs.RemoveFile(fs.JoinPath(root, live_file.relative_locator));
-		REQUIRE_THROWS(ReclaimFiles(core, 64));
-		REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+		REQUIRE(ReclaimFiles(core, 64) == 1);
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+		SnapshotCore current(core);
+		Reservation metadata(manager, core->options.max_metadata_bytes);
+		StorageReadBatch data;
+		REQUIRE_THROWS(ReadData(current, nullptr, current.Table(table), 1, current.RowGroup(table, 1, live_group), 0, 2,
+		                        BOTH, false, data, metadata));
 	} else if (mode == 3) {
 		fs.RemoveFile(fs.JoinPath(root, old_file.relative_locator));
 		REQUIRE(ReclaimFiles(core, 64) == 1);
 		REQUIRE(ReclaimFiles(core, 64) == 0);
+	} else if (mode == 7 || mode == 8) {
+		rocksdb::WriteBatch invalid;
+		Check(invalid.Put(ManifestKey(1, table, 1, mode == 7 ? live_group : RowGroupId(1)), "corrupt"));
+		Check(core->Write(invalid));
+		if (mode == 7) {
+			REQUIRE(ReclaimFiles(core, 64) == 1);
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+			SnapshotCore current(core);
+			Reservation metadata(manager, core->options.max_metadata_bytes);
+			StorageReadBatch data;
+			REQUIRE_THROWS(ReadData(current, nullptr, current.Table(table), 1, current.RowGroup(table, 1, live_group),
+			                        0, 2, BOTH, false, data, metadata));
+		} else {
+			REQUIRE_THROWS(ReclaimFiles(core, 64));
+			REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
+		}
 	} else {
 		REQUIRE_THROWS(ReclaimFiles(core, 64));
 		REQUIRE(core->write_attempts == 0);

@@ -2,12 +2,14 @@
 
 2026-12-10；依据用户已确认的[方案](storage_base_compaction.md)。本轮授权：保存任务及重排优先级，完成工作区遗留有界切片，提交并 push；不据此自动启动全部新方案施工。
 
-2026-12-10 最新授权：用户设定并激活“推进 P0，P1”目标，开始按 T1—T8 顺序实施，覆盖上方旧暂停/未启动描述。配置作用域及大小批选择条件已提出，等待用户确认；不阻塞独立文件读写工作，也不提前执行依赖未决项的改动。
+2026-12-10 最新授权：用户设定并激活“推进 P0，P1”目标，开始按 T1—T8 顺序实施，覆盖上方旧暂停/未启动描述。配置作用域、大小批选择和 GC 有界证明均已获用户确认，按下列最新记录继续实施。
 
 ### 当前实施记录
 
-- 待用户确认的具体问题：新增文件/落地配置建议“节点默认、表覆盖、tablet 沿用所属表”，节点背压仍属节点；大小批直落选择建议同语句同 tablet 未压缩页达到 128 MiB，否则持久攒批；两项均已提出，未答复不视为批准。
-- T2 GC 检查范围待确认：`reclamation.hpp::CheckRetiredBaseReferences` 当前每个候选扫描全表 manifest 并校验全部当前文件，`rocks_reclamation` 还固定“无关当前文件缺失阻止旧文件回收”。已提出按目标文件的持久引用/退役/snapshot/pin/身份作有界证明、无关损坏由读取/恢复检查报告的方案；这改变现有检查范围，须用户确认后再实施，不擅自删除旧反例或放宽检查。等待期间可先推进不依赖该选择的共享引用发布验证。
+- 用户确认后推进 T2 有界回收：先将“无关当前 Base 缺失阻止回收”反例改为已确认行为，实际 RED 为旧代码仍打开该无关文件而失败；runner 打印遇 Windows GBK 字符编码错误，但已保存的原始运行结果 exit=1 与日志明确证明行为失败，不重复运行冒充第二份 RED。实现复用 `F` 零引用证明、`R` 退役记录、原快照/pin/恢复边界及物理 reader 校验，相关表/目标 scope 的 manifest/generation 仅定点检查；删除旧全表 iterator 与无关文件打开路径。新增无关坏 manifest 由读报错、目标 scope 坏 manifest 拒绝回收，以及伪造零引用仍不能删除当前 scope 引用文件的控制。
+- 本切片验证范围预定：`rocks_reclamation`、`rocks_reclamation_tablet_proof`、`rocks_base_reference_records`、`rocks_shared_base_retirement`、`rocks_drop_reclamation`、`rocks_wal_fault`、`rocks_compaction`、`rocks_snapshot`，加实际 SQL attach/transactions/rowgroups。这次只改变回收校验范围，原 56 项不能证明新反例/目标 scope 有界检查，采用上述直接 GC、并发/快照、DROP/UNKNOWN/重开相邻去重组合，不重复全事务、Base codec、性能或全领域清单。
+- 本切片预定范围已通过：33 项、0 跳过、9 秒，[证据](acceptance/storage_base_bounded_gc_checkpoint.json)。提交前 fetch 发现远端 22ab958ad67，已审查为 Native aggregate 输入上下文候选及优化器测试/证据，未改存储/通用规范。正常合入后重建所用 host/扩展闭包，补 GC/reference/shared-retirement 与三项 SQL 集成控制；此为另一源码/二进制阶段，单独记结果，不重复前批 33 项或全 CBO/性能。
+- 2026-12-10 用户已确认此前三项建议：新增文件/落地配置采用节点默认、表覆盖、tablet 沿用所属表，节点背压保持节点统一控制；同语句同 tablet 未压缩用户列页字节（含页头）达到 128 MiB 时大批直落 Base，否则持久攒批，两路共用原事务/RG/ordinal 规则；GC 采用目标文件的持久引用、退役、快照水位、pin、完整身份作有界安全证明，不逐候选全表检查，无关文件损坏仍由读取及恢复检查报告。三项不再待确认，继续推进 P0/P1；未决的新设计仍须先提出。
 - T2 共享退役切片：真实双 RG 共享文件 fixture 的逐 RG rewrite 和分批 DROP 均已 RED（仍有另一 manifest 引用却已入整文件退休队列）。在现有 catalog 原子域增加按文件对象的持久引用状态，随 manifest 同批增减，只有最终引用归零才入原退休队列；回收同时校验零引用并清理该状态，既有全表检查暂保持。复用文件 ID/manifest/版本 stamp，不新增 rowset/生命周期身份或事务权威。内部 catalog 标记从 v16 升 v17，旧开发目录在 native open 前拒绝且保留，不为缺失引用记录静默回填或全表重建。fixture 同步安装文件引用状态以保持新格式一致性；文件内容/定位/原快照和 DROP 控制不变。
 - T2 最终相邻验证预定：本切片改 prepared manifest/退休发布、分批 DROP、GC 和必需内部格式，因此验证 `[rocks_base_reference_records]`、`[rocks_shared_base_retirement]`、`[rocks_catalog_format]`、`[rocks_transaction]`、`[rocks_snapshot]`、`[rocks_compaction]`、`[rocks_reclamation]`、`[rocks_reclamation_tablet_proof]`、`[rocks_drop_reclamation]`、`[rocks_wal_fault]`、`[rocks_native_transaction]`，以及实际 SQL attach/scan/rowgroups/transactions/dml 五项，按 runner 去重。T1 旧 63 项不能证明新增持久记录在拒绝、UNKNOWN、DROP 和重开后的完整性；本轮不改 Base codec/查询算子，不重复文件模块全组合或全存储/全 CBO/性能清单。先验 10 项通过后补坏引用记录与共享文件并发拒绝控制，最终结果另记，不能合计阶段运行数量。
 - T2 此切片最终结果：完整实际闭包构建后，新增坏记录/并发控制的首轮 3 通过/1 失败，原因是并发 section 与普通退役 section 共用目录，已使用独立目录；生产代码未变。最终预定相邻 56 项通过、0 跳过、11 秒，先验/失败/最终不相加；[证据](acceptance/storage_base_reference_retirement_checkpoint.json)记录源码/二进制身份、真实 RED、构建和运行日志摘要。仅该引用发布/退役切片收敛；有界 GC 检查和完整 T1—T8 仍活跃。
@@ -34,7 +36,7 @@ RG 封口阈值 524,288 行/128 MiB，保留原整批追加/换组、空组容�
 
 最终 review 已确认：独立 compaction 任务不共享输出文件，任务内多 RG/多文件，按任务原子发布；提前落地同时封口活动 RG；保留大批直落 Base，小批持久攒批；混合 schema 仅沿用原既定安全转换。L0/L1 配置修改只影响新生成文件，不强制重写旧文件。碎片 50% 且至少可回收 64 MiB；最老未落地数据 30 秒；L0 小文件累计 256 MiB 或最老等待 10 分钟。背压全部水位及计量/恢复语义以[方案第 6 节](storage_base_compaction.md)为唯一数值入口，禁止重新填默认值。
 
-尚待确认的新增配置作用域/修改接口、大小批路径选择条件及真实容量冲突，实施前先提出。预算/取消/背压/恢复在 T1—T6 对应切片同步接入，T7/T8 仅综合收口。并发校验沿用现有机制，有持续冲突先报告，不能擅自增锁、版本或新协议。
+配置采用节点默认、表覆盖，tablet 沿用表；大小批按同语句同 tablet 的 128 MiB 未压缩用户列页分界。新出现的未决接口语义或真实容量冲突实施前先提出。预算/取消/背压/恢复在 T1—T6 对应切片同步接入，T7/T8 仅综合收口。并发校验沿用现有机制，有持续冲突先报告，不能擅自增锁、版本或新协议。
 
 P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移收口。下表是任务的依赖顺序；旧 C3—C8/S6/S7 保持活跃，交叉项并入对应任务，不重复造实现或重复验收。先收尾遗留 T0，再做已授权的新施工时从 T1 起；不得在现有单 RG 文件假设上先扩展调度或完成最终 S6/S7 验收。
 
@@ -66,7 +68,7 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - 文件：`include/duckdb/rocksdb/base_file.hpp`、`storage_contracts.hpp`、`storage_domain.hpp`（均在 `extension/rocksdb` 下）、`io/base_file.cpp`、`storage/storage_contracts.cpp`、`storage/storage_domain_internal.hpp`；对应 `test/rocksdb` Base/rowgroups 用例。
 - [ ] 先写多 RG 文件、单 RG 定位、边界/尾部/损坏/目录预算 RED。
 - [ ] 扩展现有 writer/reader 及 manifest 定位，分离共享文件元数据与 RG read scope；新签名/格式在此任务固定到合同，不保留相反双轨格式。
-- [ ] RG 原有持久策略沿用；L0/L1 大小变更仅影响新生成文件，不强制重写旧文件。新增配置作用域及修改接口先确认，不默认全持久到 per-tablet；核对完整 RG/footer 硬上限与整批追加的配合。
+- [ ] RG 原有持久策略沿用；L0/L1 大小变更仅影响新生成文件，不强制重写旧文件。按已确认节点默认、表覆盖作用域实现，不全持久到 per-tablet；核对完整 RG/footer 硬上限与整批追加的配合。
 - [ ] 各 RG 按自身 schema 读取，新 RG 仅沿用原既定安全转换，无规则即拒绝合并；未知格式拒绝并保留原数据。
 - [ ] 验证普通/投影/lookup、重开、共享 owner 和目录有界；独立提交。
 
@@ -84,7 +86,7 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] RED：提交后没有 Base 仍可重开读、lookup、UPDATE/DELETE；回滚不可见、旧快照稳定。
 - [ ] 在既有原子域增加待落地载荷编码/namespace，提交一次持久化完整数据与关联状态，稳定 RG/ordinal；不另建 WAL 或恢复权威。
 - [ ] 接通全部读取、更新、删除、统计与规划消费者；明确资源计量、损坏和编码版本。
-- [ ] 保留大批直落 Base，与小批持久攒批共享事务/定位/发布；路径选择条件先确认，不擅自强制全量先暂存。
+- [ ] 保留大批直落 Base，与小批持久攒批共享事务/定位/发布；按已确认 128 MiB 分界，不擅自强制全量先暂存。
 - [ ] 验证默认同步提交、UNKNOWN/收据核实、跨本机 tablet 原子性及边界失败不部分发布；提交。
 
 ### T4：后台生成不可变 Base
