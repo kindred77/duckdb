@@ -102,74 +102,6 @@ TEST_CASE("CBO topology distinguishes hosts from workers and distribution identi
 	REQUIRE_THROWS_WITH((LocalTopology {0, 1}).Validate(), Catch::Contains("topology"));
 }
 
-TEST_CASE("CBO property enforcement needs registered local capabilities", "[cbo][cbo_properties]") {
-	LocalTopology topology {1, 4};
-	auto derived = PropertyInput();
-	RequiredProperties required;
-	required.order.keys = {PropertyOrder()};
-	required.order.scope = PropertyScope::GLOBAL;
-	EnforcerCapabilities capabilities;
-	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
-	capabilities.sort = true;
-	auto sorted = EnforceProperties(required, derived, topology, capabilities);
-	REQUIRE(sorted.feasible);
-	REQUIRE(sorted.enforcers == vector<PropertyEnforcer> {PropertyEnforcer::SORT});
-	REQUIRE(sorted.properties.Satisfies(required, topology));
-	required.rewindability.replay = true;
-	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
-	capabilities.materialize = true;
-	auto materialized = EnforceProperties(required, derived, topology, capabilities);
-	REQUIRE(materialized.feasible);
-	REQUIRE(materialized.enforcers.size() == 2);
-	REQUIRE(materialized.properties.Satisfies(required, topology));
-	required.rewindability.mark_restore = true;
-	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
-}
-
-TEST_CASE("CBO property enforcement never invents a remote exchange", "[cbo][cbo_properties]") {
-	LocalTopology topology {2, 4};
-	auto derived = PropertyInput();
-	RequiredProperties required;
-	required.order.keys = {PropertyOrder()};
-	required.order.scope = PropertyScope::GLOBAL;
-	EnforcerCapabilities capabilities;
-	capabilities.sort = true;
-	capabilities.materialize = true;
-	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
-	required.order.scope = PropertyScope::LOCAL;
-	REQUIRE(EnforceProperties(required, derived, topology, capabilities).feasible);
-	required.distribution.type = DistributionType::SINGLE;
-	required.distribution.placements = {0};
-	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
-	required.distribution = DistributionSpec();
-	required.columns = {{3, LogicalType::INTEGER}};
-	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
-}
-
-TEST_CASE("CBO sort enforcement derives its own replay capabilities", "[cbo][cbo_properties]") {
-	LocalTopology topology;
-	auto derived = PropertyInput();
-	derived.rewindability.mark_restore = true;
-	RequiredProperties required;
-	required.order.keys = {PropertyOrder()};
-	required.rewindability.mark_restore = true;
-	EnforcerCapabilities capabilities;
-	capabilities.sort = true;
-	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
-	capabilities.sort_rewindability.mark_restore = true;
-	REQUIRE(EnforceProperties(required, derived, topology, capabilities).feasible);
-}
-
-TEST_CASE("CBO order enforcement cannot synthesize a missing key", "[cbo][cbo_properties]") {
-	LocalTopology topology;
-	auto derived = PropertyInput();
-	RequiredProperties required;
-	required.order.keys = {PropertyOrder(3)};
-	EnforcerCapabilities capabilities;
-	capabilities.sort = true;
-	REQUIRE_FALSE(EnforceProperties(required, derived, topology, capabilities).feasible);
-}
-
 TEST_CASE("CBO native single value batches are independent of hash distribution",
           "[cbo][cbo_properties][cbo_partitioned_aggregate]") {
 	auto derived = PropertyInput();
@@ -187,10 +119,6 @@ TEST_CASE("CBO native single value batches are independent of hash distribution"
 	different.single_value_partitions = {0};
 	REQUIRE_FALSE(required == different);
 	REQUIRE_FALSE(derived.Satisfies(different, LocalTopology()));
-	EnforcerCapabilities capabilities;
-	capabilities.sort = true;
-	required.order.keys = {PropertyOrder(0)};
-	REQUIRE_FALSE(EnforceProperties(required, derived, LocalTopology(), capabilities).feasible);
 	derived.single_value_partitions = {2};
 	REQUIRE_THROWS_WITH(derived.Validate(LocalTopology()), Catch::Contains("partition"));
 }
@@ -207,19 +135,9 @@ TEST_CASE("CBO single physical source proof is independent of distribution and w
 	CHECK_FALSE(derived.Satisfies(required, LocalTopology {1, 8}));
 	derived.single_source = true;
 	REQUIRE(derived.Satisfies(required, LocalTopology {1, 8}));
-	derived.single_source = false;
-	required.order.keys = {PropertyOrder()};
-	EnforcerCapabilities capabilities;
-	capabilities.sort = true;
-	REQUIRE_FALSE(EnforceProperties(required, derived, LocalTopology(), capabilities).feasible);
-	capabilities.sort_single_source = true;
-	auto sorted = EnforceProperties(required, derived, LocalTopology(), capabilities);
-	REQUIRE(sorted.feasible);
-	REQUIRE(sorted.properties.single_source);
-	REQUIRE(sorted.enforcers == vector<PropertyEnforcer> {PropertyEnforcer::SORT});
 }
 
-TEST_CASE("CBO partition source capabilities retain identity and stop at enforcers",
+TEST_CASE("CBO partition source capabilities retain identity and validate coordinates",
           "[cbo][cbo_window_partition_source]") {
 	auto source = PropertyInput();
 	source.partition_source.source = optional_idx(17);
@@ -230,25 +148,11 @@ TEST_CASE("CBO partition source capabilities retain identity and stop at enforce
 	other = source;
 	other.partition_source.source = optional_idx(18);
 	REQUIRE_FALSE(source == other);
-	RequiredProperties required;
-	required.order.keys = {PropertyOrder()};
-	EnforcerCapabilities capabilities;
-	capabilities.sort = true;
-	auto sorted = EnforceProperties(required, source, LocalTopology(), capabilities);
-	REQUIRE(sorted.feasible);
-	REQUIRE_FALSE(sorted.properties.partition_source.source.IsValid());
-	required.order.keys.clear();
-	required.rewindability.replay = true;
-	capabilities.materialize = true;
-	auto materialized = EnforceProperties(required, source, LocalTopology(), capabilities);
-	REQUIRE(materialized.feasible);
-	REQUIRE_FALSE(materialized.properties.partition_source.source.IsValid());
 	source.partition_source.source.SetInvalid();
 	REQUIRE_THROWS_WITH(source.Validate(LocalTopology()), Catch::Contains("partition source"));
 }
 
-TEST_CASE("Native source requirements are independent and enforcers declare new facts",
-          "[cbo][cbo_source_properties]") {
+TEST_CASE("Native source requirements retain independent capability identities", "[cbo][cbo_source_properties]") {
 	auto derived = PropertyInput();
 	derived.single_source = true;
 	RequiredProperties batch;
@@ -275,34 +179,6 @@ TEST_CASE("Native source requirements are independent and enforcers declare new 
 	other = derived;
 	other.preserve_source_order = false;
 	REQUIRE_FALSE(other == derived);
-	RequiredProperties ordered;
-	ordered.order.keys = {PropertyOrder()};
-	EnforcerCapabilities caps;
-	caps.sort = true;
-	auto sorted = EnforceProperties(ordered, derived, LocalTopology(), caps);
-	REQUIRE(sorted.feasible);
-	REQUIRE_FALSE(sorted.properties.source_batch_index);
-	REQUIRE_FALSE(sorted.properties.preserve_source_order);
-	REQUIRE_FALSE(sorted.properties.native_source_order);
-	ordered.source_batch_index = true;
-	ordered.preserve_source_order = true;
-	REQUIRE_FALSE(EnforceProperties(ordered, derived, LocalTopology(), caps).feasible);
-	caps.sort_source_batch_index = true;
-	caps.sort_preserve_source_order = true;
-	caps.sort_native_source_order = OrderPreservationType::FIXED_ORDER;
-	sorted = EnforceProperties(ordered, PropertyInput(), LocalTopology(), caps);
-	REQUIRE(sorted.feasible);
-	REQUIRE(sorted.properties.source_batch_index);
-	REQUIRE(sorted.properties.preserve_source_order);
-	REQUIRE(*sorted.properties.native_source_order == OrderPreservationType::FIXED_ORDER);
-	RequiredProperties rewind;
-	rewind.rewindability.replay = true;
-	caps.materialize = true;
-	auto materialized = EnforceProperties(rewind, derived, LocalTopology(), caps);
-	REQUIRE(materialized.feasible);
-	REQUIRE_FALSE(materialized.properties.source_batch_index);
-	REQUIRE_FALSE(materialized.properties.preserve_source_order);
-	REQUIRE_FALSE(materialized.properties.native_source_order);
 }
 
 TEST_CASE("Exact native source order requirements reject unknown and different classifications",
@@ -323,8 +199,7 @@ TEST_CASE("Exact native source order requirements reject unknown and different c
 	REQUIRE(derived.Satisfies(required, LocalTopology()));
 }
 
-TEST_CASE("Exact negative source requirements need declarations and enforcers replace them",
-          "[cbo][cbo_source_exact]") {
+TEST_CASE("Exact negative source requirements need explicit declarations", "[cbo][cbo_source_exact]") {
 	auto unknown = PropertyInput();
 	RequiredProperties batch;
 	batch.native_source_batch_index = false;
@@ -362,39 +237,9 @@ TEST_CASE("Exact negative source requirements need declarations and enforcers re
 	invalid = known;
 	invalid.native_single_source = false;
 	REQUIRE_THROWS(invalid.Validate(LocalTopology()));
-	RequiredProperties ordered;
-	ordered.order.keys = {PropertyOrder()};
-	EnforcerCapabilities caps;
-	caps.sort = true;
-	auto sorted = EnforceProperties(ordered, known, LocalTopology(), caps);
-	REQUIRE(sorted.feasible);
-	REQUIRE_FALSE(sorted.properties.native_source_batch_index);
-	REQUIRE_FALSE(sorted.properties.native_single_source);
-	ordered.native_source_batch_index = true;
-	ordered.native_single_source = true;
-	REQUIRE_FALSE(EnforceProperties(ordered, unknown, LocalTopology(), caps).feasible);
-	caps.sort_native_source_batch_index = true;
-	caps.sort_native_single_source = true;
-	sorted = EnforceProperties(ordered, unknown, LocalTopology(), caps);
-	REQUIRE(sorted.feasible);
-	REQUIRE(sorted.properties.source_batch_index);
-	REQUIRE(sorted.properties.single_source);
-	RequiredProperties rewind;
-	rewind.rewindability.replay = true;
-	rewind.native_source_batch_index = false;
-	rewind.native_single_source = true;
-	caps.materialize = true;
-	REQUIRE_FALSE(EnforceProperties(rewind, known, LocalTopology(), caps).feasible);
-	caps.materialize_native_source_batch_index = false;
-	caps.materialize_native_single_source = true;
-	auto materialized = EnforceProperties(rewind, known, LocalTopology(), caps);
-	REQUIRE(materialized.feasible);
-	REQUIRE_FALSE(*materialized.properties.native_source_batch_index);
-	REQUIRE(*materialized.properties.native_single_source);
 }
 
-TEST_CASE("Native sample scan input proof is independent and cannot survive enforcers",
-          "[cbo][cbo_sample_scan_input]") {
+TEST_CASE("Native sample scan input requests require an explicit proof", "[cbo][cbo_sample_scan_input]") {
 	auto derived = PropertyInput();
 	RequiredProperties required;
 	required.sample_scan_input = true;
@@ -404,19 +249,4 @@ TEST_CASE("Native sample scan input proof is independent and cannot survive enfo
 	derived.sample_scan_input = true;
 	REQUIRE_FALSE(derived == plain);
 	REQUIRE(derived.Satisfies(required, LocalTopology()));
-	EnforcerCapabilities caps;
-	caps.sort = true;
-	caps.materialize = true;
-	RequiredProperties ordered;
-	ordered.order.keys = {PropertyOrder()};
-	auto sorted = EnforceProperties(ordered, derived, LocalTopology(), caps);
-	REQUIRE(sorted.feasible);
-	REQUIRE_FALSE(sorted.properties.sample_scan_input);
-	ordered.sample_scan_input = true;
-	REQUIRE_FALSE(EnforceProperties(ordered, derived, LocalTopology(), caps).feasible);
-	RequiredProperties replay;
-	replay.rewindability.replay = true;
-	auto materialized = EnforceProperties(replay, derived, LocalTopology(), caps);
-	REQUIRE(materialized.feasible);
-	REQUIRE_FALSE(materialized.properties.sample_scan_input);
 }

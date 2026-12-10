@@ -19,12 +19,12 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 | 其他关系节点与动作输入 | EXPRESSION_GET、原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点不在直接 snapshot/工厂中。 | 区分语义必需 lowering、固定语句包装、动作 sink 和待搜索关系孩子；不得因为不直接注册就统一称为“原生不支持”，也不能用旧优化器 fallback 关闭迁移。 |
 | mandatory aggregate 准备入口 | SelectPlan 在 LowerMandatoryAggregateRewrites 前已有 CanOptimize；后者明确拒绝尚带 MANDATORY rewrite callback 的聚合。正常客户端又在 Planner::Optimize 前决定是否进入 CBO。 | 用真实 mandatory 聚合入口核对准备顺序是否可达，区分已在绑定时 lowering 的函数与会被提前拒绝的形态。先取得行为证据，不能仅凭有 lowering 调用宣称入口覆盖。 |
 | 规则与后处理 | 当前有九个注册入口和标量 NormalizeInput；未逐项对应原有顶层调用及表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
-| 旧接口退出 | [A5.4 审计](gporca_alignment_a5_4_audit.md)确认抽象 EnforceProperties/MATERIALIZE 只有测试调用。 | 移除被原生 provider 替代的接口及测试模拟器，把仍有意义的断言保留为纯属性检查或迁至真实 native enforcer 回归。 |
+| 旧接口退出 | [A5.4 审计](gporca_alignment_a5_4_audit.md)确认抽象 EnforceProperties/MATERIALIZE 只有测试调用。 | [已完成旧接口退出](gporca_alignment_a5_4_enforcer_exit.md)，纯属性检查保留，真实 native enforcer 替代模拟器；继续核对其余旧接口与构建引用。 |
 
 以上是具体待办，不是新的排除清单。源码明确拒绝的形态依然属于原定 Task 8 范围；静态审阅不充当运行 RED。对现有已接纳族仍须核对完整覆盖矩阵，不能只补表中缺失节点就关闭 A5。
 
 ## 执行顺序
 
-合并后构建与 CBO 门已完成，下一步移除旧 enforcer 接口并完成 Task 6 逐项关闭审计。Task 8 按上表从关系输入/准备入口向 Join、共享状态和动作/扩展入口推进，每个切片验证后提交 push。规则与退出审计随迁移同步进行。
+合并后构建与 CBO 门已完成，旧 enforcer 已退出；下一步完成 Task 6 非排序源能力的 producer 备选传播审计。Task 8 按上表从关系输入/准备入口向 Join、共享状态和动作/扩展入口推进，每个切片验证后提交 push。规则与退出审计随迁移同步进行。
 
 A6 仍须框架穷举/剪枝对照、完整默认与配置/产品语义、资源/并行/取消/重绑定/恢复，以及实际固定候选成本与留出校准。当前库存不缩减任何验收门。

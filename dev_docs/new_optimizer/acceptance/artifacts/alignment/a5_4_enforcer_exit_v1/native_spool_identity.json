@@ -1,0 +1,16 @@
+{
+  "source": [
+    {
+      "path": "test/common/test_pipeline_broadcast_exchange.cpp",
+      "sha256": "66085b3ac72dcb12e0aa90f461d89ff9c66fcbbfc57c654867ce5a099e0b8e95"
+    },
+    {
+      "path": "src/parallel/pipeline_broadcast_exchange.cpp",
+      "sha256": "764a201ecf693a1ca58d6f3fa48e3e80cac1a32081914dc6c0e5b8db806ab145"
+    },
+    {
+      "path": "src/include/duckdb/parallel/pipeline_broadcast_exchange.hpp",
+      "sha256": "0ffd4854f12810e8c7439b004f9fbe9279fbde755625ea35adb2223aaadaab6e"
+    }
+  ]
+}

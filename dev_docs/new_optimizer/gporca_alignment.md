@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口已正常合并，验证将与旧 enforcer 退出合并安排，尚未完成；A5/A6 其余范围继续开放。
+> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口与[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已完成 407 目标重建、定向 7、相邻 23 及完整 CBO 621/621 验证，0 跳过；CTE 非 SQL 排序源能力的 producer 备选传播仍待核对，A5/A6 继续开放。
 
 
 - 更新：2026-12-10。
@@ -121,7 +121,7 @@ Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证�
 
 #### A5.4：相关输入、CTE 与重扫/物化
 
-当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已将四类原始要求对应到实现和行为证据；合并后验证及旧抽象 enforcer 退出处置仍待完成，Task 6 未关闭。
+当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已完成合并后验证与旧 enforcer 退出；CTE 非 SQL 排序源能力要求下的 producer 备选竞争尚待真实对照，Task 6 未关闭。
 
 outer/CTE 统计身份已进入请求键，Projection/Filter/INNER Join 外部统计、CTE 固定构造执行、选定人口统计、最终提取及内部原生搜索已有切片证据。
 [选定物理上下文](gporca_alignment_a5_4_cte_properties.md)现区分相同人口下的不同 producer 方案，并将经过验证的排序/源属性映射到 consumer。

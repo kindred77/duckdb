@@ -14,3 +14,6 @@
 
 
 后续源码边界：远程 `065b3f5502c` 的 staged scan/filter 通用接口已正常合并为 `8c2ec512711`。其新增 `TableScanPlan`、冻结 scan_program、filter_scan_input 与 staged 成本/构造交接，涉及活跃核心；上面的 624 项结果不覆盖这次新合并。用户原有头文件改动再次经三方合并与逆向字节校验保留。下一轮将与旧抽象 enforcer 退出一并构建、验证，避免为同一共享头文件连续启动两轮大构建。当前尚未启动新构建或声称新接口验证完成。
+
+
+后续更新：上述 staged 接口已与[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)一起完成 407 目标构建和完整当前 CBO 621/621 验证，0 跳过。此门证明通用核心合入及已有 CBO 范围，不能替代独立 Rocks staged 执行或完整 A6 产品门。

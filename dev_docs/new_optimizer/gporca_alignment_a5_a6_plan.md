@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口已正常合并，验证将与旧 enforcer 退出合并安排，尚未完成；A5/A6 其余范围继续开放。
+> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口与[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已完成 407 目标重建、定向 7、相邻 23 及完整 CBO 621/621 验证，0 跳过；CTE 非 SQL 排序源能力的 producer 备选传播仍待核对，A5/A6 继续开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -123,7 +123,7 @@ Task 5 已按 [A5.3 审计](gporca_alignment_a5_3_audit.md)关闭：[收尾结�
 
 ## Task 6 — A5.4：相关输入、CTE 与重扫/物化
 
-当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已将四类原始要求对应到实现和行为证据；合并后验证及旧抽象 enforcer 退出处置仍待完成，Task 6 未关闭。
+当前[逐项合同审计](gporca_alignment_a5_4_audit.md)已完成合并后验证与旧 enforcer 退出；CTE 非 SQL 排序源能力要求下的 producer 备选竞争尚待真实对照，Task 6 未关闭。
 
 下列切片段落保留各次验收范围；当前状态以最新切片及本节待办边界为准，不将历史段落的剩余项机械重做。
 
@@ -181,6 +181,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [ ] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
 - [ ] 覆盖完整结果、副作用、重复执行、未知统计、资源拒绝、取消与关闭；复用可用的算子内部物化。无原生执行能力的请求继续明确拒绝。
 - [ ] 每个能力 slice 验证后提交/push，覆盖 matrix 必须显示实际接纳/拒绝及剩余边界。
+
+[旧 enforcer 退出](gporca_alignment_a5_4_enforcer_exit.md)已验证并删除无生产调用的模拟接口；当前完整 CBO 621/621、0 跳过。Task 6 下一项明确为原生 source order/batch 等非 SQL order 要求的 producer 备选对照，不重复既有固定 producer 属性或生命周期组合。
 
 ## Task 7 — A5.5：实际阶段策略
 

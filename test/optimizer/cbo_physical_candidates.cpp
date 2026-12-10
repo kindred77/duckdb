@@ -656,13 +656,18 @@ TEST_CASE("CBO native seed is registered before optional quota and survives zero
 }
 
 TEST_CASE("CBO native sort recipes enforce order without claiming rewind or remote execution",
-          "[cbo][cbo_physical_candidates]") {
+          "[cbo][cbo_physical_candidates][cbo_a54_enforcer_exit]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
+	const auto quota = GENERATE(0, 100000);
 	Memo memo;
-	auto group = BindCandidateQuery(con, memo, "SELECT 42 x");
-	SearchBudget budget(*con.context, 100000);
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT 42 x");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto group = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, quota);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	RequiredProperties required;
@@ -683,8 +688,22 @@ TEST_CASE("CBO native sort recipes enforce order without claiming rewind or remo
 	SearchEnvironment remote;
 	remote.topology.hosts = 2;
 	REQUIRE_FALSE(provider.GetSeedCandidate(group, required, remote, budget));
-	required.rewindability.mark_restore = true;
-	REQUIRE_FALSE(provider.GetSeedCandidate(group, required, {}, budget));
+	for (idx_t kind = 0; kind < 3; kind++) {
+		auto rewind = required;
+		rewind.rewindability.rescan = kind == 0;
+		rewind.rewindability.replay = kind == 1;
+		rewind.rewindability.mark_restore = kind == 2;
+		REQUIRE_FALSE(provider.GetSeedCandidate(group, rewind, {}, budget));
+	}
+	auto missing = required;
+	missing.order.keys[0].slot = required.columns.size();
+	REQUIRE_FALSE(provider.GetSeedCandidate(group, missing, {}, budget));
+	auto artifact = NativePlanSelection::Extract(memo, group, *result.best, provider, budget, *planner.binder);
+	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	REQUIRE(result.best->properties.native_source_order ==
+	        PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
+	REQUIRE(result.best->properties.native_source_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+	REQUIRE(result.best->properties.native_single_source == (physical->Root().GetSources().size() == 1));
 	con.Rollback();
 }
 
@@ -1508,6 +1527,91 @@ struct WindowPartitionSourceFunction {
 	}
 };
 } // namespace
+
+TEST_CASE("Native sort enforcers replace source proofs with constructed operator capabilities",
+          "[cbo][cbo_physical_candidates][cbo_a54_enforcer_exit]") {
+	const auto quota = GENERATE(0, 100000);
+	const auto partitioned = GENERATE(false, true);
+	CAPTURE(quota, partitioned);
+	DuckDB db(nullptr);
+	Connection con(db);
+	if (partitioned) {
+		WindowPartitionSourceFunction::Register(con, true);
+	} else {
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE enforcer_input(k INTEGER); INSERT INTO enforcer_input VALUES(3),(1),(2)"));
+	}
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(partitioned ? "SELECT y FROM window_part_pp()" : "SELECT k FROM enforcer_input");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(std::move(planner.plan));
+	while (memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().type !=
+	       LogicalOperatorType::LOGICAL_GET) {
+		REQUIRE(memo.GetChildGroups(memo.GetRepresentativeExpressionId(group)).size() == 1);
+		group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(group))[0];
+	}
+	SearchBudget budget(*con.context, quota);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	auto source = engine.Optimize(group, required);
+	REQUIRE(source.best);
+	if (partitioned) {
+		REQUIRE(source.best->properties.partition_source.source.IsValid());
+		REQUIRE(provider.GetSingleValuePartitionColumns(*source.best, {0}, budget));
+		auto partitions = required;
+		partitions.single_value_partitions = {0};
+		auto grouped = engine.Optimize(group, partitions);
+		REQUIRE(grouped.best);
+		REQUIRE(grouped.best->properties.single_value_partitions == vector<idx_t> {0});
+		partitions.order.keys = {{0, OrderType::DESCENDING, OrderByNullType::NULLS_LAST, ""}};
+		REQUIRE_FALSE(engine.Optimize(group, partitions).best);
+	} else {
+		REQUIRE(source.best->properties.sample_scan_input);
+	}
+	required.order.keys = {{0, OrderType::DESCENDING, OrderByNullType::NULLS_LAST, ""}};
+	required.order.scope = PropertyScope::GLOBAL;
+	auto sorted = engine.Optimize(group, required);
+	REQUIRE(sorted.best);
+	REQUIRE(sorted.best->enforcer);
+	REQUIRE_FALSE(sorted.best->properties.partition_source.source.IsValid());
+	REQUIRE(sorted.best->properties.single_value_partitions.empty());
+	REQUIRE_FALSE(sorted.best->properties.sample_scan_input);
+	REQUIRE_FALSE(sorted.best->properties.filter_scan_input);
+	REQUIRE_FALSE(sorted.best->properties.rewindability.rescan);
+	REQUIRE_FALSE(sorted.best->properties.rewindability.replay);
+	REQUIRE_FALSE(sorted.best->properties.rewindability.mark_restore);
+	auto artifact = NativePlanSelection::Extract(memo, group, *sorted.best, provider, budget, *planner.binder);
+	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes);
+	REQUIRE(sorted.best->properties.native_source_order ==
+	        PhysicalPlanGenerator::OrderPreservationRecursive(physical->Root()));
+	REQUIRE(sorted.best->properties.native_source_batch_index == physical->Root().AllSourcesSupportBatchIndex());
+	REQUIRE(sorted.best->properties.native_single_source == (physical->Root().GetSources().size() == 1));
+	REQUIRE(sorted.best->properties.preserve_source_order ==
+	        PhysicalPlanGenerator::PreserveInsertionOrder(*con.context, physical->Root()));
+	for (idx_t kind = 0; kind < 4; kind++) {
+		auto unavailable = required;
+		if (kind == 0) {
+			unavailable.sample_scan_input = true;
+		} else if (kind == 1) {
+			unavailable.filter_scan_input = true;
+		} else if (kind == 2) {
+			unavailable.native_source_batch_index = false;
+		} else {
+			unavailable.native_single_source = false;
+		}
+		REQUIRE_FALSE(engine.Optimize(group, unavailable).best);
+	}
+	if (!quota) {
+		REQUIRE(budget.GetConsumedWork() == 0);
+	}
+	con.Rollback();
+}
 
 TEST_CASE("Partitioned aggregate eligibility follows prepared native function metadata",
           "[cbo][cbo_a5_partitioned_metadata]") {

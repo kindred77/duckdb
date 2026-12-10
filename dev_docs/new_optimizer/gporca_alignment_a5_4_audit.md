@@ -18,12 +18,14 @@
 
 `NativePhysicalCandidateProvider::SupportsRequest` 拒绝分布式、rescan、replay 和 mark_restore。原生 `PhysicalColumnDataScan` 为各 consumer/执行创建独立扫描状态，CTE 负责内部物化依赖；这些事实不等于可以在任意执行位置 rewind 当前流水线。多次 Execute 同一预备图也不能当作同查询内 replay 的证明。没有原生执行协议和调用方时不得添加虚假派生标志。
 
-当前生产 enforcer 路径为 `NativePhysicalCandidateProvider::GetEnforcers` → 固定 Sort。`properties.cpp::EnforceProperties`、`PropertyEnforcer::MATERIALIZE` 和相应能力结构仍只被 `test/optimizer/cbo_properties.cpp` 调用；它们不构成生产物化能力。退出审计须核对并移除这些已被生产 provider 替代的抽象接口，保留或迁移仍有意义的属性测试。此项保持明确待办，不能因没有生产调用就长期留下。
+当前生产 enforcer 路径为 `NativePhysicalCandidateProvider::GetEnforcers` → 固定 Sort。[旧接口退出](gporca_alignment_a5_4_enforcer_exit.md)已删除抽象函数、enum 和能力/结果结构，全部 C++/hpp 无剩余引用。纯属性匹配保留，四个旧模拟测试移除，真实内存表和分区源的 native Sort 构造、能力替换与非法请求控制通过。没有添加虚假 MATERIALIZE 能力。
 
 ## 关闭前仍需完成
 
-1. [扫描工作接口合并](gporca_alignment_a5_4_quantified_mark_scan_integration.md)影响活跃通用接口与 CBO 定价。406 目标重建已通过，随后定向 6、原生 SQL 23 及完整 CBO 624/624、0 跳过通过，199 源码/7 运行/26 参考前后一致；该集成门已完成，旧 enforcer 退出及逐项审计仍待完成。
-2. 逐项核对上表引用结果与当前测试的具体断言、身份及能力范围，处理实际缺口；不能把历史段落的“其余未完成”逐字当作新任务，也不能用没有发现新错误代替合同满足的证据。
-3. 完成旧抽象 enforcer 的退出处置，并核对能力矩阵：已接纳、明确拒绝与尚未迁移应分别列出。Task 8 原有全族/规则/入口范围（包括递归、非默认 Delim、特殊表函数与扩展）不因 Task 6 审计缩减；也不得把属于上表的真实缺口转移过去来关闭本项。
+已完成当前集成与退出门：407 目标重建、定向 7、相邻 23、完整 CBO 621/621、0 跳过，以及原生 spool 1 项均通过；200 源码/7 运行/26 参考前后一致，见[退出结果](acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/result.json)。旧 624 与当前 621 的差异是旧模拟测试退出和真实测试替换，不是以减少范围消除失败。
 
-本审计尚未作出 Task 6 完成结论。A5.5 已验收，不重开；A5/A6 完成还需全部族迁移、完整产品/配置和资源/语义门、成本留出校准及最终整分支审查。
+剩余具体审计点：`CTEProducerRequest` 在 query 没有 SQL order 时直接返回，当前重优化只映射 SQL 排序；`SourceRequestRouting::CTE_QUERY` 将源能力要求传给 query 孩子，尚未证明同一 producer 下不同原生 source order/batch 能力及成本备选能满足 consumer/根请求。已有独立 consumer 测试检查的是固定 producer 的能力，不足以排除此流程缺口。下一步以真实原生聚合实现备选、零/正常预算检验完整搜索与固定构造，若失败按实际 RED 修复；现阶段只记录未证明项，不宣称已复现行为缺陷。
+
+原 Task 6 四类合同仍为关闭依据，上表已有证据继续保留；不能把这一 producer 要求传播问题转移到 Task 8/A6 来关闭本项。Task 8 原有全族/规则/入口范围（包括递归、非默认 Delim、特殊表函数与扩展）不缩减。完整产品的资源/并行/取消/配置矩阵、RSS/外存与成本留出校准继续按 A6 原门推进。
+
+本审计尚未作出 Task 6 完成结论。A5.5 已验收，不重开；A5/A6 完成仍需其余全部要求和最终整分支审查。

@@ -114,34 +114,4 @@ struct DerivedProperties : PlanProperties {
 	bool Satisfies(const RequiredProperties &required, const LocalTopology &topology) const;
 };
 
-enum class PropertyEnforcer : uint8_t { SORT, MATERIALIZE };
-
-//! Capabilities are supplied by registered implementations, never inferred from topology.
-struct EnforcerCapabilities {
-	bool sort = false;
-	bool sort_single_source = false;
-	bool sort_source_batch_index = false;
-	bool sort_preserve_source_order = false;
-	optional<OrderPreservationType> sort_native_source_order;
-	optional<bool> sort_native_source_batch_index;
-	optional<bool> sort_native_single_source;
-	RewindabilitySpec sort_rewindability;
-	bool materialize = false;
-	bool materialize_single_source = false;
-	bool materialize_source_batch_index = false;
-	bool materialize_preserve_source_order = false;
-	optional<OrderPreservationType> materialize_native_source_order;
-	optional<bool> materialize_native_source_batch_index;
-	optional<bool> materialize_native_single_source;
-};
-
-struct PropertyEnforcement {
-	bool feasible = false;
-	vector<PropertyEnforcer> enforcers;
-	DerivedProperties properties;
-};
-
-PropertyEnforcement EnforceProperties(const RequiredProperties &required, const DerivedProperties &derived,
-                                      const LocalTopology &topology, const EnforcerCapabilities &capabilities);
-
 } // namespace duckdb

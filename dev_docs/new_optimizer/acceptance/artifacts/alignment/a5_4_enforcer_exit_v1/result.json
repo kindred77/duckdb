@@ -1,0 +1,129 @@
+{
+  "slice": "A5.4 obsolete abstract enforcer exit and active staged scan/filter ABI integration",
+  "base_commit": "f372e943b18ab6c914b04429461bc87bdbacce13",
+  "merged_remote": "065b3f5502cae29eba8c5f8cb8d8bc6bc274fa0c",
+  "verification_type": "Unused-interface removal and real native characterization, no fabricated functional RED",
+  "removed_interfaces": [
+    "EnforceProperties",
+    "PropertyEnforcer",
+    "EnforcerCapabilities",
+    "PropertyEnforcement"
+  ],
+  "remaining_cpp_hpp_references": 0,
+  "obsolete_simulator_test_cases_removed": 4,
+  "real_native_test_cases_added": 1,
+  "real_native_controls": 6,
+  "build": {
+    "command": [
+      "cmake",
+      "--build",
+      "build/reldebug",
+      "--target",
+      "duckdb_tests_loadable_extension",
+      "test_loadable_extension",
+      "shell",
+      "-j1"
+    ],
+    "before_cpu_c": 36.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 56.0,
+    "log_sha256": "8252a57d340775fa30611efa73c7735f83c60a8b7b3f1a0ef86ff280d279b30f"
+  },
+  "build_targets": 407,
+  "target": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_a54_enforcer_exit],[cbo_properties]"
+    ],
+    "before_cpu_c": 70.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 52.0,
+    "log_sha256": "79b9a51ccf982be2f5b6838967b79fcf28e85bfde83cb555865dc42ee8afd20c"
+  },
+  "target_passed": 7,
+  "target_seconds": 1,
+  "adjacent": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo_source_properties],[cbo_source_exact],[cbo_single_source],[cbo_window_partition_source],[cbo_sample_scan_input],[cbo_a54_cte_independent_properties],[cbo_a54_quantified_client],[cbo_a54_quantified_cost],[cbo_a54_quantified_model]"
+    ],
+    "before_cpu_c": 66.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 52.0,
+    "log_sha256": "fb232bc37b9239423df2c3bc2e54212b5a59ab4bae9932103a606457bae73247"
+  },
+  "adjacent_passed": 23,
+  "adjacent_seconds": 5,
+  "full_cbo": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[cbo]"
+    ],
+    "before_cpu_c": 64.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 46.0,
+    "log_sha256": "20a77138da80ceb0a347a3f96bf36566c7298772118eceb7715a0adc622e7a6a"
+  },
+  "full_cbo_passed": 621,
+  "full_cbo_seconds": 133,
+  "all_skipped": 0,
+  "counts_overlap": true,
+  "previous_full_count": 624,
+  "count_change": "624 - 4 obsolete simulator cases + 1 real native case = 621",
+  "native_backend_spool": {
+    "command": [
+      "build/reldebug/test/unittest",
+      "--workers",
+      "1",
+      "--max-retries",
+      "0",
+      "--max-threads",
+      "2",
+      "[broadcast_spool]"
+    ],
+    "before_cpu_c": 41.0,
+    "thermal_abort": false,
+    "returncode": 0,
+    "after_cpu_c": 42.0,
+    "log_sha256": "a70134c9ad5071734a4cd6f20e71e9bf2850d29f0b5f6ee3da877e8fb69ced4b"
+  },
+  "native_backend_spool_passed": 1,
+  "native_backend_scope": "Existing completed spool; actual swap, four readers, two reset epochs, full typed values and borrowed pins after Cancel. Not CBO selected-graph spill or arbitrary blocked-exchange cancellation proof.",
+  "identity_stable_before_after_each_phase": true,
+  "identity_counts": {
+    "source": 200,
+    "runtime": 7,
+    "reference": 26
+  },
+  "original_files_byte_exact": 42,
+  "original_header_user_delta_reverse_recoverable": true,
+  "format_and_diff_check": "Scoped format --check and git diff --check pass",
+  "remaining": [
+    "Task6 actual producer alternatives for non-SQL-order native source requirements; current postpricing CTEProducerRequest handles SQL order only",
+    "Task8 all family/rule/entry migration and remaining source traits",
+    "Task9-10 full A6 semantic/config/resource/performance/final-review gates"
+  ],
+  "positive_rocks_staged_filter_execution_claimed": false
+}
