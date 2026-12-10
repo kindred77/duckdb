@@ -1,0 +1,11 @@
+--- a/src/optimizer/aggregate_function_rewriter.cpp
++++ b/src/optimizer/aggregate_function_rewriter.cpp
+@@ -77 +77 @@
+-		return disabled ? disabled(type) : optimizer.OptimizerDisabled(type);
++		return optimizer.OptimizerDisabled(type) || (disabled && disabled(type));
+--- a/src/optimizer/cbo/native_rules.cpp
++++ b/src/optimizer/cbo/native_rules.cpp
+@@ -57 +57,2 @@
+-		if (input_context && !context.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
++		if (input_context && !context.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER) &&
++		    !context.optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {

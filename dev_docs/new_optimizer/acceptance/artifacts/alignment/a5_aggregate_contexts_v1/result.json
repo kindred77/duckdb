@@ -1,0 +1,446 @@
+{
+  "slice": "Task8 native aggregate order/non-null input contexts with frozen secondary policies and shared bounded work",
+  "base_commit": "d15254bfda3062d65788376e35157ef7ed525793",
+  "identity_counts": {
+    "source": 728,
+    "runtime": 8,
+    "reference": 26
+  },
+  "logs": {
+    "red": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a58_aggregate_context]"
+        ],
+        "before_cpu_c": 56.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 40.0
+      },
+      "raw_sha256": "0d356c76c2153a03d40a93936f0bd2c08604cbdd475b649f8db903cd3fc04f1f",
+      "published_sha256": "0d356c76c2153a03d40a93936f0bd2c08604cbdd475b649f8db903cd3fc04f1f",
+      "summary": [
+        "\u274c ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "initial_controls": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public]"
+        ],
+        "before_cpu_c": 54.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 47.0
+      },
+      "raw_sha256": "c8657b93e6e6cca677d8fd2d31f56dae937f9e95656499eb11a51d32df37cabe",
+      "published_sha256": "c8657b93e6e6cca677d8fd2d31f56dae937f9e95656499eb11a51d32df37cabe",
+      "summary": [
+        "\u274c ran tests: 30 passed, 2 failed, 0 skipped in 7s"
+      ]
+    },
+    "frozen_red": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a58_aggregate_context_policy],[cbo_a58_aggregate_context_shape]"
+        ],
+        "before_cpu_c": 50.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 37.0
+      },
+      "raw_sha256": "3c3eb3433c20b06302aa7266058afb24057f81bccfcd2824526577ddfdd805d1",
+      "published_sha256": "3c3eb3433c20b06302aa7266058afb24057f81bccfcd2824526577ddfdd805d1",
+      "summary": [
+        "\u274c ran tests: 1 passed, 1 failed, 0 skipped in 1s"
+      ]
+    },
+    "controls": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]"
+        ],
+        "before_cpu_c": 64.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 45.0
+      },
+      "raw_sha256": "11ea0e8c72273c7f8a6598107859aba45ae935005b60c8a2bc89dab448444309",
+      "published_sha256": "11ea0e8c72273c7f8a6598107859aba45ae935005b60c8a2bc89dab448444309",
+      "summary": [
+        "ran tests: 33 passed, 0 skipped in 7s"
+      ]
+    },
+    "build": {
+      "guard": {
+        "command": [
+          "cmake",
+          "--build",
+          "build/reldebug",
+          "--target",
+          "duckdb_tests_loadable_extension",
+          "test_loadable_extension",
+          "shell",
+          "loadable_extension_demo_loadable_extension",
+          "-j1"
+        ],
+        "before_cpu_c": 39.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 53.0
+      },
+      "raw_sha256": "3228c12f1dcc716e7fedf8d76aeeb2393e3ade2fd87456ec8c41ae93480a8de3",
+      "published_sha256": "3228c12f1dcc716e7fedf8d76aeeb2393e3ade2fd87456ec8c41ae93480a8de3",
+      "summary": []
+    },
+    "frozen_fix_build": {
+      "guard": {
+        "command": [
+          "cmake",
+          "--build",
+          "build/reldebug",
+          "--target",
+          "duckdb_tests_loadable_extension",
+          "test_loadable_extension",
+          "shell",
+          "loadable_extension_demo_loadable_extension",
+          "-j1"
+        ],
+        "before_cpu_c": 39.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 50.0
+      },
+      "raw_sha256": "0aefc15eba0751ae99e300aaa675a0efebbe45206cf7ad02a315cb3b067fe8c9",
+      "published_sha256": "0aefc15eba0751ae99e300aaa675a0efebbe45206cf7ad02a315cb3b067fe8c9",
+      "summary": []
+    },
+    "matcher_compile_failure": {
+      "guard": {
+        "command": [
+          "cmake",
+          "--build",
+          "build/reldebug",
+          "--target",
+          "duckdb_tests_loadable_extension",
+          "test_loadable_extension",
+          "shell",
+          "loadable_extension_demo_loadable_extension",
+          "-j1"
+        ],
+        "before_cpu_c": 33.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 38.0
+      },
+      "raw_sha256": "fb7353cfeb7b19164c42f99f0233bfafa1ea9bf47b02bf643b2bc3d2ed4ed81a",
+      "published_sha256": "ea76424c76186953612210ebff1864a7f7286e222e1beadb4482b8e62cb7af5f",
+      "summary": []
+    },
+    "registration_failure": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo_a58_aggregate_context]"
+        ],
+        "before_cpu_c": 61.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 61.0
+      },
+      "raw_sha256": "98ab4a3029a0b7bc99f8e36968c8b36cb0601c775e6cf1a99a4c91720ff6851c",
+      "published_sha256": "3b639f5839e47ebce840b71d889a60d853c9e6d72d06440fd27d421a14f54dbc",
+      "summary": [
+        "\u274c ran tests: 0 passed, 1 failed, 0 skipped in 0s"
+      ]
+    },
+    "public_fixture_compile_failure": {
+      "guard": {
+        "command": [
+          "cmake",
+          "--build",
+          "build/reldebug",
+          "--target",
+          "duckdb_tests_loadable_extension",
+          "test_loadable_extension",
+          "shell",
+          "loadable_extension_demo_loadable_extension",
+          "-j1"
+        ],
+        "before_cpu_c": 35.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 40.0
+      },
+      "raw_sha256": "0bbe21e32cff4b914397b84f1b34f5d22c8faa7af9053335bc4fb246ec6bb15f",
+      "published_sha256": "f5270c98749cc397335b92b36242cdb644c7341f1838730b8568bc4b800fd877",
+      "summary": []
+    },
+    "sql": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/optimizer/cbo/native_aggregate_rewrites.test"
+        ],
+        "before_cpu_c": 61.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 61.0
+      },
+      "raw_sha256": "b9a8db581ea1f8bb45c310ed5c4e32713705100eaa08e6509fb8168a99688d99",
+      "published_sha256": "b9a8db581ea1f8bb45c310ed5c4e32713705100eaa08e6509fb8168a99688d99",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 1s"
+      ]
+    },
+    "native": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "test/sql/aggregate/aggregates/*.test,test/sql/aggregate/grouping_sets/*.test,test/sql/aggregate/aggregate_state_export/*.test,test/sql/function/list/aggregates/*.test"
+        ],
+        "before_cpu_c": 66.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 43.0
+      },
+      "raw_sha256": "7741fb6eab4fc809049e0bde66a8d90af2dc582b0978241b49c99ce2da05390f",
+      "published_sha256": "7741fb6eab4fc809049e0bde66a8d90af2dc582b0978241b49c99ce2da05390f",
+      "summary": [
+        "require longdouble: 2",
+        "require tpch: 1",
+        "ran tests: 204 passed, 3 skipped in 56s"
+      ]
+    },
+    "full_cbo": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "[cbo]"
+        ],
+        "before_cpu_c": 56.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 42.0
+      },
+      "raw_sha256": "591b0f207ae7514706b1cb64cb7a5d84ac8267aa168f0853049c9bc6bfabe58c",
+      "published_sha256": "591b0f207ae7514706b1cb64cb7a5d84ac8267aa168f0853049c9bc6bfabe58c",
+      "summary": [
+        "ran tests: 642 passed, 0 skipped in 153s"
+      ]
+    },
+    "disabled": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/disable_optimizer.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test"
+        ],
+        "before_cpu_c": 55.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 55.0
+      },
+      "raw_sha256": "073810a08d3f495f84e26df1f4084ec0d111c78164b93f211bc445a3340b83be",
+      "published_sha256": "073810a08d3f495f84e26df1f4084ec0d111c78164b93f211bc445a3340b83be",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 0s"
+      ]
+    },
+    "warnings": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/warnings_as_errors.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test"
+        ],
+        "before_cpu_c": 50.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 46.0
+      },
+      "raw_sha256": "fee21c1019245f21a8624835589e6ae67869ee95fe64116670b27478479fa131",
+      "published_sha256": "fee21c1019245f21a8624835589e6ae67869ee95fe64116670b27478479fa131",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 1s"
+      ]
+    },
+    "serializer": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          "test/configs/verify_serializer.json",
+          "test/optimizer/cbo/native_aggregate_rewrites.test"
+        ],
+        "before_cpu_c": 57.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 57.0
+      },
+      "raw_sha256": "9b5fd27454664bf6139cac035cbe4e03575577ffb9ca5e6057a8dbb1645b089e",
+      "published_sha256": "9b5fd27454664bf6139cac035cbe4e03575577ffb9ca5e6057a8dbb1645b089e",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 1s"
+      ]
+    },
+    "order": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+          "test/optimizer/remove_redundant_order.test"
+        ],
+        "before_cpu_c": 61.0,
+        "thermal_abort": false,
+        "returncode": 0,
+        "after_cpu_c": 47.0
+      },
+      "raw_sha256": "028267eb3c22e89927f71d5bf30935212ab3167e083d0d60305f9fd69cc01af6",
+      "published_sha256": "028267eb3c22e89927f71d5bf30935212ab3167e083d0d60305f9fd69cc01af6",
+      "summary": [
+        "ran tests: 1 passed, 0 skipped in 1s"
+      ]
+    },
+    "distinct": {
+      "guard": {
+        "command": [
+          "build/reldebug/test/unittest",
+          "--workers",
+          "1",
+          "--max-retries",
+          "0",
+          "--max-threads",
+          "2",
+          "--test-config",
+          ".superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cbo_config.json",
+          "test/sql/aggregate/distinct/distinct_limit.test,test/sql/aggregate/distinct/distinct_on_nulls.test,test/sql/aggregate/distinct/distinct_on_order_by.test,test/sql/aggregate/distinct/distinct_planned_as_aggregate.test,test/sql/aggregate/distinct/grouped/combined_with_grouping.test,test/sql/aggregate/distinct/grouped/identical_inputs.test,test/sql/aggregate/distinct/grouped/issue_5070.test,test/sql/aggregate/distinct/grouped/multiple_grouping_sets.test,test/sql/aggregate/distinct/grouped/string_agg.test,test/sql/aggregate/distinct/issue19616.test,test/sql/aggregate/distinct/issue2656.test,test/sql/aggregate/distinct/issue8505.test,test/sql/aggregate/distinct/issue9241.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_join_order.test,test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test,test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test,test/sql/aggregate/distinct/test_distinct.test,test/sql/aggregate/distinct/test_distinct_on.test,test/sql/aggregate/distinct/test_distinct_on_columns.test,test/sql/aggregate/distinct/test_distinct_order_by.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped.test,test/sql/aggregate/distinct/ungrouped/test_distinct_ungrouped_shared_input.test"
+        ],
+        "before_cpu_c": 60.0,
+        "thermal_abort": false,
+        "returncode": 1,
+        "after_cpu_c": 45.0
+      },
+      "raw_sha256": "847c8c58d71bc01292039ed150c3d520ab41bd119f93797eed6858905c167994",
+      "published_sha256": "a544acf1dcb06e33bc43c39264232d729f8489e572cb7a91a7cf1a263e38141d",
+      "summary": [
+        "\u274c ran tests: 21 passed, 2 failed, 0 skipped in 5s"
+      ]
+    }
+  },
+  "original_gates": {
+    "order": {
+      "returncode": 0,
+      "identity_stable": true,
+      "interpretation": "Inspect actual failures; a nonzero gate remains open, later statements not proven.",
+      "reviewed_result": "Original file including COUNT/AVG plan assertion passes in full: 1 passed, 0 skipped."
+    },
+    "distinct": {
+      "returncode": 1,
+      "identity_stable": true,
+      "interpretation": "Inspect actual failures; a nonzero gate remains open, later statements not proven.",
+      "reviewed_failures": [
+        "distinct_aggregate_rewrite.test:36 CTE/direct streaming fanout EXPLAIN ANALYZE assertion",
+        "distinct_ungrouped_filter_plan.test:13 filter/dedup EXPLAIN assertion"
+      ]
+    }
+  },
+  "identity_stable": true,
+  "original_work_preserved": 43,
+  "log_normalization": "Trailing whitespace stripped; raw and published hashes retained.",
+  "red_reproduction": "Apply red.patch to base with --unidiff-zero. restore_frozen_red.patch restores exact frozen-policy RED source from this published source epoch; rebuild before running, never mix runtime epochs.",
+  "scope": [
+    "Actual native positive controls before missing-context candidate RED; original/generic candidates retained.",
+    "Additional region exposes real projection/filter/order/leafGET; unknown or separately evaluated nodes remain opaque groups.",
+    "16 query/policy/nullability/order/volatile-boundary and frozen-setting profiles, three rule caps with same-query-budget resume, shape soft stop/base execution, native checkpoint interrupt/recovery.",
+    "11 native profiles with actual current/baseline and original/alternative CostContexts, minimum-cost checks, fixed native graphs executed twice.",
+    "4 public shapes x 2 quotas: 8 actual direct Planner/Can/Should/CBO builds and 16 normal PREPARE/Execute with native table rebind."
+  ],
+  "limitations": [
+    "Full aggregate families/functions/types/policies, remaining Task8 families/rules/entries and A6 still open.",
+    "Native aggregate 2 longdouble and 1 TPCH conditional skips are not passes.",
+    "Full API/default product/performance gates not claimed by this slice.",
+    "Original SQL gate failures must be inspected individually; later statements after failed assertions remain unproven."
+  ],
+  "published_configuration": "cbo_sql_config.json (byte-identical to the actual scratch config in identity.source)",
+  "distinct_sql_scope": "distinct_sql_files.txt (23 original files, unchanged)"
+}

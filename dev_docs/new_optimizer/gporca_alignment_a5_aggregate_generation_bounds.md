@@ -27,7 +27,7 @@ DISTINCT 规则现在按实际 Memo 节点/深度限制复制片段，并把同�
 
 最初用 range 建表前的输入阳性对照在 CBO 准入处被拒，尚未进入候选生成；其原生注册实际为 table-in-out。该现象属于原定表函数输入待办，本次改用普通真实表隔离生成边界问题，不把 range/generate_series 排除出 Task 8。
 
-下一步继续聚合排序/非空上下文，然后依[全族审计](gporca_alignment_a5_family_audit.md)推进剩余入口；废弃接口随替代切片删除，每个验证通过的切片及时提交、push。
+后续[选定聚合排序/非空上下文](gporca_alignment_a5_aggregate_contexts.md)已验证；继续依[全族审计](gporca_alignment_a5_family_audit.md)推进完整聚合规则和剩余入口；废弃接口随替代切片删除，每个验证通过的切片及时提交、push。
 
 ## 远程集成
 

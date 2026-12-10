@@ -99,7 +99,7 @@ bool MemoPattern::IsFullySpecified() const {
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
 		pending.pop_back();
-		if (current.group_leaf || current.projection_order || current.projection_aggregate) {
+		if (current.group_leaf || current.projection_order || current.projection_aggregate || current.aggregate_input) {
 			return false;
 		}
 		for (auto &child : current.children) {
@@ -111,6 +111,9 @@ bool MemoPattern::IsFullySpecified() const {
 
 bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const {
 	if (group_leaf) {
+		return true;
+	}
+	if (aggregate_input) {
 		return true;
 	}
 	if (join_region) {
@@ -170,6 +173,13 @@ MemoPattern MemoPattern::CreateFilterRegionPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
 	result.filter_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateAggregateInputPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.aggregate_input = true;
 	return result;
 }
 
@@ -268,10 +278,26 @@ struct NativeBindingCursor::State {
 			}
 			matched = expanded;
 		}
+		if (pattern.aggregate_input) {
+			const auto &snapshot = memo.GetOperatorSnapshot(expression);
+			if (type == LogicalOperatorType::LOGICAL_GET && children.empty()) {
+				expanded = MemoPattern::CreateOperatorPattern(type);
+			} else if (children.size() == 1 && !snapshot.RequiresSeparateEvaluation() &&
+			           (type == LogicalOperatorType::LOGICAL_PROJECTION ||
+			            type == LogicalOperatorType::LOGICAL_FILTER || type == LogicalOperatorType::LOGICAL_ORDER_BY)) {
+				expanded = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateAggregateInputPattern()});
+			} else {
+				frame.expanded = MemoPattern::CreateGroupPattern();
+				frame.expression = GroupExpressionId();
+				return true;
+			}
+			matched = expanded;
+		}
 		if (type != matched->type || children.size() != matched->children.size()) {
 			return false;
 		}
-		if (pattern.join_region || pattern.filter_region || pattern.projection_order || pattern.projection_aggregate) {
+		if (pattern.join_region || pattern.filter_region || pattern.projection_order || pattern.projection_aggregate ||
+		    pattern.aggregate_input) {
 			frame.expanded = std::move(expanded);
 		}
 		frame.expression = expression;
@@ -279,6 +305,9 @@ struct NativeBindingCursor::State {
 	}
 
 	bool AdvanceChildren(Frame &frame, idx_t index) {
+		if (frame.expanded && frame.expanded->group_leaf) {
+			return true;
+		}
 		const auto &groups = memo.GetChildGroups(frame.expression);
 		const auto &matched = frame.expanded ? *frame.expanded : frame.pattern.get();
 		for (;;) {
@@ -357,7 +386,7 @@ struct NativeBindingCursor::State {
 		}
 		binding.group = frame.group;
 		binding.memo_version = version;
-		if (!frame.pattern.get().group_leaf) {
+		if (!frame.pattern.get().group_leaf && !(frame.expanded && frame.expanded->group_leaf)) {
 			binding.expression = frame.expression;
 			for (auto &child : frame.children) {
 				MemoBinding value;

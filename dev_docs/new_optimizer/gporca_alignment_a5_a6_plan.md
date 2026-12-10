@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> [Task 8 mandatory 准备入口](gporca_alignment_a5_mandatory_entry.md)已验证：默认/API/配置门及完整 CBO 622/622 通过，三个原生条件跳过明确保留。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
+> 当前[聚合输入上下文](gporca_alignment_a5_aggregate_contexts.md)切片完整 CBO 642/642、0 跳过；原冗余排序文件完整通过。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -206,9 +206,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
 
-[聚合生成边界切片](gporca_alignment_a5_aggregate_generation_bounds.md)已验证：实际 Memo 限制、共享预算、原子停止及中断恢复；最新完整 CBO 636/636、0 跳过，原生聚合 204 通过/3 条件跳过。聚合排序/非空上下文及以下完整范围仍开放。下段 632 为基础接入时的历史纪元。
+[选定聚合输入上下文](gporca_alignment_a5_aggregate_contexts.md)已验证：额外有界 Binding 复用原生函数/排序服务，真实非空证明、冻结策略、预算/取消及固定图执行通过；最新完整 CBO 642/642、0 跳过，原冗余排序文件整份通过。[准备入口](gporca_alignment_a5_distinct_entry.md)、[基础聚合候选](gporca_alignment_a5_aggregate_alternatives.md)及[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)按各自范围保留验收证据。
 
-[DISTINCT 准备入口](gporca_alignment_a5_distinct_entry.md)、[冗余排序接入](gporca_alignment_a5_redundant_order.md)及[原生聚合基础候选/共享输入准备](gporca_alignment_a5_aggregate_alternatives.md)已验证，最新完整 CBO 632/632、0 跳过。原 DISTINCT 额外配置仍 21 通过/2 个计划断言失败；AVG 现有基础候选，但排序上下文和完整函数/策略覆盖仍缺。接下来补实际有界上下文及原生规则/成本合同，不据注册或这些切片关闭全族、Task 8 或 A6。
+原 DISTINCT 门仍 21 通过/2 个计划断言失败；完整函数/类型/策略、聚合状态共享与统计相关准备、其他上下文及以下入口范围仍开放，不据这些切片关闭全族、Task 8 或 A6。
 
 [mandatory 准备入口切片](gporca_alignment_a5_mandatory_entry.md)已完成；原有下列三项全族/规则/退出合同继续开放，不以该入口或通过数关闭 Task 8。
 

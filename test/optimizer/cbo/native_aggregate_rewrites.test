@@ -127,6 +127,34 @@ SELECT currval('aggregate_rewrites_empty');
 1
 
 statement ok
+CREATE TABLE aggregate_context_rewrites(g INTEGER,v BIGINT NOT NULL);
+
+statement ok
+INSERT INTO aggregate_context_rewrites VALUES(1,2),(1,4),(2,9);
+
+query IR
+SELECT count(*),avg(v) FROM (SELECT v FROM aggregate_context_rewrites ORDER BY v);
+----
+3	5
+
+query IIR rowsort
+SELECT g,count(*),avg(v) FROM aggregate_context_rewrites GROUP BY g;
+----
+1	2	3
+2	1	9
+
+query IRI
+SELECT count(*),avg(v),first(v) FROM (SELECT v FROM aggregate_context_rewrites ORDER BY v DESC);
+----
+3	5	9
+
+query IIR rowsort
+SELECT k,count(*),avg(v) FROM aggregate_rewrites WHERE v IS NOT NULL GROUP BY k;
+----
+1	2	10
+2	2	25
+
+statement ok
 SET debug_cbo_budget=0;
 
 statement ok
@@ -141,3 +169,14 @@ query I
 SELECT currval('aggregate_rewrites_zero');
 ----
 5
+
+query IR
+SELECT count(*),avg(v) FROM (SELECT v FROM aggregate_context_rewrites ORDER BY v);
+----
+3	5
+
+query IIR rowsort
+SELECT g,count(*),avg(v) FROM aggregate_context_rewrites GROUP BY g;
+----
+1	2	3
+2	1	9
