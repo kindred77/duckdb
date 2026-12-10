@@ -10,6 +10,8 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
@@ -3007,4 +3009,87 @@ TEST_CASE("Native staged Filter preserves the original complete per-column conju
 	staged_filter_output_limit = DConstants::INVALID_INDEX;
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 	connection.Rollback();
+}
+
+TEST_CASE("Native column statistics consume original analyzed facts in SQL column order",
+          "[rocks_scan_analyzed_statistics]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("rocks-native-analyzed-statistics")) +
+	                        " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(value BIGINT, id BIGINT PRIMARY KEY, text VARCHAR, flag BOOLEAN)");
+	Execute(
+	    connection,
+	    "INSERT INTO rocks.main.t VALUES (10,1,repeat('a',100),true),(10,2,repeat('z',120),false),(NULL,3,NULL,NULL)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	TableId table;
+	{
+		auto &storage = catalog.TransactionFor(*connection.context).Storage();
+		table = *storage.CatalogName(*storage.CatalogName(0, "main"), "t");
+		connection.Rollback();
+	}
+	catalog.Domain()->Analyze(table, 1);
+	connection.BeginTransaction();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	unique_ptr<FunctionData> binding;
+	auto function = entry->GetScanFunction(*connection.context, binding);
+	REQUIRE(function.statistics);
+	auto number = function.statistics(*connection.context, binding.get(), 0);
+	REQUIRE(number);
+	REQUIRE(number->GetDistinctCount() == 1);
+	REQUIRE(number->CanHaveNull());
+	REQUIRE(NumericStats::Min(*number).GetValue<int64_t>() == 10);
+	REQUIRE(NumericStats::Max(*number).GetValue<int64_t>() == 10);
+	auto primary = function.statistics(*connection.context, binding.get(), 1);
+	REQUIRE(primary);
+	REQUIRE(primary->GetDistinctCount() == 3);
+	REQUIRE_FALSE(primary->CanHaveNull());
+	REQUIRE(NumericStats::Min(*primary).GetValue<int64_t>() == 1);
+	REQUIRE(NumericStats::Max(*primary).GetValue<int64_t>() == 3);
+	auto text = function.statistics(*connection.context, binding.get(), 2);
+	REQUIRE(text);
+	REQUIRE(text->GetDistinctCount() == 2);
+	REQUIRE(StringStats::Min(*text) == string(100, 'a'));
+	REQUIRE(StringStats::Max(*text) == string(120, 'z'));
+	REQUIRE_FALSE(StringStats::HasMaxStringLength(*text));
+	auto flag = function.statistics(*connection.context, binding.get(), 3);
+	REQUIRE(flag);
+	REQUIRE(flag->GetDistinctCount() == 2);
+	REQUIRE(NumericStats::Min(*flag).GetValue<bool>() == false);
+	REQUIRE(NumericStats::Max(*flag).GetValue<bool>() == true);
+	REQUIRE_FALSE(function.statistics(*connection.context, binding.get(), COLUMN_IDENTIFIER_EMPTY));
+	auto copy = binding->Copy();
+	REQUIRE(function.statistics(*connection.context, copy.get(), 0)->GetDistinctCount() == 1);
+	connection.Rollback();
+	for (const auto cbo : {false, true}) {
+		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
+		auto empty = RunQuery(connection, "SELECT id FROM rocks.main.t WHERE value>50");
+		REQUIRE(empty->RowCount() == 0);
+		auto selected = RunQuery(connection, "SELECT id FROM rocks.main.t WHERE value=10 ORDER BY id");
+		REQUIRE(selected->RowCount() == 2);
+		REQUIRE(selected->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+		REQUIRE(selected->Collection().GetValue(0, 1).GetValue<int64_t>() == 2);
+	}
+	Execute(connection, "UPDATE rocks.main.t SET value=99 WHERE id=1");
+	REQUIRE(NumericStats::Max(*function.statistics(*connection.context, copy.get(), 0)).GetValue<int64_t>() == 10);
+	connection.BeginTransaction();
+	unique_ptr<FunctionData> latest;
+	entry->GetScanFunction(*connection.context, latest);
+	REQUIRE_FALSE(function.statistics(*connection.context, latest.get(), 0));
+	connection.Rollback();
+	Execute(connection, "SET enable_profiling='no_output'");
+	for (const auto cbo : {false, true}) {
+		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
+		auto result = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE value>50 ORDER BY id");
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
+	}
 }

@@ -1,0 +1,100 @@
+# Base 文件与持久攒批实施任务
+
+2026-12-10；依据用户已确认的[方案](storage_base_compaction.md)。本轮授权：保存任务及重排优先级，完成工作区遗留有界切片，提交并 push；不据此自动启动全部新方案施工。
+
+执行方式：逐任务使用 executing-plans；不启动子代理或另建 worktree。每项先写实际失败反例，再做最小生产改造、定向验证及必要相邻回归，更新证据后单独英文 commit/push。不得提交永久失败的半成品测试，也不通过删除有效断言制造通过。
+
+目标：同表同 tablet 的 L0/L1 多 RG 不可变文件，RG 数据合并与文件整理分离，现有 RocksDB 原子域持久攒批，快照与恢复一致。技术沿用 C++/Native DataChunk、RocksDB WriteBatch/WAL、现有 FileSystem/manifest/准入；没有新 rowset、事务或资源权威。
+
+## 全局约束与优先级
+
+RG 封口阈值 524,288 行/128 MiB，保留原整批追加/换组、空组容许完整合法批超阈值后封口，字节为原未压缩用户列页含页头；不静默改为严格拆批上限。L0 目标 256 MiB/硬上限 512 MiB，L1 目标 1 GiB/硬上限 2 GiB，文件按含元数据的编码后字节计量，文件数默认不限，RG 不跨文件，Delta 范围保持 4096 行。其余原模型与用户确认边界不变，replication 不做。
+
+最终 review 已确认：独立 compaction 任务不共享输出文件，任务内多 RG/多文件，按任务原子发布；提前落地同时封口活动 RG；保留大批直落 Base，小批持久攒批；混合 schema 仅沿用原既定安全转换。L0/L1 配置修改只影响新生成文件，不强制重写旧文件。碎片 50% 且至少可回收 64 MiB；最老未落地数据 30 秒；L0 小文件累计 256 MiB 或最老等待 10 分钟。背压全部水位及计量/恢复语义以[方案第 6 节](storage_base_compaction.md)为唯一数值入口，禁止重新填默认值。
+
+尚待确认的新增配置作用域/修改接口、大小批路径选择条件及真实容量冲突，实施前先提出。预算/取消/背压/恢复在 T1—T6 对应切片同步接入，T7/T8 仅综合收口。并发校验沿用现有机制，有持续冲突先报告，不能擅自增锁、版本或新协议。
+
+P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移收口。下表是任务的依赖顺序；旧 C3—C8/S6/S7 保持活跃，交叉项并入对应任务，不重复造实现或重复验收。先收尾遗留 T0，再做已授权的新施工时从 T1 起；不得在现有单 RG 文件假设上先扩展调度或完成最终 S6/S7 验收。
+
+| 顺序/优先级 | 任务 | 依赖 | 可独立 review 的完成边界 |
+| --- | --- | --- | --- |
+| T0 / 当前切片完成 | Native 已分析列统计消费 | 已提交 Analyze API | 接回已有统计 callback，SQL/物理列映射、快照缓存、owner、过期未知和默认/CBO 消费有证据；仅关闭此切片，SQL ANALYZE/完整 facts 归档仍开放 |
+| T1 / P0 | 多 RG 定位与不可变文件基础 | 无 | writer/reader/目录支持多 RG，RG 身份与物理位置分离，准确校验范围/格式/容量，持久配置及引用可重开；不提前切所有写入 |
+| T2 / P0 | 多 RG 引用发布及安全回收 | T1 | 一个 RG 退役不删共享文件，映射切换/并发校验/快照 pin/DROP/回收证明一致，先持久文件再原子发布 |
+| T3 / P0 | 未落 Base 的已提交数据持久化 | T1、T2 | 批载荷及 PK/Delta/bitmap/事务状态共原子域，查询/lookup/DML/私有视图全消费，重开与 UNKNOWN 可恢复 |
+| T4 / P0 | 后台攒批落 Base 与原子来源切换 | T3 | 多事务聚合、多 RG 装文件，保持定位和快照可见性，失败无漏重；队列、输出与取消有界 |
+| T5 / P0 | RG 数据 compaction | T2、T4 | Base+Delta+bitmap 生成新 RG，原子 PK 重定位、旧输入退役，其他 RG 不变；并发新更新不丢失 |
+| T6 / P1 | 文件搬迁与 L0/L1 小文件整理 | T2、T5 | 纯搬迁保持 RG/ordinal/PK/Delta/bitmap，按字节碎片选文件、多 RG 输出、原子换引用，L1 可再次整理 |
+| T7 / P1 | 维护调度与长期资源边界 | T4—T6 | 复用 C5/C6/S6 治理；待落地积压、Delta 债务、失效/历史字节分别有界，持续写入、背压、关闭可进展 |
+| T8 / P0贯穿、P1收口 | 故障恢复与并发验收 | 各任务逐步覆盖，T7 后综合 | 确定性进程退出、UNKNOWN、旧快照、重开/回收、并发写入及缺失文件 fail-closed；不以普通注入冒充崩溃验收 |
+| T9 / P2 | 迁移剩余消费审计及规模验收 | T8 | C3/C4/C7/C8 其余缺口、facts/SQL ANALYZE 等真实消费、旧实现清理及 S7 规模证据；未测平台仍保留 |
+
+## 各任务的文件、步骤与验证
+
+### T0：遗留 Native 列统计接线
+
+- 文件：`extension/rocksdb/execution/rocks_scan.cpp`、`test/rocksdb/test_catalog_scan.cpp`，复用 `StorageSnapshot::GetColumnStatistics` 与 `BoundScanStatistics`。
+- [x] 确认工作区 `[rocks_scan_analyzed_statistics]` 缺 callback 的真实 RED，保留运行身份。
+- [x] 在冻结 scan view 内捕获原已发布统计，按 SQL column ID 映射物理列；Copy 共享不可变持有者，虚拟列/过期/无法可靠覆盖的多 tablet 返回未知。
+- [x] 验证 NULL/NDV/数值和长字符串端点、更新后旧绑定稳定/新绑定未知、默认与 CBO 实际查询；保留错误/OOM，不能把损坏当未知。
+- [x] 定向及相邻验证完成，切片记录见[证据](acceptance/storage_native_analyzed_consumer_checkpoint.json)，随代码单独提交 push。不能声称 Native 已消费 null fraction/平均宽度等未映射字段。
+
+### T1：多 RG 文件及配置
+
+- 文件：`include/duckdb/rocksdb/base_file.hpp`、`storage_contracts.hpp`、`storage_domain.hpp`（均在 `extension/rocksdb` 下）、`io/base_file.cpp`、`storage/storage_contracts.cpp`、`storage/storage_domain_internal.hpp`；对应 `test/rocksdb` Base/rowgroups 用例。
+- [ ] 先写多 RG 文件、单 RG 定位、边界/尾部/损坏/目录预算 RED。
+- [ ] 扩展现有 writer/reader 及 manifest 定位，分离共享文件元数据与 RG read scope；新签名/格式在此任务固定到合同，不保留相反双轨格式。
+- [ ] RG 原有持久策略沿用；L0/L1 大小变更仅影响新生成文件，不强制重写旧文件。新增配置作用域及修改接口先确认，不默认全持久到 per-tablet；核对完整 RG/footer 硬上限与整批追加的配合。
+- [ ] 各 RG 按自身 schema 读取，新 RG 仅沿用原既定安全转换，无规则即拒绝合并；未知格式拒绝并保留原数据。
+- [ ] 验证普通/投影/lookup、重开、共享 owner 和目录有界；独立提交。
+
+### T2：引用、原子发布与回收
+
+- 文件：`storage/storage_domain_internal.hpp`、`storage/storage_data.cpp`、`storage/manifest_retirement.hpp`、`storage/reclamation.hpp`、`storage/dropped_table_reclamation.hpp`；对应事务/GC/DROP 测试。
+- [ ] RED 覆盖 A 含 RG1—RG3，仅 RG1 退役、旧快照 pin、DROP 同文件去重及发布前后失败。
+- [ ] 共用现有提交 gate/manifest generation/文件 pin，持久维护共享文件有效范围与删除证明；回收不靠每对象全表扫描。
+- [ ] 先同步新文件/目录再一次 WriteBatch 切引用，维持 UNKNOWN；旧快照释放前不删旧对象。
+- [ ] 验证并发搬迁/退役/DROP 不复活、不误删，坏当前引用 fail-closed；提交。
+
+### T3：持久待落地数据
+
+- 文件：现有 `storage/storage_data.cpp`、`storage/storage_domain.cpp`、`storage/storage_domain_internal.hpp`、`execution/rocks_scan.cpp` 及 PK/bitmap 现有消费者；测试事务/WAL/私有视图/真实 SQL。
+- [ ] RED：提交后没有 Base 仍可重开读、lookup、UPDATE/DELETE；回滚不可见、旧快照稳定。
+- [ ] 在既有原子域增加待落地载荷编码/namespace，提交一次持久化完整数据与关联状态，稳定 RG/ordinal；不另建 WAL 或恢复权威。
+- [ ] 接通全部读取、更新、删除、统计与规划消费者；明确资源计量、损坏和编码版本。
+- [ ] 保留大批直落 Base，与小批持久攒批共享事务/定位/发布；路径选择条件先确认，不擅自强制全量先暂存。
+- [ ] 验证默认同步提交、UNKNOWN/收据核实、跨本机 tablet 原子性及边界失败不部分发布；提交。
+
+### T4：后台生成不可变 Base
+
+- 文件：沿用 T1/T3 文件及现有维护生命周期/资源入口，不新增独立调度框架；测试落地、快照、取消与持久窗口。
+- [ ] RED：跨小事务聚合、低流量提前落地、落地前后 UPDATE/DELETE、重开无漏重。
+- [ ] 将事务提交、RG 封口、文件封口分离，按预算聚合页/目录并生成多 RG 文件；只在持久完成后原子切来源。最老未落地数据 30 秒计时不被新提交重置；压力提前触发时一并封口活动 RG，后续用新 RG。
+- [ ] 保持已使用 RG/ordinal；旧快照保留原来源，待落地积压受控，取消/关闭不提前释放仍被引用的租约。
+- [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
+
+### T5/T6：两种 compaction
+
+- 文件：`storage/storage_data.cpp`、`include/duckdb/rocksdb/compaction.hpp`、既有 manifest/回收/维护入口；测试 RG 合并与文件搬迁。
+- [ ] T5 RED：只合并 RG1 后 RG2/RG3 有效，bitmap 和 Delta 正确吸收，并发修改不得覆盖；生成新 RG 和 PK 原子重定位。
+- [ ] 在任务开始前按预算选择多个 RG，独占本任务输出文件并原子发布；两个独立任务不拼接输出，验证失败/取消无跨任务等待或引用混淆。
+- [ ] 核对当前 128 MiB 输入/1 GiB workspace 预估及随 rows×columns 放大的路径，用流式处理和准入适配新 RG；不能简单放大全部预算。
+- [ ] T6 RED：纯搬迁后 RG/ordinal/PK/Delta/bitmap 不变，旧快照仍读旧文件；高碎片和无碎片 L0 小文件均能整理。
+- [ ] 有效/失效物理字节统计、阈值和输出聚合共用现有元数据；验证碎片 50% 且可回收至少 64 MiB、零有效 RG 直接安全回收、旧快照空间不反复重写，以及 L0 小文件 256 MiB/10 分钟两路触发；bitmap 逻辑删除不算已可回收范围；两项各自验证并提交。
+
+### T7/T8/T9：治理、恢复及收口
+
+- 文件：沿用 C5/C6 现有资源与维护入口、事务/GC/进程恢复测试，以及 `storage_s6.md`、`storage_planning_facts.md` 和 acceptance 证据；按实际改动定位文件，不先造框架。
+- [ ] T7 验证多 tablet/前后台争用、持续写入超过合并吞吐、长快照历史和磁盘积压、低并发进展、背压唤醒与 shutdown。
+- [ ] 软/硬/恢复水位逐项边界及组合验证：单 tablet 待落地 512 MiB/1 GiB/256 MiB，节点 4 GiB/8 GiB/2 GiB，聚合内存 70%/90%/50%，磁盘可用低于 20%/10%、恢复至 25%，可选文件数 80%/100%/60%。硬水位在提交前等待，维护保留进展空间，恢复不绕过其他压力；原有超时/取消/UNKNOWN 不变。
+- [ ] T8 每个发布任务先覆盖局部故障，最终在确定性进程退出下组合验证待落地数据、文件、引用、退役与回收；区分普通错误/崩溃/真实断电证据。
+- [ ] T9 恢复完整原 facts 归档/重放、SQL ANALYZE 等剩余消费；原 C3/C7 全消费者及原 C8 清理跟随每任务，而非末尾一次补救。
+- [ ] S7 用同口径规模数据验证文件数、元数据量、写放大、查询/更新成本及资源边界；不机械跑全套，范围按变更影响预先记录，未授权 Linux/sanitizer/分布式不执行。
+
+## Review 必查
+
+1. 大 RG 的行数×列数预算、长字符串及 PK 更新批次不能造成无界内存或拆散原子提交。
+2. 部分 RG 退役后共享文件仍有效，纯搬迁不改变逻辑身份，历史映射和 DROP 去重正确。
+3. 待落地数据必须进入全部消费者，恢复后不能依赖已丢失内存，切换不能漏重。
+4. 暂存逻辑字节与 Base 物理字节分别计量；目录/checksum/footer 和 RG 不跨文件条件不能漏算。
+5. 每任务替代后同切片删除废弃路径/注册/配置，保留有效反例；历史证据不改写为新方案通过。

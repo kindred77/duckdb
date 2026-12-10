@@ -1,0 +1,173 @@
+{
+  "date": "2026-12-10",
+  "status": "Windows Native analyzed column statistics consumer slice; full C4 remains open",
+  "base_head": "0771c0a350b23b04ed4287d6d33848fc1d38d2d4",
+  "scope": "Existing single-tablet frozen scan view; SQL/physical column mapping; NDV/null/valid/numeric and owned string bounds. Multi-tablet and stale facts unknown. No format change.",
+  "source_sha256": {
+    "extension/rocksdb/execution/rocks_scan.cpp": "745b2954c673f44fe6e8f48611674e91e5ab3a6537c6cd325da40d6b0d7bffd8",
+    "test/rocksdb/test_catalog_scan.cpp": "aa16f27d2fb0fdc1e6c6120959a6b03813524f6d7d68e2abb1984c46484c87eb"
+  },
+  "red": {
+    "result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_analyzed_statistics]"
+      ],
+      "exit_code": 1
+    },
+    "log_sha256": "e10c8a334e96d2ab1fe2176a8091daba149393e75a561190b28f305e7ef08d9f",
+    "failure": "REQUIRE(function.statistics): nullptr"
+  },
+  "builds": {
+    "c4-native-analyzed-finish-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 130.8694558001589
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "b900bd62ab65c11e1cded8aa75c748dc0219563f921552eee957961307cd20a5"
+    },
+    "c4-native-analyzed-fixture-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 36.36168000008911
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "4d7febc8a10a38967a091cbe74fb9bf3730afae6605cd1630a75e9b731197d48"
+    }
+  },
+  "tests": {
+    "c4-native-analyzed-finish-controls": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_scan_analyzed_statistics]",
+          "[rocks_analyzed_statistics]",
+          "[rocks_analyzed_codec]",
+          "[rocks_analyzed_limits]",
+          "[rocks_analyzed_reopen]",
+          "[rocks_scan_source_statistics]",
+          "[rocks_scan_source_stats_metadata]",
+          "[rocks_scan_staged_source]",
+          "[rocks_scan_staged_contract]",
+          "[rocks_scan_staged_plan]",
+          "[rocks_scan_staged_identity]",
+          "[rocks_scan_zero_output_plan]",
+          "[rocks_scan_staged_filter]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "390ce3688a3452a465e9e743832b71ca4ff409de85098d27039791a11aa86651"
+    },
+    "c4-native-analyzed-fixture-controls": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_scan_analyzed_statistics]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "f49edb3e7591fcbcb02a47e8223aa49858c6b7596755a1591731c15f7c36f369"
+    },
+    "interpretation": "First adjacent run: 16 passed, 1 failed, 0 skipped, 5s. Only failure: test used nonexistent enable_cbo setting after all direct stats assertions passed. Replaced both fixture settings with debug_enable_cbo, rebuilt test bundle only, final new test 1 passed, 0 skipped, 0s. Production unchanged between runs. Not one combined 17-pass run."
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "65cb8235f84327802efdb30cdb18367c6c0be6f7752c7b340827182e39fc8206",
+      "size": 48986624
+    },
+    "src/duckdb.dll": {
+      "sha256": "a9fe6b634ae3d7d1dbdb351f8d9d49325a730953ef11b657e1c171ee0d6f91a8",
+      "size": 48377344
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "5d70f1d279e644f4bff34a32d3a7c668f1c77f0176a10acca9a1d035ed52d414",
+      "size": 45113878
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "bd7a0f19b2f4d8e4e06374ed00e82f9a3da440441d6911f71f391e9f6507f301",
+      "size": 59336726
+    },
+    "test/extension/yihudb_program_tests.duckdb_extension": {
+      "sha256": "de1bce581d522c10fd74cd07e9fd5b19ae3dd122584fcf48569b7371ecf04856",
+      "size": 49502230
+    },
+    "program/dbclient/dbclient.exe": {
+      "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "size": 907264
+    },
+    "program/dbserver/dbserver.exe": {
+      "sha256": "848a2588863422f303862c24340523df8537a3b29a693c99e536ebbc6028866b",
+      "size": 48468480
+    }
+  },
+  "remaining": [
+    "SQL ANALYZE",
+    "Native null fraction and average width",
+    "complete planning facts capture/archive/replay",
+    "multi-tablet analyzed statistics coverage",
+    "Base implementation tasks T1-T9"
+  ],
+  "review": {
+    "status": "No blocking findings",
+    "scope": "Independent read-only final slice review; no build, edits or commits",
+    "checked": [
+      "SQL/physical ordinal mapping",
+      "frozen view/Copy shared owner and capture lock",
+      "stale/multi-tablet unknown",
+      "mapping budget",
+      "owned string endpoints",
+      "default and CBO tests"
+    ],
+    "non_blocking_future_coverage": [
+      "returned string statistics after bind destruction",
+      "all-NULL/empty table Native callback",
+      "DOUBLE Native callback boundaries"
+    ]
+  }
+}

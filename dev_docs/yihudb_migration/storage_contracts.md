@@ -1,4 +1,11 @@
 # 存储合同与复用审计
+
+2026-12-10 最终 review 及碎片/落地/背压阈值已确认，完整数值与行为以[方案](storage_base_compaction.md)为准，覆盖下方相反历史描述。RG 524,288 行/128 MiB 是原整批追加封口阈值，保留空组接收完整合法超阈值批后封口，字节含原用户列页头；文件大小仍为严格硬上限。提前落地同时封口 RG；大批保留直落 Base；独立 compaction 任务不共享输出文件；原 schema 转换和并发机制保持，无既定安全转换就拒绝合并。新增配置作用域/接口、大小批路径选择条件尚待明确，不静默改设计。
+
+2026-12-10 用户确认新默认大小：RG 上限 524,288 行/128 MiB 未压缩逻辑载荷，任一先到封口；L0 目标 256 MiB、硬上限 512 MiB；L1 目标 1 GiB、硬上限 2 GiB。文件大小为含目录/校验/footer 的编码后物理字节，完整 RG 不跨文件，文件数默认不限；均可配置，Delta 4096 行范围不随 RG 扩大。详见[完整方案](storage_base_compaction.md)第 1 节，替代原默认 65,536 行/64 MiB 的目标合同；现有代码/维护预算尚未适配验收，本次仅更新文档。
+
+2026-12-10 最新目标设计见[Base 两层文件、RG 合并与持久攒批](storage_base_compaction.md)，尚未实现验收。L0/L1 多 RG 文件允许部分 RG 退役；RG 数据合并生成新 RG/原子更新 PK，文件纯搬迁保留 RG/ordinal/PK；按引用、快照与恢复安全边界回收。未落 Base 的已提交载荷允许与 PK/Delta/bitmap/事务状态暂存现有 RocksDB 原子域，长期 Base 仍为外置不可变文件。下方历史中“Base 载荷不进入 DB”、强制先落 Base 才提交及单 RG/单列维护等相反描述，不再作为目标合同；实际代码差距按完整方案第 7 节继续跟踪。
+
 原staged源冻结输入合同：候选生成与Bind共用同一列/schema及调用证明；完整物理输入类型复用绑定entry的catalog列类型，EMPTY虚拟列必须声明BOOLEAN，平面/非行目标及无额外实参限制一致。Bind不得接受捕获后的positional/named实参或输入类型变更，拒绝时不安装staged数据；恢复原输入后仍可使用原冻结程序。先保持原容量门及已捕获列/投影/returned_types比较，再作逐列校验，不新增类型权威或输入缓存。见[证据](acceptance/storage_original_staged_identity_checkpoint.json)。该局部检查不代表完整规划facts归档或C4关闭。
 
 原列统计存储API：StorageDomain::Analyze显式调用现有游标扫描，不在规划时自动分析；原128MiB请求、65536固定+每列8192和默认65536字节NDV arena先准入，scan使用余量。精确NDV耗尽变未知，NaN和正负零归一，长字符串使完整端点失效；返回标量独立持owner。单条原统计envelope经writer gate核对source sequence后发布，原snapshot=source+1及revision新鲜度保留；当前共享DB任何介入写入导致冲突、其他后续写入导致未知，私有overlay不复用发布值，旧snapshot保留原结果。Native schema digest按已有物理column_id/type/PK/nullability映射，仍使用原校验和endpoint page codec。Native列统计消费、SQL分析和完整并发/发布故障验收继续，见[API证据](acceptance/storage_original_analyzed_statistics_checkpoint.json)。
