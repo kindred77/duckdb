@@ -1203,7 +1203,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table,
                                     const CompactionOptions &options);
 BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
                                           unique_ptr<PendingBaseCursor> cursor, const CompactionOptions &options,
-                                          bool include_active);
+                                          bool include_active, bool only_due);
 BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
 	                              std::span<const RowGroupId> row_groups,
                                   const CompactionOptions &options);

@@ -6,6 +6,10 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T4时间触发维护入口通过：StageDueBaseFlush复用原有界选择/writer；sealed立即可落地，active按有效表/节点flush_wait_ms与当前来源min(commit_ms)判断，默认30秒。后续追加/重开不重置，回拨不提前触发，差值比较避免溢出；未到期RG仅推进本轮游标，后台下轮须以新快照重扫，不能永久跳过。原显式sealed-only/强制入口、输入/工作区/取消/发布fence均保留，无新格式。API编译RED及sealed-only转发真实运行2失败后修复；最终相邻61项通过、0跳过、11秒，含Delta/bitmap/PK/旧快照保留、取消与并发追加旧准备拒绝及原事务/WAL/SQL。见[证据](acceptance/storage_base_flush_due_checkpoint.json)。自动worker、压力准入及取消关闭恢复仍未完成，T4/T7与P0/P1继续。
+
+- T4最老时间消费切片启动：沿用原有界pending选择和同一StageBaseFlushData，为已封口RG立即落地、活动RG达到有效表/节点flush_wait_ms后提前封口落地提供维护入口。取既有Env/SystemClock的当前毫秒值，与当前来源min(commit_ms)比较；回拨时不提前触发，减法比较避免溢出。不改变原显式sealed-only/强制落地入口，仍受原输入/工作区/取消/发布fence约束。本轮先API编译RED，再以sealed-only转发观察时间到期仍不落地的运行RED，随后实现并验证；相邻覆盖原落地/事务/时间/SQL，不重复全存储。自动worker/压力准入/关闭恢复仍在T4/T7后续，不能把新入口当作后台已启用。
+
 - 2026-12-11 T4待落地提交时间持久化切片通过：复用原PreparedWriteBatch盖章，在Native准入后的原送写回调中取同一Env/SystemClock毫秒值，与COMMIT版本及来源/PK/Delta/bitmap/收据同一原子批发布；时间语义沿用提交版本的送写盖章点。旧来源保留时间，新追加仅给新来源盖章，GetPendingBaseStats按当前已提交来源返回原页字节数/来源数/min时间，私有及不存在范围拒绝。Prepare后推进时钟、追加不重置、旧快照/重开、落地后当前清零均验证；时钟0在Native送写前失败，不消费prepared/不进入UNKNOWN，低层API校正后可再提交。内部catalog20、YHP1v2在页目录后追加u64 BE commit_ms；已提交必须正值，旧19开库前拒绝保留，YHM1v5/Base2/原列页和键不变。见[证据](acceptance/storage_pending_commit_age_checkpoint.json)。实际头依赖host/扩展/program闭包及最终冻结存储领域294项通过、0跳过、76秒。自动worker仍未启用，下一步消费最老时间并接后台触发/取消关闭恢复；T5—T8与P0/P1继续。
 
 - 提交前fetch无新远端，最终源码SHA与冻结相符，时间/旧格式/预算/故障及全域结果按独立纪元保存。没有修改RG/ordinal或新建时间/事务/资源权威；不把本切片当30秒后台执行已验收。最老时间、后续worker与关闭恢复按T4继续，已登记资源边界不重做。
@@ -248,6 +252,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 当前T3验收入口：[Native载荷准入](acceptance/storage_pending_native_admission_checkpoint.json)、[私有页owner/序列化](acceptance/storage_pending_private_source_checkpoint.json)、[生产分流/真实WAL/跨表tablet原子性领域](acceptance/storage_pending_insert_checkpoint.json)、[最终全存储285项及并发修复](acceptance/storage_shared_write_admission_checkpoint.json)。后台落地与治理仍属T4/T7，进程崩溃组合属T8；不宣称这些后续功能已完成。
 
 ### T4：后台生成不可变 Base
+
+- [x] 消费原持久提交时间，实现sealed立即/active到期的有界维护入口；有效表/节点配置、边界/回拨/追加/重开及原事务发布保护通过，见[证据](acceptance/storage_base_flush_due_checkpoint.json)。自动worker/压力/关闭仍在以下任务，不据此打勾。
 
 - [x] 复用持久pending目录增加恒定状态、受控Native snapshot生命周期的流式候选发现；候选不是当前发布/健康证明。已完成范围见[证据](acceptance/storage_pending_discovery_checkpoint.json)，后台消费者与以下任务仍未完成。
 

@@ -2068,7 +2068,7 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 
 BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId table_id, TabletId tablet,
                                           unique_ptr<PendingBaseCursor> cursor, const CompactionOptions &limits,
-                                          bool include_active) {
+                                          bool include_active, bool only_due) {
 	Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
 	            limits.rewrite_batch_rows && limits.max_input_bytes && limits.max_write_batch_bytes &&
 	            limits.max_workspace_bytes && limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
@@ -2084,6 +2084,11 @@ BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId 
 	auto &domain = *snapshot.domain;
 	const auto table = snapshot.Table(table_id);
 	const auto policy = snapshot.Head(table_id, tablet);
+	const auto now_ms = only_due ? domain.env->NowMicros() / 1000 : 0;
+	Require(!only_due || (now_ms > 0 && now_ms <= uint64_t(INT64_MAX)), "Invalid Base flush clock");
+	const auto wait_ms =
+	    only_due ? ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage).flush_wait_ms
+	             : 0;
 	BaseFlushStats stats;
 	stats.next_group_id = limits.after_group_id;
 	stats.through_group_id = MinValue(limits.through_group_id, policy.next_group_id - 1);
@@ -2114,7 +2119,7 @@ BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId 
 		}
 		++stats.groups_examined;
 		const auto group = snapshot.RowGroup(table_id, tablet, candidate->row_group_id);
-		if (!group.sealed && !include_active) {
+		if (!group.sealed && !include_active && !only_due) {
 			stats.next_group_id = uint32_t(candidate->row_group_id);
 			continue;
 		}
@@ -2122,6 +2127,19 @@ BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId 
 		const auto bases = snapshot.Bases({table_id, tablet, candidate->row_group_id}, scratch);
 		Require(std::any_of(bases.begin(), bases.end(), [](const BaseEntry &base) { return bool(base.pending); }),
 		        "Pending Base candidate has no published source");
+		if (!group.sealed && only_due) {
+			uint64_t oldest = UINT64_MAX;
+			for (const auto &base : bases) {
+				if (base.pending) {
+					Require(base.pending->commit_ms > 0, "Pending Base source is missing its commit time");
+					oldest = MinValue(oldest, base.pending->commit_ms);
+				}
+			}
+			if (now_ms < oldest || now_ms - oldest < wait_ms) {
+				stats.next_group_id = uint32_t(candidate->row_group_id);
+				continue;
+			}
+		}
 		uint64_t input_bytes = EncodeRowGroup(group).size();
 		InspectBaseFlushSources(snapshot, table, tablet, policy, group, bases, columns, stop,
 		                        [&](idx_t bytes, bool) { input_bytes = Add(input_bytes, bytes, UINT64_MAX); });

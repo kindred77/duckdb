@@ -2257,21 +2257,31 @@ CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tabl
 	}
 }
 
-BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options,
-                                                  bool include_active) {
-	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
-	auto &core = *state->core;
+namespace {
+BaseFlushStats SelectBaseFlush(StorageTransaction &owner, TransactionCore &core, TableId table, TabletId tablet,
+                               const CompactionOptions &options, bool include_active, bool only_due) {
+	std::lock_guard<std::recursive_mutex> operation_guard(core.operation_gate);
 	try {
 		core.CheckMutation();
 		Require(core.finished.Empty() && core.pending.Empty(), "Base flush cannot mix with other writes");
-		StorageSnapshot view(*this);
+		StorageSnapshot view(owner);
 		auto cursor = view.OpenPendingBaseScan(table, tablet, {options.max_workspace_bytes, options.stop_token},
 		                                       options.after_group_id);
-		return StageSelectedBaseFlushData(core, table, tablet, std::move(cursor), options, include_active);
+		return StageSelectedBaseFlushData(core, table, tablet, std::move(cursor), options, include_active, only_due);
 	} catch (...) {
 		core.invalid = true;
 		throw;
 	}
+}
+} // namespace
+
+BaseFlushStats StorageTransaction::StageDueBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options) {
+	return SelectBaseFlush(*this, *state->core, table, tablet, options, false, true);
+}
+
+BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options,
+                                                  bool include_active) {
+	return SelectBaseFlush(*this, *state->core, table, tablet, options, include_active, false);
 }
 
 BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet, RowGroupId row_group,
