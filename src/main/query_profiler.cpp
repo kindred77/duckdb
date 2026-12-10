@@ -25,6 +25,8 @@
 #include "duckdb/common/json_document.hpp"
 
 #include <utility>
+#include <atomic>
+#include <limits>
 
 namespace duckdb {
 
@@ -513,7 +515,59 @@ void OperatorMetrics::GatherMetrics(ClientContext &context, double elapsed_time,
 	}
 }
 
+idx_t OperatorMetrics::CreateCounterSource() {
+	static std::atomic<idx_t> next {1};
+	auto value = next.load(std::memory_order_relaxed);
+	for (;;) {
+		if (value == std::numeric_limits<idx_t>::max()) {
+			throw OutOfRangeException("Profiler counter source identity exhausted");
+		}
+		if (next.compare_exchange_weak(value, value + 1, std::memory_order_relaxed)) {
+			return value;
+		}
+	}
+}
+
+void OperatorMetrics::RefreshCounterInfo() {
+	for (const auto &counter : counter_totals) {
+		extra_info[counter.first] = std::to_string(counter.second);
+	}
+}
+
+void OperatorMetrics::SetCounterSnapshot(idx_t source, const CounterSnapshot &snapshot) {
+	if (!source) {
+		throw InvalidInputException("Profiler counter source identity must be nonzero");
+	}
+	if (snapshot.empty()) {
+		return; // Unmeasured stays absent.
+	}
+	auto &previous = counter_snapshots[source];
+	// Check every addition before changing a numeric value; never wrap counters.
+	for (const auto &counter : snapshot) {
+		auto old = previous.find(counter.first);
+		const auto old_value = old == previous.end() ? 0 : old->second;
+		auto total = counter_totals.find(counter.first);
+		const auto total_value = total == counter_totals.end() ? 0 : total->second;
+		if (counter.second > old_value &&
+		    counter.second - old_value > std::numeric_limits<uint64_t>::max() - total_value) {
+			throw OutOfRangeException("Profiler counter total exceeds uint64 capacity");
+		}
+	}
+	for (const auto &counter : snapshot) {
+		auto old = previous.find(counter.first);
+		const auto old_value = old == previous.end() ? 0 : old->second;
+		if (old == previous.end() || counter.second > old_value) {
+			counter_totals[counter.first] += counter.second - old_value;
+			previous[counter.first] = counter.second;
+		}
+	}
+	RefreshCounterInfo();
+}
+
 void OperatorMetrics::MergeInternal(const OperatorMetrics &other) {
+	for (const auto &source : other.counter_snapshots) {
+		SetCounterSnapshot(source.first, source.second);
+	}
 	time += other.time;
 	elements_returned += other.elements_returned;
 	intermediate_size_bytes += other.intermediate_size_bytes;

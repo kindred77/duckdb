@@ -1,0 +1,356 @@
+{
+  "date": "2026-12-10",
+  "scope": "Restore original cumulative profiler CounterSnapshot and Rocks SQL Full metrics consumer, including EOF detachment and terminal failure work. Whole migration remains active.",
+  "base_head": "f5783fb71615cfebb97d421ff5ca1f7053d225bd",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "source_sha256": {
+    "src/include/duckdb/main/profiler/profiling_node.hpp": "3d47be7a6f149d4878dc23ad057f8775b16f09a3c21ae36e82d1b2814055033e",
+    "src/main/query_profiler.cpp": "7ecd8942ad6cf4de29e5dedc91e52030e3969968fd5ba978800770728679f870",
+    "extension/rocksdb/execution/rocks_scan.cpp": "57b889730d2347ef332ff1f1b084f7fb1a577a5505dc5b2e52348a243207627b",
+    "test/rocksdb/test_scan_metrics.cpp": "8dd5051fc24a0bdeaf2e4461c2de5ee875dd3023aaf53c1f030ef368bfa3686a",
+    "test/rocksdb/test_catalog_scan.cpp": "5e1ac1cabe1a6fcfb4958dd8e09a236175cbb400b5219b4ae530eab40698fa23"
+  },
+  "original_sources": {
+    "translator_duckdb/src/RocksTableFunction.cpp": {
+      "git_blob_sha256": "baad0b58862c4d514d12d2de24fe4680009932ca2af4dc35c3ed77ad816c93de",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "translator_duckdb/tests/rocks_table_function.cpp": {
+      "git_blob_sha256": "68fabd1a074f924c5cb0d30609817820c26a0b288af2149c52c7f2f86155feea",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "execution/duckdb/src/include/duckdb/main/profiler/profiling_node.hpp": {
+      "git_blob_sha256": "fdc8c6ef5391e826e2e897ac55b323a5cd87008ad2cb007fa066287e5dcc2482",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "execution/duckdb/src/main/query_profiler.cpp": {
+      "git_blob_sha256": "8a42242163942aaa298d4fb83bcac82c0b23381b0a974eedbffea5e86fec58d2",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "storage_common/include/yihudb/storage_common/scan_read_metrics.h": {
+      "git_blob_sha256": "162f765a0eec1556039851dc8c3d107da5f5260ea8fc591cd6ba3b7d8e04f210",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    }
+  },
+  "mapping": [
+    "OperatorMetrics CreateCounterSource/RefreshCounterInfo/SetCounterSnapshot bodies are copied exactly from frozen original; same-source maxima, distinct-source sum, partial/stale/repeated snapshots, preflight all additions before numeric changes, Reset and SetExtraInfo preservation. Existing MergeInternal incorporates original source snapshots; standard fields retain native behavior.",
+    "Export the restored API and private RefreshCounterInfo for loadable extension inline SetExtraInfo. Rebuild actual host/extension closure after public OperatorMetrics layout change; no metric-enum/settings or generated-file changes.",
+    "Use existing TableFunction::get_metrics and execution-time QueryProfiler::IsEnabled. Disabled cursors expose no metrics and do not invent measured zero counters.",
+    "Current Native Full scan references storage Native Vectors, so historical adapter scan_rows_copied is truthfully zero; predicate input/selection/output are counted at real Native stages. Storage source/candidate/visibility/predicate/pruning/Base/Delta/synopsis counters retain original names and meanings, not physical device IO or query result-row estimates.",
+    "Current Native global scan is single-caller (GlobalTableFunctionState default MaxThreads=1). Aggregate completed tablets and active cursor using allocation-free value counters; EOF/failure releases the cursor without retaining page/view owners solely for profiling. Caller-held output keeps its own owner.",
+    "Restore original Reset-before-empty EOF order, fixing dictionary-vector cardinality failure under direct table-function consumption. Failed sources reject resume after interrupt is cleared.",
+    "One stable profiler source identity per Native scan state ensures repeated callbacks do not add work twice. Distinct scan states aggregate once through the original generic API.",
+    "No CBO alternative, SQL mode switch, or persistent format was introduced. Early/late SQL metrics remain with the original captured scan-mode/cost migration. Temporary missing-API test probe was removed."
+  ],
+  "builds": {
+    "c4-sql-profile-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 19.828752500005066
+      },
+      "native_log_sha256": "27e8d57e04a5d97d8b7c5734f879d83c74c0d6481c658785b349ee4d9dfaf410"
+    },
+    "c4-sql-profile-native-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 209.2051991999615
+      },
+      "native_log_sha256": "d6fe6de82a1ecb5ac598cf1e1c6e89ff0884a7f33c48f402164b297654070824"
+    },
+    "c4-sql-profile-source-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 18.750507300021127
+      },
+      "native_log_sha256": "4cc626f89cf960debc91a1d1fcec1283f0acde373c24874baa845b80447ae54e"
+    },
+    "c4-sql-profile-eof-fix-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 20.05830999999307
+      },
+      "native_log_sha256": "90ad6c960673e57193a648b585bff7614e560ced503711c14e5d3612d857be07"
+    },
+    "c4-sql-profile-clean-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 20.197582900058478
+      },
+      "native_log_sha256": "27e8d57e04a5d97d8b7c5734f879d83c74c0d6481c658785b349ee4d9dfaf410"
+    }
+  },
+  "runs": {
+    "c4-sql-profile-missing-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_profile_counter_snapshots]",
+        "[rocks_scan_profile_sql]"
+      ],
+      "exit_code": 1,
+      "passed": 0,
+      "failed": 2,
+      "skipped": 0,
+      "note": "Missing generic API and actual SQL profile namespace both fail at runtime.",
+      "log_sha256": "8d0ec5ee5f0dc6c8eec2d2413422612e101868e1060dd87fa2ac5b31ac67543d"
+    },
+    "c4-sql-profile-initial": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_profile_counter_snapshots]",
+        "[rocks_scan_profile_sql]"
+      ],
+      "exit_code": 0,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "note": "First generic snapshot and default/CBO SQL baseline controls.",
+      "log_sha256": "aa052de5d056d5103220be655bec11bffecfe56a5db5095029da93078a1de282"
+    },
+    "c4-sql-profile-source-eof-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_scan_profile_source]"
+      ],
+      "exit_code": 1,
+      "passed": 0,
+      "failed": 1,
+      "skipped": 0,
+      "note": "Actual direct-source dictionary EOF cardinality failure in four Catch sections; runner counts one failed test. No compilation/fixture error counted as product RED.",
+      "log_sha256": "049747a115264e38acdfa048c3b5c0741fa97c2f41511df5e12ba03bd072e052"
+    },
+    "c4-sql-profile-eof-fixed": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_profile_counter_snapshots]",
+        "[rocks_scan_profile_sql]",
+        "[rocks_scan_profile_source]"
+      ],
+      "exit_code": 0,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "note": "Original EOF Reset restored; held vectors, admission release, disabled/empty/residual/failure and independent-source snapshots verified.",
+      "log_sha256": "58ee64c7f87d83de14a02dd3f94374c559ad1b59cb23174d5ca939f68656c5c3"
+    },
+    "c4-sql-profile-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_profile_counter_snapshots]",
+        "[rocks_scan_profile_sql]",
+        "[rocks_scan_profile_source]",
+        "[rocks_scan_metrics]",
+        "[rocks_scan_metrics_failure]",
+        "[rocks_scan_metrics_cache]",
+        "[rocks_scan_metrics_visibility]",
+        "[rocks_scan_predicates]",
+        "[rocks_scan_predicate_validation]",
+        "[rocks_scan_predicate_types]",
+        "[rocks_scan_predicate_source]",
+        "[rocks_scan_predicate_sql]",
+        "[rocks_scan_projection_sql]",
+        "[rocks_original_synopsis]",
+        "[rocks_synopsis_codec]",
+        "[rocks_synopsis_maintenance]",
+        "[rocks_synopsis_corruption]",
+        "[rocks_synopsis_proofs]",
+        "[rocks_synopsis_private]",
+        "[rocks_scan_cursor]",
+        "[rocks_scan_cursor_owner]",
+        "[rocks_scan_cursor_retention]",
+        "[rocks_scan_cursor_late]",
+        "[rocks_scan_cursor_private]",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_unselected_delta]",
+        "[rocks_scan_late_budget]",
+        "[rocks_scan_late_private]",
+        "[rocks_scan_late_pages]",
+        "[rocks_lookup_columns]",
+        "[rocks_compaction]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/pragma/profiling/test_profiling_all.test",
+        "test/sql/profiling/test_failed_query_profile.test",
+        "test/sql/pragma/profiling/test_profiling_bytes_scanned.test"
+      ],
+      "exit_code": 0,
+      "passed": 43,
+      "failed": 0,
+      "skipped": 0,
+      "note": "Final formatted sources: 43 passed / 0 skipped / 8s, includes three existing native profiler SQL files. Stage counts overlap and are not summed.",
+      "log_sha256": "506f0ab84b34e948ea19c24992f84132c262a3f530063aae5e2824577482fec3"
+    }
+  },
+  "dependencies": {
+    "src/main/CMakeFiles/duckdb_main.dir/ub_duckdb_main.cpp.obj": {
+      "public_profiler_header_observed": true,
+      "deps_sha256": "bd54cbbdfefabefb088854c2af910b4f9435e5d74a2ea1c6af53f4c09e7a2fd9",
+      "object_sha256": "531a712c90b1d6ec1a895330506dba0744b59e6205f510aa468c05c42a69f4d0",
+      "mtime_ns": 1796862971861106500
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/execution/rocks_scan.cpp.obj": {
+      "public_profiler_header_observed": true,
+      "deps_sha256": "2ced4aabb28234857e4353c4ab06370619bf454927a74cb919d82ce0e5cef0e2",
+      "object_sha256": "ce73e181950265502eaadaf08cf5132ef6a146b9d5e2d204572a0baddf87cd9f",
+      "mtime_ns": 1796863280596239300
+    },
+    "test/rocksdb/CMakeFiles/yihudb_rocks_tests_loadable_extension.dir/test_catalog_scan.cpp.obj": {
+      "public_profiler_header_observed": true,
+      "deps_sha256": "0e2a5ec28fd578a6f865059f323f39968a3ba83a08a272c61806ee554ed379cf",
+      "object_sha256": "3e88f8a8b1644d9306c0bc33e22661d559ac476adeaf060f9e02a4d7f37cf2fd",
+      "mtime_ns": 1796863413750210300
+    },
+    "test/rocksdb/CMakeFiles/yihudb_rocks_tests_loadable_extension.dir/test_scan_metrics.cpp.obj": {
+      "public_profiler_header_observed": true,
+      "deps_sha256": "7e4143c271d4fdfcf88a7f8d76e6d28785b214be4b1725f383136feffbdfdd90",
+      "object_sha256": "2083a334ab23e42f42f031ded4d97bf5084ca2c41af8e3889f56fcfc6f891e53",
+      "mtime_ns": 1796863411619905600
+    }
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "7bd953e34f1c827384c2220ef8fd9892f7927d88b4fa027b4d34ac359e6fc76a",
+      "mtime_ns": 1796863052748354700
+    },
+    "src/duckdb.dll": {
+      "sha256": "1fb09834e9ceb409edfa02e25140edc6c9566718d63be73e1a432e788371bf20",
+      "mtime_ns": 1796863050275540500
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "c9c0a408bd2f21301f97aa131baa401c818de7abe95f83d535cb031a7c7f350b",
+      "mtime_ns": 1796863288606379700
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "10ca40f4d209715913202ba7f0afa516e7c589ac18247a2fa1a301252462a38a",
+      "mtime_ns": 1796863420501019100
+    }
+  },
+  "limitations": [
+    "Full SQL consumer is restored; early/late SQL source/CBO captured mode/policy identity, codec optimization and remaining C4 work are pending.",
+    "Full C3/C5/C6/C7/C8 audit remains active; current source has one caller, not parallel task acceptance.",
+    "No Linux, distributed, sanitizers or performance acceptance; full DuckDB C++ optimizer/profiler suite is not enabled by this minimal configuration."
+  ],
+  "counter_function_body_identity": {
+    "exact_frozen_original_match": true,
+    "sha256": "724bc12af27b90e03c75a67ad9a733d8c621e7b95e7d19e8df683ba2a13b1783"
+  },
+  "configuration": {
+    "platform": "Windows native MSVC Release; original C++17 host and target-level C++20 storage/test",
+    "sanitizers": false,
+    "full_duckdb_cpp_unittests": false,
+    "jobs": 8,
+    "link_jobs": 2,
+    "warnings": "Existing shared_ptr atomic/D9025 warnings; no warning-free-build claim."
+  }
+}
