@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> 当前[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已完成 406 目标重建，合并后定向 6、原生 SQL 23 及完整 CBO 624/624 均通过，0 跳过；Task 6 退出处置与 A5/A6 其余范围继续开放。
+> 已验收的[扫描工作接口集成](gporca_alignment_a5_4_quantified_mark_scan_integration.md)完成 406 目标重建、定向 6、原生 SQL 23 及完整 CBO 624/624，0 跳过。后续 staged scan/filter 接口已正常合并，验证将与旧 enforcer 退出合并安排，尚未完成；A5/A6 其余范围继续开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
