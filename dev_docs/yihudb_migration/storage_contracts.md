@@ -1,5 +1,9 @@
 # 存储合同与复用审计
 
+T2 共享文件引用状态：内部 `catalog.identity` 标记升至 `YHC1`、u16 BE 版本 17、u64 BE CatalogId；必需记录不能在旧开发目录上静默回填，旧/未知标记在 native open 前拒绝并保留文件。CATALOG namespace 中 `F + u64 BE ObjectId` 保存 `YHBU`、u16 BE 版本 1、u64 BE tablet、u64 BE manifest 引用数、u32 BE BaseFileRef 长度及原编码。完整文件身份和 tablet 必须一致，计数按 manifest 项而非不同 RG 数量维护；同一文件多个列范围/引用均单独计数。正数表示仍有当前引用，零仅用于等待安全回收的退役文件；保留最大整数拒绝，缺失/损坏/下溢拒绝发布或回收，零引用文件不能重新发布。新私有 prepared 文件才允许创建记录，普通引用变更使用原快照计数并依赖既有 table/manifest fence 拒绝过期准备，无新锁或版本协议。
+
+manifest 新增/覆盖/整 RG 退役及分批 DROP 的引用增减，在既有 WriteBatch 内与引用切换一起持久发布；每个文件净计数未变化时不重复写记录。只有最后一个当前引用离开才写原 `R` 退役队列，commit 使用原盖章或已持久 DROP 版本。GC 仍受快照水位、文件 pin、完整身份/物理校验及现有全表检查约束，额外要求持久计数为零，文件删除及目录同步后同批清理 `R` 与 `F`。此切片没有放宽原 GC 检查范围，有界目标文件证明的检查范围变更仍待用户确认；也不代表生产写入/后台落地/compaction 已完成多 RG 输出。
+
 T1 文件元数据复用：BaseSegmentReader::Metadata 返回已校验的不可变文件 owner，可为不同 RG scope/投影构造独立 reader；原构造入口也使用同一校验实现。文件句柄、根目录与目录范围共享，页目录/解码缓存/指标仍按 scope 独立，不新增全局缓存。文件元数据保留准入计一次，首个文件+scope 总准入不超过原 max_metadata_bytes，后续 scope 使用剩余有界工作区；文件 root IO 只计实际读取方，复用方仅计自己读取的列目录。filesystem/DB 生命周期必须覆盖全部元数据 owner；owner 不能代替 snapshot/file pin 或持久回收证明。见[切片证据](acceptance/storage_base_shared_metadata_checkpoint.json)。
 
 T1 文件模块当前实现：Base v2 既有 RG/列/物理类型及目录摘要字段支持多 RG；writer 显式 StartRowGroup 封口旧组，每 RG/列聚合目录，在封口时写出并释放页元数据，后续 RG 页可与既有目录交错。reader 校验全文件目录范围互不重叠，以及选中页与任意目录均不重叠，只读取目标 RG/投影目录；文件身份、目录/page 校验、原逻辑页长度证明及资源准入继续沿用。该模块能力不代表生产 INSERT/compaction 已切换多 RG 装文件或共享文件回收；见[规模切片](acceptance/storage_base_directory_scale_checkpoint.json)。

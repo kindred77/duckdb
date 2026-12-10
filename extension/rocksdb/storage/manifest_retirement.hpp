@@ -63,8 +63,108 @@ inline RetiredBase DecodeRetiredBase(std::string_view bytes) {
 	return {reference, tablet, scope, version};
 }
 
-inline vector<RetiredBase> RetireCoveredBases(vector<BaseEntry> &bases, idx_t old_count, TabletId tablet) {
-	vector<RetiredBase> retired;
+inline string BaseReferenceKey(CatalogId catalog, ObjectId object) {
+	return Key(KeyDomain::CATALOG, catalog) + 'F' + Number(object);
+}
+
+struct BaseReferences {
+	BaseFileRef reference;
+	TabletId tablet;
+	uint64_t count;
+};
+
+inline string EncodeBaseReferences(const BaseReferences &value) {
+	Require(value.tablet > 0 && value.tablet != UINT64_MAX && value.count != UINT64_MAX,
+	        "Invalid Base file reference state");
+	string bytes("YHBU\0\1", 6);
+	UInt(bytes, value.tablet);
+	UInt(bytes, value.count);
+	const auto reference = EncodeBaseFileRef(value.reference);
+	UInt(bytes, reference.size(), 4);
+	bytes.append(reference);
+	return bytes;
+}
+
+inline BaseReferences DecodeBaseReferences(std::string_view bytes) {
+	Reader reader(bytes);
+	reader.ReadHeader("YHBU", 1);
+	const auto tablet = reader.Get(8);
+	const auto count = reader.Get(8);
+	auto reference = DecodeBaseFileRef(reader.Take(reader.Get(4)));
+	reader.End();
+	Require(tablet > 0 && tablet != UINT64_MAX && count != UINT64_MAX, "Invalid Base file reference state");
+	return {std::move(reference), tablet, count};
+}
+
+inline std::optional<BaseReferences> ReadBaseReferences(const SnapshotCore &snapshot, const BaseFileRef &reference,
+                                                        TabletId tablet) {
+	rocksdb::PinnableSlice bytes;
+	auto &domain = *snapshot.domain;
+	const auto status = domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(),
+	                                   BaseReferenceKey(domain.catalog, reference.object_id), &bytes);
+	if (status.IsNotFound()) {
+		return std::nullopt;
+	}
+	CheckRead(status);
+	Require(bytes.size() == 26 + EncodeBaseFileRef(reference).size(), "Invalid Base file reference record length");
+	auto value = DecodeBaseReferences(bytes.ToStringView());
+	Require(value.reference == reference && value.tablet == tablet && reference.catalog_id == domain.catalog,
+	        "Base file reference identity mismatch");
+	return value;
+}
+
+class BaseReferenceUpdates {
+public:
+	struct Change {
+		BaseReferences value;
+		uint64_t original_count;
+		bool created;
+		std::optional<RetiredBase> retired;
+	};
+
+	BaseReferenceUpdates(const SnapshotCore &snapshot, idx_t limit)
+	    : snapshot(snapshot), limit(limit), memory(snapshot.domain->manager, 0) {
+	}
+
+	void Add(const BaseEntry &base, TabletId tablet) {
+		auto &change = Get(base, tablet, bool(base.prepared));
+		change.value.count = domain_detail::Add(change.value.count, 1, UINT64_MAX - 1);
+	}
+	void Remove(const BaseEntry &base, TabletId tablet, CommitVersion version = 0) {
+		auto &change = Get(base, tablet, false);
+		Require(change.value.count > 0, "Base file reference count underflow");
+		--change.value.count;
+		change.retired = RetiredBase {base.reference, tablet, base.scope, version};
+	}
+	const std::map<ObjectId, Change> &Changes() const {
+		return changes;
+	}
+
+private:
+	Change &Get(const BaseEntry &base, TabletId tablet, bool allow_new) {
+		auto found = changes.find(base.reference.object_id);
+		if (found != changes.end()) {
+			Require(found->second.value.reference == base.reference && found->second.value.tablet == tablet,
+			        "Shared Base file reference identity mismatch");
+			return found->second;
+		}
+		memory.Resize(domain_detail::Add(memory.bytes, 1024, limit));
+		auto value = ReadBaseReferences(snapshot, base.reference, tablet);
+		Require(value.has_value() || allow_new, "Base file reference state is missing");
+		Require(!value || value->count > 0, "Retired Base file cannot be published again");
+		BaseReferences initial = value ? *value : BaseReferences {base.reference, tablet, 0};
+		const auto count = initial.count;
+		return changes.emplace(base.reference.object_id, Change {std::move(initial), count, !value, std::nullopt})
+		    .first->second;
+	}
+
+	const SnapshotCore &snapshot;
+	idx_t limit;
+	Reservation memory;
+	std::map<ObjectId, Change> changes;
+};
+
+inline void RetireCoveredBases(vector<BaseEntry> &bases, idx_t old_count) {
 	vector<bool> keep(bases.size(), true);
 	vector<std::pair<idx_t, idx_t>> intervals;
 	intervals.reserve(bases.size());
@@ -101,7 +201,6 @@ inline vector<RetiredBase> RetireCoveredBases(vector<BaseEntry> &bases, idx_t ol
 			}
 		}
 		if (covered) {
-			retired.push_back({entry.reference, tablet, entry.scope, 0});
 			keep[index] = false;
 		}
 	}
@@ -115,7 +214,6 @@ inline vector<RetiredBase> RetireCoveredBases(vector<BaseEntry> &bases, idx_t ol
 		}
 	}
 	bases.resize(target);
-	return retired;
 }
 
 } // namespace domain_detail

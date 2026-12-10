@@ -48,6 +48,260 @@ TEST_CASE("Reclamation cannot use another tablet manifest as proof for a live fi
 	REQUIRE(data.data.GetValue(0, 1).GetValue<int64_t>() == 2);
 }
 
+TEST_CASE("Persistent Base reference records reject unknown truncated and reserved fields",
+          "[rocks_base_reference_records]") {
+	using namespace domain_detail;
+	BaseFileRef reference {1, 2, 3, 1};
+	reference.file_size = 112;
+	reference.relative_locator = BaseObjectLocator(3);
+	const auto encoded = EncodeBaseReferences({reference, 1, 2});
+	REQUIRE(encoded.substr(0, 6) == string("YHBU\0\1", 6));
+	REQUIRE(ReadNumber(std::string_view(encoded).substr(6, 8)) == 1);
+	REQUIRE(ReadNumber(std::string_view(encoded).substr(14, 8)) == 2);
+	const auto decoded = DecodeBaseReferences(encoded);
+	REQUIRE(decoded.reference == reference);
+	REQUIRE(decoded.tablet == 1);
+	REQUIRE(decoded.count == 2);
+	REQUIRE(DecodeBaseReferences(EncodeBaseReferences({reference, 1, 0})).count == 0);
+	for (idx_t length = 0; length < encoded.size(); ++length) {
+		REQUIRE_THROWS(DecodeBaseReferences(std::string_view(encoded).substr(0, length)));
+	}
+	REQUIRE_THROWS(DecodeBaseReferences(encoded + 'x'));
+	REQUIRE_THROWS(EncodeBaseReferences({reference, 0, 1}));
+	REQUIRE_THROWS(EncodeBaseReferences({reference, 1, UINT64_MAX}));
+	for (idx_t variant = 0; variant < 3; ++variant) {
+		auto invalid = encoded;
+		if (variant == 0) {
+			invalid[5] = 2;
+		} else if (variant == 1) {
+			invalid.replace(6, 8, 8, '\0');
+		} else {
+			invalid.replace(14, 8, 8, char(0xff));
+		}
+		REQUIRE_THROWS(DecodeBaseReferences(invalid));
+	}
+}
+
+TEST_CASE("Base reference corruption prevents publication and reclamation", "[rocks_base_reference_records]") {
+	using namespace domain_detail;
+	idx_t variant = 0;
+	SECTION("missing record") {
+	}
+	SECTION("zero references on a current file") {
+		variant = 1;
+	}
+	SECTION("wrong tablet") {
+		variant = 2;
+	}
+	SECTION("wrong file identity") {
+		variant = 3;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("base-reference-corruption");
+	TableId table;
+	BaseFileRef base;
+	CommitVersion version;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		transaction->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		transaction->FinishStatement();
+		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		const auto view = domain.CaptureSnapshot();
+		base = view->BaseFiles(table, 1, 1)[0];
+		version = view->Descriptor().commit_version;
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		rocksdb::WriteBatch invalid;
+		const auto key = BaseReferenceKey(1, base.object_id);
+		if (variant == 0) {
+			Check(invalid.Delete(key));
+		} else {
+			auto reference = base;
+			if (variant == 3) {
+				++reference.file_size;
+			}
+			Check(invalid.Put(key, EncodeBaseReferences({reference, variant == 2 ? TabletId(2) : TabletId(1),
+			                                             variant == 1 ? uint64_t(0) : uint64_t(1)})));
+		}
+		Check(invalid.Put(RetiredBaseKey(1, base.object_id), EncodeRetiredBase({base, 1, {1, 2}, version})));
+		Check(core->Write(invalid));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		transaction->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+		transaction->FinishStatement();
+		REQUIRE_THROWS(transaction->PrepareCommit());
+		transaction->Rollback();
+	}
+	REQUIRE_THROWS(domain.Reclaim());
+	REQUIRE(fs.FileExists(fs.JoinPath(root, base.relative_locator)));
+	const auto view = domain.CaptureSnapshot();
+	REQUIRE(view->BaseFiles(table, 1, 1)[0] == base);
+	REQUIRE(view->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 20);
+}
+
+TEST_CASE("Shared Base files retire only after their final manifest reference", "[rocks_shared_base_retirement]") {
+	using namespace domain_detail;
+	bool drop = false;
+	bool conflict = false;
+	SECTION("retire one RG at a time with old snapshot retention") {
+	}
+	SECTION("bounded DROP queues one physical file after all RG references leave") {
+		drop = true;
+	}
+	SECTION("concurrent rewrites reject stale shared counts through the original table fence") {
+		conflict = true;
+	}
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root =
+	    TestCreatePath(drop ? "shared-base-drop" : conflict ? "shared-base-conflict" : "shared-base-retire");
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	TableId table;
+	ObjectId object;
+	SchemaVersion schema;
+	CommitVersion version;
+	vector<BaseFileRef> originals;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		for (idx_t batch = 0; batch < 2; ++batch) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk input;
+			Rows(input, manager.GetBufferAllocator(),
+			     batch ? std::initializer_list<std::pair<int64_t, std::optional<int64_t>>> {{3, 30}, {4, 40}}
+			           : std::initializer_list<std::pair<int64_t, std::optional<int64_t>>> {{1, 10}, {2, 20}});
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto view = domain.CaptureSnapshot();
+		originals.push_back(view->BaseFiles(table, 1, 1)[0]);
+		originals.push_back(view->BaseFiles(table, 1, 2)[0]);
+		schema = view->Table(table).schema_version;
+		version = view->Descriptor().commit_version;
+		auto ids = domain.Begin();
+		ids->BeginStatement();
+		object = ids->AllocateObjectId();
+		ids->Rollback();
+	}
+	BaseFileRef shared;
+	{
+		BaseSegmentWriter writer(fs, manager, root, {1, table, object, schema, 1},
+		                         {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}});
+		DataChunk first, second;
+		Rows(first, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		Rows(second, manager.GetBufferAllocator(), {{3, 30}, {4, 40}});
+		writer.Append(first);
+		writer.StartRowGroup(2, {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}});
+		writer.Append(second);
+		auto prepared = writer.Finish();
+		shared = prepared.Reference();
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+		rocksdb::WriteBatch install;
+		for (RowGroupId group = 1; group <= 2; ++group) {
+			const auto key = ManifestKey(1, table, 1, group);
+			auto entries = DecodeManifest(core->GetRequired({}, key));
+			REQUIRE(entries.size() == 1);
+			entries[0].reference = shared;
+			Check(install.Put(key, EncodeManifest(entries)));
+			Check(install.Put(RetiredBaseKey(1, originals[group - 1].object_id),
+			                  EncodeRetiredBase({originals[group - 1], 1, {group, 2}, version})));
+			Check(install.Put(BaseReferenceKey(1, originals[group - 1].object_id),
+			                  EncodeBaseReferences({originals[group - 1], 1, 0})));
+		}
+		Check(install.Put(BaseReferenceKey(1, object), EncodeBaseReferences({shared, 1, 2})));
+		Check(core->Write(install));
+		prepared.Retain();
+	}
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		REQUIRE(domain.Reclaim() == 2);
+		if (drop) {
+			{
+				auto transaction = domain.Begin();
+				transaction->BeginStatement();
+				transaction->DropTable(table);
+				transaction->FinishStatement();
+				REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+			}
+			idx_t reclaimed = 0;
+			for (idx_t step = 0; step < 16; ++step) {
+				reclaimed += domain.Reclaim(1);
+			}
+			REQUIRE(reclaimed == 1);
+		} else {
+			auto old = domain.CaptureSnapshot();
+			REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 1).GetValue<int64_t>() == 20);
+			auto stale = conflict ? domain.Begin() : nullptr;
+			unique_ptr<PreparedCommit> stale_prepared;
+			if (stale) {
+				stale->BeginStatement();
+				stale->StageCompaction(table, 1, 2, CompactionOptions {CompactionMode::kRewriteRows});
+				stale->FinishStatement();
+				stale_prepared = stale->PrepareCommit();
+			}
+			for (RowGroupId group = 1; group <= 2; ++group) {
+				{
+					auto maintenance = domain.Begin();
+					maintenance->BeginStatement();
+					maintenance->StageCompaction(table, 1, group, CompactionOptions {CompactionMode::kRewriteRows});
+					maintenance->FinishStatement();
+					REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+				}
+				if (stale) {
+					REQUIRE(stale->Commit(*stale_prepared).state == CommitState::REJECTED);
+					stale_prepared.reset();
+					stale.reset();
+				}
+				REQUIRE(domain.Reclaim() == 0);
+				REQUIRE(old->Read(table, 1, group, 0, 2, BOTH).data.size() == 2);
+				old.reset();
+				REQUIRE(domain.Reclaim() == (group == 1 ? 0 : 1));
+				if (group == 1) {
+					REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 2)[0] == shared);
+					REQUIRE(fs.FileExists(fs.JoinPath(root, shared.relative_locator)));
+					old = domain.CaptureSnapshot();
+				}
+			}
+		}
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, shared.relative_locator)));
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+	REQUIRE_FALSE(core->Get({}, RetiredBaseKey(1, object)).has_value());
+	REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, object)).has_value());
+	const auto prefix = Key(KeyDomain::CATALOG, 1) + 'F';
+	const auto upper_key = Key(KeyDomain::CATALOG, 1) + 'G';
+	rocksdb::Slice lower(prefix), upper(upper_key);
+	rocksdb::ReadOptions reads;
+	reads.iterate_lower_bound = &lower;
+	reads.iterate_upper_bound = &upper;
+	auto iterator = core->NewIterator(reads);
+	idx_t live_files = 0;
+	for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
+		const auto value = DecodeBaseReferences(iterator->value().ToStringView());
+		REQUIRE(value.count == 1);
+		REQUIRE(value.reference.table_id == table);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, value.reference.relative_locator)));
+		++live_files;
+	}
+	CheckRead(iterator->status());
+	REQUIRE(live_files == (drop ? 0 : 2));
+}
+
 TEST_CASE("Original maintenance rewrites a default 65536 row group", "[rocks_original_maintenance_large]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
