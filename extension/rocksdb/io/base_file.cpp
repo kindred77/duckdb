@@ -156,6 +156,38 @@ string SerializeDirectory(const ColumnDirectory &column) {
 	return result;
 }
 
+string SerializeRoot(const vector<ColumnDirectory> &directories) {
+	string root("YHBDIR01", 8);
+	UInt(root, BASE_FORMAT_VERSION, 2);
+	UInt(root, 0, 2);
+	UInt(root, directories.size(), 4);
+	for (const auto &directory : directories) {
+		UInt(root, directory.row_group, 8);
+		UInt(root, directory.batch_index, 8);
+		UInt(root, directory.column_id, 4);
+		UInt(root, directory.physical_type, 1);
+		UInt(root, 0, 3);
+		UInt(root, directory.offset, 8);
+		UInt(root, directory.length, 8);
+		UInt(root, directory.page_count, 4);
+		UInt(root, 0, 4);
+		PutHash(root, directory.digest);
+	}
+	return root;
+}
+
+struct DirectorySizes {
+	idx_t column_header, page, root_header, root_entry;
+};
+DirectorySizes MeasureDirectorySizes() {
+	ColumnDirectory sample {};
+	const auto header = SerializeDirectory(sample).size();
+	const auto root = SerializeRoot({}).size();
+	const auto entry = SerializeRoot({sample}).size() - root;
+	sample.pages.emplace_back();
+	return {header, SerializeDirectory(sample).size() - header, root, entry};
+}
+
 void Range(idx_t offset, idx_t length, idx_t upper) {
 	Require(offset >= 64 && offset <= upper && length <= upper - offset, "Invalid Base file range");
 }
@@ -359,6 +391,29 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 	}
 }
 
+idx_t BaseSegmentWriter::SizeIfFinished() const {
+	Require(state && !state->failed, "Base writer is closed or failed");
+	const auto &s = *state;
+	const auto sizes = MeasureDirectorySizes();
+	Require(s.directories.size() <= UINT64_MAX / sizes.root_entry, "Base root size estimate overflow");
+	auto bytes = Add(Add(s.position, Add(sizes.root_header, s.directories.size() * sizes.root_entry)), 32);
+	for (auto index : s.active_directories) {
+		if (index != DConstants::INVALID_INDEX) {
+			const auto pages = s.directories[index].pages.size();
+			Require(pages <= UINT64_MAX / sizes.page, "Base directory size estimate overflow");
+			bytes = Add(bytes, Add(sizes.column_header, pages * sizes.page));
+		}
+	}
+	return bytes;
+}
+
+idx_t BaseSegmentWriter::RowGroupMetadataBytes(idx_t columns, idx_t pages) {
+	const auto sizes = MeasureDirectorySizes();
+	const auto column = Add(sizes.column_header, sizes.root_entry);
+	Require(columns <= UINT64_MAX / column && pages <= UINT64_MAX / sizes.page, "Base rowgroup size estimate overflow");
+	return Add(columns * column, pages * sizes.page);
+}
+
 PreparedBaseFile BaseSegmentWriter::Finish() {
 	Require(state && !state->failed, "Base writer is closed or failed");
 	auto &s = *state;
@@ -368,22 +423,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 			return std::tie(a.row_group, a.batch_index, a.column_id) <
 			       std::tie(b.row_group, b.batch_index, b.column_id);
 		});
-		string root("YHBDIR01", 8);
-		UInt(root, BASE_FORMAT_VERSION, 2);
-		UInt(root, 0, 2);
-		UInt(root, s.directories.size(), 4);
-		for (const auto &directory : s.directories) {
-			UInt(root, directory.row_group, 8);
-			UInt(root, directory.batch_index, 8);
-			UInt(root, directory.column_id, 4);
-			UInt(root, directory.physical_type, 1);
-			UInt(root, 0, 3);
-			UInt(root, directory.offset, 8);
-			UInt(root, directory.length, 8);
-			UInt(root, directory.page_count, 4);
-			UInt(root, 0, 4);
-			PutHash(root, directory.digest);
-		}
+		auto root = SerializeRoot(s.directories);
 		const auto root_offset = s.position;
 		s.Write(root);
 		string trailer;

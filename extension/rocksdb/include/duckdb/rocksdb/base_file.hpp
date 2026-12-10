@@ -77,6 +77,8 @@ public:
 	void Append(const DataChunk &input);
 	// Close the current group before appending a distinct immutable group to this file.
 	void StartRowGroup(RowGroupId group, vector<BaseColumnSpec> columns, idx_t first_row = 0);
+	idx_t SizeIfFinished() const;
+	static idx_t RowGroupMetadataBytes(idx_t columns, idx_t pages);
 	PreparedBaseFile Finish();
 
 private:

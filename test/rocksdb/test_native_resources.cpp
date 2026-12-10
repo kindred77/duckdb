@@ -49,7 +49,9 @@ TEST_CASE("Prepared atomic batches keep metadata and pending payload capacities 
 		REQUIRE(batch.Data() == saved);
 		REQUIRE(batch.Count() == 2);
 		REQUIRE(batch.Metrics().reserved_bytes >= batch.Metrics().serialized_bytes);
+		REQUIRE_THROWS(batch.PayloadBytes());
 		batch.Freeze();
+		REQUIRE(batch.PayloadBytes() == payload_limit);
 		REQUIRE_THROWS(batch.PutPayloadRecord("q", ""));
 	}
 	REQUIRE(manager.GetUsedMemory() == baseline);
@@ -173,24 +175,233 @@ TEST_CASE("Pending prepared buffer growth obeys the host memory budget before na
 	batch.Freeze();
 }
 
-TEST_CASE("Pending payload quotas still obey the original native write expansion ceiling",
+TEST_CASE("Pending payload expansion uses on-demand host admission and preserves ordinary capacity",
           "[rocks_pending_native_capacity]") {
 	using namespace domain_detail;
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
-	DomainCore core(fs, manager, TestCreatePath("pending-native-capacity"), 1, StorageOptions {}, NativeDeltaOptions {});
+	auto native = CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	const auto root = TestCreatePath("pending-native-capacity");
+	const string payload(8ULL << 20, 'x');
+	{
+		DomainCore core(fs, manager, root, 1, StorageOptions {}, backend);
+		Reservation buffer(manager, 0), metadata(manager, 0);
+		PreparedWriteBatch batch(buffer, metadata, 0, 16ULL << 20, 256ULL << 20);
+		batch.PutRecord("metadata", "valid");
+		batch.PutPayloadRecord("payload", payload);
+		batch.Freeze();
+		const auto used = manager.GetUsedMemory();
+		const auto attempts = core.write_attempts;
+		bool published = false;
+		REQUIRE(core.Write(batch,
+		                   [&] {
+			                   published = true;
+			                   REQUIRE(manager.GetUsedMemory() > used + (128ULL << 20));
+			                   REQUIRE(native->stats().write_headroom_in_use_bytes < (128ULL << 20));
+		                   })
+		            .ok());
+		REQUIRE(published);
+		REQUIRE(core.write_attempts == attempts + 1);
+		REQUIRE_FALSE(core.recovery);
+		REQUIRE(core.GetRequired({}, "metadata") == "valid");
+		rocksdb::PinnableSlice value;
+		REQUIRE(core.db->Get(ForegroundReadOptions(), core.db->DefaultColumnFamily(), "payload", &value).ok());
+		REQUIRE(std::string_view(value.data(), value.size()) == payload);
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		rocksdb::WriteBatch ordinary;
+		REQUIRE(ordinary.Put("ordinary", payload).ok());
+		REQUIRE_THROWS_MATCHES(
+		    core.Write(ordinary), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("write capacity exceeded")));
+		REQUIRE(core.write_attempts == attempts + 1);
+	}
+	{
+		StorageOptions options;
+		options.read_only = true;
+		DomainCore reopened(fs, manager, root, 1, options, backend);
+		REQUIRE(reopened.GetRequired({}, "metadata") == "valid");
+		rocksdb::PinnableSlice value;
+		REQUIRE(reopened.db->Get(ForegroundReadOptions(), reopened.db->DefaultColumnFamily(), "payload", &value).ok());
+		REQUIRE(std::string_view(value.data(), value.size()) == payload);
+		REQUIRE_FALSE(reopened.Get({}, "ordinary"));
+	}
+}
+
+TEST_CASE("Native pending payload leases share the host authority and release all failed admissions",
+          "[rocks_pending_native_admission]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	std::optional<NativeResources::WriteLease> retained;
+	{
+		auto native = CreateHostNativeResources(manager);
+		const auto provision = native->stats().reserved_bytes;
+		const auto used = manager.GetUsedMemory();
+		constexpr uint64_t payload = 8ULL << 20;
+		constexpr uint64_t ordinary = 128;
+		constexpr uint64_t expansion = payload * 16;
+		SECTION("concurrent ordinary and payload leases remain separately bounded") {
+			{
+				auto first = native->TryAdmitWrite(ordinary + payload, 2, payload);
+				auto second = native->TryAdmitWrite(ordinary + payload, 2, payload);
+				auto third = native->TryAdmitWrite(ordinary + payload, 2, payload);
+				REQUIRE(first.ok());
+				REQUIRE(second.ok());
+				REQUIRE(third.ok());
+				REQUIRE(manager.GetUsedMemory() == used + expansion * 3);
+				REQUIRE(native->stats().reserved_bytes == provision);
+				auto fourth = native->TryAdmitWrite(ordinary + payload, 2, payload);
+				REQUIRE_FALSE(fourth.ok());
+				REQUIRE(fourth.error().code == ErrorCode::kBackpressure);
+				REQUIRE(manager.GetUsedMemory() == used + expansion * 3);
+			}
+			REQUIRE(manager.GetUsedMemory() == used);
+		}
+		SECTION("host capacity refusal returns the ordinary child charge") {
+			struct RestoreLimit {
+				BufferManager &manager;
+				idx_t limit;
+				~RestoreLimit() {
+					manager.SetMemoryLimit(limit);
+				}
+			} restore {manager, manager.GetMaxMemory()};
+			manager.SetMemoryLimit(used + expansion - 1);
+			auto refused = native->TryAdmitWrite(ordinary + payload, 2, payload);
+			REQUIRE_FALSE(refused.ok());
+			REQUIRE(refused.error().code == ErrorCode::kBackpressure);
+			REQUIRE(manager.GetUsedMemory() == used);
+			REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		}
+		SECTION("WBM refusal returns both host and child charges") {
+			auto wbm = native->write_buffer_manager();
+			const auto fill = 64ULL << 20;
+			wbm->ReserveMem(fill);
+			auto refused = native->TryAdmitWrite(ordinary + payload, 2, payload);
+			wbm->ScheduleFreeMem(fill);
+			wbm->FreeMem(fill);
+			REQUIRE_FALSE(refused.ok());
+			REQUIRE(refused.error().code == ErrorCode::kBackpressure);
+			REQUIRE(native->stats().write_buffer_refusals == 1);
+			REQUIRE(manager.GetUsedMemory() == used);
+		}
+		SECTION("invalid arithmetic and ordinary capacity cannot borrow payload allowance") {
+			REQUIRE_FALSE(native->TryAdmitWrite(ordinary, 2, ordinary + 1).ok());
+			REQUIRE_FALSE(native->TryAdmitWrite(UINT64_MAX, 1, UINT64_MAX).ok());
+			REQUIRE_FALSE(native->TryAdmitWrite(payload, UINT64_MAX, payload).ok());
+			auto refused = native->TryAdmitWrite(2 * payload, 2, payload);
+			REQUIRE_FALSE(refused.ok());
+			REQUIRE(refused.error().code == ErrorCode::kCapacityExceeded);
+			REQUIRE(manager.GetUsedMemory() == used);
+		}
+		SECTION("retained lease keeps the native owner and its host expansion alive") {
+			auto lease = native->TryAdmitWrite(ordinary + payload, 2, payload);
+			REQUIRE(lease.ok());
+			retained.emplace(std::move(lease.value()));
+			std::weak_ptr<NativeResources> observer = native;
+			native.reset();
+			REQUIRE_FALSE(observer.expired());
+			REQUIRE(manager.GetUsedMemory() == used + expansion);
+		}
+		if (native) {
+			REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		}
+	}
+	retained.reset();
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Pending payload host refusal and publication failure remain retryable before submission",
+          "[rocks_pending_native_admission]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	bool cancel = false;
+	SECTION("host rejection happens before publication") {
+	}
+	SECTION("publication cancellation returns the admitted leases") {
+		cancel = true;
+	}
+	const auto root = TestCreatePath(cancel ? "pending-native-cancel" : "pending-native-retry");
+	DomainCore core(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
 	Reservation buffer(manager, 0), metadata(manager, 0);
-	PreparedWriteBatch batch(buffer, metadata, 0, 16ULL << 20, 256ULL << 20);
+	PreparedWriteBatch batch(buffer, metadata, 0, 128, 16ULL << 20);
 	batch.PutRecord("metadata", "valid");
 	batch.PutPayloadRecord("payload", string(8ULL << 20, 'x'));
 	batch.Freeze();
+	const auto used = manager.GetUsedMemory();
 	const auto attempts = core.write_attempts;
-	REQUIRE_THROWS_MATCHES(core.Write(batch), std::exception,
-	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("write capacity exceeded")));
+	bool published = false;
+	if (!cancel) {
+		struct RestoreLimit {
+			BufferManager &manager;
+			idx_t limit;
+			~RestoreLimit() {
+				manager.SetMemoryLimit(limit);
+			}
+		} restore {manager, manager.GetMaxMemory()};
+		manager.SetMemoryLimit(used + (64ULL << 20));
+		REQUIRE_THROWS_MATCHES(core.Write(batch, [&] { published = true; }), std::exception,
+		                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
+	} else {
+		REQUIRE_THROWS_MATCHES(core.Write(batch, [] { throw InterruptException(); }), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));
+	}
+	REQUIRE_FALSE(published);
 	REQUIRE(core.write_attempts == attempts);
 	REQUIRE_FALSE(core.recovery);
+	REQUIRE_FALSE(core.Get({}, "metadata"));
+	REQUIRE_FALSE(core.Get({}, "payload"));
 	REQUIRE(core.native_resources->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(manager.GetUsedMemory() == used);
+	REQUIRE(core.Write(batch).ok());
+	REQUIRE(core.GetRequired({}, "metadata") == "valid");
+}
+
+TEST_CASE("Private pending Base pages own one bounded immutable host reservation", "[rocks_pending_private_owner]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto used = manager.GetUsedMemory();
+	shared_ptr<const PendingBaseData> retained;
+	{
+		vector<string> pages {string(2048, 'x'), string(4096, 'y')};
+		const std::array<std::string_view, 2> views {pages[0], pages[1]};
+		auto owner = make_shared_ptr<const PendingBaseData>(manager, views, 6144);
+		REQUIRE(owner->DataBytes() == 6144);
+		REQUIRE(owner->PageCount() == 2);
+		REQUIRE(manager.GetUsedMemory() >= used + 6144);
+		const auto charged = manager.GetUsedMemory();
+		retained = owner;
+		REQUIRE(manager.GetUsedMemory() == charged);
+		pages[0].assign(2048, 'z');
+		REQUIRE(owner->Page(0) == string(2048, 'x'));
+		REQUIRE_THROWS(owner->Page(2));
+		REQUIRE_THROWS(make_shared_ptr<const PendingBaseData>(manager, views, 6143));
+		REQUIRE(manager.GetUsedMemory() == charged);
+	}
+	REQUIRE(retained->Page(1) == string(4096, 'y'));
+	retained.reset();
+	REQUIRE(manager.GetUsedMemory() == used);
+	{
+		struct RestoreLimit {
+			BufferManager &manager;
+			idx_t limit;
+			~RestoreLimit() {
+				manager.SetMemoryLimit(limit);
+			}
+		} restore {manager, manager.GetMaxMemory()};
+		manager.SetMemoryLimit(used + 128);
+		const string bytes(2048, 'x');
+		const std::array<std::string_view, 1> view {bytes};
+		REQUIRE_THROWS_MATCHES(make_shared_ptr<const PendingBaseData>(manager, view, bytes.size()), std::exception,
+		                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
+		REQUIRE(manager.GetUsedMemory() == used);
+	}
 }
 
 TEST_CASE("External Base IO retains the original shared foreground byte limiter", "[rocks_native_base_io]") {

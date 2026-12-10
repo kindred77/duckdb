@@ -116,6 +116,10 @@ public:
 			    reinterpret_cast<data_ptr_t>(rep_.data() + stamp.offset), value, 8);
 		}
 	}
+	idx_t PayloadBytes() const {
+		Require(frozen, "Native payload admission requires a frozen prepared batch");
+		return payload_bytes;
+	}
 	PreparedCommitMetrics Metrics() const {
 		return {Count(), GetDataSize(), rep_.capacity() + 1, buffer.bytes + metadata.bytes};
 	}
@@ -152,6 +156,15 @@ private:
 	vector<Stamp> stamps;
 	bool frozen = false;
 };
+
+inline rocksdb::Status DomainCore::Write(PreparedWriteBatch &batch) {
+	return Write(batch, [] {});
+}
+
+template <class BEFORE_WRITE>
+rocksdb::Status DomainCore::Write(PreparedWriteBatch &batch, BEFORE_WRITE before_write) {
+	return Write(static_cast<rocksdb::WriteBatch &>(batch), std::move(before_write), batch.PayloadBytes());
+}
 
 inline void WriteBaseReferenceUpdates(PreparedWriteBatch &batch, const BaseReferenceUpdates &references) {
 	for (const auto &entry : references.Changes()) {
@@ -348,6 +361,23 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		reserve_scratch(Add(BaseScratchBytes(previous, core.Budget()), BaseScratchBytes(entry.second, core.Budget()),
 		                    core.Budget()));
 		vector<BaseEntry> bases = std::move(previous);
+		for (const auto &base : entry.second) {
+			if (!base.pending) {
+				Require(!base.pending_data, "External Base cannot own private pending pages");
+				continue;
+			}
+			Require(base.pending_data && base.pending_data->PageCount() == base.pending->pages.size(),
+			        "New pending Base is missing its private pages");
+			for (idx_t page = 0; page < base.pending->pages.size(); ++page) {
+				const auto bytes = base.pending_data->Page(page);
+				Require(bytes.size() == base.pending->pages[page].bytes,
+				        "Private pending page length differs from its directory");
+				batch.PutPayloadRecord(PendingBaseKey(domain.catalog, std::get<0>(entry.first),
+				                                      std::get<1>(entry.first), std::get<2>(entry.first), base.Object(),
+				                                      base.pending->pages[page].column_id),
+				                       bytes);
+			}
+		}
 		for (auto base : entry.second) {
 			base.commit_version = 0;
 			bases.push_back(std::move(base));

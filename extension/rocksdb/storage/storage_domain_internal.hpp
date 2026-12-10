@@ -35,6 +35,8 @@ namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
 
+class PreparedWriteBatch;
+
 inline void Require(bool condition, const char *message) {
 	if (!condition) {
 		throw InvalidInputException(message);
@@ -306,6 +308,44 @@ struct PendingBaseRef {
 	};
 	vector<Page> pages;
 };
+class PendingBaseData {
+public:
+	PendingBaseData(BufferManager &manager, std::span<const std::string_view> input, idx_t limit) : memory(manager, 0) {
+		Require(!input.empty() && input.size() <= limit / 64 && input.size() <= UINT64_MAX / sizeof(string) / 2,
+		        "Invalid private pending page count");
+		idx_t upper = Add(sizeof(*this) + 128, input.size() * sizeof(string) * 2, UINT64_MAX);
+		for (auto page : input) {
+			Require(page.size() >= 64, "Private pending page is missing its original envelope");
+			data_bytes = Add(data_bytes, page.size(), limit);
+			upper = Add(upper, Add(Add(page.size(), page.size(), UINT64_MAX), 64, UINT64_MAX), UINT64_MAX);
+		}
+		memory.Resize(upper);
+		pages.reserve(input.size());
+		Require(pages.capacity() <= upper / sizeof(string), "Private pending page directory exceeds reservation");
+		idx_t actual = Add(sizeof(*this) + 128, pages.capacity() * sizeof(string), upper);
+		for (auto page : input) {
+			pages.emplace_back(page.data(), page.size());
+			actual = Add(actual, pages.back().capacity() + 1, upper);
+		}
+		memory.Resize(actual);
+	}
+	idx_t DataBytes() const {
+		return data_bytes;
+	}
+	idx_t PageCount() const {
+		return pages.size();
+	}
+	std::string_view Page(idx_t index) const {
+		Require(index < pages.size(), "Private pending page index is out of bounds");
+		return pages[index];
+	}
+
+private:
+	Reservation memory;
+	vector<string> pages;
+	idx_t data_bytes = 0;
+};
+
 inline string PendingBasePrefix(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group, ObjectId object) {
 	Require(group > 0 && group < UINT32_MAX && object > 0 && object != UINT64_MAX, "Invalid pending Base identity");
 	auto key = Key(KeyDomain::PENDING_BASE, catalog, table, tablet);
@@ -338,6 +378,7 @@ struct BaseEntry {
 	shared_ptr<FilePin> pin;
 	vector<uint32_t> columns;
 	std::optional<PendingBaseRef> pending;
+	shared_ptr<const PendingBaseData> pending_data;
 	CatalogId Catalog() const {
 		return pending ? pending->catalog_id : reference.catalog_id;
 	}
@@ -353,6 +394,7 @@ struct BaseEntry {
 };
 inline string EncodeBaseSource(const BaseEntry &entry) {
 	if (!entry.pending) {
+		Require(!entry.pending_data, "External Base cannot own private pending pages");
 		return EncodeBaseFileRef(entry.reference);
 	}
 	Require(entry.reference == BaseFileRef {} && !entry.prepared && !entry.pin,
@@ -618,14 +660,17 @@ struct DomainCore {
 		return std::unique_ptr<rocksdb::Iterator>(
 		    migration::NewGovernedIterator(db.get(), native_resources, reads, db->DefaultColumnFamily()));
 	}
+	rocksdb::Status Write(PreparedWriteBatch &batch);
+	template <class BEFORE_WRITE>
+	rocksdb::Status Write(PreparedWriteBatch &batch, BEFORE_WRITE before_write);
 	rocksdb::Status Write(rocksdb::WriteBatch &batch) {
 		return Write(batch, [] {});
 	}
 	template <class BEFORE_WRITE>
-	rocksdb::Status Write(rocksdb::WriteBatch &batch, BEFORE_WRITE before_write) {
+	rocksdb::Status Write(rocksdb::WriteBatch &batch, BEFORE_WRITE before_write, uint64_t payload_bytes = 0) {
 		Require(!options.read_only, "Read-only Rocks storage cannot write");
 		Require(!recovery, "Storage domain requires recovery");
-		auto admitted = native_resources->TryAdmitWriteBatch(batch);
+		auto admitted = native_resources->TryAdmitWriteBatch(batch, payload_bytes);
 		if (!admitted.ok()) {
 			if (admitted.error().code == migration::ErrorCode::kBackpressure) {
 				throw TransactionException("Rocks native resource backpressure: %s", admitted.error().message);
@@ -1126,7 +1171,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
                        const ReadRequestOptions &options, ColumnLookupResult &result, Reservation &retained);
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
                                     const CompactionOptions &options);
-BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
+BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
+	                              std::span<const RowGroupId> row_groups,
                                   const CompactionOptions &options);
 
 migration::DeleteBitmap ReadDeleted(const SnapshotCore &snapshot, const MetadataChanges *overlay, TableId table,
