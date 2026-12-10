@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> [原生公共聚合候选](gporca_alignment_a5_common_aggregate.md)已验证：完整 CBO 648/648、0 跳过；无变化候选不发布。DISTINCT 两个计划断言及新增 AVG 盈利性配置门仍开放，完整 Task 8/A6 未完成。
+> [AVG+SUM 成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)已证明共享候选已定价且固定执行正确；当前模型仍选原始方案。完整 CBO 649/649、0 跳过；完整 Task 8/A6 与原计划断言门继续开放。
 
 
 - 更新：2026-12-11。

@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> 当前[原生公共聚合](gporca_alignment_a5_common_aggregate.md)切片完整 CBO 648/648、0 跳过；原冗余排序文件完整通过，AVG 盈利性与 DISTINCT 配置门仍开放。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
+> 当前[AVG+SUM 成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)补齐实际候选/定价证据，完整 CBO 649/649、0 跳过；原冗余排序文件完整通过，AVG 盈利性与 DISTINCT 配置门仍开放。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -205,6 +205,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 阶段时间限制切片已验证：[说明](gporca_alignment_a5_5_stage_time.md)、[结果](acceptance/artifacts/alignment/a5_5_stage_time_v1/result.json)。time_limit_ms 复用原生 TimePoint 与同一预算作用域，仅显式设置时计时，适配为包含回调等待的经过时间；必需 incumbent 不受可选时间额度限制，在既有工作边界协作停止。独立 STAGE_TIMEOUT 状态、产品无方案诊断与每阶段原状态保留，超时后可继续下一阶段或同阶段恢复；查询总预算及中断优先。八个原生图共 16 次固定执行、真实 100 ms/110 ms 回调等待与冻结后续策略、嵌套规则额度、最大时间值和错误清理均验证。初始四测试 19 处 RED；最终定向 6 项、完整当前 CBO 612/612 通过、0 跳过；159 源码/测试、7 运行、21 参考及原有 43 文件保持。Task 7 进入逐项关闭审计，Task 6、8–10 与完整 A5/A6 仍开放。
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
+
+[AVG+SUM 实际成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)确认共享候选已进入真实定价并通过固定图执行，当前模型以 45.01953125 对 61.033203125 选择原始方案；未改系数或强选赢家。最新完整 CBO 649/649。盈利性计划断言继续开放，后续按 COUNT 统计准备及真实成本/资源校准推进。
 
 [原生公共聚合候选](gporca_alignment_a5_common_aggregate.md)已接入：父投影保留输出槽，原生状态合并与 WasChanged/无变化发布控制通过；最新完整 CBO 648/648。COUNT/COUNT(*) 统计相关准备、未使用状态清理、完整函数/类型/策略及 AVG 盈利性配置门继续开放。下段上下文切片 642 为其历史纪元。
 
