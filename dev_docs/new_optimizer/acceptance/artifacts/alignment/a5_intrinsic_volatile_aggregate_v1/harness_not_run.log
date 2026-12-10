@@ -1,0 +1,157 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: --env-passthrough: missing from the environment: CBO_AGGREGATE_COST_AUDIT
+test state database was not created: /tmp/duckdb-test-state-s0623i_9/results.duckdb
+test state is missing 10 requested test(s):
+- cpp:duckdb_tests:CBO COUNT statistics alternatives preserve nullable distinct filtered and empty semantics
+- cpp:duckdb_tests:CBO aggregate alternatives consume native order and non-null input contexts
+- cpp:duckdb_tests:CBO aggregate consumers preserve nullable HAVING counts sums and nested filters
+- cpp:duckdb_tests:CBO aggregate function contexts stop atomically at local limits and resume with the same query budget
+- cpp:duckdb_tests:CBO aggregate function expansion preserves its original at shape limits
+- cpp:duckdb_tests:CBO aggregate generation does not expose overflow from rows discarded by the join
+- cpp:duckdb_tests:CBO aggregate generation preserves inequality and null-safe join predicates
+- cpp:duckdb_tests:CBO aggregate output matching retains input opacity and old projection-only contracts
+- cpp:duckdb_tests:CBO aggregate output reference propagation stops atomically at local work limits
+- cpp:duckdb_tests:CBO aggregate promise rejects ordered input before enumerating bindings
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO COUNT statistics alternatives preserve nullable distinct filtered and empty semantics","cpp:duckdb_tests:CBO aggregate alternatives consume native order and non-null input contexts","cpp:duckdb_tests:CBO aggregate consumers preserve nullable HAVING counts sums and nested filters","cpp:duckdb_tests:CBO aggregate function contexts stop atomically at local limits and resume with the same query budget","cpp:duckdb_tests:CBO aggregate function expansion preserves its original at shape limits","cpp:duckdb_tests:CBO aggregate generation does not expose overflow from rows discarded by the join","cpp:duckdb_tests:CBO aggregate generation preserves inequality and null-safe join predicates","cpp:duckdb_tests:CBO aggregate output matching retains input opacity and old projection-only contracts","cpp:duckdb_tests:CBO aggregate output reference propagation stops atomically at local work limits","cpp:duckdb_tests:CBO aggregate promise rejects ordered input before enumerating bindings"'[0m
+
+..............
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: --env-passthrough: missing from the environment: CBO_AGGREGATE_COST_AUDIT
+test state database was not created: /tmp/duckdb-test-state-xucsgz_s/results.duckdb
+test state is missing 10 requested test(s):
+- cpp:duckdb_tests:CBO aggregate rules preserve correlated expression scope
+- cpp:duckdb_tests:CBO aggregate scalar preparation respects options without evaluating inputs
+- cpp:duckdb_tests:CBO aggregate statistics local limits preserve atomic retry and original count expressions
+- cpp:duckdb_tests:CBO and native aliases retain one intrinsically volatile aggregate occurrence
+- cpp:duckdb_tests:CBO and native binding preserve independent intrinsically volatile aggregate calls
+- cpp:duckdb_tests:CBO common aggregate native work limits are atomic and recover without resetting query work
+- cpp:duckdb_tests:CBO common aggregate states retain the exact volatile input boundary evaluation count
+- cpp:duckdb_tests:CBO distinct aggregate staging preserves volatile evaluation occurrences
+- cpp:duckdb_tests:CBO fragment roots report mappings in requested group coordinates
+- cpp:duckdb_tests:CBO full registry propagates aggregate consumers across HAVING before pruning unused states
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO aggregate rules preserve correlated expression scope","cpp:duckdb_tests:CBO aggregate scalar preparation respects options without evaluating inputs","cpp:duckdb_tests:CBO aggregate statistics local limits preserve atomic retry and original count expressions","cpp:duckdb_tests:CBO and native aliases retain one intrinsically volatile aggregate occurrence","cpp:duckdb_tests:CBO and native binding preserve independent intrinsically volatile aggregate calls","cpp:duckdb_tests:CBO common aggregate native work limits are atomic and recover without resetting query work","cpp:duckdb_tests:CBO common aggregate states retain the exact volatile input boundary evaluation count","cpp:duckdb_tests:CBO distinct aggregate staging preserves volatile evaluation occurrences","cpp:duckdb_tests:CBO fragment roots report mappings in requested group coordinates","cpp:duckdb_tests:CBO full registry propagates aggregate consumers across HAVING before pruning unused states"'[0m
+
+..............
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: --env-passthrough: missing from the environment: CBO_AGGREGATE_COST_AUDIT
+test state database was not created: /tmp/duckdb-test-state-29f1vwu2/results.duckdb
+test state is missing 10 requested test(s):
+- cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout
+- cpp:duckdb_tests:CBO grouped AVG SUM profitability has actual shared candidates costs and fixed native execution
+- cpp:duckdb_tests:CBO intrinsic volatile aggregates retain both actual states in every fixed physical root
+- cpp:duckdb_tests:CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape
+- cpp:duckdb_tests:CBO native DISTINCT generation stops atomically at rule limits and resumes
+- cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion
+- cpp:duckdb_tests:CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries
+- cpp:duckdb_tests:CBO native aggregate statistics obeys independent frozen policy and preserves original expressions
+- cpp:duckdb_tests:CBO native aggregate statistics recursive expressions stop within the shared local work limit
+- cpp:duckdb_tests:CBO native common aggregate alternatives share generated helper states without changing result slots
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO generated CTE fragments validate consumer ownership and layout","cpp:duckdb_tests:CBO grouped AVG SUM profitability has actual shared candidates costs and fixed native execution","cpp:duckdb_tests:CBO intrinsic volatile aggregates retain both actual states in every fixed physical root","cpp:duckdb_tests:CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape","cpp:duckdb_tests:CBO native DISTINCT generation stops atomically at rule limits and resumes","cpp:duckdb_tests:CBO native aggregate alternatives respect disabling and atomic budget exhaustion","cpp:duckdb_tests:CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries","cpp:duckdb_tests:CBO native aggregate statistics obeys independent frozen policy and preserves original expressions","cpp:duckdb_tests:CBO native aggregate statistics recursive expressions stop within the shared local work limit","cpp:duckdb_tests:CBO native common aggregate alternatives share generated helper states without changing result slots"'[0m
+
+..............
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: --env-passthrough: missing from the environment: CBO_AGGREGATE_COST_AUDIT
+test state database was not created: /tmp/duckdb-test-state-zau1jgir/results.duckdb
+test state is missing 10 requested test(s):
+- cpp:duckdb_tests:CBO native common aggregate layouts preserve distinct filter order collation and grouping semantics
+- cpp:duckdb_tests:CBO native common aggregate policy is independent and frozen without changing original slots
+- cpp:duckdb_tests:CBO native order preparation preserves order consumers and optimizer policy
+- cpp:duckdb_tests:CBO native scalar preparation respects query options without optional quota
+- cpp:duckdb_tests:CBO native unused aggregate alternatives remove unreferenced list helper states
+- cpp:duckdb_tests:CBO nonnull COUNT statistics normalization enables native common state sharing
+- cpp:duckdb_tests:CBO opaque fragment layouts preserve permuted group aliases
+- cpp:duckdb_tests:CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction
+- cpp:duckdb_tests:CBO owned fragments copy only explicit bindings and reuse leaf groups
+- cpp:duckdb_tests:CBO owned fragments preserve aliases and permuted output coordinates
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO native common aggregate layouts preserve distinct filter order collation and grouping semantics","cpp:duckdb_tests:CBO native common aggregate policy is independent and frozen without changing original slots","cpp:duckdb_tests:CBO native order preparation preserves order consumers and optimizer policy","cpp:duckdb_tests:CBO native scalar preparation respects query options without optional quota","cpp:duckdb_tests:CBO native unused aggregate alternatives remove unreferenced list helper states","cpp:duckdb_tests:CBO nonnull COUNT statistics normalization enables native common state sharing","cpp:duckdb_tests:CBO opaque fragment layouts preserve permuted group aliases","cpp:duckdb_tests:CBO owned fragment limits and opaque groups cannot trigger whole-plan extraction","cpp:duckdb_tests:CBO owned fragments copy only explicit bindings and reuse leaf groups","cpp:duckdb_tests:CBO owned fragments preserve aliases and permuted output coordinates"'[0m
+
+........ [ 50%]
+.......
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: --env-passthrough: missing from the environment: CBO_AGGREGATE_COST_AUDIT
+test state database was not created: /tmp/duckdb-test-state-mprcieh9/results.duckdb
+test state is missing 10 requested test(s):
+- cpp:duckdb_tests:CBO owned fragments reject stale state and replaced native boundaries
+- cpp:duckdb_tests:CBO owned fragments retain opaque child groups without materializing them
+- cpp:duckdb_tests:CBO public aggregate input contexts construct and execute through normal prepared rebind
+- cpp:duckdb_tests:CBO public aggregate staging preserves argument order filter and empty evaluation counts
+- cpp:duckdb_tests:CBO registered aggregate alternatives converge and execute with original scans
+- cpp:duckdb_tests:CBO registers native aggregate function and distinct stage alternatives
+- cpp:duckdb_tests:CBO scalar preparation freezes secure view statistics before simplification
+- cpp:duckdb_tests:CBO single-side aggregate pushdown obeys its native disabled option at zero quota
+- cpp:duckdb_tests:CBO single-side aggregate pushdown preserves semantic barriers
+- cpp:duckdb_tests:CBO unused aggregate alternatives preserve grouped empty filtered typed and duplicate outputs
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO owned fragments reject stale state and replaced native boundaries","cpp:duckdb_tests:CBO owned fragments retain opaque child groups without materializing them","cpp:duckdb_tests:CBO public aggregate input contexts construct and execute through normal prepared rebind","cpp:duckdb_tests:CBO public aggregate staging preserves argument order filter and empty evaluation counts","cpp:duckdb_tests:CBO registered aggregate alternatives converge and execute with original scans","cpp:duckdb_tests:CBO registers native aggregate function and distinct stage alternatives","cpp:duckdb_tests:CBO scalar preparation freezes secure view statistics before simplification","cpp:duckdb_tests:CBO single-side aggregate pushdown obeys its native disabled option at zero quota","cpp:duckdb_tests:CBO single-side aggregate pushdown preserves semantic barriers","cpp:duckdb_tests:CBO unused aggregate alternatives preserve grouped empty filtered typed and duplicate outputs"'[0m
+
+..............
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: --env-passthrough: missing from the environment: CBO_AGGREGATE_COST_AUDIT
+test state database was not created: /tmp/duckdb-test-state-jxya2wde/results.duckdb
+test state is missing 10 requested test(s):
+- cpp:duckdb_tests:CBO unused aggregate consumers prune projection slots without removing aggregate states
+- cpp:duckdb_tests:CBO unused aggregate native limits stop atomically and resume the same query budget
+- cpp:duckdb_tests:CBO unused aggregate output contexts preserve separately evaluated HAVING filters
+- cpp:duckdb_tests:CBO unused aggregate policy is independent frozen and preserves original state slots
+- cpp:duckdb_tests:CBO unused aggregate rule does not publish a candidate when every state remains referenced
+- cpp:duckdb_tests:CBO unused aggregate states preserve volatile input evaluation through fixed native replay
+- cpp:duckdb_tests:CBO volatile aggregate identities preserve consistent aggregate reuse
+- cpp:duckdb_tests:CBO volatile aggregate occurrences survive aliases clauses macros and prepared replay
+- cpp:duckdb_tests:CBO wide native DISTINCT alternatives preserve valid query execution
+- cpp:duckdb_tests:Native aggregate function work checkpoints propagate interrupt and allow recovery
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO unused aggregate consumers prune projection slots without removing aggregate states","cpp:duckdb_tests:CBO unused aggregate native limits stop atomically and resume the same query budget","cpp:duckdb_tests:CBO unused aggregate output contexts preserve separately evaluated HAVING filters","cpp:duckdb_tests:CBO unused aggregate policy is independent frozen and preserves original state slots","cpp:duckdb_tests:CBO unused aggregate rule does not publish a candidate when every state remains referenced","cpp:duckdb_tests:CBO unused aggregate states preserve volatile input evaluation through fixed native replay","cpp:duckdb_tests:CBO volatile aggregate identities preserve consistent aggregate reuse","cpp:duckdb_tests:CBO volatile aggregate occurrences survive aliases clauses macros and prepared replay","cpp:duckdb_tests:CBO wide native DISTINCT alternatives preserve valid query execution","cpp:duckdb_tests:Native aggregate function work checkpoints propagate interrupt and allow recovery"'[0m
+
+..............
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: --env-passthrough: missing from the environment: CBO_AGGREGATE_COST_AUDIT
+test state database was not created: /tmp/duckdb-test-state-5dfs0bz1/results.duckdb
+test state is missing 3 requested test(s):
+- cpp:duckdb_tests:Native aggregate generation checkpoints propagate cancellation and recover
+- cpp:duckdb_tests:Native common aggregate checkpoints propagate cancellation and preserve fresh retry execution
+- cpp:duckdb_tests:Native unused aggregate checkpoints propagate interruption and preserve fresh retry
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:Native aggregate generation checkpoints propagate cancellation and recover","cpp:duckdb_tests:Native common aggregate checkpoints propagate cancellation and preserve fresh retry execution","cpp:duckdb_tests:Native unused aggregate checkpoints propagate interruption and preserve fresh retry"'[0m
+
+............... [100%]
+❌ ran tests: 0 passed, 0 failed, 0 skipped, 63 not run in 2s

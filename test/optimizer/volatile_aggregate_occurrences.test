@@ -1,0 +1,163 @@
+# name: test/optimizer/volatile_aggregate_occurrences.test
+# description: Aggregate source calls remain independent while alias references share their source occurrence
+# group: [optimizer]
+
+statement ok
+CREATE TABLE volatile_aggregate_inputs(v BIGINT);
+
+statement ok
+INSERT INTO volatile_aggregate_inputs VALUES (1),(2),(2),(NULL);
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_calls;
+
+query II
+SELECT count(nextval('volatile_aggregate_calls')),count(nextval('volatile_aggregate_calls')) FROM volatile_aggregate_inputs;
+----
+4	4
+
+query I
+SELECT currval('volatile_aggregate_calls');
+----
+8
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_alias;
+
+query II
+SELECT count(nextval('volatile_aggregate_alias')) AS a,a FROM volatile_aggregate_inputs;
+----
+4	4
+
+query I
+SELECT currval('volatile_aggregate_alias');
+----
+4
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_sums;
+
+query I
+SELECT (a+b)::BIGINT FROM (SELECT sum(nextval('volatile_aggregate_sums')) a,sum(nextval('volatile_aggregate_sums')) b FROM volatile_aggregate_inputs);
+----
+36
+
+query I
+SELECT currval('volatile_aggregate_sums');
+----
+8
+
+statement ok
+CREATE MACRO volatile_aggregate_macro(x) AS count(nextval(x));
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_macro_calls;
+
+query II
+SELECT volatile_aggregate_macro('volatile_aggregate_macro_calls'),volatile_aggregate_macro('volatile_aggregate_macro_calls') FROM volatile_aggregate_inputs;
+----
+4	4
+
+query I
+SELECT currval('volatile_aggregate_macro_calls');
+----
+8
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_macro_alias;
+
+query II
+SELECT volatile_aggregate_macro('volatile_aggregate_macro_alias') AS a,a FROM volatile_aggregate_inputs;
+----
+4	4
+
+query I
+SELECT currval('volatile_aggregate_macro_alias');
+----
+4
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_having_alias;
+
+query II
+SELECT count(nextval('volatile_aggregate_having_alias')) AS a,a FROM volatile_aggregate_inputs HAVING a>0;
+----
+4	4
+
+query I
+SELECT currval('volatile_aggregate_having_alias');
+----
+4
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_having_calls;
+
+query II
+SELECT count(nextval('volatile_aggregate_having_calls')) AS a,a FROM volatile_aggregate_inputs HAVING count(nextval('volatile_aggregate_having_calls'))>0;
+----
+4	4
+
+query I
+SELECT currval('volatile_aggregate_having_calls');
+----
+8
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_filters;
+
+query II
+SELECT count(*) FILTER(WHERE nextval('volatile_aggregate_filters')>0),count(*) FILTER(WHERE nextval('volatile_aggregate_filters')>0) FROM volatile_aggregate_inputs;
+----
+4	4
+
+query I
+SELECT currval('volatile_aggregate_filters');
+----
+8
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_ordering;
+
+query II
+SELECT first(v ORDER BY nextval('volatile_aggregate_ordering')),first(v ORDER BY nextval('volatile_aggregate_ordering')) FROM volatile_aggregate_inputs;
+----
+1	1
+
+query I
+SELECT currval('volatile_aggregate_ordering');
+----
+8
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_replay;
+
+statement ok
+PREPARE volatile_aggregate_prepared AS SELECT count(nextval('volatile_aggregate_replay')),count(nextval('volatile_aggregate_replay')) FROM volatile_aggregate_inputs;
+
+query II
+EXECUTE volatile_aggregate_prepared;
+----
+4	4
+
+query II
+EXECUTE volatile_aggregate_prepared;
+----
+4	4
+
+query I
+SELECT currval('volatile_aggregate_replay');
+----
+16
+
+statement ok
+CREATE SEQUENCE volatile_aggregate_empty;
+
+query II
+SELECT count(nextval('volatile_aggregate_empty')),count(nextval('volatile_aggregate_empty')) FROM volatile_aggregate_inputs WHERE false;
+----
+0	0
+
+query I
+SELECT nextval('volatile_aggregate_empty');
+----
+1

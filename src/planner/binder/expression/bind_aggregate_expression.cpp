@@ -335,17 +335,29 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 		aggregate = ExportAggregateFunction::Bind(std::move(aggregate));
 	}
 
-	// check for all the aggregates if this aggregate already exists
+	// Volatile calls share only the same occurrence reached through an alias.
+	optional_ptr<expression_map_t<ProjectionIndex>> aggregate_map;
+	if (aggregate->IsVolatile()) {
+		aggregate_map = node.bind_state.GetVolatileAggregateMap();
+	} else {
+		aggregate_map = node.aggregate_map;
+	}
+	optional_idx existing;
+	if (aggregate_map) {
+		auto entry = aggregate_map->find(*aggregate);
+		if (entry != aggregate_map->end()) {
+			existing = entry->second.GetIndex();
+		}
+	}
 	ProjectionIndex aggr_index;
-	auto entry = node.aggregate_map.find(*aggregate);
-	if (entry == node.aggregate_map.end()) {
-		// new aggregate: insert into aggregate list
+	if (!existing.IsValid()) {
 		auto &aggr_ref = *aggregate;
 		aggr_index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
-		node.aggregate_map[aggr_ref] = aggr_index;
+		if (aggregate_map) {
+			(*aggregate_map)[aggr_ref] = aggr_index;
+		}
 	} else {
-		// duplicate aggregate: simplify refer to this aggregate
-		aggr_index = entry->second;
+		aggr_index = ProjectionIndex(existing.GetIndex());
 	}
 	auto &bound_aggr = *node.aggregates[aggr_index];
 

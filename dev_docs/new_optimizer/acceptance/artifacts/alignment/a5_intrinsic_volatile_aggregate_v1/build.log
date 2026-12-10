@@ -1,0 +1,13 @@
+[1/13] Building CXX object src/planner/CMakeFiles/duckdb_planner.dir/ub_duckdb_planner.cpp.o
+[2/13] Building CXX object src/planner/binder/expression/CMakeFiles/duckdb_bind_expression.dir/ub_duckdb_bind_expression.cpp.o
+[3/13] Building CXX object src/planner/binder/query_node/CMakeFiles/duckdb_bind_query_node.dir/ub_duckdb_bind_query_node.cpp.o
+[4/13] Building CXX object src/planner/binder/statement/CMakeFiles/duckdb_bind_statement.dir/ub_duckdb_bind_statement.cpp.o
+[5/13] Building CXX object src/planner/binder/tableref/CMakeFiles/duckdb_bind_tableref.dir/ub_duckdb_bind_tableref.cpp.o
+[6/13] Building CXX object src/planner/expression_binder/CMakeFiles/duckdb_expression_binders.dir/ub_duckdb_expression_binders.cpp.o
+[7/13] Building CXX object src/planner/subquery/CMakeFiles/duckdb_planner_subquery.dir/ub_duckdb_planner_subquery.cpp.o
+[8/13] Linking CXX static library src/libduckdb_static.a
+[9/13] Linking CXX shared library src/libduckdb.so
+[10/13] Linking CXX shared library extension/test/test.duckdb_extension
+[11/13] Linking CXX executable test/block_allocator_fault_injection
+[12/13] Linking CXX executable duckdb
+[13/13] Linking CXX shared library test/extension/loadable_extension_demo.duckdb_extension

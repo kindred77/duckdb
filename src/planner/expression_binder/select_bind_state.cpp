@@ -45,6 +45,28 @@ void SelectBindState::RegisterCaseGroup(const ParsedExpression &parsed, const Ex
 	}
 }
 
+SelectAggregateBindingScope::SelectAggregateBindingScope(SelectBindState &state_p, idx_t select_index)
+    : state(state_p), previous_index(state.aggregate_select_index), previous_occurrence(state.aggregate_occurrence) {
+	state.aggregate_select_index = select_index;
+	state.aggregate_occurrence = 0;
+}
+
+SelectAggregateBindingScope::~SelectAggregateBindingScope() {
+	state.aggregate_select_index = previous_index;
+	state.aggregate_occurrence = previous_occurrence;
+}
+
+optional_ptr<expression_map_t<ProjectionIndex>> SelectBindState::GetVolatileAggregateMap() {
+	if (!aggregate_select_index.IsValid()) {
+		return nullptr;
+	}
+	auto &occurrences = volatile_alias_aggregates[aggregate_select_index.GetIndex()];
+	if (aggregate_occurrence == occurrences.size()) {
+		occurrences.emplace_back();
+	}
+	return occurrences[aggregate_occurrence++];
+}
+
 unique_ptr<ParsedExpression> SelectBindState::BindAlias(idx_t index) {
 	if (volatile_expressions.find(index) != volatile_expressions.end()) {
 		throw BinderException("Alias %s referenced - but the expression has side "
