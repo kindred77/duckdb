@@ -1,0 +1,273 @@
+{
+  "date": "2026-12-10",
+  "scope": "Restore original borrowed Delta envelope inspection required by bounded metadata/layout statistics; share the checks with complete decoding and remove its duplicated envelope validation. Full GetStats remains pending.",
+  "base_head": "0689b7e4a9c3a4553058338a9fa498eac71eeff1",
+  "original_head": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/delta_store.hpp": "3152921aa7d95cb6e92631475b588e73fd6564a9e53e7a024690ca299c7462d2",
+    "extension/rocksdb/storage/delta_store.cpp": "9bad73d5a5d37cad33aa34f587efdcf79ee5e6dc3c72e7bf9788794e81c7698f",
+    "test/rocksdb/test_delta_records.cpp": "8ae64b7d4ad6dd41225bf8813b798abe6b0e33f1b917e9100af337fd41e56f0d"
+  },
+  "original_sources": {
+    "storage/src/column_delta.h": {
+      "git_blob_sha256": "84fd10268dbe2bf3f9c885e22cd3819ba2ad7fe16d20a771b92e25e16fa84045",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "storage/src/column_delta.cpp": {
+      "git_blob_sha256": "c4f92e6147e6c3d61de6077e0a66dcdfca88533feb4b3b1aa886a1f427672268",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    },
+    "storage/src/column_page_tablet.cpp": {
+      "git_blob_sha256": "fea941e07ca1cf1e98767911585ecb44ff8d5b94334fe6f092d76561c8180b9b",
+      "working_tree_matches_frozen_head_after_line_end_normalization": true
+    }
+  },
+  "adaptation": [
+    "Original column_delta.cpp::InspectColumnDeltaEnvelope identity, 32-byte YHD3 format-6 header, nonzero positions/values, exact 64-bit total length and bounded chunk end.",
+    "Use Native DeltaKey/DeltaRangeContext and borrowed string_view fields; key namespace and uint32 domain validation reuse RangeEnd/ValidateDeltaKey. Caller owns bytes and input admission; metadata inspection never validates cells or authorizes pruning.",
+    "DecodeDeltaRecord retains complete page_max_bytes and 64-byte column-page minimum, validates portable positions and values as before, using the shared envelope. No persistent format/version changes. Offset addition widens before adding position length.",
+    "Removed temporary missing-API test detection after observed runtime RED; final tests directly call the actual API.",
+    "Cross-tablet reclamation proof was already restored by original-maintenance slice; existing formal test is rerun, not a new fix or redesign."
+  ],
+  "builds": {
+    "c4-delta-envelope-red-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 77.22872040001675
+      },
+      "native_log_sha256": "6f61a37e04e18e05ac75a01d4d4eca2ccff31161a089450374be35b099563a17"
+    },
+    "c4-delta-envelope-native-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 59.49261259986088
+      },
+      "native_log_sha256": "bafed414ff3e790275ecc3b305653f67aae5038163911fbf227b8abbefcb71c5"
+    },
+    "c4-delta-envelope-final-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 59.3687185999006
+      },
+      "native_log_sha256": "a826ee6fcb4f4be18a69d2d11c8358f7ec896599e794f87e6ebdcadbc3103784"
+    },
+    "c4-delta-envelope-clean-build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 14.140147099969909
+      },
+      "native_log_sha256": "11a39ba2d9f967f10b9cd81e3af9612b8033537f39c287330093d8d2dd817bdb"
+    }
+  },
+  "runs": {
+    "c8-tablet-gc-existing-proof": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_reclamation_tablet_proof]"
+      ],
+      "exit_code": 0,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "log_sha256": "bda1e62318a83586d2c22d551aecd558dbdfd71e25f1187ec918bd8d28de237c",
+      "note": "Actual runner counts; stages overlap and are not summed."
+    },
+    "c4-delta-envelope-missing-red": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_delta_envelope]"
+      ],
+      "exit_code": 1,
+      "passed": 0,
+      "failed": 1,
+      "skipped": 0,
+      "log_sha256": "4b484aa56600037e4137752058d2c03943599bbe685e468a66e0178992ab539c",
+      "note": "Actual runner counts; stages overlap and are not summed."
+    },
+    "c4-delta-envelope-initial": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_delta_envelope]",
+        "[rocks_original_delta_page]",
+        "[rocks_original_column_page]"
+      ],
+      "exit_code": 0,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "log_sha256": "2a5f3ccf1fc8bbfbae88215d20f607cf62fa3736d28d093c9d1b01996ed7badd",
+      "note": "Actual runner counts; stages overlap and are not summed."
+    },
+    "c4-delta-envelope-adjacent": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_original_delta_envelope]",
+        "[rocks_original_delta_page]",
+        "[rocks_original_column_page]",
+        "[rocks_original_delta_positions]",
+        "[rocks_position_migration]",
+        "[rocks_original_delta_chunk]",
+        "[rocks_lookup_columns]",
+        "[rocks_lookup_columns_large]",
+        "[rocks_scan_page_cache]",
+        "[rocks_scan_unselected_delta]",
+        "[rocks_scan_late_budget]",
+        "[rocks_scan_late_private]",
+        "[rocks_scan_late_pages]",
+        "[rocks_compaction]",
+        "[rocks_reclamation_tablet_proof]",
+        "[rocks_tablet_head_reopen]",
+        "test/sql/rocksdb/scan.test",
+        "test/sql/rocksdb/dml.test",
+        "test/sql/rocksdb/upsert.test"
+      ],
+      "exit_code": 0,
+      "passed": 30,
+      "failed": 0,
+      "skipped": 0,
+      "log_sha256": "9cbd715f36bcb0fc60793e8391a7efea996ac860ca711966bdde8357aebe5779",
+      "note": "Actual runner counts; stages overlap and are not summed."
+    }
+  },
+  "dependencies": {
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/delta_store.cpp.obj": {
+      "delta_store_header_observed": true,
+      "deps_sha256": "febaa9efb6fa87ffe550e0917596825c118f314fbe9d11414053d84f4821047d",
+      "object_sha256": "d53126a094adaab60fb6fac7aa99917e571d777b99187071bfe01d111394969d",
+      "object_mtime_ns": 1796860918210551200
+    },
+    "extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "delta_store_header_observed": true,
+      "deps_sha256": "769ef311db1564c6ac0affc14b6251583117971845faf92a0cadff9330136cff",
+      "object_sha256": "365c737eab83c58f14ccbc4bb5648cc1c163b1bdb325bfded97d271726faf1bb",
+      "object_mtime_ns": 1796860846906067700
+    },
+    "test/rocksdb/CMakeFiles/yihudb_rocks_tests_loadable_extension.dir/test_delta_records.cpp.obj": {
+      "delta_store_header_observed": true,
+      "deps_sha256": "3abbbf2277703ddebc20e26b263205a53d6ba98a18b760515206d00f7be0baba",
+      "object_sha256": "e10a3c53f82385b554c72a46bae422951aaf9e13c6bea25ce01222c838063215",
+      "object_mtime_ns": 1796860921372374400
+    }
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "27206ae30c0d517444a1ae37244dfca054db669dccd34a1c60a471b1769b177c",
+      "mtime_ns": 1796860687530995200
+    },
+    "src/duckdb.dll": {
+      "sha256": "ec45b7c93cdd08a97844d39c95232cc37de23c0f7bd05bd0a6e4e5c803bed61a",
+      "mtime_ns": 1796860684778753900
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "2b0098f2742ba3aab17f8015a99c400ca448dc8bb3c80c424fcbd4ecfd287a79",
+      "mtime_ns": 1796860924219099100
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "7ba8d9cd37ee850342d8c61159b0e5d6bf7aeaa1ed53ed0873805d02d9be0806",
+      "mtime_ns": 1796860928500543900
+    }
+  },
+  "not_verified": [
+    "Complete GetStats and Base/Delta/synopsis layout collection, SQL profiler, captured-plan and Full/early-late costing",
+    "Full C3/C5/C6/C7/C8 audit",
+    "Linux, distributed execution, sanitizers and performance acceptance",
+    "Remote optimizer C++ tests are not built by the current minimal configuration"
+  ],
+  "configuration": {
+    "platform": "Windows native MSVC Release",
+    "sanitizers": false,
+    "full_duckdb_cpp_unittests": false,
+    "storage_cpp_test_bundle": true,
+    "link_jobs": 2,
+    "build_jobs": 8,
+    "warnings": "Existing shared_ptr atomic/D9025 compiler warnings observed; no claim of warning-free build."
+  }
+}

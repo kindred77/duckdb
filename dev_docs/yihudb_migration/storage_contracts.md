@@ -10,6 +10,8 @@ BIGINT PK恢复原符号位翻转的8字节BE，字符串PK为原字节（含空
 
 Delta值恢复原格式6：32字节LE头（magic 0x59484433、format、group、schema列序号、chunk、位置字节数、列页字节数、delta_page_rows），随后原portable位置集和64字节原列页头/未压缩载荷。位置是group内绝对ordinal；NULL位图为1表示NULL，列类型/offset布局复用原规则，经现有Vector注册表适配。完整记录必须满足tablet持久page_max_bytes；private同一group/column/chunk累计合并为一页，冻结视图保留旧不可变页。持久与私有索引都使用固定BE32 group/schema列序号/chunk键（已批准catalog/table/tablet命名空间前缀保留），首次私有修改加载snapshot中的累计页；提交覆盖同一key，旧snapshot由原生Rocks版本保留。删除Delta的commit/statement/piece字段和stamp；读一次固定Get或不可变overlay，不再遍历历史键。
 
+原InspectColumnDeltaEnvelope恢复为借用式元数据观察：验证身份、32字节头、非零位置/值长度、完整封装长度及chunk覆盖域，不解码位置集或值。完整DecodeDeltaRecord共用封装检查并继续验证page_max_bytes、64字节列页下限、位置及值；观察成功不能证明单元格有效或授权剪枝。此入口是原有界统计/布局采集的前置，GetStats整体仍待接入。
+
 物理schema恢复第0列为PK的原约束；直接存储Create/Encode/Decode拒绝非规范顺序。SQL catalog在约束解析完后稳定移动PK到首项，其他列相对顺序不变，逻辑column ID及DuckDB CreateTableInfo保持SQL顺序；Base与Delta使用同一映射。Delta键禁止物理列0，读和维护跳过PK Delta探测。中间/末尾SQL PK、PK更改、普通更新、冲突更新、CBO及重开均有真实消费者证据；原维护列折叠/行重写及目录重算的当前切片见下段；完整调度及tablet head恢复仍待完成。
 
 维护沿用现有table write_version及manifest generation校验，拒绝准备后输入被用户写入改变的提交；这是原Compact writer串行区在已批准两阶段事务中的必要适配。删除covered_input_version及对应manifest/读/退休分支，manifest为v4；原tablet head/revision字段及粒度仍属C7审计。历史页defer开关、延迟覆盖owner及专属指标已删除，固定累计页仍验证部分覆盖、NULL、旧snapshot、冻结私有视图和读分配释放。
