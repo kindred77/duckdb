@@ -26,6 +26,8 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 
 #include <map>
+#include <cstdlib>
+#include <cstdio>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -1389,4 +1391,156 @@ TEST_CASE("Original SQL source metrics preserve EOF failure and disabled observa
 	ClientConfig::GetConfig(*connection.context).enable_profiler = false;
 	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 	connection.Rollback();
+}
+
+namespace {
+class RocksSqlPolicyEnvironment {
+public:
+	RocksSqlPolicyEnvironment() {
+		const auto value = std::getenv("YIHUDB_ROCKS_SQL_PRUNING");
+		if (value) {
+			previous = value;
+		}
+	}
+	~RocksSqlPolicyEnvironment() {
+		if (Write(previous) != 0) {
+			std::fprintf(stderr, "Failed to restore YIHUDB_ROCKS_SQL_PRUNING\n");
+		}
+	}
+	void Set(std::optional<string> value) {
+		REQUIRE(Write(value) == 0);
+	}
+
+private:
+	static int32_t Write(const std::optional<string> &value) {
+#ifdef DUCKDB_WINDOWS
+		return _putenv_s("YIHUDB_ROCKS_SQL_PRUNING", value ? value->c_str() : "");
+#else
+		return value ? setenv("YIHUDB_ROCKS_SQL_PRUNING", value->c_str(), 1) : unsetenv("YIHUDB_ROCKS_SQL_PRUNING");
+#endif
+	}
+	std::optional<string> previous;
+};
+} // namespace
+TEST_CASE("Original storage filtering policy is captured in Native binding copies and equality",
+          "[rocks_scan_policy_identity]") {
+	RocksSqlPolicyEnvironment policy;
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-policy-identity")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10),(2,20),(3,30),(4,NULL)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	const auto table = *storage.CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	policy.Set("0");
+	unique_ptr<FunctionData> disabled;
+	auto disabled_function = entry->GetScanFunction(*connection.context, disabled);
+	auto frozen = disabled->Copy();
+	policy.Set("1");
+	unique_ptr<FunctionData> enabled;
+	auto enabled_function = entry->GetScanFunction(*connection.context, enabled);
+	REQUIRE(frozen->Equals(*disabled));
+	REQUIRE_FALSE(disabled->Equals(*enabled));
+	REQUIRE_FALSE(enabled->Copy()->Equals(*frozen));
+	policy.Set(std::nullopt);
+	unique_ptr<FunctionData> defaults;
+	entry->GetScanFunction(*connection.context, defaults);
+	REQUIRE(defaults->Equals(*enabled));
+	policy.Set("false");
+	unique_ptr<FunctionData> nonzero;
+	entry->GetScanFunction(*connection.context, nonzero);
+	REQUIRE(nonzero->Equals(*defaults));
+	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                           ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(20)));
+	for (const bool bound_on : {false, true}) {
+		policy.Set(bound_on ? "0" : "1");
+		auto binding = bound_on ? enabled->Copy() : frozen->Copy();
+		auto &function = bound_on ? enabled_function : disabled_function;
+		TableFunctionInitInput initialize(binding.get(), vector<column_t> {0, 1}, vector<idx_t> {}, &filters);
+		auto state = function.init_global(*connection.context, initialize);
+		TableFunctionInput input(binding.get(), nullptr, state.get());
+		DataChunk output;
+		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+		                  {LogicalType::BIGINT, LogicalType::BIGINT});
+		idx_t count = 0;
+		do {
+			function.function(*connection.context, input, output);
+			count += output.size();
+		} while (output.size());
+		REQUIRE(count == 2);
+		OperatorMetrics observed;
+		TableFunctionGetMetricsInput measure(*connection.context, binding.get(), nullptr, state.get(), observed);
+		function.get_metrics(measure);
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.returned_rows") == (bound_on ? 2 : 4));
+		REQUIRE((RocksCounter(observed.GetExtraInfo(), "rocks_scan.total.predicate_rows") > 0) == bound_on);
+		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.output_rows") == 2);
+		state.reset();
+		output.Destroy();
+		transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	}
+	ClientConfig::GetConfig(*connection.context).enable_profiler = false;
+
+	connection.Rollback();
+}
+TEST_CASE("Native rebind captures original storage filtering policy for each new prepared execution",
+          "[rocks_scan_policy_sql]") {
+	RocksSqlPolicyEnvironment policy;
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-policy-prepared")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i,i*10 FROM range(6000) t(i)");
+	Execute(connection, "SET enable_profiling='no_output'");
+	for (const bool cbo : {false, true}) {
+		Execute(connection, string("SET debug_enable_cbo=") + (cbo ? "true" : "false"));
+		const string suffix = cbo ? "_cbo" : "_plain";
+		policy.Set("0");
+		Execute(connection,
+		        "PREPARE disabled" + suffix + " AS SELECT id,value FROM rocks.main.t WHERE value>=59980 ORDER BY id");
+		policy.Set("1");
+		Execute(connection,
+		        "PREPARE enabled" + suffix + " AS SELECT id,value FROM rocks.main.t WHERE value>=59980 ORDER BY id");
+		for (const bool environment_on : {false, true}) {
+			INFO(cbo);
+			INFO(environment_on);
+			const auto &prepared =
+			    ClientData::Get(*connection.context).prepared_statements.at(Identifier("disabled" + suffix));
+			REQUIRE(prepared->properties.always_require_rebind);
+			REQUIRE_FALSE(prepared->physical_plan);
+			policy.Set(environment_on ? "1" : "0");
+			auto disabled = RunQuery(connection, "EXECUTE disabled" + suffix);
+			REQUIRE(disabled->RowCount() == 2);
+			REQUIRE(disabled->Collection().GetValue(0, 0).GetValue<int64_t>() == 5998);
+			const auto off = RocksProfile(connection);
+			REQUIRE(RocksCounter(off, "rocks_scan.total.predicate_rows") == (environment_on ? 1904 : 0));
+			REQUIRE(RocksCounter(off, "rocks_scan.total.returned_rows") == (environment_on ? 2 : 6000));
+			REQUIRE((RocksCounter(off, "rocks_scan.total.synopsis_gets") > 0) == environment_on);
+			REQUIRE(RocksCounter(off, "rocks_scan.native.output_rows") == 2);
+			auto enabled = RunQuery(connection, "EXECUTE enabled" + suffix);
+			REQUIRE(enabled->RowCount() == 2);
+			REQUIRE(enabled->Collection().GetValue(0, 1).GetValue<int64_t>() == 5999);
+			const auto on = RocksProfile(connection);
+			REQUIRE(RocksCounter(on, "rocks_scan.total.returned_rows") == (environment_on ? 2 : 6000));
+			REQUIRE(RocksCounter(on, "rocks_scan.total.rows_pruned") == (environment_on ? 4096 : 0));
+			REQUIRE((RocksCounter(on, "rocks_scan.total.synopsis_gets") > 0) == environment_on);
+			REQUIRE(RocksCounter(on, "rocks_scan.native.output_rows") == 2);
+		}
+	}
 }

@@ -1,6 +1,7 @@
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/common/windows.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/physical_operator.hpp"
@@ -14,21 +15,37 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace duckdb {
 namespace rocks_storage {
 namespace {
+bool CaptureStorageFiltering() {
+#ifdef DUCKDB_WINDOWS
+	// Module-local CRT environments can be stale in loadable extensions.
+	wchar_t value[2];
+	const auto length = GetEnvironmentVariableW(L"YIHUDB_ROCKS_SQL_PRUNING", value, 2);
+	return length != 1 || value[0] != L'0';
+#else
+	const auto pruning = std::getenv("YIHUDB_ROCKS_SQL_PRUNING");
+	return !pruning || std::string_view(pruning) != "0";
+#endif
+}
+
 struct RocksScanBind final : public FunctionData {
-	explicit RocksScanBind(shared_ptr<RocksTableEntry> entry) : entry(std::move(entry)) {
+	RocksScanBind(shared_ptr<RocksTableEntry> entry, bool storage_filtering)
+	    : entry(std::move(entry)), storage_filtering(storage_filtering) {
 	}
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<RocksScanBind>(entry);
+		return make_uniq<RocksScanBind>(entry, storage_filtering);
 	}
 	bool Equals(const FunctionData &other) const override {
 		const auto &scan = other.Cast<RocksScanBind>();
-		return entry->oid == scan.entry->oid && entry->Owner().GetOid() == scan.entry->Owner().GetOid();
+		return entry->oid == scan.entry->oid && entry->Owner().GetOid() == scan.entry->Owner().GetOid() &&
+		       storage_filtering == scan.storage_filtering;
 	}
 	shared_ptr<RocksTableEntry> entry;
+	const bool storage_filtering;
 };
 
 void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) noexcept {
@@ -311,13 +328,16 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	}
 	if (input.filters) {
 		vector<ColumnPredicate> predicates;
-		bool complete = true;
+		bool complete = bind.storage_filtering;
 		for (const auto &filter : input.filters->ColumnFilters()) {
 			const auto index = filter.GetIndex().GetIndex();
 			if (index >= state->projection.size()) {
 				throw InternalException("Rocks scan filter column is out of range");
 			}
 			state->filters.emplace_back(index, TableFilterState::Initialize(context, filter.Filter()));
+			if (!bind.storage_filtering) {
+				continue;
+			}
 			BoundReferenceExpression column(state->scan_types[index], index);
 			auto expression = filter.Filter().ToExpression(column);
 			if (!AppendStoragePredicates(*expression, *state, predicates)) {
@@ -468,7 +488,8 @@ void GetMetrics(TableFunctionGetMetricsInput &input) {
 } // namespace
 
 TableFunction RocksTableEntry::GetScanFunction(ClientContext &, unique_ptr<FunctionData> &bind_data) {
-	bind_data = make_uniq<RocksScanBind>(shared_from_this());
+	const auto storage_filtering = CaptureStorageFiltering();
+	bind_data = make_uniq<RocksScanBind>(shared_from_this(), storage_filtering);
 	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan);
 	function.projection_pushdown = true;
 	function.supports_bind_data_copy = true;
