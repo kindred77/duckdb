@@ -1,0 +1,248 @@
+{
+  "date": "2026-12-11",
+  "status": "T3 approved Native on-demand payload expansion admission slice; production pending INSERT and full P0/P1 remain incomplete",
+  "base_head": "ae2c95cbe19aa4e177a3863ca55f1092f3e271f1",
+  "source_sha256": {
+    "extension/rocksdb/storage/native_resources.h": "4b8b7edcb2cb456eeb9808019a03bcb8972f5b1d37113c4c409aa39886ad515a",
+    "extension/rocksdb/storage/native_resources.cpp": "74627185afb378af9ab2c54e98cfeb7ec4ef509a5c49469afac5d336e817d491",
+    "extension/rocksdb/storage/prepared_batch.hpp": "9c607094aef9ae62778f7d70f6c243fbf0507e8f483c5150921fdceda9c7b91b",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "c3ef524dcf76a88dca785028387e7951f6b685b2eced52aa44e8a9e0089907dc",
+    "test/rocksdb/test_native_resources.cpp": "abd1afcce4ac1360afe583c0a05f794609a59a61cc895bc75c97f77743366707"
+  },
+  "builds": {
+    "pending_admission_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 16.46218689996749
+      },
+      "log_sha256": "bdcf09fc3a7261704798272b86afe1c2fae5e1ac36b607ce909cc7681f1e3b8a"
+    },
+    "pending_admission_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 60.77590489992872
+      },
+      "log_sha256": "17a3765887286432992592b6d5573d3193de7147ac767e6d4f24dfde70df0053"
+    },
+    "pending_admission_controls_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 16.799380699871108
+      },
+      "log_sha256": "bdcf09fc3a7261704798272b86afe1c2fae5e1ac36b607ce909cc7681f1e3b8a"
+    },
+    "pending_admission_final_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 60.91836429992691
+      },
+      "log_sha256": "d6e3de841c58d2e5303b52970f37667e0f7bdc13c26ea9de64385dcb24746265"
+    }
+  },
+  "tests": {
+    "pending_admission_red_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_native_capacity]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+      "log_sha256": "d6802c5b3df7f433c5c4a2270740e00ed5c4bd111061e6b361b908fca65c40a2"
+    },
+    "pending_admission_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_native_capacity]",
+          "[rocks_pending_batch_budget]",
+          "[rocks_native_resources_migration]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "ran tests: 7 passed, 1 failed, 0 skipped in 1s",
+      "log_sha256": "730e1aa4cad19e95298d11068433a116a7a5210ff2864841593f89cb4ffa9ab8"
+    },
+    "pending_admission_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_native_capacity]",
+          "[rocks_pending_native_admission]",
+          "[rocks_pending_batch_budget]",
+          "[rocks_native_resources_migration]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "ran tests: 9 passed, 1 failed, 0 skipped in 1s",
+      "log_sha256": "b44f9467792daa84bc5bc8befbbf7c46d3de69b47ce14a5fbdcc476b42cb2a24"
+    },
+    "pending_admission_final_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_batch_budget]",
+          "[rocks_pending_native_capacity]",
+          "[rocks_pending_native_admission]",
+          "[rocks_native_resources_migration]",
+          "[rocks_native_consumers]",
+          "[rocks_native_base_io]",
+          "[rocks_bitmap_namespace]",
+          "[rocks_bitmap_merge_migration]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_compaction]",
+          "[rocks_wal_fault]",
+          "[rocks_pending_source]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]",
+          "[rocks_drop_reclamation]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/rowgroups.test"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 66 passed, 0 skipped in 12s",
+      "log_sha256": "2b6e7456883e835cae8d4cc1d2f18736de6f3336a7048b5d4c247aa17720ea02"
+    },
+    "pending_admission_legacy_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_native_capacity]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 1 passed, 0 skipped in 0s",
+      "log_sha256": "93280d54047e3213b288780da1b2531f2947a19a03c619e69cdc26fd1577af9a",
+      "environment": {
+        "YIHUDB_ROCKS_CONCURRENT_NATIVE_WRITES": "0"
+      }
+    }
+  },
+  "artifacts": {
+    "build/yihudb-migration-release/duckdb.exe": {
+      "sha256": "c79bcb4b3d5c33880d8cd9e604e29ecaabcfdc8c702e2b4f71026b1092675929",
+      "bytes": 49020928,
+      "mtime_ns": 1796928714225350800
+    },
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "91d10f0165aaff84ab41d63679fe3fc5817c302d8ed0af8135214192c1b23f51",
+      "bytes": 45193238,
+      "mtime_ns": 1796929823653966800
+    },
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "88f1df50b762b263b1c6538896588c786e3d29c9e78b02e02a4ff8e295c04ce7",
+      "bytes": 59824150,
+      "mtime_ns": 1796929847046071300
+    },
+    "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/native_resources.cpp.obj": {
+      "sha256": "bc9c121c617e9b0808e9134ee30549ae30e1cd1315907d58d24e165a802fef1c",
+      "bytes": 545678,
+      "mtime_ns": 1796929792681879500
+    }
+  },
+  "contract": {
+    "ordinary": "unchanged arena40MiB + ordinary encoded bytes*16 + all records*512 under existing128MiB provision",
+    "payload": "frozen PreparedWriteBatch exact payload framed bytes*16 reserved nonblocking on demand through same original host authority; no new fixed provision",
+    "ownership": "WriteLease retains native owner, ordinary child or legacy mutex, and dynamic host payload charge through native write; failures before submission release all",
+    "limits": "existing metadata16MiB, shared private Base/pending256MiB and128MiB routing boundary unchanged; original WBM and write gate still apply",
+    "format": "no format change",
+    "not_claimed": [
+      "production pending INSERT activation",
+      "pending background scheduler/backpressure thresholds",
+      "T5 large RG maintenance adaptation",
+      "whole P0/P1 completion",
+      "performance RSS bound or Linux validation"
+    ]
+  },
+  "failures_explained": {
+    "pending_admission_red_01": "Original whole-batch16x headroom rejects8MiB before publication: intended runtime RED",
+    "pending_admission_green_01": "7passed1failed: test used metadata4MiB GetRequired for8MiB payload after successful admission/write; changed fixture to existing native governed PinnableSlice reads, did not raise production metadata limit",
+    "pending_admission_controls_01": "9passed1failed: two Catch sections reused same directory and first successful retry polluted second no-publication assertion; separate fixture directories, no production change"
+  },
+  "epoch_policy": "Initial, failed, final and legacy process runs recorded separately; do not add counts"
+}

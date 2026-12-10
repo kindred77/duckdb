@@ -116,6 +116,10 @@ public:
 			    reinterpret_cast<data_ptr_t>(rep_.data() + stamp.offset), value, 8);
 		}
 	}
+	idx_t PayloadBytes() const {
+		Require(frozen, "Native payload admission requires a frozen prepared batch");
+		return payload_bytes;
+	}
 	PreparedCommitMetrics Metrics() const {
 		return {Count(), GetDataSize(), rep_.capacity() + 1, buffer.bytes + metadata.bytes};
 	}
@@ -152,6 +156,15 @@ private:
 	vector<Stamp> stamps;
 	bool frozen = false;
 };
+
+inline rocksdb::Status DomainCore::Write(PreparedWriteBatch &batch) {
+	return Write(batch, [] {});
+}
+
+template <class BEFORE_WRITE>
+rocksdb::Status DomainCore::Write(PreparedWriteBatch &batch, BEFORE_WRITE before_write) {
+	return Write(static_cast<rocksdb::WriteBatch &>(batch), std::move(before_write), batch.PayloadBytes());
+}
 
 inline void WriteBaseReferenceUpdates(PreparedWriteBatch &batch, const BaseReferenceUpdates &references) {
 	for (const auto &entry : references.Changes()) {

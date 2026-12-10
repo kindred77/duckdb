@@ -6,6 +6,17 @@
 
 ### 当前实施记录
 
+- 2026-12-11 Native 新载荷准入切片通过当前 Windows 验证：冻结 PreparedWriteBatch 的精确载荷字节自动传递到原 NativeResources，普通部分仍按原 arena/16 倍/每记录 512 字节占原 128 MiB headroom，载荷保留原 16 倍估算、向同一宿主权威按需非阻塞取得租约，不新增固定预留。WriteLease 覆盖整个提交，原 WBM/gate 保持；host/WBM 拒绝、发布前取消、并发与 owner 生命周期均归还租约。8 MiB 载荷真实提交/同步 WAL 只读重开通过，同尺寸普通批仍拒绝。最终预定相邻 66 项通过、0 跳过、12 秒；并发准入精确 0 的独立进程控制 1 项通过、0 跳过，不与前批相加。真实 RED、两份夹具失败、实际依赖闭包及源码/产物身份见[证据](acceptance/storage_pending_native_admission_checkpoint.json)。普通 INSERT 私有 pending owner/大小批分流、后台触发及维护预算适配仍待实施，不能据此声称持久攒批或 P0/P1 完成。
+- 提交前 fetch 未见新远端提交；本切片原计划范围已验证，不机械重跑。同一用户目标保持 active，下一步优先接通 T3 私有待落地来源与生产 INSERT 分流，再与已有 T4 多 RG 文件落地操作衔接。
+
+- Native 载荷准入最终相邻范围预定：`rocks_pending_batch_budget`、`rocks_pending_native_capacity`、`rocks_pending_native_admission`、`rocks_native_resources_migration`、`rocks_native_consumers`、`rocks_native_base_io`、`rocks_bitmap_namespace`、`rocks_bitmap_merge_migration`、`rocks_transaction`、`rocks_snapshot`、`rocks_compaction`、`rocks_wal_fault`、`rocks_pending_source`、`rocks_base_flush_groups`、`rocks_base_flush_live_policy`、`rocks_drop_reclamation`，加实际 SQL scan/transactions/dml/rowgroups；独立进程以 `YIHUDB_ROCKS_CONCURRENT_NATIVE_WRITES=0` 运行 8 MiB 载荷提交/普通拒绝/WAL 重开控制。原已通过的文件聚合证据不覆盖新 Native 双租约/Prepared 分派；上述组合覆盖真实提交、UNKNOWN、维护和 DROP，按 runner 去重，不全领域或全 CBO/性能。公共内部头修改已构建实际 host/扩展/program 依赖闭包；各阶段结果独立记录。
+
+- 首轮扩展控制 9 通过/1 失败：8 MiB 提交/WAL 重开、普通容量、并发/host/WBM/owner 全部通过；失败是两个 Catch section 共用目录，前一 section 的最终重试提交影响后一 section 的无发布断言。调整 section 选择后使用独立目录，生产代码不变。后续最终结果独立记录，不合计试跑。
+
+- Native 8 MiB 成功提交测试已观察原容量真实 RED；接入后首轮 7 通过/1 失败发生在测试使用仅限 4 MiB 元数据的 GetRequired 读取 8 MiB 载荷，提交和准入已成功。改用既有 governed reads 的 native PinnableSlice 验证载荷，不扩大生产元数据上限；记录该夹具错误，不将其当生产读取缺陷。补原宿主租约拒绝、WBM、三个并发 payload 租约/第四个普通 gate 拒绝、保留 owner、溢出与发布前取消重试控制。
+
+- Native 载荷准入切片开始：复用原 PreparedWriteBatch 精确载荷计量、NativeResources WriteLease 与宿主 WorkspaceMemoryAdmission，不增固定预留。原 arena、16 倍字节和每记录 512 字节估算保留；普通部分受原 headroom，载荷膨胀按需向同一宿主权威取得租约，WBM/并发 gate 继续。首先将原 8 MiB 拒绝控制改为已确认的成功提交/同步 WAL 重开和普通同尺寸仍拒绝，观察真实 RED；随后补宿主拒绝/发布异常释放/并发/WBM。验证限上述 Native/Prepared 直接消费者及相邻事务、WAL、pending source/flush 和真实 SQL 事务，不做全领域或性能验收。
+
 - 2026-12-11 用户已确认 Native 新增 Base 载荷准入适配建议：普通记录的原准入算法、默认 write_headroom_bytes=128 MiB 及其容量合同保持不变；新增 Base 载荷在同一 NativeResources 内按需扩展准入，继续受既有宿主内存、共享 WBM 和已确认载荷上限约束，不新增固定预留或资源权威。外置私有 Base 与待落地载荷共用原 256 MiB 容量，普通事务默认 16 MiB、大小批路径分界 128 MiB 均保持。本项从待确认转为实施，不以确认代替实现或验收，以下相反等待记录仅为历史。P0/P1 持续推进。
 - T3 下一实施切片：复用 PreparedWriteBatch 已有普通/载荷精确计量，将载荷分类传递给原 NativeResources 准入；普通调用维持原算法，含载荷调用在同一权威内取得按需租约。先验证 8 MiB 真实载荷可在足额资源下提交及同步 WAL 重开，再验证普通容量拒绝、宿主/WBM 背压、并发准入、取消/失败和租约释放；计量与载荷边界不可绕过。通过后再接普通 INSERT 私有 owner 与大小批分流，不把测试安装 pending 来源当生产启用。后台触发、T5 维护预算及其他 T1—T8 任务继续。
 

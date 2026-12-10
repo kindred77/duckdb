@@ -77,34 +77,39 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
     };
     MergeLease AcquireMerge() { return MergeLease(*this); }
     class WriteLease {
-       public:
-        WriteLease(WriteLease&&) noexcept = default;
-        WriteLease(const WriteLease&) = delete;
+    public:
+        WriteLease(WriteLease &&) noexcept = default;
+        WriteLease(const WriteLease &) = delete;
 
-       private:
+    private:
         friend class NativeResources;
-        WriteLease(std::shared_ptr<NativeResources> owner,
-                   std::unique_lock<std::mutex> lock,
-                   storage_common::WorkspaceMemoryReservation charge = {})
-            : owner_(std::move(owner)), lock_(std::move(lock)), charge_(std::move(charge)) {}
-        std::shared_ptr<NativeResources> owner_;  // outlives lock and child charge
+        WriteLease(std::shared_ptr<NativeResources> owner, std::unique_lock<std::mutex> lock,
+                   storage_common::WorkspaceMemoryReservation charge = {},
+                   storage_common::WorkspaceMemoryReservation payload_charge = {})
+            : owner_(std::move(owner)), lock_(std::move(lock)), charge_(std::move(charge)),
+              payload_charge_(std::move(payload_charge)) {
+        }
+        std::shared_ptr<NativeResources> owner_; // outlives lock and child charge
         std::unique_lock<std::mutex> lock_;
         storage_common::WorkspaceMemoryReservation charge_;
+        storage_common::WorkspaceMemoryReservation payload_charge_;
     };
-    Result<WriteLease> TryAdmitWriteBatch(const rocksdb::WriteBatch&);
-    Result<WriteLease> TryAdmitWrite(std::uint64_t encoded_bytes,
-                                     std::uint64_t records);
+    Result<WriteLease> TryAdmitWriteBatch(const rocksdb::WriteBatch &, std::uint64_t payload_bytes = 0);
+    Result<WriteLease> TryAdmitWrite(std::uint64_t encoded_bytes, std::uint64_t records,
+                                     std::uint64_t payload_bytes = 0);
     // Advisory only: releases the temporary probe lease before returning.
     // Every installation still needs exact batch admission; no capacity grant.
     Result<void> CheckWritePreparation();
     bool TryAcquireIterator();
-    void ReleaseIterator() { --iterators_; }
+    void ReleaseIterator() {
+        --iterators_;
+    }
 
-   private:
-    explicit NativeResources(storage_common::WorkspaceMemoryReservation reservation,
-                             const NativeResourceOptions&,
+private:
+    explicit NativeResources(storage_common::WorkspaceMemoryReservation reservation, const NativeResourceOptions &,
+                             std::shared_ptr<storage_common::WorkspaceMemoryAdmission>,
                              std::shared_ptr<storage_common::WorkspaceMemoryAdmission>);
-    storage_common::WorkspaceMemoryReservation reservation_;  // destroyed last
+    storage_common::WorkspaceMemoryReservation reservation_; // destroyed last
     std::shared_ptr<rocksdb::Env> environment_owner_;
     std::mutex environment_mutex_;
     bool environment_frozen_ = false;
@@ -113,6 +118,7 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
     std::shared_ptr<rocksdb::WriteBufferManager> wbm_;
     std::shared_ptr<rocksdb::RateLimiter> io_;
     NativeResourceOptions options_;
+    std::shared_ptr<storage_common::WorkspaceMemoryAdmission> host_admission_;
     std::shared_ptr<storage_common::WorkspaceMemoryAdmission> write_admission_;
     std::mutex write_mutex_;
     std::atomic<std::uint64_t> write_gate_refusals_{0}, write_buffer_refusals_{0};

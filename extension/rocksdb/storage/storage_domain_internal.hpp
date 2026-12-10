@@ -35,6 +35,8 @@ namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
 
+class PreparedWriteBatch;
+
 inline void Require(bool condition, const char *message) {
 	if (!condition) {
 		throw InvalidInputException(message);
@@ -618,14 +620,17 @@ struct DomainCore {
 		return std::unique_ptr<rocksdb::Iterator>(
 		    migration::NewGovernedIterator(db.get(), native_resources, reads, db->DefaultColumnFamily()));
 	}
+	rocksdb::Status Write(PreparedWriteBatch &batch);
+	template <class BEFORE_WRITE>
+	rocksdb::Status Write(PreparedWriteBatch &batch, BEFORE_WRITE before_write);
 	rocksdb::Status Write(rocksdb::WriteBatch &batch) {
 		return Write(batch, [] {});
 	}
 	template <class BEFORE_WRITE>
-	rocksdb::Status Write(rocksdb::WriteBatch &batch, BEFORE_WRITE before_write) {
+	rocksdb::Status Write(rocksdb::WriteBatch &batch, BEFORE_WRITE before_write, uint64_t payload_bytes = 0) {
 		Require(!options.read_only, "Read-only Rocks storage cannot write");
 		Require(!recovery, "Storage domain requires recovery");
-		auto admitted = native_resources->TryAdmitWriteBatch(batch);
+		auto admitted = native_resources->TryAdmitWriteBatch(batch, payload_bytes);
 		if (!admitted.ok()) {
 			if (admitted.error().code == migration::ErrorCode::kBackpressure) {
 				throw TransactionException("Rocks native resource backpressure: %s", admitted.error().message);
