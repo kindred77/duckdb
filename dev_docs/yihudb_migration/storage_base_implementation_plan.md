@@ -6,6 +6,16 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T4有界维护选择/执行Native入口通过：StageBaseFlush新增按原CompactionOptions的groups/examined/input/after/through/stop选择重载，复用同表同tablet pending cursor及同一writer；默认只选sealed，显式提前落地包括active并封口。选择/写出共用原encoded scope输入、coverage/目录和reader+writer元数据workspace校验；仅容纳完整RG前缀时保留续扫位置，首个RG本身超限明确失败，续扫字段仅由该重载填充。一任务原子发布，独立任务不共文件，PK/RG/ordinal及Delta/bitmap保留。实际公共头/返回结构消费者与host/扩展/program闭包构建成功，最终相邻72项通过、0跳过、19秒；跨表/tablet、输入/examined/through、取消/旧准备拒绝、私有混写、旧快照和提前封口后RG4/ordinal0有控制。见[证据](acceptance/storage_base_flush_selection_checkpoint.json)。该入口尚未由自动定时/压力worker调用，T4最老已提交时间/后台生命周期/关闭恢复及T5—T8继续，P0/P1保持活跃。
+
+- 提交前fetch无新远端，最终源码/对象/二进制及完整原始构建/测试日志已归档。保留原work/private/native预算与65536行RG生产默认；不把接口验证当自动后台验收，不机械重跑整个领域。下一切片优先接最老已提交数据计时及后台执行/取消关闭，已登记资源边界不重开讨论。
+
+- 选择/输入边界/guard及原发现/聚合9项通过、0跳过、3秒；新增跨表/tablet真实pending隔离、同RG Delta+bitmap保留、提前落地后新写入RG4/ordinal0，selector校验scoped候选身份。最终相邻预定：新增selection/budget/guards、discovery四项、base_flush_groups/live_policy、pending source/private/owner/生产insert三路、snapshot/transaction、compaction、WAL、drop/reclamation、游标owner/retention/private及全部rocksdb SQL。共用preflight helper为原校验下沉，持久格式/默认算法不变，公开结构及头依赖全闭包重建；范围覆盖共享输入/发布/生命周期消费者，不重复全存储/全CBO/性能，不扩大Native限额或改RG默认。
+
+- 缺选择重载及进度字段的API编译RED已确认；初版生产/发现/聚合7项通过、0跳过、2秒。补精确完整RG输入边界/首个超限、examined/through续扫、取消/prepare后取消/并发旧准备拒绝/私有混写/无效限额，并将原reader+writer元数据workspace检查下沉共享，在选择探查前执行，防止小workspace请求先探查过大文件元数据。默认参数和资源上限不扩大。
+
+- T4有界维护消费者切片启动：扩展同一StageBaseFlush入口，复用CompactionOptions的examined/groups/input/after/through/stop，按同表同tablet pending目录选择完整RG，默认只选sealed；已确认的时间/压力提前落地可显式包括active。选择与写出共用原scope输入计量及coverage/page directory校验，输入预算只容纳前缀时发布该前缀并保留未选择RG的续扫位置，首个完整RG本身超限则明确失败。仍由原维护事务一次发布，不新建队列/事务/版本权威。先真实缺重载/进度字段的编译RED；再补字节边界、examined续扫、through、取消/冲突/私有混写和Delta/bitmap/ordinal/旧快照控制。自动定时/压力worker尚未启用，T4后续继续。
+
 - 2026-12-11 T4待落地候选发现前置切片通过：复用PENDING_BASE目录、原Native snapshot/治理iterator和WorkspaceLimit，不取应用载荷值、不遍历整表RG目录；每次返回原table/tablet/RG身份后Seek跳过同RG全部page set/列，状态及64 KiB控制租约不随RG数增长。旧快照跨落地/DROP保持；当前DROP仍原子DeleteRange删除pending；私有overlay拒绝，候选不代替当前manifest/页/发布验证。EOF/取消/错误释放租约，失败重复调用仍失败。实际公共头host/扩展/program闭包构建成功，相邻40项通过、0跳过、12秒；32RG在原1 KiB snapshot元数据额度下流式遍历，domain handle销毁后cursor持有Native生命周期。见[证据](acceptance/storage_pending_discovery_checkpoint.json)。后台时间/压力触发、实际执行与关闭恢复消费者仍待T4继续，不能据此宣称后台已启用；其余T5—T8/P0/P1保持活跃。
 
 - 提交前fetch无新远端，源码/对象/二进制及各轮诊断已记录；未机械重复上一轮285项领域。下一切片将发现cursor接入有界维护选择与原StageBaseFlush消费者，再接时间/压力/关闭恢复；不重新处理已登记的节点资源复用边界，不改变既有原子发布/计时阈值。
@@ -229,6 +239,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 ### T4：后台生成不可变 Base
 
 - [x] 复用持久pending目录增加恒定状态、受控Native snapshot生命周期的流式候选发现；候选不是当前发布/健康证明。已完成范围见[证据](acceptance/storage_pending_discovery_checkpoint.json)，后台消费者与以下任务仍未完成。
+
+- [x] 将发现接入同表同tablet有界选择与原维护执行，完整RG输入前缀、after/through/examined进度、sealed/显式提前封口及原原子发布验证；[证据](acceptance/storage_base_flush_selection_checkpoint.json)。自动触发/后台生命周期仍未完成。
 
 - 文件：沿用 T1/T3 文件及现有维护生命周期/资源入口，不新增独立调度框架；测试落地、快照、取消与持久窗口。
 - [ ] RED：跨小事务聚合、低流量提前落地、落地前后 UPDATE/DELETE、重开无漏重。

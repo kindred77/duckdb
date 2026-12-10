@@ -1196,6 +1196,9 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
                        const ReadRequestOptions &options, ColumnLookupResult &result, Reservation &retained);
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
                                     const CompactionOptions &options);
+BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
+                                          unique_ptr<PendingBaseCursor> cursor, const CompactionOptions &options,
+                                          bool include_active);
 BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
 	                              std::span<const RowGroupId> row_groups,
                                   const CompactionOptions &options);

@@ -1792,6 +1792,31 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 }
 
 namespace {
+void CheckBaseFlushWorkspace(const BaseFileOptions &options, const CompactionOptions &limits) {
+	Require(options.max_metadata_bytes <=
+	            (limits.max_workspace_bytes - MinValue<uint64_t>(65536, limits.max_workspace_bytes)) / 2,
+	        "Base flush workspace cannot fit reader and writer metadata");
+}
+template <class STOP, class INPUT>
+void InspectBaseFlushSources(const SnapshotCore &snapshot, const StorageTableInfo &table, TabletId tablet,
+                             const TabletMetadata &policy, const StorageRowGroupInfo &group,
+                             const vector<BaseEntry> &bases, const vector<uint32_t> &columns, STOP &&stop,
+                             INPUT &&input) {
+	CheckBaseCoverage(group, table.definition, columns, 0, group.row_count, bases);
+	for (const auto &base : bases) {
+		stop();
+		vector<BaseColumnSpec> projection;
+		for (auto id : base.columns) {
+			projection.push_back({id, Column(table, id).type});
+		}
+		StorageBaseReader reader(snapshot, tablet, base, std::move(projection),
+		                         snapshot.domain->BaseOptions(policy.page_max_bytes));
+		input(reader.EncodedScopeBytes(), bool(base.pending_data));
+		for (auto id : base.columns) {
+			CheckBasePageDirectory(reader, group, table.definition, base, id, bases);
+		}
+	}
+}
 BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, TabletId tablet,
                                std::span<const RowGroupId> sources, const CompactionOptions &limits, bool inserts) {
 	Require(limits.mode == CompactionMode::kAutomatic && !sources.empty() && sources.size() <= limits.max_groups &&
@@ -1814,9 +1839,7 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 		private_sources.tablet_heads.emplace(std::make_pair(table_id, tablet), policy);
 	}
 	auto options = domain.BaseOptions(policy.page_max_bytes);
-	Require(options.max_metadata_bytes <=
-	            (limits.max_workspace_bytes - MinValue<uint64_t>(65536, limits.max_workspace_bytes)) / 2,
-	        "Base flush workspace cannot fit reader and writer metadata");
+	CheckBaseFlushWorkspace(options, limits);
 	Require(sources.size() <= limits.max_workspace_bytes / 1024, "Base flush selection exceeds workspace");
 	Reservation selection(domain.manager, sources.size() * 128);
 	const auto batch_rows =
@@ -1870,20 +1893,7 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 		if (!pending) {
 			continue;
 		}
-		CheckBaseCoverage(original, table.definition, columns, 0, original.row_count, bases);
-		for (const auto &base : bases) {
-			stop();
-			vector<BaseColumnSpec> projection;
-			for (auto id : base.columns) {
-				projection.push_back({id, Column(table, id).type});
-			}
-			StorageBaseReader reader(snapshot, tablet, base, std::move(projection),
-			                         domain.BaseOptions(policy.page_max_bytes));
-			input(reader.EncodedScopeBytes(), bool(base.pending_data));
-			for (auto id : base.columns) {
-				CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
-			}
-		}
+		InspectBaseFlushSources(snapshot, table, tablet, policy, original, bases, columns, stop, input);
 		if (!inserts) {
 			transaction.compaction_options = limits;
 		}
@@ -2054,6 +2064,92 @@ BaseFlushStats StageBaseFlushData(TransactionCore &transaction, TableId table_id
 	transaction.CheckMutation();
 	Require(transaction.finished.Empty() && transaction.pending.Empty(), "Base flush cannot mix with other writes");
 	return WriteBaseGroups(transaction, table_id, tablet, sources, limits, false);
+}
+
+BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId table_id, TabletId tablet,
+                                          unique_ptr<PendingBaseCursor> cursor, const CompactionOptions &limits,
+                                          bool include_active) {
+	Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
+	            limits.rewrite_batch_rows && limits.max_input_bytes && limits.max_write_batch_bytes &&
+	            limits.max_workspace_bytes && limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            limits.max_write_batch_bytes <= uint64_t(INT64_MAX),
+	        "Invalid bounded Base flush limits");
+	auto stop = [&] {
+		if (limits.stop_token.stop_requested()) {
+			throw InterruptException("Storage Base flush cancelled");
+		}
+	};
+	stop();
+	auto &snapshot = *transaction.snapshot;
+	auto &domain = *snapshot.domain;
+	const auto table = snapshot.Table(table_id);
+	const auto policy = snapshot.Head(table_id, tablet);
+	BaseFlushStats stats;
+	stats.next_group_id = limits.after_group_id;
+	stats.through_group_id = MinValue(limits.through_group_id, policy.next_group_id - 1);
+	if (stats.next_group_id >= stats.through_group_id) {
+		return stats;
+	}
+	CheckBaseFlushWorkspace(domain.BaseOptions(policy.page_max_bytes), limits);
+	transaction.compaction_options = limits;
+	transaction.Charge(
+	    Add(1024,
+	        MinValue(limits.max_groups, limits.max_groups_examined) * 128ULL + table.definition.columns.size() * 32ULL,
+	        transaction.Budget()));
+	vector<RowGroupId> groups;
+	vector<uint32_t> columns;
+	for (const auto &column : table.definition.columns) {
+		columns.push_back(column.column_id);
+	}
+	uint64_t selected_input = 0;
+	bool exhausted = false;
+	while (stats.groups_examined < limits.max_groups_examined && groups.size() < limits.max_groups) {
+		stop();
+		const auto candidate = cursor->Next();
+		Require(!candidate || (candidate->table_id == table_id && candidate->tablet_id == tablet),
+		        "Scoped Base flush candidate belongs to another tablet");
+		if (!candidate || candidate->row_group_id > stats.through_group_id) {
+			exhausted = true;
+			break;
+		}
+		++stats.groups_examined;
+		const auto group = snapshot.RowGroup(table_id, tablet, candidate->row_group_id);
+		if (!group.sealed && !include_active) {
+			stats.next_group_id = uint32_t(candidate->row_group_id);
+			continue;
+		}
+		Reservation scratch(domain.manager, 0);
+		const auto bases = snapshot.Bases({table_id, tablet, candidate->row_group_id}, scratch);
+		Require(std::any_of(bases.begin(), bases.end(), [](const BaseEntry &base) { return bool(base.pending); }),
+		        "Pending Base candidate has no published source");
+		uint64_t input_bytes = EncodeRowGroup(group).size();
+		InspectBaseFlushSources(snapshot, table, tablet, policy, group, bases, columns, stop,
+		                        [&](idx_t bytes, bool) { input_bytes = Add(input_bytes, bytes, UINT64_MAX); });
+		if (input_bytes > limits.max_input_bytes - selected_input) {
+			Require(!groups.empty(), "Complete Base flush RG exceeds input budget");
+			stats.has_more = true;
+			break;
+		}
+		selected_input += input_bytes;
+		groups.push_back(candidate->row_group_id);
+		stats.next_group_id = uint32_t(candidate->row_group_id);
+	}
+	if (!exhausted && !stats.has_more) {
+		stop();
+		const auto next = cursor->Next();
+		stats.has_more = next && next->row_group_id <= stats.through_group_id;
+	}
+	cursor.reset();
+	if (groups.empty()) {
+		return stats;
+	}
+	auto output = StageBaseFlushData(transaction, table_id, tablet, groups, limits);
+	Require(output.input_bytes == selected_input, "Base flush input changed after selection");
+	output.groups_examined = stats.groups_examined;
+	output.next_group_id = stats.next_group_id;
+	output.through_group_id = stats.through_group_id;
+	output.has_more = stats.has_more;
+	return output;
 }
 
 void FinishInsertSources(TransactionCore &transaction) {

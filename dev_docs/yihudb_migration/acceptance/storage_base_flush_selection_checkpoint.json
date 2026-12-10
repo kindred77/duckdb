@@ -1,0 +1,253 @@
+{
+  "date": "2026-12-11",
+  "base_head": "0304adeab3e4742eaed60a1af493c465acdc8ad3",
+  "status": "T4 bounded sealed/early Base flush selection and execution verified on Windows; automatic timed/pressure worker not enabled; overall P0/P1 active",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "9bf80d70443839a13c637ba3bbeb66391a4aa9fb7e323ee9c64790cf8f7a4bcd",
+    "extension/rocksdb/storage/storage_data.cpp": "612590808e98726ea14fed68a8f4c7568068f4b9d3e224688bf78e16a4a712ab",
+    "extension/rocksdb/storage/storage_domain.cpp": "036d81084669db685c1c9439b525633dfe41584373f6e2bd6424d84fc8dfc686",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "9491beaf7e9a70266d799cea5606409c860103ed13491cb0673229a9dd2d8874",
+    "test/rocksdb/test_delta_transaction.cpp": "95957b6b27d486b818af2be497741f7e4eb60e670877d2244f19178699981a29"
+  },
+  "source_mtime_ns": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": 1796940468521783300,
+    "extension/rocksdb/storage/storage_data.cpp": 1796941300466714300,
+    "extension/rocksdb/storage/storage_domain.cpp": 1796940468657003400,
+    "extension/rocksdb/storage/storage_domain_internal.hpp": 1796940468443183000,
+    "test/rocksdb/test_delta_transaction.cpp": 1796941300468709000
+  },
+  "builds": {
+    "base_flush_selection_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 6.721446800045669
+      },
+      "log_sha256": "d03f2fc931224ab993553262af198bee2394bedc4901c79d7840a225f9c91d72"
+    },
+    "base_flush_selection_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 75.9140298999846
+      },
+      "log_sha256": "a4bf06bb77b03bc8d4bbe7492c2bea613cf649a67cf5af8549f23abe88355bf2"
+    },
+    "base_flush_selection_controls_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 28.74638059991412
+      },
+      "log_sha256": "bb8fd2576f7f56cdae2fc72ca971ed451219992bd1563a68e9de9ea47d7b1a03"
+    },
+    "base_flush_selection_final_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 28.748529500095174
+      },
+      "log_sha256": "bb8fd2576f7f56cdae2fc72ca971ed451219992bd1563a68e9de9ea47d7b1a03"
+    }
+  },
+  "tests": {
+    "base_flush_selection_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_flush_selection]",
+          "[rocks_pending_discovery]",
+          "[rocks_pending_discovery_owner]",
+          "[rocks_pending_discovery_keys]",
+          "[rocks_pending_discovery_lifetime]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 7 passed, 0 skipped in 2s",
+      "log_sha256": "8acdbeb605fcaa95b438f7d7095b7586f001672024130555f685f11ce68df90e"
+    },
+    "base_flush_selection_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_flush_selection]",
+          "[rocks_base_flush_selection_budget]",
+          "[rocks_base_flush_selection_guards]",
+          "[rocks_pending_discovery]",
+          "[rocks_pending_discovery_owner]",
+          "[rocks_pending_discovery_keys]",
+          "[rocks_pending_discovery_lifetime]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 9 passed, 0 skipped in 3s",
+      "log_sha256": "60dffec601b91ac0e1be523e2f7f5bc1fc0f5a810aa34e47b7e4bc040cb0bc34"
+    },
+    "base_flush_selection_final_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_flush_selection]",
+          "[rocks_base_flush_selection_budget]",
+          "[rocks_base_flush_selection_guards]",
+          "[rocks_pending_discovery]",
+          "[rocks_pending_discovery_owner]",
+          "[rocks_pending_discovery_keys]",
+          "[rocks_pending_discovery_lifetime]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]",
+          "[rocks_pending_source]",
+          "[rocks_pending_private_source]",
+          "[rocks_pending_private_owner]",
+          "[rocks_pending_insert]",
+          "[rocks_pending_insert_routing]",
+          "[rocks_pending_insert_stream]",
+          "[rocks_snapshot]",
+          "[rocks_transaction]",
+          "[rocks_compaction]",
+          "[rocks_wal_fault]",
+          "[rocks_drop_reclamation]",
+          "[rocks_reclamation]",
+          "[rocks_scan_cursor_owner]",
+          "[rocks_scan_cursor_retention]",
+          "[rocks_scan_cursor_private]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 72 passed, 0 skipped in 19s",
+      "log_sha256": "0d8af2e4cf532eaae5668e77c8b917eb0e67ea733ce717f2c8912d1b4c9868db"
+    }
+  },
+  "artifacts": {
+    "build/yihudb-migration-release/duckdb.exe": {
+      "sha256": "dacf9d5b8d40bd0efa014480408aa55c01b74bee756a9d8455a840fe513da6a9",
+      "bytes": 49028096,
+      "mtime_ns": 1796938030313788300
+    },
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "bf322d6fd0db9492e0663710f45051b458134433e691002d6a08aa6fe01482d8",
+      "bytes": 45249046,
+      "mtime_ns": 1796941323576974800
+    },
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "c6d7b26de2257ae0268204cbdd3942b0cf310917be7c5280416a30957d622356",
+      "bytes": 60077590,
+      "mtime_ns": 1796941329346257900
+    },
+    "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+      "sha256": "c802df13db7489b373a7c091f2afb2d56ddd04edfe1b794246733b260bf78307",
+      "bytes": 7847518,
+      "mtime_ns": 1796940490627983300
+    },
+    "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_data.cpp.obj": {
+      "sha256": "6c63e14f6f55b86dd58ff593d6b8681ca274fc3bf1ccd441385af20d9108426d",
+      "bytes": 6626367,
+      "mtime_ns": 1796941311581197500
+    }
+  },
+  "contract": {
+    "selection": "same StageBaseFlush transaction API adds bounded overload using original CompactionOptions max_groups/examined/input/after/through/stop; table/tablet-scoped original pending cursor, current metadata validated",
+    "eligibility": "sealed RGs by default; include_active explicitly supports approved early flush, which seals RG; it is not an automatic time/pressure trigger",
+    "budget": "same reader+writer metadata workspace preflight and Base coverage/page-directory/EncodedScopeBytes inspector shared with explicit/direct writer; no blanket limit increase",
+    "progress": "whole RG input prefix only; first indivisible RG over budget fails; deferred candidate not advanced in next_group_id; has_more only inside captured through_group_id; bounded overload populates progress fields",
+    "publication": "one original maintenance transaction and original prepared batch/fences/UNKNOWN protocol; independent tasks allocate independent immutable outputs",
+    "identity": "Base-only materialization preserves tablet/RG/ordinal/PK and Delta/bitmap, old snapshots; no new format or resource/version/transaction authority"
+  },
+  "controls": [
+    "two sealed RGs share one Base file; active RG skipped then explicitly flushed/sealed; next insert uses RG4 ordinal0",
+    "other table and tablet contain real pending data and remain untouched; after-group past end returns no work",
+    "Delta99 and delete bitmap persist after Base-only flush; original physical2rows/PK location remain; old snapshot still sees2originalrows",
+    "exact one-RG input budget, one-byte too small, examined1 continuation, through2 excludesRG3, independent subsequent task files",
+    "cancel before stage and after prepare, stale preparation after concurrent update rejected, private user mutation cannot mix",
+    "zero groups/examined, small workspace and rewrite mode refused; original data visible after failure"
+  ],
+  "evidence_limits": [
+    "API missing overload/progress compilation is RED; subsequent epochs7pass/9pass/final72pass are independent, not summed.",
+    "One UTF8 edit script had a Python unterminated literal and performed no writes/build; corrected before final source mutation.",
+    "Isolated new API plus common preflight extraction did not change default producer/read/planning algorithms. Actual header consumers and host/extensions/program dependency closure built; adjacent validation predeclared.",
+    "No full-storage/CBO/performance/Linux/sanitizers run for this slice."
+  ],
+  "remaining": [
+    "T4 actual automatic time/pressure trigger, oldest committed age, background lifecycle/shutdown/recovery",
+    "T5 maintenance streaming/budget adaptation and RG defaults",
+    "T6 relocation/organization",
+    "T7 backpressure",
+    "T8 recovery and remaining original design migration"
+  ]
+}

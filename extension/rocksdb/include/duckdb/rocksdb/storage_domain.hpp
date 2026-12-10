@@ -269,6 +269,10 @@ struct BaseFlushStats {
 	uint64_t input_bytes = 0;
 	uint64_t output_bytes = 0;
 	uint64_t preview_rows = 0;
+	uint32_t groups_examined = 0;
+	uint32_t next_group_id = 0;
+	uint32_t through_group_id = 0;
+	bool has_more = false;
 };
 
 struct PendingBaseCandidate {
@@ -298,6 +302,9 @@ public:
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(const ReadRequestOptions &options = {}) const;
+	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(TableId table, TabletId tablet,
+	                                                  const ReadRequestOptions &options = {},
+	                                                  RowGroupId after_group = 0) const;
 	StorageTableInfo Table(TableId table) const;
 	TabletMetadata TabletHead(TableId table, TabletId tablet) const;
 	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
@@ -364,6 +371,8 @@ public:
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {});
 	CompactionStats StageCompaction(TableId table, TabletId tablet, RowGroupId row_group,
 	                                const CompactionOptions &options = {});
+	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options,
+	                              bool include_active = false);
 	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, RowGroupId row_group,
 	                              const CompactionOptions &options = {});
 	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,

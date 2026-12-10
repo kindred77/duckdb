@@ -87,6 +87,292 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 }
 } // namespace
 
+TEST_CASE("Bounded Base flush resumes at complete input and examined boundaries",
+          "[rocks_base_flush_selection_budget]") {
+	uint32_t mode = 0;
+	SECTION("exact input admits one RG and keeps the next cursor position") {
+	}
+	SECTION("examined limit admits one RG at a time") {
+		mode = 1;
+	}
+	SECTION("through boundary leaves later groups untouched") {
+		mode = 2;
+	}
+	SECTION("the first complete RG cannot fit") {
+		mode = 3;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath("base-flush-selection-budget-" + std::to_string(mode)), 1, options);
+	const auto table = Seed(domain);
+	for (int64_t row = 1; row <= 3; ++row) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{row, row * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	auto probe = domain.Begin();
+	probe->BeginStatement();
+	const auto input_bytes = probe->StageBaseFlush(table, 1, RowGroupId(1)).input_bytes;
+	probe->Rollback();
+	CompactionOptions limits;
+	limits.max_groups = 8;
+	if (mode == 0 || mode == 3) {
+		limits.max_input_bytes = input_bytes - (mode == 3);
+	}
+	if (mode == 1) {
+		limits.max_groups_examined = 1;
+	}
+	if (mode == 2) {
+		limits.through_group_id = 2;
+	}
+	auto flush = domain.Begin();
+	flush->BeginStatement();
+	if (mode == 3) {
+		REQUIRE_THROWS(flush->StageBaseFlush(table, 1, limits));
+		flush->Rollback();
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+		return;
+	}
+	const auto first = flush->StageBaseFlush(table, 1, limits);
+	REQUIRE(first.row_groups == (mode == 2 ? 2 : 1));
+	REQUIRE(first.next_group_id == (mode == 2 ? 2 : 1));
+	REQUIRE(first.through_group_id == (mode == 2 ? 2 : 3));
+	REQUIRE(first.has_more == (mode != 2));
+	REQUIRE(first.input_bytes == input_bytes * first.row_groups);
+	flush->FinishStatement();
+	REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	if (mode == 2) {
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 3).empty());
+	} else {
+		for (uint32_t after = 1; after < 3; ++after) {
+			limits.after_group_id = after;
+			flush = domain.Begin();
+			flush->BeginStatement();
+			const auto next = flush->StageBaseFlush(table, 1, limits);
+			REQUIRE(next.row_groups == 1);
+			REQUIRE(next.next_group_id == after + 1);
+			REQUIRE(next.has_more == (after == 1));
+			flush->FinishStatement();
+			REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+		}
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1)[0].object_id !=
+		        domain.CaptureSnapshot()->BaseFiles(table, 1, 2)[0].object_id);
+	}
+	REQUIRE(old->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+}
+
+TEST_CASE("Bounded Base flush keeps original cancellation conflict and mutation guards",
+          "[rocks_base_flush_selection_guards]") {
+	uint32_t mode = 0;
+	SECTION("cancel before selection") {
+	}
+	SECTION("cancel after prepare") {
+		mode = 1;
+	}
+	SECTION("concurrent update rejects old preparation") {
+		mode = 2;
+	}
+	SECTION("private mutation cannot mix with maintenance") {
+		mode = 3;
+	}
+	SECTION("zero selected group limit") {
+		mode = 4;
+	}
+	SECTION("zero examined limit") {
+		mode = 5;
+	}
+	SECTION("workspace cannot fit existing metadata") {
+		mode = 6;
+	}
+	SECTION("rewrite mode is not Base-only flush") {
+		mode = 7;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath("base-flush-selection-guards-" + std::to_string(mode)), 1, options);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	std::stop_source stop;
+	CompactionOptions limits;
+	limits.stop_token = stop.get_token();
+	if (mode == 0) {
+		stop.request_stop();
+	}
+	if (mode == 4) {
+		limits.max_groups = 0;
+	}
+	if (mode == 5) {
+		limits.max_groups_examined = 0;
+	}
+	if (mode == 6) {
+		limits.max_workspace_bytes = 65536;
+	}
+	if (mode == 7) {
+		limits.mode = CompactionMode::kRewriteRows;
+	}
+	auto flush = domain.Begin();
+	flush->BeginStatement();
+	if (mode == 3) {
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{2, 20}});
+		flush->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	}
+	if (mode == 0 || mode >= 3) {
+		REQUIRE_THROWS(flush->StageBaseFlush(table, 1, limits));
+	} else {
+		REQUIRE(flush->StageBaseFlush(table, 1, limits).row_groups == 1);
+		flush->FinishStatement();
+		auto prepared = flush->PrepareCommit();
+		if (mode == 1) {
+			stop.request_stop();
+		}
+		if (mode == 2) {
+			auto change = domain.Begin();
+			const auto target = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			change->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+			FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+			change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+			change->FinishStatement();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		}
+		REQUIRE(flush->Commit(*prepared).state == CommitState::REJECTED);
+	}
+	flush->Rollback();
+	const auto view = domain.CaptureSnapshot();
+	REQUIRE(view->BaseFiles(table, 1, 1).empty());
+	REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == (mode == 2 ? 99 : 10));
+}
+
+TEST_CASE("Bounded Base flush selects sealed pending groups and preserves original overlays",
+          "[rocks_base_flush_selection]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("base-flush-selection"), 1,
+	                     options);
+	const auto table = Seed(domain, true);
+	for (int64_t row = 1; row <= 5; ++row) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{row, row * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	const auto other_table = Seed(domain);
+	for (auto scope : {std::make_pair(table, TabletId(2)), std::make_pair(other_table, TabletId(1))}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{101, 1010}, {102, 1020}});
+		insert->Stage(scope.first, scope.second, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto target = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	const auto removed = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+	{
+		auto change = domain.Begin();
+		change->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+		change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&removed, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	CompactionOptions limits;
+	limits.max_groups = 2;
+	auto flush = domain.Begin();
+	flush->BeginStatement();
+	const auto first = flush->StageBaseFlush(table, 1, limits);
+	REQUIRE(first.row_groups == 2);
+	REQUIRE(first.files == 1);
+	REQUIRE(first.groups_examined == 2);
+	REQUIRE(first.next_group_id == 2);
+	REQUIRE(first.has_more);
+	flush->FinishStatement();
+	REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	REQUIRE(view->BaseFiles(table, 1, 1)[0].object_id == view->BaseFiles(table, 1, 2)[0].object_id);
+	REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == target.location);
+	REQUIRE(view->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(view->RowGroup(table, 1, 1).row_count == 2);
+	REQUIRE(view->Read(table, 1, 1, 0, 2, BOTH).data.size() == 1);
+	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+	REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	REQUIRE(view->BaseFiles(table, 2, 1).empty());
+	REQUIRE(view->BaseFiles(other_table, 1, 1).empty());
+	REQUIRE(view->BaseFiles(table, 1, 3).empty());
+	limits.after_group_id = first.next_group_id;
+	flush = domain.Begin();
+	flush->BeginStatement();
+	const auto skipped = flush->StageBaseFlush(table, 1, limits);
+	REQUIRE(skipped.row_groups == 0);
+	REQUIRE(skipped.groups_examined == 1);
+	REQUIRE(skipped.next_group_id == 3);
+	REQUIRE_FALSE(skipped.has_more);
+	flush->FinishStatement();
+	REQUIRE_FALSE(flush->HasWrites());
+	flush->FinishRead();
+	limits.after_group_id = 0;
+	flush = domain.Begin();
+	flush->BeginStatement();
+	const auto forced = flush->StageBaseFlush(table, 1, limits, true);
+	REQUIRE(forced.row_groups == 1);
+	flush->FinishStatement();
+	REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	REQUIRE(domain.CaptureSnapshot()->RowGroup(table, 1, 3).sealed);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk input;
+		Rows(input, manager.GetBufferAllocator(), {{6, 60}});
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		const auto location = domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(6)))->location;
+		REQUIRE(location.row_group_id == 4);
+		REQUIRE(location.ordinal == 0);
+	}
+	flush = domain.Begin();
+	flush->BeginStatement();
+	limits.after_group_id = UINT32_MAX;
+	const auto empty = flush->StageBaseFlush(table, 2, limits, true);
+	REQUIRE(empty.row_groups == 0);
+	REQUIRE_FALSE(empty.has_more);
+	flush->FinishStatement();
+	flush->FinishRead();
+}
+
 TEST_CASE("Production small INSERT publishes pending pages without creating immutable Base files",
           "[rocks_pending_insert]") {
 	DuckDB db(nullptr);

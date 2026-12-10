@@ -495,12 +495,21 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 } // namespace
 
 struct PendingBaseCursor::State {
-	State(const StorageSnapshot &view, const ReadRequestOptions &options)
+	State(const StorageSnapshot &view, const ReadRequestOptions &options,
+	      std::optional<PendingBaseCandidate> scope = std::nullopt)
 	    : snapshot(view.state), stop_token(options.stop_token) {
 		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot->core->domain->read_workspace,
 		                                                        options.max_workspace_bytes, stop_token);
 		control = ReserveCursor(workspace, 65536);
-		bounds = CatalogDomainRange(KeyDomain::PENDING_BASE, snapshot->core->domain->catalog);
+		if (scope) {
+			bounds = NamespaceRange(
+			    {KeyDomain::PENDING_BASE, snapshot->core->domain->catalog, scope->table_id, scope->tablet_id});
+			if (scope->row_group_id) {
+				bounds.lower += Number(scope->row_group_id + 1);
+			}
+		} else {
+			bounds = CatalogDomainRange(KeyDomain::PENDING_BASE, snapshot->core->domain->catalog);
+		}
 		lower = bounds.lower;
 		upper = bounds.upper;
 		auto reads = snapshot->core->Reads();
@@ -585,6 +594,22 @@ unique_ptr<PendingBaseCursor> StorageSnapshot::OpenPendingBaseScan(const ReadReq
 	Require(options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX),
 	        "Invalid pending Base discovery workspace");
 	return unique_ptr<PendingBaseCursor>(new PendingBaseCursor(make_uniq<PendingBaseCursor::State>(*this, options)));
+}
+
+unique_ptr<PendingBaseCursor> StorageSnapshot::OpenPendingBaseScan(TableId table, TabletId tablet,
+                                                                   const ReadRequestOptions &options,
+                                                                   RowGroupId after_group) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Pending Base discovery cancelled");
+	}
+	Require(!state->overlay && options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            after_group <= UINT32_MAX,
+	        "Invalid scoped pending Base discovery request");
+	const auto definition = Table(table).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown pending Base discovery tablet");
+	return unique_ptr<PendingBaseCursor>(new PendingBaseCursor(
+	    make_uniq<PendingBaseCursor::State>(*this, options, PendingBaseCandidate {table, tablet, after_group})));
 }
 
 std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission>
@@ -2204,6 +2229,23 @@ CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tabl
 	auto &core = *state->core;
 	try {
 		return StageCompactionData(core, table, tablet, row_group, options);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
+BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options,
+                                                  bool include_active) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		core.CheckMutation();
+		Require(core.finished.Empty() && core.pending.Empty(), "Base flush cannot mix with other writes");
+		StorageSnapshot view(*this);
+		auto cursor = view.OpenPendingBaseScan(table, tablet, {options.max_workspace_bytes, options.stop_token},
+		                                       options.after_group_id);
+		return StageSelectedBaseFlushData(core, table, tablet, std::move(cursor), options, include_active);
 	} catch (...) {
 		core.invalid = true;
 		throw;
