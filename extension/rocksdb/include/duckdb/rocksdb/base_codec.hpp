@@ -8,6 +8,7 @@
 #include <span>
 
 namespace duckdb {
+class DataChunk;
 namespace rocks_storage {
 
 struct ColumnPageView {
@@ -48,6 +49,9 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
                                    idx_t max_page_bytes, bool compress = true);
 // The destination is replaced only after complete validation and decoding.
 void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &output, idx_t max_page_bytes);
+// Reusable private workspace; decoded values must be copied before its next reuse.
+void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &scratch,
+                          std::span<uint8_t> scratch_bytes, idx_t max_page_bytes);
 
 } // namespace rocks_storage
 } // namespace duckdb

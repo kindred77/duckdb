@@ -1,0 +1,38 @@
+# 原规划事实与列统计迁移核对及实施顺序
+
+> 执行方式：按 executing-plans 在当前分支逐项实施；不启动子代理、不另建工作树。本文属于当前迁移专项。
+
+日期：2026-12-10。原源码冻结在 `a81b9c3987193bceab22da8cbc02a3735b1caa6d`；最初核对只有源码证据；后续列统计存储API切片已有下方单独结果，不能倒填为原审计时已完成。原文件与 Git blob 的规范化字节一致，见[审计证据](acceptance/storage_original_planning_audit.json)。
+
+## 已确认的遗漏
+
+| 原源码与合同 | 当前入口和实际状态 | 待恢复内容 |
+| --- | --- | --- |
+| `optimizer/libgpopt/{include/gpopt,src}/metadata/CPlanningFacts.*`：Live/Capture/Archive、SRecords、LoadArchive/ScanSource | `execution/rocks_scan_work.cpp` 的 ScanWorkState 只做规划期本地捕获；NativeOperatorSnapshot 做内存复制；TableScanPlan 只提供 Bind | 完整事实捕获、归档导入及仅消费归档的重放，不把共享指针或 Copy 当归档 |
+| `translator_duckdb/src/RocksCatalogSession.cpp::Prepare`：先核验源与依赖，再使用 captured facts；Archive 不调用实时统计观察 | 当前 RocksScanBind 已冻结 view/策略/谓词，StagedSourcePlan 校验当前输入，但没有归档事实入口 | 保留逻辑源身份、schema/物理列映射、revision/快照及查询额外早期依赖；同一事实用于成本和执行证明 |
+| `storage/src/column_statistics.{h,cpp}`、`column_page_tablet.cpp::Analyze/GetColumnStatistics` | 当前已恢复 StorageDomain::Analyze/StorageSnapshot::GetColumnStatistics 及累积/持久 codec；RocksTableEntry::GetStatistics 仍返回 nullptr，rocks_scan 只注册 cardinality | 原有显式分析、持久统计、读取新鲜度、列统计及真实优化器消费者 |
+
+本地 `SourceFacts` 的 entry/view 指针是当前规划期缓存键，可以继续用于本地去重；不得序列化为归档身份。当前行数观察、持久剪枝摘要和列统计分别有不同合同，不能互相冒充。
+
+## 不得丢失的原合同
+
+- 原 source facts 协议为 2，固定身份包含 cluster/schema digest、table/tablet/schema ID、publication revision、snapshot sequence、物理列数及属性映射、delta page rows、batch rows、storage_filtering 和额外 early 依赖。Native 必要适配按当前逻辑 catalog/schema/snapshot 合同映射，不复制旧 GPORCA ID 或旧 catalog 框架。
+- Base/Delta/visible/synopsis 完整性分别记录；available=false 是已捕获的未知，不能在重放时重新观察。归档缺请求键应拒绝；导入发生在首次请求之前，失败不安装半份记录。
+- 原事实保留上限为 payload 16MiB、allocation 64MiB、entries 65536；同请求共享计数。原通用 Capture 超限会标记归档不完整，不能声称可完整重放；源准备先降级 synopsis，再降级可选布局，仍保留必需身份。
+- 原 ValidScanSourceFacts 校验列映射排列、页连续性、所有列行数一致、Delta 固定分块、摘要顺序/覆盖/schema/值域及整体物理行数。归档导入不能只校验文件摘要或字段数量。
+- Analyze 是显式维护，禁止在优化时隐式全表扫描。原默认 workspace 128MiB、distinct arena 每列65536字节、batch 1024、max_rows UINT64_MAX；容量、取消、错误及发布冲突保留。
+- 原统计包括 row_count、null_count、value_bytes、可选精确 distinct_count 和 bounds_complete/min/max。NDV arena 耗尽变未知；浮点 NDV 归一 NaN 和正负零；过长字符串不能留下不完整的可信 bounds。
+- 统计记录含 schema digest、source/snapshot sequence、publication revision 和 checksum。读取缺失或新鲜度不符返回未知，损坏传播；分析结束只在源未变化时原子发布。当前共享原子域的必要适配须处理其他表提交与私有 overlay，不可直接套用旧单 Tablet 的 sequence+1。
+
+## 实施步骤与验证
+
+1. [x] 当前Windows切片已验证分析累积与持久 codec，见[证据](acceptance/storage_original_analyzed_statistics_checkpoint.json)。原实施要求：先在现有 Rocks Catch bundle 写原合同反例，再用 Native Vector 迭代器读取 DataChunk；复用原 codec/校验、宿主预留和现有持久元数据入口。候选文件为 `storage/column_statistics.*`、公开存储统计头及 `test/rocksdb` 现有注册，不搬旧 ColumnBatch 执行表示。验证 NULL/空表、四类当前支持类型、长字符串、NaN/正负零、精确 NDV 及耗尽未知、错误输入和损坏记录。
+2. [ ] 显式 Analyze/GetColumnStatistics 存储API已恢复并定向验证；剩余并发冲突、发布故障及私有生命周期和SQL接线继续。原实施要求：复用当前 cursor、snapshot、事务 writer gate 和原子提交域，先验证有界扫描/取消/并发写冲突、发布失败不安装、旧快照及重开、新鲜度失效；不得按 chunk 发布。先核对原生 `plan_vacuum.cpp`/`physical_vacuum.cpp` 的存储扩展接线，再决定必要的最小适配，不另建 SQL 解析器或隐式分析入口。
+3. [ ] 接原生列统计消费者。优先 `TableFunction.statistics/statistics_extended`，使用同一 RocksScanBind view 与不可变 owner；复用 Native BaseStatistics、NumericStats/StringStats/DistinctStatistics 及现有 CBO StatisticsProvider，准确表示 NDV 精确/未知和边界可信度。验证真实 SQL 与默认/CBO 计划，不以手工注入统计或读取 wrapper 测试冒充接线完成。
+4. [ ] 恢复规划事实归档。先核对 Native StatisticsProvider 已有 BaseStatistics BinarySerializer 快照元数据、TableFunction serialize/deserialize 与逻辑计划序列化的实际边界。当前尚无可直接挂接的完整 planning-facts Archive 容器；先据原合同确定必要接口及源身份映射，再实现共用捕获/导入/消费，禁止造只供测试调用的 Rocks 私有重放器。已注册普通候选保留，不改变成本常数或另建优化器。
+5. [ ] 验证归档真实消费。捕获后移除/阻断实时统计 provider，Archive 仍得到同一可用/未知事实与候选；改变环境策略不能重新观察。缺键、schema/revision/snapshot/列依赖不匹配、超限、损坏/重复/乱序页、未知版本须拒绝。不同查询参数/CTE/额外 early 依赖不得错误共享；H=1 验证不冒充分布式验收。
+6. [ ] 每切片删除被替换的重复实现/构建注册及失效测试，保留有效反例；补源码到消费者映射及定向证据，英文 commit 并正常 push。完整回归必须按实际影响面提前限定；此审计不授权全库、sanitizer 或性能长跑。
+
+原统计先恢复到可供 Native 捕获的真实源，再恢复完整事实归档，避免先建立没有生产者的归档框架。其余 C3/C5–C8、S6/S7 仍按[主文档](主跟踪文档.md)推进，本核对不关闭 C4。
+
+当前存储适配结果：摘要式旧schema列名在Native存储定义中不存在，schema digest使用已有column_id/physical_type/PK/nullability；原记录header/flags/sequence/checksum和64字节端点codec保留。共享native DB下保留严格snapshot/source sequence及单Put发布，其他写入引起冲突或新视图未知，私有overlay也不复用已发布统计；未另加持久版本。此保守可用性边界须在后续Native消费者验证中覆盖，不以已返回统计冒充全量生产接线。最终25项相邻通过、0跳过、6秒；无SQL ANALYZE、并发/故障注入或平台整体验收结论。

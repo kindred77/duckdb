@@ -7,11 +7,13 @@
 #include "reclamation.hpp"
 #include "host_native_resources.hpp"
 #include "workspace_limit.h"
+#include "column_statistics.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/common/types/vector_buffer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "utf8proc_wrapper.hpp"
+#include <array>
 #include <random>
 #include <exception>
 #include <type_traits>
@@ -472,6 +474,111 @@ StorageSnapshot::CreateReadWorkspace(const ReadRequestOptions &options) const {
 	                                                   options.stop_token);
 }
 
+void StorageDomain::Analyze(TableId table_id, TabletId tablet, const AnalyzeOptions &limits) {
+	Require(limits.max_workspace_bytes && limits.batch_rows, "Invalid column analysis limits");
+	auto &domain = *state->core;
+	Require(!domain.options.read_only, "Read-only Rocks storage cannot analyze");
+	auto view = CaptureSnapshot();
+	const auto table = view->Table(table_id);
+	const auto head = view->TabletHead(table_id, tablet);
+	auto workspace = std::make_shared<migration::WorkspaceLimit>(domain.read_workspace, limits.max_workspace_bytes,
+	                                                             limits.stop_token);
+	const uint64_t per_column = statistics::COLUMN_WORKSPACE + uint64_t(limits.distinct_bytes_per_column);
+	if (limits.max_workspace_bytes <= 65536 ||
+	    table.definition.columns.size() > (limits.max_workspace_bytes - 65536) / per_column) {
+		throw OutOfMemoryException("Column analysis accumulator exceeds workspace");
+	}
+	auto charge = ReserveCursor(workspace, 65536 + table.definition.columns.size() * per_column);
+	if (charge->bytes() >= limits.max_workspace_bytes) {
+		throw OutOfMemoryException("Column analysis has no scan workspace");
+	}
+	statistics::Accumulator accumulator(table.definition, limits.distinct_bytes_per_column);
+	ScanReadPlan plan;
+	plan.batch_rows = limits.batch_rows;
+	auto cursor =
+	    view->OpenColumnScan(table_id, tablet, plan, {limits.max_workspace_bytes - charge->bytes(), limits.stop_token});
+	uint64_t rows = 0;
+	while (auto batch = cursor->Next()) {
+		if (batch->data.size() > limits.max_rows - rows) {
+			throw OutOfMemoryException("Column analysis exceeds row work budget");
+		}
+		accumulator.Add(batch->data);
+		rows += batch->data.size();
+	}
+	cursor.reset();
+	auto values = accumulator.Finish();
+	values.source_sequence = view->state->core->snapshot->GetSequenceNumber();
+	Require(values.source_sequence != UINT64_MAX, "Statistics sequence capacity");
+	values.snapshot_sequence = values.source_sequence + 1;
+	values.publication_revision = head.publication_revision;
+	auto encoded = statistics::Encode(table.definition, values, domain.manager.GetBufferAllocator());
+	Require(encoded.size() <= domain.options.max_metadata_bytes, "Statistics record exceeds metadata budget");
+	rocksdb::WriteBatch batch;
+	Check(batch.Put(Key(KeyDomain::TABLET_METADATA, domain.catalog, table_id, tablet) + 'A', encoded));
+	std::lock_guard<std::mutex> guard(domain.gate);
+	if (limits.stop_token.stop_requested()) {
+		throw InterruptException("Column analysis cancelled");
+	}
+	if (domain.db->GetLatestSequenceNumber() != values.source_sequence) {
+		throw TransactionException("Data changed during column analysis");
+	}
+	Check(domain.Write(batch));
+}
+
+std::optional<AnalyzedStatistics> StorageSnapshot::GetColumnStatistics(TableId table_id, TabletId tablet,
+                                                                       const ReadRequestOptions &limits) const {
+	Require(limits.max_workspace_bytes, "Invalid statistics read limits");
+	auto &core = *state->core;
+	auto &domain = *core.domain;
+	const auto table = Table(table_id);
+	const auto head = TabletHead(table_id, tablet);
+	auto workspace = std::make_shared<migration::WorkspaceLimit>(domain.read_workspace, limits.max_workspace_bytes,
+	                                                             limits.stop_token);
+	if (limits.stop_token.stop_requested()) {
+		throw InterruptException("Statistics read cancelled");
+	}
+	auto reads = core.Reads();
+	reads.fill_cache = false;
+	rocksdb::PinnableSlice bytes;
+	const auto status = domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+	                                   Key(KeyDomain::TABLET_METADATA, domain.catalog, table_id, tablet) + 'A', &bytes);
+	if (status.IsNotFound()) {
+		return std::nullopt;
+	}
+	CheckRead(status);
+	Require(bytes.size() <= domain.options.max_metadata_bytes, "Statistics record exceeds metadata budget");
+	if (limits.max_workspace_bytes < 65536 ||
+	    table.definition.columns.size() > (limits.max_workspace_bytes - 65536) / statistics::COLUMN_WORKSPACE) {
+		throw OutOfMemoryException("Statistics read exceeds workspace");
+	}
+	const auto fixed = 65536 + table.definition.columns.size() * statistics::COLUMN_WORKSPACE;
+	if (bytes.size() > (limits.max_workspace_bytes - fixed) / 4) {
+		throw OutOfMemoryException("Statistics record exceeds workspace");
+	}
+	const auto bound = fixed + bytes.size() * 4;
+	struct Owner {
+		CursorCharge charge;
+		vector<ColumnStatistics> columns;
+	};
+	auto charge = ReserveCursor(workspace, bound);
+	auto values = statistics::Decode(table.definition, bytes.ToStringView(), domain.manager.GetBufferAllocator());
+	if (state->overlay || values.snapshot_sequence != core.snapshot->GetSequenceNumber() ||
+	    values.publication_revision != head.publication_revision) {
+		return std::nullopt;
+	}
+	auto owner = std::make_shared<Owner>();
+	owner->charge = std::move(charge);
+	owner->columns = std::move(values.columns);
+	AnalyzedStatistics result;
+	result.owner = owner;
+	result.columns = owner->columns;
+	result.row_count = values.row_count;
+	result.snapshot_sequence = values.snapshot_sequence;
+	result.source_sequence = values.source_sequence;
+	result.publication_revision = values.publication_revision;
+	return result;
+}
+
 TabletStats StorageSnapshot::GetStats(
     TableId table_id, TabletId tablet, const StatsOptions &limits,
     const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace) const {
@@ -893,6 +1000,7 @@ struct ColumnScanCursor::State {
 		late_page.reset();
 		page.reset();
 		page_ordinals_charge.reset();
+		synopsis_values.Destroy();
 		deleted.reset();
 		group_metadata.reset();
 		group_charge.reset();
@@ -982,9 +1090,11 @@ struct ColumnScanCursor::State {
 			const auto column = std::find_if(schema.definition.columns.begin(), schema.definition.columns.end(),
 			                                 [&](const StorageColumn &column) { return column.column_id == logical; });
 			const auto physical = uint32_t(column - schema.definition.columns.begin());
-			auto summary = ReadSynopsis(*snapshot.state->core, snapshot.state->overlay.get(), nullptr, *column, table,
-			                            tablet, group->row_group_id, physical, ordinal,
-			                            whole_group ? uint32_t(group->row_count) : page_entry->row_count, Metrics());
+			auto summary =
+			    ReadSynopsis(*snapshot.state->core, snapshot.state->overlay.get(), nullptr, *column, table, tablet,
+			                 group->row_group_id, physical, ordinal,
+			                 whole_group ? uint32_t(group->row_count) : page_entry->row_count, Metrics(), nullptr, true,
+			                 synopsis::DecodeScratchEnabled() ? &synopsis_values : nullptr, synopsis_bytes);
 			bool all_pages_candidates = whole_group && synopsis::GroupPageProofEnabled();
 			for (auto &binding : predicates) {
 				if (binding.column.column_id != logical) {
@@ -1431,6 +1541,8 @@ struct ColumnScanCursor::State {
 	vector<PredicateBinding> predicates;
 	vector<uint32_t> predicate_columns;
 	vector<uint8_t> page_probe_needed;
+	DataChunk synopsis_values;
+	std::array<uint8_t, synopsis::MAX_ENCODED_BYTES> synopsis_bytes {};
 	bool allow_pruning = false;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
 	uint32_t last_page = 0;

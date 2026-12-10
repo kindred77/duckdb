@@ -1,7 +1,9 @@
 #include "duckdb/rocksdb/column_page_synopsis.hpp"
 #include "storage_test_helpers.hpp"
+#include "../../extension/rocksdb/storage/column_statistics.hpp"
 #include "test_exception_matcher.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
+#include <array>
 #include <limits>
 #include <cmath>
 #include <cstdlib>
@@ -12,6 +14,38 @@ using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
+struct SynopsisAllocationCounts {
+	idx_t calls = 0, live = 0, peak = 0;
+};
+struct SynopsisAllocatorData : public PrivateAllocatorData {
+	explicit SynopsisAllocatorData(SynopsisAllocationCounts &counts) : counts(counts) {
+	}
+	SynopsisAllocationCounts &counts;
+};
+data_ptr_t SynopsisAllocate(PrivateAllocatorData *data, idx_t size) {
+	auto pointer = data_ptr_cast(std::malloc(size));
+	if (pointer) {
+		auto &counts = data->Cast<SynopsisAllocatorData>().counts;
+		++counts.calls;
+		counts.live += size;
+		counts.peak = MaxValue(counts.peak, counts.live);
+	}
+	return pointer;
+}
+void SynopsisFree(PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
+	data->Cast<SynopsisAllocatorData>().counts.live -= size;
+	std::free(pointer);
+}
+data_ptr_t SynopsisReallocate(PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
+	auto result = data_ptr_cast(std::realloc(pointer, size));
+	if (result || !size) {
+		auto &counts = data->Cast<SynopsisAllocatorData>().counts;
+		++counts.calls;
+		counts.live = counts.live - old_size + size;
+		counts.peak = MaxValue(counts.peak, counts.live);
+	}
+	return result;
+}
 void CheckPredicateCursor(StorageDomain &domain, TableId table, uint32_t mode) {
 	ScanReadPlan plan;
 	plan.output_columns = mode == 1 ? vector<uint32_t> {} : vector<uint32_t> {1};
@@ -410,6 +444,93 @@ TEST_CASE("Original synopsis pruning respects physical pages and dirty update vi
 	CheckOriginalSynopsisPruning(domain, table, manager.GetBufferAllocator());
 }
 
+TEST_CASE("Original synopsis scratch reuses native allocations after bounded warmup", "[rocks_synopsis_scratch]") {
+	SynopsisAllocationCounts counts;
+	{
+		Allocator allocator(SynopsisAllocate, SynopsisFree, SynopsisReallocate,
+		                    make_uniq<SynopsisAllocatorData>(counts));
+		DataChunk scratch;
+		std::array<uint8_t, synopsis::MAX_ENCODED_BYTES> bytes {};
+		vector<synopsis::ColumnSynopsis> retained;
+		for (const auto &type : vector<LogicalType> {LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::DOUBLE,
+		                                             LogicalType::BOOLEAN}) {
+			vector<Value> endpoints;
+			if (type.id() == LogicalTypeId::VARCHAR) {
+				endpoints = {Value(string(100, 'a')), Value(string(120, 'z'))};
+			} else if (type.id() == LogicalTypeId::BIGINT) {
+				endpoints = {Value::BIGINT(10), Value::BIGINT(20)};
+			} else if (type.id() == LogicalTypeId::DOUBLE) {
+				endpoints = {Value::DOUBLE(1.25), Value::DOUBLE(5.5)};
+			} else {
+				endpoints = {Value::BOOLEAN(false), Value::BOOLEAN(true)};
+			}
+			StorageColumn column {2, type, true};
+			Vector input(type);
+			input.SetValue(0, endpoints[0]);
+			input.SetValue(1, endpoints[1]);
+			FlatVector::SetSize(input, 2);
+			auto summary = synopsis::Build(column, 1, 1, synopsis::GROUP_PAGE, input);
+			auto encoded = synopsis::Encode(column, summary, Allocator::DefaultAllocator());
+			auto first = synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
+			REQUIRE(Value::NotDistinctFrom(*first.minimum, endpoints[0]));
+			const auto warm_calls = counts.calls;
+			for (idx_t i = 0; i < 100; ++i) {
+				auto decoded =
+				    synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
+				REQUIRE(Value::NotDistinctFrom(*decoded.maximum, endpoints[1]));
+			}
+			CAPTURE(type, counts.calls, warm_calls, counts.peak);
+			REQUIRE(counts.calls == warm_calls);
+			const auto owned_start = counts.calls;
+			for (idx_t i = 0; i < 100; ++i) {
+				auto decoded = synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator);
+				REQUIRE(Value::NotDistinctFrom(*decoded.maximum, endpoints[1]));
+			}
+			REQUIRE(counts.calls - owned_start >= 100);
+			REQUIRE(counts.peak <= 16384);
+			auto corrupt = encoded;
+			corrupt.back() ^= 1;
+			const auto before_corrupt = counts.calls;
+			REQUIRE_THROWS(
+			    synopsis::Decode(column, corrupt, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes));
+			REQUIRE(counts.calls == before_corrupt);
+			Vector nulls(type);
+			nulls.SetValue(0, Value(type));
+			nulls.SetValue(1, Value(type));
+			FlatVector::SetSize(nulls, 2);
+			auto null_summary = synopsis::Build(column, 1, 1, synopsis::GROUP_PAGE, nulls);
+			auto null_encoded = synopsis::Encode(column, null_summary, Allocator::DefaultAllocator());
+			auto null_decoded =
+			    synopsis::Decode(column, null_encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
+			REQUIRE(null_decoded.has_null);
+			REQUIRE_FALSE(null_decoded.has_non_null);
+			REQUIRE_FALSE(null_decoded.minimum);
+			REQUIRE_FALSE(null_decoded.maximum);
+			Vector empty(type);
+			FlatVector::SetSize(empty, 0);
+			auto empty_summary = synopsis::Build(column, 1, 1, synopsis::GROUP_PAGE, empty);
+			auto empty_encoded = synopsis::Encode(column, empty_summary, Allocator::DefaultAllocator());
+			auto empty_decoded =
+			    synopsis::Decode(column, empty_encoded, 1, 1, synopsis::GROUP_PAGE, 0, allocator, &scratch, bytes);
+			REQUIRE_FALSE(empty_decoded.has_null);
+			REQUIRE_FALSE(empty_decoded.has_non_null);
+			REQUIRE_FALSE(empty_decoded.minimum);
+			REQUIRE_FALSE(empty_decoded.maximum);
+			auto recovered =
+			    synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
+			REQUIRE(Value::NotDistinctFrom(*recovered.maximum, endpoints[1]));
+			retained.push_back(std::move(first));
+		}
+		scratch.Destroy();
+		std::fill(bytes.begin(), bytes.end(), 0xEE);
+		REQUIRE(StringValue::Get(*retained[0].minimum) == string(100, 'a'));
+		REQUIRE(StringValue::Get(*retained[0].maximum) == string(120, 'z'));
+		REQUIRE(retained[1].maximum->GetValue<int64_t>() == 20);
+		REQUIRE(counts.live == 0);
+	}
+	REQUIRE(counts.live == 0);
+}
+
 TEST_CASE("Original synopsis codec retains bounded checksummed coverage and Page intersection proofs",
           "[rocks_synopsis_codec]") {
 	DuckDB db(nullptr);
@@ -726,4 +847,249 @@ TEST_CASE("Original synopsis private append survives rollback without changing t
 	auto native = original->OpenColumnScan(table, 1, SynopsisPlan(900));
 	REQUIRE_FALSE(native->Next());
 	REQUIRE(native->metrics()->groups_skipped == 1);
+}
+
+namespace {
+void CheckOriginalAnalyzedStatistics(StorageDomain &domain, TableId table, Allocator &allocator) {
+	{
+		domain.Analyze(table, 1);
+		auto captured = domain.CaptureSnapshot();
+		auto stats = captured->GetColumnStatistics(table, 1);
+		REQUIRE(stats);
+		REQUIRE(stats->row_count == 3);
+		REQUIRE(stats->columns.size() == 2);
+		REQUIRE(stats->columns[0].distinct_count == 3);
+		REQUIRE(stats->columns[1].distinct_count == 1);
+		REQUIRE(stats->columns[1].null_count == 1);
+		REQUIRE(stats->columns[1].value_bytes == 16);
+		REQUIRE(stats->columns[1].minimum->GetValue<int64_t>() == 10);
+		REQUIRE(stats->columns[1].maximum->GetValue<int64_t>() == 10);
+		auto tx = domain.Begin();
+		tx->BeginStatement();
+		DataChunk input;
+		Rows(input, allocator, {{4, 20}});
+		tx->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		tx->FinishStatement();
+		REQUIRE(Commit(*tx).state == CommitState::COMMITTED);
+		REQUIRE_FALSE(domain.CaptureSnapshot()->GetColumnStatistics(table, 1));
+		REQUIRE(captured->GetColumnStatistics(table, 1)->row_count == 3);
+		domain.Analyze(table, 1);
+		REQUIRE(domain.CaptureSnapshot()->GetColumnStatistics(table, 1)->row_count == 4);
+		REQUIRE(stats->columns[1].distinct_count == 1);
+	}
+}
+} // namespace
+
+TEST_CASE("Original analyzed statistics retain fresh publication and snapshot-owned column facts",
+          "[rocks_analyzed_statistics]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-analyzed-stats"),
+	                     1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}, {3, 10}});
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	CheckOriginalAnalyzedStatistics(domain, table, manager.GetBufferAllocator());
+}
+
+TEST_CASE("Original analyzed statistics preserve bounded domains and reject malformed records",
+          "[rocks_analyzed_codec]") {
+	auto &allocator = Allocator::DefaultAllocator();
+	StorageTableDefinition schema {{{1, LogicalType::BIGINT, false},
+	                                {2, LogicalType::DOUBLE, true},
+	                                {3, LogicalType::BOOLEAN, true},
+	                                {4, LogicalType::VARCHAR, true}},
+	                               1,
+	                               {1}};
+	DataChunk rows;
+	rows.Initialize(allocator, {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN, LogicalType::VARCHAR},
+	                5);
+	{
+		auto ids = FlatVector::Writer<int64_t>(rows.data[0], 5);
+		for (idx_t i = 0; i < 5; ++i) {
+			ids.WriteValue(int64_t(i + 1));
+		}
+		auto doubles = FlatVector::Writer<double>(rows.data[1], 5);
+		doubles.WriteValue(-0.0);
+		doubles.WriteValue(0.0);
+		doubles.WriteValue(std::nan("1"));
+		doubles.WriteValue(std::nan("2"));
+		doubles.WriteNull();
+		auto flags = FlatVector::Writer<bool>(rows.data[2], 5);
+		flags.WriteValue(true);
+		flags.WriteValue(false);
+		flags.WriteValue(true);
+		flags.WriteNull();
+		flags.WriteNull();
+		auto text = FlatVector::Writer<string_t>(rows.data[3], 5);
+		text.WriteValue("x");
+		text.WriteValue("x");
+		text.WriteValue(string(257, 'a'));
+		text.WriteNull();
+		text.WriteValue("z");
+	}
+	rows.CheckCardinality(5);
+	statistics::Accumulator accumulator(schema, 65536);
+	accumulator.Add(rows);
+	auto values = accumulator.Finish();
+	REQUIRE(values.columns[1].distinct_count == 2);
+	REQUIRE(values.columns[1].null_count == 1);
+	REQUIRE(values.columns[1].value_bytes == 32);
+	REQUIRE(std::signbit(values.columns[1].minimum->GetValue<double>()));
+	REQUIRE(std::isnan(values.columns[1].maximum->GetValue<double>()));
+	REQUIRE(values.columns[2].distinct_count == 2);
+	REQUIRE(values.columns[2].value_bytes == 3);
+	REQUIRE(values.columns[3].distinct_count == 3);
+	REQUIRE(values.columns[3].value_bytes == 260);
+	REQUIRE_FALSE(values.columns[3].bounds_complete);
+	REQUIRE_FALSE(values.columns[3].minimum);
+	values.source_sequence = 10;
+	values.snapshot_sequence = 11;
+	auto bytes = statistics::Encode(schema, values, allocator);
+	auto decoded = statistics::Decode(schema, bytes, allocator);
+	REQUIRE(decoded.row_count == 5);
+	REQUIRE(decoded.columns[1].distinct_count == 2);
+	REQUIRE(std::isnan(decoded.columns[1].maximum->GetValue<double>()));
+	auto bad = bytes;
+	bad.back() ^= 1;
+	REQUIRE_THROWS(statistics::Decode(schema, bad, allocator));
+	auto malformed = values;
+	malformed.columns[0].null_count = 6;
+	REQUIRE_THROWS(statistics::Decode(schema, statistics::Encode(schema, malformed, allocator), allocator));
+	malformed = values;
+	malformed.columns[1].value_bytes = 31;
+	REQUIRE_THROWS(statistics::Decode(schema, statistics::Encode(schema, malformed, allocator), allocator));
+	malformed = values;
+	malformed.columns[0].distinct_count = 0;
+	REQUIRE_THROWS(statistics::Decode(schema, statistics::Encode(schema, malformed, allocator), allocator));
+	malformed = values;
+	malformed.columns[0].maximum = Value::BIGINT(-1);
+	REQUIRE_THROWS(statistics::Decode(schema, statistics::Encode(schema, malformed, allocator), allocator));
+	auto wrong_schema = schema;
+	wrong_schema.columns[3].nullable = false;
+	REQUIRE_THROWS(statistics::Decode(wrong_schema, bytes, allocator));
+	statistics::Accumulator exhausted(schema, 1);
+	exhausted.Add(rows);
+	auto unknown = exhausted.Finish();
+	REQUIRE_FALSE(unknown.columns[0].distinct_count);
+	REQUIRE_FALSE(unknown.columns[3].distinct_count);
+	SelectionVector selected(4);
+	selected.set_index(0, 1);
+	selected.set_index(1, 1);
+	selected.set_index(2, 2);
+	selected.set_index(3, 4);
+	DataChunk dictionary;
+	dictionary.InitializeEmpty(rows.GetTypes());
+	dictionary.Reference(rows);
+	dictionary.Slice(selected, 4);
+	statistics::Accumulator sliced(schema, 65536);
+	sliced.Add(dictionary);
+	auto slice_stats = sliced.Finish();
+	REQUIRE(slice_stats.row_count == 4);
+	REQUIRE(slice_stats.columns[0].distinct_count == 3);
+	REQUIRE(slice_stats.columns[1].distinct_count == 2);
+	REQUIRE(slice_stats.columns[3].distinct_count == 3);
+	DataChunk missing;
+	missing.Initialize(allocator,
+	                   {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN, LogicalType::VARCHAR}, 1);
+	missing.SetCardinalityUnsafe(1);
+	statistics::Accumulator malformed_input(schema, 0);
+	REQUIRE_THROWS(malformed_input.Add(missing));
+	statistics::Accumulator empty(schema, 0);
+	auto zero = empty.Finish();
+	for (const auto &column : zero.columns) {
+		REQUIRE(column.distinct_count == 0);
+	}
+}
+
+TEST_CASE("Original explicit analysis preserves publication on row budget and cancellation failure",
+          "[rocks_analyzed_limits]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("original-analyzed-limits"),
+	                     1);
+	const auto table = Seed(domain);
+	domain.Analyze(table, 1);
+	REQUIRE(domain.CaptureSnapshot()->GetColumnStatistics(table, 1)->row_count == 0);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, std::nullopt}, {3, 10}});
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	domain.Analyze(table, 1);
+	const auto writes = domain.Metrics().write_attempts;
+	AnalyzeOptions limits;
+	limits.max_rows = 2;
+	REQUIRE_THROWS_MATCHES(domain.Analyze(table, 1, limits), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
+	limits.max_rows = UINT64_MAX;
+	limits.max_workspace_bytes = 65536;
+	REQUIRE_THROWS_MATCHES(domain.Analyze(table, 1, limits), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
+	std::stop_source stop;
+	stop.request_stop();
+	limits = AnalyzeOptions {};
+	limits.stop_token = stop.get_token();
+	REQUIRE_THROWS_MATCHES(domain.Analyze(table, 1, limits), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+	REQUIRE(domain.Metrics().write_attempts == writes);
+	auto view = domain.CaptureSnapshot();
+	REQUIRE(view->GetColumnStatistics(table, 1)->row_count == 3);
+	REQUIRE_THROWS_MATCHES(view->GetColumnStatistics(table, 1, {1, {}}), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("")));
+}
+
+TEST_CASE("Original analyzed statistics survive reopen and report corrupt stale records", "[rocks_analyzed_reopen]") {
+	bool corrupt = false;
+	SECTION("fresh reopen") {
+	}
+	SECTION("corrupt record remains an error before freshness fallback") {
+		corrupt = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath(corrupt ? "analyzed-corrupt" : "analyzed-reopen");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto tx = domain.Begin();
+		tx->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, std::nullopt}, {2, std::nullopt}});
+		tx->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		tx->FinishStatement();
+		REQUIRE(Commit(*tx).state == CommitState::COMMITTED);
+		AnalyzeOptions limits;
+		limits.distinct_bytes_per_column = 0;
+		domain.Analyze(table, 1, limits);
+		auto stats = domain.CaptureSnapshot()->GetColumnStatistics(table, 1);
+		REQUIRE(stats->columns[1].distinct_count == 0);
+		REQUIRE(stats->columns[1].null_count == 2);
+		REQUIRE_FALSE(stats->columns[1].minimum);
+	}
+	if (corrupt) {
+		using namespace domain_detail;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = Key(KeyDomain::TABLET_METADATA, 1, table, 1) + 'A';
+		auto value = core->GetRequired({}, key);
+		value.back() ^= 1;
+		rocksdb::WriteBatch batch;
+		Check(batch.Put(key, value));
+		Check(core->Write(batch));
+	}
+	StorageDomain reopened(fs, manager, root, 1);
+	if (corrupt) {
+		REQUIRE_THROWS(reopened.CaptureSnapshot()->GetColumnStatistics(table, 1));
+	} else {
+		REQUIRE(reopened.CaptureSnapshot()->GetColumnStatistics(table, 1)->row_count == 2);
+	}
 }

@@ -139,6 +139,13 @@ std::array<uint8_t, 32> Digest(std::string_view bytes) {
 	return result;
 }
 } // namespace
+bool DecodeScratchEnabled() {
+	static const bool enabled = [] {
+		const auto *value = std::getenv("YIHUDB_ROCKS_SYNOPSIS_DECODE_SCRATCH");
+		return !value || std::strcmp(value, "0") != 0;
+	}();
+	return enabled;
+}
 bool GroupPageProofEnabled() {
 	static const bool enabled = [] {
 		const auto *value = std::getenv("YIHUDB_ROCKS_GROUP_PAGE_PROOF");
@@ -340,7 +347,8 @@ string Encode(const StorageColumn &column, const ColumnSynopsis &s, Allocator &a
 	return out;
 }
 ColumnSynopsis Decode(const StorageColumn &column, std::string_view bytes, uint32_t group, uint32_t ordinal,
-                      uint32_t page, uint32_t rows, Allocator &allocator) {
+                      uint32_t page, uint32_t rows, Allocator &allocator, optional_ptr<DataChunk> scratch,
+                      std::span<uint8_t> scratch_bytes) {
 	Require(bytes.size() >= 128 && bytes.size() <= MAX_ENCODED_BYTES, "Invalid synopsis length");
 	const auto *in = bytes.data();
 	Require(GetLE32(in) == MAGIC &&
@@ -363,7 +371,12 @@ ColumnSynopsis Decode(const StorageColumn &column, std::string_view bytes, uint3
 	    ReadOriginalColumnPage(bytes.substr(32, bytes.size() - 64), group, ordinal, page, count, MAX_ENCODED_BYTES);
 	Require(encoded.physical_type == StoragePhysicalType(column.type), "Invalid synopsis endpoint physical type");
 	Vector values(column.type, nullptr);
-	DecodeColumnPage(encoded, allocator, values, MAX_ENCODED_BYTES);
+	if (scratch) {
+		DecodeColumnPageInto(encoded, allocator, *scratch, scratch_bytes, MAX_ENCODED_BYTES);
+		values.ReferenceAndSetType(scratch->data[0]);
+	} else {
+		DecodeColumnPage(encoded, allocator, values, MAX_ENCODED_BYTES);
+	}
 	if (s.has_non_null) {
 		s.minimum = values.GetValue(0);
 		s.maximum = values.GetValue(1);
