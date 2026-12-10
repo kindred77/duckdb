@@ -1,0 +1,115 @@
+config: test_flags=--max-threads 2, patterns=['[api]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+...................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Test UPDATE EXTENSIONS keeps the extension directory
+/home/kindred/mywork/projects/cpp/duckdb/test/api/test_extension_repositories.cpp:873
+    [90m870[0m      Connection con(db);
+    [90m871[0m      REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+    [90m872[0m          "CREATE EXTENSION REPOSITORY my_repo WITH PREFIX '%s' USING PUBLIC KEY '%s'", prefix, TEST_PUBLIC_KEY)));
+  [31m>[0m [90m873[0m      REQUIRE_NO_FAIL(con.Query("INSTALL loadable_extension_demo FROM my_repo"));
+    [90m874[0m      secondary_install = ExtensionHelper::ExtensionDirectory(*db.instance, fs);
+    [90m875[0m  }
+false
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Test UPDATE EXTENSIONS reports failed updates
+/home/kindred/mywork/projects/cpp/duckdb/test/api/test_extension_repositories.cpp:932
+    [90m929[0m  DuckDB db(nullptr, &config);
+    [90m930[0m  Connection con(db);
+    [90m931[0m
+  [31m>[0m [90m932[0m  REQUIRE_NO_FAIL(con.Query(StringUtil::Format("INSTALL loadable_extension_demo FROM '%s'", prefix)));
+    [90m933[0m
+    [90m934[0m  // a copy of the extension that records a repository that does not exist: its download fails
+    [90m935[0m  auto missing_prefix = TestCreatePath("updf_missing_prefix");
+false
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Test UPDATE EXTENSIONS under 'hosts_only'
+/home/kindred/mywork/projects/cpp/duckdb/test/api/test_extension_repositories.cpp:1012
+    [90m1010[0m  REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+    [90m1011[0m      "CREATE EXTENSION REPOSITORY prefix_repo WITH PREFIX '%s' USING PUBLIC KEY '%s'", by_prefix, TEST_PUBLIC_KEY)));
+  [31m>[0m [90m1012[0m  REQUIRE_NO_FAIL(con.Query("INSTALL loadable_extension_demo FROM 'host.example'"));
+    [90m1013[0m  REQUIRE_NO_FAIL(con.Query("INSTALL loadable_extension_demo FROM prefix_repo"));
+    [90m1014[0m
+    [90m1015[0m  // the repository resolved from its host is updated, the one added by prefix is reported rather than failing
+false
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Test UPDATE EXTENSIONS with user-provided repositories
+/home/kindred/mywork/projects/cpp/duckdb/test/api/test_extension_repositories.cpp:793
+    [90m790[0m  // file of a loaded extension
+    [90m791[0m  REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+    [90m792[0m      "CREATE EXTENSION REPOSITORY my_repo WITH PREFIX '%s' USING PUBLIC KEY '%s'", prefix, TEST_PUBLIC_KEY)));
+  [31m>[0m [90m793[0m  REQUIRE_NO_FAIL(con.Query("INSTALL loadable_extension_demo FROM my_repo"));
+    [90m794[0m
+    [90m795[0m  const string repo_row = "loadable_extension_demo|my_repo|NO_UPDATE_AVAILABLE|default-version|default-version|NULL";
+    [90m796[0m  REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS") == vector<string> {repo_row});
+false
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Query failed with message: IO Error: Failed to install 'loadable_extension_demo'
+The file was built specifically for DuckDB version 'bb2678dd5f' and can only be loaded with that version of DuckDB. (this version of DuckDB is '90eea9e4aa')
+Query failed with message: IO Error: Failed to install 'loadable_extension_demo'
+The file was built specifically for DuckDB version 'bb2678dd5f' and can only be loaded with that version of DuckDB. (this version of DuckDB is '90eea9e4aa')
+Query failed with message: IO Error: Failed to install 'loadable_extension_demo'
+The file was built specifically for DuckDB version 'bb2678dd5f' and can only be loaded with that version of DuckDB. (this version of DuckDB is '90eea9e4aa')
+Query failed with message: IO Error: Failed to install 'loadable_extension_demo'
+The file was built specifically for DuckDB version 'bb2678dd5f' and can only be loaded with that version of DuckDB. (this version of DuckDB is '90eea9e4aa')
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/10] (0%): Test TryFlushCachingOperators interrupted ExecutePushInternal
+[1/10] (10%): Test TryFlushCachingOperators interrupted ExecutePushInternal took 0.101s
+[2/10] (20%): Test a parser error in Submit invalidates the transaction took 0.026s
+[3/10] (30%): Test a parser error while iterating statements follows the invalidation policy took 0.028s
+[4/10] (40%): Test a connection that inherits the transaction of another connection took 0.269s
+[5/10] (50%): Test UPDATE EXTENSIONS with user-provided repositories took 4.644s
+[6/10] (60%): Test UPDATE EXTENSIONS keeps the extension directory took 2.007s
+[7/10] (70%): Test UPDATE EXTENSIONS reports failed updates took 1.922s
+[8/10] (80%): Test UPDATE EXTENSIONS under 'hosts_only' took 4.744s
+[9/10] (90%): Test UUID took 0.027s
+[10/10] (100%): Test UUID API took 0.005s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Test TryFlushCachingOperators interrupted ExecutePushInternal","cpp:duckdb_tests:Test UPDATE EXTENSIONS keeps the extension directory","cpp:duckdb_tests:Test UPDATE EXTENSIONS reports failed updates","cpp:duckdb_tests:Test UPDATE EXTENSIONS under '"'"'hosts_only'"'"'","cpp:duckdb_tests:Test UPDATE EXTENSIONS with user-provided repositories","cpp:duckdb_tests:Test UUID","cpp:duckdb_tests:Test UUID API","cpp:duckdb_tests:Test a connection that inherits the transaction of another connection","cpp:duckdb_tests:Test a parser error in Submit invalidates the transaction","cpp:duckdb_tests:Test a parser error while iterating statements follows the invalidation policy"'[0m
+
+.....................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Test that duckdb_extensions marks the loaded copy
+/home/kindred/mywork/projects/cpp/duckdb/test/api/test_extension_repositories.cpp:704
+    [90m701[0m  REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+    [90m702[0m      "CREATE EXTENSION REPOSITORY my_repo WITH PREFIX 'http://my_repo.com' USING PUBLIC KEY '%s'",
+    [90m703[0m      TEST_PUBLIC_KEY)));
+  [31m>[0m [90m704[0m  REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
+    [90m705[0m  auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = $1", name);
+    [90m706[0m  REQUIRE_NO_FAIL(*result);
+    [90m707[0m  version = result->Collection().GetValue(0, 0).ToString();
+false
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Query failed with message: Invalid Input Error: Failed to load '/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension/loadable_extension_demo.duckdb_extension', The file was built specifically for DuckDB version 'bb2678dd5f' and can only be loaded with that version of DuckDB. (this version of DuckDB is '90eea9e4aa')
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): Test the database instance cache in the C API
+[1/10] (10%): Test the database instance cache in the C API took 1.805s
+[2/10] (20%): Test that listing and updating extensions skip an install in progress took 0.030s
+[3/10] (30%): Test that the public key of a trusted extension repository is trusted took 0.025s
+[4/10] (40%): Test that the core and community signing keys are separate took 0.112s
+[5/10] (50%): Test that forbidding repositories distrusts their keys took 0.126s
+[6/10] (60%): Test that the extension repository directory is a startup-only trust anchor took 0.220s
+[7/10] (70%): Test that duckdb_extensions marks the loaded copy took 0.127s
+[8/10] (80%): Test the instance cache hands out a database that is still open after its last handle took 1.020s
+[9/10] (90%): Test the instance cache keeps the paths of a non-local file system took 0.078s
+[10/10] (100%): Test that prepared statements live in the client context took 0.132s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Test that duckdb_extensions marks the loaded copy","cpp:duckdb_tests:Test that forbidding repositories distrusts their keys","cpp:duckdb_tests:Test that listing and updating extensions skip an install in progress","cpp:duckdb_tests:Test that prepared statements live in the client context","cpp:duckdb_tests:Test that the core and community signing keys are separate","cpp:duckdb_tests:Test that the extension repository directory is a startup-only trust anchor","cpp:duckdb_tests:Test that the public key of a trusted extension repository is trusted","cpp:duckdb_tests:Test the database instance cache in the C API","cpp:duckdb_tests:Test the instance cache hands out a database that is still open after its last handle","cpp:duckdb_tests:Test the instance cache keeps the paths of a non-local file system"'[0m
+
+.......... [100%]
+❌ ran tests: 814 passed, 5 failed, 0 skipped in 243s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Test UPDATE EXTENSIONS keeps the extension directory","cpp:duckdb_tests:Test UPDATE EXTENSIONS reports failed updates","cpp:duckdb_tests:Test UPDATE EXTENSIONS under '"'"'hosts_only'"'"'","cpp:duckdb_tests:Test UPDATE EXTENSIONS with user-provided repositories","cpp:duckdb_tests:Test that duckdb_extensions marks the loaded copy"'

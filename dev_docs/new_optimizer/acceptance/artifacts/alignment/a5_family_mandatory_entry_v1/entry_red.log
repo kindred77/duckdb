@@ -1,0 +1,88 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_a58_mandatory_entry]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO client routes mandatory aggregate DAG lowering before entry
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:294
+    [90m291[0m  parser.ParseQuery(sql);
+    [90m292[0m  Planner planner(*con.context);
+    [90m293[0m  planner.CreatePlan(std::move(parser.statements[0]));
+  [31m>[0m [90m294[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m295[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m296[0m  CostBasedOptimizerOptions options;
+    [90m297[0m  options.optional_work_limit = quota;
+false
+quota := 0
+population := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:294
+    [90m291[0m  parser.ParseQuery(sql);
+    [90m292[0m  Planner planner(*con.context);
+    [90m293[0m  planner.CreatePlan(std::move(parser.statements[0]));
+  [31m>[0m [90m294[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m295[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m296[0m  CostBasedOptimizerOptions options;
+    [90m297[0m  options.optional_work_limit = quota;
+false
+quota := 0
+population := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:294
+    [90m291[0m  parser.ParseQuery(sql);
+    [90m292[0m  Planner planner(*con.context);
+    [90m293[0m  planner.CreatePlan(std::move(parser.statements[0]));
+  [31m>[0m [90m294[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m295[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m296[0m  CostBasedOptimizerOptions options;
+    [90m297[0m  options.optional_work_limit = quota;
+false
+quota := 0
+population := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:294
+    [90m291[0m  parser.ParseQuery(sql);
+    [90m292[0m  Planner planner(*con.context);
+    [90m293[0m  planner.CreatePlan(std::move(parser.statements[0]));
+  [31m>[0m [90m294[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m295[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m296[0m  CostBasedOptimizerOptions options;
+    [90m297[0m  options.optional_work_limit = quota;
+false
+quota := 300000 (0x493e0)
+population := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:294
+    [90m291[0m  parser.ParseQuery(sql);
+    [90m292[0m  Planner planner(*con.context);
+    [90m293[0m  planner.CreatePlan(std::move(parser.statements[0]));
+  [31m>[0m [90m294[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m295[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m296[0m  CostBasedOptimizerOptions options;
+    [90m297[0m  options.optional_work_limit = quota;
+false
+quota := 300000 (0x493e0)
+population := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:294
+    [90m291[0m  parser.ParseQuery(sql);
+    [90m292[0m  Planner planner(*con.context);
+    [90m293[0m  planner.CreatePlan(std::move(parser.statements[0]));
+  [31m>[0m [90m294[0m  REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+    [90m295[0m  REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+    [90m296[0m  CostBasedOptimizerOptions options;
+    [90m297[0m  options.optional_work_limit = quota;
+false
+quota := 300000 (0x493e0)
+population := 2
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 6):
+
+[0/1] (0%): CBO client routes mandatory aggregate DAG lowering before entry
+[1/1] (100%): CBO client routes mandatory aggregate DAG lowering before entry took 0.134s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO client routes mandatory aggregate DAG lowering before entry"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO client routes mandatory aggregate DAG lowering before entry"'

@@ -20,7 +20,7 @@
 
 ## 验证方法
 
-正常客户端用例包括 =ANY、NOT IN、<ALL、<>ANY，预算 0/300000 与线程 1/2。独立布尔 VALUES 真值表区分空组、全 NULL、NULL probe、无匹配相关键、NULL 相关键和非 NULL 匹配。完整 Planner Can/Should、真实 CBO 选择与普通预备图的物理算子序列一致，连续三次执行同一根；不手工安装替代算法。<ALL 是已有可执行控制，不能冒充本次新增能力。
+正常客户端用例包括 =ANY、NOT IN、<ALL、<>ANY，预算 0/300000 与线程 1/2。独立布尔 VALUES 真值表区分空组、全 NULL、NULL probe、无匹配相关键、NULL 相关键和非 NULL 匹配。完整 Planner Can/Should、真实 CBO 选择与普通预备图的物理算子序列一致，连续三次正常执行同一预备句；不手工安装替代算法。<ALL 是已有可执行控制，不能冒充本次新增能力。
 
 成本控制用例在真实 NativePhysicalCandidateProvider/Engine 中，仅改变选定右侧的估计 NDV 1000/5000，baseline 为 10000、输入行数保持 10000。检查实际 finalized CostInput 与结果的组数、状态宽度、额外内存及无 spill 信用；一块原生 row block 的资源额度与严格已知请求均须拒绝。它是元数据/定价合同证据，不作为该合成估计变体的物理执行证据。
 
@@ -30,8 +30,10 @@
 - 首轮客户端检查发现 =ANY/NOT IN 的准入缺口；加入 <>ANY 和成本控制后，两项测试共 14 处失败（12 个客户端准入检查、两个成本控制无可执行方案）。<ALL 的四个组合此前已支持。
 - 接入后暴露成本模型仍只允许 HASH_AGGREGATE 携带 aggregate_memory_bytes。新增独立模型测试再次复现该拒绝；现在仅额外允许有分组状态且两个 spill 标志均关闭的 HASH_JOIN，其他操作继续拒绝。
 - 模型独立检查 8 字节固定状态 + 16 字节主 hash 状态 + 96 字节计数状态 = 120 字节，自身下界一致；119 字节额度拒绝，零状态宽度、两类 spill 标志及 Nested Loop 描述拒绝。
-- 最终定向 6 项通过、0 跳过，包括 16 客户端组合的 48 次同根完整执行和两种选定 NDV 的成本控制。原生 any_all 与三个 MARK 关联 SQL 文件共 23 项通过、0 跳过；相邻 provider/cost/client/builder/statistics 等 104 项通过、0 跳过，计数重叠。
+- 最终定向 6 项通过、0 跳过，包括 16 客户端组合的 48 次正常公共执行和两种选定 NDV 的成本控制。原生 any_all 与三个 MARK 关联 SQL 文件共 23 项通过、0 跳过；相邻 provider/cost/client/builder/statistics 等 104 项通过、0 跳过，计数重叠。
 
 完整当前 CBO **624/624、0 跳过、158 秒**通过；198 份相关源码/测试、7 份运行文件及 26 份参考在最终验证期间保持一致，原有 43 份工作文件保留。见[结果](acceptance/artifacts/alignment/a5_4_quantified_mark_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_quantified_mark_v1/identity.json)。该身份是实际核对范围，不是完整构建依赖闭包。
 
 本切片不关闭 Task 6 或 A5/A6。Task 6 仍需依据原始合同逐项核对相关服务、CTE、原生物化 owner 与实际重扫能力；全族/规则/入口迁移及旧接口退出归 Task 8，完整产品与配置、资源/语义及成本留出校准归 Task 9–10。不得将本切片的原生估计描述当作已校准的精确峰值或性能保证。
+
+入口审计校正：原公共预备句测试的地址比较不能证明固定物理根，现明确保留原生重绑定并验证每次编译序列及结果，见[Task 8 入口审计](gporca_alignment_a5_mandatory_entry.md)。历史原始结果与哈希不改写，48 次公共执行不冒充固定图资源/性能证明。

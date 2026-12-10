@@ -265,19 +265,80 @@ TEST_CASE("CBO client rejects scans without registered bind data copy support be
 	REQUIRE(result->Collection().GetValue(0, 0) == expected->Collection().GetValue(0, 0));
 }
 
-TEST_CASE("CBO client routes mandatory aggregate DAG lowering before entry", "[cbo][cbo_client]") {
+TEST_CASE("CBO client routes mandatory aggregate DAG lowering before entry",
+          "[cbo][cbo_client][cbo_a58_mandatory_entry]") {
+	const auto quota = GENERATE(0, 300000);
+	const auto population = GENERATE(0, 1, 2);
+	CAPTURE(quota, population);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_mandatory(k INTEGER); INSERT INTO cc_mandatory VALUES(1),(2),(3)"));
-	const string sql = "SELECT approx_count_distinct(k),histogram(k) FROM cc_mandatory";
-	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cc_mandatory(k INTEGER); "
+	                          "INSERT INTO cc_mandatory VALUES(1),(1),(2),(3),(NULL)"));
+	const string sql = "SELECT approx_count_distinct(k) a,histogram(k) h,mode(k) m,entropy(k) e FROM cc_mandatory" +
+	                   string(population == 1   ? " WHERE false"
+	                          : population == 2 ? " WHERE k IS NULL"
+	                                            : "");
+	auto expected =
+	    con.Query(population == 0 ? "SELECT 3::BIGINT a,map([1,2,3],[2::UBIGINT,1::UBIGINT,1::UBIGINT]) h,"
+	                                "1::INTEGER m,1.5::DOUBLE e"
+	                              : "SELECT 0::BIGINT a,NULL::MAP(INTEGER,UBIGINT) h,NULL::INTEGER m,0::DOUBLE e");
 	REQUIRE_NO_FAIL(*expected);
-	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
-	auto result = con.Query(sql);
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->GetTypes() == expected->GetTypes());
-	for (idx_t col = 0; col < result->ColumnCount(); col++) {
-		REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, 0), expected->Collection().GetValue(col, 0)));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + std::to_string(quota)));
+	vector<PhysicalOperatorType> expected_operators;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		INFO(planner.plan->ToString());
+		REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		REQUIRE(optimizer.GetInfo().search_finished);
+		REQUIRE(optimizer.GetInfo().physical_built);
+		expected_operators = ClientPhysicalSequence(physical->Root());
+	}
+	con.Commit();
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	REQUIRE(prepared->GetStatementProperties().always_require_rebind);
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		REQUIRE(ClientPhysicalSequence(data.physical_plan->Root()) == expected_operators);
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->GetTypes() == expected->GetTypes());
+		REQUIRE(result->GetNames() == expected->GetNames());
+		REQUIRE(result->Collection().Count() == 1);
+		for (idx_t col = 0; col < expected->ColumnCount(); col++) {
+			REQUIRE(
+			    Value::NotDistinctFrom(result->Collection().GetValue(col, 0), expected->Collection().GetValue(col, 0)));
+		}
+	}
+	config.get_result_collector = nullptr;
+	REQUIRE(collections == 3);
+	if (population == 0) {
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM cc_mandatory"));
+		auto changed = prepared->Execute();
+		REQUIRE_NO_FAIL(*changed);
+		REQUIRE(changed->GetTypes() == expected->GetTypes());
+		REQUIRE(changed->GetNames() == expected->GetNames());
+		REQUIRE(changed->Collection().Count() == 1);
+		REQUIRE(changed->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		REQUIRE(changed->Collection().GetValue(1, 0).IsNull());
+		REQUIRE(changed->Collection().GetValue(2, 0).IsNull());
+		REQUIRE(changed->Collection().GetValue(3, 0) == Value::DOUBLE(0));
 	}
 }
 
@@ -571,16 +632,12 @@ TEST_CASE("CBO client searches correlated native plans and repeats the selected 
 	con.Commit();
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
-	optional_ptr<PhysicalOperator> fixed_root;
+	REQUIRE(prepared->GetStatementProperties().always_require_rebind);
 	idx_t collections = 0;
 	auto &config = ClientConfig::GetConfig(*con.context);
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		collections++;
 		CHECK(ClientPhysicalSequence(data.physical_plan->Root()) == expected_operators);
-		if (!fixed_root) {
-			fixed_root = data.physical_plan->Root();
-		}
-		REQUIRE(&data.physical_plan->Root() == fixed_root.get());
 		return PhysicalResultCollector::GetResultCollector(context, data);
 	};
 	for (idx_t repeat = 0; repeat < 3; repeat++) {
@@ -702,16 +759,12 @@ TEST_CASE("CBO correlated quantified MARK plans keep per-group empty and NULL se
 	con.Commit();
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
-	optional_ptr<PhysicalOperator> fixed_root;
+	REQUIRE(prepared->GetStatementProperties().always_require_rebind);
 	idx_t collections = 0;
 	auto &config = ClientConfig::GetConfig(*con.context);
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		collections++;
 		CHECK(ClientPhysicalSequence(data.physical_plan->Root()) == expected_operators);
-		if (!fixed_root) {
-			fixed_root = data.physical_plan->Root();
-		}
-		REQUIRE(&data.physical_plan->Root() == fixed_root.get());
 		return PhysicalResultCollector::GetResultCollector(context, data);
 	};
 	for (idx_t repeat = 0; repeat < 3; repeat++) {

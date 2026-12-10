@@ -1,0 +1,394 @@
+{
+  "slice": "Task 8 mandatory aggregate preparation before read-only CBO admission",
+  "base_commit": "11de6ff64473b6c09cec8366a2bc14f490406023",
+  "functional_red": {
+    "tests": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a58_mandatory_entry]"
+      ],
+      "before_cpu_c": 47.0,
+      "thermal_abort": false,
+      "returncode": 1,
+      "after_cpu_c": 47.0,
+      "log_sha256": "8b662af01e14b6336b9013d047aa5b7fb1de968689a3b3aaffe604f75463a530"
+    },
+    "failed_controls": 6,
+    "failure": "CanOptimize rejects full Planner mandatory histogram/mode/entropy before native lowering",
+    "original_test_source_sha256": "e6a1d46efeac58adc1a3b72123bb321bb93ed53ec659d73f29657e8700043ffd",
+    "runtime": [
+      {
+        "path": "build/reldebug/duckdb",
+        "sha256": "3a956e23d06ce61212639307effcb1be02523c693a1c895fba33afe6e39c5558"
+      },
+      {
+        "path": "build/reldebug/src/libduckdb.so",
+        "sha256": "e11cab7a25d568e0440fe2712653ff687f981271f914b45618cf23ec97c946d8"
+      },
+      {
+        "path": "build/reldebug/test/extension/duckdb_tests.duckdb_extension",
+        "sha256": "94d81c3080700d3b11e5358f433ca818fd8ab7c83dd9c3a5f2b282488a7975ae"
+      },
+      {
+        "path": "build/reldebug/extension/test/test.duckdb_extension",
+        "sha256": "c1121107a5d6ec8de29796c1f53f7379c8d775f6adf3458f42f8b8e97328a992"
+      },
+      {
+        "path": "build/reldebug/test/unittest",
+        "sha256": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6"
+      },
+      {
+        "path": "scripts/ci/run_tests.py",
+        "sha256": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b"
+      },
+      {
+        "path": "scripts/ci/test_runner_wrapper.py",
+        "sha256": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+      }
+    ]
+  },
+  "builds": {
+    "baseline": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 32.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 44.0,
+      "log_sha256": "52faa124c8fc667c46023c2ead870c13ecbd7ad42783e9540aa77db1d7d92d76"
+    },
+    "production_fix": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 29.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 46.0,
+      "log_sha256": "7b44c8bb8f947fda82778f8f23ab70e1b93aaceeba66cbdb2ce47921c935bb0e"
+    },
+    "test_contract": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 33.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 35.0,
+      "log_sha256": "52faa124c8fc667c46023c2ead870c13ecbd7ad42783e9540aa77db1d7d92d76"
+    },
+    "coherent_demo_fixture": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "loadable_extension_demo_loadable_extension",
+        "-j1"
+      ],
+      "before_cpu_c": 29.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 38.0,
+      "log_sha256": "f64d9e38cb1a7afe3abd6668aa162e519c742d3c6cc04591946add047f9ac6d5"
+    },
+    "final_test_scope": {
+      "command": [
+        "cmake",
+        "--build",
+        "build/reldebug",
+        "--target",
+        "duckdb_tests_loadable_extension",
+        "test_loadable_extension",
+        "shell",
+        "-j1"
+      ],
+      "before_cpu_c": 39.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 39.0,
+      "log_sha256": "52faa124c8fc667c46023c2ead870c13ecbd7ad42783e9540aa77db1d7d92d76"
+    }
+  },
+  "tests": {
+    "target": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo_a58_mandatory_entry],[cbo_a54_correlated_client],[cbo_a54_quantified_client]"
+      ],
+      "before_cpu_c": 56.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 38.0,
+      "log_sha256": "287e04690fbd8befa6a66241b926c24868dc72eeb95fa7504b6e630669079841"
+    },
+    "native": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "test/sql/aggregate/aggregates/*.test,test/sql/aggregate/grouping_sets/*.test,test/sql/aggregate/aggregate_state_export/*.test,test/sql/function/list/aggregates/*.test"
+      ],
+      "before_cpu_c": 37.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 32.0,
+      "log_sha256": "d1dbabfcc85afe657249f6050c609dfcbfb749e718037ad783917514ffdc9dfd"
+    },
+    "api": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[api]"
+      ],
+      "before_cpu_c": 49.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 34.0,
+      "log_sha256": "ae473f230a8943df33a69ac2f2d9a1370d0d901592cf1121362bf8cbfac570a3"
+    },
+    "disabled": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "--test-config",
+        "test/configs/disable_optimizer.json",
+        "test/sql/aggregate/aggregates/test_histogram.test,test/sql/aggregate/aggregates/test_entropy.test,test/sql/aggregate/aggregates/test_mode.test,test/sql/aggregate/aggregates/mode_rewrite.test,test/sql/aggregate/aggregates/mode_rewrite_memory.test,test/sql/aggregate/grouping_sets/*.test,test/sql/aggregate/aggregate_state_export/*.test"
+      ],
+      "before_cpu_c": 46.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 51.0,
+      "log_sha256": "dbcce53d9a7297c01b2e5700d232ad31b2da12dc6859fd804991a7a40eaad476"
+    },
+    "warnings": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "--test-config",
+        "test/configs/warnings_as_errors.json",
+        "test/sql/aggregate/aggregates/test_histogram.test,test/sql/aggregate/aggregates/test_entropy.test,test/sql/aggregate/aggregates/test_mode.test,test/sql/aggregate/aggregates/mode_rewrite.test,test/sql/aggregate/aggregates/mode_rewrite_memory.test,test/sql/aggregate/grouping_sets/*.test,test/sql/aggregate/aggregate_state_export/*.test"
+      ],
+      "before_cpu_c": 54.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 42.0,
+      "log_sha256": "f347420039dd978bedd802c6cb34c144358ecc5fe7bdb97f4348adc13e26cbcc"
+    },
+    "serializer": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "--test-config",
+        "test/configs/verify_serializer.json",
+        "test/sql/aggregate/aggregates/test_histogram.test,test/sql/aggregate/aggregates/test_entropy.test,test/sql/aggregate/aggregates/test_mode.test,test/sql/aggregate/aggregates/mode_rewrite.test,test/sql/aggregate/aggregates/mode_rewrite_memory.test,test/sql/aggregate/grouping_sets/*.test,test/sql/aggregate/aggregate_state_export/*.test"
+      ],
+      "before_cpu_c": 52.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 39.0,
+      "log_sha256": "90ecf5538816a00e33ff8eeb6932db1ace0bfb83c79a54f02b502715941eb9ab"
+    },
+    "cbo": {
+      "command": [
+        "build/reldebug/test/unittest",
+        "--workers",
+        "1",
+        "--max-retries",
+        "0",
+        "--max-threads",
+        "2",
+        "[cbo]"
+      ],
+      "before_cpu_c": 53.0,
+      "thermal_abort": false,
+      "returncode": 0,
+      "after_cpu_c": 40.0,
+      "log_sha256": "a63925284f67269760a32035c24ec54caa83d23b4abb84a853ff16ae7fc2cd6b"
+    }
+  },
+  "counts": {
+    "target": 5,
+    "native_passed": 204,
+    "native_conditional_skips": 3,
+    "api": 819,
+    "disabled": 57,
+    "warnings": 57,
+    "serializer": 57,
+    "cbo": 622
+  },
+  "new_entry_controls": 6,
+  "normal_public_executions": 20,
+  "fixed_public_root_claim": false,
+  "native_prepare_requires_rebind_preserved": true,
+  "historical_public_pointer_claims_withdrawn": [
+    "gporca_alignment_a5_4_correlated_client.md",
+    "gporca_alignment_a5_4_quantified_mark.md"
+  ],
+  "fixture_failure": {
+    "passed": 814,
+    "failed": 5,
+    "reason": "demo extension bb2678dd5f versus core 90eea9e4aa",
+    "resolution": "rebuild existing loadable_extension_demo_loadable_extension, no version-check bypass"
+  },
+  "conditional_skips": [
+    {
+      "path": "test/sql/aggregate/aggregates/test_bigint_avg.test",
+      "requires": "longdouble"
+    },
+    {
+      "path": "test/sql/function/list/aggregates/avg.test",
+      "requires": "longdouble"
+    },
+    {
+      "path": "test/sql/aggregate/aggregates/arg_min_max_n_tpch.test",
+      "requires": "tpch via tpch_setup.test_template"
+    }
+  ],
+  "identity_provenance": {
+    "native": {
+      "identity_sha256": "547404322337a07f9396ec68622ee041d2f4f91469387254459a5eb4e22924b9",
+      "from_final_identity": {
+        "source": {
+          "omit_current_paths": [
+            "test/extension/CMakeLists.txt",
+            "test/extension/loadable_extension_demo.cpp",
+            "scripts/append_metadata.cmake",
+            "test/configs/verify_serializer.json"
+          ],
+          "restore_sha256": {
+            "test/optimizer/cbo_client.cpp": "80205da9546a3ebb0fb69f269ffb7e1054aa05128add3cebd0b8fe9795787249"
+          }
+        },
+        "runtime": {
+          "omit_current_paths": [
+            "build/reldebug/test/extension/loadable_extension_demo.duckdb_extension"
+          ],
+          "restore_sha256": {
+            "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "ba4da4ad665d8f25240481d5fc9fd2507a2c51f5db55353e0fb76f8a4c78d03d"
+          }
+        },
+        "reference": {
+          "omit_current_paths": [],
+          "restore_sha256": {}
+        }
+      }
+    },
+    "api_and_disabled_and_warnings": {
+      "identity_sha256": "10efde4d63c565dbdfb800aef1d02c0d3d48b41af749f8b0bdbe35baf4de957e",
+      "from_final_identity": {
+        "source": {
+          "omit_current_paths": [
+            "test/configs/verify_serializer.json"
+          ],
+          "restore_sha256": {
+            "test/optimizer/cbo_client.cpp": "80205da9546a3ebb0fb69f269ffb7e1054aa05128add3cebd0b8fe9795787249"
+          }
+        },
+        "runtime": {
+          "omit_current_paths": [],
+          "restore_sha256": {
+            "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "ba4da4ad665d8f25240481d5fc9fd2507a2c51f5db55353e0fb76f8a4c78d03d"
+          }
+        },
+        "reference": {
+          "omit_current_paths": [],
+          "restore_sha256": {}
+        }
+      }
+    },
+    "final_cbo": {
+      "identity_sha256": "24a63de5abdd96a16334334cf552d3ec495a01f276ee41d54f3b178da3e740cd",
+      "from_final_identity": {
+        "source": {
+          "omit_current_paths": [
+            "test/configs/verify_serializer.json"
+          ],
+          "restore_sha256": {}
+        },
+        "runtime": {
+          "omit_current_paths": [],
+          "restore_sha256": {}
+        },
+        "reference": {
+          "omit_current_paths": [],
+          "restore_sha256": {}
+        }
+      }
+    }
+  },
+  "final_source_files": 666,
+  "final_runtime_files": 8,
+  "reference_files": 26,
+  "preservation": {
+    "original_byte_exact_files": 42,
+    "original_header_user_delta_inverse_recoverable": true,
+    "merge_transitions": 3
+  },
+  "remaining": "Task8 full families/rules/entries and Task9-10 full A6; no default CBO switch",
+  "published_log_normalization": {
+    "api_fixture_red.log": {
+      "change": "trailing whitespace removed from blank source-context lines only",
+      "raw_log_sha256": "d480e2bbba351615df8264bdef6011b3a72c27d47c7c6ee2ed40685646a1ca83",
+      "published_log_sha256": "aad98acdfe0bacf9c2b39c673eb0d2ce7be5d518c2447835d7115c7625c98877"
+    }
+  }
+}

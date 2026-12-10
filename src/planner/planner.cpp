@@ -305,10 +305,6 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	this->properties.parameter_count = parameter_count;
 	properties.bound_all_parameters = !bound_parameters.rebind && parameters_resolved;
 
-	if (mode == PlanningMode::FULL) {
-		Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr());
-	}
-
 	// set up a map of parameter number -> value entries
 	for (auto &kv : bound_parameters.GetParameters()) {
 		auto &identifier = kv.first;
@@ -320,6 +316,17 @@ void Planner::CreatePlan(SQLStatement &statement) {
 		}
 		param->SetValue(Value(param->return_type));
 		value_map[identifier] = param;
+	}
+	if (mode == PlanningMode::FULL) {
+		if (plan && properties.bound_all_parameters) {
+#ifdef D_ASSERT_IS_ENABLED
+			BindSignatureState bind_state(*binder, bound_parameters);
+#endif
+			Optimizer optimizer(*binder, context);
+			plan = optimizer.LowerMandatoryAggregateRewrites(std::move(plan));
+			D_ASSERT(BindSignatureState(*binder, bound_parameters) == bind_state);
+		}
+		Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr());
 	}
 }
 

@@ -1,5 +1,5 @@
 # A5/A6 Implementation Plan
-> [CTE 源能力与最新输出列接口集成](gporca_alignment_a5_4_cte_source_requirements.md)已验证：一致构建通过，定向 3、完整 CBO 622/622、0 跳过；Task 6 / A5.4 已按逐项审计关闭。Task 8 全族/规则/入口迁移与 Task 9–10 完整 A6 仍开放。
+> [Task 8 mandatory 准备入口](gporca_alignment_a5_mandatory_entry.md)已验证：默认/API/配置门及完整 CBO 622/622 通过，三个原生条件跳过明确保留。Task 6 / A5.4 已关闭；Task 8 全族/规则/入口与 Task 9–10 完整 A6 仍开放。
 
 
 > **For agentic workers:** Use `superpowers:executing-plans` in the current checkout. Each implementation slice follows RED → GREEN, scoped regression, isolated commit and push. Keep the full A5/A6 objective active until every gate below is proved.
@@ -175,7 +175,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 [默认相关 SQL 客户端](gporca_alignment_a5_4_correlated_client.md)现已通过完整 Planner、实际 CBO 搜索与正常预备图执行：LATERAL、EXISTS/NOT EXISTS、标量 SUM/COUNT × 两预算，共 30 次完整执行。修复纯键 MARK 元数据误拒绝及 COUNT 单行右侧准备缺口，不放宽 raw depth/额外状态能力门；定向 3 项、相邻 29 项及完整当前 CBO **621/621、0 跳过**通过，计数重叠。Task 6 尚待逐项关闭审计，Task 8–10 与 A5/A6 整体继续开放。
 
-[相关量词 MARK](gporca_alignment_a5_4_quantified_mark.md)已将原生 COUNT 分组状态纳入选定右侧统计定价、布局及不可溢写内存描述；接纳类型匹配的 null-safe 相关键加一个标准量词比较。16 客户端组合共 48 次正常同根执行核对空组/NULL 真值，选定 NDV 与内存边界检查通过；定向 6 项、原生 SQL 23 项、相邻 104 项及完整 CBO **624/624、0 跳过**，计数重叠。该状态仍为资源估计，成本校准和 Task 6 逐项审计继续开放。
+[相关量词 MARK](gporca_alignment_a5_4_quantified_mark.md)已将原生 COUNT 分组状态纳入选定右侧统计定价、布局及不可溢写内存描述；接纳类型匹配的 null-safe 相关键加一个标准量词比较。16 客户端组合共 48 次正常执行核对空组/NULL 真值，选定 NDV 与内存边界检查通过；定向 6 项、原生 SQL 23 项、相邻 104 项及完整 CBO **624/624、0 跳过**，计数重叠。该状态仍为资源估计，成本校准和 Task 6 逐项审计继续开放。
 
 - [x] 分 slice 写相关深度/绑定/参数、producer 多 consumer/不同要求回推及重新优化的失败回归。
 - [x] 接通相关统计、CTE 要求/统计传播、依赖等待/恢复、重用与重扫物化构造/成本/内存；不以代表统计伪造支持。
@@ -205,6 +205,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 阶段时间限制切片已验证：[说明](gporca_alignment_a5_5_stage_time.md)、[结果](acceptance/artifacts/alignment/a5_5_stage_time_v1/result.json)。time_limit_ms 复用原生 TimePoint 与同一预算作用域，仅显式设置时计时，适配为包含回调等待的经过时间；必需 incumbent 不受可选时间额度限制，在既有工作边界协作停止。独立 STAGE_TIMEOUT 状态、产品无方案诊断与每阶段原状态保留，超时后可继续下一阶段或同阶段恢复；查询总预算及中断优先。八个原生图共 16 次固定执行、真实 100 ms/110 ms 回调等待与冻结后续策略、嵌套规则额度、最大时间值和错误清理均验证。初始四测试 19 处 RED；最终定向 6 项、完整当前 CBO 612/612 通过、0 跳过；159 源码/测试、7 运行、21 参考及原有 43 文件保持。Task 7 进入逐项关闭审计，Task 6、8–10 与完整 A5/A6 仍开放。
 
 ## Task 8 — A5：全族/规则/入口迁移与退出
+
+[mandatory 准备入口切片](gporca_alignment_a5_mandatory_entry.md)已完成；原有下列三项全族/规则/退出合同继续开放，不以该入口或通过数关闭 Task 8。
 
 当前[全族审计与源码库存](gporca_alignment_a5_family_audit.md)已核对 68 原生分派、20 类直接工厂及 30 项实现描述，并列出关系准备、其他 Join、递归、动作/扩展和规则的具体缺口；这些均继续归原有 Task 8。
 
