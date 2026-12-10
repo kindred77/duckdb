@@ -131,6 +131,7 @@ struct ColumnDirectory {
 	idx_t length = 0;
 	Hash digest {};
 	vector<Page> pages;
+	uint32_t page_count = 0;
 };
 
 string SerializeDirectory(const ColumnDirectory &column) {
@@ -207,6 +208,7 @@ struct BaseSegmentWriter::State {
 		        "Base schema exceeds its metadata budget");
 		CheckColumns(this->columns);
 		budget.Take(Add(1024, this->columns.size() * 256));
+		active_directories.assign(this->columns.size(), DConstants::INVALID_INDEX);
 		EncodeRowLocation({1, layout.row_group_id, 0});
 		row_groups.push_back(layout.row_group_id);
 		Add(layout.first_row, 0, UINT64_MAX - 1);
@@ -248,6 +250,25 @@ struct BaseSegmentWriter::State {
 	void Write(string &bytes) {
 		Write(bytes.data(), bytes.size());
 	}
+	void FlushRowGroup() {
+		for (auto index : active_directories) {
+			if (index == DConstants::INVALID_INDEX) {
+				continue;
+			}
+			auto &directory = directories[index];
+			Require(directory.pages.size() <= UINT32_MAX, "Base directory page count overflow");
+			auto bytes = SerializeDirectory(directory);
+			directory.offset = position;
+			directory.length = bytes.size();
+			directory.digest = Digest(bytes);
+			directory.page_count = uint32_t(directory.pages.size());
+			Write(bytes);
+			const auto released = directory.pages.size() * 512;
+			vector<Page>().swap(directory.pages);
+			budget.used -= released;
+		}
+		active_directories.assign(columns.size(), DConstants::INVALID_INDEX);
+	}
 
 	FileSystem &fs;
 	Allocator &allocator;
@@ -259,10 +280,10 @@ struct BaseSegmentWriter::State {
 	MetadataBudget budget;
 	unique_ptr<PreparedBaseFile::State> owner;
 	vector<ColumnDirectory> directories;
+	vector<idx_t> active_directories;
 	vector<RowGroupId> row_groups;
 	idx_t position = 0;
 	idx_t row_count = 0;
-	uint64_t batch_index = 0;
 	bool failed = false;
 };
 
@@ -283,13 +304,14 @@ void BaseSegmentWriter::StartRowGroup(RowGroupId group, vector<BaseColumnSpec> c
 		        "Base rowgroup cannot be reopened in the same file");
 		Require(columns.size() <= s.options.max_metadata_bytes / 256, "Base schema exceeds its metadata budget");
 		CheckColumns(columns);
+		s.FlushRowGroup();
 		s.budget.Take(Add(128, columns.size() * 256));
 		s.row_groups.push_back(group);
 		s.columns = std::move(columns);
+		s.active_directories.assign(s.columns.size(), DConstants::INVALID_INDEX);
 		s.layout.row_group_id = group;
 		s.layout.first_row = first_row;
 		s.row_count = 0;
-		s.batch_index = 0;
 	} catch (...) {
 		s.failed = true;
 		throw;
@@ -309,11 +331,14 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 		}
 		const auto next_rows = Add(s.row_count, input.size(), UINT64_MAX - 1);
 		Add(s.layout.first_row, next_rows, UINT64_MAX - 1);
-		const auto group = NextVersion(s.batch_index);
 		for (idx_t i = 0; i < s.columns.size(); ++i) {
-			s.budget.Take(1024);
-			ColumnDirectory directory {s.layout.row_group_id, group, s.columns[i].column_id,
-			                           StoragePhysicalType(s.columns[i].type)};
+			if (s.active_directories[i] == DConstants::INVALID_INDEX) {
+				s.budget.Take(1024);
+				s.active_directories[i] = s.directories.size();
+				s.directories.push_back(
+				    {s.layout.row_group_id, 1, s.columns[i].column_id, StoragePhysicalType(s.columns[i].type)});
+			}
+			auto &directory = s.directories[s.active_directories[i]];
 			for (idx_t offset = 0; offset < input.size();) {
 				s.budget.Take(512);
 				const auto count = MinValue<idx_t>(s.options.page_rows, input.size() - offset);
@@ -326,10 +351,8 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 				s.Write(encoded.bytes.get(), encoded.byte_count);
 				offset += count;
 			}
-			s.directories.push_back(std::move(directory));
 		}
 		s.row_count = next_rows;
-		s.batch_index = group;
 	} catch (...) {
 		s.failed = true;
 		throw;
@@ -340,17 +363,11 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 	Require(state && !state->failed, "Base writer is closed or failed");
 	auto &s = *state;
 	try {
+		s.FlushRowGroup();
 		std::sort(s.directories.begin(), s.directories.end(), [](const ColumnDirectory &a, const ColumnDirectory &b) {
 			return std::tie(a.row_group, a.batch_index, a.column_id) <
 			       std::tie(b.row_group, b.batch_index, b.column_id);
 		});
-		for (auto &directory : s.directories) {
-			auto bytes = SerializeDirectory(directory);
-			directory.offset = s.position;
-			directory.length = bytes.size();
-			directory.digest = Digest(bytes);
-			s.Write(bytes);
-		}
 		string root("YHBDIR01", 8);
 		UInt(root, BASE_FORMAT_VERSION, 2);
 		UInt(root, 0, 2);
@@ -363,7 +380,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 			UInt(root, 0, 3);
 			UInt(root, directory.offset, 8);
 			UInt(root, directory.length, 8);
-			UInt(root, directory.pages.size(), 4);
+			UInt(root, directory.page_count, 4);
 			UInt(root, 0, 4);
 			PutHash(root, directory.digest);
 		}
@@ -396,19 +413,23 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 	}
 }
 
-struct BaseSegmentReader::State {
-	State(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference, BaseReadScope scope,
-	      vector<BaseColumnSpec> projection, BaseFileOptions options)
-	    : fs(fs), manager(manager), allocator(manager.GetBufferAllocator()), reference(std::move(reference)),
-	      scope(scope), projection(std::move(projection)), options(CheckOptions(options)),
+struct BaseFileMetadata {
+	struct Entry {
+		RowGroupId row_group;
+		uint64_t batch;
+		uint32_t column;
+		uint8_t physical_type;
+		idx_t offset, length;
+		uint32_t pages;
+		Hash digest;
+	};
+
+	BaseFileMetadata(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
+	                 BaseFileOptions options)
+	    : fs(fs), manager(manager), reference(std::move(reference)), options(CheckOptions(options)),
 	      budget(manager, this->options.max_metadata_bytes) {
-		Require(this->projection.size() <= this->options.max_metadata_bytes / 256,
-		        "Base projection exceeds its metadata budget");
-		CheckColumns(this->projection, true);
+		budget.Take(sizeof(*this) + 128);
 		EncodeBaseFileRef(this->reference);
-		EncodeRowLocation({1, scope.row_group_id, 0});
-		const auto row_end = Add(scope.first_row, scope.row_count, UINT64_MAX - 1);
-		budget.Take(Add(1024, this->projection.size() * 256));
 		file = fs.OpenFile(fs.JoinPath(root, this->reference.relative_locator), FileFlags::FILE_FLAGS_READ);
 		const auto file_size = fs.GetFileSize(*file);
 		Require(file_size >= 0 && idx_t(file_size) == this->reference.file_size, "Base file length mismatch");
@@ -426,7 +447,7 @@ struct BaseSegmentReader::State {
 		const auto end = this->reference.file_size - 32;
 		auto trailer_bytes = ReadMetadata(end, 32);
 		Cursor trailer(trailer_bytes);
-		const auto root_offset = trailer.UInt(8);
+		root_offset = trailer.UInt(8);
 		const auto root_length = trailer.UInt(8);
 		Require(trailer.UInt(2) == BASE_FORMAT_VERSION && trailer.UInt(2) == 0 && trailer.UInt(4) == 32 &&
 		            trailer.Take(8) == "YHBFEND1",
@@ -439,44 +460,114 @@ struct BaseSegmentReader::State {
 		cursor.Header("YHBDIR01");
 		const auto count = cursor.UInt(4);
 		Require(count == (root_length - 16) / 80 && (root_length - 16) % 80 == 0, "Invalid Base footer item count");
-		Require((count == 0) == (scope.row_count == 0), "Base empty-file manifest mismatch");
-		columns.resize(this->projection.size());
-		vector<std::pair<idx_t, idx_t>> directory_ranges;
+		budget.Take(count * 512);
+		entries.reserve(count);
+		directory_ranges.reserve(count);
 		std::tuple<uint64_t, uint64_t, uint32_t> previous {};
-		idx_t payload_end = root_offset;
-		bool group_found = count == 0;
 		for (idx_t i = 0; i < count; ++i) {
-			budget.Take(1024);
-			const auto row_group = cursor.UInt(8);
-			const auto group = cursor.UInt(8);
-			const auto column = uint32_t(cursor.UInt(4));
-			const auto physical_type = uint8_t(cursor.UInt(1));
-			StorageLogicalType(physical_type);
-			const auto coordinate = std::make_tuple(row_group, group, column);
-			EncodeRowLocation({1, row_group, 0});
-			Require(group > 0 && group != UINT64_MAX && column != UINT32_MAX && (column != 0 || physical_type == 4) &&
-			            (i == 0 || previous < coordinate) && cursor.UInt(3) == 0,
+			Entry entry;
+			entry.row_group = cursor.UInt(8);
+			entry.batch = cursor.UInt(8);
+			entry.column = uint32_t(cursor.UInt(4));
+			entry.physical_type = uint8_t(cursor.UInt(1));
+			StorageLogicalType(entry.physical_type);
+			const auto coordinate = std::make_tuple(entry.row_group, entry.batch, entry.column);
+			EncodeRowLocation({1, entry.row_group, 0});
+			Require(entry.batch > 0 && entry.batch != UINT64_MAX && entry.column != UINT32_MAX &&
+			            (entry.column != 0 || entry.physical_type == 4) && (i == 0 || previous < coordinate) &&
+			            cursor.UInt(3) == 0,
 			        "Invalid Base footer coordinate or ordering");
 			previous = coordinate;
-			const auto offset = cursor.UInt(8);
-			const auto length = cursor.UInt(8);
-			const auto pages = cursor.UInt(4);
-			Require(cursor.UInt(4) == 0 && pages > 0 && length >= 16 && pages <= (length - 16) / 81,
+			entry.offset = cursor.UInt(8);
+			entry.length = cursor.UInt(8);
+			entry.pages = uint32_t(cursor.UInt(4));
+			Require(cursor.UInt(4) == 0 && entry.pages > 0 && entry.length >= 16 &&
+			            entry.pages <= (entry.length - 16) / 81,
 			        "Invalid Base column directory count");
-			auto digest = cursor.ReadHash();
-			Range(offset, length, root_offset);
-			directory_ranges.emplace_back(offset, offset + length);
-			payload_end = MinValue(payload_end, offset);
-			if (row_group != scope.row_group_id) {
+			entry.digest = cursor.ReadHash();
+			Range(entry.offset, entry.length, root_offset);
+			directory_ranges.emplace_back(entry.offset, entry.offset + entry.length);
+			entries.push_back(entry);
+		}
+		cursor.End();
+		std::sort(directory_ranges.begin(), directory_ranges.end());
+		for (idx_t i = 1; i < directory_ranges.size(); ++i) {
+			Require(directory_ranges[i].first >= directory_ranges[i - 1].second, "Overlapping Base column directories");
+		}
+		budget.Resize(budget.used);
+	}
+
+	string ReadMetadata(idx_t offset, idx_t length) {
+		Require(offset <= reference.file_size && length <= reference.file_size - offset &&
+		            length <= options.max_metadata_bytes / 4,
+		        "Base metadata range exceeds its budget");
+		string bytes(length, '\0');
+		if (length) {
+			ReadBase(fs, *file, bytes.data(), length, offset, options);
+		}
+		metadata_bytes = Add(metadata_bytes, length);
+		return bytes;
+	}
+
+	FileSystem &fs;
+	BufferManager &manager;
+	BaseFileRef reference;
+	BaseFileOptions options;
+	MetadataBudget budget;
+	unique_ptr<FileHandle> file;
+	vector<Entry> entries;
+	vector<std::pair<idx_t, idx_t>> directory_ranges;
+	idx_t root_offset = 0;
+	idx_t metadata_bytes = 0;
+};
+
+namespace {
+std::shared_ptr<const BaseFileMetadata> CheckMetadata(std::shared_ptr<const BaseFileMetadata> metadata) {
+	Require(bool(metadata), "Base reader requires authenticated file metadata");
+	return metadata;
+}
+idx_t ScopeMetadataBytes(const BaseFileMetadata &metadata) {
+	Require(metadata.budget.bytes < metadata.options.max_metadata_bytes, "Base metadata leaves no scope workspace");
+	return metadata.options.max_metadata_bytes - metadata.budget.bytes;
+}
+} // namespace
+
+struct BaseSegmentReader::State {
+	State(std::shared_ptr<const BaseFileMetadata> file_metadata, BaseReadScope scope, vector<BaseColumnSpec> projection,
+	      bool include_file_work = false)
+	    : metadata(CheckMetadata(std::move(file_metadata))), fs(this->metadata->fs), manager(this->metadata->manager),
+	      allocator(manager.GetBufferAllocator()), reference(this->metadata->reference), scope(scope),
+	      projection(std::move(projection)), options(this->metadata->options),
+	      budget(manager, ScopeMetadataBytes(*this->metadata)) {
+		Require(this->projection.size() <= budget.bytes / 256, "Base projection exceeds its metadata budget");
+		CheckColumns(this->projection, true);
+		EncodeRowLocation({1, scope.row_group_id, 0});
+		const auto row_end = Add(scope.first_row, scope.row_count, UINT64_MAX - 1);
+		budget.Take(Add(1024, this->projection.size() * 256));
+		if (include_file_work) {
+			metrics.metadata_bytes = this->metadata->metadata_bytes;
+		}
+		Require(this->metadata->entries.empty() == (scope.row_count == 0), "Base empty-file manifest mismatch");
+		columns.resize(this->projection.size());
+		bool group_found = this->metadata->entries.empty();
+		for (const auto &entry : this->metadata->entries) {
+			if (entry.row_group != scope.row_group_id) {
 				continue;
 			}
 			group_found = true;
+			const auto column = entry.column;
+			const auto physical_type = entry.physical_type;
+			const auto offset = entry.offset;
+			const auto length = entry.length;
+			const auto pages = entry.pages;
+			const auto &digest = entry.digest;
 			for (idx_t col = 0; col < this->projection.size(); ++col) {
 				if (column != this->projection[col].column_id) {
 					continue;
 				}
 				Require(StoragePhysicalType(this->projection[col].type) == physical_type,
 				        "Base projected type mismatch");
+				budget.Take(512);
 				auto bytes = ReadMetadata(offset, length);
 				Require(Digest(bytes) == digest, "Base column directory checksum mismatch");
 				Cursor directory(bytes);
@@ -516,19 +607,20 @@ struct BaseSegmentReader::State {
 				metrics.directories_read = Add(metrics.directories_read, 1);
 			}
 		}
-		cursor.End();
 		Require(group_found, "Base rowgroup is not present in the file");
-		std::sort(directory_ranges.begin(), directory_ranges.end());
-		for (idx_t i = 1; i < directory_ranges.size(); ++i) {
-			Require(directory_ranges[i].first >= directory_ranges[i - 1].second, "Overlapping Base column directories");
-		}
 		vector<std::pair<idx_t, idx_t>> page_ranges;
 		for (const auto &column : columns) {
 			idx_t next = scope.first_row;
 			for (const auto &page : column) {
 				Require(page.first_row == next, "Incomplete or overlapping Base projected row coverage");
 				next = Add(next, page.row_count, row_end);
-				Range(page.offset, page.stored_length, payload_end);
+				Range(page.offset, page.stored_length, metadata->root_offset);
+				const auto directory = std::lower_bound(
+				    metadata->directory_ranges.begin(), metadata->directory_ranges.end(), page.offset,
+				    [](const std::pair<idx_t, idx_t> &range, idx_t offset) { return range.second <= offset; });
+				Require(directory == metadata->directory_ranges.end() ||
+				            page.offset + page.stored_length <= directory->first,
+				        "Base page overlaps a column directory");
 				page_ranges.emplace_back(page.offset, page.offset + page.stored_length);
 			}
 			Require(next == row_end, "Base projected column missing rows");
@@ -551,7 +643,7 @@ struct BaseSegmentReader::State {
 			++scan_metrics->base_gets;
 		}
 		auto payload = allocator.Allocate(page.stored_length);
-		ReadBase(fs, *file, payload.get(), page.stored_length, page.offset, options);
+		ReadBase(fs, *metadata->file, payload.get(), page.stored_length, page.offset, options);
 		if (scan_metrics) {
 			scan_metrics->base_bytes += page.stored_length;
 		}
@@ -579,21 +671,21 @@ struct BaseSegmentReader::State {
 		        "Base metadata range exceeds its budget");
 		string bytes(length, '\0');
 		if (length) {
-			ReadBase(fs, *file, bytes.data(), length, offset, options);
+			ReadBase(fs, *metadata->file, bytes.data(), length, offset, options);
 		}
 		metrics.metadata_bytes = Add(metrics.metadata_bytes, length);
 		return bytes;
 	}
 
+	std::shared_ptr<const BaseFileMetadata> metadata;
 	FileSystem &fs;
 	BufferManager &manager;
 	Allocator &allocator;
-	BaseFileRef reference;
+	const BaseFileRef &reference;
 	BaseReadScope scope;
 	vector<BaseColumnSpec> projection;
-	BaseFileOptions options;
+	const BaseFileOptions &options;
 	MetadataBudget budget;
-	unique_ptr<FileHandle> file;
 	vector<vector<Page>> columns;
 	BaseReadMetrics metrics;
 	std::shared_ptr<const void> retained_owner;
@@ -602,10 +694,18 @@ struct BaseSegmentReader::State {
 
 BaseSegmentReader::BaseSegmentReader(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
                                      BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options)
-    : state(
-          make_uniq<State>(fs, manager, std::move(root), std::move(reference), scope, std::move(projection), options)) {
+    : state(make_uniq<State>(
+          std::make_shared<BaseFileMetadata>(fs, manager, std::move(root), std::move(reference), options), scope,
+          std::move(projection), true)) {
+}
+BaseSegmentReader::BaseSegmentReader(std::shared_ptr<const BaseFileMetadata> metadata, BaseReadScope scope,
+                                     vector<BaseColumnSpec> projection)
+    : state(make_uniq<State>(std::move(metadata), scope, std::move(projection))) {
 }
 BaseSegmentReader::~BaseSegmentReader() = default;
+std::shared_ptr<const BaseFileMetadata> BaseSegmentReader::Metadata() const {
+	return state->metadata;
+}
 void BaseSegmentReader::RetainDecodedPages(std::shared_ptr<const void> owner) {
 	Require(owner && !state->retained_owner, "Base source cache requires a single admitted owner");
 	state->retained_owner = std::move(owner);

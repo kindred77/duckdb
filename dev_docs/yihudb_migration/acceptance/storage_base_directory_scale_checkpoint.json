@@ -1,0 +1,348 @@
+{
+  "date": "2026-12-10",
+  "status": "T1 directory scale module Windows slice; P0/P1 remain active",
+  "base_head": "c08e010cfaae50898d39239b594cc3741f6e4638",
+  "source_sha256": {
+    "extension/rocksdb/io/base_file.cpp": "7da20ecec4d170f2a016446a2aa133da5f0709db4f33c8405cf525ba48ab6ba6",
+    "test/rocksdb/test_base_file.cpp": "cb6e0634ce6375d228ba900cd02de3b18f594dc552df95ed75683a7978b21ddd"
+  },
+  "builds": {
+    "base-t1-directory-scale-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 13.70946290018037
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "f4ad69b583f0dce76156d085d87e3ad33390b0dc7a87728fbe5b003f2e592d57"
+    },
+    "base-t1-directory-scale-green-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 14.842402700101957
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "2884df19e981b514e7aae00bbfde3a1a2845646586a8beda6ef2166ec236a3f7"
+    },
+    "base-t1-directory-boundary-red-build": {
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 4.948573499917984
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "6874be6c63e1df2f069c0e54037c80d4e25dc185545a71e901abc71b34475541"
+    },
+    "base-t1-directory-boundary-valid-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 13.746375300223008
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "f4ad69b583f0dce76156d085d87e3ad33390b0dc7a87728fbe5b003f2e592d57"
+    },
+    "base-t1-directory-admission-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 13.815761900041252
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "f4ad69b583f0dce76156d085d87e3ad33390b0dc7a87728fbe5b003f2e592d57"
+    },
+    "base-t1-directory-final-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 14.83104950003326
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "2884df19e981b514e7aae00bbfde3a1a2845646586a8beda6ef2166ec236a3f7"
+    }
+  },
+  "tests": {
+    "base-t1-directory-scale-red": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_group_scale]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "720f7a08110f7da32747c234b1148f7fabb0b80bef07f79d2a6f244d6212e072"
+    },
+    "base-t1-directory-scale-green": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_group_scale]",
+          "[rocks_base_groups]",
+          "[rocks_base]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "fe96c3bb2a4110b0bc409147a685ca48123952556db0deb63bf759f2cdae2e01"
+    },
+    "base-t1-directory-boundary-red": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_group_scale]",
+          "[rocks_base_groups]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "ac368e806f8d880e9ebbac27c2698a3790ce022d2a07d136db1f7f08fe845386"
+    },
+    "base-t1-directory-admission-red": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_group_admission]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "cea57dddc5c881db62499d966b11b01b3cc0cdb3d124448a22d557cf2109237e"
+    },
+    "base-t1-directory-final-controls": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_group_scale]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_admission]",
+          "[rocks_base_directory_proof]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_durability]",
+          "[rocks_base_parent_sync]",
+          "[rocks_chunk]",
+          "[rocks_contracts]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/rowgroups.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "e3fc709f461b2a459ffb98cc613cbcc3d83709ad659a96793a644b69fdbb44a7"
+    }
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "65cb8235f84327802efdb30cdb18367c6c0be6f7752c7b340827182e39fc8206",
+      "size": 48986624
+    },
+    "src/duckdb.dll": {
+      "sha256": "a9fe6b634ae3d7d1dbdb351f8d9d49325a730953ef11b657e1c171ee0d6f91a8",
+      "size": 48377344
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "b654def3ff02fea9ee0231d913caf73c39e57b59ca3ab67779ce08ba57fe31cd",
+      "size": 45114390
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "57da0ab6184b9868cb165e6965091e6e79974c9889121d43ddf5666362521015",
+      "size": 59377174
+    },
+    "test/extension/yihudb_program_tests.duckdb_extension": {
+      "sha256": "de1bce581d522c10fd74cd07e9fd5b19ae3dd122584fcf48569b7371ecf04856",
+      "size": 49502230
+    },
+    "program/dbclient/dbclient.exe": {
+      "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "size": 907264
+    },
+    "program/dbserver/dbserver.exe": {
+      "sha256": "848a2588863422f303862c24340523df8537a3b29a693c99e536ebbc6028866b",
+      "size": 48468480
+    }
+  },
+  "scope": [
+    "One physical directory per RG/column across Append calls",
+    "Sealed RG page metadata released before next schema admission, root summaries remain bounded",
+    "Physical directories and subsequent RG pages may interleave; selected pages cannot overlap any metadata directory",
+    "32 RG x16 small appends and reads under 64KiB metadata budget",
+    "Near-capacity 123-page old group releases before a small next group",
+    "Existing logical page lengths and payload work remain; two-append two-column directory reads reduce 4 to 2"
+  ],
+  "limitations": [
+    "No new production INSERT/compaction file packing yet",
+    "Configuration questions still pending",
+    "Shared file metadata reuse and T2 retirement remain active",
+    "Not T1-T8 or full goal acceptance"
+  ],
+  "interpretation": "Initial 64KiB many-append scale runtime RED; coalescing/flush initial 11 tests passed. Const hash vs FileSystem::Write compile error recorded separately, not runtime RED. Boundary fixture initially requested two near-full groups, refined into independent writer admission test: old near-full group then small next group. Independent admission runtime RED fixed by flushing/releasing sealed pages before taking next schema charge. Final combination 50 passed, 0 skipped, 7s; independent runs not summed.",
+  "integration": {
+    "head": "7485ab9199dd04844d4ea0361e0958bfacd5d2ec",
+    "review": "Remote Native aggregate alternatives/scalar staging/CTE capture, optimizer tests and docs; no storage or policy overlap. Fast-forward before commit.",
+    "build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 71.92986579984426
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "e78ba0899ba83b34147e666390b00cce7360a0203fbf6948bd44a38089bccfff"
+    },
+    "tests": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_group_scale]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_groups]",
+          "[rocks_scan_staged_filter]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "874ad9dcdd19ffeff9c13da2f929b3458c03e08460a7b613bf1eee5f54234f10",
+      "observed": "10 passed, 0 skipped, 1s. Separate binary epoch from final 50/7s; not summed."
+    },
+    "binaries": {
+      "duckdb.exe": {
+        "sha256": "a2813fdf2a88d166274e0cd9153175ca496d1da26ac138e9aef2f4f50a9c59f3",
+        "size": 49000448
+      },
+      "src/duckdb.dll": {
+        "sha256": "a13ddabcc4018811c9798312d3c4cd6aa66d53d432f05b9a5f2a452ae66f0e4f",
+        "size": 48391168
+      },
+      "extension/rocksdb/rocksdb.duckdb_extension": {
+        "sha256": "8ba981d9ba64aea141466a8b18c35476051e9bd39042a230dba0ad11fa5ebf74",
+        "size": 45127190
+      },
+      "test/extension/yihudb_rocks_tests.duckdb_extension": {
+        "sha256": "986647f68007a8afe170b9344d00bafab676b25d20711ab346d04a50d293a8bf",
+        "size": 59389462
+      },
+      "test/extension/yihudb_program_tests.duckdb_extension": {
+        "sha256": "3afba1f20ea90ecafcc8a17b49de71111ade7da0627fe55441f32f748824655c",
+        "size": 49515030
+      },
+      "program/dbclient/dbclient.exe": {
+        "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+        "size": 907264
+      },
+      "program/dbserver/dbserver.exe": {
+        "sha256": "7a62a98c09a84b3600af728762d6eec7d11e1810a0dc071796c941c7f6591bc4",
+        "size": 48481280
+      }
+    }
+  }
+}

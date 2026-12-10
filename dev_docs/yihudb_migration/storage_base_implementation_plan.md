@@ -6,10 +6,17 @@
 
 ### 当前实施记录
 
+- T1 共享文件元数据切片开始：沿用现有文件 header/footer 校验、FileSystem 句柄与 StorageReservation，将已校验的根目录/物理范围作为不可变 owner 共享，RG scope、投影、页目录和输出仍独立。共享 owner 只计一次文件元数据，首个 reader 的文件+scope 总准入不扩大原 max_metadata_bytes，后续 scope 只取得剩余有界工作区。不新增全局缓存、rowset 或独立元数据权威。先用共享读取的元数据 IO/准入、原 reader 销毁后继续读取、错误 scope/类型及输出 owner 反例验证；配置未决项仍保持等待。
+- 共享入口真实 RED 后实现，首轮范围校验因构造参数遮蔽已移入成员的 owner 出现访问违规，记录为实现失败，未提交；重命名参数后 15 项定向通过。再补元数据 owner 单独存活仍计费/最后释放归还、两个独立 scope 并发读同一 positional handle，2 项通过；本地 FS Windows 使用带 offset 的 ReadFile，POSIX 使用 pread，无新增锁或并发协议。
+- 共享元数据最终相邻预定：前批 50 项、`rocks_base_shared_metadata` 两项、cursor owner/retention/late_budget/late_private、lookup_columns、reclamation/tablet_proof。原构造入口和共享 owner/工作区划分影响这些保留输出、低预算、lookup 和 GC 直接消费者，新增两项不足；此去重组合验证后才提交，不自动全领域或性能/暂停平台。filesystem/DB 必须覆盖元数据 owner 及全部 scope 的生命周期；不得用缓存 owner 绕过 snapshot/file pin 发布回收证明。
+
 - T1 文件基础切片：现有 v2 footer 已有 RG/列物理类型及独立目录校验，可扩展原 writer/reader；不先增加格式、rowset 或平行元数据框架。先用同文件多 RG、非顺序 RG ID、非零 ordinal、不同 RG 物理列类型、投影/选择/错误 scope 的真实反例，再增加显式切换 RG 的 writer 入口。所有目录/页继续受既有元数据及文件上限约束。
 - 初始 RED 测试使用临时测试侧入口探测，在 API 不存在时明确运行失败；生产实现接入后删除探测，不留兼容包装。首次定向仅 `[rocks_base_groups]`，GREEN 后按 Base/目录/codec/资源及实际 SQL 消费的影响面预定相邻范围；不自动跑全领域、性能或暂停平台。
 - T1 尚未完成配置/目录规模、全消费与 T2 生命周期；单文件模块通过不能标记 T1—T8 或 P0/P1 完成。每个切片同步记录证据与提交，持续推进剩余事项。
 - 多 RG 定向已从真实缺入口 RED 转 GREEN，临时测试探测已删除，新增转组失败/私有清理/文件硬限额及未选中 RG 目录损坏隔离均有控制。最终相邻预定：`rocks_base`、`rocks_base_groups`、`rocks_base_admission`、`rocks_base_directory_proof`、`rocks_compaction`、`rocks_column_base`、`rocks_durability`、`rocks_base_parent_sync`、`rocks_chunk`、`rocks_contracts`，加实际 `test/sql/rocksdb/{scan,dml,upsert,transactions,rowgroups}.test`。公共 Base 头及根目录筛选影响这些读取/维护/文件持久化直接消费者；两项新测试不足，按此去重组合验证，不跑完整存储/CBO/性能。
+- T1 目录规模继续：64 KiB 元数据预算、32 RG×16 小 Append 的真实预算超限 RED，改为每 RG/列一个物理目录、封口时写出并释放页元数据，根只留有界摘要；目录可与后续 RG 页交错，reader 继续验证所有目录不重叠，并验证选中页不与任何目录重叠。不增加格式或元数据权威；原目录/校验字段及原逻辑页长度证明不变。首轮 11 项定向已通过。
+- 临界准入补查：123 页接近 64 KiB 时，先申请下一 schema 再释放旧页会无谓失败。单独准入反例已真实 RED；先释放旧组再准入新组。初始范围测试误将两个近满 RG 都要求放入同一预算，已拆分为明确的“旧组近满、下一组小批”准入反例，原 32 组规模验证仍保留；测试 const hash 不能传给 FileSystem::Write 的编译问题单独记录，不计行为 RED。最终范围为前批 47 项加 `rocks_base_group_scale`、`rocks_base_group_admission` 及新交错范围控制，先明确范围再执行，不重复全领域。
+- 目录规模最终 50 项通过、0 跳过、7 秒；提交前审查并 FF 合入远端 7485ab9199d（Native aggregate alternatives 和共享 scalar/CTE 捕获及优化器证据，无存储冲突），重建公共依赖实际闭包后补上述多 RG/scale/admission、staged Filter 及四 SQL 共 10 项，通过、0 跳过、1 秒。两批分别绑定二进制，不重复前批 50 项，也不将两批相加冒充一次 60 项。
 
 执行方式：逐任务使用 executing-plans；不启动子代理或另建 worktree。每项先写实际失败反例，再做最小生产改造、定向验证及必要相邻回归，更新证据后单独英文 commit/push。不得提交永久失败的半成品测试，也不通过删除有效断言制造通过。
 

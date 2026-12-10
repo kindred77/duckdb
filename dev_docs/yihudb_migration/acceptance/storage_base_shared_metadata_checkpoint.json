@@ -1,0 +1,251 @@
+{
+  "date": "2026-12-10",
+  "status": "T1 shared immutable file metadata Windows module slice; configuration and T2-T8 still active",
+  "base_head": "a2bce9846f465d48f0f25bda0c7bc5939bd2846d",
+  "source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "70e8fa02ebe6ee21d3b0a6773ad6ce0b8587065db865cc5301c100c1e0f8e461",
+    "extension/rocksdb/io/base_file.cpp": "d59d390fc6fe25bc4c5847bf7c9ffb22ce9e4cc06b5b62844cab88443d0c5ea8",
+    "test/rocksdb/test_base_file.cpp": "a8c2c868ecc8423127b3444e7825c80164009ac3f6139e0ec067b2d8ae0a6fda"
+  },
+  "builds": {
+    "base-t1-shared-metadata-red-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 14.423351700184867
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "f4ad69b583f0dce76156d085d87e3ad33390b0dc7a87728fbe5b003f2e592d57"
+    },
+    "base-t1-shared-metadata-green-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 70.25611150008626
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "33425cfc2f8c5de56cd44da636265fd21ba860697ec3f236b024e7c92767a8a2"
+    },
+    "base-t1-shared-metadata-scope-fix-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 12.95120620005764
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "f2724cb3302c9222d550acc2ee65b69b5d2a5480e3c700dc428ff47ed87c33d7"
+    },
+    "base-t1-shared-metadata-final-build": {
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 14.421400499995798
+      },
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "log_sha256": "f4ad69b583f0dce76156d085d87e3ad33390b0dc7a87728fbe5b003f2e592d57"
+    }
+  },
+  "tests": {
+    "base-t1-shared-metadata-red": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_shared_metadata]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "83a9e2ebd47072f6c7d98d6a65cf5fe55073624b97bb763dc2d7bd3ecf964ebc"
+    },
+    "base-t1-shared-metadata-green": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_groups]",
+          "[rocks_base_group_scale]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_admission]",
+          "[rocks_base]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "2925b664641efb73098459dbd7c2fe7a25d3febdd4135d58d2b72e00192f20f4"
+    },
+    "base-t1-shared-metadata-scope-fix": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_groups]",
+          "[rocks_base_group_scale]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_admission]",
+          "[rocks_base]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "ec706f3e3d33e0e39046e6092e3b4c3fb2e5249a2465bfcd3f7082b8f3e063af"
+    },
+    "base-t1-shared-metadata-owner-concurrent": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_shared_metadata]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "0f112b99c525a64032bf910e323fc1beed68b0db31db0738168dda881ba834bb"
+    },
+    "base-t1-shared-metadata-final-controls": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_group_scale]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_admission]",
+          "[rocks_base_directory_proof]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_durability]",
+          "[rocks_base_parent_sync]",
+          "[rocks_chunk]",
+          "[rocks_contracts]",
+          "[rocks_scan_cursor_owner]",
+          "[rocks_scan_cursor_retention]",
+          "[rocks_scan_late_budget]",
+          "[rocks_scan_late_private]",
+          "[rocks_lookup_columns]",
+          "[rocks_reclamation]",
+          "[rocks_reclamation_tablet_proof]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/rowgroups.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "de0e1dd5390aa3b22be37441076782c54f508975a765a3dc320b616595671e1e"
+    }
+  },
+  "binaries": {
+    "duckdb.exe": {
+      "sha256": "a2813fdf2a88d166274e0cd9153175ca496d1da26ac138e9aef2f4f50a9c59f3",
+      "size": 49000448
+    },
+    "src/duckdb.dll": {
+      "sha256": "a13ddabcc4018811c9798312d3c4cd6aa66d53d432f05b9a5f2a452ae66f0e4f",
+      "size": 48391168
+    },
+    "extension/rocksdb/rocksdb.duckdb_extension": {
+      "sha256": "5d83894d825530cd80ebc3f5c92eef097562feba4c7ede6009048a9e8fbe99e2",
+      "size": 45130262
+    },
+    "test/extension/yihudb_rocks_tests.duckdb_extension": {
+      "sha256": "22af636ef7d5f2d3ca996fc2b8c0f98fcf503855ed6dc8e7f2a8a881888d9b5f",
+      "size": 59407894
+    },
+    "test/extension/yihudb_program_tests.duckdb_extension": {
+      "sha256": "3afba1f20ea90ecafcc8a17b49de71111ade7da0627fe55441f32f748824655c",
+      "size": 49515030
+    },
+    "program/dbclient/dbclient.exe": {
+      "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "size": 907264
+    },
+    "program/dbserver/dbserver.exe": {
+      "sha256": "7a62a98c09a84b3600af728762d6eec7d11e1810a0dc071796c941c7f6591bc4",
+      "size": 48481280
+    }
+  },
+  "scope": [
+    "Existing and shared-owner constructors reuse authenticated file identity/root/directory bounds",
+    "File handle and root state immutable/shared; RG scope/projection/page directories/metrics independent",
+    "First metadata+scope reservation does not exceed existing per-reader max_metadata_bytes; shared owner charged once",
+    "Original reader destruction, standalone metadata owner charge retention and final release",
+    "Rejected null owner/missing group/wrong coverage/type, independent output ownership",
+    "Two independent scopes concurrently issue positional reads against same handle",
+    "No global cache or persistent format change; no new snapshot or GC authority"
+  ],
+  "limitations": [
+    "Production multi-RG packing and T2 shared-file publication/retirement still incomplete",
+    "Configuration scope and large/small batch routing await user confirmation",
+    "No overall P0/P1 completion claim"
+  ],
+  "interpretation": "Runtime missing-entry RED 0/1; temporary test-side probe removed. First implementation run suffered SIGSEGV from constructor parameter shadowing moved owner: 1 passed, 2 failed, 12 not run, not acceptance. Renamed constructor argument, targeted 15 passed; expanded owner/concurrent 2 passed; final adjacent 63 passed, 0 skipped, 10s. Independent runs not summed."
+}
