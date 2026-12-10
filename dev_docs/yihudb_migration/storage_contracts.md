@@ -1,5 +1,9 @@
 # 存储合同与复用审计
 
+T1 Base 配置持久合同：StorageOptions.base_storage 为节点默认，StorageTableDefinition.base_storage 按字段可选覆盖，未覆盖字段在生成文件时继承节点默认，不写入 tablet head；默认数值沿用已确认方案。StorageTransaction::SetBaseStoragePolicy 复用原表元数据事务、可见性、回滚和 table fence，空覆盖恢复继承；不修改已发布 Base 或原 RG 持久策略。普通 INSERT 新文件按 L0 硬上限，rewrite/fold 输出按 L1 硬上限，同时保留原 private Base、批次及 reader/writer 资源上限。读取旧文件不套用后来生成策略，无法容纳完整合法单元时写入明确失败且原数据保留。
+
+内部 catalog.identity 版本 18；YHT1 表记录版本 2 保留原固定字段和 schema/commit 盖章偏移，在原列/tablet 列表后追加 u16 BE presence mask，bit 0—9 依次为 L0 target/max、L1 target/max、flush_wait_ms、l0_merge_wait_ms、l0_merge_min_bytes、fragmentation_percent、fragmentation_min_bytes、max_files；仅对置位字段依序写 u64 BE 值。max_files=0 的显式覆盖与缺失继承不同，未知 bit/版本、截断/尾随、非法值和不一致大小拒绝；新增解码对象计入原元数据准入。旧开发目录在 native open 前拒绝并保留，不回填或双读旧格式。该切片仅完成 Native 配置 API/存储和硬上限消费；SQL/server 配置入口、目标大小封口、时间/整理/文件数触发随后续任务接入，不冒充后台攒批或 P0/P1 完成。见[证据](acceptance/storage_base_policy_checkpoint.json)。
+
 2026-12-10 用户已确认此前三项建议：新增文件/落地配置采用节点默认、表覆盖、tablet 沿用所属表，节点背压保持节点统一控制；同语句同 tablet 未压缩用户列页字节（含页头）达到 128 MiB 时大批直落 Base，否则持久攒批，两路共用原事务/RG/ordinal 规则；GC 采用目标文件的持久引用、退役、快照水位、pin、完整身份作有界安全证明，不逐候选全表检查，无关文件损坏仍由读取及恢复检查报告。三项不再待确认，继续推进 P0/P1；未决的新设计仍须先提出。
 
 T2 共享文件引用状态：内部 `catalog.identity` 标记升至 `YHC1`、u16 BE 版本 17、u64 BE CatalogId；必需记录不能在旧开发目录上静默回填，旧/未知标记在 native open 前拒绝并保留文件。CATALOG namespace 中 `F + u64 BE ObjectId` 保存 `YHBU`、u16 BE 版本 1、u64 BE tablet、u64 BE manifest 引用数、u32 BE BaseFileRef 长度及原编码。完整文件身份和 tablet 必须一致，计数按 manifest 项而非不同 RG 数量维护；同一文件多个列范围/引用均单独计数。正数表示仍有当前引用，零仅用于等待安全回收的退役文件；保留最大整数拒绝，缺失/损坏/下溢拒绝发布或回收，零引用文件不能重新发布。新私有 prepared 文件才允许创建记录，普通引用变更使用原快照计数并依赖既有 table/manifest fence 拒绝过期准备，无新锁或版本协议。

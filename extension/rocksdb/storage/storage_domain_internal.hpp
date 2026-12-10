@@ -22,6 +22,7 @@
 #include "rocksdb/write_buffer_manager.h"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -114,7 +115,71 @@ inline uint64_t ReadNumber(std::string_view value) {
 	return result;
 }
 
+template <class T>
+inline auto BasePolicyFields(T &policy) {
+	return std::array {&policy.l0_target_bytes,    &policy.l0_max_bytes,          &policy.l1_target_bytes,
+	                   &policy.l1_max_bytes,       &policy.flush_wait_ms,         &policy.l0_merge_wait_ms,
+	                   &policy.l0_merge_min_bytes, &policy.fragmentation_percent, &policy.fragmentation_min_bytes,
+	                   &policy.max_files};
+}
+inline void ValidateBaseStorageOverrides(const BaseStorageOverrides &overrides) {
+	const auto fields = BasePolicyFields(overrides);
+	for (idx_t index = 0; index < fields.size(); ++index) {
+		if (*fields[index]) {
+			Require(**fields[index] <= uint64_t(INT64_MAX) && (index == 9 || **fields[index] > 0),
+			        "Invalid Base storage policy value");
+		}
+	}
+	Require(!overrides.fragmentation_percent || *overrides.fragmentation_percent <= 100,
+	        "Invalid Base fragmentation percentage");
+	Require((!overrides.l0_max_bytes || *overrides.l0_max_bytes >= 112) &&
+	            (!overrides.l1_max_bytes || *overrides.l1_max_bytes >= 112),
+	        "Base file limit cannot fit its envelope");
+	auto ordered = [](const std::optional<uint64_t> &target, const std::optional<uint64_t> &maximum) {
+		return !target || !maximum || *target <= *maximum;
+	};
+	Require(ordered(overrides.l0_target_bytes, overrides.l0_max_bytes) &&
+	            ordered(overrides.l1_target_bytes, overrides.l1_max_bytes) &&
+	            ordered(overrides.l0_target_bytes, overrides.l1_target_bytes) &&
+	            ordered(overrides.l0_max_bytes, overrides.l1_max_bytes),
+	        "Inconsistent Base file size policy");
+}
+inline idx_t BaseOverrideBytes(const BaseStorageOverrides &overrides) {
+	idx_t bytes = 2;
+	for (auto field : BasePolicyFields(overrides)) {
+		bytes += field->has_value() ? 8 : 0;
+	}
+	return bytes;
+}
+inline void EncodeBaseOverrides(string &output, const BaseStorageOverrides &overrides) {
+	ValidateBaseStorageOverrides(overrides);
+	const auto fields = BasePolicyFields(overrides);
+	uint16_t mask = 0;
+	for (idx_t index = 0; index < fields.size(); ++index) {
+		mask |= fields[index]->has_value() ? uint16_t(1U << index) : 0;
+	}
+	UInt(output, mask, 2);
+	for (auto field : fields) {
+		if (*field) {
+			UInt(output, **field);
+		}
+	}
+}
+inline BaseStorageOverrides DecodeBaseOverrides(Reader &reader) {
+	BaseStorageOverrides overrides;
+	const auto fields = BasePolicyFields(overrides);
+	const auto mask = reader.Get(2);
+	Require((mask >> fields.size()) == 0, "Unknown Base storage override field");
+	for (idx_t index = 0; index < fields.size(); ++index) {
+		if (mask & (1U << index)) {
+			*fields[index] = reader.Get(8);
+		}
+	}
+	ValidateBaseStorageOverrides(overrides);
+	return overrides;
+}
 inline void ValidateDefinition(const StorageTableDefinition &definition) {
+	ValidateBaseStorageOverrides(definition.base_storage);
 	Require(!definition.columns.empty() && !definition.tablets.empty(), "Storage table requires columns and tablets");
 	Require(definition.columns.front().column_id == definition.primary_key_column,
 	        "Original physical schema requires the primary key in column zero");
@@ -138,7 +203,7 @@ inline void ValidateDefinition(const StorageTableDefinition &definition) {
 }
 inline string EncodeTable(const StorageTableInfo &table) {
 	ValidateDefinition(table.definition);
-	string output("YHT1\0\1", 6);
+	string output("YHT1\0\2", 6);
 	UInt(output, table.table_id);
 	UInt(output, table.schema_version);
 	UInt(output, table.write_version);
@@ -153,17 +218,19 @@ inline string EncodeTable(const StorageTableInfo &table) {
 	for (auto tablet : table.definition.tablets) {
 		UInt(output, tablet);
 	}
+	EncodeBaseOverrides(output, table.definition.base_storage);
 	return output;
 }
 inline idx_t TableMetadataCost(idx_t record_bytes, idx_t columns, idx_t tablets, idx_t limit) {
 	const idx_t column_cost = sizeof(StorageColumn) * 3 + 64;
 	Require(columns <= limit / column_cost && tablets <= limit / 32, "Storage table metadata exceeds budget");
-	return Add(Add(record_bytes, record_bytes, limit), Add(512, Add(columns * column_cost, tablets * 32, limit), limit),
+	return Add(Add(record_bytes, record_bytes, limit),
+	           Add(512 + sizeof(BaseStorageOverrides) * 3, Add(columns * column_cost, tablets * 32, limit), limit),
 	           limit);
 }
 inline idx_t TableMetadataCost(std::string_view bytes, idx_t limit) {
 	Reader header(bytes);
-	header.ReadHeader("YHT1", 1);
+	header.ReadHeader("YHT1", 2);
 	header.Get(8);
 	header.Get(8);
 	header.Get(8);
@@ -175,7 +242,7 @@ inline idx_t TableMetadataCost(std::string_view bytes, idx_t limit) {
 }
 inline StorageTableInfo DecodeTable(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHT1", 1);
+	reader.ReadHeader("YHT1", 2);
 	StorageTableInfo result;
 	result.table_id = reader.Get(8);
 	result.schema_version = reader.Get(8);
@@ -195,6 +262,7 @@ inline StorageTableInfo DecodeTable(std::string_view bytes) {
 	for (idx_t index = 0; index < tablets; ++index) {
 		result.definition.tablets.push_back(reader.Get(8));
 	}
+	result.definition.base_storage = DecodeBaseOverrides(reader);
 	reader.End();
 	Require(result.table_id > 0 && result.table_id != UINT64_MAX && result.schema_version > 0 &&
 	            result.schema_version != UINT64_MAX && result.write_version != UINT64_MAX,
@@ -315,6 +383,7 @@ struct DomainCore {
 	    : fs(fs), manager(manager), root(std::move(root)), catalog(catalog), options(options),
 	      read_workspace(std::make_shared<HostNativeAdmission>(manager)) {
 		EncodeSnapshot({catalog, 1, 0, 0});
+		ResolveBaseStoragePolicy(options.base_storage, {});
 		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
 		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
 		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0 &&
@@ -330,7 +399,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\21", 6);
+		string identity("YHC1\0\22", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
