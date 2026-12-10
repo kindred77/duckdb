@@ -25,7 +25,7 @@ class TaskSchedulerQueue;
 struct ProducerToken {
 public:
 	explicit ProducerToken(array<unique_ptr<TaskSchedulerQueue>, TASK_SCHEDULER_TYPE_COUNT> &queues);
-	~ProducerToken();
+	DUCKDB_API ~ProducerToken();
 
 public:
 	QueueProducerToken &GetQueueProducerToken(TaskSchedulerType pool_type);

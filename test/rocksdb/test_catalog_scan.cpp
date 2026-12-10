@@ -49,6 +49,7 @@
 #include <cstdio>
 #include <atomic>
 #include <thread>
+#include <chrono>
 #include <stdexcept>
 
 using namespace duckdb;
@@ -225,6 +226,119 @@ TEST_CASE("Node Base defaults outlive their configuring client and remain cohere
 	REQUIRE(samples >= 2000);
 	Execute(observer, "RESET GLOBAL rocksdb_base_policy");
 	REQUIRE(domain->BaseStorageDefaults().l0_max_bytes == 512ULL << 20);
+}
+
+TEST_CASE("SQL pending Base flush runs automatically with no query worker threads", "[rocks_base_background]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("base-background-sql")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, v BIGINT) WITH (base_flush_wait_ms=60000)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (2,20)");
+	connection.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().Domain();
+	connection.Commit();
+	auto old = domain->CaptureSnapshot();
+	const auto table = *old->CatalogName(*old->CatalogName(0, "main"), "t");
+	const auto target = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	REQUIRE(old->BaseFiles(table, 1, 1).empty());
+	Execute(connection, "UPDATE rocks.main.t SET v=99 WHERE id=1");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE id=2");
+	Execute(connection, "ALTER TABLE rocks.main.t SET (base_flush_wait_ms=1)");
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	bool flushed = false;
+	while (std::chrono::steady_clock::now() < deadline) {
+		if (!domain->CaptureSnapshot()->BaseFiles(table, 1, 1).empty()) {
+			flushed = true;
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(flushed);
+	auto current = domain->CaptureSnapshot();
+	REQUIRE(current->RowGroup(table, 1, 1).sealed);
+	REQUIRE(current->GetPendingBaseStats(table, 1, 1).source_count == 0);
+	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location == target.location);
+	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.size() == 1);
+	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 99);
+	REQUIRE(old->BaseFiles(table, 1, 1).empty());
+	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (3,30)");
+	const auto next = domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location;
+	REQUIRE(next.row_group_id == 2);
+	REQUIRE(next.ordinal == 0);
+}
+
+TEST_CASE("Background Base maintenance resumes after detach and excludes read only attachments",
+          "[rocks_base_background_reopen]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto root = TestCreatePath("base-background-reopen");
+	const auto attach = "ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb";
+	Execute(connection, attach + ")");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, v BIGINT) WITH (base_flush_wait_ms=60000)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,10)");
+	TableId table;
+	{
+		connection.BeginTransaction();
+		auto domain = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().Domain();
+		connection.Commit();
+		auto view = domain->CaptureSnapshot();
+		table = *view->CatalogName(*view->CatalogName(0, "main"), "t");
+		REQUIRE(view->BaseFiles(table, 1, 1).empty());
+	}
+	Execute(connection, "DETACH rocks");
+	{
+		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), BufferManager::GetBufferManager(*db.instance),
+		                     root, 1);
+		auto alter = domain.Begin();
+		alter->BeginStatement();
+		BaseStorageOverrides policy;
+		policy.flush_wait_ms = 1;
+		alter->SetBaseStoragePolicy(table, policy);
+		alter->FinishStatement();
+		REQUIRE(Commit(*alter).state == CommitState::COMMITTED);
+	}
+	Execute(connection, attach + ", READ_ONLY)");
+	{
+		connection.BeginTransaction();
+		auto domain = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().Domain();
+		connection.Commit();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+		REQUIRE(domain->CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseStats(table, 1, 1).source_count == 1);
+		Execute(connection, "SELECT * FROM rocks.main.t");
+	}
+	Execute(connection, "DETACH rocks");
+	Execute(connection, attach + ")");
+	{
+		connection.BeginTransaction();
+		auto domain = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().Domain();
+		connection.Commit();
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		bool flushed = false;
+		while (std::chrono::steady_clock::now() < deadline) {
+			if (!domain->CaptureSnapshot()->BaseFiles(table, 1, 1).empty()) {
+				flushed = true;
+				break;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		REQUIRE(flushed);
+		REQUIRE(domain->CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	}
+	Execute(connection, "DETACH rocks");
 }
 
 TEST_CASE("SQL Base policy uses physical metadata without a second persisted configuration",

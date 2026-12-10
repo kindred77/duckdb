@@ -11,12 +11,15 @@ namespace rocks_storage {
 
 class RocksSchemaEntry;
 class RocksTableEntry;
+class BaseMaintenanceRegistration;
 
 enum class ScanReadMode : uint8_t { Full, EarlySelectionLate };
 
 class RocksCatalog final : public Catalog {
 public:
-	RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path);
+	RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path,
+	             std::unique_ptr<BaseMaintenanceRegistration> maintenance = nullptr);
+	~RocksCatalog() override;
 	void Initialize(bool load_builtin) override;
 	string GetCatalogType() override;
 	ErrorData SupportsCreateTable(BoundCreateTableInfo &info) override;
@@ -47,6 +50,7 @@ public:
 private:
 	shared_ptr<StorageDomain> domain;
 	string path;
+	std::unique_ptr<BaseMaintenanceRegistration> maintenance;
 };
 
 class RocksSchemaEntry final : public SchemaCatalogEntry, public enable_shared_from_this<RocksSchemaEntry> {

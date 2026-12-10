@@ -42,6 +42,19 @@ TEST_CASE("Pending Base discovery enumerates logical groups across committed pag
 	REQUIRE(std::is_sorted(old_groups.begin(), old_groups.end()));
 	REQUIRE(std::adjacent_find(old_groups.begin(), old_groups.end()) == old_groups.end());
 	REQUIRE_FALSE(cursor->Next());
+	for (idx_t index = 0; index < old_groups.size(); ++index) {
+		const auto &[table, tablet, group] = old_groups[index];
+		auto resumed = domain.CaptureSnapshot()->OpenPendingBaseScanAfter({table, tablet, group});
+		for (idx_t next = index + 1; next < old_groups.size(); ++next) {
+			const auto candidate = resumed->Next();
+			REQUIRE(candidate);
+			REQUIRE(Coordinate {candidate->table_id, candidate->tablet_id, candidate->row_group_id} ==
+			        old_groups[next]);
+		}
+		REQUIRE_FALSE(resumed->Next());
+	}
+	REQUIRE_THROWS(domain.CaptureSnapshot()->OpenPendingBaseScanAfter({tables[0], 1, 0}));
+	REQUIRE_THROWS(domain.CaptureSnapshot()->OpenPendingBaseScanAfter({0, 1, 1}));
 	auto fresh = domain.CaptureSnapshot()->OpenPendingBaseScan();
 	{
 		auto drop = domain.Begin();

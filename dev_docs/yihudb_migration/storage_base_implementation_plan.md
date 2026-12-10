@@ -6,6 +6,12 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T4生产自动worker切片通过：可写SQL ATTACH接入节点原StorageExtensionInfo owner，原TaskScheduler producer/ASYNC队列承载维护，节点一个唤醒线程、至多一个维护任务；只读不注册。唤醒线程仅协助本producer，threads=1/async_threads=0仍可进展；取原merge lane非阻塞，不新增调度/事务/资源权威。全局pending续扫只保留原逻辑身份，新快照按64候选前缀推进，不在空闲期保留snapshot；原选择/writer处理sealed及按有效配置到期的active，原RG/ordinal/PK/Delta/bitmap不变。注销先取消并等待实际任务，原生送写已开始时等待结果且不提前归还lane；UNKNOWN沿原恢复栅栏停止送写，日志含原事务ID，重开分别恢复pending或已提交Base。69个年轻tablet后到期表、只读/重开、低并发、lane占用取消、内存归还和WAL故障均有控制。正常快进合入远端77f20cf3674（无本次路径交集），重建真实host/扩展/program闭包；相邻75项通过、0跳过、20秒，冻结后全存储303项通过、0跳过、83秒。见[证据](acceptance/storage_base_background_checkpoint.json)。T4压力触发/积压背压、T5维护预算/新RG默认、T6—T8及其余P0/P1仍未完成；不把时间worker验收当整个专项完成。
+
+- 自动worker最终验证范围预告：生产ATTACH现将启用后台提交，影响全部SQL Rocks消费者和原调度器导出/producer生命周期，超过存储领域10%；最终先定向/相邻稳定，再冻结源码与产物，一次执行cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*。旧61项只证明手动入口，不覆盖生产自动worker；旧294项未启用worker，不能冒充当前证据。不跑全DuckDB/CBO、性能、Linux或sanitizer，不因中间构建/测试失败机械重跑全域。
+
+- T4自动worker切片启动：检索原TaskScheduler/producer、StorageExtensionInfo节点owner、AttachedDatabase关闭顺序和NativeResources原merge lease。复用原生任务队列和现有维护事务/选择/writer/资源权威；节点仅一个唤醒线程及至多一个排队/运行维护任务，catalog注销先取消并等待任务实际结束，任务不跨空闲期持有snapshot。原线程设置允许threads=1/async_threads=0，需由唤醒线程协助执行本producer任务保证低并发进展，不借机改用户线程配置；已登记资源边界不重开。全局候选续扫只保留原逻辑身份并在新快照中Seek，避免前64个未到期tablet使后续候选饥饿。先真实SQL低流量无查询驱动到期落地RED，再接生产attach，验证重开/只读/关闭/merge占用和旧视图；不新建独立调度框架或持久元数据。
+
 - 2026-12-11 T4时间触发维护入口通过：StageDueBaseFlush复用原有界选择/writer；sealed立即可落地，active按有效表/节点flush_wait_ms与当前来源min(commit_ms)判断，默认30秒。后续追加/重开不重置，回拨不提前触发，差值比较避免溢出；未到期RG仅推进本轮游标，后台下轮须以新快照重扫，不能永久跳过。原显式sealed-only/强制入口、输入/工作区/取消/发布fence均保留，无新格式。API编译RED及sealed-only转发真实运行2失败后修复；最终相邻61项通过、0跳过、11秒，含Delta/bitmap/PK/旧快照保留、取消与并发追加旧准备拒绝及原事务/WAL/SQL。见[证据](acceptance/storage_base_flush_due_checkpoint.json)。自动worker、压力准入及取消关闭恢复仍未完成，T4/T7与P0/P1继续。
 
 - T4最老时间消费切片启动：沿用原有界pending选择和同一StageBaseFlushData，为已封口RG立即落地、活动RG达到有效表/节点flush_wait_ms后提前封口落地提供维护入口。取既有Env/SystemClock的当前毫秒值，与当前来源min(commit_ms)比较；回拨时不提前触发，减法比较避免溢出。不改变原显式sealed-only/强制落地入口，仍受原输入/工作区/取消/发布fence约束。本轮先API编译RED，再以sealed-only转发观察时间到期仍不落地的运行RED，随后实现并验证；相邻覆盖原落地/事务/时间/SQL，不重复全存储。自动worker/压力准入/关闭恢复仍在T4/T7后续，不能把新入口当作后台已启用。
@@ -252,6 +258,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 当前T3验收入口：[Native载荷准入](acceptance/storage_pending_native_admission_checkpoint.json)、[私有页owner/序列化](acceptance/storage_pending_private_source_checkpoint.json)、[生产分流/真实WAL/跨表tablet原子性领域](acceptance/storage_pending_insert_checkpoint.json)、[最终全存储285项及并发修复](acceptance/storage_shared_write_admission_checkpoint.json)。后台落地与治理仍属T4/T7，进程崩溃组合属T8；不宣称这些后续功能已完成。
 
 ### T4：后台生成不可变 Base
+
+- [x] 将sealed/时间到期入口接生产可写ATTACH与节点原生任务队列；有界续扫、低并发、只读/重开、lane占用取消、实际送写注销、UNKNOWN停止送写及归还租约控制通过，见[证据](acceptance/storage_base_background_checkpoint.json)。压力触发/积压水位及综合饱和仍按以下任务继续。
 
 - [x] 消费原持久提交时间，实现sealed立即/active到期的有界维护入口；有效表/节点配置、边界/回拨/追加/重开及原事务发布保护通过，见[证据](acceptance/storage_base_flush_due_checkpoint.json)。自动worker/压力/关闭仍在以下任务，不据此打勾。
 
