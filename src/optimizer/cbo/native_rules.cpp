@@ -381,7 +381,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	unused.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	unused.option = OptimizerType::UNUSED_COLUMNS;
 	unused.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
-	                                                    {MemoPattern::CreateProjectionAggregatePattern()});
+	                                                    {MemoPattern::CreateAggregateOutputPattern()});
 	unused.legal = AggregateMatchPreservesEvaluation;
 	unused.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,

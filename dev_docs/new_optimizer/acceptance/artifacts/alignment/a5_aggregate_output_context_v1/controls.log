@@ -1,0 +1,41 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_native_rules],[cbo_fragments],[cbo_normalize],[cbo_a58_aggregate_public],[cbo_a58_aggregate_context_public]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO aggregate consumers preserve nullable HAVING counts sums and nested filters
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:3678
+    [90m3675[0m  RegisterAggregateOutputContextRules(registry);
+    [90m3676[0m  SearchBudget budget(*con.context, 300000);
+    [90m3677[0m  NativeRuleSearch rules(optimizer, memo, budget, registry);
+  [31m>[0m [90m3678[0m  REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+    [90m3679[0m  NativeStatisticsProvider statistics(*con.context, memo, budget);
+    [90m3680[0m  NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+    [90m3681[0m  SearchEngine engine(memo, statistics, budget, provider, false);
+1 == 0
+SELECT k FROM (SELECT k,avg(v) AS unused FROM aggregate_common GROUP BY k HAVING count(v)=0)
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO aggregate promise rejects ordered input before enumerating bindings
+[1/10] (10%): CBO aggregate promise rejects ordered input before enumerating bindings took 0.030s
+[2/10] (20%): CBO aggregate generation does not expose overflow from rows discarded by the join took 0.049s
+[3/10] (30%): CBO aggregate generation preserves inequality and null-safe join predicates took 0.058s
+[4/10] (40%): CBO aggregate alternatives consume native order and non-null input contexts took 0.052s
+[5/10] (50%): CBO aggregate function contexts stop atomically at local limits and resume with the same query budget took 0.122s
+[6/10] (60%): CBO aggregate function expansion preserves its original at shape limits took 0.044s
+[7/10] (70%): CBO COUNT statistics alternatives preserve nullable distinct filtered and empty semantics took 0.162s
+[8/10] (80%): CBO aggregate output matching retains input opacity and old projection-only contracts took 0.027s
+[9/10] (90%): CBO aggregate consumers preserve nullable HAVING counts sums and nested filters took 0.148s
+[10/10] (100%): CBO aggregate output reference propagation stops atomically at local work limits took 0.520s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO COUNT statistics alternatives preserve nullable distinct filtered and empty semantics","cpp:duckdb_tests:CBO aggregate alternatives consume native order and non-null input contexts","cpp:duckdb_tests:CBO aggregate consumers preserve nullable HAVING counts sums and nested filters","cpp:duckdb_tests:CBO aggregate function contexts stop atomically at local limits and resume with the same query budget","cpp:duckdb_tests:CBO aggregate function expansion preserves its original at shape limits","cpp:duckdb_tests:CBO aggregate generation does not expose overflow from rows discarded by the join","cpp:duckdb_tests:CBO aggregate generation preserves inequality and null-safe join predicates","cpp:duckdb_tests:CBO aggregate output matching retains input opacity and old projection-only contracts","cpp:duckdb_tests:CBO aggregate output reference propagation stops atomically at local work limits","cpp:duckdb_tests:CBO aggregate promise rejects ordered input before enumerating bindings"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 56 passed, 1 failed, 0 skipped in 14s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO aggregate consumers preserve nullable HAVING counts sums and nested filters"'

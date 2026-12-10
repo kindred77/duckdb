@@ -15,6 +15,7 @@ public:
 	static MemoPattern CreateJoinRegionPattern();
 	static MemoPattern CreateProjectionOrderPattern();
 	static MemoPattern CreateProjectionAggregatePattern();
+	static MemoPattern CreateAggregateOutputPattern();
 	static MemoPattern CreateAggregateInputPattern();
 	static MemoPattern CreateFilterRegionPattern();
 	bool IsFullySpecified() const;
@@ -27,6 +28,7 @@ private:
 	bool join_region = false;
 	bool projection_order = false;
 	bool projection_aggregate = false;
+	bool aggregate_output_filters = false;
 	bool aggregate_input = false;
 	bool filter_region = false;
 	bool allow_scan = false;
