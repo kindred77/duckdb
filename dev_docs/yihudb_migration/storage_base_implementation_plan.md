@@ -6,6 +6,8 @@
 
 ### 当前实施记录
 
+- 生产INSERT切片6f201c0c611正常合入远端至93f342e46db后，实际host/扩展/program闭包构建成功；生产小/大批及压力、原事务、冻结扫描work/bound view/staged source/identity/filter、共享读视图和SQL scan/transactions/dml/upsert独立集成36项通过、0跳过、8秒，不与前284领域结果相加。证据补入同一checkpoint；既有并发UPDATE仍P0开放，下一切片处理。首次stage命令因PowerShell输入未设UTF8导致中文pathspec失败，未提交/合并；随后外层仍调用的一次no-work构建不当集成证据，已改为UTF8及Python成功路径内串行commit/merge/build；本记录仅认merged_build_01与merged_integration_01。
+
 - 2026-12-11 T3 生产 INSERT 分流已接通：同语句同 tablet 原列页累计不足128 MiB在原Rocks原子域持久pending，达到阈值复用T4完整RG/多RG文件生成；超过原private256 MiB暂存容量前有界生成私有文件，单个原批自身达到128 MiB沿原writer直接生成新RG并封口。RG/ordinal/PK/Delta/bitmap不变，来源替换与退役同批发布，失败无前缀提交；普通metadata16 MiB及组合private256 MiB未扩大。定向19项通过，最终存储领域284项为283通过/1失败/0跳过、74秒；唯一失败为旧producer基线已复现的共享事务并发UPDATE11而非12，保持P0活跃，不能宣称全绿。见[证据](acceptance/storage_pending_insert_checkpoint.json)。下一切片先修原写gate准入与冻结规划视图顺序；后台触发/背压、维护预算与新RG默认等T4—T8继续，P0/P1未完成。以下“未启动生产INSERT”仅为历史前置阶段。
 
 - 已审查远端aacb00e435c、312a90fd4b3、e34abdaf40b，变更为CBO HAVING消费传播/投影裁剪及其证据，无规范或存储冲突。当前切片先独立提交，再正常合入并重建实际依赖闭包；仅补生产写入、原事务/冻结输入和真实SQL集成，不重跑整个领域或全CBO。

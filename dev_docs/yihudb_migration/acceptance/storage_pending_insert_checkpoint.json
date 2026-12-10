@@ -370,5 +370,91 @@
     "T6 relocation/fragment organization",
     "T7 backpressure/governance",
     "T8 recovery/crash windows"
-  ]
+  ],
+  "integration": {
+    "head": "93f342e46dbdfee7d85903abb31f9ea6a5499515",
+    "remote_reviewed": "e34abdaf40b",
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 73.85732259997167
+      },
+      "log_sha256": "e78ba0899ba83b34147e666390b00cce7360a0203fbf6948bd44a38089bccfff"
+    },
+    "test": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_insert]",
+          "[rocks_pending_insert_routing]",
+          "[rocks_pending_insert_stream]",
+          "[rocks_transaction]",
+          "[rocks_scan_bound_view]",
+          "[rocks_scan_work_source]",
+          "[rocks_scan_work_predicates]",
+          "[rocks_scan_staged_source]",
+          "[rocks_scan_staged_identity]",
+          "[rocks_scan_staged_filter]",
+          "[rocks_shared_read_view]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 36 passed, 0 skipped in 8s",
+      "log_sha256": "6f477a3b17c50616b2b6bf05cadbd55d296ed30c83987434e239171babb9c433"
+    },
+    "artifacts": {
+      "build/yihudb-migration-release/duckdb.exe": {
+        "sha256": "fb31a423f97b8a0cdb2b0f1cbf10747dcdd79a80c520cf3bc31bd6785adf840f",
+        "bytes": 49022976,
+        "mtime_ns": 1796936789999095800
+      },
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": {
+        "sha256": "a76e14adc38ab6d6caabaeac53b633e9524104715f92fd9628d1d339915429b2",
+        "bytes": 45239830,
+        "mtime_ns": 1796936749181266800
+      },
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": {
+        "sha256": "c0c8952371918178bfc513b533186408bc6c1d385f035894ffb70791e91795bc",
+        "bytes": 59945494,
+        "mtime_ns": 1796936768686041400
+      },
+      "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_data.cpp.obj": {
+        "sha256": "63ad46847cf8e489540643282edb742e60d074db58a5b53cd23e94c2d58f028b",
+        "bytes": 6564145,
+        "mtime_ns": 1796936257961515100
+      },
+      "build/yihudb-migration-release/extension/rocksdb/CMakeFiles/rocks_storage_runtime.dir/storage/storage_domain.cpp.obj": {
+        "sha256": "abc83b508e483b350d6687fd9b63c6913f9e100177e6363718179e4b4ef391e5",
+        "bytes": 7757436,
+        "mtime_ns": 1796936256381842300
+      }
+    },
+    "note": "Independent36pass integration after normal merge; not added to prior284scope. Known pre-existing inherited UPDATE failure remains open P0, not retested or waived here."
+  }
 }
