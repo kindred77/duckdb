@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [范围分区绑定与原生追踪边界](gporca_alignment_a6_partition_binding.md)已对齐：匹配器与原生服务共享输入链谓词，避免先展开原生不支持的区域。原Q16严格300000预算门在两种剪枝模式下通过，当前诊断用量269658/270452；完整CBO **725通过、0失败、0跳过**。原DISTINCT第431行、AVG第38行及完整Task8–10/A5/A6继续开放。
+
+
 > [原生投影省略与固定子计划计价](gporca_alignment_a6_projection_omission_cost.md)已修复：定价与物理工厂共用原生省略条件，消费选定孩子的实际列布局；换序、重复列、常量、计算及 collation 控制保持。首纪元65项控制、公共SQL默认/五配置及24项默认聚合通过；最终纪元8项控制通过，完整CBO **723 passed, 1 failed, 0 skipped in 187s**。过滤 DISTINCT 原计划门恢复通过，原CBO DISTINCT为 **22通过/1失败**；原第431行、AVG第38行、Q16及完整A5/A6继续开放。
 
 
@@ -20,7 +23,7 @@
 > [分组输出统计与压缩子组边界切片](gporca_alignment_a5_group_metadata.md)已通过 25 项定向合同、完整 CBO 696/696（0 跳过）及两份公共 SQL 的三配置检查。过滤 DISTINCT 原文件整份通过；原 DISTINCT 当前 22 通过/1 个共享输入计划失败，AVG 盈利性、全族/规则/A6 继续开放。
 
 
-- 更新：2026-12-11。
+- 更新：2026-12-12。
 - 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。历史[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭，全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：尽量对齐熟悉且经过生产实践的 GPORCA 框架语义和流程，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。

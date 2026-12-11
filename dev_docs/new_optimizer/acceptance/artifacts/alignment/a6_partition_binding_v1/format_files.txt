@@ -1,0 +1,6 @@
+src/optimizer/partitioned_execution.cpp
+src/include/duckdb/optimizer/partitioned_execution.hpp
+src/optimizer/cbo/native_partition_rules.cpp
+src/optimizer/cbo/native_rule_adapter.cpp
+src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+test/optimizer/cbo_native_rules.cpp

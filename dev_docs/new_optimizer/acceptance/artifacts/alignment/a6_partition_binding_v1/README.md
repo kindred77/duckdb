@@ -1,0 +1,3 @@
+# Native range partition input bindings
+
+See result.json and validation/results.json for exact scope and current failures. The native tracing predicate is shared with Memo matching; no legal native chain, rule, product budget, coefficient or hard-resource proof is removed. Baseline full-domain diagnostic profiling and the five real rule-binding failures are preserved. Green probes are compiled against the changed MemoPattern ABI. Historical drivers preserve scratch paths as provenance; probe binaries are excluded. Source/runtime manifests bind the mixed worktree and preserve unrelated user work; this does not prove an independent clean committed-tree build or full A5/A6 closure.

@@ -1,0 +1,8 @@
+Checking files listed in .superpowers/sdd/gporca_alignment_a5_a6_plan/q16_work_v1/format_files.txt
+src/optimizer/partitioned_execution.cpp
+src/include/duckdb/optimizer/partitioned_execution.hpp
+src/optimizer/cbo/native_partition_rules.cpp
+src/optimizer/cbo/native_rule_adapter.cpp
+src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+test/optimizer/cbo_native_rules.cpp
+Passed format-check

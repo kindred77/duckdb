@@ -1,0 +1,77 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_partition_binding]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Range partition bindings follow native input tracing before enumerating unsupported regions
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6303
+    [90m6300[0m  RegisterNativePartitionedExecutionRules(registry);
+    [90m6301[0m  NativeRuleSearch rules(optimizer, memo, budget, registry);
+    [90m6302[0m  REQUIRE(rules.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m6303[0m  CHECK(rules.GetRuleTriggers().size() == (shape == 5 ? 1 : 0));
+    [90m6304[0m  CHECK(rules.GetCandidateRecords().empty());
+    [90m6305[0m  CHECK(memo.GetExpressionCount() == before);
+    [90m6306[0m  con.Rollback();
+1 == 0
+shape := 0
+queries[shape] := "SELECT a.k,count(*) FROM partition_bind_a a,partition_bind_b b GROUP BY a.k"
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6303
+    [90m6300[0m  RegisterNativePartitionedExecutionRules(registry);
+    [90m6301[0m  NativeRuleSearch rules(optimizer, memo, budget, registry);
+    [90m6302[0m  REQUIRE(rules.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m6303[0m  CHECK(rules.GetRuleTriggers().size() == (shape == 5 ? 1 : 0));
+    [90m6304[0m  CHECK(rules.GetCandidateRecords().empty());
+    [90m6305[0m  CHECK(memo.GetExpressionCount() == before);
+    [90m6306[0m  con.Rollback();
+1 == 0
+shape := 1
+queries[shape] := "SELECT a.k,count(*) FROM partition_bind_a a JOIN partition_bind_b b ON a.k=b.k GROUP BY a.k"
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6303
+    [90m6300[0m  RegisterNativePartitionedExecutionRules(registry);
+    [90m6301[0m  NativeRuleSearch rules(optimizer, memo, budget, registry);
+    [90m6302[0m  REQUIRE(rules.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m6303[0m  CHECK(rules.GetRuleTriggers().size() == (shape == 5 ? 1 : 0));
+    [90m6304[0m  CHECK(rules.GetCandidateRecords().empty());
+    [90m6305[0m  CHECK(memo.GetExpressionCount() == before);
+    [90m6306[0m  con.Rollback();
+1 == 0
+shape := 2
+queries[shape] := "SELECT k,count(*) FROM (SELECT k FROM partition_bind_a UNION ALL SELECT k FROM partition_bind_b) q GROUP BY k"
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6303
+    [90m6300[0m  RegisterNativePartitionedExecutionRules(registry);
+    [90m6301[0m  NativeRuleSearch rules(optimizer, memo, budget, registry);
+    [90m6302[0m  REQUIRE(rules.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m6303[0m  CHECK(rules.GetRuleTriggers().size() == (shape == 5 ? 1 : 0));
+    [90m6304[0m  CHECK(rules.GetCandidateRecords().empty());
+    [90m6305[0m  CHECK(memo.GetExpressionCount() == before);
+    [90m6306[0m  con.Rollback();
+1 == 0
+shape := 3
+queries[shape] := "SELECT k,count(*) FROM (SELECT k,sum(v) FROM partition_bind_a GROUP BY k) q GROUP BY k"
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6303
+    [90m6300[0m  RegisterNativePartitionedExecutionRules(registry);
+    [90m6301[0m  NativeRuleSearch rules(optimizer, memo, budget, registry);
+    [90m6302[0m  REQUIRE(rules.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m6303[0m  CHECK(rules.GetRuleTriggers().size() == (shape == 5 ? 1 : 0));
+    [90m6304[0m  CHECK(rules.GetCandidateRecords().empty());
+    [90m6305[0m  CHECK(memo.GetExpressionCount() == before);
+    [90m6306[0m  con.Rollback();
+1 == 0
+shape := 4
+queries[shape] := "SELECT k,count(*) FROM (SELECT 1 k) q GROUP BY k"
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 5):
+
+[0/1] (0%): Range partition bindings follow native input tracing before enumerating unsupported regions
+[1/1] (100%): Range partition bindings follow native input tracing before enumerating unsupported regions took 0.151s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Range partition bindings follow native input tracing before enumerating unsupported regions"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Range partition bindings follow native input tracing before enumerating unsupported regions"'

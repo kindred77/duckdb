@@ -1,0 +1,25 @@
+from pathlib import Path
+import json,shutil,sys,subprocess
+s=Path(__file__).parent;v=s/'validation';a=Path('dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_partition_binding_v1')
+complete=json.loads((v/'complete.json').read_text());assert complete['source_runtime_identity_stable']
+sys.path.insert(0,str(Path.cwd()/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+assert source_fingerprints(Path.cwd())==json.loads((v/'source_manifest.json').read_text())
+assert all(digest(p)==h for p,h in json.loads((v/'runtime_manifest.json').read_text()).items())
+assert not a.exists();a.mkdir()
+for p in sorted(s.rglob('*')):
+ if not p.is_file() or p.suffix not in {'.json','.jsonl','.log','.txt','.cpp','.hpp','.py','.md'}:continue
+ target=a/p.relative_to(s)
+ if p.suffix=='.py':target=target.with_suffix('.py.txt')
+ target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,target)
+owned=(s/'format_files.txt').read_text().splitlines()
+for name in owned:
+ target=a/'source_final'/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(name,target)
+for name,p in [('guarded_build.py.txt',s.parent/'guarded_intrinsic_volatile_build.py'),('guarded_tests.py.txt',s.parent/'filter_memo_locality_v1/guarded_tests.py'),('setup.sql.txt',s.parent/'search_progress_v1/setup.sql'),('query.sql.txt',s.parent/'search_progress_v1/query.sql'),('distinct_cbo_config.json',s.parent/'distinct_cbo_config.json'),('distinct_sql_files.txt',s.parent/'distinct_sql_files.txt')]:
+ target=a/'drivers'/name;target.parent.mkdir(exist_ok=True);shutil.copyfile(p,target)
+result={'baseline_commit':json.loads((s/'base.json').read_text())['head'],'owned_source_sha256':{p:digest(p) for p in owned},'validation':complete,'diagnostic_work':json.loads((s/'work_comparison.json').read_text()),'behavior_red':'Five unsupported source families each entered the range generation rule despite native tracing rejecting them; pure Projection/Filter/Get control completed unchanged. red_tests actual5failedchecks.','native_domain':'Share PartitionedExecution::CanTraceInput between native range tracing and fully specified Memo chain matching. All eligible Projection/Filter chains ending a childlessGet remain fully bound; native key/metadata/rowgroup/range/volatility/effect/overlap/order checks are unchanged. Join, Aggregate, SetOp and Dummy are rejected before their unrelated alternatives are expanded. The fullFilterRegion pattern remains available for its other valid consumers.','probe_identity':'Baseline noninstrumented and callback-profiled probes reproduce identical300k outcome/cost/work/Memo/context records. Profile wrappers do not charge or modify search work. New MemoPattern header requires a fresh ABI compile for green probe; old binaries are not reused. Counter diagnostics are not elapsed-time or peak-memory calibration.','remaining':'Full Task8 families/rules/entries and old-code exit, Task9 semantic/resource/configuration/cancel/rebind/recovery scope, Task10 empirical fixed-candidate timing/heldout/peak and all remaining original plan gates, independent clean committed-tree build and one final fresh whole-goal review remain open.'}
+(a/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+(a/'README.md').write_text('# Native range partition input bindings\n\nSee result.json and validation/results.json for exact scope and current failures. The native tracing predicate is shared with Memo matching; no legal native chain, rule, product budget, coefficient or hard-resource proof is removed. Baseline full-domain diagnostic profiling and the five real rule-binding failures are preserved. Green probes are compiled against the changed MemoPattern ABI. Historical drivers preserve scratch paths as provenance; probe binaries are excluded. Source/runtime manifests bind the mixed worktree and preserve unrelated user work; this does not prove an independent clean committed-tree build or full A5/A6 closure.\n')
+(a/'source.patch').write_bytes(subprocess.check_output(['git','diff','--',*owned]))
+(a/'manifest.json').write_text(json.dumps({str(p.relative_to(a)):digest(p) for p in sorted(a.rglob('*')) if p.is_file()},indent=2)+'\n')
+print(json.dumps({'artifact':str(a),'files':len(json.loads((a/'manifest.json').read_text())),'results':complete['results']},indent=2))

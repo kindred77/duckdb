@@ -1,0 +1,98 @@
+{
+  "baseline": {
+    "summary": "RESULT 1 0 0 1 outcome=2 cost=2024.3020140342601 incumbent=2024.3020140342601 work=300000 groups=88 expr=112 contexts=11",
+    "work": {
+      "0": 34501,
+      "1": 187113,
+      "2": 382,
+      "3": 64478,
+      "4": 7313,
+      "5": 6213
+    },
+    "partition_rule_triggers": 273,
+    "stages": [
+      "STAGE 0 outcome=0 work=2950",
+      "STAGE 1 outcome=2 work=297050"
+    ]
+  },
+  "profile_baseline": {
+    "summary": "RESULT 1 0 0 1 outcome=2 cost=2024.3020140342601 incumbent=2024.3020140342601 work=300000 groups=88 expr=112 contexts=11",
+    "work": {
+      "0": 34501,
+      "1": 187113,
+      "2": 382,
+      "3": 64478,
+      "4": 7313,
+      "5": 6213
+    },
+    "partition_rule_triggers": 273,
+    "stages": [
+      "STAGE 0 outcome=0 work=2950",
+      "STAGE 1 outcome=2 work=297050"
+    ]
+  },
+  "green_no_prune": {
+    "summary": "RESULT 1 0 0 1 outcome=0 cost=165.16274414062499 incumbent=2024.3020140342601 work=269658 groups=88 expr=327 contexts=82",
+    "work": {
+      "0": 24755,
+      "1": 163400,
+      "2": 1093,
+      "3": 63777,
+      "4": 8219,
+      "5": 8414
+    },
+    "partition_rule_triggers": 0,
+    "stages": [
+      "STAGE 0 outcome=0 work=2950",
+      "STAGE 1 outcome=0 work=266708"
+    ]
+  },
+  "green_prune": {
+    "summary": "RESULT 1 0 1 1 outcome=0 cost=165.16274414062499 incumbent=2024.3020140342601 work=270452 groups=88 expr=327 contexts=82",
+    "work": {
+      "0": 24755,
+      "1": 164194,
+      "2": 1093,
+      "3": 63777,
+      "4": 8219,
+      "5": 8414
+    },
+    "partition_rule_triggers": 0,
+    "stages": [
+      "STAGE 0 outcome=0 work=2964",
+      "STAGE 1 outcome=0 work=267488"
+    ]
+  },
+  "candidate_coverage_observation": {
+    "baseline": {
+      "logical_expressions": 85,
+      "candidate_records": {
+        "14": 1,
+        "15": 56,
+        "16": 29,
+        "19": 2,
+        "3": 7
+      }
+    },
+    "green_no_prune": {
+      "logical_expressions": 85,
+      "candidate_records": {
+        "14": 1,
+        "15": 62,
+        "16": 29,
+        "19": 2,
+        "3": 7
+      }
+    },
+    "green_prune": {
+      "logical_expressions": 85,
+      "candidate_records": {
+        "14": 1,
+        "15": 62,
+        "16": 29,
+        "19": 2,
+        "3": 7
+      }
+    }
+  }
+}

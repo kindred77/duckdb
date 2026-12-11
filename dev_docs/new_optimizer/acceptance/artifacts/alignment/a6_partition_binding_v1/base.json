@@ -1,0 +1,11 @@
+{
+  "head": "570d2a2abd262e159472a9a3faef734e05350da8",
+  "sources": {
+    "src/optimizer/partitioned_execution.cpp": "50c2ae3a7ab5a7089e64e98696b6a4d34a7e25c835311be801157ef7e353bc87",
+    "src/include/duckdb/optimizer/partitioned_execution.hpp": "568ecff31308b644ae31da47af58a48840a7db5df514230671db6672912a43c9",
+    "src/optimizer/cbo/native_partition_rules.cpp": "103a484ec374c2694d558fb01ec2c81745f4c083d41da6fe5747562bebc4abe7",
+    "src/optimizer/cbo/native_rule_adapter.cpp": "5ac5f0ab8b02a927feb22e86ba2eb6617524bd627c2568a068c7859071130450",
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp": "c405a78f1c877136ceec1911d45db7e2d2aaa2c9f9d7f1eb7c5258806ac16084",
+    "test/optimizer/cbo_native_rules.cpp": "78998098f826b5ed4f67065f402b15d42e109e2883a4874333b24431dd96a9e2"
+  }
+}

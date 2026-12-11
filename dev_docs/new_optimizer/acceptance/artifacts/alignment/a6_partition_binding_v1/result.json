@@ -1,0 +1,210 @@
+{
+  "baseline_commit": "570d2a2abd262e159472a9a3faef734e05350da8",
+  "owned_source_sha256": {
+    "src/optimizer/partitioned_execution.cpp": "66fa8b984d32e0d3729577e935aabcbad2f7db328ce65d1994d65b7128aff1af",
+    "src/include/duckdb/optimizer/partitioned_execution.hpp": "14c3bdcf33dc2a644e7eb82af2d45a263b01a6333ec9ae8d6ed56f2043eb45a6",
+    "src/optimizer/cbo/native_partition_rules.cpp": "a898ea924a18c6b55b46e6b134f56253655f12e6564b8dfac8a3a628a416f116",
+    "src/optimizer/cbo/native_rule_adapter.cpp": "ba15c81432268279166b305526df99fa93ab7eb7ab78563bfe0e8600012bdb61",
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp": "ed2a490b71a5376dd81b9f805dad607183fd2254f6c67cb3dc6ffe90bf40bca8",
+    "test/optimizer/cbo_native_rules.cpp": "d6ee88e88c05d09bcb3987bd6830597a7f46cd2c10fe6e335e94936a52bad9a1"
+  },
+  "validation": {
+    "source_count": 20535,
+    "runtime_count": 10,
+    "source_runtime_identity_stable": true,
+    "original_work_preserved": true,
+    "scope": "Native range partition input boundary and fully bound native-compatible chain matching; not full Tasks8-10 closure",
+    "results": {
+      "focused": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 10 passed, 0 skipped in 1s"
+        ],
+        "failures": []
+      },
+      "partition_controls": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 19 passed, 0 skipped in 3s"
+        ],
+        "failures": []
+      },
+      "native_partition": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 2 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "public": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 6 passed, 0 skipped in 1s"
+        ],
+        "failures": []
+      },
+      "warnings_as_errors": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 6 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "verify_serializer": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 6 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "disable_optimizer": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 6 passed, 0 skipped in 1s"
+        ],
+        "failures": []
+      },
+      "verification_projection": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 6 passed, 0 skipped in 3s"
+        ],
+        "failures": []
+      },
+      "verify_column_bindings": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 6 passed, 0 skipped in 2s"
+        ],
+        "failures": []
+      },
+      "full_cbo": {
+        "returncode": 0,
+        "summary": [
+          "ran tests: 725 passed, 0 skipped in 186s"
+        ],
+        "failures": []
+      },
+      "distinct": {
+        "returncode": 1,
+        "summary": [
+          "ran tests: 22 passed, 1 failed, 0 skipped in 7s"
+        ],
+        "failures": [
+          "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+        ]
+      },
+      "avg": {
+        "returncode": 1,
+        "summary": [
+          "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+        ],
+        "failures": [
+          "sql:test/optimizer/avg_rewrite_profitability.test"
+        ]
+      }
+    }
+  },
+  "diagnostic_work": {
+    "baseline": {
+      "summary": "RESULT 1 0 0 1 outcome=2 cost=2024.3020140342601 incumbent=2024.3020140342601 work=300000 groups=88 expr=112 contexts=11",
+      "work": {
+        "0": 34501,
+        "1": 187113,
+        "2": 382,
+        "3": 64478,
+        "4": 7313,
+        "5": 6213
+      },
+      "partition_rule_triggers": 273,
+      "stages": [
+        "STAGE 0 outcome=0 work=2950",
+        "STAGE 1 outcome=2 work=297050"
+      ]
+    },
+    "profile_baseline": {
+      "summary": "RESULT 1 0 0 1 outcome=2 cost=2024.3020140342601 incumbent=2024.3020140342601 work=300000 groups=88 expr=112 contexts=11",
+      "work": {
+        "0": 34501,
+        "1": 187113,
+        "2": 382,
+        "3": 64478,
+        "4": 7313,
+        "5": 6213
+      },
+      "partition_rule_triggers": 273,
+      "stages": [
+        "STAGE 0 outcome=0 work=2950",
+        "STAGE 1 outcome=2 work=297050"
+      ]
+    },
+    "green_no_prune": {
+      "summary": "RESULT 1 0 0 1 outcome=0 cost=165.16274414062499 incumbent=2024.3020140342601 work=269658 groups=88 expr=327 contexts=82",
+      "work": {
+        "0": 24755,
+        "1": 163400,
+        "2": 1093,
+        "3": 63777,
+        "4": 8219,
+        "5": 8414
+      },
+      "partition_rule_triggers": 0,
+      "stages": [
+        "STAGE 0 outcome=0 work=2950",
+        "STAGE 1 outcome=0 work=266708"
+      ]
+    },
+    "green_prune": {
+      "summary": "RESULT 1 0 1 1 outcome=0 cost=165.16274414062499 incumbent=2024.3020140342601 work=270452 groups=88 expr=327 contexts=82",
+      "work": {
+        "0": 24755,
+        "1": 164194,
+        "2": 1093,
+        "3": 63777,
+        "4": 8219,
+        "5": 8414
+      },
+      "partition_rule_triggers": 0,
+      "stages": [
+        "STAGE 0 outcome=0 work=2964",
+        "STAGE 1 outcome=0 work=267488"
+      ]
+    },
+    "candidate_coverage_observation": {
+      "baseline": {
+        "logical_expressions": 85,
+        "candidate_records": {
+          "14": 1,
+          "15": 56,
+          "16": 29,
+          "19": 2,
+          "3": 7
+        }
+      },
+      "green_no_prune": {
+        "logical_expressions": 85,
+        "candidate_records": {
+          "14": 1,
+          "15": 62,
+          "16": 29,
+          "19": 2,
+          "3": 7
+        }
+      },
+      "green_prune": {
+        "logical_expressions": 85,
+        "candidate_records": {
+          "14": 1,
+          "15": 62,
+          "16": 29,
+          "19": 2,
+          "3": 7
+        }
+      }
+    }
+  },
+  "behavior_red": "Five unsupported source families each entered the range generation rule despite native tracing rejecting them; pure Projection/Filter/Get control completed unchanged. red_tests actual5failedchecks.",
+  "native_domain": "Share PartitionedExecution::CanTraceInput between native range tracing and fully specified Memo chain matching. All eligible Projection/Filter chains ending a childlessGet remain fully bound; native key/metadata/rowgroup/range/volatility/effect/overlap/order checks are unchanged. Join, Aggregate, SetOp and Dummy are rejected before their unrelated alternatives are expanded. The fullFilterRegion pattern remains available for its other valid consumers.",
+  "probe_identity": "Baseline noninstrumented and callback-profiled probes reproduce identical300k outcome/cost/work/Memo/context records. Profile wrappers do not charge or modify search work. New MemoPattern header requires a fresh ABI compile for green probe; old binaries are not reused. Counter diagnostics are not elapsed-time or peak-memory calibration.",
+  "remaining": "Full Task8 families/rules/entries and old-code exit, Task9 semantic/resource/configuration/cancel/rebind/recovery scope, Task10 empirical fixed-candidate timing/heldout/peak and all remaining original plan gates, independent clean committed-tree build and one final fresh whole-goal review remain open."
+}

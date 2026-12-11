@@ -6263,3 +6263,45 @@ TEST_CASE("Native projection filter splitting reaches a fixed point while preser
 	}
 	con.Rollback();
 }
+
+TEST_CASE("Range partition bindings follow native input tracing before enumerating unsupported regions",
+          "[cbo][cbo_partition_binding]") {
+	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5));
+	const vector<string> queries {
+	    "SELECT a.k,count(*) FROM partition_bind_a a,partition_bind_b b GROUP BY a.k",
+	    "SELECT a.k,count(*) FROM partition_bind_a a JOIN partition_bind_b b ON a.k=b.k GROUP BY a.k",
+	    "SELECT k,count(*) FROM (SELECT k FROM partition_bind_a UNION ALL SELECT k FROM partition_bind_b) q GROUP BY k",
+	    "SELECT k,count(*) FROM (SELECT k,sum(v) FROM partition_bind_a GROUP BY k) q GROUP BY k",
+	    "SELECT k,count(*) FROM (SELECT 1 k) q GROUP BY k",
+	    "SELECT k,count(*) FROM (SELECT k FROM partition_bind_a WHERE v>0) q GROUP BY k"};
+	CAPTURE(shape, queries[shape]);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE partition_bind_a(k INTEGER,v INTEGER); "
+	                          "INSERT INTO partition_bind_a VALUES(1,10),(2,20),(3,30); "
+	                          "CREATE TABLE partition_bind_b(k INTEGER); INSERT INTO partition_bind_b VALUES(1),(2)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(queries[shape]);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(planner.plan->children.size() == 1);
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	const auto expression = memo.GetRepresentativeExpressionId(root);
+	const auto before = memo.GetExpressionCount();
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativePartitionedExecutionRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
+	CHECK(rules.GetRuleTriggers().size() == (shape == 5 ? 1 : 0));
+	CHECK(rules.GetCandidateRecords().empty());
+	CHECK(memo.GetExpressionCount() == before);
+	con.Rollback();
+}
