@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [等待中的探索 Job 生命周期](gporca_alignment_a6_inactive_expression.md)已补齐：Memo 版本变化后不再为退出活动成员的表达式重建变换任务。独立定向、公共 SQL 默认/五配置和完整 CBO 通过；待完成过滤准备组合、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
+
+
 > [Memo 同余重建与活动成员去重](gporca_alignment_a6_memo_congruence.md)已补齐：保留原表达式 ID、代表及输出槽映射，移除合并后的重复活动成员。独立验收 18 项控制、六份 SQL 默认/五配置及完整 CBO 通过；完整 A5/A6 与原 DISTINCT/AVG 门继续开放。
 
 

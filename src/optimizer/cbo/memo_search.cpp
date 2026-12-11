@@ -69,6 +69,10 @@ struct MemoSearch::State {
 				return SearchJobResult::COMPLETED;
 			}
 			if (version != search.memo.GetVersion()) {
+				auto members = search.memo.GetLogicalGroupExpressions(search.memo.GetExpressionGroup(expression));
+				if (std::find(members.begin(), members.end(), expression) == members.end()) {
+					return SearchJobResult::COMPLETED;
+				}
 				version = search.memo.GetVersion();
 				state = Phase::INITIALIZED;
 				children_scheduled = transformations_scheduled = false;

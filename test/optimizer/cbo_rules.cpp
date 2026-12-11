@@ -441,6 +441,59 @@ TEST_CASE("CBO registered exploration converges without replacing the original",
 	REQUIRE(search.GetRuleTriggers().size() == triggered);
 }
 
+TEST_CASE("CBO waiting exploration jobs stop after their expression leaves active membership",
+          "[cbo][cbo_rules][cbo_retired_expression_job]") {
+	const bool reverse = GENERATE(false, true);
+	CAPTURE(reverse);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto filtered = [](idx_t table) -> unique_ptr<LogicalOperator> {
+		auto filter = make_uniq<LogicalFilter>();
+		filter->children.push_back(RuleConstant(table, 42));
+		filter->ResolveOperatorTypes();
+		return std::move(filter);
+	};
+	Memo memo;
+	auto root =
+	    memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(filtered(reverse ? 2 : 1), filtered(reverse ? 1 : 2)));
+	NativeRuleRegistry registry;
+	auto merge = RegistryConstantRule("merge_equal_constant_inputs", 1);
+	merge.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return context.memo.GetOperatorSnapshot(binding.expression)
+		           .GetOperator()
+		           .Cast<LogicalProjection>()
+		           .table_index == TableIndex(2);
+	};
+	registry.RegisterRule(std::move(merge));
+	idx_t retired_callbacks = 0;
+	NativeRuleDefinition filter;
+	filter.name = "observe_filter_exploration";
+	filter.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	filter.legal = [&](const MemoBinding &binding, NativeRuleContext &context) {
+		auto members = context.memo.GetLogicalGroupExpressions(context.memo.GetExpressionGroup(binding.expression));
+		if (std::find(members.begin(), members.end(), binding.expression) == members.end()) {
+			retired_callbacks++;
+		}
+		return true;
+	};
+	filter.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(filter));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	REQUIRE_FALSE(search.GetCandidateRecords().empty());
+	CHECK(retired_callbacks == 0);
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto children = memo.GetChildGroups(head);
+	REQUIRE(children.size() == 2);
+	CHECK(memo.ResolveGroup(children[0]) == memo.ResolveGroup(children[1]));
+	CHECK(memo.GetLogicalGroupExpressions(children[0]).size() == 1);
+}
+
 TEST_CASE("CBO rule promise rejects before binding and preserves the query budget",
           "[cbo][cbo_rules][cbo_rule_promise]") {
 	DuckDB db(nullptr);
