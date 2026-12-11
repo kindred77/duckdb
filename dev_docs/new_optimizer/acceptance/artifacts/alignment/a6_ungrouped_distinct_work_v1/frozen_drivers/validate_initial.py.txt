@@ -1,0 +1,32 @@
+import json,subprocess,sys
+from pathlib import Path
+root=Path.cwd();r=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan');out=r/'ungrouped_distinct_work_v1'
+assert json.loads((out/'final_build/build_result.json').read_text())['returncode']==0
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+from runtime_identity import runtime_fingerprints
+source=source_fingerprints(root);runtime=runtime_fingerprints(root)
+original=json.loads((r/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+def verify_identity():
+ assert source_fingerprints(root)==source
+ assert runtime_fingerprints(root)==runtime
+ for path,sha in original.items():assert digest(path)==sha,path
+verify_identity()
+(out/'source_manifest.json').write_text(json.dumps(source,indent=2)+'\n')
+(out/'runtime_manifest.json').write_text(json.dumps(runtime,indent=2)+'\n')
+phases=[('final_controls','[cbo_a6_ungrouped_distinct],[cbo_aggregate_memory],[cbo_a5_aggregate_failure],[cbo_a58_distinct_cost],[cbo_a58_count_statistics],test/optimizer/cbo/native_ungrouped_distinct.test',None),('warnings','test/optimizer/cbo/native_ungrouped_distinct.test','test/configs/warnings_as_errors.json'),('serializer','test/optimizer/cbo/native_ungrouped_distinct.test','test/configs/verify_serializer.json'),('disabled','test/optimizer/cbo/native_ungrouped_distinct.test','test/configs/disable_optimizer.json'),('full_cbo','[cbo]',None)]
+results={}
+for name,pattern,config in phases:
+ folder=out/name;folder.mkdir(exist_ok=True)
+ print('PHASE '+name,flush=True)
+ command=['python3',str(out/'guarded_tests.py'),str(folder),pattern]
+ if config:command.append(config)
+ results[name]=subprocess.run(command).returncode
+ verify_identity();(out/'validation_results.json').write_text(json.dumps(results,indent=2)+'\n')
+ if results[name]:raise SystemExit(results[name])
+for name,pattern in [('distinct',','.join((r/'distinct_sql_files.txt').read_text().splitlines())),('profitability','test/optimizer/avg_rewrite_profitability.test')]:
+ folder=out/('original_'+name);folder.mkdir()
+ print('ORIGINAL '+name,flush=True)
+ results[name]=subprocess.run(['python3',str(out/'guarded_tests.py'),str(folder),pattern,str(r/'distinct_cbo_config.json')]).returncode
+ verify_identity();(out/'validation_results.json').write_text(json.dumps(results,indent=2)+'\n')
+(out/'validation_complete.json').write_text(json.dumps({'identity_stable':True,'source_count':len(source),'runtime_count':len(runtime),'original_work_preserved':True,'results':results,'scope':'CBO ungrouped DISTINCT work/resource description, frozen native recipes/metadata and costing; no native RBO/execution changes. New public SQL/configs + fullCBO cover cross-family selection/lifecycle. Original gates recorded including any retained failure; no repeated445defaultSQL or wholeA6 claim.'},indent=2)+'\n')

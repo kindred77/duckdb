@@ -1,0 +1,100 @@
+# name: test/optimizer/cbo/native_ungrouped_distinct.test
+# description: Ungrouped DISTINCT retains filters nested keys state ownership and prepared recovery
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE ungrouped_distinct_inputs(x INTEGER,s VARCHAR,keep BOOLEAN)
+
+statement ok
+INSERT INTO ungrouped_distinct_inputs VALUES
+    (1,'a',true),(1,'a',false),(2,'b',true),(NULL,'b',true),
+    (3,NULL,false),(NULL,NULL,true),(2,'a',NULL)
+
+query III
+SELECT count(DISTINCT x),count(DISTINCT s),count(x) FROM ungrouped_distinct_inputs
+----
+3	2	5
+
+query III
+SELECT count(DISTINCT x) FILTER(WHERE keep),
+       count(DISTINCT x) FILTER(WHERE NOT keep),
+       count(DISTINCT x) FILTER(WHERE keep IS NULL) FROM ungrouped_distinct_inputs
+----
+2	2	1
+
+query III
+SELECT count(DISTINCT x),len(list(x)),sum(x) FROM ungrouped_distinct_inputs
+----
+3	7	9
+
+query III
+SELECT count(DISTINCT x),sum(DISTINCT x),count(DISTINCT row(x,s)) FROM ungrouped_distinct_inputs
+----
+3	6	6
+
+query T
+SELECT list(DISTINCT x ORDER BY x)::VARCHAR FROM ungrouped_distinct_inputs
+----
+[1, 2, 3, NULL]
+
+query III
+SELECT count(DISTINCT x),count(DISTINCT s),count(*) FROM ungrouped_distinct_inputs WHERE false
+----
+0	0	0
+
+statement ok
+PREPARE ungrouped_distinct_prepared AS
+SELECT count(DISTINCT x),count(DISTINCT s) FROM ungrouped_distinct_inputs WHERE x>$1
+
+query II
+EXECUTE ungrouped_distinct_prepared(1)
+----
+2	2
+
+query II
+EXECUTE ungrouped_distinct_prepared(2)
+----
+1	0
+
+statement ok
+INSERT INTO ungrouped_distinct_inputs VALUES(4,'c',true),(NULL,'d',false)
+
+query II
+EXECUTE ungrouped_distinct_prepared(2)
+----
+2	1
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO ungrouped_distinct_inputs VALUES(5,'e',false)
+
+query II
+EXECUTE ungrouped_distinct_prepared(2)
+----
+3	2
+
+statement ok
+ROLLBACK
+
+query II
+EXECUTE ungrouped_distinct_prepared(2)
+----
+2	1
+
+statement error
+SELECT count(DISTINCT CAST(s AS INTEGER)) FROM ungrouped_distinct_inputs
+----
+Could not convert string
+
+query I
+SELECT count(DISTINCT x) FROM ungrouped_distinct_inputs
+----
+4

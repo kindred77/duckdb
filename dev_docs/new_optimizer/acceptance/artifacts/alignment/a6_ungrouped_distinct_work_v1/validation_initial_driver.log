@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/ungrouped_distinct_work_v1/validate.py", line 8, in <module>
+    source=source_fingerprints(root);runtime=runtime_fingerprints(root)
+                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/runtime_identity.py", line 27, in runtime_fingerprints
+    result[name] = digest(path)
+                   ^^^^^^^^^^^^
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/source_identity.py", line 17, in digest
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+  File "/home/kindred/mywork/projects/cpp/duckdb/dev_docs/new_optimizer/acceptance/source_identity.py", line 17, in <lambda>
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                              ^^^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt

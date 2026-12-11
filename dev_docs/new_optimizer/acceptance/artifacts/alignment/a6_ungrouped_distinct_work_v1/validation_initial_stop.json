@@ -1,0 +1,5 @@
+{
+  "pid": 3945780,
+  "reason": "Stopped before any PHASE/test: generic runtime_fingerprints scans and hashes all build-cache binaries, including unused artifacts, and repeats entire set at every boundary. Replace with the ten actual runner/runtime inputs, byte hashes before/after plus inode/size/mtime/ctime at phase boundaries. Source/runtime verification scope remains actual configured execution inputs; no test restarted or acceptance reduced.",
+  "time": 1796963658.6168585
+}

@@ -1,0 +1,56 @@
+{
+  "baseline": "2b2b27fc9b7ca17c476a41122757098ccc616fa6",
+  "owned_source_sha256": {
+    "src/optimizer/cbo/physical_candidate.cpp": "30f1845ef343dc1a57f63a9e0d2ccfaa82b01e6b61c6cec5970f4c4cf06da36b",
+    "test/optimizer/cbo_physical_candidates.cpp": "20d97b52aef908d087ff85caecb1c96e05be9ec81bc9a5f35eadfe9f3282b275",
+    "test/optimizer/cbo/native_ungrouped_distinct.test": "11d51b0345c1bf6c1e520783c1f3a41bc7923c15856ac3edc92a799b430f29b2"
+  },
+  "actual_red": "red_tests_actual:3 failed CHECKs; fixed native execution and full result/root checks passed",
+  "not_red": [
+    "red_tests missing environment variable",
+    "controls_tests empty-table fixture assumed proven zero despite native cost floor1",
+    "validation_initial stopped before any phase because all-cache repeated hashing was unnecessarily broad"
+  ],
+  "initial_green": 6,
+  "final_controls": 12,
+  "cpp_matrix_combinations": 8,
+  "cpp_fixed_executions": 32,
+  "full_cbo": 698,
+  "full_cbo_skipped": 0,
+  "full_cbo_seconds": 184,
+  "configs": [
+    "warnings_as_errors",
+    "verify_serializer",
+    "disable_optimizer"
+  ],
+  "original_distinct": {
+    "passed": 22,
+    "failed": 1,
+    "location": "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:36",
+    "later_statements": "unverified after failing plan assertion"
+  },
+  "original_avg": {
+    "failed": 1,
+    "location": "test/optimizer/avg_rewrite_profitability.test:38",
+    "later_statements": "unverified"
+  },
+  "diagnostic_cases": 4,
+  "diagnostic_fixed_executions": 24,
+  "diagnostic_negative_controls": "root and values both expected failure; no timing",
+  "diagnostic_product": "All4 COMPLETED, 7164\u20137396 optional work (narrow min7336), pruned0, all original; narrow aggregate-only shared candidates cheaper than full-registry product choice. Candidate-space/admission/stage differences still need proof.",
+  "postfix_timing": "not started; draft only, no frozen timing protocol",
+  "source_count": 20528,
+  "runtime_count": 10,
+  "identity_stable": true,
+  "original_work_preserved": true,
+  "memory_scope": "Native distinct tuple/reservation/spill state described; existing scalar-state proxy and variable/unknown confidence retained. Not calibrated total runtime peak or full resource acceptance.",
+  "remaining": [
+    "joint product generation/search discrepancy",
+    "two original plan gates",
+    "complete Task8",
+    "Tasks9\u201310",
+    "full A5/A6 goal"
+  ],
+  "public_successful_queries": 12,
+  "public_expected_execution_errors": 1
+}

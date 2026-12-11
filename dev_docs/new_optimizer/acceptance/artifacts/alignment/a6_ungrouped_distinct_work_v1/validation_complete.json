@@ -1,0 +1,17 @@
+{
+  "identity_stable": true,
+  "source_count": 20528,
+  "runtime_count": 10,
+  "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+  "original_work_preserved": true,
+  "results": {
+    "final_controls": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "full_cbo": 0,
+    "distinct": 1,
+    "profitability": 1
+  },
+  "scope": "CBO ungrouped DISTINCT work/resource description, frozen native recipes/metadata and costing; no native RBO/execution changes. New public SQL/configs + fullCBO cover cross-family selection/lifecycle. Original gates recorded including any retained failure; no repeated445defaultSQL or wholeA6 claim."
+}

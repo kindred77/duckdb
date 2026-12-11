@@ -811,8 +811,9 @@ struct NativePhysicalCandidateProvider::State {
 		       double(sizeof(ht_entry_t));
 	}
 
-	void PrepareHashAggregateMemory(LogicalAggregate &aggregate, const SearchEnvironment &environment,
-	                                NativeCandidateWork &work, CostInput &cost) {
+	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
+	                               NativeCandidateWork &work, CostInput &cost,
+	                               optional_ptr<const NativeStatisticsView> ungrouped_input = nullptr) {
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
 		const auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 		const auto block_size = buffer_manager.GetBlockAllocSize();
@@ -824,13 +825,14 @@ struct NativePhysicalCandidateProvider::State {
 			auto &bound = expr->Cast<BoundAggregateExpression>();
 			bindings.push_back(&bound);
 		}
-		cost.group_state_bytes = 0;
-		cost.fixed_memory_bytes = 0;
-		cost.aggregate_memory_bytes = 0;
+		const auto scalar_state_bytes = ungrouped_input ? cost.group_state_bytes : 0;
+		cost.group_state_bytes = scalar_state_bytes;
+		cost.fixed_memory_bytes = scalar_state_bytes;
+		cost.aggregate_memory_bytes = scalar_state_bytes;
 		cost.can_spill = true;
 		cost.can_spill_while_scanning = true;
 		cost.memory_check_deferred = false;
-		double empty_state_bytes = 0;
+		double empty_state_bytes = scalar_state_bytes;
 		auto describe = [&](const TupleDataLayout &layout, double groups, bool distinct, bool emits_on_empty) {
 			work.Step();
 			const auto width = layout.GetRowWidth();
@@ -896,11 +898,31 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		vector<unique_ptr<Expression>> distinct_expressions;
 		vector<unique_ptr<Expression>> shared_filters;
+		vector<double> distinct_rows;
 		idx_t next_reference = 0;
 		for (auto &expression : aggregate.expressions) {
 			work.Step();
 			auto copy = expression->Copy();
 			auto &aggr = copy->Cast<BoundAggregateExpression>();
+			auto rows = cost.inputs[0].local_rows;
+			if (ungrouped_input && aggr.IsDistinct()) {
+				LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
+				for (auto &child : aggr.GetChildren()) {
+					work.Step();
+					grouping.groups.push_back(child->Copy());
+				}
+				auto groups =
+				    RelationStatisticsHelper::ExtractAggregationStats(grouping, ungrouped_input->relation, context);
+				work.budget.CheckInterrupt();
+				GetVersion();
+				if (groups) {
+					rows = MinValue(rows, groups->GetCardinalityForCost().GetDouble());
+				}
+				// DISTINCT updates the scalar state after reading its deduplicated table.
+				cost.extra_cpu_work =
+				    NativeCandidateAdd(MaxValue(0.0, cost.extra_cpu_work - cost.inputs[0].local_rows), rows);
+			}
+			distinct_rows.push_back(rows);
 			if (aggr.IsDistinct()) {
 				// Native extraction gives each DISTINCT argument its own projected column.
 				for (auto &child : aggr.GetChildrenMutable()) {
@@ -939,9 +961,45 @@ struct NativePhysicalCandidateProvider::State {
 			auto layout = RadixPartitionedHashTable::CreateLayout(std::move(types),
 			                                                      AggregateObject::CreateAggregateObjects(bindings),
 			                                                      TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-			describe(*layout, set.empty() ? 1 : cost.groups, false, set.empty());
+			if (ungrouped_input) {
+				const auto state = AggregateStateSpilling::DescribeStateMemory(*layout);
+				work.budget.CheckInterrupt();
+				cost.can_spill = cost.can_spill && state.kind == AggregateStateMemoryKind::FIXED;
+				cost.can_spill_while_scanning = false;
+			} else {
+				describe(*layout, set.empty() ? 1 : cost.groups, false, set.empty());
+			}
 			if (distinct_info) {
 				DistinctAggregateData data(*distinct_info, set, &aggregate.groups, aggregate.distinct_validity);
+				if (ungrouped_input) {
+					unordered_set<idx_t> priced;
+					for (auto index : distinct_info->indices) {
+						work.Step();
+						auto table = distinct_info->table_map.at(index);
+						if (!priced.insert(table).second) {
+							continue;
+						}
+						auto keys = data.grouped_aggregate_data[table]->groups.size();
+						// Price the native dedup table with the ordinary hash aggregate model.
+						const auto &layout = data.radix_tables[table]->GetLayout();
+						CostInput grouping_cost;
+						grouping_cost.operation = CostOperation::HASH_AGGREGATE;
+						grouping_cost.topology = cost.topology;
+						grouping_cost.inputs = {cost.inputs[0]};
+						grouping_cost.output = {distinct_rows[index], distinct_rows[index],
+						                        double(layout.GetRowWidth()), cost.inputs[0].has_unknown_rows,
+						                        !layout.AllConstant()};
+						grouping_cost.groups = distinct_rows[index];
+						grouping_cost.group_state_bytes = double(layout.GetRowWidth());
+						grouping_cost.extra_cpu_work =
+						    NativeCandidateAdd(0, 2.0 * double(keys) * cost.inputs[0].local_rows);
+						auto estimate = NativeCostModel().GetLowerBound(grouping_cost, CostResources());
+						if (!estimate.feasible) {
+							throw InternalException("Native distinct table is infeasible without resource limits");
+						}
+						cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, estimate.cpu_work);
+					}
+				}
 				for (auto &table : data.radix_tables) {
 					work.Step();
 					if (table) {
@@ -1325,9 +1383,11 @@ struct NativePhysicalCandidateProvider::State {
 			                     : cost.inputs[0].local_rows));
 		}
 		cost.variable_state = true;
+		bool has_distinct = false;
 		for (auto &item : aggregate.expressions) {
 			work.Step();
 			auto &aggregate = item->Cast<BoundAggregateExpression>();
+			has_distinct = has_distinct || aggregate.IsDistinct();
 			if (!aggregate.Function().HasStateSizeCallback()) {
 				return nullptr;
 			}
@@ -1339,7 +1399,10 @@ struct NativePhysicalCandidateProvider::State {
 			work.budget.CheckInterrupt();
 		}
 		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE) {
-			PrepareHashAggregateMemory(aggregate, environment, work, cost);
+			PrepareAggregateHashState(aggregate, environment, work, cost);
+		} else if (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE && has_distinct) {
+			auto input = FunctionInputStatistics(expression, work, selected_input);
+			PrepareAggregateHashState(aggregate, environment, work, cost, input);
 		}
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}

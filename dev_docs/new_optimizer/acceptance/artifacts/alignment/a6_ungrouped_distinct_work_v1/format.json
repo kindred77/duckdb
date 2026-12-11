@@ -1,0 +1,7 @@
+{
+  "official_owned_sources": "PASS scripts/format.py --check --skip-typos --jobs1 explicit3paths",
+  "archived_diagnostic_sources": "PASS clang-format --dry-run --Werror two files",
+  "archive_verifier": "PASS black --check --skip-string-normalization --line-length120",
+  "typos": "not executed (--skip-typos)",
+  "raw_evidence": "byte-exact logs/patch/frozen drivers; artifact-local whitespace attributes only"
+}

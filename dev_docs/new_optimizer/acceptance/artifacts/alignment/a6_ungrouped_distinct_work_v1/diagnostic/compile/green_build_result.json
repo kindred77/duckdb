@@ -1,0 +1,29 @@
+{
+  "command": [
+    "g++",
+    "-std=c++17",
+    "-O2",
+    "-g0",
+    "-MMD",
+    "-MF",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/ungrouped_distinct_work_v1/benchmark/probe.d",
+    "-Isrc/include",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/ungrouped_distinct_work_v1/benchmark/probe.cpp",
+    "-Lbuild/reldebug/src",
+    "-lduckdb",
+    "-Wl,-rpath,/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src",
+    "-o",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/ungrouped_distinct_work_v1/benchmark/probe"
+  ],
+  "before_cpu_c": 56.0,
+  "thermal_abort": false,
+  "returncode": 0,
+  "after_cpu_c": 41.0,
+  "sources_unchanged": true,
+  "library_unchanged": true,
+  "probe_source_unchanged": true,
+  "source_manifest_sha256": "9330b7b24a3b85d9d4252de8cd8c4a6fa51467318e6119bef1c0ead371384e64",
+  "source_count": 20528,
+  "library_sha256": "9ef4ac091a51ee9e44a6b50305e0e2f00611e1ce3c2a5832346b2628d684c78e",
+  "probe_source_sha256": "456c042d160264416d91343172b7e5fe73b1626d771063c29dcb6a4551bbc4ea"
+}
