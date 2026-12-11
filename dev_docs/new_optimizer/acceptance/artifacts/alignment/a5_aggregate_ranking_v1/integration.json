@@ -1,0 +1,22 @@
+{
+  "feature_commit": "c035f8aeb1b",
+  "merge_commit": "71c034f26dd87d76c15fca9e5056c0a346aae7c4",
+  "remote_integrated": "8f63ebf7fc6",
+  "changed_source_paths": [
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp",
+    "extension/rocksdb/include/duckdb/rocksdb/compaction.hpp",
+    "extension/rocksdb/io/base_file.cpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_wal_faults.cpp"
+  ],
+  "only_rocks_source_changed": true,
+  "measured_library_unchanged": true,
+  "original_work_preserved": true,
+  "rocks_cache": [
+    "BUILD_YIHUDB_ROCKS_STORAGE:BOOL=OFF"
+  ],
+  "scope": "No updated runtime validation or Rocks build claimed; frozen measurement retains premerge identity. CBO/native source outside Rocks remains byte-exact."
+}
