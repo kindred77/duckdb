@@ -1,0 +1,109 @@
+RESULT 1 0 0 1 outcome=2 cost=2029.3020140342601 incumbent=2029.3020140342601 work=300000 groups=408 expr=435 contexts=11
+RULE 14 source=4 target=4 insertion=27 all=1
+RULE 15 source=5 target=5 insertion=29 all=1
+RULE 16 source=5 target=5 insertion=32 all=1
+RULE 15 source=6 target=6 insertion=38 all=1
+RULE 16 source=6 target=6 insertion=45 all=1
+RULE 15 source=7 target=7 insertion=53 all=1
+RULE 15 source=7 target=7 insertion=61 all=1
+RULE 15 source=7 target=7 insertion=69 all=1
+RULE 15 source=7 target=7 insertion=78 all=1
+RULE 15 source=7 target=7 insertion=86 all=1
+RULE 15 source=7 target=7 insertion=95 all=1
+RULE 16 source=7 target=7 insertion=103 all=1
+RULE 19 source=49 target=33 insertion=107 all=1
+RULE 19 source=57 target=41 insertion=111 all=1
+RULE 19 source=65 target=49 insertion=115 all=1
+RULE 19 source=73 target=57 insertion=119 all=1
+RULE 19 source=82 target=66 insertion=123 all=1
+RULE 19 source=90 target=74 insertion=127 all=1
+RULE 15 source=103 target=7 insertion=136 all=1
+RULE 19 source=131 target=115 insertion=140 all=1
+RULE 3 source=8 target=8 insertion=144 all=1
+RULE 15 source=8 target=8 insertion=153 all=1
+RULE 15 source=8 target=8 insertion=162 all=1
+RULE 15 source=8 target=8 insertion=171 all=1
+RULE 15 source=8 target=8 insertion=181 all=1
+RULE 15 source=8 target=8 insertion=190 all=1
+RULE 15 source=8 target=8 insertion=200 all=1
+RULE 15 source=8 target=8 insertion=210 all=1
+RULE 16 source=8 target=8 insertion=219 all=1
+RULE 16 source=8 target=8 insertion=227 all=1
+RULE 16 source=8 target=8 insertion=235 all=1
+RULE 16 source=8 target=8 insertion=244 all=1
+RULE 16 source=8 target=8 insertion=252 all=1
+RULE 16 source=8 target=8 insertion=261 all=1
+RULE 16 source=8 target=8 insertion=270 all=1
+RULE 16 source=8 target=8 insertion=282 all=1
+RULE 16 source=8 target=8 insertion=291 all=1
+RULE 16 source=8 target=8 insertion=303 all=1
+RULE 16 source=8 target=8 insertion=312 all=1
+RULE 16 source=8 target=8 insertion=324 all=1
+RULE 16 source=8 target=8 insertion=334 all=1
+RULE 16 source=8 target=8 insertion=347 all=1
+RULE 16 source=8 target=8 insertion=356 all=1
+RULE 16 source=8 target=8 insertion=368 all=1
+RULE 16 source=8 target=8 insertion=378 all=1
+RULE 16 source=8 target=8 insertion=391 all=1
+RULE 16 source=8 target=8 insertion=400 all=1
+RULE 16 source=8 target=8 insertion=410 all=1
+RULE 16 source=8 target=8 insertion=423 all=1
+COST context=0 group=10 stage=1 id=48 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2029.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=47,
+COST context=1 group=9 stage=1 id=47 expression=9 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1794.2114777322324 local_cpu=4 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=46,
+COST context=2 group=8 stage=1 id=46 expression=8 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=1789.2114777322324 local_cpu=194.16315626646502 groups=9.4160949032674282 inrows=10.800000000000001 outrows=9.4160949032674282 children=45,
+COST context=3 group=7 stage=1 id=45 expression=7 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=1574.67138671875 local_cpu=1188 groups=0 inrows=54 outrows=10.800000000000001 children=44,
+COST context=4 group=6 stage=1 id=44 expression=6 type=COMPARISON_JOIN state=2 exec=1 pruned=0 feasible=1 total=331.8671875 local_cpu=55.600000000000001 groups=0 inrows=54 outrows=54 children=43,40,
+COST context=5 group=5 stage=1 id=40 expression=5 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=42.09375 local_cpu=1 groups=0 inrows=1.6000000000000001 outrows=1.6000000000000001 children=39,
+COST context=6 group=4 stage=1 id=39 expression=4 type=FILTER state=2 exec=1 pruned=0 feasible=1 total=40.09375 local_cpu=24 groups=0 inrows=8 outrows=1.6000000000000001 children=38,
+COST context=7 group=3 stage=1 id=38 expression=3 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=8.046875 local_cpu=0 groups=0 inrows=0 outrows=8 children=
+COST context=8 group=2 stage=1 id=43 expression=2 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=123.779296875 local_cpu=0 groups=0 inrows=9 outrows=54 children=41,42,
+COST context=9 group=0 stage=1 id=41 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=9.03515625 local_cpu=0 groups=0 inrows=0 outrows=9 children=
+COST context=10 group=1 stage=1 id=42 expression=1 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=6.064453125 local_cpu=0 groups=0 inrows=0 outrows=6 children=
+╭─ Order By ────────────────────────────────╮
+│ Order By: supplier_cnt, p_brand, p_type,  │
+│           p_size                          │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Projection ────────┴─────────────────────╮
+│ Expressions: p_brand, p_type, p_size,     │
+│              supplier_cnt                 │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Aggregate ─────────┴─────────────────────╮
+│ Groups: p_brand, p_type, p_size           │
+│ Expressions: count(DISTINCT ps_suppkey)   │
+│ ~9 rows                                   │
+╰─────────────────────┬─────────────────────╯
+╭─ Filter ────────────┴─────────────────────╮
+│ Expressions:                              │
+│ p_partkey = ps_partkey,                   │
+│ p_brand != 'Brand#45',                    │
+│ NOT prefix(p_type, 'MEDIUM POLISHED'),    │
+│ p_size IN (49, 14, 23, 45, 19, 3, 36, 9), │
+│ NOT SUBQUERY                              │
+│ ~10 rows                                  │
+╰─────────────────────┬─────────────────────╯
+╭─ Comparison Join ───┴─────────────────────╮
+│ Join Type: MARK                           │
+│ Conditions: ps_suppkey = #[46.0]          │
+│ ~54 rows                                  │
+╰─────────────────────┬─────────────────────╯
+                      ├─────────────────────────────────────────────────────────────────────────╮
+╭─ Cross Product ─────┴─────────────────────╮                               ╭─ Projection ──────┴──────────────────╮
+│ ~54 rows                                  │                               │ Expressions: s_suppkey               │
+╰─────────────────────┬─────────────────────╯                               │ ~1 row                               │
+                      ├─────────────────────────────────────╮               ╰───────────────────┬──────────────────╯
+╭─ Seq Scan ──────────┴─────────────────────╮  ╭─ Seq Scan ─┴────────────╮  ╭─ Filter ──────────┴──────────────────╮
+│ Table: memory.main.partsupp               │  │ Table: memory.main.part │  │ Expressions:                         │
+│ Type: Sequential Scan                     │  │ Type: Sequential Scan   │  │ s_comment ~~ '%Customer%Complaints%' │
+│ ~9 rows                                   │  │ ~6 rows                 │  │ ~1 row                               │
+╰───────────────────────────────────────────╯  ╰─────────────────────────╯  ╰───────────────────┬──────────────────╯
+                                                                            ╭─ Seq Scan ────────┴──────────────────╮
+                                                                            │ Table: memory.main.supplier          │
+                                                                            │ Type: Sequential Scan                │
+                                                                            │ ~8 rows                              │
+                                                                            ╰──────────────────────────────────────╯
+
+PRODUCT outcome=2 cost=2029.3020140342601
+PRODUCT_STAGE id=0 outcome=0 work=2868
+PRODUCT_STAGE id=1 outcome=2 work=297132

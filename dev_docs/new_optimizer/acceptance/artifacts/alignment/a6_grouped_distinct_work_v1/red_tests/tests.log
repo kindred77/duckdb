@@ -1,0 +1,130 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_a6_grouped_distinct]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Grouped DISTINCT costs include its native deduplication work and state
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7586
+    [90m7583[0m          costs[0].group_state_bytes, costs[1].group_state_bytes);
+    [90m7584[0m  CHECK(bool(costs[1].aggregate_memory_bytes));
+    [90m7585[0m  if (rows || unknown) {
+  [31m>[0m [90m7586[0m      CHECK(costs[1].extra_cpu_work > costs[0].extra_cpu_work);
+    [90m7587[0m      CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
+    [90m7588[0m  } else {
+    [90m7589[0m      CHECK(costs[1].extra_cpu_work == 0);
+4.0 > 4.0
+rows := 0
+unknown := true
+limit := 0
+costs[0].extra_cpu_work := 4.0
+costs[1].extra_cpu_work := 4.0
+costs[0].fixed_memory_bytes := 2621440.0
+costs[1].fixed_memory_bytes := 5242880.0
+costs[0].group_state_bytes := 48.0
+costs[1].group_state_bytes := 85.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7586
+    [90m7583[0m          costs[0].group_state_bytes, costs[1].group_state_bytes);
+    [90m7584[0m  CHECK(bool(costs[1].aggregate_memory_bytes));
+    [90m7585[0m  if (rows || unknown) {
+  [31m>[0m [90m7586[0m      CHECK(costs[1].extra_cpu_work > costs[0].extra_cpu_work);
+    [90m7587[0m      CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
+    [90m7588[0m  } else {
+    [90m7589[0m      CHECK(costs[1].extra_cpu_work == 0);
+4.0 > 4.0
+rows := 0
+unknown := true
+limit := 1000000 (0xf4240)
+costs[0].extra_cpu_work := 4.0
+costs[1].extra_cpu_work := 4.0
+costs[0].fixed_memory_bytes := 2621440.0
+costs[1].fixed_memory_bytes := 5242880.0
+costs[0].group_state_bytes := 48.0
+costs[1].group_state_bytes := 85.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7586
+    [90m7583[0m          costs[0].group_state_bytes, costs[1].group_state_bytes);
+    [90m7584[0m  CHECK(bool(costs[1].aggregate_memory_bytes));
+    [90m7585[0m  if (rows || unknown) {
+  [31m>[0m [90m7586[0m      CHECK(costs[1].extra_cpu_work > costs[0].extra_cpu_work);
+    [90m7587[0m      CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
+    [90m7588[0m  } else {
+    [90m7589[0m      CHECK(costs[1].extra_cpu_work == 0);
+400.0 > 400.0
+rows := 100
+unknown := false
+limit := 0
+costs[0].extra_cpu_work := 400.0
+costs[1].extra_cpu_work := 400.0
+costs[0].fixed_memory_bytes := 2621440.0
+costs[1].fixed_memory_bytes := 5242880.0
+costs[0].group_state_bytes := 48.0
+costs[1].group_state_bytes := 85.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7586
+    [90m7583[0m          costs[0].group_state_bytes, costs[1].group_state_bytes);
+    [90m7584[0m  CHECK(bool(costs[1].aggregate_memory_bytes));
+    [90m7585[0m  if (rows || unknown) {
+  [31m>[0m [90m7586[0m      CHECK(costs[1].extra_cpu_work > costs[0].extra_cpu_work);
+    [90m7587[0m      CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
+    [90m7588[0m  } else {
+    [90m7589[0m      CHECK(costs[1].extra_cpu_work == 0);
+400.0 > 400.0
+rows := 100
+unknown := false
+limit := 1000000 (0xf4240)
+costs[0].extra_cpu_work := 400.0
+costs[1].extra_cpu_work := 400.0
+costs[0].fixed_memory_bytes := 2621440.0
+costs[1].fixed_memory_bytes := 5242880.0
+costs[0].group_state_bytes := 48.0
+costs[1].group_state_bytes := 85.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7586
+    [90m7583[0m          costs[0].group_state_bytes, costs[1].group_state_bytes);
+    [90m7584[0m  CHECK(bool(costs[1].aggregate_memory_bytes));
+    [90m7585[0m  if (rows || unknown) {
+  [31m>[0m [90m7586[0m      CHECK(costs[1].extra_cpu_work > costs[0].extra_cpu_work);
+    [90m7587[0m      CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
+    [90m7588[0m  } else {
+    [90m7589[0m      CHECK(costs[1].extra_cpu_work == 0);
+4.0 > 4.0
+rows := 100
+unknown := true
+limit := 0
+costs[0].extra_cpu_work := 4.0
+costs[1].extra_cpu_work := 4.0
+costs[0].fixed_memory_bytes := 2621440.0
+costs[1].fixed_memory_bytes := 5242880.0
+costs[0].group_state_bytes := 48.0
+costs[1].group_state_bytes := 85.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_physical_candidates.cpp:7586
+    [90m7583[0m          costs[0].group_state_bytes, costs[1].group_state_bytes);
+    [90m7584[0m  CHECK(bool(costs[1].aggregate_memory_bytes));
+    [90m7585[0m  if (rows || unknown) {
+  [31m>[0m [90m7586[0m      CHECK(costs[1].extra_cpu_work > costs[0].extra_cpu_work);
+    [90m7587[0m      CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
+    [90m7588[0m  } else {
+    [90m7589[0m      CHECK(costs[1].extra_cpu_work == 0);
+4.0 > 4.0
+rows := 100
+unknown := true
+limit := 1000000 (0xf4240)
+costs[0].extra_cpu_work := 4.0
+costs[1].extra_cpu_work := 4.0
+costs[0].fixed_memory_bytes := 2621440.0
+costs[1].fixed_memory_bytes := 5242880.0
+costs[0].group_state_bytes := 48.0
+costs[1].group_state_bytes := 85.0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 6):
+
+[0/1] (0%): Grouped DISTINCT costs include its native deduplication work and state
+[1/1] (100%): Grouped DISTINCT costs include its native deduplication work and state took 0.701s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Grouped DISTINCT costs include its native deduplication work and state"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Grouped DISTINCT costs include its native deduplication work and state"'

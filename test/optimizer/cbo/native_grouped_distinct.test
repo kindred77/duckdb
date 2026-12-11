@@ -1,0 +1,107 @@
+# name: test/optimizer/cbo/native_grouped_distinct.test
+# description: Grouped DISTINCT preserves mixed aggregates filters grouping sets and prepared recovery
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE grouped_distinct_inputs(g VARCHAR,x INTEGER,keep BOOLEAN)
+
+statement ok
+INSERT INTO grouped_distinct_inputs VALUES
+    ('a',1,true),('a',1,false),('a',2,true),('a',NULL,true),
+    ('b',3,false),('b',NULL,true),('b',2,NULL),(NULL,4,true),(NULL,4,false)
+
+query TIIII
+SELECT g,count(DISTINCT x),sum(DISTINCT x),sum(x),count(x)
+FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
+----
+NULL	1	4	8	2
+a	2	3	4	3
+b	2	5	5	2
+
+query TIII
+SELECT g,count(DISTINCT x) FILTER(WHERE keep),count(DISTINCT x) FILTER(WHERE NOT keep),
+       count(DISTINCT x) FILTER(WHERE keep IS NULL)
+FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
+----
+NULL	1	1	0
+a	2	1	0
+b	0	1	1
+
+query TI
+SELECT g,count(DISTINCT row(g,x)) FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
+----
+NULL	1
+a	3
+b	3
+
+query TIII
+SELECT g,GROUPING(g),count(DISTINCT x),sum(DISTINCT x)
+FROM grouped_distinct_inputs GROUP BY GROUPING SETS ((g),()) ORDER BY GROUPING(g),g NULLS FIRST
+----
+NULL	0	1	4
+a	0	2	3
+b	0	2	5
+NULL	1	4	10
+
+query TT
+SELECT g,list(DISTINCT x ORDER BY x)::VARCHAR
+FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
+----
+NULL	[4]
+a	[1, 2, NULL]
+b	[2, 3, NULL]
+
+query TI
+SELECT g,count(DISTINCT x) FROM grouped_distinct_inputs WHERE false GROUP BY g
+----
+
+statement ok
+PREPARE grouped_distinct_prepared AS
+SELECT g,count(DISTINCT x),sum(DISTINCT x) FROM grouped_distinct_inputs WHERE x>$1
+GROUP BY g ORDER BY g NULLS FIRST
+
+query TII
+EXECUTE grouped_distinct_prepared(2)
+----
+NULL	1	4
+b	1	3
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO grouped_distinct_inputs VALUES('a',5,true)
+
+query TII
+EXECUTE grouped_distinct_prepared(2)
+----
+NULL	1	4
+a	1	5
+b	1	3
+
+statement ok
+ROLLBACK
+
+query TII
+EXECUTE grouped_distinct_prepared(2)
+----
+NULL	1	4
+b	1	3
+
+statement error
+SELECT count(DISTINCT g::INTEGER) FROM grouped_distinct_inputs GROUP BY x
+----
+Conversion Error
+
+query TI
+SELECT g,count(DISTINCT x) FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
+----
+NULL	1
+a	2
+b	2

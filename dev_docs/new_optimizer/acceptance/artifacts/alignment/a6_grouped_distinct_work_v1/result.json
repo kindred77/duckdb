@@ -1,0 +1,53 @@
+{
+  "baseline": "ee3638b12c9c1de063b0620003e4d4e4d8c0fe08",
+  "owned_source_sha256": {
+    "src/optimizer/cbo/physical_candidate.cpp": "9d809b6147add97ac022f95b1634b92c0408b3a4e36b2630756bbd949fdef192",
+    "test/optimizer/cbo_physical_candidates.cpp": "67e3a7e2393907ce8d598e2f2ade6acb5c213ac035cdeb2f6c66fa275657ac76",
+    "test/optimizer/cbo/native_grouped_distinct.test": "b0589eb02376d96fb7bd494b97c3f164960c6e47b2415a5ec8067443f4105dee"
+  },
+  "actual_red": "Six CPU inequality failures; fixed-root execution results, empty handling and memory checks passed",
+  "cpp_combinations": 8,
+  "cpp_fixed_root_executions": 32,
+  "final_controls": 8,
+  "full_cbo": 702,
+  "full_cbo_skipped": 0,
+  "full_cbo_seconds": 172,
+  "public_queries": 10,
+  "public_expected_error": 1,
+  "original_distinct": {
+    "passed": 22,
+    "failed": 1,
+    "location": "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test:431"
+  },
+  "original_avg": {
+    "failed": 1,
+    "location": "test/optimizer/avg_rewrite_profitability.test:38"
+  },
+  "identity": {
+    "identity_stable": true,
+    "source_count": 20529,
+    "runtime_count": 10,
+    "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+    "original_work_preserved": true,
+    "results": {
+      "final_controls": 0,
+      "public": 0,
+      "warnings": 0,
+      "serializer": 0,
+      "disabled": 0,
+      "full_cbo": 0,
+      "distinct": 1,
+      "profitability": 1
+    },
+    "scope": "Grouped DISTINCT native deduplication work: selected grouping-set plus distinct-key statistics, ordinary hash-table CPU once per actual table; ungrouped scalar adjustment retained. Existing grouped main-table/update proxies and memory estimates retained, no calibrated peak claim. Native kernels, coefficients and product budget unchanged. Full A5/A6 remains open."
+  },
+  "scope": "Add ordinary HASH_AGGREGATE CPU for every actual grouped DISTINCT table, per grouping set and selected distinct-key/grouping statistics. Existing grouped main-table/update proxies and hash memory/resource descriptors retained. Native kernel, public ABI, cost coefficients and product budget unchanged.",
+  "remaining": [
+    "Q16 full-rule search progress and plan gate",
+    "AVG profitability",
+    "CTE heldout mode/resource calibration",
+    "full Task8",
+    "Tasks9-10",
+    "whole A5/A6"
+  ]
+}

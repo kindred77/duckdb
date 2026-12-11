@@ -1,0 +1,396 @@
+diff --git a/src/optimizer/cbo/physical_candidate.cpp b/src/optimizer/cbo/physical_candidate.cpp
+index 22f97be27d3..c5bdc247247 100644
+--- a/src/optimizer/cbo/physical_candidate.cpp
++++ b/src/optimizer/cbo/physical_candidate.cpp
+@@ -813,7 +813,8 @@ struct NativePhysicalCandidateProvider::State {
+ 
+ 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
+ 	                               NativeCandidateWork &work, CostInput &cost,
+-	                               optional_ptr<const NativeStatisticsView> ungrouped_input = nullptr) {
++	                               optional_ptr<const NativeStatisticsView> input_statistics = nullptr,
++	                               bool ungrouped = false) {
+ 		auto &buffer_manager = BufferManager::GetBufferManager(context);
+ 		const auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+ 		const auto block_size = buffer_manager.GetBlockAllocSize();
+@@ -825,7 +826,7 @@ struct NativePhysicalCandidateProvider::State {
+ 			auto &bound = expr->Cast<BoundAggregateExpression>();
+ 			bindings.push_back(&bound);
+ 		}
+-		const auto scalar_state_bytes = ungrouped_input ? cost.group_state_bytes : 0;
++		const auto scalar_state_bytes = ungrouped ? cost.group_state_bytes : 0;
+ 		cost.group_state_bytes = scalar_state_bytes;
+ 		cost.fixed_memory_bytes = scalar_state_bytes;
+ 		cost.aggregate_memory_bytes = scalar_state_bytes;
+@@ -898,31 +899,11 @@ struct NativePhysicalCandidateProvider::State {
+ 		}
+ 		vector<unique_ptr<Expression>> distinct_expressions;
+ 		vector<unique_ptr<Expression>> shared_filters;
+-		vector<double> distinct_rows;
+ 		idx_t next_reference = 0;
+ 		for (auto &expression : aggregate.expressions) {
+ 			work.Step();
+ 			auto copy = expression->Copy();
+ 			auto &aggr = copy->Cast<BoundAggregateExpression>();
+-			auto rows = cost.inputs[0].local_rows;
+-			if (ungrouped_input && aggr.IsDistinct()) {
+-				LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
+-				for (auto &child : aggr.GetChildren()) {
+-					work.Step();
+-					grouping.groups.push_back(child->Copy());
+-				}
+-				auto groups =
+-				    RelationStatisticsHelper::ExtractAggregationStats(grouping, ungrouped_input->relation, context);
+-				work.budget.CheckInterrupt();
+-				GetVersion();
+-				if (groups) {
+-					rows = MinValue(rows, groups->GetCardinalityForCost().GetDouble());
+-				}
+-				// DISTINCT updates the scalar state after reading its deduplicated table.
+-				cost.extra_cpu_work =
+-				    NativeCandidateAdd(MaxValue(0.0, cost.extra_cpu_work - cost.inputs[0].local_rows), rows);
+-			}
+-			distinct_rows.push_back(rows);
+ 			if (aggr.IsDistinct()) {
+ 				// Native extraction gives each DISTINCT argument its own projected column.
+ 				for (auto &child : aggr.GetChildrenMutable()) {
+@@ -961,7 +942,7 @@ struct NativePhysicalCandidateProvider::State {
+ 			auto layout = RadixPartitionedHashTable::CreateLayout(std::move(types),
+ 			                                                      AggregateObject::CreateAggregateObjects(bindings),
+ 			                                                      TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+-			if (ungrouped_input) {
++			if (ungrouped) {
+ 				const auto state = AggregateStateSpilling::DescribeStateMemory(*layout);
+ 				work.budget.CheckInterrupt();
+ 				cost.can_spill = cost.can_spill && state.kind == AggregateStateMemoryKind::FIXED;
+@@ -971,34 +952,56 @@ struct NativePhysicalCandidateProvider::State {
+ 			}
+ 			if (distinct_info) {
+ 				DistinctAggregateData data(*distinct_info, set, &aggregate.groups, aggregate.distinct_validity);
+-				if (ungrouped_input) {
+-					unordered_set<idx_t> priced;
+-					for (auto index : distinct_info->indices) {
+-						work.Step();
+-						auto table = distinct_info->table_map.at(index);
+-						if (!priced.insert(table).second) {
+-							continue;
++				unordered_set<idx_t> priced;
++				for (auto index : distinct_info->indices) {
++					work.Step();
++					const auto &bound = aggregate.expressions[index]->Cast<BoundAggregateExpression>();
++					auto rows = cost.inputs[0].local_rows;
++					if (input_statistics) {
++						LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
++						for (auto group : set) {
++							work.Step();
++							grouping.groups.push_back(aggregate.groups[group]->Copy());
++						}
++						for (auto &child : bound.GetChildren()) {
++							work.Step();
++							grouping.groups.push_back(child->Copy());
+ 						}
+-						auto keys = data.grouped_aggregate_data[table]->groups.size();
+-						// Price the native dedup table with the ordinary hash aggregate model.
+-						const auto &layout = data.radix_tables[table]->GetLayout();
+-						CostInput grouping_cost;
+-						grouping_cost.operation = CostOperation::HASH_AGGREGATE;
+-						grouping_cost.topology = cost.topology;
+-						grouping_cost.inputs = {cost.inputs[0]};
+-						grouping_cost.output = {distinct_rows[index], distinct_rows[index],
+-						                        double(layout.GetRowWidth()), cost.inputs[0].has_unknown_rows,
+-						                        !layout.AllConstant()};
+-						grouping_cost.groups = distinct_rows[index];
+-						grouping_cost.group_state_bytes = double(layout.GetRowWidth());
+-						grouping_cost.extra_cpu_work =
+-						    NativeCandidateAdd(0, 2.0 * double(keys) * cost.inputs[0].local_rows);
+-						auto estimate = NativeCostModel().GetLowerBound(grouping_cost, CostResources());
+-						if (!estimate.feasible) {
+-							throw InternalException("Native distinct table is infeasible without resource limits");
++						auto groups = RelationStatisticsHelper::ExtractAggregationStats(
++						    grouping, input_statistics->relation, context);
++						work.budget.CheckInterrupt();
++						GetVersion();
++						if (groups) {
++							rows = MinValue(rows, groups->GetCardinalityForCost().GetDouble());
+ 						}
+-						cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, estimate.cpu_work);
+ 					}
++					if (ungrouped) {
++						// Scalar updates read the deduplicated table, not the original input.
++						cost.extra_cpu_work =
++						    NativeCandidateAdd(MaxValue(0.0, cost.extra_cpu_work - cost.inputs[0].local_rows), rows);
++					}
++					auto table = distinct_info->table_map.at(index);
++					if (!priced.insert(table).second) {
++						continue;
++					}
++					auto keys = data.grouped_aggregate_data[table]->groups.size();
++					// Price the native dedup table with the ordinary hash aggregate model.
++					const auto &layout = data.radix_tables[table]->GetLayout();
++					CostInput grouping_cost;
++					grouping_cost.operation = CostOperation::HASH_AGGREGATE;
++					grouping_cost.topology = cost.topology;
++					grouping_cost.inputs = {cost.inputs[0]};
++					grouping_cost.output = {rows, rows, double(layout.GetRowWidth()), cost.inputs[0].has_unknown_rows,
++					                        !layout.AllConstant()};
++					grouping_cost.groups = rows;
++					grouping_cost.group_state_bytes = double(layout.GetRowWidth());
++					grouping_cost.extra_cpu_work =
++					    NativeCandidateAdd(0, 2.0 * double(keys) * cost.inputs[0].local_rows);
++					auto estimate = NativeCostModel().GetLowerBound(grouping_cost, CostResources());
++					if (!estimate.feasible) {
++						throw InternalException("Native distinct table is infeasible without resource limits");
++					}
++					cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, estimate.cpu_work);
+ 				}
+ 				for (auto &table : data.radix_tables) {
+ 					work.Step();
+@@ -1398,11 +1401,16 @@ struct NativePhysicalCandidateProvider::State {
+ 			}
+ 			work.budget.CheckInterrupt();
+ 		}
+-		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE) {
+-			PrepareAggregateHashState(aggregate, environment, work, cost);
+-		} else if (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE && has_distinct) {
+-			auto input = FunctionInputStatistics(expression, work, selected_input);
+-			PrepareAggregateHashState(aggregate, environment, work, cost, input);
++		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
++		    (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE && has_distinct)) {
++			optional_ptr<const NativeStatisticsView> input;
++			NativeStatisticsView input_statistics;
++			if (has_distinct) {
++				input_statistics = FunctionInputStatistics(expression, work, selected_input);
++				input = input_statistics;
++			}
++			PrepareAggregateHashState(aggregate, environment, work, cost, input,
++			                          implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE);
+ 		}
+ 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
+ 	}
+diff --git a/test/optimizer/cbo_physical_candidates.cpp b/test/optimizer/cbo_physical_candidates.cpp
+index ad6d285d053..03c1ed52ad6 100644
+--- a/test/optimizer/cbo_physical_candidates.cpp
++++ b/test/optimizer/cbo_physical_candidates.cpp
+@@ -7483,3 +7483,110 @@ TEST_CASE("Ungrouped DISTINCT costs include its native deduplication work and st
+ 		CHECK(costs[1].fixed_memory_bytes < 1024);
+ 	}
+ }
++
++TEST_CASE("Grouped DISTINCT costs include its native deduplication work and state", "[cbo][cbo_a6_grouped_distinct]") {
++	const auto rows = GENERATE(idx_t(0), idx_t(100));
++	const auto unknown = GENERATE(false, true);
++	const auto limit = GENERATE(idx_t(0), idx_t(1000000));
++	CAPTURE(rows, unknown, limit);
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(
++	    con.Query("SET threads=1; CREATE TABLE cp_grouped_distinct_work AS "
++	              "SELECT CASE WHEN i%5=0 THEN NULL ELSE (i%7)::INTEGER END x, 'g' || (i%4)::VARCHAR AS g FROM range(" +
++	              to_string(rows) + ") t(i)"));
++	vector<CostInput> costs;
++	for (auto distinct : {false, true}) {
++		string sql = distinct ? "SELECT g,count(DISTINCT x) FROM cp_grouped_distinct_work"
++		                      : "SELECT g,count(x) FROM cp_grouped_distinct_work";
++		if (!rows && !unknown) {
++			sql += " WHERE false";
++		}
++		sql += " GROUP BY g";
++		auto native = con.Query(sql);
++		REQUIRE_NO_FAIL(*native);
++		CHECK(native->Collection().Count() == (rows ? 4 : 0));
++		auto prepared = con.Prepare(sql);
++		REQUIRE_FALSE(prepared->HasError());
++		con.BeginTransaction();
++		{
++			Parser parser(*con.context);
++			parser.ParseQuery(sql);
++			Planner planner(*con.context);
++			planner.CreatePlan(std::move(parser.statements[0]));
++			while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
++				REQUIRE(planner.plan->children.size() == 1);
++				auto child = std::move(planner.plan->children[0]);
++				planner.plan = std::move(child);
++			}
++			if (unknown) {
++				NativeInputAlternatives::UseUnknownSourceStatistics(*planner.plan);
++			}
++			Memo memo;
++			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++			SearchBudget budget(*con.context, limit);
++			NativeStatisticsProvider statistics(*con.context, memo, budget);
++			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
++			RequiredProperties required;
++			required.columns = provider.GetOutputColumns(root, budget);
++			SearchEngine engine(memo, statistics, budget, provider);
++			auto result = engine.Optimize(root, required);
++			REQUIRE(result.best);
++			if (limit) {
++				REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++			}
++			CHECK(provider.GetRecipe(result.best->implementation).implementation ==
++			      NativePhysicalImplementation::HASH_AGGREGATE);
++			CHECK(result.best->input.inputs[0].has_unknown_rows == unknown);
++			if (!unknown) {
++				CHECK(result.best->input.inputs[0].local_rows == rows);
++			}
++			if (unknown) {
++				CHECK(result.best->cost.memory_is_estimate);
++			}
++			costs.push_back(result.best->input);
++			auto fixed = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
++			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
++			owner.physical_plan =
++			    NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
++			owner.properties.always_require_rebind = false;
++		}
++		con.Commit();
++		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
++		optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
++		idx_t calls = 0;
++		auto &config = ClientConfig::GetConfig(*con.context);
++		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
++			REQUIRE(&data.physical_plan->Root() == physical_root.get());
++			calls++;
++			return PhysicalResultCollector::GetResultCollector(context, data);
++		};
++		for (idx_t repeat = 0; repeat < 2; repeat++) {
++			auto actual = prepared->Execute();
++			REQUIRE_NO_FAIL(*actual);
++			REQUIRE(actual->Collection().Count() == (rows ? 4 : 0));
++			CHECK(actual->GetTypes() == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::BIGINT});
++			std::map<string, int64_t> values;
++			for (idx_t i = 0; i < actual->Collection().Count(); i++) {
++				auto group = actual->Collection().GetValue(0, i).GetValue<string>();
++				REQUIRE(values.emplace(group, actual->Collection().GetValue(1, i).GetValue<int64_t>()).second);
++			}
++			for (idx_t i = 0; i < (rows ? 4 : 0); i++) {
++				CHECK(values.at("g" + to_string(i)) == (distinct ? 7 : 20));
++			}
++		}
++		config.get_result_collector = nullptr;
++		CHECK(calls == 2);
++	}
++	REQUIRE(costs.size() == 2);
++	CAPTURE(costs[0].extra_cpu_work, costs[1].extra_cpu_work, costs[0].fixed_memory_bytes, costs[1].fixed_memory_bytes,
++	        costs[0].group_state_bytes, costs[1].group_state_bytes);
++	CHECK(bool(costs[1].aggregate_memory_bytes));
++	if (rows || unknown) {
++		CHECK(costs[1].extra_cpu_work > costs[0].extra_cpu_work);
++		CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
++	} else {
++		CHECK(costs[1].extra_cpu_work == 0);
++		CHECK(costs[1].fixed_memory_bytes < 1024);
++	}
++}
+diff --git a/test/optimizer/cbo/native_grouped_distinct.test b/test/optimizer/cbo/native_grouped_distinct.test
+new file mode 100644
+index 00000000000..cc3635c86c5
+--- /dev/null
++++ b/test/optimizer/cbo/native_grouped_distinct.test
+@@ -0,0 +1,107 @@
++# name: test/optimizer/cbo/native_grouped_distinct.test
++# description: Grouped DISTINCT preserves mixed aggregates filters grouping sets and prepared recovery
++# group: [cbo]
++
++statement ok
++SET threads=1
++
++statement ok
++SET debug_enable_cbo=true
++
++statement ok
++CREATE TABLE grouped_distinct_inputs(g VARCHAR,x INTEGER,keep BOOLEAN)
++
++statement ok
++INSERT INTO grouped_distinct_inputs VALUES
++    ('a',1,true),('a',1,false),('a',2,true),('a',NULL,true),
++    ('b',3,false),('b',NULL,true),('b',2,NULL),(NULL,4,true),(NULL,4,false)
++
++query TIIII
++SELECT g,count(DISTINCT x),sum(DISTINCT x),sum(x),count(x)
++FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
++----
++NULL	1	4	8	2
++a	2	3	4	3
++b	2	5	5	2
++
++query TIII
++SELECT g,count(DISTINCT x) FILTER(WHERE keep),count(DISTINCT x) FILTER(WHERE NOT keep),
++       count(DISTINCT x) FILTER(WHERE keep IS NULL)
++FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
++----
++NULL	1	1	0
++a	2	1	0
++b	0	1	1
++
++query TI
++SELECT g,count(DISTINCT row(g,x)) FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
++----
++NULL	1
++a	3
++b	3
++
++query TIII
++SELECT g,GROUPING(g),count(DISTINCT x),sum(DISTINCT x)
++FROM grouped_distinct_inputs GROUP BY GROUPING SETS ((g),()) ORDER BY GROUPING(g),g NULLS FIRST
++----
++NULL	0	1	4
++a	0	2	3
++b	0	2	5
++NULL	1	4	10
++
++query TT
++SELECT g,list(DISTINCT x ORDER BY x)::VARCHAR
++FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
++----
++NULL	[4]
++a	[1, 2, NULL]
++b	[2, 3, NULL]
++
++query TI
++SELECT g,count(DISTINCT x) FROM grouped_distinct_inputs WHERE false GROUP BY g
++----
++
++statement ok
++PREPARE grouped_distinct_prepared AS
++SELECT g,count(DISTINCT x),sum(DISTINCT x) FROM grouped_distinct_inputs WHERE x>$1
++GROUP BY g ORDER BY g NULLS FIRST
++
++query TII
++EXECUTE grouped_distinct_prepared(2)
++----
++NULL	1	4
++b	1	3
++
++statement ok
++BEGIN TRANSACTION
++
++statement ok
++INSERT INTO grouped_distinct_inputs VALUES('a',5,true)
++
++query TII
++EXECUTE grouped_distinct_prepared(2)
++----
++NULL	1	4
++a	1	5
++b	1	3
++
++statement ok
++ROLLBACK
++
++query TII
++EXECUTE grouped_distinct_prepared(2)
++----
++NULL	1	4
++b	1	3
++
++statement error
++SELECT count(DISTINCT g::INTEGER) FROM grouped_distinct_inputs GROUP BY x
++----
++Conversion Error
++
++query TI
++SELECT g,count(DISTINCT x) FROM grouped_distinct_inputs GROUP BY g ORDER BY g NULLS FIRST
++----
++NULL	1
++a	2
++b	2

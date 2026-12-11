@@ -1,0 +1,14 @@
+In file included from /usr/include/c++/13/memory:78,
+                 from src/include/duckdb/common/constants.hpp:11,
+                 from src/include/duckdb/common/common.hpp:11,
+                 from src/include/duckdb/common/serializer/write_stream.hpp:11,
+                 from src/include/duckdb/common/serializer/buffered_file_writer.hpp:11,
+                 from src/include/duckdb/main/connection.hpp:14,
+                 from src/include/duckdb.hpp:11,
+                 from .superpowers/sdd/gporca_alignment_a5_a6_plan/grouped_distinct_work_v1/probe.cpp:1:
+/usr/include/c++/13/bits/unique_ptr.h: In instantiation of ‘void std::default_delete<_Tp>::operator()(_Tp*) const [with _Tp = duckdb::PhysicalPlan]’:
+/usr/include/c++/13/bits/unique_ptr.h:404:17:   required from ‘std::unique_ptr<_Tp, _Dp>::~unique_ptr() [with _Tp = duckdb::PhysicalPlan; _Dp = std::default_delete<duckdb::PhysicalPlan>]’
+src/include/duckdb/common/unique_ptr.hpp:14:7:   required from here
+/usr/include/c++/13/bits/unique_ptr.h:97:23: error: invalid application of ‘sizeof’ to incomplete type ‘duckdb::PhysicalPlan’
+   97 |         static_assert(sizeof(_Tp)>0,
+      |                       ^~~~~~~~~~~

@@ -1,0 +1,4 @@
+.superpowers/sdd/gporca_alignment_a5_a6_plan/grouped_distinct_work_v1/probe.cpp:2:10: fatal error: duckdb/execution/physical_plan.hpp: No such file or directory
+    2 | #include "duckdb/execution/physical_plan.hpp"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.

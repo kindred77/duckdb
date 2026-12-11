@@ -1,0 +1,18 @@
+{
+  "identity_stable": true,
+  "source_count": 20529,
+  "runtime_count": 10,
+  "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+  "original_work_preserved": true,
+  "results": {
+    "final_controls": 0,
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "full_cbo": 0,
+    "distinct": 1,
+    "profitability": 1
+  },
+  "scope": "Grouped DISTINCT native deduplication work: selected grouping-set plus distinct-key statistics, ordinary hash-table CPU once per actual table; ungrouped scalar adjustment retained. Existing grouped main-table/update proxies and memory estimates retained, no calibrated peak claim. Native kernels, coefficients and product budget unchanged. Full A5/A6 remains open."
+}

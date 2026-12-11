@@ -1,0 +1,28 @@
+{
+  "aggregate": [
+    "RESULT 0 1 0 0 outcome=0 cost=2029.3020140342601 incumbent=2029.3020140342601 work=7428 groups=15 expr=43 contexts=19",
+    "COST context=0 group=10 stage=0 id=10 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2029.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=9,",
+    "COST context=0 group=10 stage=0 id=38 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2029.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=9,",
+    "COST context=0 group=10 stage=0 id=39 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2031.5998269114361 local_cpu=36.94674751778215 groups=0 inrows=9.2366868794455375 outrows=9.2366868794455375 children=37,",
+    "PRODUCT outcome=2 cost=2029.3020140342601",
+    "PRODUCT_STAGE id=0 outcome=0 work=2868",
+    "PRODUCT_STAGE id=1 outcome=2 work=297132"
+  ],
+  "eager_limited": [
+    "eager exploration did not complete"
+  ],
+  "full": [
+    "RESULT 1 0 1 1 outcome=2 cost=2029.3020140342601 incumbent=2029.3020140342601 work=300000 groups=408 expr=435 contexts=11",
+    "COST context=0 group=10 stage=1 id=48 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2029.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=47,",
+    "PRODUCT outcome=2 cost=2029.3020140342601",
+    "PRODUCT_STAGE id=0 outcome=0 work=2868",
+    "PRODUCT_STAGE id=1 outcome=2 work=297132"
+  ],
+  "full_unpruned": [
+    "RESULT 1 0 0 1 outcome=2 cost=2029.3020140342601 incumbent=2029.3020140342601 work=300000 groups=408 expr=435 contexts=11",
+    "COST context=0 group=10 stage=1 id=48 expression=10 type=ORDER_BY state=2 exec=1 pruned=0 feasible=1 total=2029.3020140342601 local_cpu=37.664379613069713 groups=0 inrows=9.4160949032674282 outrows=9.4160949032674282 children=47,",
+    "PRODUCT outcome=2 cost=2029.3020140342601",
+    "PRODUCT_STAGE id=0 outcome=0 work=2868",
+    "PRODUCT_STAGE id=1 outcome=2 work=297132"
+  ]
+}
