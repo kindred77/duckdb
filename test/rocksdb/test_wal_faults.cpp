@@ -2779,3 +2779,141 @@ TEST_CASE("Base creation process checkpoints preserve registration ownership and
 		REQUIRE_FALSE(domain.NeedsRecovery());
 	}
 }
+
+TEST_CASE("Cancelled Base payload retains original ownership and pending charges until the last snapshot closes",
+          "[rocks_base_payload_cancel][rocks_wal_fault][rocks_reclamation]") {
+	const auto after_payload = GENERATE(false, true);
+	const auto refuse_cleanup = GENERATE(false, true);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	const auto root =
+	    TestCreatePath("base-payload-cancel-" + std::to_string(after_payload) + "-" + std::to_string(refuse_cleanup));
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	auto domain = make_uniq<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto initial = SeedWalProcess(*domain, manager, "flush");
+	auto old = domain->CaptureSnapshot();
+	auto candidate = domain->Begin();
+	candidate->BeginStatement();
+	const auto creator = candidate->TransactionId();
+	const auto attempts = domain->Metrics().write_attempts;
+	const auto baseline = manager.GetUsedMemory();
+	std::stop_source stop;
+	CompactionOptions limits;
+	limits.stop_token = stop.get_token();
+	fault->mode =
+	    after_payload ? FaultMode::PAUSE_AFTER_BASE_PAYLOAD_WRITE : FaultMode::PAUSE_BEFORE_BASE_PAYLOAD_WRITE;
+	local.armed = true;
+	std::exception_ptr error;
+	std::thread writer([&] {
+		try {
+			candidate->StageBaseFlush(initial.table, 1, RowGroupId(1), limits);
+		} catch (...) {
+			error = std::current_exception();
+		}
+	});
+	struct Join {
+		std::thread &thread;
+		std::shared_ptr<WalFault> fault;
+		std::stop_source &stop;
+		~Join() {
+			stop.request_stop();
+			fault->mode = FaultMode::NONE;
+			fault->Release();
+			if (thread.joinable()) {
+				thread.join();
+			}
+		}
+	} join {writer, fault, stop};
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		REQUIRE(fault->pause_changed.wait_for(guard, std::chrono::seconds(3), [&] { return fault->paused; }));
+	}
+	const auto object = local.output_object.load();
+	const auto path = plain.JoinPath(root, BaseObjectLocator(object));
+	local.target_object = object;
+	local.refuse_private_cleanup = refuse_cleanup;
+	REQUIRE(object != 0);
+	REQUIRE(local.header_syncs.load() == 1);
+	REQUIRE(local.payload_writes.load() == (after_payload ? 1 : 0));
+	REQUIRE(local.file_syncs.load() == 0);
+	REQUIRE(domain->Metrics().write_attempts == attempts + 1);
+	REQUIRE(domain->IsFilePinned(object));
+	REQUIRE(domain->ResolveCommit(creator).state == CommitState::UNKNOWN);
+	REQUIRE(domain->Reclaim(1) == 0);
+	REQUIRE(manager.GetUsedMemory() > baseline);
+	REQUIRE(native->pending_node_bytes() == initial.pending_before);
+	REQUIRE(stop.request_stop());
+	fault->mode = FaultMode::NONE;
+	fault->Release();
+	writer.join();
+	REQUIRE(error);
+	REQUIRE_THROWS_MATCHES(std::rethrow_exception(error), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+	REQUIRE(local.private_cleanup_refusals.load() == (refuse_cleanup ? 1 : 0));
+	REQUIRE(plain.FileExists(path) == refuse_cleanup);
+	REQUIRE_FALSE(domain->IsFilePinned(object));
+	REQUIRE(domain->Metrics().write_attempts == attempts + 1);
+	REQUIRE_FALSE(domain->NeedsRecovery());
+	candidate->Rollback();
+	candidate.reset();
+	REQUIRE(domain->ResolveCommit(creator).state == CommitState::UNKNOWN);
+	REQUIRE(domain->Reclaim(1) == 0);
+	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	REQUIRE(local.file_syncs.load() == 0);
+	REQUIRE(old->GetPendingBaseBytes() == initial.pending_before);
+	REQUIRE(old->BaseFiles(initial.table, 1, 1).empty());
+	REQUIRE(old->CatalogRecord(initial.record) == std::optional<string>("baseline"));
+	REQUIRE(WalProcessValue(*old, initial.table, 1) == 100);
+	REQUIRE(WalProcessValue(*old, initial.table, 3) == 30);
+	REQUIRE_FALSE(old->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(2))));
+	domain.reset();
+	REQUIRE(native->pending_node_bytes() == initial.pending_before);
+	REQUIRE(WalProcessValue(*old, initial.table, 1) == 100);
+	old.reset();
+	REQUIRE(native->pending_node_bytes() == 0);
+	{
+		using namespace domain_detail;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, backend);
+		const auto bytes = core->Get({}, UnpublishedBaseKey(1, object));
+		REQUIRE(bytes.has_value());
+		const auto owned = DecodeUnpublishedBase(*bytes);
+		REQUIRE(owned.reference.object_id == object);
+		REQUIRE(owned.reference.table_id == initial.table);
+		REQUIRE(owned.tablet == 1);
+		REQUIRE(owned.transaction == creator);
+		REQUIRE_FALSE(owned.discarded);
+	}
+	StorageDomain reopened(fs, manager, root, 1, options, backend);
+	REQUIRE(reopened.ResolveCommit(creator).state == CommitState::REJECTED);
+	REQUIRE(reopened.Reclaim(1) == 1);
+	REQUIRE(reopened.Reclaim(1) == 0);
+	REQUIRE_FALSE(plain.FileExists(path));
+	REQUIRE(reopened.CaptureSnapshot()->GetPendingBaseBytes() == initial.pending_before);
+	auto retry = reopened.Begin();
+	retry->BeginStatement();
+	retry->StageBaseFlush(initial.table, 1, RowGroupId(1));
+	retry->FinishStatement();
+	REQUIRE(Commit(*retry).state == CommitState::COMMITTED);
+	const auto current = reopened.CaptureSnapshot();
+	REQUIRE(current->GetPendingBaseBytes() == initial.pending_before - initial.pending_group);
+	REQUIRE(current->BaseFiles(initial.table, 1, 1).size() == 1);
+	REQUIRE(current->CatalogRecord(initial.record) == std::optional<string>("baseline"));
+	for (int64_t key : {1, 3}) {
+		const auto row = current->Lookup(initial.table, 1, EncodePrimaryKey(key))->location;
+		REQUIRE(row.row_group_id == (key == 1 ? 1 : 2));
+		REQUIRE(row.ordinal == 0);
+		REQUIRE(WalProcessValue(*current, initial.table, key) == (key == 1 ? 100 : 30));
+	}
+	REQUIRE_FALSE(current->Lookup(initial.table, 1, EncodePrimaryKey(int64_t(2))));
+	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
