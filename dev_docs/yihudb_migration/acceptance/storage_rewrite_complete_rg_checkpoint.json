@@ -1,0 +1,236 @@
+{
+  "date": "2026-12-11",
+  "status": "T5 complete new-RG rewrite files verified; multi-RG file packing, large-file budgets, hard admission and overall P0/P1 remain incomplete",
+  "freeze": {
+    "head": "5761bfbb60ea24c2710697d4faf5e972821a0250",
+    "files": {
+      "extension/rocksdb/storage/storage_data.cpp": "e9d8f48d0fde84cadd6a63a77ef3668051ac5f4688ebbd81f061be92d00c671d",
+      "test/rocksdb/test_delta_transaction.cpp": "5aa4969e2bc94138da2d8d2b0ba8e79774fba0cd22a94bfbcd6e7ba8e2227a3c",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "1dcd45f32affde3ee6a75f7716b0ae98c338b7e23f854b1a0a730b0efd8753f2",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "896132fe849332e64b9ae14542c1fc49265a3819e83e3a10b4805f90e15a0ab9",
+      "build/yihudb-migration-release/duckdb.exe": "887f3fcd9a2efdac7057d7d66a6dc67e672d89bcc978bf81bd5a83f90b57abd9",
+      "build/yihudb-migration-release/src/duckdb.dll": "01c5ae756e59871de48d4522ca8142d7d0fba1affc6a9ba5b6fa69dfdde5a664"
+    }
+  },
+  "freeze_verified_after_tests": true,
+  "builds": {
+    "rewrite_complete_rg_red_build_02": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 27.554294700035825
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    },
+    "rewrite_complete_rg_final_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 30.386392100015655
+      },
+      "log_sha256": "30d6ec29bdad59d2eb639a6f1c8195fef7a1a33b94cfc365d9b3417ac3db8a62"
+    },
+    "rewrite_complete_rg_fixture_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 27.31870390009135
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    }
+  },
+  "tests": {
+    "rewrite_complete_rg_red_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:Original row rewrite removes holes across bounded read batches"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "816b6bd5a82d7974314c657a1a22bd18e0aff54abbd4c0a6864a6e55cdbaed17",
+      "tail": "config: patterns=['cpp:yihudb_rocks_tests:Original row rewrite removes holes across bounded read batches'], workers=1, retry=0, max_retries=4, batch_size=1, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 0s\nran tests: 1 passed, 0 skipped in 0s\n"
+    },
+    "rewrite_complete_rg_red_02": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:Original row rewrite removes holes across bounded read batches"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "9d71657b911057ea5899c1ccab7120f357109338de3fbd16f3c60803b06f7558",
+      "tail": "rojects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe --test-extension D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:Original row rewrite removes holes across bounded read batches\\\"\"\n"
+    },
+    "rewrite_complete_rg_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_original_maintenance]",
+          "[rocks_original_maintenance_large]",
+          "[rocks_compaction]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "81a42443e36e0335d31009aa1366bdf9da33a5353d73cfb2075a2c0824b1746f",
+      "tail": "gration-release\\duckdb.exe --test-extension D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:Streaming rewrite keeps a large original page atomic under cumulative workspace and cancellation\\\"\"\n"
+    },
+    "rewrite_complete_rg_controls_02": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rewrite_complete_rg]",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_original_maintenance]",
+          "[rocks_original_maintenance_large]",
+          "[rocks_compaction]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "14667a3d8cbb0dd95ec3d9127f1e9053f40fcf5168bb7fc525d8a64cdf341e38",
+      "tail": "cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe --test-extension D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:Streaming rewrite closes only complete new RGs and cleans failed files\\\"\"\n"
+    },
+    "rewrite_complete_rg_controls_03": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rewrite_complete_rg]",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_original_maintenance]",
+          "[rocks_original_maintenance_large]",
+          "[rocks_compaction]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "1d5eac830d5dfc14f20535e0740c61e1a5842196372577129f129dc9e2b559e7",
+      "tail": "cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe --test-extension D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:Streaming rewrite closes only complete new RGs and cleans failed files\\\"\"\n"
+    },
+    "rewrite_complete_rg_controls_04": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rewrite_complete_rg]",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_original_maintenance]",
+          "[rocks_original_maintenance_large]",
+          "[rocks_compaction]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "3f47710c61d7e2320eebb1a8333fd9e1b16820dd366af410c2261c52069babc0",
+      "tail": "config: patterns=['[rocks_rewrite_complete_rg]', '[rocks_maintenance_page_workspace]', '[rocks_maintenance_page_stream]', '[rocks_original_maintenance]', '[rocks_original_maintenance_large]', '[rocks_compaction]'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 4s\nran tests: 15 passed, 0 skipped in 4s\n"
+    },
+    "rewrite_complete_rg_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_rewrite_complete_rg]",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_original_maintenance]",
+          "[rocks_original_maintenance_large]",
+          "[rocks_compaction]",
+          "[rocks_maintenance_abort]",
+          "[rocks_column_base]",
+          "[rocks_base_policy]",
+          "[rocks_base_reference_records]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_reclamation]",
+          "[rocks_reclamation_tablet_proof]",
+          "[rocks_drop_reclamation]",
+          "[rocks_pending_bytes_rewrite]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_wal_fault]",
+          "[rocks_synopsis_maintenance]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "0b840e2be22d6c1135f28563855d014c9500dcb41821aaf7d28709ac9e89bd67",
+      "tail": "ks_column_base]', '[rocks_base_policy]', '[rocks_base_reference_records]', '[rocks_shared_base_retirement]', '[rocks_reclamation]', '[rocks_reclamation_tablet_proof]', '[rocks_drop_reclamation]', '[rocks_pending_bytes_rewrite]', '[rocks_transaction]', '[rocks_snapshot]', '[rocks_wal_fault]', '[rocks_synopsis_maintenance]', 'test/sql/rocksdb/*'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 15s\nran tests: 76 passed, 0 skipped in 15s\n"
+    }
+  },
+  "review": {
+    "production": "Original StageGroupData shares one bounded BaseSegmentWriter across physical rewrite batches; finish at new RG boundary or task end; existing partial-RG compaction writer branch removed",
+    "identity": "Original new-RG selection, PK remapping, bitmap/Delta absorption, synopsis and atomic retirement preserved",
+    "file_limit": "A complete new RG exceeding the existing file/private/task budget fails the whole task; it is never split across files",
+    "resources": "No input/workspace/private/file budgets enlarged; original bounded physical reads and host writer accounting retained",
+    "failure": "Active unfinished writer cleans its private file on exception; completed private outputs retain original owner/rollback rules",
+    "test_corrections": "The first file assertion alone passed because max_read_rows does not set rewrite batch size; explicit rewrite_batch_rows=2 yielded actual 3 != 1 RED. Earlier late-failure artifact expectation replaced with multiple-batch PK progress and immediate cleanup. New SECTION paths made distinct to prevent previous SECTION output contaminating file count. Invalid L1-only small policy corrected with consistent L0/L1 limits. Tag wildcards were not treated as covering all maintenance tags; final run uses exact tags.",
+    "remaining": "One complete new RG per output file in this slice; final multiple-RG file packing and larger defaults are still required; original column-fold behavior unchanged",
+    "scope": "76 affected/adjacent native Windows storage tests including Rocks SQL; no repeated full storage/CBO/performance/Linux/sanitizer"
+  }
+}

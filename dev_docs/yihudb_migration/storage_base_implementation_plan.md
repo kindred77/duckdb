@@ -6,6 +6,10 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T5完整新RG文件切片通过：原row rewrite的物理批改为向同一BaseSegmentWriter连续Append，仅在新RG边界或任务结束Finish，删除旧compaction每批生成部分RG文件分支；原有界读取、bitmap/Delta吸收、原新RG选择/ordinal/PK重定位、synopsis、原子发布/退役和列折叠语义不变。完整新RG超过原文件/私有/任务上限则整任务失败，不能拆到另一个文件，也未扩大任何预算。真实RED为rewrite_batch_rows=2时5行新RG生成3文件而非1；现单RG跨批、多个新RG分别完整封口、硬上限拒绝、旧快照/重开及26/32MiB累计晚失败/取消均通过。未封口writer异常立即清理，晚失败控制验证已处理多个批次的PK字节且0残留，覆盖此前历史“生成私有文件后再rollback清理”的具体形态。实际扩展/测试依赖闭包构建完成，冻结源码/产物前后一致，相邻76项通过、0跳过、15秒，含事务/WAL/共享引用/回收/SQL，见[证据](acceptance/storage_rewrite_complete_rg_checkpoint.json)。本切片每个完整新RG一个文件仍是中间态，多RG共文件/1GiB输出预算适配及新RG默认尚未完成；T4/T7硬背压/恢复等与T6—T9继续，整体P0/P1未完成。
+
+- T5完整RG输出前置切片启动：检查硬背压入口时确认Commit已持有私有输出及事务预算，不能在那里无条件等待；等待仍须接原写入准入并给维护保留空间，当前不伪称完成。原row rewrite每个物理batch均Finish文件，违反已确认RG不可跨文件；先复用同一BaseSegmentWriter逐批Append，完整新RG才Finish，保持原物理读取批、bitmap吸收、PK及目录原子发布和原预算。多RG文件打包及1GiB文件与私有预算冲突仍需后续整体适配，不扩大预算。先原跨批删除/重写例断言新RG只有一个文件的真实RED，随后覆盖原维护宽表/累计晚失败/取消、PK/bitmap/旧快照/GC/SQL相邻；本切片不预定全存储重复。
+
 - 2026-12-11 T4/T7待落地计量与软水位切片通过：catalog/table/tablet原页字节计量与来源发布/退役/DROP同一原子批，catalog总数在原提交门内取最新值盖章，避免不同表并发prepare覆盖；原tablet/RG/ordinal/PK/Delta/bitmap及预算不改。内部catalog21，旧20开库前拒绝保留；缺失/截断/越界计量拒绝，私有快照不可读。原后台worker消费tablet512MiB/node4GiB软阈值，可提前封口年轻active RG；节点观察含只读库，只读无维护写入且仅首次可写注册启动线程。跨tablet/独立表同快照prepare、flush/行重写退役/DROP、旧快照/重开、陈旧prepare和UNKNOWN均覆盖。真实运行RED保留；相邻29项通过、0跳过，实际host/扩展/program闭包构建成功，冻结前后源码与产物一致，全存储311项通过、0跳过、87秒，见[证据](acceptance/storage_pending_pressure_checkpoint.json)。硬等待/恢复水位、内存/磁盘/文件数与SQL动态配置仍未完成；T5多RG输出聚合/文件预算和新RG默认、T6—T9及整体P0/P1继续。此记录覆盖历史只读不注册描述：现在只注册观察，绝不执行只读写入。
 
 - 本轮计量/软触发当前控制8项通过：跨tablet、不同表同快照prepare后顺序提交不丢catalog总数；flush/drop/行重写退役、旧快照/重开、缺失/截断/越界计量、陈旧prepare拒绝和两类UNKNOWN均覆盖。初始DDL计量初始化插在Table字段AddStamp前，实际运行暴露Publication stamp out of bounds，已保持原Table字段盖章紧邻Table Put后修复；不当作原生产RED。软触发真实运行RED为年轻146字节活动RG在旧worker中8秒仍未落地；现table/node已接入原writer，节点汇总包含只读观察，但只读不执行维护任务，仅首次可写注册启动唤醒线程。只读尾部不造成轮询空转；注销沿原stop/实际任务等待。硬等待/恢复水位、内存/磁盘/文件数及SQL动态配置仍未完成，不据此关闭T7。
@@ -294,6 +298,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
 
 ### T5/T6：两种 compaction
+
+- [x] 行重写跨物理批连续写出完整新RG，原每批部分RG文件分支删除；硬上限/失败清理/重开和相邻76项通过，见[证据](acceptance/storage_rewrite_complete_rg_checkpoint.json)。多个完整RG共文件及大文件预算仍未完成。
 
 - [x] 修正原维护整RG预估，按投影/原页及相交Delta准入，临时与累计PK状态共享原额度，行重写有界推进；宽表、单大原页、累计晚失败/取消和全存储305项通过，见[证据](acceptance/storage_maintenance_page_workspace_checkpoint.json)。以下多RG输出聚合、完整文件/目录预算与新默认仍未完成。
 

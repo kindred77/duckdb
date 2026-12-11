@@ -2362,7 +2362,8 @@ TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative
 		maintenance->BeginStatement();
 		if (mode == 1 || mode == 3) {
 			REQUIRE_THROWS(maintenance->StageCompaction(table, 1, 1, limits));
-			REQUIRE(file_count() > 0);
+			REQUIRE(maintenance->WriteMetrics().primary_key_encoded_bytes > 257 * 8);
+			REQUIRE(file_count() == 0);
 			REQUIRE_THROWS(maintenance->FinishStatement());
 			maintenance->Rollback();
 		} else {
@@ -4747,13 +4748,16 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 	REQUIRE(Commit(*deleting).state == CommitState::COMMITTED);
 	auto maintenance = domain.Begin();
 	maintenance->BeginStatement();
-	maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+	CompactionOptions rewrite {CompactionMode::kRewriteRows};
+	rewrite.rewrite_batch_rows = 2;
+	maintenance->StageCompaction(table, 1, 1, rewrite);
 	maintenance->FinishStatement();
 	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
 	auto current = domain.CaptureSnapshot();
 	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
 	const auto location = current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
 	REQUIRE(location.row_group_id != 1);
+	REQUIRE(current->BaseFiles(table, 1, location.row_group_id).size() == 1);
 	const std::array<int64_t, 5> expected {1, 3, 4, 5, 6};
 	for (idx_t first = 0; first < expected.size(); first += 2) {
 		const auto count = MinValue<idx_t>(2, expected.size() - first);
@@ -4766,6 +4770,89 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 		}
 		REQUIRE(result.metrics.delta_records == 0);
 	}
+}
+
+TEST_CASE("Streaming rewrite closes only complete new RGs and cleans failed files", "[rocks_rewrite_complete_rg]") {
+	bool rollover = false, hard_limit = false;
+	SECTION("one RG spans several physical batches") {
+	}
+	SECTION("new RG boundaries close distinct complete files") {
+		rollover = true;
+	}
+	SECTION("hard file limit refuses a complete RG without splitting it") {
+		hard_limit = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("rewrite-complete-rg-" + std::to_string(rollover) + std::to_string(hard_limit));
+	StorageOptions options;
+	options.rowgroup_max_rows = rollover ? 3 : 65536;
+	if (hard_limit) {
+		options.base_storage.l0_target_bytes = 512;
+		options.base_storage.l0_max_bytes = 512;
+		options.base_storage.l1_target_bytes = 512;
+		options.base_storage.l1_max_bytes = 512;
+	}
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}, {6, 60}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		const auto baseline = manager.GetUsedMemory();
+		const auto attempts = domain.Metrics().write_attempts;
+		{
+			auto maintenance = domain.Begin();
+			maintenance->BeginStatement();
+			CompactionOptions limits {CompactionMode::kRewriteRows};
+			limits.rewrite_batch_rows = 2;
+			if (hard_limit) {
+				REQUIRE_THROWS(maintenance->StageCompaction(table, 1, 1, limits));
+				maintenance->Rollback();
+				REQUIRE(domain.Metrics().write_attempts == attempts);
+			} else {
+				maintenance->StageCompaction(table, 1, 1, limits);
+				maintenance->FinishStatement();
+				REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+			}
+		}
+		REQUIRE(manager.GetUsedMemory() == baseline);
+		REQUIRE(old->Read(table, 1, 1, 0, 6, BOTH).data.size() == 6);
+		if (hard_limit) {
+			idx_t files = 0;
+			const auto directory = fs.JoinPath(root, "base");
+			if (fs.DirectoryExists(directory)) {
+				REQUIRE(fs.ListFiles(directory, [&](const string &, bool is_directory) { files += !is_directory; }));
+			}
+			REQUIRE(files == 0);
+		}
+	}
+	StorageDomain reopened(fs, manager, root, 1, options);
+	auto view = reopened.CaptureSnapshot();
+	std::set<RowGroupId> groups;
+	for (int64_t key = 1; key <= 6; ++key) {
+		const auto location = view->Lookup(table, 1, EncodePrimaryKey(key))->location;
+		REQUIRE((location.row_group_id == 1) == hard_limit);
+		REQUIRE(location.ordinal == idx_t(hard_limit || !rollover ? key - 1 : (key - 1) % 2));
+		REQUIRE(view->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH)
+		            .data.GetValue(1, 0)
+		            .GetValue<int64_t>() == key * 10);
+		if (!hard_limit) {
+			REQUIRE(view->BaseFiles(table, 1, location.row_group_id).size() == 1);
+			REQUIRE(view->RowGroup(table, 1, location.row_group_id).sealed);
+		}
+		groups.insert(location.row_group_id);
+	}
+	REQUIRE(groups.size() == (rollover ? 3 : 1));
 }
 
 TEST_CASE("Compaction admission failures publish no files or absorbed ranges", "[rocks_compaction][rocks_resources]") {
