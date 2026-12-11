@@ -28,3 +28,7 @@
 ## 后续
 
 待完成的映射 Filter 下推等五个文件与本切片分开保存，发布本切片后恢复继续处理。其严格预算回归未由本页关闭。全族/规则/入口迁移、既有 DISTINCT/AVG 计划门和 Tasks 9–10 保持开放。
+
+## 远程集成
+
+功能提交 f5d3bfa5285 已与远程 dad724e375b 正常合并，无冲突。四项源码差异仅为未进入当前构建图的 RocksDB 实现/测试与未调用的 CI 脚本；两个拥有源码、10 项运行文件及其修改身份保持。725 项完整 CBO 属于功能验收纪元，不将未运行的 RocksDB 门计为通过。见[集成身份](acceptance/artifacts/alignment/a6_memo_congruence_v1/integration.json)。
