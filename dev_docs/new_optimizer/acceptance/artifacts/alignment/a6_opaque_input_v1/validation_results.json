@@ -1,0 +1,12 @@
+{
+  "final_controls": 0,
+  "public": 0,
+  "warnings": 0,
+  "serializer": 0,
+  "disabled": 0,
+  "verification_projection": 0,
+  "verify_column_bindings": 0,
+  "full_cbo": 1,
+  "distinct": 1,
+  "profitability": 1
+}

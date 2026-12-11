@@ -5,6 +5,7 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
@@ -20,6 +21,54 @@ namespace duckdb {
 namespace {
 struct FragmentBudgetExhausted {};
 struct FragmentCoverageUnavailable {};
+
+class NativeFragmentInput final : public LogicalExtensionOperator {
+public:
+	NativeFragmentInput(vector<LogicalType> types_p, vector<ColumnBinding> bindings_p)
+	    : input_types(std::move(types_p)), bindings(std::move(bindings_p)) {
+	}
+
+	vector<ColumnBinding> GetColumnBindings() override {
+		return bindings;
+	}
+
+	vector<TableIndex> GetTableIndex() const override {
+		vector<TableIndex> result;
+		unordered_set<TableIndex> seen;
+		for (auto &binding : bindings) {
+			if (seen.insert(binding.table_index).second) {
+				result.push_back(binding.table_index);
+			}
+		}
+		return result;
+	}
+
+	string GetName() const override {
+		return "OPAQUE_INPUT";
+	}
+
+	optional_ptr<const string> GetTypeBindingVerificationIdentifier() const noexcept override {
+		return identifier;
+	}
+
+	idx_t EstimateCardinality(ClientContext &) override {
+		throw InternalException("Cannot estimate an opaque native fragment input");
+	}
+
+	PhysicalOperator &CreatePlan(ClientContext &, PhysicalPlanGenerator &) override {
+		throw InternalException("Cannot execute an opaque native fragment input");
+	}
+
+protected:
+	void ResolveTypes() override {
+		types = input_types;
+	}
+
+private:
+	vector<LogicalType> input_types;
+	vector<ColumnBinding> bindings;
+	const string identifier = "cbo_fragment_input";
+};
 
 unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op, Binder &binder) {
 	unordered_map<TableIndex, TableIndex> bindings;
@@ -228,7 +277,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (depth == 0) {
 			throw NotImplementedException("Cannot copy an opaque group as a native rule fragment root");
 		}
-		// This carrier exposes only the group's layout; it is never an executable empty relation.
+		// Native passes may inspect the layout, but must not infer an empty relation.
 		auto representative = memo.GetRepresentativeExpressionId(binding.group);
 		auto &source_types = memo.GetOperatorSnapshot(representative).GetOperator().types;
 		auto slots =
@@ -241,7 +290,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			types.push_back(source_types[slots[i]]);
 			positions.push_back(i);
 		}
-		auto carrier = make_uniq<LogicalEmptyResult>(types, bindings);
+		auto carrier = make_uniq<NativeFragmentInput>(types, bindings);
 		carrier->ResolveOperatorTypes();
 		boundaries.push_back({*carrier, binding.group, carrier->type, bindings, types});
 		return {std::move(carrier), std::move(positions)};

@@ -1,0 +1,58 @@
+import json,subprocess,sys,re,os
+os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
+from pathlib import Path
+root=Path.cwd();r=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan');out=r/'opaque_input_v1'
+assert json.loads((out/'green_build/build_result.json').read_text())['returncode']==0
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+
+source=source_fingerprints(root)
+runtime_paths=[entry['path'] for entry in json.loads(Path('dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_group_metadata_v1/identity.json').read_text())['runtime']]
+def runtime_metadata():
+ result={}
+ for name in runtime_paths:
+  info=Path(name).stat();result[name]=[info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns]
+ return result
+if (out/'runtime_manifest.json').exists():
+ assert source==json.loads((out/'source_manifest.json').read_text())
+ runtime_meta=json.loads((out/'runtime_metadata.json').read_text())
+ assert runtime_metadata()==runtime_meta
+ runtime=json.loads((out/'runtime_manifest.json').read_text())
+else:
+ runtime_meta=runtime_metadata()
+ runtime={name:digest(name) for name in runtime_paths}
+ assert runtime_metadata()==runtime_meta
+(out/'runtime_metadata.json').write_text(json.dumps(runtime_meta,indent=2)+'\n')
+original=json.loads((r/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+def verify_identity(final=False):
+ assert source_fingerprints(root)==source
+ assert runtime_metadata()==runtime_meta
+ if final:assert {name:digest(name) for name in runtime_paths}==runtime
+ for path,sha in original.items():assert digest(path)==sha,path
+verify_identity()
+(out/'source_manifest.json').write_text(json.dumps(source,indent=2)+'\n')
+(out/'runtime_manifest.json').write_text(json.dumps(runtime,indent=2)+'\n')
+phases=[('final_controls','[cbo_opaque_input],[cbo_fragments],[cbo_cross_filter],[cbo_column_locality],[cbo_fragment_scan_reuse],[cbo_empty_rule_completion],[cbo_alias_interning],[cbo_scan_pushdown],[cbo_filter_region],[cbo_rule_work_limit],[cbo_conditional_admission],[cbo_conditional_admission_native]',None),('public','test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test',None),('warnings','test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test','test/configs/warnings_as_errors.json'),('serializer','test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test','test/configs/verify_serializer.json'),('disabled','test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test','test/configs/disable_optimizer.json'),('verification_projection','test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test','test/configs/verification_projection.json'),('verify_column_bindings','test/optimizer/cbo/filter_region.test,test/optimizer/cbo/join_types.test,test/optimizer/cbo/native_grouped_distinct.test,test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test','test/configs/verify_column_bindings.json'),('full_cbo','[cbo]',None)]
+results={}
+for name,pattern,config in phases:
+ folder=out/name;folder.mkdir(exist_ok=True)
+ print('PHASE '+name,flush=True)
+ command=['python3',str(out/'guarded_tests.py'),str(folder),pattern]
+ if config:command.append(config)
+ results[name]=subprocess.run(command).returncode
+ verify_identity();(out/'validation_results.json').write_text(json.dumps(results,indent=2)+'\n')
+ if results[name]:
+  if name!='full_cbo':raise SystemExit(results[name])
+  raw=re.sub(r'\x1b\[[0-9;]*m','',(folder/'tests.log').read_text())
+  failures=re.findall(r'^error:\s+FAIL\s+(.+)$',raw,re.M)
+  assert failures==['cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root'],failures
+  assert re.search(r'ran tests: 710 passed, 1 failed, 0 skipped',raw)
+  thermal=json.loads((folder/'tests_result.json').read_text());assert not thermal['thermal_abort']
+  (out/'known_search_progress_gate.json').write_text(json.dumps({'test':failures[0],'result':'FAILED: original300k budget still exhausted; fixed result/root checks passed','full_cbo_passed':710,'full_cbo_failed':1,'full_cbo_skipped':0,'not_closed':'Q16 complete product search and full A5/A6'},indent=2)+'\n')
+for name,pattern in [('distinct',','.join((r/'distinct_sql_files.txt').read_text().splitlines())),('profitability','test/optimizer/avg_rewrite_profitability.test')]:
+ folder=out/('original_'+name);folder.mkdir()
+ print('ORIGINAL '+name,flush=True)
+ results[name]=subprocess.run(['python3',str(out/'guarded_tests.py'),str(folder),pattern,str(r/'distinct_cbo_config.json')]).returncode
+ verify_identity();(out/'validation_results.json').write_text(json.dumps(results,indent=2)+'\n')
+verify_identity(final=True)
+(out/'validation_complete.json').write_text(json.dumps({'identity_stable':True,'source_count':len(source),'runtime_count':len(runtime),'runtime_verification':'Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary','original_work_preserved':True,'results':results,'scope':'Replace the opaque fragment layout carrier with an internal non-executable LogicalExtensionOperator leaf. It exposes exact bindings/types/table references but rejects cardinality and physical planning. Native passthrough rewrites must not infer an empty relation or discard its group. The current relation-filter rule still fully expands inputs; predicate/purity guarantees are not invented. Product budget, rule set, coefficients and kernels unchanged; full A5/A6 remains open.'},indent=2)+'\n')

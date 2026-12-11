@@ -1,0 +1,4 @@
+Checking files listed in .superpowers/sdd/gporca_alignment_a5_a6_plan/opaque_input_v1/format_files.txt
+src/optimizer/cbo/native_rule_fragment.cpp
+test/optimizer/cbo_fragments.cpp
+Passed format-check
