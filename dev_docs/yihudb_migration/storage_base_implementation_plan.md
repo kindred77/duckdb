@@ -1,5 +1,9 @@
 # Base 文件与持久攒批实施任务
 
+2026-12-11 T7节点待落地硬/恢复水位切片通过：原共享NativeResources按打开Domain的持久PendingBytesKey汇总，WAL前短临界区原子预占正净增长，跨域统一4/8/2GiB软/硬/恢复；原domain.gate/fence、25ms锁外可取消等待、单tablet水位和事务语义保持。净增长自身达硬值在WAL前拒绝，减量维护继续；成功释放差额，WAL前失败RAII归还，UNKNOWN保留max(旧,新)，最后owner关闭移除、重开按持久值核对，含只读观察。旧后台逐域快照汇总路径删除，原worker消费同一节点计量及迟滞，不新增持久键/池/调度，不改原merge租约范围。临时仅禁用节点阈值分支时跨域测试真实RED，恢复后6项定向、31项相邻通过；实际依赖闭包构建后冻结8源码/6产物，一次完整存储357项通过、0跳过、121秒，随后12个进程恢复场景通过。收尾头文件相邻声明格式检查失败后统一格式，仅空白变化（原头完整哈希复原匹配、去空白字节相等），其余7源码不变；最终闭包重建及17项定向整合、12场景恢复通过，冻结最终源码/产物哈希一致。两纪元独立记录，不重跑全域或合计数量。见[证据](acceptance/storage_pending_node_hard_checkpoint.json)。微水位覆盖跨域迟滞/取消/打开释放、Native拒绝与同prepared重试、真实WAL UNKNOWN增长保守计量及原后台低软水位落地进展；不是GiB/TB规模验收。其他组合压力/软减速、持续超吞吐/长快照、维护准入/新RG默认、孤儿GC及综合T7/T8继续，P0/P1未完成。
+
+2026-12-11 T7节点硬水位切片启动：沿已有共享NativeResources新增同一owner内的运行时pending聚合及迟滞，原持久PendingBytesKey仍唯一事实，不新增持久键/池/调度。每Domain打开由持久总量加入，最后owner释放减去本域；提交在原domain.gate内重验fence后、原WAL之前原子预占正净增长，跨域共用节点8GiB硬/2GiB恢复与4GiB软，单批净增长自身达硬上限明确拒绝；减量维护不等待节点硬水位。成功按实际新总量释放差额，WAL前拒绝归还预占，UNKNOWN保守保留max(旧,新)，故障域原恢复边界不变；重开重读持久计数。节点短临界区不执行DB/IO/回调，不持有等待，复用原25ms可取消提交等待和后台节点软水位通路。先微水位跨域并发/迟滞/取消/打开释放与真实WAL控制，后同族相邻。新增共享计量影响全部提交及打开/关闭，审计超过存储10%；定向稳定后冻结源码/产物，仅一次全存储收口，旧347/此前WAL矩阵不含节点硬准入，不当本次证据；不全CBO/Linux/sanitizer/性能。原merge租约待确认项不改。
+
 2026-12-11 T8 GC清理WAL真实退出切片通过：原rewrite已提交后，旧Base经原退休/零引用/快照pin证明删除且DirectorySync返回，在GC清理批实际Append前或底层Sync/Fsync成功后暂停，检查旧文件不存在/新文件存在，再由父进程kill/wait。两个新进程都恢复原rewrite的COMMITTED收据、正确新RG/PK/值、独立pending及catalog；前者F零引用仍在，Reclaim补清理1次再为0，后者F已清除且重复Reclaim为0，当前新Base始终保留。两场景定向通过后，同源码完整恢复矩阵12项通过、实际运行输入哈希在相邻后仍一致；原WAL/GC/选择/SQL相邻15项通过、0跳过（5秒），不相加冒称全领域。测试bundle构建与格式检查通过，远端核对无新增；仅测试与驱动改动，生产GC/持久格式/预算/租约范围不变。见[证据](acceptance/storage_gc_process_checkpoint.json)。仅补齐删除完成后的清理WAL窗口，删除/目录同步内部、部分WAL、断电、未发布孤儿与长快照/压力综合仍开放，T8/P0/P1不关闭。
 
 2026-12-11 T8 GC清理WAL崩溃窗口切片启动：审计原ReclaimFiles为持久退役/零F引用与快照/pin证明→校验并删除旧Base→DirectorySync→同一原WAL删除退役/F记录。复用现有WalFault两暂停点、已提交rewrite夹具及单一进程驱动，新增reclaim两场景：实际旧文件已删除后，清理批Append前或成功Sync后kill/wait；新进程确认rewrite收据始终COMMITTED、当前新Base/PK/pending/值保持，前者零引用证明仍在并可重放清理，后者证明已清除且重复回收无工作。检查点只观察文件不决定删除，生产代码/格式/资源/原GC规则不改。先两场景定向，再既有WAL/reclamation与恢复矩阵去重相邻，不跑全领域。文件删除或DirectorySync内部及真正断电、未发布孤儿和综合T7/T8继续开放。
@@ -500,3 +504,5 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 在上述恢复驱动命令增加 `--wal-checkpoints` 可运行全部10场景（Python 3.10+，需要当前test扩展及yihudb_rocks_tests bundle）；`--case wal_rewrite_before_append` 等可单独定位，默认仍仅原四场景。
 
 - [x] T8当前Windows旧Base删除及目录同步完成后，GC清理批Append前/成功Sync后真实进程kill恢复与幂等回收；见storage_gc_process_checkpoint.json。`--wal-checkpoints`现含8个Native WAL场景，加默认4场景共12个；可用`--case wal_reclaim_before_append`或`--case wal_reclaim_after_sync`定向。未发布孤儿及删除/同步内部窗口继续开放。
+
+- [x] T7节点待落地4/8/2GiB软/硬/恢复：原NativeResources统一在途净增长准入、跨域迟滞/取消、减量维护进展、WAL前失败归还与UNKNOWN保守计量/重开；见storage_pending_node_hard_checkpoint.json。已完成当前Windows功能检查点；软减速和其他组合压力/规模仍开放，上方历史“节点硬/恢复继续”以本条为准。

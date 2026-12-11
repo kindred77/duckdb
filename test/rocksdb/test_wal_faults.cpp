@@ -1249,3 +1249,41 @@ TEST_CASE("Rocks WAL process checkpoints preserve atomic recovery", "[rocks_wal_
 		REQUIRE_FALSE(domain.NeedsRecovery());
 	}
 }
+
+TEST_CASE("Node pending admission conservatively retains UNKNOWN growth until original recovery",
+          "[rocks_pending_node_wal][rocks_wal_fault]") {
+	for (const auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB db(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto fault = std::make_shared<WalFault>();
+		auto native = domain_detail::CreateHostNativeResources(manager);
+		REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+		NativeDeltaOptions backend;
+		backend.native_resources = native;
+		const auto root = TestCreatePath("node-unknown-" + std::to_string(uint32_t(mode)));
+		TableId table;
+		{
+			StorageDomain domain(fs, manager, root, 1, {}, backend);
+			table = Seed(domain);
+			auto transaction = domain.Begin();
+			transaction->BeginStatement();
+			DataChunk row;
+			Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+			transaction->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+			transaction->FinishStatement();
+			auto prepared = transaction->PrepareCommit();
+			fault->mode = mode;
+			REQUIRE(transaction->Commit(*prepared).state == CommitState::UNKNOWN);
+			REQUIRE(domain.NeedsRecovery());
+			REQUIRE(native->pending_node_bytes() == 146);
+		}
+		REQUIRE(native->pending_node_bytes() == 0);
+		fault->mode = FaultMode::NONE;
+		StorageDomain reopened(fs, manager, root, 1, {}, backend);
+		const auto expected = mode == FaultMode::BEFORE_APPEND ? 0 : 146;
+		REQUIRE(native->pending_node_bytes() == expected);
+		REQUIRE(reopened.CaptureSnapshot()->GetPendingBaseBytes() == expected);
+		REQUIRE(bool(reopened.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))) == (expected != 0));
+	}
+}

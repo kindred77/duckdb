@@ -1,0 +1,264 @@
+{
+  "date": "2026-12-11",
+  "status": "Windows shared Native node pending hard/resume admission verified; complete T7/T8/P0/P1 active",
+  "base_commit": "b0ff87f918d27f892674b172b2671380cadd8803",
+  "approved_defaults_bytes": {
+    "soft": 4294967296,
+    "hard": 8589934592,
+    "resume": 2147483648
+  },
+  "authority": "Original durable PendingBytesKey is sole fact. Existing shared NativeResources holds one inline runtime account per open domain plus aggregate in-flight growth; no new persistent key, pool, scheduler, receipt, or transaction authority",
+  "implementation": [
+    "Open seeds account from durable total; final domain owner removes contribution, including read-only observations",
+    "Original domain.gate and frozen fences protect candidate; Native short mutex pre-admits positive net growth before WAL across all domains",
+    "Hard boundary waits at or above projected hard; hysteresis resumes at or below resume; self-sized net growth is rejected before WAL",
+    "Original cancellable 25ms wait releases domain.gate, not Native merge/write capacity; node mutex never calls DB/IO/callback or waits",
+    "Successful decrease and DROP release exact delta; RAII installed before version preparation returns admitted growth on every pre-WAL exit",
+    "UNKNOWN keeps max(old,new) until original recovery lifecycle re-reads durable total, with no implicit retry",
+    "Decreasing maintenance proceeds; original worker reads same aggregate soft/hard pressure. Repeated per-domain snapshot scan deleted; original tablet hysteresis/budgets/merge lease lifetime unchanged"
+  ],
+  "frozen_inputs_sha256": {
+    "extension/rocksdb/storage/base_maintenance.cpp": "52cc98b9368e0854c5a00ce5465e5b39108e89b2852717c2dc4882014a11dc86",
+    "extension/rocksdb/storage/native_resource_options.h": "853ca81c9ee8f4eac48f71a5b8c7d2387014c93f4a15c47b791666dea96bbc2e",
+    "extension/rocksdb/storage/native_resources.cpp": "7bc67d8a8cf2392b75aee99037335c6f65f8502c36a3872cb8a9cbd07bba5ba1",
+    "extension/rocksdb/storage/native_resources.h": "231cf32e6d526ac6661e043562c4f8587b7d2a969150e68af78c5bd71b47b388",
+    "extension/rocksdb/storage/storage_domain.cpp": "98ec1f4ba2c89e7c38fdf0806ba55f03b0446f358de470a70c2b59de66be0c1e",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "ccc4ae95d7f5a425b3da15cdd31b414c44ed8cf9e98bf3ccaaa2deae9beb1320",
+    "test/rocksdb/test_native_resources.cpp": "37f4ffa432b2cb178accdc8e6f9a6dd8863683eb49bb783d6f900aafe33715e4",
+    "test/rocksdb/test_wal_faults.cpp": "e076c218bce6f1fa657c61067b03159e614732ef8540ed53099005bf5fa1dd53",
+    "build/yihudb-migration-release/duckdb.exe": "a3e1219aacff4c671bfa5dc95f03beb9f4a1058a6b4ee0bbbc15925afeb64334",
+    "build/yihudb-migration-release/src/duckdb.dll": "b679ecd78456a7c9d9f4aec4ae0bc34ba3ff10ad31f3944baca758314defe2eb",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "6a3addfdc40644adff31ee37abe5e859ba6a2218c787e92ecbf6cdb05553e5ee",
+    "build/yihudb-migration-release/extension/test/test.duckdb_extension": "d97aef306392a4547b1019703e8ce1951bf518cde8add6f22184ebdf93fe5a13",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "7995760510b640b0b5311126bceea5cf19a7fa56f77866b1505e58ae3665f6a4",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "3154891e2cb752a307acab6bcf57fcbc3730c6d4029e58b8888c809d66d6190a"
+  },
+  "green_build": {
+    "exit_code": 0,
+    "elapsed_seconds": 80.76218719989993
+  },
+  "red": {
+    "run": "node_hard_missing_gate_red_20261211a",
+    "result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_pending_node_hard]"
+      ],
+      "exit_code": 1
+    },
+    "failure": "Both generated modes fail REQUIRE_FALSE(done): the cross-domain candidate completes without required wait",
+    "method": "Temporary source control disabled only Native threshold branch while preserving accounting. Restored for GREEN; no final flag/bypass. Not claimed as old-API baseline test"
+  },
+  "verified_epochs": {
+    "node_hard_green_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_node_hard]",
+          "[rocks_pending_node_accounts]",
+          "[rocks_pending_node_rollback]",
+          "[rocks_pending_node_wal]",
+          "[rocks_pending_node_background]",
+          "[rocks_pending_pressure_node]"
+        ],
+        "exit_code": 0
+      },
+      "passed": 6,
+      "skipped": 0,
+      "elapsed_seconds": 1,
+      "log_sha256": "ece47f7b6ce06041e850ed25aef217079ee408ab71e1acea6c7d94bcaeea3352"
+    },
+    "node_hard_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_wal_fault]",
+          "[rocks_reclamation]",
+          "[rocks_pending_pressure_hard]",
+          "[rocks_pending_pressure_hard_guards]",
+          "[rocks_pending_pressure_hard_background]",
+          "[rocks_pending_pressure_hard_scopes]",
+          "[rocks_pending_pressure_sql_interrupt]",
+          "[rocks_pending_pressure_node]",
+          "[rocks_pending_pressure_options]",
+          "[rocks_pending_native_admission]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "passed": 31,
+      "skipped": 0,
+      "elapsed_seconds": 8,
+      "log_sha256": "d79dc86f542ed9b925c4d09d4e408a89d94d922da4ee2a2f49bfc2909d9944a4"
+    },
+    "node_hard_full_storage_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:*",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "passed": 357,
+      "skipped": 0,
+      "elapsed_seconds": 121,
+      "log_sha256": "0e750dfac9df369d54ef774cc963b8aa8c59d491ee6e87eb8e067b2c1d37aaaa"
+    }
+  },
+  "recovery": {
+    "directory": "node_hard_process_recovery_20261211a",
+    "status": "PASS",
+    "cases": {
+      "pending": "PASS",
+      "pending_private_tail": "PASS",
+      "mixed": "PASS",
+      "mixed_private_tail": "PASS",
+      "wal_mutation_before_append": "PASS",
+      "wal_mutation_after_sync": "PASS",
+      "wal_flush_before_append": "PASS",
+      "wal_flush_after_sync": "PASS",
+      "wal_rewrite_before_append": "PASS",
+      "wal_rewrite_after_sync": "PASS",
+      "wal_reclaim_before_append": "PASS",
+      "wal_reclaim_after_sync": "PASS"
+    },
+    "result_sha256": "d3587c97a985004096273781a8bf175a64c2edb23741cd3995fa893043edea7a",
+    "inputs_sha256": {
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "a3e1219aacff4c671bfa5dc95f03beb9f4a1058a6b4ee0bbbc15925afeb64334",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "6a3addfdc40644adff31ee37abe5e859ba6a2218c787e92ecbf6cdb05553e5ee",
+      "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "b673e00a58954bd4085f79fe86be48cf2d349108bd78c3355613832f9c57d4e6",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "b679ecd78456a7c9d9f4aec4ae0bc34ba3ff10ad31f3944baca758314defe2eb",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension": "d97aef306392a4547b1019703e8ce1951bf518cde8add6f22184ebdf93fe5a13",
+      "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "7995760510b640b0b5311126bceea5cf19a7fa56f77866b1505e58ae3665f6a4",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\core_functions\\core_functions.duckdb_extension": "e2feeda3c1e36c4c520c69deae40c80600510435a503b549655a524a004d994b"
+    }
+  },
+  "format_followup": {
+    "issue": "Changed-range formatting exposed adjacent legacy member declarations on repeated check; first repair extended to the next declaration; final adjacent private-member range now passes dry-run -Werror",
+    "scope": "Only native_resources.h whitespace changed after full run; reconstructed original full-run header matches its frozen SHA256 and removing whitespace yields identical bytes. All other seven changed source files remain exact",
+    "full_rerun": "Not repeated for header whitespace/relink. Full 357-test result remains bound to original frozen epoch; final closure build, 17 controls and 12 recovery cases separately verified",
+    "frozen_header_sha256": "231cf32e6d526ac6661e043562c4f8587b7d2a969150e68af78c5bd71b47b388",
+    "final_header_sha256": "552bba0f54ace1d3677908169dcfc0e39ee149dfb6822153b1a5050913c605ea",
+    "whitespace_only_verified": true
+  },
+  "self_review": [
+    "No subagents/worktree, per user instruction",
+    "Domain account owner retains NativeResources, never the domain; no per-transaction registry or unbounded queue",
+    "Native lock has no outgoing lock/IO edges; original domain.gate -> Native short lock order only",
+    "Independent-domain growth pre-reserves before actual DB write, preventing concurrent over-admission",
+    "Before-WAL failure cleanup covers version preparation as well as native refusal; UNKNOWN remains conservative",
+    "Native config validates resume < soft < hard before provisioning. Read-only accounting never schedules a read-only write"
+  ],
+  "remaining": [
+    "Memory/disk/optional-file-count combined pressure, soft slowdown, overload/long snapshot/shutdown and scale",
+    "Approved maintenance expansion, new RG defaults and automatic Delta/bitmap debt consumer; pending lease scope decision unchanged",
+    "Unpublished Base orphan classification/ownership/non-reference proof and bounded GC; remaining T8 crash/pressure windows",
+    "Remaining C3/C4/C7/C8 consumers, full facts archive/replay/SQL ANALYZE and S7"
+  ],
+  "final_integration": {
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 79.74687539995648
+    },
+    "frozen_inputs_sha256": {
+      "extension/rocksdb/storage/base_maintenance.cpp": "52cc98b9368e0854c5a00ce5465e5b39108e89b2852717c2dc4882014a11dc86",
+      "extension/rocksdb/storage/native_resource_options.h": "853ca81c9ee8f4eac48f71a5b8c7d2387014c93f4a15c47b791666dea96bbc2e",
+      "extension/rocksdb/storage/native_resources.cpp": "7bc67d8a8cf2392b75aee99037335c6f65f8502c36a3872cb8a9cbd07bba5ba1",
+      "extension/rocksdb/storage/native_resources.h": "552bba0f54ace1d3677908169dcfc0e39ee149dfb6822153b1a5050913c605ea",
+      "extension/rocksdb/storage/storage_domain.cpp": "98ec1f4ba2c89e7c38fdf0806ba55f03b0446f358de470a70c2b59de66be0c1e",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "ccc4ae95d7f5a425b3da15cdd31b414c44ed8cf9e98bf3ccaaa2deae9beb1320",
+      "test/rocksdb/test_native_resources.cpp": "37f4ffa432b2cb178accdc8e6f9a6dd8863683eb49bb783d6f900aafe33715e4",
+      "test/rocksdb/test_wal_faults.cpp": "e076c218bce6f1fa657c61067b03159e614732ef8540ed53099005bf5fa1dd53",
+      "build/yihudb-migration-release/duckdb.exe": "a3e1219aacff4c671bfa5dc95f03beb9f4a1058a6b4ee0bbbc15925afeb64334",
+      "build/yihudb-migration-release/src/duckdb.dll": "b679ecd78456a7c9d9f4aec4ae0bc34ba3ff10ad31f3944baca758314defe2eb",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "6528c2e0f4dfa00199daddcd1db40087ba2b070067c0f605c33168a4d6721022",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "d97aef306392a4547b1019703e8ce1951bf518cde8add6f22184ebdf93fe5a13",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "ffce7efaf361bcd54cf97565c08d0f514e90c41ecb39ed93047b0376d22a3671",
+      "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "3154891e2cb752a307acab6bcf57fcbc3730c6d4029e58b8888c809d66d6190a"
+    },
+    "inputs_unchanged_after_all_checks": true,
+    "adjacent": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_node_hard]",
+          "[rocks_pending_node_accounts]",
+          "[rocks_pending_node_rollback]",
+          "[rocks_pending_node_background]",
+          "[rocks_pending_pressure_node]",
+          "[rocks_wal_fault]",
+          "[rocks_pending_pressure_sql_interrupt]",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 17,
+      "skipped": 0,
+      "elapsed_seconds": 5,
+      "log_sha256": "66d354e17fcc29ed8c703267a8350f9b8aef895e9d8123a790c9516974164c20"
+    },
+    "recovery": {
+      "directory": "node_hard_final_recovery_20261211a",
+      "status": "PASS",
+      "case_count": 12,
+      "result_sha256": "e72ae5a750a1221b8c6352c79b0c5a8f218a5b40ffb594063351f38889d09835",
+      "inputs_sha256": {
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "a3e1219aacff4c671bfa5dc95f03beb9f4a1058a6b4ee0bbbc15925afeb64334",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "6528c2e0f4dfa00199daddcd1db40087ba2b070067c0f605c33168a4d6721022",
+        "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "b673e00a58954bd4085f79fe86be48cf2d349108bd78c3355613832f9c57d4e6",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "b679ecd78456a7c9d9f4aec4ae0bc34ba3ff10ad31f3944baca758314defe2eb",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension": "d97aef306392a4547b1019703e8ce1951bf518cde8add6f22184ebdf93fe5a13",
+        "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "ffce7efaf361bcd54cf97565c08d0f514e90c41ecb39ed93047b0376d22a3671",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\core_functions\\core_functions.duckdb_extension": "e2feeda3c1e36c4c520c69deae40c80600510435a503b549655a524a004d994b"
+      },
+      "cases": {
+        "pending": "PASS",
+        "pending_private_tail": "PASS",
+        "mixed": "PASS",
+        "mixed_private_tail": "PASS",
+        "wal_mutation_before_append": "PASS",
+        "wal_mutation_after_sync": "PASS",
+        "wal_flush_before_append": "PASS",
+        "wal_flush_after_sync": "PASS",
+        "wal_rewrite_before_append": "PASS",
+        "wal_rewrite_after_sync": "PASS",
+        "wal_reclaim_before_append": "PASS",
+        "wal_reclaim_after_sync": "PASS"
+      }
+    }
+  }
+}

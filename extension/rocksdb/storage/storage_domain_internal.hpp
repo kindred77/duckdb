@@ -662,7 +662,7 @@ struct DomainCore {
 		}
 		const auto descriptor = DecodeSnapshot(GetRequired({}, Key(KeyDomain::CATALOG, catalog)));
 		Require(descriptor.catalog_id == catalog, "Storage catalog identity mismatch");
-		DecodePendingBytes(GetRequired({}, PendingBytesKey(catalog)));
+		pending_account.emplace(native_resources, DecodePendingBytes(GetRequired({}, PendingBytesKey(catalog))));
 		transaction_high = Counter('T');
 		object_high = Counter('O');
 		opened_transaction_high = transaction_high;
@@ -831,6 +831,7 @@ struct DomainCore {
 	std::shared_ptr<rocksdb::Env> env;
 	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
 	std::unique_ptr<rocksdb::DB> db;
+	std::optional<migration::NativeResources::PendingAccount> pending_account;
 	mutable std::mutex gate;
 	std::condition_variable pending_changed;
 	Reservation pending_pressure_memory;

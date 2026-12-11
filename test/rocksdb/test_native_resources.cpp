@@ -1074,6 +1074,8 @@ TEST_CASE("Node pending soft water includes read only observations without sched
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	NativeResourceOptions resources;
 	resources.pending_node_soft_bytes = 292;
+	resources.pending_node_hard_bytes = 584;
+	resources.pending_node_resume_bytes = 146;
 	auto native = domain_detail::CreateHostNativeResources(manager, resources);
 	NativeDeltaOptions backend;
 	backend.native_resources = native;
@@ -1419,7 +1421,8 @@ TEST_CASE("Tablet hard water rejects self-sized batches and validates configured
 	}
 }
 TEST_CASE("A blocked growing batch makes original background flush young data below the soft water",
-          "[rocks_pending_pressure_hard_background]") {
+          "[rocks_pending_pressure_hard_background][rocks_pending_node_background]") {
+	const auto node = GENERATE(false, true);
 	DBConfig config;
 	config.SetOptionByName("threads", Value::BIGINT(1));
 	config.SetOptionByName("async_threads", Value::BIGINT(0));
@@ -1427,14 +1430,20 @@ TEST_CASE("A blocked growing batch makes original background flush young data be
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	NativeResourceOptions resources;
-	resources.pending_tablet_soft_bytes = 438;
-	resources.pending_tablet_hard_bytes = 584;
-	resources.pending_tablet_resume_bytes = 146;
+	if (node) {
+		resources.pending_node_soft_bytes = 438;
+		resources.pending_node_hard_bytes = 584;
+		resources.pending_node_resume_bytes = 146;
+	} else {
+		resources.pending_tablet_soft_bytes = 438;
+		resources.pending_tablet_hard_bytes = 584;
+		resources.pending_tablet_resume_bytes = 146;
+	}
 	auto native = domain_detail::CreateHostNativeResources(manager, resources);
 	NativeDeltaOptions backend;
 	backend.native_resources = native;
-	auto domain = make_shared_ptr<StorageDomain>(fs, manager, TestCreatePath("pending-hard-background"), 1,
-	                                             StorageOptions {}, backend);
+	auto domain = make_shared_ptr<StorageDomain>(
+	    fs, manager, TestCreatePath("pending-hard-background-" + std::to_string(node)), 1, StorageOptions {}, backend);
 	const auto table = test_support::Seed(*domain);
 	{
 		auto insert = domain->Begin();
@@ -1703,4 +1712,200 @@ TEST_CASE("Held native merge lane blocks bitmap flush and a write admitted befor
 	REQUIRE(db->Get({}, "committed", &value).ok());
 	REQUIRE(value == "value");
 	REQUIRE(native->stats().active_merges == 0);
+}
+
+TEST_CASE("Node pending hard water waits across domains and resumes only below the shared recovery water",
+          "[rocks_pending_node_hard]") {
+	const auto cancelled = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	NativeResourceOptions limits;
+	limits.pending_node_soft_bytes = 292;
+	limits.pending_node_hard_bytes = 584;
+	limits.pending_node_resume_bytes = 146;
+	auto native = domain_detail::CreateHostNativeResources(manager, limits);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	const auto root = TestCreatePath("node-hard-first-" + std::to_string(cancelled));
+	auto first = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	StorageDomain second(fs, manager, TestCreatePath("node-hard-second-" + std::to_string(cancelled)), 2, options,
+	                     backend);
+	const auto a = test_support::Seed(*first), b = test_support::Seed(second);
+	auto stage = [&](StorageDomain &domain, TableId table, int64_t key) {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+		transaction->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		transaction->FinishStatement();
+		return transaction;
+	};
+	for (int64_t key : {1, 2, 3}) {
+		auto transaction = stage(*first, a, key);
+		REQUIRE(test_support::Commit(*transaction).state == CommitState::COMMITTED);
+	}
+	REQUIRE(native->pending_node_bytes() == 438);
+	auto transaction = stage(second, b, 1);
+	auto prepared = transaction->PrepareCommit();
+	const auto attempts = second.Metrics().write_attempts;
+	std::stop_source stop;
+	std::mutex mutex;
+	std::condition_variable changed;
+	idx_t checks = 0;
+	bool done = false;
+	std::exception_ptr error;
+	CommitOutcome outcome {};
+	std::thread writer([&] {
+		try {
+			outcome = transaction->Commit(*prepared, stop.get_token(), [&] {
+				std::lock_guard<std::mutex> guard(mutex);
+				++checks;
+				changed.notify_all();
+			});
+		} catch (...) {
+			error = std::current_exception();
+		}
+		std::lock_guard<std::mutex> guard(mutex);
+		done = true;
+		changed.notify_all();
+	});
+	struct Join {
+		std::thread &writer;
+		std::stop_source &stop;
+		~Join() {
+			stop.request_stop();
+			if (writer.joinable()) {
+				writer.join();
+			}
+		}
+	} join {writer, stop};
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done || checks >= 2; }));
+		REQUIRE_FALSE(done);
+	}
+	REQUIRE(native->PendingNodeStalled());
+	REQUIRE(second.Metrics().write_attempts == attempts);
+	REQUIRE_FALSE(second.CaptureSnapshot()->Lookup(b, 1, EncodePrimaryKey(int64_t(1))));
+	if (cancelled) {
+		stop.request_stop();
+	} else {
+		test_support::FlushBase(*first, a, 1, 1);
+		REQUIRE(native->pending_node_bytes() == 292);
+		std::unique_lock<std::mutex> guard(mutex);
+		const auto target = checks + 2;
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done || checks >= target; }));
+		REQUIRE_FALSE(done);
+		guard.unlock();
+		test_support::FlushBase(*first, a, 1, 2);
+	}
+	{
+		std::unique_lock<std::mutex> guard(mutex);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+	}
+	writer.join();
+	if (cancelled) {
+		REQUIRE(error);
+		REQUIRE(second.Metrics().write_attempts == attempts);
+		REQUIRE(native->pending_node_bytes() == 438);
+		test_support::FlushBase(*first, a, 1, 1);
+		test_support::FlushBase(*first, a, 1, 2);
+	} else {
+		if (error) {
+			std::rethrow_exception(error);
+		}
+		REQUIRE(outcome.state == CommitState::COMMITTED);
+		REQUIRE(native->pending_node_bytes() == 292);
+	}
+	prepared.reset();
+	transaction.reset();
+	first.reset();
+	REQUIRE(native->pending_node_bytes() == (cancelled ? 0 : 146));
+	first = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	REQUIRE(native->pending_node_bytes() == (cancelled ? 146 : 292));
+	REQUIRE(first->CaptureSnapshot()->GetPendingBaseBytes() == 146);
+}
+
+TEST_CASE("Node pending accounts reserve concurrent growth and release failed admission without another authority",
+          "[rocks_pending_node_accounts]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	NativeResourceOptions limits;
+	limits.pending_node_soft_bytes = 300;
+	limits.pending_node_hard_bytes = 400;
+	limits.pending_node_resume_bytes = 100;
+	auto native = domain_detail::CreateHostNativeResources(manager, limits);
+	{
+		NativeResources::PendingAccount first(native, 200), second(native, 0);
+		REQUIRE(first.TryAdmit(300));
+		REQUIRE_FALSE(second.TryAdmit(100));
+		REQUIRE(native->pending_node_bytes() == 300);
+		first.Set(200);
+		REQUIRE_FALSE(second.TryAdmit(100));
+		first.Set(100);
+		REQUIRE(second.TryAdmit(100));
+		REQUIRE(native->pending_node_bytes() == 200);
+	}
+	REQUIRE(native->pending_node_bytes() == 0);
+	for (idx_t mode = 0; mode < 3; ++mode) {
+		auto invalid = limits;
+		if (mode == 0) {
+			invalid.pending_node_hard_bytes = invalid.pending_node_soft_bytes;
+		}
+		if (mode == 1) {
+			invalid.pending_node_resume_bytes = invalid.pending_node_soft_bytes;
+		}
+		if (mode == 2) {
+			invalid.pending_node_hard_bytes = UINT64_MAX;
+		}
+		REQUIRE_THROWS(domain_detail::CreateHostNativeResources(manager, invalid));
+	}
+}
+
+TEST_CASE("Node growth releases its pre-WAL reservation on native refusal and rejects self-sized batches",
+          "[rocks_pending_node_rollback]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	NativeResourceOptions limits;
+	limits.pending_node_soft_bytes = 292;
+	limits.pending_node_hard_bytes = 584;
+	limits.pending_node_resume_bytes = 146;
+	auto native = domain_detail::CreateHostNativeResources(manager, limits);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("node-rollback"), 1, options,
+	                     backend);
+	const auto table = test_support::Seed(domain);
+	for (const auto self_sized : {true, false}) {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		for (int64_t key = 1; key <= (self_sized ? 4 : 1); ++key) {
+			DataChunk row;
+			test_support::Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+			transaction->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		}
+		transaction->FinishStatement();
+		auto prepared = transaction->PrepareCommit();
+		const auto attempts = domain.Metrics().write_attempts;
+		if (self_sized) {
+			REQUIRE_THROWS_MATCHES(transaction->Commit(*prepared), std::exception,
+			                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("One node")));
+		} else {
+			auto occupying = native->TryAdmitWrite(5ULL << 20, 0);
+			REQUIRE(occupying.ok());
+			REQUIRE_THROWS(transaction->Commit(*prepared));
+		}
+		REQUIRE(native->pending_node_bytes() == 0);
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		REQUIRE_FALSE(domain.NeedsRecovery());
+		if (!self_sized) {
+			REQUIRE(transaction->Commit(*prepared).state == CommitState::COMMITTED);
+			REQUIRE(native->pending_node_bytes() == 146);
+		}
+	}
 }

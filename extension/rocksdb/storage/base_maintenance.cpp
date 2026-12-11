@@ -111,37 +111,8 @@ struct BaseMaintenance::State {
 		} catch (...) {
 		}
 	}
-	bool NodePendingPressure(MaintenanceEntry &current) {
-		StorageReservation scratch(manager, 0);
-		vector<shared_ptr<StorageDomain>> domains;
-		{
-			std::lock_guard<std::mutex> guard(mutex);
-			scratch.Resize(65536 + entries.size() * sizeof(shared_ptr<StorageDomain>) * 2);
-			domains.reserve(entries.size());
-			for (const auto &entry : entries) {
-				domains.push_back(entry->domain);
-			}
-		}
-		uint64_t total = 0;
-		for (const auto &domain : domains) {
-			if (current.stop.stop_requested()) {
-				return false;
-			}
-			try {
-				if (domain->NeedsRecovery()) {
-					return true;
-				}
-				const auto bytes = domain->CaptureSnapshot()->GetPendingBaseBytes();
-				if (bytes >= native->pending_node_soft_bytes() - total) {
-					return true;
-				}
-				total += bytes;
-			} catch (const std::exception &ex) {
-				Report(current, ex.what());
-				return true;
-			}
-		}
-		return false;
+	bool NodePendingPressure(MaintenanceEntry &) {
+		return native->PendingNodeStalled() || native->pending_node_bytes() >= native->pending_node_soft_bytes();
 	}
 	bool Run(MaintenanceEntry &entry) {
 		if (entry.read_only || entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {

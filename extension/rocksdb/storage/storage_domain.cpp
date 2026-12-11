@@ -3046,6 +3046,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		return CommitOutcome {CommitState::REJECTED, core.id, 0};
 	};
 	SnapshotDescriptor current {};
+	uint64_t pending_before = 0, pending_bytes = 0;
 	while (true) {
 		if (stop_token.stop_requested()) {
 			throw InterruptException("Storage commit cancelled");
@@ -3080,19 +3081,32 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 				return reject("row_group manifest changed");
 			}
 		}
-		if (!domain.PendingWriteMustWait(item.batch->PendingGrowths())) {
+		if (item.batch->HasPendingBytesChange()) {
+			pending_before = DecodePendingBytes(domain.GetRequired({}, PendingBytesKey(domain.catalog)));
+			Require(pending_before >= item.batch->PendingBytesRemoved(), "Pending byte counter underflow");
+			pending_bytes =
+			    Add(pending_before - item.batch->PendingBytesRemoved(), item.batch->PendingBytesAdded(), INT64_MAX);
+			Require(pending_bytes <= pending_before ||
+			            pending_bytes - pending_before < domain.native_resources->pending_node_hard_bytes(),
+			        "One node pending payload reaches its hard limit");
+		}
+		if (!domain.PendingWriteMustWait(item.batch->PendingGrowths()) &&
+		    (!item.batch->HasPendingBytesChange() || domain.pending_account->TryAdmit(pending_bytes))) {
 			break;
 		}
 		domain.pending_changed.wait_for(guard, std::chrono::milliseconds(25));
 		guard.unlock();
 	}
-	uint64_t pending_bytes = 0;
-	if (item.batch->HasPendingBytesChange()) {
-		pending_bytes = DecodePendingBytes(domain.GetRequired({}, PendingBytesKey(domain.catalog)));
-		Require(pending_bytes >= item.batch->PendingBytesRemoved(), "Pending byte counter underflow");
-		pending_bytes =
-		    Add(pending_bytes - item.batch->PendingBytesRemoved(), item.batch->PendingBytesAdded(), INT64_MAX);
-	}
+	struct PendingAdmission {
+		DomainCore &domain;
+		uint64_t before;
+		bool active;
+		~PendingAdmission() {
+			if (active && !domain.recovery) {
+				domain.pending_account->Set(before);
+			}
+		}
+	} pending_admission {domain, pending_before, item.batch->HasPendingBytesChange()};
 	const auto version = NextVersion(current.commit_version);
 	auto descriptor = current;
 	descriptor.commit_version = version;
@@ -3129,6 +3143,10 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 		}
 		throw;
 	}
+	if (item.batch->HasPendingBytesChange()) {
+		domain.pending_account->Set(pending_bytes);
+	}
+	pending_admission.active = false;
 	return {CommitState::COMMITTED, core.id, version};
 }
 void StorageTransaction::FinishRead() {
