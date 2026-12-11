@@ -9202,3 +9202,251 @@ TEST_CASE("Configured524288 row RG remains intact when original Native capacity 
 	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(524287)))->location.row_group_id == 1);
 	REQUIRE(current->Read(table, 1, 1, 524287, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 524287);
 }
+
+TEST_CASE("Bounded original RG compaction selection skips clean groups and freezes the pass end",
+          "[rocks_compaction_selection]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	migration::NativeResourceOptions native_limits;
+	native_limits.max_iterators = 1;
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager, native_limits);
+	StorageDomain domain(fs, manager, TestCreatePath("compaction-selection-pass"), 1, options, backend);
+	const auto table = Seed(domain);
+	for (int64_t group = 1; group <= 5; ++group) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{group * 2 - 1, group * 20 - 10}, {group * 2, group * 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	{
+		auto view = domain.CaptureSnapshot();
+		const auto updated = view->Lookup(table, 1, EncodePrimaryKey(int64_t(3))).value();
+		const auto removed = view->Lookup(table, 1, EncodePrimaryKey(int64_t(7))).value();
+		auto change = domain.Begin();
+		change->BeginStatement();
+		DataChunk values;
+		values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		{
+			auto writer = FlatVector::Writer<int64_t>(values.data[0], 1);
+			writer.WriteValue(333);
+		}
+		change->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&updated, 1});
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&removed, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	CompactionOptions limits;
+	limits.max_groups_examined = 1;
+	auto select = [&](uint32_t after, uint32_t through, uint32_t examined) {
+		auto task = domain.Begin();
+		task->BeginStatement();
+		limits.after_group_id = after;
+		limits.through_group_id = through;
+		limits.max_groups_examined = examined;
+		const auto result = task->StageNextCompaction(table, 1, limits);
+		task->FinishStatement();
+		if (task->HasWrites()) {
+			REQUIRE(Commit(*task).state == CommitState::COMMITTED);
+		} else {
+			task->FinishRead();
+		}
+		return result;
+	};
+	const auto first = select(0, UINT32_MAX, 1);
+	REQUIRE(first.groups_examined == 1);
+	REQUIRE(first.next_group_id == 1);
+	REQUIRE(first.through_group_id == 5);
+	REQUIRE(first.has_more);
+	REQUIRE(first.groups_compacted == 0);
+	const auto fold = select(first.next_group_id, first.through_group_id, 64);
+	REQUIRE(fold.groups_examined == 1);
+	REQUIRE(fold.next_group_id == 2);
+	REQUIRE(fold.column_folds == 1);
+	REQUIRE(fold.has_more);
+	const auto rewrite = select(fold.next_group_id, first.through_group_id, 64);
+	REQUIRE(rewrite.groups_examined == 2);
+	REQUIRE(rewrite.next_group_id == 4);
+	REQUIRE(rewrite.row_rewrites == 1);
+	REQUIRE(rewrite.input_rows == 2);
+	REQUIRE(rewrite.output_rows == 1);
+	REQUIRE(rewrite.has_more);
+	const auto last = select(rewrite.next_group_id, first.through_group_id, 64);
+	REQUIRE(last.groups_examined == 1);
+	REQUIRE(last.next_group_id == 5);
+	REQUIRE_FALSE(last.has_more);
+	REQUIRE(last.groups_compacted == 0);
+	const auto new_pass = select(5, UINT32_MAX, 64);
+	REQUIRE(new_pass.groups_examined == 1);
+	REQUIRE(new_pass.next_group_id == 6);
+	REQUIRE(new_pass.through_group_id == 6);
+	REQUIRE_FALSE(new_pass.has_more);
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location.row_group_id == 2);
+	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(8)))->location.row_group_id == 6);
+	REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(8)))->location.row_group_id == 4);
+	REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(7))));
+	auto folded = current->Read(table, 1, 2, 0, 2, BOTH);
+	REQUIRE(folded.data.GetValue(1, 0).GetValue<int64_t>() == 333);
+	REQUIRE(folded.metrics.delta_records == 0);
+	REQUIRE(current->Read(table, 1, 6, 0, 1, BOTH).data.GetValue(0, 0).GetValue<int64_t>() == 8);
+}
+
+TEST_CASE("Bounded compaction selection preserves capacity continuation and original publication fences",
+          "[rocks_compaction_selection_guards]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, TestCreatePath("compaction-selection-guards"), 1, options);
+	const auto table = Seed(domain);
+	for (int64_t key : {1, 2}) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto update = [&](int64_t value) {
+		const auto target = domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).value();
+		auto change = domain.Begin();
+		change->BeginStatement();
+		DataChunk values;
+		values.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		{
+			auto writer = FlatVector::Writer<int64_t>(values.data[0], 1);
+			writer.WriteValue(value);
+		}
+		change->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, {&target, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	};
+	update(222);
+	uint64_t first_input = 0, second_input = 0;
+	for (const auto group : {RowGroupId(1), RowGroupId(2)}) {
+		auto preview = domain.Begin();
+		preview->BeginStatement();
+		const auto stats = preview->StageCompaction(table, 1, group);
+		(group == 1 ? first_input : second_input) = stats.input_bytes;
+		preview->Rollback();
+	}
+	REQUIRE(first_input > 1);
+	REQUIRE(second_input > 1);
+	const auto attempts = domain.Metrics().write_attempts;
+	{
+		auto exhausted = domain.Begin();
+		exhausted->BeginStatement();
+		CompactionOptions limits;
+		limits.max_input_bytes = first_input + second_input - 1;
+		const auto result = exhausted->StageNextCompaction(table, 1, limits);
+		REQUIRE(result.groups_examined == 1);
+		REQUIRE(result.next_group_id == 1);
+		REQUIRE(result.input_bytes == first_input);
+		REQUIRE(result.has_more);
+		REQUIRE_FALSE(exhausted->HasWrites());
+		exhausted->FinishStatement();
+		exhausted->FinishRead();
+	}
+	for (idx_t mode = 0; mode < 5; ++mode) {
+		CAPTURE(mode);
+		auto refused = domain.Begin();
+		refused->BeginStatement();
+		CompactionOptions limits;
+		if (mode == 0) {
+			limits.max_input_bytes = first_input - 1;
+		}
+		if (mode == 1) {
+			limits.max_workspace_bytes = 65536;
+		}
+		if (mode == 2) {
+			limits.max_groups_examined = 0;
+		}
+		std::stop_source stop;
+		if (mode == 3) {
+			stop.request_stop();
+			limits.stop_token = stop.get_token();
+		}
+		REQUIRE_THROWS(refused->StageNextCompaction(table, mode == 4 ? 2 : 1, limits));
+		refused->Rollback();
+	}
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	auto stale = domain.Begin();
+	stale->BeginStatement();
+	CompactionOptions exact;
+	exact.after_group_id = 1;
+	exact.max_input_bytes = second_input;
+	const auto result = stale->StageNextCompaction(table, 1, exact);
+	REQUIRE(result.groups_compacted == 1);
+	REQUIRE(result.input_bytes == second_input);
+	REQUIRE_FALSE(result.has_more);
+	stale->FinishStatement();
+	auto prepared = stale->PrepareCommit();
+	update(777);
+	REQUIRE(stale->Commit(*prepared).state == CommitState::REJECTED);
+	stale->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 2, 0, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<int64_t>() ==
+	        777);
+}
+
+TEST_CASE("Compaction discovery does not apply the Base fact value limit to original RG descriptors",
+          "[rocks_compaction_selection_wide]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	StorageDomain domain(fs, manager, TestCreatePath("compaction-selection-wide"), 1);
+	StorageTableDefinition definition;
+	vector<uint32_t> columns;
+	for (uint32_t column = 1; column <= 32; ++column) {
+		definition.columns.push_back({column, LogicalType::BIGINT, column != 1});
+		columns.push_back(column);
+	}
+	definition.primary_key_column = 1;
+	definition.tablets = {1};
+	auto create = domain.Begin();
+	create->BeginStatement();
+	const auto table = create->CreateTable(definition);
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	for (idx_t batch = 0; batch < 32; ++batch) {
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), vector<LogicalType>(32, LogicalType::BIGINT), 64);
+		for (idx_t column = 0; column < 32; ++column) {
+			auto writer = FlatVector::Writer<int64_t>(data.data[column], 64);
+			for (idx_t row = 0; row < 64; ++row) {
+				writer.WriteValue(int64_t(column * 100000 + batch * 64 + row));
+			}
+		}
+		auto append = domain.Begin();
+		append->BeginStatement();
+		append->Stage(table, 1, MutationKind::INSERT, data, columns);
+		append->FinishStatement();
+		REQUIRE(Commit(*append).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	const auto group = domain.CaptureSnapshot()->RowGroup(table, 1, 1);
+	REQUIRE(domain_detail::EncodeRowGroup(group).size() > 16384);
+	auto task = domain.Begin();
+	task->BeginStatement();
+	const auto selected = task->StageNextCompaction(table, 1);
+	REQUIRE(selected.groups_examined == 1);
+	REQUIRE(selected.next_group_id == 1);
+	REQUIRE_FALSE(selected.has_more);
+	REQUIRE(selected.groups_compacted == 0);
+	REQUIRE_FALSE(task->HasWrites());
+	task->FinishStatement();
+	task->FinishRead();
+}

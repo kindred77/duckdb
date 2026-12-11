@@ -440,6 +440,8 @@ public:
 	void SetCatalogName(ObjectId parent, const Identifier &name, std::optional<ObjectId> object);
 	void Stage(TableId table, TabletId tablet, MutationKind kind, const DataChunk &input,
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {});
+	// Stages at most one RG; cursor fields bound the original maintenance pass.
+	CompactionStats StageNextCompaction(TableId table, TabletId tablet, const CompactionOptions &options = {});
 	CompactionStats StageCompaction(TableId table, TabletId tablet, RowGroupId row_group,
 	                                const CompactionOptions &options = {});
 	CompactionStats StageCompaction(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,

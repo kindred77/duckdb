@@ -2264,9 +2264,14 @@ struct CompactionInput {
 		        Add(preflight_bytes, base_options.max_metadata_bytes * 2, compact.max_workspace_bytes),
 		        compact.max_workspace_bytes);
 		input_bytes = descriptor.size();
-		Require(input_bytes <= compact.max_input_bytes, "Compaction descriptor exceeds input budget");
+		if (input_bytes > compact.max_input_bytes) {
+			throw CompactionInputCapacityException();
+		}
 		auto input = [&](uint64_t bytes) {
-			input_bytes = Add(input_bytes, bytes, compact.max_input_bytes);
+			if (bytes > compact.max_input_bytes - input_bytes) {
+				throw CompactionInputCapacityException();
+			}
+			input_bytes += bytes;
 		};
 		memory = make_uniq<Reservation>(domain.manager, preflight_bytes);
 		rocksdb::PinnableSlice bitmap_bytes;

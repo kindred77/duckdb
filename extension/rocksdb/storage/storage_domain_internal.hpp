@@ -38,6 +38,12 @@ namespace domain_detail {
 
 class PreparedWriteBatch;
 
+class CompactionInputCapacityException : public InvalidInputException {
+public:
+	CompactionInputCapacityException() : InvalidInputException("Compaction input exceeds budget") {
+	}
+};
+
 inline void Require(bool condition, const char *message) {
 	if (!condition) {
 		throw InvalidInputException(message);

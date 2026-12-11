@@ -257,8 +257,8 @@ TEST_CASE("Dropped manifest queue conversion recovers from uncertain WAL cleanup
 }
 
 TEST_CASE("Compaction and relocation WAL faults preserve their distinct source semantics",
-          "[rocks_compaction][rocks_wal_fault][rocks_base_relocation_wal]") {
-	bool relocate = false, packed = false, multiple = false;
+          "[rocks_compaction][rocks_wal_fault][rocks_base_relocation_wal][rocks_compaction_selection_wal]") {
+	bool relocate = false, packed = false, multiple = false, selected = false;
 	SECTION("row rewrite absorbs the Delta") {
 	}
 	SECTION("row rewrite packs multiple complete RGs") {
@@ -266,6 +266,9 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 	}
 	SECTION("row rewrite merges external and pending input RGs") {
 		multiple = true;
+	}
+	SECTION("original bounded selection publishes a row rewrite") {
+		selected = true;
 	}
 	SECTION("pure relocation keeps the Delta") {
 		relocate = true;
@@ -277,9 +280,10 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 		auto &allocator = manager.GetBufferAllocator();
 		auto fault = std::make_shared<WalFault>();
 		const auto native = Environment(fault);
-		const auto root = TestCreatePath(string(relocate ? "relocate-wal-"
-		                                        : packed ? "packed-compact-wal-"
-		                                                 : "compact-wal-") +
+		const auto root = TestCreatePath(string(relocate   ? "relocate-wal-"
+		                                        : selected ? "selected-compact-wal-"
+		                                        : packed   ? "packed-compact-wal-"
+		                                                   : "compact-wal-") +
 		                                 (mode == FaultMode::BEFORE_APPEND ? "before" : "after"));
 		StorageOptions options;
 		options.rowgroup_max_rows = multiple ? 4 : packed ? 1 : 65536;
@@ -328,7 +332,11 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 			} else {
 				CompactionOptions limits {CompactionMode::kRewriteRows};
 				limits.rewrite_batch_rows = packed ? 1 : 1024;
-				if (multiple) {
+				if (selected) {
+					const auto result = maintenance->StageNextCompaction(table, 1, limits);
+					REQUIRE(result.row_rewrites == 1);
+					REQUIRE(result.next_group_id == 1);
+				} else if (multiple) {
 					limits.max_groups = 2;
 					const std::array<RowGroupId, 2> inputs {1, 2};
 					maintenance->StageCompaction(table, 1, inputs, limits);
