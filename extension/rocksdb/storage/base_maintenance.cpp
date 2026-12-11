@@ -14,7 +14,7 @@ namespace rocks_storage {
 namespace {
 struct MaintenanceEntry {
 	MaintenanceEntry(BufferManager &manager, shared_ptr<StorageDomain> domain)
-	    : control(manager, 65536), domain(std::move(domain)) {
+	    : control(manager, 65536), domain(std::move(domain)), read_only(this->domain->Options().read_only) {
 	}
 	StorageReservation control;
 	shared_ptr<StorageDomain> domain;
@@ -22,6 +22,7 @@ struct MaintenanceEntry {
 	std::optional<PendingBaseCandidate> after;
 	string last_error;
 	bool busy = false;
+	const bool read_only;
 };
 } // namespace
 
@@ -54,7 +55,6 @@ struct BaseMaintenance::State {
 		if (!this->native) {
 			throw InvalidInputException("Base maintenance requires native resources");
 		}
-		thread = std::thread([this] { Loop(); });
 	}
 	~State() {
 		{
@@ -76,6 +76,11 @@ struct BaseMaintenance::State {
 			changed.wait_for(guard, std::chrono::milliseconds(10), [&] { return !busy; });
 		}
 	}
+	void Start() {
+		if (!thread.joinable()) {
+			thread = std::thread([this] { Loop(); });
+		}
+	}
 	void Assist() {
 		shared_ptr<Task> work;
 		if (scheduler.GetTaskFromProducer(*producer, work)) {
@@ -86,7 +91,7 @@ struct BaseMaintenance::State {
 		std::lock_guard<std::mutex> guard(mutex);
 		entry.busy = false;
 		busy = false;
-		wake = more || next != 0;
+		wake = wake || more || next != 0;
 		changed.notify_all();
 	}
 	void Report(MaintenanceEntry &entry, const char *message) noexcept {
@@ -102,22 +107,60 @@ struct BaseMaintenance::State {
 		} catch (...) {
 		}
 	}
+	bool NodePendingPressure(MaintenanceEntry &current) {
+		StorageReservation scratch(manager, 0);
+		vector<shared_ptr<StorageDomain>> domains;
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			scratch.Resize(65536 + entries.size() * sizeof(shared_ptr<StorageDomain>) * 2);
+			domains.reserve(entries.size());
+			for (const auto &entry : entries) {
+				domains.push_back(entry->domain);
+			}
+		}
+		uint64_t total = 0;
+		for (const auto &domain : domains) {
+			if (current.stop.stop_requested()) {
+				return false;
+			}
+			try {
+				if (domain->NeedsRecovery()) {
+					return true;
+				}
+				const auto bytes = domain->CaptureSnapshot()->GetPendingBaseBytes();
+				if (bytes >= native->pending_node_soft_bytes() - total) {
+					return true;
+				}
+				total += bytes;
+			} catch (const std::exception &ex) {
+				Report(current, ex.what());
+				return true;
+			}
+		}
+		return false;
+	}
 	bool Run(MaintenanceEntry &entry) {
-		if (entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {
+		if (entry.read_only || entry.stop.stop_requested() || entry.domain->NeedsRecovery()) {
 			return false;
 		}
 		auto lease = native->TryAcquireMerge();
 		if (!lease) {
 			return false;
 		}
+		const bool node_pressure = NodePendingPressure(entry);
 		for (uint32_t examined = 0; examined < 64 && !entry.stop.stop_requested(); ++examined) {
 			std::optional<PendingBaseCandidate> candidate;
+			bool pressure = node_pressure;
 			{
 				auto view = entry.domain->CaptureSnapshot();
 				ReadRequestOptions reads {65536, entry.stop.get_token()};
 				auto cursor = entry.after ? view->OpenPendingBaseScanAfter(*entry.after, reads)
 				                          : view->OpenPendingBaseScan(reads);
 				candidate = cursor->Next();
+				if (candidate && !pressure) {
+					pressure = view->GetPendingBaseBytes(candidate->table_id, candidate->tablet_id) >=
+					           native->pending_tablet_soft_bytes();
+				}
 			}
 			if (!candidate) {
 				entry.after.reset();
@@ -130,7 +173,9 @@ struct BaseMaintenance::State {
 			limits.max_groups = 64;
 			limits.after_group_id = uint32_t(candidate->row_group_id - 1);
 			limits.stop_token = entry.stop.get_token();
-			const auto stats = transaction->StageDueBaseFlush(candidate->table_id, candidate->tablet_id, limits);
+			const auto stats =
+			    pressure ? transaction->StageBaseFlush(candidate->table_id, candidate->tablet_id, limits, true)
+			             : transaction->StageDueBaseFlush(candidate->table_id, candidate->tablet_id, limits);
 			entry.after->row_group_id = MaxValue(candidate->row_group_id, RowGroupId(stats.next_group_id));
 			transaction->FinishStatement();
 			if (!transaction->HasWrites()) {
@@ -161,20 +206,34 @@ struct BaseMaintenance::State {
 			std::shared_ptr<MaintenanceEntry> entry;
 			try {
 				std::unique_lock<std::mutex> guard(mutex);
-				changed.wait_for(guard, std::chrono::seconds(1), [&] { return stopping || wake; });
+				if (!writable_domains) {
+					changed.wait(guard, [&] { return stopping || writable_domains; });
+				} else {
+					changed.wait_for(guard, std::chrono::seconds(1), [&] { return stopping || (!busy && wake); });
+				}
 				if (stopping) {
 					return;
 				}
-				wake = false;
-				if (busy || entries.empty()) {
+				if (busy) {
 					continue;
 				}
-				if (next >= entries.size()) {
-					next = 0;
+				wake = false;
+				if (entries.empty() || !writable_domains) {
+					continue;
 				}
-				entry = entries[next++];
-				if (next == entries.size()) {
-					next = 0;
+				do {
+					if (next >= entries.size()) {
+						next = 0;
+					}
+					entry = entries[next++];
+					if (next == entries.size()) {
+						next = 0;
+					}
+				} while (entry->read_only);
+				while (next && entries[next]->read_only) {
+					if (++next == entries.size()) {
+						next = 0;
+					}
 				}
 				auto work = make_shared_ptr<Work>(*this, entry);
 				entry->busy = true;
@@ -214,6 +273,9 @@ struct BaseMaintenance::State {
 		std::unique_lock<std::mutex> guard(mutex);
 		for (auto it = entries.begin(); it != entries.end(); ++it) {
 			if (*it == entry) {
+				if (!entry->read_only) {
+					--writable_domains;
+				}
 				entries.erase(it);
 				break;
 			}
@@ -241,7 +303,7 @@ struct BaseMaintenance::State {
 	std::mutex mutex;
 	std::condition_variable changed;
 	std::vector<std::shared_ptr<MaintenanceEntry>> entries;
-	idx_t next = 0;
+	idx_t next = 0, writable_domains = 0;
 	bool wake = false, stopping = false, busy = false;
 	std::thread thread;
 };
@@ -256,8 +318,8 @@ BaseMaintenance::BaseMaintenance(DatabaseInstance &db, std::shared_ptr<migration
 }
 BaseMaintenance::~BaseMaintenance() = default;
 std::unique_ptr<BaseMaintenanceRegistration> BaseMaintenance::Register(shared_ptr<StorageDomain> domain) {
-	if (!domain || domain->Options().read_only) {
-		throw InvalidInputException("Base maintenance requires a writable storage domain");
+	if (!domain) {
+		throw InvalidInputException("Base maintenance requires a storage domain");
 	}
 	auto entry = std::make_shared<MaintenanceEntry>(state->manager, std::move(domain));
 	auto registration = std::unique_ptr<BaseMaintenanceRegistration>(
@@ -267,6 +329,10 @@ std::unique_ptr<BaseMaintenanceRegistration> BaseMaintenance::Register(shared_pt
 		std::lock_guard<std::mutex> guard(state->mutex);
 		state->GrowEntries();
 		state->entries.push_back(entry);
+		if (!entry->read_only) {
+			++state->writable_domains;
+			state->Start();
+		}
 		state->wake = true;
 	}
 	state->changed.notify_all();

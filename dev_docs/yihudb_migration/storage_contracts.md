@@ -231,6 +231,18 @@ S4本地catalog名称索引：使用CATALOG namespace完整31字节前缀，随�
 
 H=1使用本地DB/native snapshot和原生任务调度；H>1未来传逻辑ID、版本、范围和对象定位，按fragment/split重新获取受授权的本地/远端读取句柄。当前mutex/DB指针/租约不是跨节点协议，不因值合同可序列化宣称分布式事务已完成。FE仍不施工。
 
+## 待落地字节计量与后台软触发
+
+内部 catalog 21 引入同 WAL 原子域的派生计量；旧 20 在 Native open 前拒绝并保留文件，不双读或回填。原 72 字节 tablet head、RG/ordinal/PK/Delta/bitmap、YHM1v5/YHP1v2 和 Base2 均保持。键是原 CATALOG namespace 的完整 31 字节前缀加 `P`，随后可有 u64 BE table 和 u64 BE tablet：catalog/table/tablet 键长分别为 32/40/48 字节；value 是 8 字节 u64 BE，范围 0..INT64_MAX。
+
+catalog 初始总数为 0，新表及每个 tablet 同批初始化 0；计量取当前 manifest 仍保留的 pending 原列页字节，包含 64 字节原页头。按最终来源列表增减，追加、原始落地、来源完全覆盖/行重写退役与 DROP 同批处理。仍被来源引用而尚未整体退役的页继续计费；逻辑删除不提前扣减。历史 Native snapshot 保留的旧来源不算当前积压，历史磁盘/内存仍按原长期治理计费。
+
+表/tablet 更新沿用原表及 manifest 并发校验；catalog 总数在原提交门内读取最新值，根据本批增减计算，并用原固定宽度 publication stamp 盖章，与来源/PK/Delta/bitmap/收据同批。不同表从同一旧快照准备后均成功提交，不能用各自旧总数覆盖汇总。已存在表缺失或异常计量拒绝，不能默认为 0；派生计量不替代 manifest/页/文件身份与发布校验。公开 Snapshot 计量接口仅消费 committed snapshot，旧快照和重开按同一 Native 可见性读取。
+
+原节点维护 owner 按 NativeResourceOptions 的 tablet 512 MiB、node 4 GiB 软水位提前封口/落地，沿用原有界选择与 writer。字段 `pending_tablet_soft_bytes` / `pending_node_soft_bytes` 在创建原 NativeResources 时配置，须为正且不超过 INT64_MAX，不增加固定资源预留。节点观察包含登记的可写和只读 catalog；跨独立 Rocks 实例的采样仅用于保守后台触发，不是跨库原子准入或硬水位许可。只读仅登记观察，不调度维护写入；首次可写登记才启动原节点唤醒线程。
+
+硬等待、减速/恢复状态、内存/磁盘/文件数水位及完整 SQL 动态配置仍按 T7 实施；不能把本次积压计量和后台软触发当作完整背压验收。没有新增 WAL、并行资源权威或调度框架。
+
 ## 依赖闭包决定
 
 本地只读打开合同（2026-12-09）：ATTACH READ_ONLY使用真实Rocks只读恢复，允许读取已提交WAL，不初始化缺失目录/默认schema、不发号、不允许写语句或flush。因Rocks普通只读打开自身不取锁且与写实例共存行为未定义，当前显式持有已有Delta LOCK的原生独占租约，生命周期覆盖DB关闭；同一路径多个独立只读实例并存及完全只读文件系统挂载尚未支持。该租约不进入持久身份或未来节点间协议；不构造第二套事务状态机。

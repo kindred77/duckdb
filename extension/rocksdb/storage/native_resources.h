@@ -49,7 +49,13 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
     }
     std::shared_ptr<rocksdb::RateLimiter> rate_limiter() const { return io_; }
     NativeResourceStats stats() const;
-    Result<void> SetEnvironmentBeforeOpen(std::shared_ptr<rocksdb::Env> environment);
+	std::uint64_t pending_tablet_soft_bytes() const {
+		return options_.pending_tablet_soft_bytes;
+	}
+	std::uint64_t pending_node_soft_bytes() const {
+		return options_.pending_node_soft_bytes;
+	}
+	Result<void> SetEnvironmentBeforeOpen(std::shared_ptr<rocksdb::Env> environment);
     // First use freezes the environment for the whole native owner lifetime.
     rocksdb::Env* environment();
     void ConfigureDatabase(rocksdb::DBOptions&);

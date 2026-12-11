@@ -935,3 +935,123 @@ TEST_CASE("Background discovery advances past a bounded prefix and cancels while
 		REQUIRE(view->GetPendingBaseStats(young, tablet, 1).source_count == 1);
 	}
 }
+
+TEST_CASE("Pending tablet soft water flushes young active data without waiting for age",
+          "[rocks_pending_pressure_tablet]") {
+	bool below = false;
+	SECTION("exactly at the raw146byte soft water") {
+	}
+	SECTION("one byte below soft water stays pending") {
+		below = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	NativeResourceOptions resources;
+	resources.pending_tablet_soft_bytes = below ? 147 : 146;
+	auto native = domain_detail::CreateHostNativeResources(manager, resources);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base_storage.flush_wait_ms = 60000;
+	auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                             TestCreatePath("pending-pressure-tablet"), 1, options, backend);
+	const auto table = test_support::Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		test_support::Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 146);
+	REQUIRE((domain->CaptureSnapshot()->GetPendingBaseBytes(table, 1) >= resources.pending_tablet_soft_bytes) ==
+	        !below);
+	REQUIRE_FALSE(domain->CaptureSnapshot()->RowGroup(table, 1, 1).sealed);
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	if (below) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+		registration.reset();
+		REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 146);
+		REQUIRE(domain->CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+		return;
+	}
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	while (domain->CaptureSnapshot()->GetPendingBaseBytes() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	REQUIRE(domain->CaptureSnapshot()->RowGroup(table, 1, 1).sealed);
+	REQUIRE_FALSE(domain->CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+}
+
+TEST_CASE("Node pending soft water includes read only observations without scheduling their writes",
+          "[rocks_pending_pressure_node]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	NativeResourceOptions resources;
+	resources.pending_node_soft_bytes = 292;
+	auto native = domain_detail::CreateHostNativeResources(manager, resources);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base_storage.flush_wait_ms = 60000;
+	const auto read_root = TestCreatePath("pending-pressure-node-readonly");
+	const auto write_root = TestCreatePath("pending-pressure-node-writable");
+	const auto insert = [&](StorageDomain &domain, TableId table) {
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		DataChunk data;
+		test_support::Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		transaction->Stage(table, 1, MutationKind::INSERT, data, test_support::BOTH);
+		transaction->FinishStatement();
+		REQUIRE(test_support::Commit(*transaction).state == CommitState::COMMITTED);
+	};
+	TableId read_table;
+	{
+		StorageDomain seed(fs, manager, read_root, 1, options, backend);
+		read_table = test_support::Seed(seed);
+		insert(seed, read_table);
+	}
+	StorageOptions readonly = options;
+	readonly.read_only = true;
+	auto observed = make_shared_ptr<StorageDomain>(fs, manager, read_root, 1, readonly, backend);
+	auto writable = make_shared_ptr<StorageDomain>(fs, manager, write_root, 1, options, backend);
+	const auto table = test_support::Seed(*writable);
+	insert(*writable, table);
+	const auto read_bytes = observed->CaptureSnapshot()->GetPendingBaseBytes();
+	const auto write_bytes = writable->CaptureSnapshot()->GetPendingBaseBytes();
+	REQUIRE(read_bytes < resources.pending_node_soft_bytes);
+	REQUIRE(write_bytes < resources.pending_node_soft_bytes);
+	REQUIRE(read_bytes + write_bytes == resources.pending_node_soft_bytes);
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(writable);
+	auto observation = runtime->Register(observed);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	while (writable->CaptureSnapshot()->GetPendingBaseBytes() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(writable->CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	REQUIRE(observed->CaptureSnapshot()->GetPendingBaseBytes() == read_bytes);
+	REQUIRE(observed->Metrics().write_attempts == 0);
+	REQUIRE(observed->CaptureSnapshot()->BaseFiles(read_table, 1, 1).empty());
+}
+
+TEST_CASE("Pending soft water configuration rejects zero and unaddressable values before provisioning",
+          "[rocks_pending_pressure_options]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	for (const auto value : {uint64_t(0), UINT64_MAX}) {
+		NativeResourceOptions options;
+		options.pending_tablet_soft_bytes = value;
+		REQUIRE_THROWS(domain_detail::CreateHostNativeResources(manager, options));
+		options = {};
+		options.pending_node_soft_bytes = value;
+		REQUIRE_THROWS(domain_detail::CreateHostNativeResources(manager, options));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}

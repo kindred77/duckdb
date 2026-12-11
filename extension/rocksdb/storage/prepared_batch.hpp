@@ -7,7 +7,7 @@ namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
 
-enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST, PENDING_COMMIT_MILLIS };
+enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST, PENDING_COMMIT_MILLIS, PENDING_BYTES };
 
 // Native Iterate locates fields in the native encoding; only our fixed-width
 // application fields change. Tags, sequence header and native framing stay intact.
@@ -95,7 +95,8 @@ public:
 		        "Incomplete prepared publication stamps");
 		frozen = true;
 	}
-	void PublishVersions(const SnapshotDescriptor &descriptor, uint64_t commit_ms = 0) {
+	void PublishVersions(const SnapshotDescriptor &descriptor, uint64_t commit_ms = 0,
+	                     std::optional<uint64_t> pending_bytes = std::nullopt) {
 		Require(frozen, "Storage batch was not prepared");
 		for (const auto &stamp : stamps) {
 			uint64_t value;
@@ -109,6 +110,11 @@ public:
 			case PublicationField::MANIFEST:
 				value = descriptor.manifest_version;
 				break;
+			case PublicationField::PENDING_BYTES:
+				Require(pending_bytes && *pending_bytes <= uint64_t(INT64_MAX),
+				        "Missing or invalid pending byte publication total");
+				value = *pending_bytes;
+				break;
 			case PublicationField::PENDING_COMMIT_MILLIS:
 				Require(commit_ms > 0 && commit_ms <= uint64_t(INT64_MAX), "Invalid pending Base publication time");
 				value = commit_ms;
@@ -119,6 +125,20 @@ public:
 			detail::StoreStorageUInt<detail::StorageByteOrder::BIG>(
 			    reinterpret_cast<data_ptr_t>(rep_.data() + stamp.offset), value, 8);
 		}
+	}
+	void SetPendingBytesChange(uint64_t added, uint64_t removed) {
+		Require(!frozen, "Cannot change frozen pending byte accounting");
+		pending_added = added;
+		pending_removed = removed;
+	}
+	bool HasPendingBytesChange() const {
+		return pending_added != pending_removed;
+	}
+	uint64_t PendingBytesAdded() const {
+		return pending_added;
+	}
+	uint64_t PendingBytesRemoved() const {
+		return pending_removed;
 	}
 	idx_t PayloadBytes() const {
 		Require(frozen, "Native payload admission requires a frozen prepared batch");
@@ -159,6 +179,7 @@ private:
 	idx_t payload_bytes = 0;
 	vector<Stamp> stamps;
 	bool frozen = false;
+	uint64_t pending_added = 0, pending_removed = 0;
 };
 
 inline rocksdb::Status DomainCore::Write(PreparedWriteBatch &batch) {
@@ -191,7 +212,7 @@ inline void WriteBaseReferenceUpdates(PreparedWriteBatch &batch, const BaseRefer
 inline idx_t PublicationStampCount(const TransactionCore &core) {
 	Reservation scratch(core.snapshot->domain->manager, 0);
 	const auto limit = core.snapshot->domain->options.max_metadata_bytes / sizeof(PreparedWriteBatch::Stamp);
-	auto count = Add(4, core.finished.tables.size() * 2, limit);
+	auto count = Add(5, core.finished.tables.size() * 2, limit);
 	for (const auto &entry : core.finished.compactions) {
 		if (entry.second.retired) {
 			count = Add(count, core.snapshot->Bases(entry.first, scratch).size(), limit);
@@ -214,10 +235,77 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 	return count;
 }
 
+class PendingByteUpdates {
+public:
+	PendingByteUpdates(TransactionCore &core) : core(core), memory(core.snapshot->domain->manager, 0) {
+	}
+	void Update(TableId table, TabletId tablet, uint64_t before, uint64_t after) {
+		if (before == after) {
+			return;
+		}
+		for (auto scope : {std::make_pair(table, TabletId(0)), std::make_pair(table, tablet)}) {
+			auto &value = Get(scope);
+			Require(value >= before, "Pending tablet byte counter underflow");
+			value = Add(value - before, after, INT64_MAX);
+		}
+		if (after > before) {
+			added = Add(added, after - before, INT64_MAX);
+		} else {
+			removed = Add(removed, before - after, INT64_MAX);
+		}
+	}
+	void Drop(TableId table) {
+		removed = Add(removed, Read({table, 0}), INT64_MAX);
+	}
+	void Write(PreparedWriteBatch &batch) {
+		const auto catalog = core.snapshot->domain->catalog;
+		for (const auto &entry : values) {
+			batch.PutRecord(PendingBytesKey(catalog, entry.first.first, entry.first.second), Number(entry.second));
+		}
+		batch.SetPendingBytesChange(added, removed);
+		if (added != removed) {
+			batch.PutRecord(PendingBytesKey(catalog), Number(0));
+			batch.AddStamp(false, 0, PublicationField::PENDING_BYTES);
+		}
+	}
+
+private:
+	uint64_t Read(const std::pair<TableId, TabletId> &scope) const {
+		const auto &snapshot = *core.snapshot;
+		const auto value = snapshot.domain->Get(snapshot.Reads(),
+		                                        PendingBytesKey(snapshot.domain->catalog, scope.first, scope.second));
+		if (value) {
+			return DecodePendingBytes(*value);
+		}
+		rocksdb::PinnableSlice table;
+		const auto status =
+		    snapshot.domain->db->Get(snapshot.Reads(), snapshot.domain->db->DefaultColumnFamily(),
+		                             Key(KeyDomain::TABLE_METADATA, snapshot.domain->catalog, scope.first), &table);
+		if (!status.IsNotFound()) {
+			CheckRead(status);
+			throw InvalidInputException("Required pending byte counter is missing");
+		}
+		return 0;
+	}
+	uint64_t &Get(const std::pair<TableId, TabletId> &scope) {
+		auto entry = values.find(scope);
+		if (entry == values.end()) {
+			memory.Resize(Add(memory.bytes, 256, core.snapshot->domain->options.max_metadata_bytes));
+			entry = values.emplace(scope, Read(scope)).first;
+		}
+		return entry->second;
+	}
+	TransactionCore &core;
+	Reservation memory;
+	std::map<std::pair<TableId, TabletId>, uint64_t> values;
+	uint64_t added = 0, removed = 0;
+};
+
 inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch) {
 	auto &domain = *core.snapshot->domain;
 	Reservation scratch(domain.manager, 0);
 	BaseReferenceUpdates references(*core.snapshot, domain.options.max_metadata_bytes);
+	PendingByteUpdates pending_bytes(core);
 	auto reserve_scratch = [&](idx_t bytes) {
 		Require(bytes <= core.Budget(), "Prepared serialization scratch exceeds budget");
 		scratch.Resize(MaxValue(scratch.bytes, bytes));
@@ -228,10 +316,17 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			reserve_scratch(512 + entry.second->definition.columns.size() * 128 +
 			                entry.second->definition.tablets.size() * 32);
 			batch.PutRecord(key, EncodeTable(*entry.second));
+
 			if (core.finished.schema_changed) {
 				batch.AddStamp(false, 14, PublicationField::SCHEMA);
 			}
 			batch.AddStamp(false, 22, PublicationField::COMMIT);
+			if (entry.second->write_version == 0) {
+				batch.PutRecord(PendingBytesKey(domain.catalog, entry.first), Number(0));
+				for (const auto tablet : entry.second->definition.tablets) {
+					batch.PutRecord(PendingBytesKey(domain.catalog, entry.first, tablet), Number(0));
+				}
+			}
 		} else {
 			batch.DeleteRecord(key);
 			batch.PutRecord(DroppedTableKey(domain.catalog, entry.first), EncodeDroppedTable(0));
@@ -347,7 +442,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			batch.DeleteRecord(BitmapKey(domain.catalog, table, tablet, group, true));
 			batch.DeleteRecord(ManifestKey(domain.catalog, table, tablet, group));
 			batch.DeleteRecord(ManifestGenerationKey(domain.catalog, table, tablet, group));
-			for (const auto &base : core.snapshot->Bases(entry.first, scratch)) {
+			const auto previous = core.snapshot->Bases(entry.first, scratch);
+			pending_bytes.Update(table, tablet, PendingBytes(previous), 0);
+			for (const auto &base : previous) {
 				references.Remove(base, tablet);
 				if (base.pending) {
 					batch.DeleteRangeRecords(PendingBaseRange(domain.catalog, table, tablet, group, base.Object()));
@@ -367,6 +464,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 			references.Remove(base, std::get<1>(entry.first));
 		}
 		const auto old_count = previous.size();
+		const auto old_pending_bytes = PendingBytes(previous);
 		reserve_scratch(Add(BaseScratchBytes(previous, core.Budget()), BaseScratchBytes(entry.second, core.Budget()),
 		                    core.Budget()));
 		vector<BaseEntry> bases = std::move(previous);
@@ -403,6 +501,8 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 				}
 			});
 		}
+		pending_bytes.Update(std::get<0>(entry.first), std::get<1>(entry.first), old_pending_bytes,
+		                     PendingBytes(bases));
 		for (const auto &base : bases) {
 			references.Add(base, std::get<1>(entry.first));
 		}
@@ -437,11 +537,15 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		if (entry.second) {
 			continue;
 		}
+		pending_bytes.Drop(entry.first);
+		batch.DeleteRangeRecords(
+		    {PendingBytesKey(domain.catalog, entry.first), PendingBytesKey(domain.catalog) + Number(entry.first + 1)});
 		for (auto kind : {KeyDomain::TABLET_METADATA, KeyDomain::PRIMARY_KEY, KeyDomain::DELTA, KeyDomain::DELETE,
 		                  KeyDomain::ROW_GROUP_INDEX, KeyDomain::PENDING_BASE}) {
 			batch.DeleteRangeRecords(TableDomainRange(kind, domain.catalog, entry.first));
 		}
 	}
+	pending_bytes.Write(batch);
 	batch.PutRecord(Key(KeyDomain::CATALOG, domain.catalog), EncodeSnapshot(core.snapshot->descriptor));
 	batch.AddStamp(false, 14, PublicationField::SCHEMA);
 	batch.AddStamp(false, 22, PublicationField::MANIFEST);

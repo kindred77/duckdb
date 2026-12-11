@@ -555,6 +555,8 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 		REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 		REQUIRE(view->GetPendingBaseStats(table, 1, 1).source_count == (mode == FaultMode::AFTER_DURABLE_SYNC ? 0 : 1));
 		REQUIRE(view->BaseFiles(table, 1, 1).empty() == (mode == FaultMode::BEFORE_APPEND));
+		REQUIRE(view->GetPendingBaseBytes() == view->GetPendingBaseStats(table, 1, 1).bytes);
+		REQUIRE(view->GetPendingBaseBytes(table, 1) == view->GetPendingBaseBytes());
 	}
 }
 

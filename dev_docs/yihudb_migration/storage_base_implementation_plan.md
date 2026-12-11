@@ -6,6 +6,14 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T4/T7待落地计量与软水位切片通过：catalog/table/tablet原页字节计量与来源发布/退役/DROP同一原子批，catalog总数在原提交门内取最新值盖章，避免不同表并发prepare覆盖；原tablet/RG/ordinal/PK/Delta/bitmap及预算不改。内部catalog21，旧20开库前拒绝保留；缺失/截断/越界计量拒绝，私有快照不可读。原后台worker消费tablet512MiB/node4GiB软阈值，可提前封口年轻active RG；节点观察含只读库，只读无维护写入且仅首次可写注册启动线程。跨tablet/独立表同快照prepare、flush/行重写退役/DROP、旧快照/重开、陈旧prepare和UNKNOWN均覆盖。真实运行RED保留；相邻29项通过、0跳过，实际host/扩展/program闭包构建成功，冻结前后源码与产物一致，全存储311项通过、0跳过、87秒，见[证据](acceptance/storage_pending_pressure_checkpoint.json)。硬等待/恢复水位、内存/磁盘/文件数与SQL动态配置仍未完成；T5多RG输出聚合/文件预算和新RG默认、T6—T9及整体P0/P1继续。此记录覆盖历史只读不注册描述：现在只注册观察，绝不执行只读写入。
+
+- 本轮计量/软触发当前控制8项通过：跨tablet、不同表同快照prepare后顺序提交不丢catalog总数；flush/drop/行重写退役、旧快照/重开、缺失/截断/越界计量、陈旧prepare拒绝和两类UNKNOWN均覆盖。初始DDL计量初始化插在Table字段AddStamp前，实际运行暴露Publication stamp out of bounds，已保持原Table字段盖章紧邻Table Put后修复；不当作原生产RED。软触发真实运行RED为年轻146字节活动RG在旧worker中8秒仍未落地；现table/node已接入原writer，节点汇总包含只读观察，但只读不执行维护任务，仅首次可写注册启动唤醒线程。只读尾部不造成轮询空转；注销沿原stop/实际任务等待。硬等待/恢复水位、内存/磁盘/文件数及SQL动态配置仍未完成，不据此关闭T7。
+
+- 本轮内部catalog21及同批计量进入所有来源发布/退役/DDL、原提交字段盖章、开库和worker消费者，影响超过存储领域10%；先计量/软水位/格式/事务/WAL/维护/GC/SQL相邻稳定，再冻结源码与产物执行一次cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*。旧305项没有新计量与软触发，不能冒充本轮验收；不跑全DuckDB/CBO、性能、Linux/sanitizer，不因中间失败机械重复全域。
+
+- T4/T7积压计量与软触发切片启动：复用现有来源发布/退役、PreparedWriteBatch固定字段盖章和原提交门，在同一WAL原子域记录catalog/table/tablet派生pending原页字节数；原72字节tablet head与RG/ordinal/PK/Delta/bitmap身份不改。创建初始化0，追加/全来源替换/退役/DROP同批增减；catalog汇总按提交门内最新值盖章，不能把不同表准备时的旧总数覆盖回去。新计量不代替manifest/页的读取与发布校验；内部catalog升21、旧20开库前拒绝保留，不做双读回填。先API RED，再跨tablet/独立表同时prepare、flush/drop/旧快照/重开和UNKNOWN反例；随后原node worker消费tablet512MiB/node4GiB软水位，硬等待与其余T7水位继续，不放大原资源预算、不重开已登记资源边界。
+
 - 2026-12-11 T5按页工作集切片通过：删除原整RG rows×all-columns×2048、全部Base bytes×64及Delta累计×64预估；复用ReadPageWorkspaceBound按当前投影/原页、相交Delta的encoded/decoded长度及固定元数据容量准入，Delta用PinnableSlice借用，同快照touched事实跳过无Delta列。临时固定/页租约计入原transaction.reservation.used，后续PK/目录Charge须与活动工作区同时容纳；释放只扣自身临时字节。行重写按有界物理批推进原ordinal/bitmap/PK，原自动折叠和页面膨胀fallback语义保持，资源不足不改选维护模式。真实RED中的64列×8192行在fold64MiB/rewrite128MiB下通过；8192行单原页以257行批在64MiB通过，26/32MiB保留为生成私有文件后的真实晚失败，rollback后文件/内存归还且无持久送写，prepare后取消同样通过。相邻60项通过、0跳过、13秒；实际host/扩展/program闭包构建成功，冻结后全存储305项通过、0跳过、86秒，见[证据](acceptance/storage_maintenance_page_workspace_checkpoint.json)。原输入/工作区/批/私有Base默认限额未扩大，RG新默认未启用；T5多RG输出聚合/文件预算适配、T4/T7压力背压、T6—T8及其余P0/P1仍未完成。
 
 - 工作集控制首轮宽表64/128MiB两种模式已通过；8192行单原页/257行批的32MiB正例仍被累计PK+活动页占用拒绝，保留26/32MiB为真实晚失败反例（均已生成私有文件，rollback后0文件、内存归还、无持久送写），正例改64MiB并保留prepare后取消。修正使用原transaction.reservation.used临时租约，后续Charge必须同时容纳活动工作区；释放只扣临时部分，不抹去新增PK/目录状态。相交Delta使用PinnableSlice借用并按encoded及decoded长度准入；同快照touched事实跳过无Delta列。保持原自动列折叠/页面膨胀fallback语义，资源不足明确拒绝，不擅自按资源改选维护模式。
@@ -266,6 +274,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 当前T3验收入口：[Native载荷准入](acceptance/storage_pending_native_admission_checkpoint.json)、[私有页owner/序列化](acceptance/storage_pending_private_source_checkpoint.json)、[生产分流/真实WAL/跨表tablet原子性领域](acceptance/storage_pending_insert_checkpoint.json)、[最终全存储285项及并发修复](acceptance/storage_shared_write_admission_checkpoint.json)。后台落地与治理仍属T4/T7，进程崩溃组合属T8；不宣称这些后续功能已完成。
 
 ### T4：后台生成不可变 Base
+
+- [x] 持久catalog/table/tablet原页字节计量，接原worker的tablet/node软水位提前封口；只读只观察。见[证据](acceptance/storage_pending_pressure_checkpoint.json)。硬等待/恢复及其他压力仍按T7继续。
 
 - [x] 将sealed/时间到期入口接生产可写ATTACH与节点原生任务队列；有界续扫、低并发、只读/重开、lane占用取消、实际送写注销、UNKNOWN停止送写及归还租约控制通过，见[证据](acceptance/storage_base_background_checkpoint.json)。压力触发/积压水位及综合饱和仍按以下任务继续。
 

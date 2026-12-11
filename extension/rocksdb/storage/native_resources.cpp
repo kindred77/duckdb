@@ -95,7 +95,11 @@ Result<std::shared_ptr<NativeResources>> NativeResources::Create(
         options.write_buffer_bytes > std::numeric_limits<std::size_t>::max())
         return Error{ErrorCode::kInvalidArgument,
                      "invalid native resource options"};
-    if (!options.background_flush_threads || !options.background_compaction_threads ||
+	if (!options.pending_tablet_soft_bytes || !options.pending_node_soft_bytes ||
+	    options.pending_tablet_soft_bytes > INT64_MAX || options.pending_node_soft_bytes > INT64_MAX) {
+		return Error {ErrorCode::kInvalidArgument, "invalid pending soft byte limits"};
+	}
+	if (!options.background_flush_threads || !options.background_compaction_threads ||
         options.background_flush_threads > 64 || options.background_compaction_threads > 64 ||
         !options.max_background_flushes_per_db || !options.max_background_compactions_per_db ||
         options.max_background_flushes_per_db > options.background_flush_threads ||

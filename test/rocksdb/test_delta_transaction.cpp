@@ -44,9 +44,11 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 		const auto info = source.Table(table);
 		Reservation buffer(manager, 0), metadata(manager, 0);
 		PreparedWriteBatch batch(buffer, metadata, 0, 65536, 1ULL << 20);
+		uint64_t before_bytes = 0, after_bytes = 0;
 		for (auto group_id : groups) {
 			const auto group = source.RowGroup(table, tablet, group_id);
 			auto entries = DecodeManifest(core->GetRequired(source.Reads(), ManifestKey(1, table, tablet, group_id)));
+			before_bytes += PendingBytes(entries);
 			for (auto &entry : entries) {
 				if (!entry.pending) {
 					originals.emplace(entry.reference.object_id, entry.reference);
@@ -90,10 +92,16 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 				entry.reference = {};
 				entry.pending = std::move(pending);
 			}
+			after_bytes += PendingBytes(entries);
 			batch.PutRecord(ManifestKey(1, table, tablet, group_id), EncodeManifest(entries));
 		}
 		for (const auto &file : originals) {
 			batch.DeleteRecord(BaseReferenceKey(1, file.first));
+		}
+		for (const auto &key : {PendingBytesKey(1), PendingBytesKey(1, table), PendingBytesKey(1, table, tablet)}) {
+			const auto current = DecodePendingBytes(core->GetRequired(source.Reads(), key));
+			REQUIRE(current >= before_bytes);
+			batch.PutRecord(key, Number(current - before_bytes + after_bytes));
 		}
 		batch.Freeze();
 		Check(core->Write(batch));
@@ -104,6 +112,205 @@ std::map<RowGroupId, vector<ObjectId>> InstallTestPendingSources(FileSystem &fs,
 	return installed;
 }
 } // namespace
+
+TEST_CASE("Pending byte counters share atomic publication across tablets independent tables flush drop and reopen",
+          "[rocks_pending_bytes]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("pending-byte-counters");
+	TableId other;
+	uint64_t other_bytes;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		const auto table = Seed(domain, true);
+		other = Seed(domain);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table) == 0);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 2) == 0);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+				DataChunk data;
+				Rows(data, manager.GetBufferAllocator(), {{int64_t(tablet), int64_t(tablet * 10)}});
+				insert->Stage(table, tablet, MutationKind::INSERT, data, BOTH);
+			}
+			insert->FinishStatement();
+			StorageSnapshot private_view(*insert);
+			REQUIRE_THROWS(private_view.GetPendingBaseBytes());
+			REQUIRE_THROWS(private_view.GetPendingBaseBytes(table, 1));
+			auto prepared = insert->PrepareCommit();
+			REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+			REQUIRE(insert->Commit(*prepared).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		const auto one = old->GetPendingBaseStats(table, 1, 1).bytes;
+		const auto two = old->GetPendingBaseStats(table, 2, 1).bytes;
+		REQUIRE(one > 0);
+		REQUIRE(two > 0);
+		REQUIRE(old->GetPendingBaseBytes(table, 1) == one);
+		REQUIRE(old->GetPendingBaseBytes(table, 2) == two);
+		REQUIRE(old->GetPendingBaseBytes(table) == one + two);
+		REQUIRE(old->GetPendingBaseBytes() == one + two);
+		{
+			auto first = domain.Begin();
+			auto second = domain.Begin();
+			first->BeginStatement();
+			second->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{3, 30}});
+			first->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			second->Stage(other, 1, MutationKind::INSERT, data, BOTH);
+			first->FinishStatement();
+			second->FinishStatement();
+			auto first_batch = first->PrepareCommit();
+			auto second_batch = second->PrepareCommit();
+			REQUIRE(first->Commit(*first_batch).state == CommitState::COMMITTED);
+			REQUIRE(second->Commit(*second_batch).state == CommitState::COMMITTED);
+		}
+		{
+			auto view = domain.CaptureSnapshot();
+			other_bytes = view->GetPendingBaseStats(other, 1, 1).bytes;
+			REQUIRE(other_bytes > 0);
+			REQUIRE(view->GetPendingBaseBytes(table, 1) == one * 2);
+			REQUIRE(view->GetPendingBaseBytes(other) == other_bytes);
+			REQUIRE(view->GetPendingBaseBytes() == one * 2 + two + other_bytes);
+		}
+		FlushBase(domain, table, 1);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 0);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table) == two);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == two + other_bytes);
+		{
+			auto drop = domain.Begin();
+			drop->BeginStatement();
+			drop->DropTable(table);
+			drop->FinishStatement();
+			REQUIRE(Commit(*drop).state == CommitState::COMMITTED);
+		}
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == other_bytes);
+		REQUIRE_THROWS(domain.CaptureSnapshot()->GetPendingBaseBytes(table));
+		REQUIRE_THROWS(domain.CaptureSnapshot()->GetPendingBaseBytes(other, 99));
+		REQUIRE(old->GetPendingBaseBytes() == one + two);
+		REQUIRE(old->GetPendingBaseBytes(table, 1) == one);
+	}
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == other_bytes);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(other, 1) == other_bytes);
+		FlushBase(domain, other);
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	}
+}
+
+TEST_CASE("Pending counters validate their canonical byte scope and refuse missing or malformed tablet state",
+          "[rocks_pending_bytes_guards]") {
+	using namespace domain_detail;
+	REQUIRE(DecodePendingBytes(Number(0)) == 0);
+	REQUIRE(DecodePendingBytes(Number(INT64_MAX)) == uint64_t(INT64_MAX));
+	REQUIRE_THROWS(DecodePendingBytes(string(7, '\0')));
+	REQUIRE_THROWS(DecodePendingBytes(Number(UINT64_MAX)));
+	REQUIRE_THROWS(PendingBytesKey(1, 0, 1));
+	uint32_t mode = 0;
+	SECTION("missing tablet counter") {
+	}
+	SECTION("truncated tablet counter") {
+		mode = 1;
+	}
+	SECTION("unaddressable tablet counter") {
+		mode = 2;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("pending-counter-guards-" + std::to_string(mode));
+	TableId table;
+	uint64_t expected;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		expected = domain.CaptureSnapshot()->GetPendingBaseBytes();
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		rocksdb::WriteBatch corrupt;
+		const auto key = PendingBytesKey(1, table, 1);
+		if (!mode) {
+			Check(corrupt.Delete(key));
+		} else {
+			Check(corrupt.Put(key, mode == 1 ? string(7, '\0') : Number(UINT64_MAX)));
+		}
+		Check(core->Write(corrupt));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == expected);
+	REQUIRE_THROWS(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1));
+	{
+		auto prime = domain.Begin();
+		prime->TransactionId();
+		prime->BeginStatement();
+		prime->AllocateObjectId();
+		prime->FinishStatement();
+		prime->Rollback();
+	}
+	const auto attempts = domain.Metrics().write_attempts;
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk data;
+	Rows(data, manager.GetBufferAllocator(), {{2, 20}});
+	insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+	insert->FinishStatement();
+	REQUIRE_THROWS(insert->PrepareCommit());
+	insert->Rollback();
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE_FALSE(domain.NeedsRecovery());
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == expected);
+	REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+}
+
+TEST_CASE("Data rewrite retires pending counters and rejected preparations cannot subtract them twice",
+          "[rocks_pending_bytes_rewrite]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("pending-counter-rewrite"),
+	                     1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto original = old->GetPendingBaseBytes();
+	REQUIRE(original > 0);
+	auto first = domain.Begin();
+	auto stale = domain.Begin();
+	for (const auto transaction : {first.get(), stale.get()}) {
+		transaction->BeginStatement();
+		transaction->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+		transaction->FinishStatement();
+	}
+	auto first_batch = first->PrepareCommit();
+	auto stale_batch = stale->PrepareCommit();
+	REQUIRE(first->Commit(*first_batch).state == CommitState::COMMITTED);
+	REQUIRE(stale->Commit(*stale_batch).state == CommitState::REJECTED);
+	stale->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table) == 0);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 0);
+	REQUIRE(old->GetPendingBaseBytes() == original);
+}
 
 TEST_CASE("Pending Base commit age is stamped at publication and retained across append and reopen",
           "[rocks_pending_commit_age]") {
@@ -1131,9 +1338,18 @@ TEST_CASE("Private pending Base sources feed original overlays and publish with 
 		auto descriptor = transaction.snapshot->descriptor;
 		descriptor.commit_version = version;
 		++descriptor.manifest_version;
-		REQUIRE(domain->Write(batch, [&] { batch.PublishVersions(descriptor, domain->env->NowMicros() / 1000); }).ok());
+		REQUIRE_THROWS(batch.PublishVersions(descriptor, domain->env->NowMicros() / 1000));
+		const auto current_bytes = DecodePendingBytes(domain->GetRequired({}, PendingBytesKey(1)));
+		REQUIRE(current_bytes >= batch.PendingBytesRemoved());
+		const auto next_bytes = current_bytes - batch.PendingBytesRemoved() + batch.PendingBytesAdded();
+		REQUIRE(
+		    domain
+		        ->Write(batch, [&] { batch.PublishVersions(descriptor, domain->env->NowMicros() / 1000, next_bytes); })
+		        .ok());
 		SnapshotCore committed(domain);
 		const auto entries = committed.Bases({table, 1, 1});
+		REQUIRE(DecodePendingBytes(domain->GetRequired(committed.Reads(), PendingBytesKey(1))) ==
+		        PendingBytes(entries));
 		REQUIRE(entries.size() == 1);
 		REQUIRE(entries[0].pending);
 		REQUIRE_FALSE(entries[0].pending_data);

@@ -367,6 +367,26 @@ StorageRowGroupInfo StorageSnapshot::RowGroup(TableId table, TabletId tablet, Ro
 	}
 	return state->core->RowGroup(table, tablet, row_group);
 }
+uint64_t StorageSnapshot::GetPendingBaseBytes() const {
+	Require(!state->overlay, "Pending byte counters require a committed snapshot");
+	const auto &core = *state->core;
+	return DecodePendingBytes(core.domain->GetRequired(core.Reads(), PendingBytesKey(core.domain->catalog)));
+}
+uint64_t StorageSnapshot::GetPendingBaseBytes(TableId table) const {
+	Require(!state->overlay, "Pending byte counters require a committed snapshot");
+	Table(table);
+	const auto &core = *state->core;
+	return DecodePendingBytes(core.domain->GetRequired(core.Reads(), PendingBytesKey(core.domain->catalog, table)));
+}
+uint64_t StorageSnapshot::GetPendingBaseBytes(TableId table, TabletId tablet) const {
+	Require(!state->overlay, "Pending byte counters require a committed snapshot");
+	const auto definition = Table(table).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown pending byte counter tablet");
+	const auto &core = *state->core;
+	return DecodePendingBytes(
+	    core.domain->GetRequired(core.Reads(), PendingBytesKey(core.domain->catalog, table, tablet)));
+}
 PendingBaseStats StorageSnapshot::GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const {
 	Require(!state->overlay, "Pending Base statistics require a committed snapshot");
 	auto &core = *state->core;
@@ -374,6 +394,7 @@ PendingBaseStats StorageSnapshot::GetPendingBaseStats(TableId table, TabletId ta
 	Reservation scratch(core.domain->manager, 0);
 	const auto bases = core.Bases({table, tablet, row_group}, scratch);
 	PendingBaseStats result;
+	result.bytes = PendingBytes(bases);
 	for (const auto &entry : bases) {
 		if (!entry.pending) {
 			continue;
@@ -382,9 +403,6 @@ PendingBaseStats StorageSnapshot::GetPendingBaseStats(TableId table, TabletId ta
 		++result.source_count;
 		if (!result.oldest_commit_ms || entry.pending->commit_ms < result.oldest_commit_ms) {
 			result.oldest_commit_ms = entry.pending->commit_ms;
-		}
-		for (const auto &page : entry.pending->pages) {
-			result.bytes = Add(result.bytes, page.bytes, UINT64_MAX);
 		}
 	}
 	return result;
@@ -2360,6 +2378,13 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 			return reject("row_group manifest changed");
 		}
 	}
+	uint64_t pending_bytes = 0;
+	if (item.batch->HasPendingBytesChange()) {
+		pending_bytes = DecodePendingBytes(domain.GetRequired({}, PendingBytesKey(domain.catalog)));
+		Require(pending_bytes >= item.batch->PendingBytesRemoved(), "Pending byte counter underflow");
+		pending_bytes =
+		    Add(pending_bytes - item.batch->PendingBytesRemoved(), item.batch->PendingBytesAdded(), INT64_MAX);
+	}
 	const auto version = NextVersion(current.commit_version);
 	auto descriptor = current;
 	descriptor.commit_version = version;
@@ -2373,7 +2398,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	};
 	try {
 		const auto status = domain.Write(*item.batch, [&] {
-			item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000);
+			item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
 			item.consumed = true;
 			core.closed = true;
 			for (auto &entry : core.finished.bases) {

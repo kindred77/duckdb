@@ -524,6 +524,35 @@ inline string ManifestGenerationKey(CatalogId catalog, TableId table, TabletId t
 	return ManifestKey(catalog, table, tablet, row_group) + 'G';
 }
 
+inline string PendingBytesKey(CatalogId catalog, TableId table = 0, TabletId tablet = 0) {
+	Require((!tablet || table) && table < UINT64_MAX && tablet < UINT64_MAX, "Invalid pending byte counter scope");
+	auto key = Key(KeyDomain::CATALOG, catalog) + 'P';
+	if (table) {
+		key += Number(table);
+		if (tablet) {
+			key += Number(tablet);
+		}
+	}
+	return key;
+}
+inline uint64_t DecodePendingBytes(std::string_view bytes) {
+	Require(bytes.size() == 8, "Invalid pending byte counter length");
+	const auto value = ReadNumber(bytes);
+	Require(value <= uint64_t(INT64_MAX), "Invalid pending byte counter value");
+	return value;
+}
+inline uint64_t PendingBytes(const vector<BaseEntry> &bases) {
+	uint64_t bytes = 0;
+	for (const auto &base : bases) {
+		if (base.pending) {
+			for (const auto &page : base.pending->pages) {
+				bytes = Add(bytes, page.bytes, INT64_MAX);
+			}
+		}
+	}
+	return bytes;
+}
+
 struct NativeLockDeleter {
 	std::shared_ptr<rocksdb::Env> owner;
 	void operator()(rocksdb::FileLock *lock) const {
@@ -558,7 +587,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\24", 6);
+		string identity("YHC1\0\25", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -620,11 +649,13 @@ struct DomainCore {
 		if (fresh) {
 			rocksdb::WriteBatch batch;
 			batch.Put(Key(KeyDomain::CATALOG, catalog), EncodeSnapshot({catalog, 1, 0, 0}));
+			batch.Put(PendingBytesKey(catalog), Number(0));
 			Check(Write(batch));
 			fs.DirectorySync(this->root);
 		}
 		const auto descriptor = DecodeSnapshot(GetRequired({}, Key(KeyDomain::CATALOG, catalog)));
 		Require(descriptor.catalog_id == catalog, "Storage catalog identity mismatch");
+		DecodePendingBytes(GetRequired({}, PendingBytesKey(catalog)));
 		transaction_high = Counter('T');
 		object_high = Counter('O');
 		opened_transaction_high = transaction_high;
