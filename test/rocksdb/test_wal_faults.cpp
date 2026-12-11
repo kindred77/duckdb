@@ -1024,7 +1024,9 @@ void VerifyWalProcess(FileSystem &fs, BufferManager &manager, const string &root
 	const auto transaction = std::stoull(fields[0]), table = std::stoull(fields[1]), record = std::stoull(fields[2]);
 	const auto pending_before = std::stoull(fields[3]), pending_group = std::stoull(fields[4]);
 	const auto output_group = std::stoull(fields[5]);
-	const bool installed = phase == "after_sync";
+	const bool reclaim = operation == "reclaim";
+	const bool cleanup_installed = reclaim && phase == "after_sync";
+	const bool installed = reclaim || phase == "after_sync";
 	uint64_t pending = 0;
 	idx_t reclaimed = 0;
 	bool orphan_remains = false;
@@ -1050,12 +1052,12 @@ void VerifyWalProcess(FileSystem &fs, BufferManager &manager, const string &root
 			REQUIRE(pending == pending_before - (operation == "flush" && installed ? pending_group : 0));
 		}
 		const auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(1))).value();
-		REQUIRE(target.location.row_group_id == (operation == "rewrite" && installed ? output_group : 1));
+		REQUIRE(target.location.row_group_id == ((operation == "rewrite" || reclaim) && installed ? output_group : 1));
 		auto visible = view->Read(table, 1, target.location.row_group_id, 0,
 		                          view->RowGroup(table, 1, target.location.row_group_id).row_count, BOTH);
 		REQUIRE(visible.data.size() == (changed ? 1 : 2));
 		if (operation != "mutation") {
-			REQUIRE((visible.metrics.delta_records > 0) == !(operation == "rewrite" && installed));
+			REQUIRE((visible.metrics.delta_records > 0) == !((operation == "rewrite" || reclaim) && installed));
 		}
 		std::optional<BaseFileRef> output;
 		if (operation != "mutation") {
@@ -1071,14 +1073,25 @@ void VerifyWalProcess(FileSystem &fs, BufferManager &manager, const string &root
 		if (operation != "flush") {
 			old = DecodeBaseFileRef(ReadWalProcessProof(fs, proof + ".old.ref"));
 			const auto state = view->GetBaseFileState(*old, 1);
-			REQUIRE(state);
-			REQUIRE(state->references == (operation == "rewrite" && installed ? 0 : 1));
+			REQUIRE(bool(state) == !cleanup_installed);
+			if (state) {
+				REQUIRE(state->references == ((operation == "rewrite" || reclaim) && installed ? 0 : 1));
+			}
+			if (reclaim) {
+				REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old->relative_locator)));
+			}
 		}
 		visible = {};
 		view.reset();
 		reclaimed = domain.Reclaim();
+		if (reclaim) {
+			REQUIRE(reclaimed == (cleanup_installed ? 0 : 1));
+			REQUIRE(domain.Reclaim() == 0);
+			REQUIRE_FALSE(domain.CaptureSnapshot()->GetBaseFileState(*old, 1));
+		}
 		if (old) {
-			REQUIRE(fs.FileExists(fs.JoinPath(root, old->relative_locator)) == !(operation == "rewrite" && installed));
+			REQUIRE(fs.FileExists(fs.JoinPath(root, old->relative_locator)) ==
+			        !((operation == "rewrite" || reclaim) && installed));
 		}
 		if (output && installed) {
 			REQUIRE(fs.FileExists(fs.JoinPath(root, output->relative_locator)));
@@ -1106,7 +1119,7 @@ TEST_CASE("Rocks WAL process checkpoints preserve atomic recovery", "[rocks_wal_
 	const auto verified = FileSystem::GetEnvVariable("DUCKDB_ROCKS_WAL_PROCESS_VERIFIED");
 	if (!action.empty()) {
 		REQUIRE((phase == "before_append" || phase == "after_sync"));
-		REQUIRE((operation == "mutation" || operation == "flush" || operation == "rewrite"));
+		REQUIRE((operation == "mutation" || operation == "flush" || operation == "rewrite" || operation == "reclaim"));
 		REQUIRE_FALSE(root.empty());
 		REQUIRE_FALSE(proof.empty());
 		if (action == "verify") {
@@ -1138,11 +1151,23 @@ TEST_CASE("Rocks WAL process checkpoints preserve atomic recovery", "[rocks_wal_
 			output = candidate->BaseFiles(initial.table, 1, output_group).back();
 		}
 		auto prepared = candidate->PrepareCommit();
+		const auto transaction_id = prepared->TransactionId();
+		if (operation == "reclaim") {
+			REQUIRE(candidate->Commit(*prepared).state == CommitState::COMMITTED);
+			prepared.reset();
+			candidate.reset();
+		}
 		const auto point =
 		    phase == "before_append" ? FaultMode::PAUSE_BEFORE_APPEND : FaultMode::PAUSE_AFTER_DURABLE_SYNC;
 		fault->checkpoint = [&](FaultMode observed) {
 			if (observed != point) {
 				throw InternalException("Unexpected WAL checkpoint");
+			}
+			if (operation == "reclaim") {
+				if (fs.FileExists(fs.JoinPath(root, initial.old_file->relative_locator)) ||
+				    !fs.FileExists(fs.JoinPath(root, output->relative_locator))) {
+					throw InternalException("GC WAL checkpoint requires deleted retired Base and retained live Base");
+				}
 			}
 			if (initial.old_file) {
 				WriteWalProcessProof(fs, proof + ".old.ref", EncodeBaseFileRef(*initial.old_file));
@@ -1153,13 +1178,17 @@ TEST_CASE("Rocks WAL process checkpoints preserve atomic recovery", "[rocks_wal_
 			WriteWalProcessProof(
 			    fs, proof,
 			    "transaction_id,table_id,catalog_object,pending_before,pending_group,output_group,phase,operation\n" +
-			        std::to_string(prepared->TransactionId()) + "," + std::to_string(initial.table) + "," +
+			        std::to_string(transaction_id) + "," + std::to_string(initial.table) + "," +
 			        std::to_string(initial.record) + "," + std::to_string(initial.pending_before) + "," +
 			        std::to_string(initial.pending_group) + "," + std::to_string(output_group) + "," + phase + "," +
 			        operation + "\npaused\n");
 		};
 		fault->mode = point;
-		candidate->Commit(*prepared);
+		if (operation == "reclaim") {
+			domain.Reclaim();
+		} else {
+			candidate->Commit(*prepared);
+		}
 		FAIL("External WAL process checkpoint returned without termination");
 	}
 	REQUIRE(phase.empty());

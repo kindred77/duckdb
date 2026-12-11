@@ -14,7 +14,7 @@ import time
 
 WAL_CASES = [
     f"wal_{operation}_{phase}"
-    for operation in ("mutation", "flush", "rewrite")
+    for operation in ("mutation", "flush", "rewrite", "reclaim")
     for phase in ("before_append", "after_sync")
 ]
 
@@ -349,7 +349,7 @@ def run_wal_case(args, name):
         raise AssertionError(f"Native WAL recovery verification failed; see {directory}")
     with verified.open(newline="", encoding="utf-8") as source:
         rows = list(csv.DictReader(source))
-    expected = "COMMITTED" if phase == "after_sync" else "REJECTED"
+    expected = "COMMITTED" if phase == "after_sync" or operation == "reclaim" else "REJECTED"
     if len(rows) != 1 or rows[0]["status"] != "verified" or rows[0]["receipt"] != expected:
         raise AssertionError(f"Unexpected recovered receipt: {rows!r}")
     result["recovered"] = rows[0]
@@ -364,7 +364,7 @@ def main():
     parser.add_argument("--extension", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=30)
-    parser.add_argument("--wal-checkpoints", action="store_true", help="Also run six Native WAL checkpoint cases")
+    parser.add_argument("--wal-checkpoints", action="store_true", help="Also run eight Native WAL checkpoint cases")
     parser.add_argument(
         "--case",
         action="append",

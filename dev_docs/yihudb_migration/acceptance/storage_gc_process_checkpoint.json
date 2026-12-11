@@ -1,0 +1,219 @@
+{
+  "date": "2026-12-11",
+  "status": "Windows retired Base deletion followed by GC cleanup WAL process-kill slice verified; complete T8/P0/P1 active",
+  "base_commit": "0abec15f370dcfa2449d5c39be5bc0d867c593dd",
+  "production_changes": false,
+  "reused": "Existing WalFault/FSWritableFile, test bundle/run_tests, process driver, BaseFileRef codec, original ResolveCommit and Reclaim",
+  "original_order": "Retirement/zero reference and snapshot/pin proof -> validate retired Base -> RemoveFile -> DirectorySync -> atomic WAL cleanup of retirement and F records",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 17.313281500013545
+  },
+  "test_source_sha256": "74d3068059c6e20512d1c9e9c1dc5faceb1fd289f2b992db763305657e1796ee",
+  "matrix": {
+    "directory": ".superpowers/sdd/storage_s2_s3/runs/gc_process_matrix_20261211a",
+    "status": "PASS",
+    "result_sha256": "e4fe9d80485d624b829245be412c5f1d87365b1754476add78e095f3db982a4a",
+    "elapsed_seconds": 8.70262029999867,
+    "inputs_sha256": {
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "a3e1219aacff4c671bfa5dc95f03beb9f4a1058a6b4ee0bbbc15925afeb64334",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "f84bc4d4f54ef0e8004b7b3fe363cc19e2f37f9ef40ff201733edf5ef6a67b5b",
+      "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "b673e00a58954bd4085f79fe86be48cf2d349108bd78c3355613832f9c57d4e6",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "b679ecd78456a7c9d9f4aec4ae0bc34ba3ff10ad31f3944baca758314defe2eb",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension": "d97aef306392a4547b1019703e8ce1951bf518cde8add6f22184ebdf93fe5a13",
+      "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "486ab82c3b1f17e7551dbf9b632d7bf80cb8298308cf532a2ca2c36e61f0368f",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\core_functions\\core_functions.duckdb_extension": "e2feeda3c1e36c4c520c69deae40c80600510435a503b549655a524a004d994b"
+    },
+    "inputs_unchanged_after_adjacent": true,
+    "cases": {
+      "pending": {
+        "status": "PASS",
+        "writer_pid": 392388,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": null,
+        "probe_count": 4
+      },
+      "pending_private_tail": {
+        "status": "PASS",
+        "writer_pid": 395392,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": null,
+        "probe_count": 4
+      },
+      "mixed": {
+        "status": "PASS",
+        "writer_pid": 398372,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": null,
+        "probe_count": 7
+      },
+      "mixed_private_tail": {
+        "status": "PASS",
+        "writer_pid": 398568,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": null,
+        "probe_count": 7
+      },
+      "wal_mutation_before_append": {
+        "status": "PASS",
+        "writer_pid": 398856,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "0",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        },
+        "probe_count": 1
+      },
+      "wal_mutation_after_sync": {
+        "status": "PASS",
+        "writer_pid": 399348,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        },
+        "probe_count": 1
+      },
+      "wal_flush_before_append": {
+        "status": "PASS",
+        "writer_pid": 397440,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "probe_count": 1
+      },
+      "wal_flush_after_sync": {
+        "status": "PASS",
+        "writer_pid": 388804,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        },
+        "probe_count": 1
+      },
+      "wal_rewrite_before_append": {
+        "status": "PASS",
+        "writer_pid": 396740,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "probe_count": 1
+      },
+      "wal_rewrite_after_sync": {
+        "status": "PASS",
+        "writer_pid": 399092,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "probe_count": 1
+      },
+      "wal_reclaim_before_append": {
+        "status": "PASS",
+        "writer_pid": 399208,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "probe_count": 1
+      },
+      "wal_reclaim_after_sync": {
+        "status": "PASS",
+        "writer_pid": 396508,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        },
+        "probe_count": 1
+      }
+    }
+  },
+  "adjacent": {
+    "run": "gc_process_adjacent_20261211a",
+    "record": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_wal_fault]",
+        "[rocks_reclamation]",
+        "[rocks_compaction_selection]",
+        "[rocks_compaction_selection_guards]",
+        "[rocks_pending_pressure_sql_interrupt]",
+        "test/sql/rocksdb/transactions.test",
+        "test/sql/rocksdb/dml.test"
+      ],
+      "exit_code": 0
+    },
+    "passed": 15,
+    "skipped": 0,
+    "elapsed_seconds": 5,
+    "log_sha256": "19d12add840057f328defadcdcfcb1f3182c70755248a541845a06477c7e38c1"
+  },
+  "coverage": [
+    "Both checkpoints observe retired file absent and current output present before external marker; test observation grants no deletion authority",
+    "Before cleanup append, committed rewrite receipt and current rows survive, persistent zero-F proof remains; one Reclaim finishes cleanup and a second returns zero",
+    "After successful underlying Sync/Fsync, committed rewrite receipt and current rows survive; old F is absent and repeated Reclaim returns zero",
+    "New Base reference remains one, PK points to new RG, absorbed Delta/bitmap is absent, independent pending group and catalog remain correct",
+    "Ordinary default Catch continues exercising bounded pause/release commit controls; external kill only for dedicated child invocation"
+  ],
+  "initial_missing_case": {
+    "run": "gc_process_missing_case_20261211a",
+    "result": "Expected driver failure: existing bundle rejected reclaim operation before checkpoint; test coverage gap, not a production defect or a demonstrated GC bug"
+  },
+  "remaining": [
+    "File removal and DirectorySync internal interruption, partial WAL append/sync interruption and actual power loss remain unverified",
+    "Completed unpublished Base with no F remains conservatively retained; ownership/non-reference proof and bounded orphan GC still P0-2/C8/T8",
+    "Long snapshot/UNKNOWN/pressure combinations, remaining T7/T8, default RG geometry and scale remain open",
+    "Pending merge lease scope decision is not bypassed or changed"
+  ]
+}
