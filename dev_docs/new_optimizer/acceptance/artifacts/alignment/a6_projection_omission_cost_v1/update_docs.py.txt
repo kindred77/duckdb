@@ -1,0 +1,36 @@
+from pathlib import Path
+import json
+w=Path(__file__).parent;v=w/'validation_v2';r=json.loads((v/'complete.json').read_text());results=r['results'];full=results['full_cbo']['summary'][0]
+assert results['full_cbo']['failures']==['cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root']
+assert results['distinct']['summary']==['ran tests: 22 passed, 1 failed, 0 skipped in 9s']
+doc=(w/'doc_draft.md').read_text()
+doc+='''
+## 当前验证与剩余门
+
+[结果与源码身份](acceptance/artifacts/alignment/a6_projection_omission_cost_v1/result.json)、[两纪元原始证据](acceptance/artifacts/alignment/a6_projection_omission_cost_v1/README.md)。七份相关源文件通过官方格式检查。
+
+| 验证 | 结果 |
+| --- | --- |
+| 首纪元定向/相邻控制 | 65 通过，0 跳过 |
+| 公共五份 SQL：默认及五配置 | 每组 5 通过，0 跳过 |
+| 原 DISTINCT/AVG：默认路径 | 24 通过，0 跳过 |
+| 最终纪元投影/通用/Perfect Hash 控制 | 8 通过，0 跳过 |
+| 最终纪元完整 CBO | FULL_SUMMARY |
+| 原 DISTINCT：手动 CBO | 22 通过 / 1 失败 / 0 跳过 |
+| 原 AVG：手动 CBO | 0 通过 / 1 失败 / 0 跳过 |
+
+首纪元完整 CBO 为 722 通过/2 失败，包含旧稀疏 DISTINCT“恰好一个 Hash”断言及 Q16。现在确认该用例选中了两个分组键、无聚合状态的显式去重，加一层普通非 DISTINCT 聚合；零 Perfect Hash 约束保持，并将四种资格用例的固定物理图各重放两次、核对完整类型和结果包。两个纪元之间只修改此相邻 C++ 测试；生产源码及 SQL 实际运行输入相同，只有 C++ 测试 bundle 重建。首纪元默认/配置结果保留原身份，未冒充最终完整源码纪元。
+
+过滤 DISTINCT 第 13 行计划门已恢复通过，原 CBO DISTINCT 从 21/2 恢复为 22/1；原 DISTINCT 第 431 行、AVG 第 38 行及 Q16 完整搜索仍未通过，失败文件后续语句不据此宣称验证。该修复没有改规则、系数或产品预算，也不代替实际耗时、留出数据和峰值校准。
+
+继续 Q16 性质/候选/上下文工作及原 DISTINCT/AVG 成本门；完整 Task 8 的族/规则/入口与旧代码退出、Task 9 的语义/配置/并行/资源/取消/重绑定/恢复、Task 10 的实测校准和最终交付验证均保持开放。
+'''.replace('FULL_SUMMARY',full)
+Path('dev_docs/new_optimizer/gporca_alignment_a6_projection_omission_cost.md').write_text(doc)
+summary='> [原生投影省略与固定子计划计价](gporca_alignment_a6_projection_omission_cost.md)已修复：定价与物理工厂共用原生省略条件，消费选定孩子的实际列布局；换序、重复列、常量、计算及 collation 控制保持。首纪元65项控制、公共SQL默认/五配置及24项默认聚合通过；最终纪元8项控制通过，完整CBO **'+full.replace('ran tests: ','')+'**。过滤 DISTINCT 原计划门恢复通过，原CBO DISTINCT为 **22通过/1失败**；原第431行、AVG第38行、Q16及完整A5/A6继续开放。\n\n'
+for name in ['gporca_alignment.md','gporca_alignment_a5_a6_plan.md']:
+ p=Path('dev_docs/new_optimizer')/name;s=p.read_text();idx=s.index('\n')+1;s=s[:idx]+'\n'+summary+s[idx:]
+ if name.endswith('_plan.md'):
+  old=[l for l in s.splitlines() if l.startswith('- [ ] 优先修复原生恒等投影')];assert len(old)==1
+  s=s.replace(old[0],'- [x] 修复原生恒等投影省略与固定子计划计价的一致性，覆盖实际换序别名、列数/类型/collation、重复列、常量/计算及固定物理图执行；过滤 DISTINCT 原计划门已恢复通过。见[结果](gporca_alignment_a6_projection_omission_cost.md)。本项不关闭其余成本校准、Q16 或 Task 8–10。')
+ p.write_text(s)
+p=Path('dev_docs/new_optimizer/gporca_alignment_a6_filter_memo_locality.md');s=p.read_text();i=s.index('\n')+1;s=s[:i]+'\n> 后续：[投影省略定价修复](gporca_alignment_a6_projection_omission_cost.md)已恢复过滤 DISTINCT 计划门，当前原CBO DISTINCT为22通过/1失败。下文21/2及投影误计价是本过滤切片的历史诊断与验证纪元；原第431行、AVG及Q16继续开放。\n'+s[i:];p.write_text(s)

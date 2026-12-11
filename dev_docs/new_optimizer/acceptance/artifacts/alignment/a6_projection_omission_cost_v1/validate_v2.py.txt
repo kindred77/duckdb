@@ -1,0 +1,43 @@
+import json,os,re,subprocess,sys
+from pathlib import Path
+os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
+root=Path.cwd(); base=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan'); out=base/'projection_omission_cost_v1'; val=out/'validation_v2'; val.mkdir()
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+assert json.loads((out/'green_build4/build_result.json').read_text())['returncode']==0
+source=source_fingerprints(root); assert source==json.loads((out/'green_build4/source_before.json').read_text())
+paths=[entry['path'] for entry in json.loads(Path('dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_group_metadata_v1/identity.json').read_text())['runtime']]
+runtime={p:digest(p) for p in paths}; original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+def metadata():
+ return {p:[getattr(Path(p).stat(),f) for f in ['st_dev','st_ino','st_size','st_mtime_ns','st_ctime_ns']] for p in paths}
+meta=metadata()
+def verify():
+ assert source==source_fingerprints(root)
+ assert meta==metadata()
+ assert all(digest(p)==h for p,h in original.items())
+for name,value in [('source_manifest',source),('runtime_manifest',runtime),('runtime_metadata',meta)]: (val/(name+'.json')).write_text(json.dumps(value,sort_keys=True,indent=2)+'\n')
+old=json.loads((out/'validation/results.json').read_text())
+inherited={k:record for k,record in old.items() if k!='full_cbo'}
+assert all(record['returncode']==0 for record in inherited.values())
+old_runtime=json.loads((out/'validation/runtime_manifest.json').read_text())
+runtime_delta=[p for p in paths if old_runtime[p]!=runtime[p]]
+assert runtime_delta==['build/reldebug/test/extension/duckdb_tests.duckdb_extension'],runtime_delta
+phases=[('focused','[cbo_perfect_aggregate],[cbo_projection_omission],[cbo_a5_generic_contract]',None),('distinct',','.join((base/'distinct_sql_files.txt').read_text().splitlines()),str(base/'distinct_cbo_config.json')),('avg','test/optimizer/avg_rewrite_profitability.test',str(base/'distinct_cbo_config.json')),('full_cbo','[cbo]',None)]
+results={}
+for name,pattern,config in phases:
+ verify(); folder=val/name; folder.mkdir(); print('PHASE '+name,flush=True)
+ command=['python3',str(base/'filter_memo_locality_v1/guarded_tests.py'),str(folder),pattern]
+ if config:command.append(config)
+ status=subprocess.run(command,stdout=(folder/'driver.log').open('w'),stderr=subprocess.STDOUT).returncode
+ record=json.loads((folder/'tests_result.json').read_text()); assert not record['thermal_abort']
+ raw=re.sub(r'\x1b\[[0-9;]*m','',(folder/'tests.log').read_text())
+ summary=re.findall(r'ran tests: [^\n]+',raw)
+ failures=re.findall(r'^error:\s+FAIL\s+(.+)$',raw,re.M)
+ results[name]={'returncode':status,'summary':summary[-1:] or [],'failures':failures}
+ (val/'results.json').write_text(json.dumps(results,indent=2)+'\n'); print(json.dumps({name:results[name]}),flush=True); verify()
+ if status:
+  if name=='full_cbo':
+   assert failures==['cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root'],failures
+  elif name not in ['distinct','avg']:raise SystemExit(status)
+assert runtime=={p:digest(p) for p in paths}
+(val/'complete.json').write_text(json.dumps({'source_count':len(source),'runtime_count':len(runtime),'source_runtime_identity_stable':True,'original_work_preserved':True,'scope':'Projection omission native authority and selected-child layouts; not full Tasks8-10 closure','results':results,'prior_production_epoch_results':inherited,'prior_epoch':'validation','epoch_source_delta':['test/optimizer/cbo_optimizer.cpp'],'epoch_runtime_delta':runtime_delta},indent=2)+'\n')

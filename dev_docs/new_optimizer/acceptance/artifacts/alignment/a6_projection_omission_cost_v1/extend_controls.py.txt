@@ -1,0 +1,58 @@
+from pathlib import Path
+p=Path('test/optimizer/cbo_physical_candidates.cpp');s=p.read_text();a=s.index('TEST_CASE("CBO omitted native projections');b=s.index('TEST_CASE("CBO projection costs distinguish',a);t=s[a:b]
+t=t.replace('const auto reverse = GENERATE(false, true);','const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4));\n\tconst auto aliased = GENERATE(false, true);').replace('CAPTURE(reverse, quota);','CAPTURE(shape, aliased, quota);')
+t=t.replace('const string sql = reverse ? "SELECT b,a FROM cp_omission" : "SELECT a,b FROM cp_omission";', 'const vector<string> outputs {"a,b", "b,a", "a,a", "42,b", "a+1,b"};\n\tconst string sql = "SELECT " + outputs[shape] + " FROM (SELECT a,b FROM cp_omission) q";')
+t=t.replace('parser.ParseQuery("SELECT a,b FROM cp_omission");','parser.ParseQuery(sql);')
+t=t.replace('''		if (reverse) {
+			std::swap(planner.plan->expressions[0], planner.plan->expressions[1]);
+		}
+''','')
+t=t.replace('''		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+''','''		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		if (aliased) {
+			auto input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+			auto expression = memo.GetRepresentativeExpressionId(input);
+			const auto &snapshot = memo.GetOperatorSnapshot(expression);
+			REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
+			auto reversed = snapshot.CopyOperatorWithoutChildren();
+			std::swap(reversed->expressions[0], reversed->expressions[1]);
+			reversed->children.push_back(make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0],
+			                                                       snapshot.GetChildOutputBindings()[0]));
+			reversed->ResolveOperatorTypes();
+			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(reversed));
+			auto alias = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression)).group;
+			memo.MergeGroups(alias, input, {1, 0});
+		}
+''')
+t=t.replace('auto result = engine.Optimize(root, required);\n\t\tREQUIRE(result.best);\n\t\tREQUIRE(result.best->children.size() == 1);', '''auto chosen = aliased ? engine.CreateIncumbent(root, required) : engine.Optimize(root, required).best;
+		REQUIRE(chosen);
+		REQUIRE(chosen->children.size() == 1);''').replace('result.best','chosen')
+t=t.replace('REQUIRE(projections == (reverse ? 1 : 0));','const bool omitted = (!aliased && shape == 0) || (aliased && shape == 1);\n\t\tREQUIRE(projections == idx_t(aliased) + idx_t(!omitted));').replace('if (reverse) {','if (!omitted) {')
+s=s[:a]+t+s[b:]
+s=s.replace('plan->input.operation == (shape == 5 ? CostOperation::PROJECTION : CostOperation::VECTOR_PROJECTION);','plan->input.operation == (shape == 5   ? CostOperation::PROJECTION\n\t\t                             : shape == 4 ? CostOperation::PASS_THROUGH\n\t\t                                          : CostOperation::VECTOR_PROJECTION);')
+p.write_text(s)
+p=Path('src/optimizer/cbo/physical_candidate.cpp');s=p.read_text();needle='\tbool OmitsSelectedProjection(const CostContext &owner, NativeCandidateWork &work) {\n';s=s.replace(needle,needle+'''		for (auto &expression : memo.GetOperatorSnapshot(owner.expression).GetOperator().expressions) {
+			work.Step();
+			if (expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return false;
+			}
+		}
+''');p.write_text(s)
+p=Path('test/optimizer/cbo_physical_candidates.cpp');s=p.read_text();s='#include "duckdb/execution/projection_plan.hpp"\n'+s;idx=s.index('TEST_CASE("CBO projection costs distinguish');s=s[:idx]+'''TEST_CASE("Native projection omission preserves collation and bound output slots", "[cbo][cbo_projection_omission]") {
+	const auto binary = LogicalType::VARCHAR;
+	const auto nocase = LogicalType::VARCHAR_COLLATION("nocase");
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundReferenceExpression>(binary, 0));
+	expressions.push_back(make_uniq<BoundReferenceExpression>(nocase, 1));
+	LogicalProjection projection(TableIndex(0), std::move(expressions));
+	projection.ResolveOperatorTypes();
+	CHECK(CanOmitNativeProjection(projection, {binary, nocase}));
+	CHECK_FALSE(CanOmitNativeProjection(projection, {binary, binary}));
+	CHECK_FALSE(CanOmitNativeProjection(projection, {nocase, binary}));
+	CHECK_FALSE(CanOmitNativeProjection(projection, {binary}));
+	std::swap(projection.expressions[0], projection.expressions[1]);
+	projection.ResolveOperatorTypes();
+	CHECK_FALSE(CanOmitNativeProjection(projection, {nocase, binary}));
+}
+
+'''+s[idx:];p.write_text(s)

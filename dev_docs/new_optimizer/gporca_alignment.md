@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [原生投影省略与固定子计划计价](gporca_alignment_a6_projection_omission_cost.md)已修复：定价与物理工厂共用原生省略条件，消费选定孩子的实际列布局；换序、重复列、常量、计算及 collation 控制保持。首纪元65项控制、公共SQL默认/五配置及24项默认聚合通过；最终纪元8项控制通过，完整CBO **723 passed, 1 failed, 0 skipped in 187s**。过滤 DISTINCT 原计划门恢复通过，原CBO DISTINCT为 **22通过/1失败**；原第431行、AVG第38行、Q16及完整A5/A6继续开放。
+
+
 > [Memo 输入性质与局部过滤检查点](gporca_alignment_a6_filter_memo_locality.md)已实现局部绑定、有限等价别名与较早驻留组复用，修复重复投影拆分及阶段种子成本回退。27项原生过滤、53项相邻控制、公共SQL默认/五配置及额外原生SQL通过；完整CBO **721通过/1个已知Q16失败、0跳过**。原CBO DISTINCT现为 **21通过/2失败**，新增过滤计划误排名已定位到被原生构造省略的恒等投影仍计价，优先继续修复；AVG、全族迁移及A5/A6仍开放。
 
 

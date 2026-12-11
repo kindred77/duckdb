@@ -1,0 +1,36 @@
+{
+  "focused": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 8 passed, 0 skipped in 2s"
+    ],
+    "failures": []
+  },
+  "distinct": {
+    "returncode": 1,
+    "summary": [
+      "ran tests: 22 passed, 1 failed, 0 skipped in 9s"
+    ],
+    "failures": [
+      "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+    ]
+  },
+  "avg": {
+    "returncode": 1,
+    "summary": [
+      "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+    ],
+    "failures": [
+      "sql:test/optimizer/avg_rewrite_profitability.test"
+    ]
+  },
+  "full_cbo": {
+    "returncode": 1,
+    "summary": [
+      "ran tests: 723 passed, 1 failed, 0 skipped in 187s"
+    ],
+    "failures": [
+      "cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"
+    ]
+  }
+}

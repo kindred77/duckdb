@@ -196,6 +196,44 @@ optional<NativeRuleFragment> NativeRuleFragment::CopyBinding(const Memo &memo, c
 	}
 }
 
+optional<NativeRuleFragment::CopiedNode>
+NativeRuleFragment::CopySelectedNode(const Memo &memo, GroupExpressionId expression, const vector<InputLayout> &inputs,
+                                     SearchBudget &budget, Binder &binder, bool mandatory) {
+	NativeRuleFragment extractor(memo, budget, binder, 100000, 1000, mandatory);
+	try {
+		extractor.input_layouts = &inputs;
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		for (auto &binding : snapshot.GetOutputBindings()) {
+			extractor.ConsumeWork();
+			extractor.layout_indexes.insert(binding.table_index);
+		}
+		for (auto &bindings : snapshot.GetChildOutputBindings()) {
+			for (auto &binding : bindings) {
+				extractor.ConsumeWork();
+				extractor.layout_indexes.insert(binding.table_index);
+			}
+		}
+		MemoBinding binding;
+		binding.group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
+		binding.expression = expression;
+		binding.memo_version = memo.GetVersion();
+		for (auto group : memo.GetChildGroups(expression)) {
+			extractor.ConsumeWork();
+			MemoBinding child;
+			child.group = group;
+			child.memo_version = binding.memo_version;
+			binding.children.push_back(std::move(child));
+		}
+		if (inputs.size() != binding.children.size()) {
+			throw InternalException("Selected native layout has incompatible child arity");
+		}
+		idx_t nodes = 0;
+		return extractor.CopyNode(binding, 0, nodes);
+	} catch (const FragmentBudgetExhausted &) {
+		return nullopt;
+	}
+}
+
 unique_ptr<LogicalOperator>
 NativeRuleFragment::ExtractLogicalPlan(const Memo &memo, GroupId root,
                                        const std::function<GroupExpressionId(GroupId)> &select, SearchBudget &budget,
@@ -265,7 +303,8 @@ unique_ptr<LogicalOperator> NativeRuleFragment::ExtractLogicalPlan(const Memo &m
 	return std::move(projection);
 }
 
-NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes) {
+NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
+                                                            optional_ptr<const InputLayout> layout) {
 	ConsumeWork();
 	if (depth >= maximum_depth || ++nodes > maximum_nodes) {
 		throw InvalidInputException("Native rule fragment node limit or depth limit exceeded");
@@ -276,6 +315,21 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	if (!binding.expression.IsValid()) {
 		if (depth == 0) {
 			throw NotImplementedException("Cannot copy an opaque group as a native rule fragment root");
+		}
+		if (layout) {
+			TableIndex table;
+			do {
+				ConsumeWork();
+				table = binder.GenerateTableIndex();
+			} while (!layout_indexes.insert(table).second);
+			vector<ColumnBinding> bindings;
+			for (idx_t i = 0; i < layout->types.size(); i++) {
+				ConsumeWork();
+				bindings.emplace_back(table, ProjectionIndex(i));
+			}
+			auto carrier = make_uniq<NativeFragmentInput>(layout->types, std::move(bindings));
+			carrier->ResolveOperatorTypes();
+			return {std::move(carrier), layout->positions};
 		}
 		// Native passes may inspect the layout, but must not infer an empty relation.
 		auto representative = memo.GetRepresentativeExpressionId(binding.group);
@@ -295,7 +349,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		boundaries.push_back({*carrier, binding.group, carrier->type, bindings, types});
 		return {std::move(carrier), std::move(positions)};
 	}
-	if (!mandatory && memo.GetPartitionedSource(binding.expression).IsValid()) {
+	if (!mandatory && !input_layouts && memo.GetPartitionedSource(binding.expression).IsValid()) {
 		throw FragmentCoverageUnavailable();
 	}
 	auto owner = memo.GetExpressionGroup(binding.expression);
@@ -311,12 +365,12 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		node->Cast<LogicalGet>().bind_data = snapshot.GetOperator().Cast<LogicalGet>().bind_data;
 	}
 	TableIndex original_cte;
-	if (mandatory && node->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+	if (mandatory && !input_layouts && node->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 		auto &cte = node->Cast<LogicalMaterializedCTE>();
 		original_cte = cte.table_index;
 		cte.table_index = binder.GenerateTableIndex();
 		cte.filter_dependency.reset();
-	} else if (mandatory && node->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+	} else if (mandatory && !input_layouts && node->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &ref = node->Cast<LogicalCTERef>();
 		auto producer = cte_instances.find(ref.cte_index);
 		if (producer == cte_instances.end()) {
@@ -342,7 +396,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 				throw InternalException("Native fragment has ambiguous CTE producer identity");
 			}
 		}
-		auto child = CopyNode(binding.children[i], depth + 1, nodes);
+		auto child = CopyNode(binding.children[i], depth + 1, nodes,
+		                      depth == 0 && input_layouts ? &(*input_layouts)[i] : nullptr);
 		if (original_cte.IsValid() && i == 1) {
 			cte_instances.erase(original_cte);
 		}
@@ -420,7 +475,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		node->children.push_back(std::move(child.plan));
 	}
 	auto instance_bindings =
-	    mandatory ? RebindFragmentInstance(*node, binder) : unordered_map<TableIndex, TableIndex>();
+	    mandatory && !input_layouts ? RebindFragmentInstance(*node, binder) : unordered_map<TableIndex, TableIndex>();
 	LogicalOperatorVisitor::EnumerateExpressions(*node, [&](optional_ptr<unique_ptr<Expression>> expression) {
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
