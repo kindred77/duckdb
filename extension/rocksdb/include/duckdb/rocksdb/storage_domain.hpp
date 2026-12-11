@@ -413,6 +413,8 @@ public:
 	           std::span<const uint32_t> columns, std::span<const RowTarget> targets = {});
 	CompactionStats StageCompaction(TableId table, TabletId tablet, RowGroupId row_group,
 	                                const CompactionOptions &options = {});
+	CompactionStats StageCompaction(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,
+	                                const CompactionOptions &options);
 	BaseFlushStats StageDueBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options = {});
 	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, const CompactionOptions &options,
 	                              bool include_active = false);

@@ -2512,6 +2512,19 @@ CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tabl
 	}
 }
 
+CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tablet, std::span<const RowGroupId> groups,
+                                                    const CompactionOptions &options) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		Require(options.mode == CompactionMode::kRewriteRows, "Explicit RG merge requires row rewrite mode");
+		return StageCompactionData(core, table, tablet, groups, options);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
 namespace {
 BaseFlushStats SelectBaseFlush(StorageTransaction &owner, TransactionCore &core, TableId table, TabletId tablet,
                                const CompactionOptions &options, bool include_active, bool only_due) {

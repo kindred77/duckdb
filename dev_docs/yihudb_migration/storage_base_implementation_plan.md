@@ -6,6 +6,15 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T5显式多输入RG合并切片通过：原StageCompaction新增RG列表重载，显式使用既有kRewriteRows；同表/tablet输入先统一预检，源数与累计输入/工作区/输出有界，原SelectAppendGroup跨输入继续同一个新RG，原PK/synopsis/全部输入fence、退役及共享文件一次原子发布。单RG自动fold/no-op/重写同步复用同一预检/页读取实现，旧内联重复路径已删除；输入控制/实际bitmap owner从唯一工作区扣除，返回后恢复原请求额度，无新持久格式/锁/资源/事务权威。外置+pending两个小RG变一个新RG、各源Delta/bitmap、部分共享文件/未选active、反向输入/空源、删除后重用PK、第二输入并发/取消、精确输入少1字节及两类真实WAL UNKNOWN均通过。实际闭包构建成功，相邻126项通过；审查FF合入仅优化器文档/证据的2b2b27fc9b7，冻结6源码/6产物前后哈希一致，全存储332项通过、0跳过、104秒，见[证据](acceptance/storage_multi_rg_compaction_checkpoint.json)。输入默认128MiB及新RG默认尚未改，2GiB输入提议仍待原问题答复；自动债务选择/调度、L0聚合、硬背压/恢复和规模验证继续，P0/P1未完成。
+
+- T5多输入提交前自审（用户要求不启子代理）：原单输入和新显式列表共用CompactionInput预检/页工作集/读取及同一重写/打包实现，无并行旧路径。每个输入控制元数据和实际decoded bitmap owner从唯一工作区扣除，原自动单RG无债务返回仍不设置维护写状态；输入owner在返回前销毁后恢复原请求工作区。跨输入只初始化一次新active RG，输入索引随最小原ordinal范围计划回放，各来源bitmap/Delta独立；全部所选输入用原fence/PK/退役/文件发布同一事务保护，未选共享兄弟RG、未选active和删除后重用PK均有控制。资源与格式默认不改、无新锁/版本/事务权威。远端至2b2b27fc9b7仅171个优化器文档/证据路径，已FF合入；6源码/6产物哈希前后一致，无运行时代码/规则变化，不额外重建或重复CBO。相邻126项已通过，当前冻结全存储执行中。
+
+- T5多输入当前验证：旧入口缺失的临时测试探测真实运行RED后删除，直接调用生产重载；首轮9项通过，两个外置/pending小RG合并一个新RG且原64MiB/26MiB/32MiB工作区控制通过。新增部分共享来源、各输入Delta/bitmap、反向输入、空/全空、第二输入并发修改/取消、累计输入精确少1字节与任务准入及混合来源WAL故障控制；首轮4通过/1失败，仅空输入fixture同语句先UPDATE再DELETE同一行违反原规则，已拆成同事务两语句，生产规则不放宽。初次fixture把RowGroups的ID列表当结构体、首轮脚本声明空格断言/提取的租约类型名及codec using作用域导致编译失败，均单独记录，不计行为RED。输入默认保持128MiB，原2GiB输入问题仍等待答复。
+- 本切片共享输入预检/页工作集/读合并并替换原单RG内联实现，影响全部fold/rewrite、PK/bitmap/来源发布/回收和恢复，超过存储10%；定向/相邻稳定后冻结源码/产物，执行一次cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*。旧329没有多输入原子合并和所有者预算分摊，不能冒充当前版本；不跑完整CBO/性能/Linux/sanitizer，不机械重复全域。
+
+- T5多输入统一重写启动：在原StageCompaction增加显式RG列表重载，调用方显式选择既有kRewriteRows、列表受max_groups/输入/工作区及原子批预算约束；原单RG自动fold/重写语义保持，不用循环独立单RG任务冒充合并。所有输入先同表/tablet原快照预检，复用原目录/Delta/bitmap解析及页工作集计量；输入owner租约从同一工作区扣除，当前RG/bitmap按原实际占用持有，不重复领预算。全任务只启动一次新RG生成/恢复原active head，原SelectAppendGroup可跨输入边界续写同一新RG；原PK/retirement/fence和一次文件发布保护全部所选输入，旧快照保持原来源。已有二阶段计划/多RG文件writer共用，不造第二套重写/资源/事务权威；原单RG路径同步改用同一生产实现，删除被替代内联预检/读路径。先显式多输入接口缺失运行RED，再两个小RG变一个新RG、pending/外置混合、Delta/bitmap、累计输入/工作区/输出/重复和不存在输入、取消/陈旧更新/旧视图/重开及WAL组合。输入默认128MiB仍未改，新2GiB输入提议等待原问题答复，不重复问、不暂停。
+
 - 2026-12-11 T5行重写多RG共享文件切片通过：沿原SelectAppendGroup/StageGroupData生成新RG、PK与synopsis，只保留受原工作区计量的最小原ordinal范围和精确编码计划，再以同快照Base/Delta/bitmap回放写入任务独占L1文件；完整RG不跨文件，目标、硬上限、累计磁盘输出和原目录预算在RG间封口。writer容量查询复用原计量，旧每新RG强制Finish分支已删除，原格式/发布/UNKNOWN/资源权威不变。原3RG/3文件真实RED及8KiB目录预算RED均GREEN；变长Delta/bitmap洞、晚失败清理、取消/陈旧输入、共享文件部分退役/旧视图/重开和共享双RG两类真实WAL UNKNOWN通过。实际依赖闭包构建成功，相邻123项通过，冻结5源码/6产物前后哈希一致，全存储329项通过、0跳过、103秒，见[证据](acceptance/storage_rewrite_file_packing_checkpoint.json)。当前增加一次有界读取/编码，不冒称吞吐收益；多输入RG统一重写、待确认输入额度/新RG默认、L0聚合、硬背压/恢复及S7仍开放，P0/P1继续。
 
 - 2026-12-11 新输入容量决策已提出、尚未确认：现有维护max_input_bytes默认128MiB，约1GiB的L1有效数据或新128MiB RG加目录/Delta可能无法在该额度内作为完整输入处理。建议单独将每任务输入默认改2GiB并保持可配置，继续原页工作集/IO限流，1GiB工作区、128MiB元数据批、2GiB输出及前台原额度不变；超限按完整RG预算选择或明确拒绝，不拆散原子任务。此前用户确认的2GiB仅为磁盘输出，本项不得由其推定授权。已通过异步问题提出，未答复前不改原128MiB输入；当前行重写文件打包和其他独立P0/P1继续，不重复提问、不暂停目标。
@@ -352,6 +361,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
 
 ### T5/T6：两种 compaction
+
+- [x] T5显式多输入同表/tablet统一行重写Native入口，跨输入生成同一新RG、单任务共享输出/原子PK和退役、累计预算/取消/并发/旧视图/真实WAL及全存储332项通过，见[证据](acceptance/storage_multi_rg_compaction_checkpoint.json)。自动债务选择/调度、大RG预算与新默认仍未完成。
 
 - [x] T5单输入任务产生的完整新RG按目标/硬上限/目录预算共享L1文件，原PK/bitmap与共享文件发布、故障、回收及全存储329项通过，见[证据](acceptance/storage_rewrite_file_packing_checkpoint.json)。多输入RG统一规划/合并入口仍未完成，不能关闭完整T5。
 
