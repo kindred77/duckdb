@@ -13,6 +13,7 @@ struct CompactionOptions {
   std::uint32_t rewrite_batch_rows = 1024;
   std::uint64_t max_write_batch_bytes = 128ULL * 1024 * 1024;
   std::uint64_t max_workspace_bytes = 1ULL << 30;
+  std::uint64_t max_output_bytes = 2ULL << 30;
   std::uint32_t max_groups_examined = 64;
   std::uint32_t after_group_id = 0;
   std::uint32_t through_group_id = UINT32_MAX;

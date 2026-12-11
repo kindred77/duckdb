@@ -17,6 +17,19 @@ using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
+class MaintenanceSpaceEnv final : public rocksdb::EnvWrapper {
+public:
+	MaintenanceSpaceEnv() : EnvWrapper(rocksdb::Env::Default()) {
+	}
+	rocksdb::Status GetFreeSpace(const std::string &path, uint64_t *bytes) override {
+		if (available.load() == UINT64_MAX) {
+			return target()->GetFreeSpace(path, bytes);
+		}
+		*bytes = available.load();
+		return rocksdb::Status::OK();
+	}
+	std::atomic<uint64_t> available {UINT64_MAX};
+};
 class PendingCommitClock final : public rocksdb::SystemClockWrapper {
 public:
 	PendingCommitClock()
@@ -2152,7 +2165,7 @@ TEST_CASE("Pending Base sources feed original reads mutations maintenance and sn
 		if (flush) {
 			std::array<CompactionOptions, 4> rejected;
 			rejected[0].max_input_bytes = 1;
-			rejected[1].max_write_batch_bytes = 64;
+			rejected[1].max_output_bytes = 64;
 			rejected[2].max_workspace_bytes = 65536;
 			std::stop_source cancelled;
 			cancelled.request_stop();
@@ -2482,7 +2495,7 @@ TEST_CASE("Pure Base relocation rejects invalid sources and bounded admissions b
 		} else if (boundary == 2) {
 			limits.max_input_bytes = 1;
 		} else if (boundary == 3) {
-			limits.max_write_batch_bytes = 1;
+			limits.max_output_bytes = 1;
 		} else {
 			limits.mode = CompactionMode::kRewriteRows;
 		}
@@ -2674,7 +2687,7 @@ TEST_CASE("One Base flush task packs complete RGs and atomically owns every outp
 			rejected->Rollback();
 		}
 		if (exhausted) {
-			limits.max_write_batch_bytes = 800;
+			limits.max_output_bytes = 800;
 		}
 		auto flush = domain.Begin();
 		flush->BeginStatement();
@@ -5779,7 +5792,7 @@ TEST_CASE("Streaming rewrite closes only complete new RGs and cleans failed file
 	bool rollover = false, hard_limit = false;
 	SECTION("one RG spans several physical batches") {
 	}
-	SECTION("new RG boundaries close distinct complete files") {
+	SECTION("complete new RGs share one task output file") {
 		rollover = true;
 	}
 	SECTION("hard file limit refuses a complete RG without splitting it") {
@@ -5856,6 +5869,13 @@ TEST_CASE("Streaming rewrite closes only complete new RGs and cleans failed file
 		groups.insert(location.row_group_id);
 	}
 	REQUIRE(groups.size() == (rollover ? 3 : 1));
+	if (rollover) {
+		std::set<ObjectId> outputs;
+		for (const auto group : groups) {
+			outputs.insert(view->BaseFiles(table, 1, group).at(0).object_id);
+		}
+		REQUIRE(outputs.size() == 1);
+	}
 }
 
 TEST_CASE("Compaction admission failures publish no files or absorbed ranges", "[rocks_compaction][rocks_resources]") {
@@ -5919,7 +5939,7 @@ TEST_CASE("Compaction admission failures publish no files or absorbed ranges", "
 		if (mode == 3)
 			compact.rewrite_batch_rows = 0;
 		if (mode == 4)
-			compact.max_write_batch_bytes = 32;
+			compact.max_output_bytes = 32;
 		REQUIRE_THROWS(maintenance->StageCompaction(table, 1, 1, compact));
 		REQUIRE_THROWS(maintenance->FinishStatement());
 		maintenance->Rollback();
@@ -7873,5 +7893,405 @@ TEST_CASE("Fragmented Base selection applies both thresholds and publishes the f
 		REQUIRE(current->GetBaseFileState(output, 1)->level == BaseFileLevel::L1);
 	} else if (mode == 5 || mode == 6) {
 		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, output.relative_locator)));
+	}
+}
+
+TEST_CASE("Maintenance Base output is independent of frontend capacity and serialized atomic batch bytes",
+          "[rocks_maintenance_output_budget]") {
+	uint32_t mode = 0;
+	SECTION("pending flush") {
+	}
+	SECTION("pure relocation") {
+		mode = 1;
+	}
+	SECTION("column fold") {
+		mode = 2;
+	}
+	SECTION("row rewrite") {
+		mode = 3;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("maintenance-output-budget-" + std::to_string(mode));
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	options.base.compress_pages = false;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		auto create = domain.Begin();
+		create->BeginStatement();
+		auto definition = Definition();
+		definition.columns[1].type = LogicalType::VARCHAR;
+		table = create->CreateTable(definition);
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+		{
+			auto keys = FlatVector::Writer<int64_t>(data.data[0], 2);
+			keys.WriteValue(1);
+			keys.WriteValue(2);
+			auto values = FlatVector::Writer<string_t>(data.data[1], 2);
+			const string text(16384, 'a');
+			values.WriteValue(string_t(text));
+			values.WriteValue(string_t(text));
+		}
+		data.SetChildCardinality(2);
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (mode) {
+			FlushBase(domain, table);
+		}
+		if (mode >= 2) {
+			auto change = domain.Begin();
+			const auto first = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			change->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+			const string text(16384, 'b');
+			FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t(text));
+			value.SetChildCardinality(1);
+			change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&first, 1});
+			change->FinishStatement();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		}
+	}
+	options.max_private_base_bytes = 1024;
+	StorageDomain domain(fs, manager, root, 1, options);
+	CompactionOptions limits;
+	limits.max_write_batch_bytes = 8192;
+	limits.mode = mode == 3 ? CompactionMode::kRewriteRows : CompactionMode::kAutomatic;
+	BaseFileRef output;
+	{
+		auto maintenance = domain.Begin();
+		maintenance->BeginStatement();
+		if (mode == 0) {
+			maintenance->StageBaseFlush(table, 1, RowGroupId(1), limits);
+		} else if (mode == 1) {
+			const std::array<RowGroupId, 1> groups {1};
+			maintenance->StageBaseRelocation(table, 1, groups, limits);
+		} else {
+			maintenance->StageCompaction(table, 1, 1, limits);
+		}
+		maintenance->FinishStatement();
+		const auto group =
+		    mode == 3 ? maintenance->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id : 1;
+		output = maintenance->BaseFiles(table, 1, group).back();
+		REQUIRE(output.file_size > limits.max_write_batch_bytes);
+		REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	}
+	auto view = domain.CaptureSnapshot();
+	const auto first = *view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	auto data = view->Read(table, 1, first.location.row_group_id, first.location.ordinal, 1, BOTH);
+	REQUIRE(data.data.GetValue(1, 0).GetValue<string>() == string(16384, mode >= 2 ? 'b' : 'a'));
+	REQUIRE(view->GetPendingBaseBytes() == 0);
+	REQUIRE(view->GetBaseFileState(output, 1)->level == (mode ? BaseFileLevel::L1 : BaseFileLevel::L0));
+}
+
+TEST_CASE("Maintenance output and publication budgets reject without installing partial references",
+          "[rocks_maintenance_output_guards]") {
+	uint32_t mode = 0;
+	SECTION("exact output capacity") {
+	}
+	SECTION("one byte short output") {
+		mode = 1;
+	}
+	SECTION("zero output limit") {
+		mode = 2;
+	}
+	SECTION("output beyond addressable capacity") {
+		mode = 3;
+	}
+	SECTION("metadata atomic batch is still independently bounded") {
+		mode = 4;
+	}
+	SECTION("insufficient disk before creating output") {
+		mode = 5;
+	}
+	SECTION("disk exhausted after output before prepare") {
+		mode = 6;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("maintenance-output-guard-" + std::to_string(mode));
+	auto space = std::make_shared<MaintenanceSpaceEnv>();
+	NativeDeltaOptions native;
+	native.env = space;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, root, 1, options, native);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	const auto source = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	CompactionOptions limits;
+	REQUIRE(limits.max_output_bytes == 2ULL << 30);
+	REQUIRE(limits.max_write_batch_bytes == 128ULL << 20);
+	limits.max_output_bytes = source.file_size;
+	if (mode == 1) {
+		--limits.max_output_bytes;
+	}
+	if (mode == 2) {
+		limits.max_output_bytes = 0;
+	}
+	if (mode == 3) {
+		limits.max_output_bytes = uint64_t(INT64_MAX) + 1;
+	}
+	if (mode == 4) {
+		limits.max_write_batch_bytes = 32;
+	}
+	if (mode == 5) {
+		space->available = source.file_size + limits.max_write_batch_bytes - 1;
+	}
+	const auto attempts = domain.Metrics().write_attempts;
+	const auto baseline = manager.GetUsedMemory();
+	BaseFileRef output;
+	{
+		auto move = domain.Begin();
+		move->BeginStatement();
+		const std::array<RowGroupId, 1> groups {1};
+		if (mode == 1 || mode == 2 || mode == 3 || mode == 5) {
+			REQUIRE_THROWS(move->StageBaseRelocation(table, 1, groups, limits));
+			move->Rollback();
+		} else {
+			REQUIRE(move->StageBaseRelocation(table, 1, groups, limits).output_bytes == source.file_size);
+			move->FinishStatement();
+			output = move->BaseFiles(table, 1, 1).back();
+			if (mode == 6) {
+				space->available = 0;
+			}
+			if (mode == 4 || mode == 6) {
+				REQUIRE_THROWS(move->PrepareCommit());
+				move->Rollback();
+			} else {
+				REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+			}
+		}
+	}
+	space->available = UINT64_MAX;
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	if (mode) {
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0) == source);
+		REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"), [&](const string &name, bool directory) {
+			REQUIRE_FALSE(directory);
+			REQUIRE(name == fs.ExtractName(source.relative_locator));
+		}));
+	}
+	REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+}
+
+TEST_CASE("Row rewrite packs complete variable RGs with bitmap holes and atomic file ownership",
+          "[rocks_rewrite_file_packing]") {
+	uint32_t mode = 0;
+	SECTION("complete RGs share one L1 file") {
+	}
+	SECTION("target size closes only at RG boundaries") {
+		mode = 1;
+	}
+	SECTION("hard size closes before the next complete RG") {
+		mode = 2;
+	}
+	SECTION("late cumulative output failure removes every private file") {
+		mode = 3;
+	}
+	SECTION("prepared multi file output remains cancellable") {
+		mode = 4;
+	}
+	SECTION("stale input rejects all RGs and files") {
+		mode = 5;
+	}
+	SECTION("retiring one new RG preserves the shared file siblings") {
+		mode = 6;
+	}
+	SECTION("directory metadata capacity closes between complete RGs") {
+		mode = 7;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("rewrite-file-pack-" + std::to_string(mode));
+	StorageOptions options;
+	options.rowgroup_max_rows = 3;
+	options.base.compress_pages = false;
+	if (mode == 7) {
+		options.base.max_metadata_bytes = 8192;
+	}
+	if (mode == 1 || mode == 3 || mode == 4) {
+		options.base_storage.l0_target_bytes = options.base_storage.l1_target_bytes = 1;
+		options.base_storage.l0_max_bytes = options.base_storage.l1_max_bytes = 4096;
+	}
+	if (mode == 2) {
+		options.base_storage.l0_target_bytes = options.base_storage.l1_target_bytes = 1100;
+		options.base_storage.l0_max_bytes = options.base_storage.l1_max_bytes = 1100;
+	}
+	TableId table;
+	const auto value_for = [](int64_t key) {
+		return string(key * 7, char('a' + key));
+	};
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		{
+			auto create = domain.Begin();
+			create->BeginStatement();
+			auto definition = Definition();
+			definition.columns[1].type = LogicalType::VARCHAR;
+			table = create->CreateTable(definition);
+			create->FinishStatement();
+			REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+		}
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+			{
+				auto keys = FlatVector::Writer<int64_t>(data.data[0], 12);
+				auto values = FlatVector::Writer<string_t>(data.data[1], 12);
+				for (int64_t key = 1; key <= 12; ++key) {
+					keys.WriteValue(key);
+					const auto value = value_for(key);
+					values.WriteValue(string_t(value));
+				}
+			}
+			data.SetChildCardinality(12);
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		{
+			auto change = domain.Begin();
+			change->BeginStatement();
+			DataChunk empty;
+			for (int64_t key : {2, 5, 8, 11}) {
+				const auto target = *change->Lookup(table, 1, EncodePrimaryKey(key));
+				change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+			}
+			const auto target = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+			const string text(300, 'z');
+			FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t(text));
+			value.SetChildCardinality(1);
+			change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+			change->FinishStatement();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		const auto count_files = [&] {
+			idx_t count = 0;
+			if (fs.DirectoryExists(fs.JoinPath(root, "base"))) {
+				REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"),
+				                     [&](const string &, bool directory) { count += !directory; }));
+			}
+			return count;
+		};
+		const auto baseline = manager.GetUsedMemory();
+		{
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			CompactionOptions limits {CompactionMode::kRewriteRows};
+			limits.rewrite_batch_rows = 3;
+			if (mode == 3) {
+				limits.max_output_bytes = 900;
+			}
+			std::stop_source stop;
+			limits.stop_token = stop.get_token();
+			if (mode == 3) {
+				REQUIRE_THROWS(rewrite->StageCompaction(table, 1, 1, limits));
+				REQUIRE(count_files() > 0);
+				rewrite->Rollback();
+			} else {
+				const auto stats = rewrite->StageCompaction(table, 1, 1, limits);
+				REQUIRE(stats.output_rows == 8);
+				rewrite->FinishStatement();
+				auto prepared = rewrite->PrepareCommit();
+				if (mode == 4) {
+					stop.request_stop();
+				}
+				if (mode == 5) {
+					auto newer = domain.Begin();
+					newer->BeginStatement();
+					const auto target = *newer->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
+					DataChunk value;
+					value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+					FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t("newer"));
+					value.SetChildCardinality(1);
+					newer->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+					newer->FinishStatement();
+					REQUIRE(Commit(*newer).state == CommitState::COMMITTED);
+				}
+				REQUIRE(rewrite->Commit(*prepared).state ==
+				        (mode == 4 || mode == 5 ? CommitState::REJECTED : CommitState::COMMITTED));
+				if (mode == 4 || mode == 5) {
+					rewrite->Rollback();
+				}
+			}
+		}
+		REQUIRE(manager.GetUsedMemory() == baseline);
+		REQUIRE(old->Read(table, 1, 1, 0, 12, BOTH).data.size() == 8);
+		if (mode == 3 || mode == 4 || mode == 5) {
+			REQUIRE(count_files() == 0);
+			REQUIRE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id ==
+			        1);
+			return;
+		}
+		auto view = domain.CaptureSnapshot();
+		std::map<RowGroupId, BaseFileRef> groups;
+		std::set<ObjectId> files;
+		for (int64_t key : {1, 3, 4, 6, 7, 9, 10, 12}) {
+			const auto location = view->Lookup(table, 1, EncodePrimaryKey(key))->location;
+			REQUIRE(location.row_group_id != 1);
+			auto result = view->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH);
+			REQUIRE(result.data.GetValue(1, 0).GetValue<string>() == (key == 4 ? string(300, 'z') : value_for(key)));
+			REQUIRE(result.metrics.delta_records == 0);
+			const auto references = view->BaseFiles(table, 1, location.row_group_id);
+			REQUIRE(references.size() == 1);
+			REQUIRE(references[0].file_size <= options.base_storage.l1_max_bytes);
+			groups.emplace(location.row_group_id, references[0]);
+			files.insert(references[0].object_id);
+		}
+		REQUIRE(groups.size() == 4);
+		if (mode == 2 || mode == 7) {
+			REQUIRE(files.size() > 1);
+		} else {
+			REQUIRE(files.size() == (mode == 1 ? 4 : 1));
+		}
+		if (mode == 6) {
+			const auto selected = groups.begin()->first;
+			const auto shared = groups.begin()->second;
+			REQUIRE(view->GetBaseFileState(shared, 1)->references == 4);
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			rewrite->StageCompaction(table, 1, selected, {CompactionMode::kRewriteRows});
+			rewrite->FinishStatement();
+			REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+			REQUIRE(domain.CaptureSnapshot()->GetBaseFileState(shared, 1)->references == 3);
+			REQUIRE(view->Read(table, 1, selected, 0, 2, BOTH).data.size() == 2);
+			REQUIRE(fs.FileExists(fs.JoinPath(root, shared.relative_locator)));
+		}
+	}
+	StorageDomain reopened(fs, manager, root, 1, options);
+	auto view = reopened.CaptureSnapshot();
+	REQUIRE(view->GetPendingBaseBytes() == 0);
+	for (int64_t key : {1, 3, 4, 6, 7, 9, 10, 12}) {
+		const auto location = view->Lookup(table, 1, EncodePrimaryKey(key))->location;
+		REQUIRE(view->Read(table, 1, location.row_group_id, location.ordinal, 1, BOTH)
+		            .data.GetValue(1, 0)
+		            .GetValue<string>() == (key == 4 ? string(300, 'z') : value_for(key)));
 	}
 }

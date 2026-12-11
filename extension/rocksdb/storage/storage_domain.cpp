@@ -2828,15 +2828,13 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 			}
 		}
 
-		Require(core.private_base_bytes <= domain.options.max_private_base_bytes, "Private Base budget exceeded");
-		const auto payload_limit = domain.options.max_private_base_bytes - core.private_base_bytes;
+		Require(core.private_base_bytes <= core.PrivateBaseLimit(), "Private Base budget exceeded");
+		const auto payload_limit = core.compaction_options ? 0 : core.PrivateBaseLimit() - core.private_base_bytes;
 		state->batch =
 		    make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps, core.BatchLimit(), payload_limit);
 		BuildPreparedBatch(core, *state->batch);
-		Add(core.private_base_bytes, state->batch->PayloadBytes(), domain.options.max_private_base_bytes);
-		if (core.compaction_options) {
-			Add(core.private_base_bytes, state->batch->GetDataSize(), core.BatchLimit());
-		}
+		Add(core.private_base_bytes, state->batch->PayloadBytes(), core.PrivateBaseLimit());
+		core.CheckBaseDiskSpace(0, state->batch->GetDataSize());
 		core.prepared = true;
 	} catch (...) {
 		core.invalid = true;

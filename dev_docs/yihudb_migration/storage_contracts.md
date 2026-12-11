@@ -1,5 +1,9 @@
 # 存储合同与复用审计
 
+2026-12-11 T5当前行重写输出合同：原单输入维护入口可产生多个新RG并共享本任务L1文件，完整RG不能跨文件；原生成RG/PK/synopsis阶段保留受工作区约束的最小原行范围和精确编码字节/页计划，原快照回放只写物理Base，逐组校验计划与输出一致，不二次变更PK。输出在RG间按目标/硬上限、任务累计字节及原writer目录容量封口；CanStartRowGroup读取同一原计量，不扩大目录预算或增加格式/身份。计划无保留载荷、无临时RG文件，代价为额外有界读取/编码；旧每新RG强制Finish路径删除。多个输入RG的统一数据合并、输入容量/新RG默认及规模吞吐验收仍待完成；见[证据](acceptance/storage_rewrite_file_packing_checkpoint.json)。
+
+2026-12-11 已确认维护磁盘预算接线：CompactionOptions.max_output_bytes默认2GiB，按同一任务全部未发布Base实际文件字节累计；flush、纯搬迁、fold、rewrite及prepare共同执行，继续遵守L0/L1单文件硬上限和完整RG边界。max_write_batch_bytes只约束原RocksDB序列化元数据原子批（默认128MiB），max_workspace_bytes保持原默认1GiB；前台元数据16MiB、私有Base与pending载荷共256MiB不变，前台direct insert不领取维护额度。维护输出不产生新pending载荷，prepare明确载荷额度为0；不再把外置文件字节加进Rocks批。每个新输出文件在创建前复用原env.GetFreeSpace，以该文件硬容量和原写批上限做保守空间预检，prepare再核对实际原子批所需剩余空间；不新增磁盘预留权威，也不以该检查代替T7百分比水位、并发治理或真实ENOSPC/UNKNOWN恢复。原输入128MiB及RG旧默认尚待下一步适配；未以小边界测试冒称2GiB文件规模验收。
+
 2026-12-11 T6自动碎片整理当前切片：原节点维护worker在pending/文件两阶段有界交替，文件阶段先调用原Reclaim(1)，只保留F逻辑object_id续扫、不跨空闲持有snapshot。有效表/节点policy同时满足失效比例和最小失效字节才选完整当前有效RG集合，物理计量/再次manifest核验/搬迁读取共用一个输入上限，选择与writer共同服从请求工作区。超组数/输入/输出/工作区整任务拒绝，不静默搬迁前缀；原base-only fence、不可变文件、UNKNOWN和安全GC保持。纯搬迁不吸收Delta/bitmap，不改RG/ordinal/PK或tablet head。只读只观察，原merge lease和TaskScheduler关闭机制继续。L0累计大小/年龄整理、较大维护文件预算适配及硬背压仍待实现；此处不代表完整T6/T7验收。
 
 2026-12-11 T6物理碎片计量通过：GetBaseFileFragmentation结合认证footer/列目录与同快照逐物理RG定点manifest/F校验，按实际stored区间并集计有效/失效字节，不用RG数量或bitmap比例推算。原reader共享同一目录/页元数据解码，逻辑scope/coverage/范围校验保留，旧重复内联路径已删除；无新持久统计键/格式或预算变更。3RG中仅退役一个2MiB大RG即可超过50%失效，bitmap逻辑删除仍为0物理失效；旧快照/重开、4KiB snapshot、精确输入少1字节、组数/工作区/取消及损坏一致性控制通过。实际依赖闭包构建成功，相邻93项通过；冻结源码/产物一致，全存储323项通过、0跳过、93秒，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。计量不是载荷健康或安全删除证明，0引用仍走原GC。自动整理、数据重写多RG打包、大文件预算确认及新RG默认、硬背压/恢复和T8/T9继续，P0/P1未完成。

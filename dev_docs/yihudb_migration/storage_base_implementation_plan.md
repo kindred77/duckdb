@@ -6,6 +6,34 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T5行重写多RG共享文件切片通过：沿原SelectAppendGroup/StageGroupData生成新RG、PK与synopsis，只保留受原工作区计量的最小原ordinal范围和精确编码计划，再以同快照Base/Delta/bitmap回放写入任务独占L1文件；完整RG不跨文件，目标、硬上限、累计磁盘输出和原目录预算在RG间封口。writer容量查询复用原计量，旧每新RG强制Finish分支已删除，原格式/发布/UNKNOWN/资源权威不变。原3RG/3文件真实RED及8KiB目录预算RED均GREEN；变长Delta/bitmap洞、晚失败清理、取消/陈旧输入、共享文件部分退役/旧视图/重开和共享双RG两类真实WAL UNKNOWN通过。实际依赖闭包构建成功，相邻123项通过，冻结5源码/6产物前后哈希一致，全存储329项通过、0跳过、103秒，见[证据](acceptance/storage_rewrite_file_packing_checkpoint.json)。当前增加一次有界读取/编码，不冒称吞吐收益；多输入RG统一重写、待确认输入额度/新RG默认、L0聚合、硬背压/恢复及S7仍开放，P0/P1继续。
+
+- 2026-12-11 新输入容量决策已提出、尚未确认：现有维护max_input_bytes默认128MiB，约1GiB的L1有效数据或新128MiB RG加目录/Delta可能无法在该额度内作为完整输入处理。建议单独将每任务输入默认改2GiB并保持可配置，继续原页工作集/IO限流，1GiB工作区、128MiB元数据批、2GiB输出及前台原额度不变；超限按完整RG预算选择或明确拒绝，不拆散原子任务。此前用户确认的2GiB仅为磁盘输出，本项不得由其推定授权。已通过异步问题提出，未答复前不改原128MiB输入；当前行重写文件打包和其他独立P0/P1继续，不重复提问、不暂停目标。
+
+- T5提交前自审（用户要求不启子代理）：新RG/PK/synopsis仅由原SelectAppendGroup/StageGroupData产生，回放只生成物理Base，不二次变更逻辑状态；原快照和bitmap稳定，prepared原输入fence与UNKNOWN未改。每输出RG的计划/批描述符计原工作区，页工作集与累计PK同时受原额度控制；活动计划指针在计划冻结后才使用。原writer内存计量常量共享给CanStartRowGroup，阈值、任务累计字节和目录预算均在完整RG间决策，owner按文件共享且只计一次磁盘字节。未保留旧每RG强制Finish分支，文件先持久化后一次原事务发布。额外一次有界读取/编码属于当前实现代价，未做吞吐/性能收益结论，S7仍需同口径验证；单输入RG入口、输入上限和新RG默认及T6/T7等仍开放。
+
+- T5回放补查：每个批只记录其首尾可见原ordinal的最小覆盖范围和可见行数，回放不重读计划批之外的原范围；仍由原bitmap选择及同快照Base/Delta供数，逐RG核对回放后精确物理字节/行数与计划一致。writer容量查询复用原控制/schema/目录/page计量常量，避免按物理字节猜目录工作区。目录8KiB边界和共享双RG两类真实WAL故障已GREEN；源RG/PK发布及原资源限额保持。
+
+- T5当前补查：首轮原3新RG/3文件真实RED已GREEN，原64MiB/26MiB/32MiB页/累计PK边界仍通过。变长列+非连续bitmap洞/Delta、目标/硬上限、晚输出失败/取消/陈旧输入、共享文件局部退役及重开控制已加入；硬上限fixture最初猜测3文件，实际完整RG只能装成4文件，改为检查严格大小、每RG一个完整引用及确需多文件，不按猜测固定文件数。另有8KiB目录预算真实RED：可容纳单RG却在连续第三RG目录准入失败。扩展原writer容量查询，复用同一组既有计量常量，在RG间按原元数据预算封口，不放大预算、不复制平行目录权威。共享双新RG的WAL追加前/持久同步后UNKNOWN扩展沿原测试；首轮fixture在新RG内仍读2行越界，按PK定位读取实际1行修正，不记生产RED。
+- 新RG共享文件改变row rewrite/PK/bitmap/发布、F计量、退休与恢复的生产组合，实际writer元数据容量也新增消费者，影响超过存储10%；先定向/相邻稳定再冻结一次cpp:yihudb_rocks_tests:*与test/sql/rocksdb/*。上一轮328的row rewrite仍按每新RG独立文件，不能作为本轮新共享布局的验收；不跑完整CBO/性能/Linux/sanitizer，不机械重复全域。
+
+- T5重写多RG打包启动：现有StageCompactionData在每个新RG边界Finish，已确认的任务内共享文件仍缺失。复用原BaseSegmentWriter/StartRowGroup和RowGroupMetadataBytes，沿原SelectAppendGroup/StageGroupData生成新RG、PK及synopsis；按原快照有界批记录重读位置和精确编码字节/目录开销，不保留DataChunk载荷，再按完整RG大小选择同任务L1文件、回放原快照批写出并同批发布。计划描述符继续计原transaction工作区，读取/编码复用原页租约与IO限流，不新建临时文件/缓存/事务权威；代价是有界额外读取/编码，不能冒称性能收益。两阶段保证在RG首字节写出前知道整个RG能否容纳；超硬上限整任务失败而不跨文件，达到目标在RG间封口。先原rollover3新RG仍3文件的真实RED，再目标/硬限额/晚失败/取消/陈旧输入、bitmap/Delta/PK/旧视图和重开；原128MiB输入、1GiB工作区及新2GiB磁盘分额不变。多输入RG同任务接口、较大输入和新RG默认仍后续，不把本切片当完整T5完成。
+
+- 2026-12-11 维护磁盘分额远端集成完成：审查并无冲突合并origin/cbo_20261204至6f3041ae7ef（优化器group metadata/有界压缩搜索，无规范/存储交集），合并后实际host/扩展/测试/program闭包构建成功；冻结5存储源码/6产物前后哈希一致，定向预算/后台/原统计callback/default+CBO及真实DML、新增分组metadata SQL共12项通过、0跳过、10秒。见[同一证据的独立integration阶段](acceptance/storage_maintenance_output_budget_checkpoint.json)。不将合并前全存储328项合计或冒称合并后全域运行；P0/P1与剩余输入、打包、L0治理继续。
+
+- 集成定向补充rocks_scan_analyzed_statistics与rocks_scan_source_statistics：远端增加聚合输出原生统计传播，Rocks原统计callback是真实直接消费者，需在合并后闭包产物验证这两个原Native/default+CBO控制；仍只做已述有界集成范围，不扩展完整CBO/全存储复跑。
+
+- 远端集成预定：已审查origin/cbo_20261204至6f3041ae7ef的优化器group metadata/有界压缩搜索及TopKey改动，无AGENTS/存储源码/本专项文档交集；先完成当前冻结328项，提交本切片后正常merge，再构建实际host/扩展/测试/program依赖闭包。合并后仅定向预算/后台/纯搬迁及真实rocksdb scan/dml/upsert/transactions与新增native_group_metadata.test，单独记录集成阶段；不重复328全存储或完整CBO，不把合并前产物结论冒充合并后运行。
+
+- 2026-12-11 维护磁盘分额切片通过：原CompactionOptions新增max_output_bytes默认每任务2GiB，flush/纯搬迁/fold/rewrite和prepare共用累计私有文件计量，文件不再混算到原Rocks原子批；原128MiB写批、1GiB工作区、前台16MiB元数据及256MiB私有Base/pending容量保持。原env.GetFreeSpace在写文件前保守检查文件硬容量+写批上限，prepare再核对实际原子批空间，不新增预留权威或替代T7水位治理。四条路径旧限制真实RED后GREEN，精确输出边界/元数据批独立拒绝/两阶段空间不足及清理通过；实际依赖闭包构建成功，相邻119项通过，冻结5源码/6产物前后哈希一致，一次全存储328项通过、0跳过、103秒，见[证据](acceptance/storage_maintenance_output_budget_checkpoint.json)。输入128MiB适配、重写多RG打包、新RG默认、L0聚合及硬背压/恢复仍开放，未以小边界反例冒称2GiB文件规模验收，P0/P1继续。
+
+- 维护磁盘分额提交前自审（用户要求不启子代理）：同一任务private_base_bytes只计文件一次，文件容量与累积输出各自受限，普通PrivateBaseBytes仍将私有文件与pending合计；前台direct模式始终沿原私有额度，未设置compaction_options。维护prepare的payload限额为0，原metadata/PK/bitmap/事务批不扩容，外置文件不再计入其DataSize。原fold页膨胀转rewrite的清理/计数重置、取消/UNKNOWN及原manifest/F/GC发布路径保持；磁盘预检使用文件硬容量+原写批上限，属于保守可用空间检查，不保证并发磁盘空间或T7水位治理。输入适配、真实大文件及新RG默认与完整P0/P1继续。
+
+- 维护磁盘预算当前RED/GREEN：4条路径在旧前台1KiB/原子批8KiB限额下真实运行失败，分离磁盘输出后全部通过；新增精确输出上限、少1字节、0/越界、原子批32字节独立拒绝、写文件前空间少1字节和文件生成后prepare无空间，失败不送写且私有文件清理控制通过。原4处以max_write_batch_bytes测试物理输出不足的fixture改为max_output_bytes，保留相同拒绝/清理断言，并新增独立真实元数据批拒绝；不删除有效反例。初始fixture误用RowLocation.row_ordinal的编译错误已改为原ordinal，不记行为RED。
+- 本切片改变所有维护入口、后台flush/整理及PreparedCommit共同容量核对，影响存储超过10%；先定向及相邻验证，稳定后冻结源码/产物执行一次cpp:yihudb_rocks_tests:*和test/sql/rocksdb/*。上轮326未覆盖磁盘分额/空间拒绝和不再混算文件+Rocks批，不作新验收；不重复全CBO/性能/Linux/sanitizer，不机械重跑全域。
+
+- 已确认维护磁盘预算实施启动：审计WriteBaseGroups(flush/relocation及前台direct insert)、原fold/rewrite、TransactionCore::PrivateBaseBytes及PreparedCommit，现将文件字节混入max_write_batch_bytes并受前台256MiB限制。沿原CompactionOptions增加独立每任务磁盘输出限额默认2GiB，PrivateBase容量按是否维护选择原额度，原BatchLimit/工作区不变，前台direct insert不领取维护分额；prepare不将文件再算入Rocks批。复用原env/GetFreeSpace检查本次文件容量和原写批上限所需余量，prepare再查实际原子批字节；这是本任务容量前置检查，不冒充完整T7磁盘百分比/并发预留治理。先用同一持久来源、重开后前台1KiB/原子批8KiB而输出更大的flush/fold/rewrite/relocation运行RED，再精确磁盘输出/元数据批/取消/空间不足反例。较大输入及新RG默认与重写多RG打包仍后续，不机械放大输入/内存。
+
 - 2026-12-11 T6自动碎片整理有界切片通过：原节点worker交替执行pending与文件阶段，按有效policy同时满足失效比例和最小字节阈值（默认50%且64MiB）选完整当前有效RG集合，经原纯搬迁/原子发布入口生成L1；保持RG/ordinal/PK、Delta/bitmap及tablet head。0引用交原Reclaim(1)，旧快照保留源文件，释放后回收；只读、低并发、merge lease、注销等待及UNKNOWN停止送写保持。输入合计及选择/writer工作区共预算，合法256KiB工作区真实RED已修，不扩大原限额；废弃pending重复发布块已删除。实际依赖闭包构建成功，定向5项/相邻101项分别通过；冻结前后6源码/6产物哈希一致，一次全存储326项通过、0跳过、100秒，见[证据](acceptance/storage_base_fragment_background_checkpoint.json)。L0累计大小/年龄整理、已确认2GiB维护磁盘分额实施、数据重写多RG打包及新RG默认、硬背压/恢复和T8/T9仍开放；P0/P1继续。
 
 - T6自动消费者提交前独立自审（遵循用户不启子代理要求）：核对完整文件选择/两阈值AND、原F/current manifest同快照证明、无Delta/bitmap吸收与head/PK不变、发布fence/UNKNOWN、只读/merge lane/关闭及旧快照GC；已修scratch与保留选择租约的累计工作区计算。既有pending送写逻辑提取为同一Publish，旧重复块删除。每任务当前仍受原128MiB输入/写批及256MiB私有容量；已确认2GiB维护磁盘分额尚未接代码，超限保留旧来源并明确失败，不擅自拆任务或全T6打勾。
@@ -325,6 +353,10 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 
 ### T5/T6：两种 compaction
 
+- [x] T5单输入任务产生的完整新RG按目标/硬上限/目录预算共享L1文件，原PK/bitmap与共享文件发布、故障、回收及全存储329项通过，见[证据](acceptance/storage_rewrite_file_packing_checkpoint.json)。多输入RG统一规划/合并入口仍未完成，不能关闭完整T5。
+
+- [x] 已确认2GiB维护磁盘输出分额与原子批/工作区分离、四维护入口/prepare及空间拒绝/清理通过，见[证据](acceptance/storage_maintenance_output_budget_checkpoint.json)。完整输入与大文件/RG默认适配仍未完成。
+
 - [x] T6原worker自动消费碎片阈值、完整有效RG搬迁与原GC，取消/陈旧引用、只读/低并发/UNKNOWN及全存储326项通过，见[证据](acceptance/storage_base_fragment_background_checkpoint.json)。L0无碎片小文件大小/年龄聚合、较大预算和完整T6仍未完成。
 
 - [x] T6按认证物理区间/当前manifest核验文件有效/失效字节，bitmap洞不混算，旧快照/重开/预算/损坏及全存储323项通过，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。50%且64MiB等自动阈值消费、选择执行仍开放。
@@ -343,7 +375,7 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] T5 RED：只合并 RG1 后 RG2/RG3 有效，bitmap 和 Delta 正确吸收，并发修改不得覆盖；生成新 RG 和 PK 原子重定位。
 - [ ] 在任务开始前按预算选择多个 RG，独占本任务输出文件并原子发布；两个独立任务不拼接输出，验证失败/取消无跨任务等待或引用混淆。
 - [ ] 核对当前 128 MiB 输入/1 GiB workspace 预估及随 rows×columns 放大的路径，用流式处理和准入适配新 RG；不能简单放大全部预算。
-- [ ] 已获确认的维护磁盘分额：在原CompactionOptions/私有文件owner内分离磁盘输出上限（默认每任务2GiB）与原Rocks写批/元数据/内存工作区，不影响前台256MiB；逐一适配flush、fold、rewrite、relocation及prepare检查，核对当前输入128MiB与整RG容量的真实配合，输出前检查磁盘余量、保留原取消/失败清理/UNKNOWN及安全回收。先精确边界RED与低预算控制，再启用更大文件/RG默认；不以确认记录或单入口通过打勾。
+- [ ] 继续维护容量适配：2GiB磁盘分额接线及边界检查已完成；核对当前输入128MiB与完整RG/更大L0/L1的真实配合，再启用新RG默认并做相应大文件验证，不机械扩大全部资源上限。
 - [ ] T6 RED：纯搬迁后 RG/ordinal/PK/Delta/bitmap 不变，旧快照仍读旧文件；高碎片和无碎片 L0 小文件均能整理。
 - [ ] 有效/失效物理字节统计、阈值和输出聚合共用现有元数据；验证碎片 50% 且可回收至少 64 MiB、零有效 RG 直接安全回收、旧快照空间不反复重写，以及 L0 小文件 256 MiB/10 分钟两路触发；bitmap 逻辑删除不算已可回收范围；两项各自验证并提交。
 

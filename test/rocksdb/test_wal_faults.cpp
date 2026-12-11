@@ -257,8 +257,11 @@ TEST_CASE("Dropped manifest queue conversion recovers from uncertain WAL cleanup
 
 TEST_CASE("Compaction and relocation WAL faults preserve their distinct source semantics",
           "[rocks_compaction][rocks_wal_fault][rocks_base_relocation_wal]") {
-	bool relocate = false;
+	bool relocate = false, packed = false;
 	SECTION("row rewrite absorbs the Delta") {
+	}
+	SECTION("row rewrite packs multiple complete RGs") {
+		packed = true;
 	}
 	SECTION("pure relocation keeps the Delta") {
 		relocate = true;
@@ -270,14 +273,18 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 		auto &allocator = manager.GetBufferAllocator();
 		auto fault = std::make_shared<WalFault>();
 		const auto native = Environment(fault);
-		const auto root = TestCreatePath(string(relocate ? "relocate-wal-" : "compact-wal-") +
+		const auto root = TestCreatePath(string(relocate ? "relocate-wal-"
+		                                        : packed ? "packed-compact-wal-"
+		                                                 : "compact-wal-") +
 		                                 (mode == FaultMode::BEFORE_APPEND ? "before" : "after"));
+		StorageOptions options;
+		options.rowgroup_max_rows = packed ? 1 : 65536;
 		TableId table;
 		CommitOutcome uncertain;
 		BaseFileRef file, old_file;
 		uint64_t old_commit_ms;
 		{
-			StorageDomain domain(fs, manager, root, 1, {}, native);
+			StorageDomain domain(fs, manager, root, 1, options, native);
 			table = Seed(domain);
 			auto insert = domain.Begin();
 			insert->BeginStatement();
@@ -306,7 +313,9 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 				const std::array<RowGroupId, 1> selected {1};
 				maintenance->StageBaseRelocation(table, 1, selected);
 			} else {
-				maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+				CompactionOptions limits {CompactionMode::kRewriteRows};
+				limits.rewrite_batch_rows = packed ? 1 : 1024;
+				maintenance->StageCompaction(table, 1, 1, limits);
 			}
 			maintenance->FinishStatement();
 			const auto output = *maintenance->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
@@ -319,14 +328,22 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 			REQUIRE_THROWS(domain.CaptureSnapshot());
 		}
 		fault->mode = FaultMode::NONE;
-		StorageDomain reopened(fs, manager, root, 1, {}, native);
+		StorageDomain reopened(fs, manager, root, 1, options, native);
 		const auto outcome = reopened.ResolveCommit(uncertain.transaction_id);
 		auto snapshot = reopened.CaptureSnapshot();
 		const auto current_group = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
-		auto result = snapshot->Read(table, 1, current_group, 0, 2, BOTH);
-		REQUIRE(result.data.size() == 2);
+		const bool installed_packed = packed && mode == FaultMode::AFTER_DURABLE_SYNC;
+		auto result = snapshot->Read(table, 1, current_group, 0, installed_packed ? 1 : 2, BOTH);
+		REQUIRE(result.data.size() == (installed_packed ? 1 : 2));
 		REQUIRE(result.data.data[1].Values<int64_t>()[0].GetValue() == 100);
-		REQUIRE_FALSE(result.data.data[1].Values<int64_t>()[1].IsValid());
+		const auto second = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(2)))->location;
+		auto second_result = snapshot->Read(table, 1, second.row_group_id, second.ordinal, 1, BOTH);
+		REQUIRE(second_result.data.GetValue(1, 0).IsNull());
+		if (installed_packed) {
+			REQUIRE(second.row_group_id != current_group);
+			REQUIRE(snapshot->BaseFiles(table, 1, second.row_group_id).at(0) == file);
+			REQUIRE(snapshot->GetBaseFileState(file, 1)->references == 2);
+		}
 		const auto previous = snapshot->GetBaseFileState(old_file, 1);
 		REQUIRE(previous->commit_ms == old_commit_ms);
 		REQUIRE(previous->level == BaseFileLevel::L0);
