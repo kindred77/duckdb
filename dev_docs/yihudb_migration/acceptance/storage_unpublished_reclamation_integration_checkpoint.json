@@ -1,0 +1,76 @@
+{
+  "date": "2026-12-12",
+  "status": "Windows integration after normal remote CBO merge verified; overall P0/P1 active",
+  "integration": {
+    "ours": "8f6fa3bb68a08103cad733f6d5a3e3eb923cbadd",
+    "remote": "15020607c9145025b8d98a117fc6dd71b25b2a85",
+    "merge": "879a7ff580f02d50f2aaad077996306deb02d197",
+    "remote_production_paths": [
+      "src/include/duckdb/optimizer/cbo/memo.hpp",
+      "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp",
+      "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp",
+      "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp",
+      "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+      "src/include/duckdb/optimizer/filter_implication.hpp",
+      "src/optimizer/cbo/CMakeLists.txt",
+      "src/optimizer/cbo/memo.cpp",
+      "src/optimizer/cbo/native_filter_properties.cpp",
+      "src/optimizer/cbo/native_filter_rules.cpp",
+      "src/optimizer/cbo/native_rule_adapter.cpp",
+      "src/optimizer/cbo/native_rule_fragment.cpp",
+      "src/optimizer/cbo/rule_registry.cpp",
+      "src/optimizer/filter_pushdown.cpp",
+      "src/optimizer/pushdown/pushdown_projection.cpp",
+      "test/optimizer/cbo_memo.cpp",
+      "test/optimizer/cbo_native_rules.cpp",
+      "test/optimizer/cbo_rules.cpp",
+      "test/optimizer/cbo_search_engine.cpp"
+    ]
+  },
+  "storage_code_equals_commit": "8f6fa3bb68a08103cad733f6d5a3e3eb923cbadd",
+  "remote_scope": "19 CBO/filter production or test paths; no storage source/test, storage docs or AGENTS intersection",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 163.90001510013826
+  },
+  "validation": {
+    "result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*",
+        "[rocks_base_creation_admission]",
+        "[rocks_unpublished_reclamation]",
+        "[rocks_unpublished_reclamation_guards]",
+        "[rocks_unpublished_reclamation_budget]",
+        "[rocks_unpublished_reclamation_wal]",
+        "[rocks_unpublished_reclamation_stat]"
+      ],
+      "exit_code": 0
+    },
+    "summary": "ran tests: 17 passed, 0 skipped in 6s",
+    "log_sha256": "4d8ac31f632e9b01f0b286daed8e1eb9c5b8ccceaae09e9c5d8c0656b3ad9312",
+    "scope": "All current 11 Rocks storage SQL cases affected by native filtering/projection plus 6 direct ownership/collection admission, private-view, identity/budget, cleanup-WAL, strict-open cases; no CBO or full storage rerun"
+  },
+  "frozen": {
+    "count": 134,
+    "manifest_sha256": "8dbef3dc1ebfcb79067867f90e1f00b794ab30f97c45a8f1893dc885425b9803",
+    "unchanged": true,
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "36af2b7f0378e757ccc63259163344e2a65f26a1e25366da19e9678e1eac5240",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "8db81bd04632a896f9bc8bcfb608d31c485ae6bcdf529a7e154639bf088d205f",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "4df6ea9840710ae2100ab60408e6dea4d31c203f944377d82319449e8b8a5b9d",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "48ba958df78d42b92bc9f753e6f512b9839c19892fb2c75fc5df13c706b5a991",
+      "build/yihudb-migration-release/src/duckdb.dll": "2879f11436fab44b474de804251c8c29e70ffe84138f326125ab91ba47918970",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "d5587a8991cb826943b9921cca02e959acf4f244f196f8d24b74090e74635e02",
+      "build/yihudb-migration-release/test/unittest.py": "6abc40b3a7624f9c351810d5d5522480a0bedb095c7790b5cb0e0b71a8b15344"
+    }
+  },
+  "previous_proof": "storage_unpublished_reclamation_checkpoint.json remains bound to its original pre-merge source/runtime epochs; this record supplies the composed Windows SQL/host check",
+  "remaining": "Original P0/P1 backlog and new registration-internal kill/missing-directory/OS failure/combined recovery closure remain open"
+}
