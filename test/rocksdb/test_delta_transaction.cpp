@@ -9450,3 +9450,97 @@ TEST_CASE("Compaction discovery does not apply the Base fact value limit to orig
 	task->FinishStatement();
 	task->FinishRead();
 }
+
+TEST_CASE("Valid Base headers and allocated object IDs do not authorize orphan deletion without durable ownership",
+          "[rocks_orphan_ownership_guards][rocks_reclamation]") {
+	using namespace duckdb::rocks_storage::domain_detail;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("orphan-ownership-proof");
+	TableId table;
+	RowGroupId group;
+	BaseFileRef live, unknown;
+	uint64_t committed_transaction;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk rows;
+			Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+			insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		FlushBase(domain, table);
+		{
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			rewrite->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+			rewrite->FinishStatement();
+			const auto outcome = Commit(*rewrite);
+			REQUIRE(outcome.state == CommitState::COMMITTED);
+			committed_transaction = outcome.transaction_id;
+		}
+		REQUIRE(domain.Reclaim() == 1);
+		group = domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
+		live = domain.CaptureSnapshot()->BaseFiles(table, 1, group).at(0);
+		REQUIRE(domain.CaptureSnapshot()->GetBaseFileState(live, 1)->level == BaseFileLevel::L1);
+		ObjectId allocated;
+		{
+			auto reserve = domain.Begin();
+			reserve->BeginStatement();
+			allocated = reserve->AllocateObjectId();
+			reserve->Rollback();
+		}
+		{
+			BaseSegmentWriter writer(fs, manager, root, {1, table, allocated, live.schema_version, group},
+			                         {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}}, {}, BaseFileLevel::L1);
+			DataChunk rows;
+			Rows(rows, manager.GetBufferAllocator(), {{99, 990}, {100, 1000}});
+			writer.Append(rows);
+			auto file = writer.Finish();
+			unknown = file.Reference();
+			file.Retain();
+		}
+		REQUIRE_FALSE(domain.CaptureSnapshot()->GetBaseFileState(unknown, 1));
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		REQUIRE(live.object_id <= core->Counter('O'));
+		REQUIRE(unknown.object_id <= core->Counter('O'));
+		REQUIRE_FALSE(core->Get({}, RetiredBaseKey(1, live.object_id)));
+		REQUIRE_FALSE(core->Get({}, RetiredBaseKey(1, unknown.object_id)));
+		rocksdb::WriteBatch corrupt_derived;
+		Check(corrupt_derived.Delete(BaseReferenceKey(1, live.object_id)));
+		Check(core->Write(corrupt_derived));
+		REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, live.object_id)));
+		REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, unknown.object_id)));
+		bool references_live = false, references_unknown = false;
+		for (const auto &entry : DecodeManifest(core->GetRequired({}, ManifestKey(1, table, 1, group)))) {
+			references_live = references_live || entry.Object() == live.object_id;
+			references_unknown = references_unknown || entry.Object() == unknown.object_id;
+		}
+		REQUIRE(references_live);
+		REQUIRE_FALSE(references_unknown);
+		const auto attempts = core->write_attempts;
+		REQUIRE(ReclaimFiles(core, 64) == 0);
+		REQUIRE(core->write_attempts == attempts);
+	}
+	{
+		StorageDomain reopened(fs, manager, root, 1);
+		REQUIRE(reopened.ResolveCommit(committed_transaction).state == CommitState::COMMITTED);
+		REQUIRE(reopened.Reclaim() == 0);
+	}
+	for (const auto &reference : {live, unknown}) {
+		REQUIRE(fs.FileExists(fs.JoinPath(root, reference.relative_locator)));
+		BaseSegmentReader reader(fs, manager, root, reference, {group, 2}, {{2, LogicalType::BIGINT}});
+		DataChunk rows;
+		reader.ReadRange(0, 2, rows);
+		REQUIRE(rows.size() == 2);
+		REQUIRE(rows.GetValue(0, 0).GetValue<int64_t>() == (reference == live ? 10 : 990));
+		REQUIRE(rows.GetValue(0, 1).GetValue<int64_t>() == (reference == live ? 20 : 1000));
+	}
+}

@@ -1,5 +1,7 @@
 # 已定口径与剩余决策
 
+2026-12-11 新待确认：未发布Base缺少持久创建归属，不能凭header/O上界/缺F删除；实际反例见storage_orphan_ownership_audit_checkpoint.json。建议协议与逐项成本/失败边界集中于[实施计划](storage_base_implementation_plan.md#待确认未发布-base-的持久归属证明)。仅建议，未新增生产记录/IO/删除路径；原磁盘/merge lease问题不重复提交，也未视作已解决。
+
 2026-12-11 磁盘查询基础已通过Windows定向/相邻，见storage_disk_space_query_checkpoint.json；水位作用范围与查询失败策略原问题继续待确认。新查询透明保留调用者/配额口径，Windows具体含义核对[Microsoft原API文档](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)，不把caller capacity或free误当另一种总量。尚未启用磁盘水位，也未新增卷身份/配置注册。
 
 2026-12-11 T7磁盘查询基础切片启动/策略边界待确认：现有FileSystem::GetAvailableDiskSpace仅返回可用字节，POSIX实现用f_bfree，Windows用调用者available；Native env.GetFreeSpace同样不提供总容量。不能由单个free值计算20/10/25百分比，也不能假定多catalog同卷或节点只有一块盘。新提出一次边界确认：建议同实际文件系统卷共享水位/迟滞、健康卷可写；容量查询失败前台明确报错、必要维护沿原绝对空间检查。等待答复不接入准入/迟滞/配置作用域。独立推进原通用OS查询扩展：同一次OS调用返回capacity/available/free，旧GetAvailableDiskSpace复用同实现且保留两平台原取值语义，不新增生产注入钩子/资源权威。轻量独立common头避免改动所有FileSystem头消费者，实现在既有base_file_system.cpp，测试复用Rocks bundle/原FS/独占UTF8与空格目录。先缺信息真实RED，再实际本机有效/无效/不存在路径、父子目录容量及旧helper相邻，按依赖闭包构建；不全存储/CBO/Linux/sanitizer，Windows证据不当Linux验收。该基础不等于磁盘水位或T7整体完成，P0/P1继续。
