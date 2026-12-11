@@ -1,6 +1,6 @@
 {
   "date": "2026-12-11",
-  "status": "Maintenance disk output budget split verified before optimizer integration; input/default RG adaptation, rewrite multi-RG packing, L0 aggregation, hard backpressure and full P0/P1 remain incomplete",
+  "status": "Maintenance disk output budget split verified and optimizer integration controls passed; input/default RG adaptation, multi-RG rewrite packing, L0 aggregation, hard backpressure and full P0/P1 remain incomplete",
   "freeze": {
     "head": "a363fd46d41176101e0f38c47c645525b153d15e",
     "sources": {
@@ -277,5 +277,80 @@
     "Initial RowLocation.row_ordinal compile error corrected to original ordinal; not counted as runtime RED.",
     "Self-review, no subagents per user instruction. No actual 2GiB file scale/performance evidence, no full CBO/Linux/sanitizer/replication or crash-combination claim.",
     "Before optimizer integration: final adjacent 119 passed, full storage 328 passed, zero skips, 103 seconds. Separate run epochs are not summed."
-  ]
+  ],
+  "integration": {
+    "remote_reviewed_head": "6f3041ae7ef",
+    "merge_head": "d0080294842b6bd8fa27c91c36aba6d207b1d5cb",
+    "freeze": {
+      "head": "d0080294842b6bd8fa27c91c36aba6d207b1d5cb",
+      "sources": {
+        "extension/rocksdb/include/duckdb/rocksdb/compaction.hpp": "f7003bc7d8f3a8e457fe611e08211510c1fa039be3cd0536a4d5e96e66dbf256",
+        "extension/rocksdb/storage/storage_domain_internal.hpp": "4dec5917c92226d26fc2c2c2dda4fd83ff799abe4f0873b81f6442a4912b5665",
+        "extension/rocksdb/storage/storage_domain.cpp": "f515e1613a3792d021badf7deb20967f4a685784bc3d61355c37ff4565e12310",
+        "extension/rocksdb/storage/storage_data.cpp": "066eccaa34761dbd72cf82a2e4a38278c4fb4f4c424135d1efeac93a41cf9f1b",
+        "test/rocksdb/test_delta_transaction.cpp": "1882a80ea43424fdace757e629dc9dd039ccfe6a63b5ca80ae7c09bcfc69d41a"
+      },
+      "artifacts": {
+        "build/yihudb-migration-release/src/duckdb.dll": "5fa86bc96a81e8932fb9b8d6babf15758d0ef2ca3b2b647419b12900a566b6d4",
+        "build/yihudb-migration-release/duckdb.exe": "2b3d36141090d35d81f3b7c8722f99c6ee02f42adef9083a2a0144dfa34bc248",
+        "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "4937ddddf44976d1764caef44bf6764233d69a9e2947a898926464c839272567",
+        "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "a2dd83f3e22cfdcc55aee28ee810698558ee3bdc3004744dae57c0c4516a5dc2",
+        "build/yihudb-migration-release/program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+        "build/yihudb-migration-release/program/dbserver/dbserver.exe": "6781066c455d9aa24997c318d790670e0ea958fd798a2d89e1cbfcd4a6beb1a7"
+      }
+    },
+    "freeze_verified_after_tests": true,
+    "build": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 86.75048470008187
+      },
+      "log_sha256": "b28ad521b9109623577e7ded110b52da07f6b98c250bfc5a5a429847a6eda5db"
+    },
+    "test": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_output_budget]",
+          "[rocks_maintenance_output_guards]",
+          "[rocks_base_fragment_selection]",
+          "[rocks_base_background_fragmentation]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_scan_analyzed_statistics]",
+          "[rocks_scan_source_statistics]",
+          "test/sql/rocksdb/scan.test",
+          "test/sql/rocksdb/dml.test",
+          "test/sql/rocksdb/upsert.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/optimizer/cbo/native_group_metadata.test"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "6de7ac07885459f6ae8668e889cfdd8313e133ebe7febd792deec387ad8ddd01",
+      "tail": "config: patterns=['[rocks_maintenance_output_budget]', '[rocks_maintenance_output_guards]', '[rocks_base_fragment_selection]', '[rocks_base_background_fragmentation]', '[rocks_base_fragment_background_unknown]', '[rocks_scan_analyzed_statistics]', '[rocks_scan_source_statistics]', 'test/sql/rocksdb/scan.test', 'test/sql/rocksdb/dml.test', 'test/sql/rocksdb/upsert.test', 'test/sql/rocksdb/transactions.test', 'test/optimizer/cbo/native_group_metadata.test'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 10s\nran tests: 12 passed, 0 skipped in 10s\n"
+    },
+    "scope": "Remote optimizer grouped metadata and bounded compression search reviewed; no AGENTS/storage paths changed. Rebuilt actual host/extension/test/program closure; 12 targeted controls passed with zero skips in 10 seconds. Pre-merge 328 storage tests remain separate; no repeated full storage/CBO claim."
+  }
 }

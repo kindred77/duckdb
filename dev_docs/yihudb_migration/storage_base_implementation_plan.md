@@ -6,6 +6,10 @@
 
 ### 当前实施记录
 
+- 2026-12-11 维护磁盘分额远端集成完成：审查并无冲突合并origin/cbo_20261204至6f3041ae7ef（优化器group metadata/有界压缩搜索，无规范/存储交集），合并后实际host/扩展/测试/program闭包构建成功；冻结5存储源码/6产物前后哈希一致，定向预算/后台/原统计callback/default+CBO及真实DML、新增分组metadata SQL共12项通过、0跳过、10秒。见[同一证据的独立integration阶段](acceptance/storage_maintenance_output_budget_checkpoint.json)。不将合并前全存储328项合计或冒称合并后全域运行；P0/P1与剩余输入、打包、L0治理继续。
+
+- 集成定向补充rocks_scan_analyzed_statistics与rocks_scan_source_statistics：远端增加聚合输出原生统计传播，Rocks原统计callback是真实直接消费者，需在合并后闭包产物验证这两个原Native/default+CBO控制；仍只做已述有界集成范围，不扩展完整CBO/全存储复跑。
+
 - 远端集成预定：已审查origin/cbo_20261204至6f3041ae7ef的优化器group metadata/有界压缩搜索及TopKey改动，无AGENTS/存储源码/本专项文档交集；先完成当前冻结328项，提交本切片后正常merge，再构建实际host/扩展/测试/program依赖闭包。合并后仅定向预算/后台/纯搬迁及真实rocksdb scan/dml/upsert/transactions与新增native_group_metadata.test，单独记录集成阶段；不重复328全存储或完整CBO，不把合并前产物结论冒充合并后运行。
 
 - 2026-12-11 维护磁盘分额切片通过：原CompactionOptions新增max_output_bytes默认每任务2GiB，flush/纯搬迁/fold/rewrite和prepare共用累计私有文件计量，文件不再混算到原Rocks原子批；原128MiB写批、1GiB工作区、前台16MiB元数据及256MiB私有Base/pending容量保持。原env.GetFreeSpace在写文件前保守检查文件硬容量+写批上限，prepare再核对实际原子批空间，不新增预留权威或替代T7水位治理。四条路径旧限制真实RED后GREEN，精确输出边界/元数据批独立拒绝/两阶段空间不足及清理通过；实际依赖闭包构建成功，相邻119项通过，冻结5源码/6产物前后哈希一致，一次全存储328项通过、0跳过、103秒，见[证据](acceptance/storage_maintenance_output_budget_checkpoint.json)。输入128MiB适配、重写多RG打包、新RG默认、L0聚合及硬背压/恢复仍开放，未以小边界反例冒称2GiB文件规模验收，P0/P1继续。
