@@ -1,5 +1,7 @@
 # Task 10：原生投影省略与固定子计划计价
 
+> 后续：[范围分区绑定修复](gporca_alignment_a6_partition_binding.md)已通过原 Q16 严格预算门，完整 CBO 为725通过、0失败。本文Q16失败是历史切片纪元；原 DISTINCT 第431行与 AVG 第38行成本门仍开放。
+
 本切片处理原生物理构造已省略恒等投影、CBO 仍按 VECTOR_PROJECTION 收费的缺口。完整 A5/A6 保持开放。
 
 原生物理工厂和 CBO 共用 `CanOmitNativeProjection`：绑定引用必须逐槽恒等，输入输出列数及包含 collation 的类型完全一致。候选最终定价时才判断，省略的投影采用已有 PASS_THROUGH，并清零额外 CPU 工作；真实换序、重复列、常量及计算保留成本，资源证明和系数不变。

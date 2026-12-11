@@ -1,0 +1,90 @@
+{
+  "focused": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 10 passed, 0 skipped in 1s"
+    ],
+    "failures": []
+  },
+  "partition_controls": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 19 passed, 0 skipped in 3s"
+    ],
+    "failures": []
+  },
+  "native_partition": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 2 passed, 0 skipped in 2s"
+    ],
+    "failures": []
+  },
+  "public": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 1s"
+    ],
+    "failures": []
+  },
+  "warnings_as_errors": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 2s"
+    ],
+    "failures": []
+  },
+  "verify_serializer": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 2s"
+    ],
+    "failures": []
+  },
+  "disable_optimizer": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 1s"
+    ],
+    "failures": []
+  },
+  "verification_projection": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 3s"
+    ],
+    "failures": []
+  },
+  "verify_column_bindings": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 2s"
+    ],
+    "failures": []
+  },
+  "full_cbo": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 725 passed, 0 skipped in 186s"
+    ],
+    "failures": []
+  },
+  "distinct": {
+    "returncode": 1,
+    "summary": [
+      "ran tests: 22 passed, 1 failed, 0 skipped in 7s"
+    ],
+    "failures": [
+      "sql:test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test"
+    ]
+  },
+  "avg": {
+    "returncode": 1,
+    "summary": [
+      "ran tests: 0 passed, 1 failed, 0 skipped in 1s"
+    ],
+    "failures": [
+      "sql:test/optimizer/avg_rewrite_profitability.test"
+    ]
+  }
+}

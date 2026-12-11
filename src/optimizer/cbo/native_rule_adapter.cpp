@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
@@ -121,6 +122,9 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
 		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
 	}
+	if (partition_input) {
+		return PartitionedExecution::CanTraceInput(operator_type, child_count);
+	}
 	if (filter_region || column_lifetime || filter_local) {
 		switch (operator_type) {
 		case LogicalOperatorType::LOGICAL_GET:
@@ -175,6 +179,13 @@ MemoPattern MemoPattern::CreateFilterRegionPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
 	result.filter_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreatePartitionInputPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.partition_input = true;
 	return result;
 }
 
@@ -306,13 +317,14 @@ struct NativeBindingCursor::State {
 			frame.expression = GroupExpressionId();
 			return true;
 		}
-		if (pattern.filter_region || pattern.column_lifetime || pattern.filter_local) {
+		if (pattern.filter_region || pattern.column_lifetime || pattern.filter_local || pattern.partition_input) {
 			vector<MemoPattern> child_patterns;
 			for (idx_t i = 0; i < children.size(); i++) {
 				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
 					return false;
 				}
-				child_patterns.push_back(pattern.filter_local      ? MemoPattern::CreateFilterLocalPattern()
+				child_patterns.push_back(pattern.partition_input   ? MemoPattern::CreatePartitionInputPattern()
+				                         : pattern.filter_local    ? MemoPattern::CreateFilterLocalPattern()
 				                         : pattern.column_lifetime ? MemoPattern::CreateColumnLifetimePattern()
 				                                                   : MemoPattern::CreateFilterRegionPattern());
 			}
@@ -353,7 +365,7 @@ struct NativeBindingCursor::State {
 			return false;
 		}
 		if (pattern.join_region || pattern.filter_region || pattern.projection_order || pattern.projection_aggregate ||
-		    pattern.aggregate_input || pattern.column_lifetime || pattern.filter_local) {
+		    pattern.aggregate_input || pattern.column_lifetime || pattern.filter_local || pattern.partition_input) {
 			frame.expanded = std::move(expanded);
 		}
 		frame.expression = expression;

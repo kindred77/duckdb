@@ -23,7 +23,7 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 		                                                          : "native_aggregate_range_split";
 		rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 		rule.option = OptimizerType::PARTITIONED_EXECUTION;
-		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateFilterRegionPattern()});
+		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreatePartitionInputPattern()});
 		rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 			vector<reference<const MemoBinding>> pending {binding};
 			idx_t nodes = 0;

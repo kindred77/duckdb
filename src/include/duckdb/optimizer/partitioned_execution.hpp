@@ -29,6 +29,8 @@ public:
 	PartitionedExecution(Optimizer &optimizer, unique_ptr<LogicalOperator> &root);
 
 public:
+	//! Supported nodes while tracing a range key to its scan.
+	static bool CanTraceInput(LogicalOperatorType type, idx_t child_count);
 	static bool CanPartitionWindow(const LogicalWindow &window);
 	void Optimize(unique_ptr<LogicalOperator> &op);
 	OrderPartitionInfo GetOrderPartitions(LogicalOperator &op, const std::function<void()> &checkpoint = {});

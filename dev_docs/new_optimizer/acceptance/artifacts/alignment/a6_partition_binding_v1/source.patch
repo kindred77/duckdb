@@ -1,0 +1,197 @@
+diff --git a/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp b/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+index 0125718b11b..829e59b65b1 100644
+--- a/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
++++ b/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+@@ -18,6 +18,7 @@ public:
+ 	static MemoPattern CreateAggregateOutputPattern();
+ 	static MemoPattern CreateAggregateInputPattern();
+ 	static MemoPattern CreateFilterRegionPattern();
++	static MemoPattern CreatePartitionInputPattern();
+ 	static MemoPattern CreateFilterLocalPattern();
+ 	static MemoPattern CreateColumnLifetimePattern();
+ 	bool IsFullySpecified() const;
+@@ -33,6 +34,7 @@ private:
+ 	bool aggregate_output_filters = false;
+ 	bool aggregate_input = false;
+ 	bool filter_region = false;
++	bool partition_input = false;
+ 	bool filter_local = false;
+ 	bool column_lifetime = false;
+ 	bool allow_scan = false;
+diff --git a/src/include/duckdb/optimizer/partitioned_execution.hpp b/src/include/duckdb/optimizer/partitioned_execution.hpp
+index 5e117a04d90..e4a06fc1e1c 100644
+--- a/src/include/duckdb/optimizer/partitioned_execution.hpp
++++ b/src/include/duckdb/optimizer/partitioned_execution.hpp
+@@ -29,6 +29,8 @@ public:
+ 	PartitionedExecution(Optimizer &optimizer, unique_ptr<LogicalOperator> &root);
+ 
+ public:
++	//! Supported nodes while tracing a range key to its scan.
++	static bool CanTraceInput(LogicalOperatorType type, idx_t child_count);
+ 	static bool CanPartitionWindow(const LogicalWindow &window);
+ 	void Optimize(unique_ptr<LogicalOperator> &op);
+ 	OrderPartitionInfo GetOrderPartitions(LogicalOperator &op, const std::function<void()> &checkpoint = {});
+diff --git a/src/optimizer/cbo/native_partition_rules.cpp b/src/optimizer/cbo/native_partition_rules.cpp
+index 0eb7cfe35ec..d59eb10530f 100644
+--- a/src/optimizer/cbo/native_partition_rules.cpp
++++ b/src/optimizer/cbo/native_partition_rules.cpp
+@@ -23,7 +23,7 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
+ 		                                                          : "native_aggregate_range_split";
+ 		rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+ 		rule.option = OptimizerType::PARTITIONED_EXECUTION;
+-		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateFilterRegionPattern()});
++		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreatePartitionInputPattern()});
+ 		rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+ 			vector<reference<const MemoBinding>> pending {binding};
+ 			idx_t nodes = 0;
+diff --git a/src/optimizer/cbo/native_rule_adapter.cpp b/src/optimizer/cbo/native_rule_adapter.cpp
+index e51311ee86b..9abb7d2a3cc 100644
+--- a/src/optimizer/cbo/native_rule_adapter.cpp
++++ b/src/optimizer/cbo/native_rule_adapter.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/optimizer/partitioned_execution.hpp"
+ #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+ #include "duckdb/optimizer/optimizer.hpp"
+ #include "duckdb/optimizer/constant_or_null_simplification.hpp"
+@@ -121,6 +122,9 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
+ 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
+ 		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
+ 	}
++	if (partition_input) {
++		return PartitionedExecution::CanTraceInput(operator_type, child_count);
++	}
+ 	if (filter_region || column_lifetime || filter_local) {
+ 		switch (operator_type) {
+ 		case LogicalOperatorType::LOGICAL_GET:
+@@ -178,6 +182,13 @@ MemoPattern MemoPattern::CreateFilterRegionPattern() {
+ 	return result;
+ }
+ 
++MemoPattern MemoPattern::CreatePartitionInputPattern() {
++	MemoPattern result;
++	result.group_leaf = false;
++	result.partition_input = true;
++	return result;
++}
++
+ MemoPattern MemoPattern::CreateFilterLocalPattern() {
+ 	MemoPattern result;
+ 	result.group_leaf = false;
+@@ -306,13 +317,14 @@ struct NativeBindingCursor::State {
+ 			frame.expression = GroupExpressionId();
+ 			return true;
+ 		}
+-		if (pattern.filter_region || pattern.column_lifetime || pattern.filter_local) {
++		if (pattern.filter_region || pattern.column_lifetime || pattern.filter_local || pattern.partition_input) {
+ 			vector<MemoPattern> child_patterns;
+ 			for (idx_t i = 0; i < children.size(); i++) {
+ 				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+ 					return false;
+ 				}
+-				child_patterns.push_back(pattern.filter_local      ? MemoPattern::CreateFilterLocalPattern()
++				child_patterns.push_back(pattern.partition_input   ? MemoPattern::CreatePartitionInputPattern()
++				                         : pattern.filter_local    ? MemoPattern::CreateFilterLocalPattern()
+ 				                         : pattern.column_lifetime ? MemoPattern::CreateColumnLifetimePattern()
+ 				                                                   : MemoPattern::CreateFilterRegionPattern());
+ 			}
+@@ -353,7 +365,7 @@ struct NativeBindingCursor::State {
+ 			return false;
+ 		}
+ 		if (pattern.join_region || pattern.filter_region || pattern.projection_order || pattern.projection_aggregate ||
+-		    pattern.aggregate_input || pattern.column_lifetime || pattern.filter_local) {
++		    pattern.aggregate_input || pattern.column_lifetime || pattern.filter_local || pattern.partition_input) {
+ 			frame.expanded = std::move(expanded);
+ 		}
+ 		frame.expression = expression;
+diff --git a/src/optimizer/partitioned_execution.cpp b/src/optimizer/partitioned_execution.cpp
+index 2ddb54fc64f..232125643d5 100644
+--- a/src/optimizer/partitioned_execution.cpp
++++ b/src/optimizer/partitioned_execution.cpp
+@@ -119,6 +119,12 @@ PartitionedExecutionHandleColumnRemoval(const LogicalOperatorType type, vector<P
+ 	}
+ }
+ 
++bool PartitionedExecution::CanTraceInput(LogicalOperatorType type, idx_t child_count) {
++	return (type == LogicalOperatorType::LOGICAL_GET && child_count == 0) ||
++	       ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
++	        child_count == 1);
++}
++
+ static optional_ptr<LogicalGet> PartitionedExecutionTraceColumns(LogicalOperator &op,
+                                                                  vector<PartitionedExecutionColumn> &columns) {
+ 	if (op.children.size() != 1) {
+@@ -126,7 +132,13 @@ static optional_ptr<LogicalGet> PartitionedExecutionTraceColumns(LogicalOperator
+ 	}
+ 
+ 	reference<LogicalOperator> child_ref(*op.children[0]);
+-	while (child_ref.get().type != LogicalOperatorType::LOGICAL_GET) {
++	for (;;) {
++		if (!PartitionedExecution::CanTraceInput(child_ref.get().type, child_ref.get().children.size())) {
++			return nullptr;
++		}
++		if (child_ref.get().type == LogicalOperatorType::LOGICAL_GET) {
++			break;
++		}
+ 		switch (child_ref.get().type) {
+ 		case LogicalOperatorType::LOGICAL_PROJECTION: {
+ 			auto &proj = child_ref.get().Cast<LogicalProjection>();
+@@ -151,9 +163,6 @@ static optional_ptr<LogicalGet> PartitionedExecutionTraceColumns(LogicalOperator
+ 	}
+ 
+ 	D_ASSERT(child_ref.get().type == LogicalOperatorType::LOGICAL_GET);
+-	if (!child_ref.get().children.empty()) {
+-		return nullptr; // Table in/out, unsupported
+-	}
+ 	auto &get = child_ref.get().Cast<LogicalGet>();
+ 
+ 	if ((!get.function.statistics && !get.function.statistics_extended) || !get.function.get_partition_stats) {
+diff --git a/test/optimizer/cbo_native_rules.cpp b/test/optimizer/cbo_native_rules.cpp
+index 096717e3fdf..698a5af3ce0 100644
+--- a/test/optimizer/cbo_native_rules.cpp
++++ b/test/optimizer/cbo_native_rules.cpp
+@@ -6263,3 +6263,45 @@ TEST_CASE("Native projection filter splitting reaches a fixed point while preser
+ 	}
+ 	con.Rollback();
+ }
++
++TEST_CASE("Range partition bindings follow native input tracing before enumerating unsupported regions",
++          "[cbo][cbo_partition_binding]") {
++	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5));
++	const vector<string> queries {
++	    "SELECT a.k,count(*) FROM partition_bind_a a,partition_bind_b b GROUP BY a.k",
++	    "SELECT a.k,count(*) FROM partition_bind_a a JOIN partition_bind_b b ON a.k=b.k GROUP BY a.k",
++	    "SELECT k,count(*) FROM (SELECT k FROM partition_bind_a UNION ALL SELECT k FROM partition_bind_b) q GROUP BY k",
++	    "SELECT k,count(*) FROM (SELECT k,sum(v) FROM partition_bind_a GROUP BY k) q GROUP BY k",
++	    "SELECT k,count(*) FROM (SELECT 1 k) q GROUP BY k",
++	    "SELECT k,count(*) FROM (SELECT k FROM partition_bind_a WHERE v>0) q GROUP BY k"};
++	CAPTURE(shape, queries[shape]);
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE partition_bind_a(k INTEGER,v INTEGER); "
++	                          "INSERT INTO partition_bind_a VALUES(1,10),(2,20),(3,30); "
++	                          "CREATE TABLE partition_bind_b(k INTEGER); INSERT INTO partition_bind_b VALUES(1),(2)"));
++	con.BeginTransaction();
++	Parser parser(*con.context);
++	parser.ParseQuery(queries[shape]);
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
++		REQUIRE(planner.plan->children.size() == 1);
++		auto child = std::move(planner.plan->children[0]);
++		planner.plan = std::move(child);
++	}
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++	const auto expression = memo.GetRepresentativeExpressionId(root);
++	const auto before = memo.GetExpressionCount();
++	Optimizer optimizer(*planner.binder, *con.context);
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleRegistry registry;
++	RegisterNativePartitionedExecutionRules(registry);
++	NativeRuleSearch rules(optimizer, memo, budget, registry);
++	REQUIRE(rules.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
++	CHECK(rules.GetRuleTriggers().size() == (shape == 5 ? 1 : 0));
++	CHECK(rules.GetCandidateRecords().empty());
++	CHECK(memo.GetExpressionCount() == before);
++	con.Rollback();
++}

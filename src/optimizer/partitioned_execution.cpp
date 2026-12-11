@@ -119,6 +119,12 @@ PartitionedExecutionHandleColumnRemoval(const LogicalOperatorType type, vector<P
 	}
 }
 
+bool PartitionedExecution::CanTraceInput(LogicalOperatorType type, idx_t child_count) {
+	return (type == LogicalOperatorType::LOGICAL_GET && child_count == 0) ||
+	       ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
+	        child_count == 1);
+}
+
 static optional_ptr<LogicalGet> PartitionedExecutionTraceColumns(LogicalOperator &op,
                                                                  vector<PartitionedExecutionColumn> &columns) {
 	if (op.children.size() != 1) {
@@ -126,7 +132,13 @@ static optional_ptr<LogicalGet> PartitionedExecutionTraceColumns(LogicalOperator
 	}
 
 	reference<LogicalOperator> child_ref(*op.children[0]);
-	while (child_ref.get().type != LogicalOperatorType::LOGICAL_GET) {
+	for (;;) {
+		if (!PartitionedExecution::CanTraceInput(child_ref.get().type, child_ref.get().children.size())) {
+			return nullptr;
+		}
+		if (child_ref.get().type == LogicalOperatorType::LOGICAL_GET) {
+			break;
+		}
 		switch (child_ref.get().type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION: {
 			auto &proj = child_ref.get().Cast<LogicalProjection>();
@@ -151,9 +163,6 @@ static optional_ptr<LogicalGet> PartitionedExecutionTraceColumns(LogicalOperator
 	}
 
 	D_ASSERT(child_ref.get().type == LogicalOperatorType::LOGICAL_GET);
-	if (!child_ref.get().children.empty()) {
-		return nullptr; // Table in/out, unsupported
-	}
 	auto &get = child_ref.get().Cast<LogicalGet>();
 
 	if ((!get.function.statistics && !get.function.statistics_extended) || !get.function.get_partition_stats) {
