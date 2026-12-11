@@ -574,6 +574,22 @@ public:
 	}
 	template <class T, class DECODE>
 	std::optional<T> Next(DECODE decode) {
+		return Advance<T>([&] {
+			Require(iterator->value().size() <= 65536 / 4, "Base discovery value exceeds workspace");
+			return decode(*snapshot, iterator->key().ToStringView(), iterator->value().ToStringView());
+		});
+	}
+	template <class T, class DECODE>
+	std::optional<T> NextKey(DECODE decode) {
+		return Advance<T>([&] { return decode(*snapshot, iterator->key().ToStringView()); });
+	}
+	bool HasMore() const {
+		return !done;
+	}
+
+private:
+	template <class T, class DECODE>
+	std::optional<T> Advance(DECODE decode) {
 		if (failure) {
 			std::rethrow_exception(failure);
 		}
@@ -584,8 +600,7 @@ public:
 			if (stop.stop_requested()) {
 				throw InterruptException("Base discovery cancelled");
 			}
-			Require(iterator->value().size() <= 65536 / 4, "Base discovery value exceeds workspace");
-			auto result = decode(*snapshot, iterator->key().ToStringView(), iterator->value().ToStringView());
+			auto result = decode();
 			iterator->Next();
 			CheckRead(iterator->status());
 			if (!iterator->Valid()) {
@@ -598,8 +613,6 @@ public:
 			throw;
 		}
 	}
-
-private:
 	void Close() {
 		iterator.reset();
 		snapshot.reset();
@@ -2599,6 +2612,90 @@ unique_ptr<PreparedCommit> StorageTransaction::PrepareCommit() {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return make_uniq<PreparedCommit>(*this);
 }
+CompactionStats StorageTransaction::StageNextCompaction(TableId table, TabletId tablet,
+                                                        const CompactionOptions &options) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		core.CheckMutation();
+		Require(core.finished.Empty() && core.pending.Empty(), "Maintenance cannot mix with user writes");
+		CheckDiscoveryOptions({options.max_workspace_bytes, options.stop_token});
+		Require(options.max_groups && options.max_groups_examined && options.rewrite_batch_rows &&
+		            options.max_input_bytes && options.max_write_batch_bytes && options.max_output_bytes &&
+		            options.max_workspace_bytes > 65536,
+		        "Invalid bounded compaction limits");
+		Require(options.mode == CompactionMode::kAutomatic || options.mode == CompactionMode::kRewriteRows,
+		        "Invalid original compaction mode");
+		{
+			const auto definition = core.Table(table).definition;
+			Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+			        "Unknown storage tablet");
+		}
+		const auto head = core.Head(table, tablet);
+		CompactionStats total;
+		total.next_group_id = options.after_group_id;
+		total.through_group_id = MinValue(options.through_group_id, head.next_group_id - 1);
+		if (total.next_group_id >= total.through_group_id) {
+			return total;
+		}
+		auto &domain = *core.snapshot->domain;
+		const auto prefix = Key(KeyDomain::ROW_GROUP_INDEX, domain.catalog, table, tablet);
+		const auto upper = RowGroupKey(domain.catalog, table, tablet, uint64_t(total.through_group_id) + 1);
+		while (total.groups_examined < options.max_groups_examined && total.input_bytes < options.max_input_bytes) {
+			std::optional<uint32_t> group;
+			{
+				KeyRange range {RowGroupKey(domain.catalog, table, tablet, uint64_t(total.next_group_id) + 1), upper};
+				DiscoveryScan scan(core.snapshot, {65536, options.stop_token}, std::move(range));
+				group = scan.NextKey<uint32_t>([&](const SnapshotCore &, std::string_view key) {
+					Require(key.size() == prefix.size() + 8 && key.substr(0, prefix.size()) == prefix,
+					        "Invalid compaction rowgroup key");
+					const auto id = ReadNumber(key.substr(prefix.size()));
+					Require(id > total.next_group_id && id <= total.through_group_id && id < UINT32_MAX,
+					        "Invalid compaction rowgroup coordinate");
+					return uint32_t(id);
+				});
+				total.has_more = scan.HasMore();
+			}
+			if (!group) {
+				break;
+			}
+			auto slice = options;
+			slice.max_groups = 1;
+			slice.max_input_bytes -= total.input_bytes;
+			CompactionStats result;
+			try {
+				result = StageCompactionData(core, table, tablet, *group, slice);
+			} catch (const CompactionInputCapacityException &) {
+				if (!total.groups_examined) {
+					throw;
+				}
+				total.has_more = true;
+				return total;
+			}
+			total.input_bytes += result.input_bytes;
+			++total.groups_examined;
+			total.next_group_id = *group;
+			total.groups_compacted = result.groups_compacted;
+			total.groups_retired = result.groups_retired;
+			total.column_folds = result.column_folds;
+			total.row_rewrites = result.row_rewrites;
+			total.input_rows = result.input_rows;
+			total.output_rows = result.output_rows;
+			if (result.groups_compacted) {
+				core.compaction_options = options;
+				break;
+			}
+			if (!total.has_more) {
+				break;
+			}
+		}
+		return total;
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
 CompactionStats StorageTransaction::StageCompaction(TableId table, TabletId tablet, RowGroupId row_group,
                                                     const CompactionOptions &options) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);

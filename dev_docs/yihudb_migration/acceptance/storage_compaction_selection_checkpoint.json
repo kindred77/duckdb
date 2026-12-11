@@ -1,0 +1,174 @@
+{
+  "date": "2026-12-11",
+  "status": "original bounded per-RG selection API verified; automatic debt consumer and full P0/P1 active",
+  "base_commit": "37dee5e58bffe87be240824f968e96fe3e10e1b5",
+  "original_reference": {
+    "commit": "a81b9c3987193bceab22da8cbc02a3735b1caa6d",
+    "path": "storage/src/column_page_tablet.cpp",
+    "sha256": "d8ac647caee16c4cc0cb3b2c5edc3db967e9435b074497150f77526232801fb8",
+    "sections": [
+      "PrepareCompaction",
+      "Tablet::Compact",
+      "Tablet::ScheduleMaintenanceImpl Pass slice.max_groups=1"
+    ]
+  },
+  "pre_integration": {
+    "freeze": {
+      "build/yihudb-migration-release/src/duckdb.dll": "58756d6081b6036f97d23347f1a93be100f48f12f047012575feecdee69e7c4a",
+      "build/yihudb-migration-release/duckdb.exe": "547d5b79dfe25f8a1c255318877ec46ad8b96643dfd58c441127081cc45c0e24",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "26e40771ebce33bf52f75d10d8661403cd7006eeb578c2fe96d99b98d7a97f5a",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "7cc7b8ec55a64a45abca7ee3867dd02dd9f3be8e4bd531fdb048fddbac4de89c",
+      "build/yihudb-migration-release/program/dbclient/dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "build/yihudb-migration-release/program/dbserver/dbserver.exe": "746e63d261f99cdbee1b68eb95470413de7f5e1c7644441b1358a45912d1976a",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "3e0f0eaaca651ae016050fb9e645b09854a1a17f2fd3519161e4e0944db044d9",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "8e52f0b43250428e5ccc8d2f77203b80794256dad239b9078724eb3be9f70692",
+      "extension/rocksdb/storage/storage_domain.cpp": "f04fbddb446f08be2cb0de59218735aaa9db7692da25aa240a2223910cda21aa",
+      "extension/rocksdb/storage/storage_data.cpp": "370db01a9cb1e11f30e8c35286784919185bc01ecd1a956d9232ca2c6aad6274",
+      "test/rocksdb/test_delta_transaction.cpp": "8a69b8d1cfeab0836efea40ff446a8931f4aa4e234fd1b371697fbc9a0c0678d",
+      "test/rocksdb/test_wal_faults.cpp": "eccf8c0ddc47a57614ebbf57ab6daa9aeaab1ea27b3d123536ff65934db2d929"
+    },
+    "freeze_verified": true,
+    "build": {
+      "id": "compaction_selection_final_build_20261211a",
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 39.03764220001176
+      }
+    },
+    "runs": {
+      "compaction_selection_red_20261211a": {
+        "classification": "RED missing bounded selection API",
+        "result": {
+          "command": [
+            "E:/software/msys64/ucrt64/bin/python.exe",
+            "build/yihudb-migration-release/test/unittest.py",
+            "--workers",
+            "1",
+            "--batch-timeout",
+            "30",
+            "--fail-require-skip",
+            "[rocks_compaction_selection]"
+          ],
+          "exit_code": 1
+        },
+        "log_sha256": "1830cbc388d06fffa8eb4a28ddf3d89613a69ffbd7bdec943203403d3b6ebb49"
+      },
+      "compaction_selection_iterator_red_20261211a": {
+        "classification": "RED exhausted sole native iterator slot",
+        "result": {
+          "command": [
+            "E:/software/msys64/ucrt64/bin/python.exe",
+            "build/yihudb-migration-release/test/unittest.py",
+            "--workers",
+            "1",
+            "--batch-timeout",
+            "30",
+            "--fail-require-skip",
+            "[rocks_compaction_selection]"
+          ],
+          "exit_code": 1
+        },
+        "log_sha256": "01d9b6e5ae4ef8425e826e2d4303b2cebee7ad72bb20b4ac7cb11d2ba63df173"
+      },
+      "compaction_selection_iterator_green_20261211a": {
+        "classification": "GREEN selection guards and WAL after iterator lifetime fix",
+        "result": {
+          "command": [
+            "E:/software/msys64/ucrt64/bin/python.exe",
+            "build/yihudb-migration-release/test/unittest.py",
+            "--workers",
+            "1",
+            "--batch-timeout",
+            "60",
+            "--fail-require-skip",
+            "[rocks_compaction_selection]",
+            "[rocks_compaction_selection_guards]",
+            "[rocks_compaction_selection_wal]"
+          ],
+          "exit_code": 0
+        },
+        "log_sha256": "82e587d9da951319fdc1b377a7ae899162eb1f354bea77eb07d44ccc0498da33"
+      },
+      "compaction_selection_wide_final_20261211a": {
+        "classification": "final GREEN wide descriptor one testcase",
+        "result": {
+          "command": [
+            "E:/software/msys64/ucrt64/bin/python.exe",
+            "build/yihudb-migration-release/test/unittest.py",
+            "--workers",
+            "1",
+            "--batch-timeout",
+            "60",
+            "--fail-require-skip",
+            "[rocks_compaction_selection_wide]"
+          ],
+          "exit_code": 0
+        },
+        "log_sha256": "35d4cc422755031a2098acf5a91713aa0cf741f1caa2b1ced5b599955be3e1af"
+      },
+      "compaction_selection_adjacent_final_20261211a": {
+        "classification": "final GREEN 42 adjacent testcases",
+        "result": {
+          "command": [
+            "E:/software/msys64/ucrt64/bin/python.exe",
+            "build/yihudb-migration-release/test/unittest.py",
+            "--workers",
+            "1",
+            "--batch-timeout",
+            "120",
+            "--fail-require-skip",
+            "[rocks_compaction_selection]",
+            "[rocks_compaction_selection_guards]",
+            "[rocks_compaction]",
+            "[rocks_rewrite_file_packing]",
+            "[rocks_multi_rg_compaction]",
+            "[rocks_multi_rg_compaction_sources]",
+            "[rocks_multi_rg_compaction_guards]",
+            "[rocks_base_file_discovery]",
+            "[rocks_base_file_group_discovery]",
+            "[rocks_base_file_discovery_guards]",
+            "[rocks_base_file_discovery_owner]",
+            "[rocks_base_fragment_selection]",
+            "[rocks_l0_scope_scan]",
+            "[rocks_l0_merge_due]",
+            "[rocks_l0_merge_guards]",
+            "[rocks_l0_merge_selection]",
+            "[rocks_base_background_lane]",
+            "[rocks_base_background_discovery]",
+            "[rocks_bitmap_merge_migration]",
+            "[rocks_wal_fault]",
+            "[rocks_pending_pressure_hard]",
+            "[rocks_pending_pressure_sql_interrupt]",
+            "test/sql/rocksdb/*"
+          ],
+          "exit_code": 0
+        },
+        "log_sha256": "4c8483bf5b88c8808a616c93ac429527e0b169184a728bfb7f4113717fbe7524"
+      }
+    }
+  },
+  "limits": [
+    "At most one staged source RG per call; existing explicit multi-RG rewrite remains unchanged",
+    "Original input-capacity continuation distinguished from corruption; other validation failures remain failures",
+    "No new persistent keys, formats, policy ratios, locks, resource pools or Native capacity defaults",
+    "Original per-candidate governed iterator is released before compaction; logical ID seek is reused",
+    "No automatic debt scheduling before pending lease-scope decision",
+    "Micro functional coverage; no GiB/TB, throughput, full storage/CBO, Linux, sanitizer or replication acceptance"
+  ]
+}
