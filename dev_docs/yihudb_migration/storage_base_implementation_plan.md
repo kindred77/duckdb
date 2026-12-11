@@ -6,6 +6,10 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T6物理碎片计量通过：GetBaseFileFragmentation结合认证footer/列目录与同快照逐物理RG定点manifest/F校验，按实际stored区间并集计有效/失效字节，不用RG数量或bitmap比例推算。原reader共享同一目录/页元数据解码，逻辑scope/coverage/范围校验保留，旧重复内联路径已删除；无新持久统计键/格式或预算变更。3RG中仅退役一个2MiB大RG即可超过50%失效，bitmap逻辑删除仍为0物理失效；旧快照/重开、4KiB snapshot、精确输入少1字节、组数/工作区/取消及损坏一致性控制通过。实际依赖闭包构建成功，相邻93项通过；冻结源码/产物一致，全存储323项通过、0跳过、93秒，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。计量不是载荷健康或安全删除证明，0引用仍走原GC。自动整理、数据重写多RG打包、大文件预算确认及新RG默认、硬背压/恢复和T8/T9继续，P0/P1未完成。
+
+- T6物理碎片计量启动：以认证footer/列目录的实际stored范围及同快照、按文件物理RG定点读取的manifest判断整个物理RG是否仍引用本文件，区间并集计有效字节，保留固定公共元数据；逻辑bitmap洞及尚未整体替换的RG不算物理失效。原footer/manifest/F为持久事实来源，重开重建，不增每RG统计键或扫描整表RG。复用原元数据codec/IO限流/Host和StatsOptions输入、组数、工作区、取消边界；0F引用仍走原GC，统计不能替代删除证明。为避免另造列页目录解析器，抽取原reader同一目录/页元数据解码供读取及计量共享，保持原reader scope/范围/校验语义。先缺API RED，再3RG变长物理大小、bitmap不计失效、退役1个大RG却占大多数字节、旧快照/重开及精确预算/损坏/取消控制。该共享codec进入全部Base读取，影响超过存储10%；先直接/相邻稳定，再冻结源码/产物执行一次全存储cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*，旧85/316不覆盖当前codec消费者；不跑全CBO/性能/Linux/sanitizer，不机械重复全域。不变更既有预算/逻辑身份，自动选择/执行、大文件预算待确认及P0/P1继续。
+
 - 2026-12-11 T6文件/物理RG有界候选发现通过：OpenBaseFileScan复用原F/YHBU2、governed Native iterator/snapshot和64KiB控制租约，object_id续扫，不加载表/RG全目录；OpenBaseFileRowGroups复用认证BaseFileMetadata和原Base IO，点查表存在性及原72字节head，不解码整表schema，只读header/footer/root，不读列目录/页载荷。文件RG是物理候选，可已退役；F可含0引用或待DROP转换，不证明健康/当前映射/可发布/可回收，后续仍须原manifest、维护发布及GC校验。EOF/取消/错误归还，失败粘住，私有overlay拒绝；游标独立保留域、原快照阻止文件回收，EOF后原GC可删除。32文件与单文件根目录均在1KiB snapshot元数据额度下通过，源表整schema解码导致的真实小额度RED已修为点查；损坏F/错key、root checksum、载荷损坏候选不认证、缺文件及工作区拒绝均覆盖。实际公共头host/扩展/program目标闭包构建成功，冻结前后源码/产物一致，相邻85项通过、0跳过、14秒，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。格式仍catalog22，原预算及既有生产写路径不改；不重复全存储316。自动层级/年龄/碎片选择执行、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9继续，P0/P1未完成。
 
 - T6文件/RG候选发现启动：流式读取原F键的YHBU2事实，逻辑object_id续扫，原Native governed iterator/snapshot与64KiB控制租约，不加载表/RG全目录；文件RG候选从原BaseFileMetadata认证header/footer/root目录有界读取，复用原Base IO限流/元数据预算，不读取列目录或页载荷。物理RG可能已退役，调用方仍须同快照/current manifest验证；候选不证明健康/可发布/可回收。复用原快照owner保留源文件生命周期，EOF/取消/错误归还并粘住失败，私有视图拒绝。先API缺失RED，再32文件在1KiB snapshot元数据限额下恒定状态续扫、共享文件局部搬迁后的物理候选、取消/损坏/旧视图/关闭控制及相邻验证；无持久格式/既有生产写路径改变，不重复316全存储，公共头真实依赖闭包仍构建。不等待大文件预算答复、不放大原限额；自动调度/物理碎片与T5/T7等保持活跃。
@@ -310,6 +314,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
 
 ### T5/T6：两种 compaction
+
+- [x] T6按认证物理区间/当前manifest核验文件有效/失效字节，bitmap洞不混算，旧快照/重开/预算/损坏及全存储323项通过，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。50%且64MiB等自动阈值消费、选择执行仍开放。
 
 - [x] T6原F流式发现/逻辑续扫与认证文件物理RG发现，1KiB snapshot下有界、取消/损坏/域及GC生命周期和相邻85项通过，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。候选不替代当前manifest，自动选择/执行及物理范围计量仍开放。
 

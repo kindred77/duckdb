@@ -5,6 +5,7 @@
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include <memory>
+#include <functional>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -56,6 +57,12 @@ struct BaseReadMetrics {
 	uint64_t rows_returned = 0;
 };
 
+struct BaseFileFragmentation {
+	uint64_t file_bytes = 0, live_bytes = 0, dead_bytes = 0;
+	uint64_t physical_groups = 0, live_groups = 0, reference_count = 0, input_bytes = 0;
+	BaseReadMetrics metrics;
+};
+
 // The filesystem and database must outlive prepared files and readers.
 class PreparedBaseFile {
 public:
@@ -105,7 +112,10 @@ private:
 	friend class StorageSnapshot;
 	struct State;
 	BaseFileRowGroupCursor(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
-	                       BaseFileOptions options, std::stop_token stop, std::shared_ptr<const void> owner);
+	                       BaseFileOptions options, std::stop_token stop, std::shared_ptr<const void> owner,
+	                       uint64_t max_input_bytes = UINT64_MAX);
+	BaseFileFragmentation Inspect(uint32_t max_groups, uint64_t max_input_bytes,
+	                              const std::function<uint64_t(RowGroupId, uint64_t &)> &references);
 	unique_ptr<State> state;
 };
 

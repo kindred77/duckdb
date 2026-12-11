@@ -346,6 +346,8 @@ public:
 	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
 	PendingBaseStats GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const;
 	std::optional<BaseFileState> GetBaseFileState(const BaseFileRef &reference, TabletId tablet) const;
+	BaseFileFragmentation GetBaseFileFragmentation(const BaseFileRef &reference, TabletId tablet,
+	                                               const StatsOptions &options = {}) const;
 	uint64_t GetPendingBaseBytes() const;
 	uint64_t GetPendingBaseBytes(TableId table) const;
 	uint64_t GetPendingBaseBytes(TableId table, TabletId tablet) const;
@@ -373,6 +375,9 @@ private:
 	friend class ColumnScanCursor;
 	friend class PendingBaseCursor;
 	friend class BaseFileCursor;
+	unique_ptr<BaseFileRowGroupCursor> OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
+	                                                         const ReadRequestOptions &options,
+	                                                         uint64_t max_input_bytes) const;
 	struct State;
 	shared_ptr<State> state;
 };

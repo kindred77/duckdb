@@ -640,6 +640,11 @@ unique_ptr<BaseFileCursor> StorageSnapshot::OpenBaseFileScan(const ReadRequestOp
 }
 unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
                                                                           const ReadRequestOptions &options) const {
+	return OpenBaseFileRowGroups(reference, tablet, options, UINT64_MAX);
+}
+unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
+                                                                          const ReadRequestOptions &options,
+                                                                          uint64_t max_input_bytes) const {
 	if (options.stop_token.stop_requested()) {
 		throw InterruptException("Base file RG discovery cancelled");
 	}
@@ -671,7 +676,73 @@ unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const 
 	owner->charge = ReserveCursor(workspace, 65536 + base.max_metadata_bytes);
 	return unique_ptr<BaseFileRowGroupCursor>(
 	    new BaseFileRowGroupCursor(state->core->domain->fs, state->core->domain->manager, state->core->domain->root,
-	                               reference, base, options.stop_token, std::move(owner)));
+	                               reference, base, options.stop_token, std::move(owner), max_input_bytes));
+}
+
+BaseFileFragmentation StorageSnapshot::GetBaseFileFragmentation(const BaseFileRef &reference, TabletId tablet,
+                                                                const StatsOptions &limits) const {
+	Require(!state->overlay && limits.max_groups && limits.max_input_bytes && limits.max_workspace_bytes > 65536 &&
+	            limits.max_workspace_bytes <= uint64_t(INT64_MAX) && !limits.after_group_id &&
+	            limits.through_group_id == UINT32_MAX && !limits.collect_base_layout && !limits.collect_delta_layout &&
+	            !limits.collect_visible_rows && !limits.collect_synopsis,
+	        "Invalid Base fragmentation request");
+	if (limits.stop_token.stop_requested()) {
+		throw InterruptException("Base file fragmentation cancelled");
+	}
+	auto &core = *state->core;
+	auto &domain = *core.domain;
+	const auto file = GetBaseFileState(reference, tablet);
+	Require(file && file->references > 0, "Zero Base references require the original reclamation proof");
+	const auto scratch_bytes =
+	    MinValue<uint64_t>(domain.options.max_metadata_bytes, (limits.max_workspace_bytes - 65536) / 2);
+	Reservation scratch(domain.manager, scratch_bytes);
+	ReadRequestOptions request {limits.max_workspace_bytes - scratch_bytes, limits.stop_token};
+	auto cursor = OpenBaseFileRowGroups(reference, tablet, request, limits.max_input_bytes);
+	auto result = cursor->Inspect(limits.max_groups, limits.max_input_bytes, [&](RowGroupId group, uint64_t &input) {
+		if (limits.stop_token.stop_requested()) {
+			throw InterruptException("Base file fragmentation cancelled");
+		}
+		auto reads = core.Reads();
+		reads.fill_cache = false;
+		rocksdb::PinnableSlice row, manifest, generation;
+		const auto row_status = domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+		                                       RowGroupKey(domain.catalog, reference.table_id, tablet, group), &row);
+		const auto manifest_status =
+		    domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+		                   ManifestKey(domain.catalog, reference.table_id, tablet, group), &manifest);
+		if (!row_status.IsNotFound()) {
+			CheckRead(row_status);
+		}
+		if (!manifest_status.IsNotFound()) {
+			CheckRead(manifest_status);
+		}
+		Require(row_status.IsNotFound() == manifest_status.IsNotFound(), "Base footprint manifest or RG is missing");
+		if (row_status.IsNotFound()) {
+			return uint64_t(0);
+		}
+		input = Add(input, Add(row.size(), manifest.size(), limits.max_input_bytes), limits.max_input_bytes);
+		CheckRead(domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+		                         ManifestGenerationKey(domain.catalog, reference.table_id, tablet, group),
+		                         &generation));
+		input = Add(input, generation.size(), limits.max_input_bytes);
+		const auto version = ReadNumber(generation.ToStringView());
+		Require(version > 0 && version <= core.descriptor.manifest_version,
+		        "Invalid Base footprint manifest generation");
+		Require(manifest.size() <= scratch_bytes / 16, "Base footprint manifest exceeds workspace");
+		uint64_t count = 0;
+		for (const auto &entry : DecodeManifest(manifest.ToStringView())) {
+			Require(entry.Catalog() == domain.catalog && entry.Table() == reference.table_id &&
+			            entry.scope.row_group_id == group && entry.commit_version <= core.descriptor.commit_version,
+			        "Base footprint manifest identity mismatch");
+			if (!entry.pending && entry.Object() == reference.object_id) {
+				Require(entry.reference == reference, "Base footprint file identity mismatch");
+				count = Add(count, 1, UINT64_MAX - 1);
+			}
+		}
+		return count;
+	});
+	Require(result.reference_count == file->references, "Base footprint reference count mismatch");
+	return result;
 }
 
 struct PendingBaseCursor::State {

@@ -312,6 +312,207 @@ TEST_CASE("Data rewrite retires pending counters and rejected preparations canno
 	REQUIRE(old->GetPendingBaseBytes() == original);
 }
 
+TEST_CASE("File fragmentation counts physical bytes of retired RGs and ignores logical bitmap holes",
+          "[rocks_base_file_fragmentation]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-file-fragmentation");
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base.compress_pages = false;
+	TableId table;
+	BaseFileRef file;
+	uint64_t expected_dead;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		{
+			auto create = domain.Begin();
+			create->BeginStatement();
+			auto definition = Definition();
+			definition.columns[1].type = LogicalType::VARCHAR;
+			table = create->CreateTable(definition);
+			create->FinishStatement();
+			REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+		}
+		for (int64_t key = 1; key <= 3; ++key) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+			FlatVector::Writer<int64_t>(data.data[0], 1).WriteValue(key);
+			const string text(key == 3 ? 2ULL << 20 : 1, char('a' + key));
+			FlatVector::Writer<string_t>(data.data[1], 1).WriteValue(string_t(text));
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		FlushBase(domain, table);
+		file = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+		auto before = domain.CaptureSnapshot();
+		const auto intact = before->GetBaseFileFragmentation(file, 1);
+		REQUIRE(intact.file_bytes == file.file_size);
+		REQUIRE(intact.live_bytes == file.file_size);
+		REQUIRE(intact.dead_bytes == 0);
+		REQUIRE(intact.physical_groups == 3);
+		REQUIRE(intact.live_groups == 3);
+		REQUIRE(intact.reference_count == 3);
+		REQUIRE(intact.metrics.directories_read == 6);
+		REQUIRE(intact.metrics.payload_bytes == 0);
+		REQUIRE(intact.input_bytes < file.file_size / 100);
+		{
+			BaseSegmentReader source(fs, manager, root, file, {3, 1},
+			                         {{1, LogicalType::BIGINT}, {2, LogicalType::VARCHAR}});
+			expected_dead = source.EncodedScopeBytes() - (112 + 80 * 6) + 80 * 2;
+		}
+		{
+			auto remove = domain.Begin();
+			const auto target = *remove->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+			remove->BeginStatement();
+			DataChunk empty;
+			remove->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+			remove->FinishStatement();
+			REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+		}
+		auto deleted = domain.CaptureSnapshot();
+		REQUIRE(deleted->GetBaseFileFragmentation(file, 1).dead_bytes == 0);
+		{
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			REQUIRE(rewrite->StageCompaction(table, 1, 3, {CompactionMode::kRewriteRows}).output_rows == 0);
+			rewrite->FinishStatement();
+			REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		}
+		auto current = domain.CaptureSnapshot();
+		const auto fragmented = current->GetBaseFileFragmentation(file, 1);
+		REQUIRE(fragmented.physical_groups == 3);
+		REQUIRE(fragmented.live_groups == 2);
+		REQUIRE(fragmented.reference_count == 2);
+		REQUIRE(fragmented.dead_bytes == expected_dead);
+		REQUIRE(fragmented.live_bytes + fragmented.dead_bytes == file.file_size);
+		REQUIRE(fragmented.dead_bytes > file.file_size / 2);
+		REQUIRE(before->GetBaseFileFragmentation(file, 1).dead_bytes == 0);
+		REQUIRE(deleted->GetBaseFileFragmentation(file, 1).dead_bytes == 0);
+		const auto baseline = manager.GetUsedMemory();
+		StatsOptions limits;
+		limits.max_input_bytes = fragmented.input_bytes;
+		REQUIRE(current->GetBaseFileFragmentation(file, 1, limits).dead_bytes == expected_dead);
+		--limits.max_input_bytes;
+		REQUIRE_THROWS(current->GetBaseFileFragmentation(file, 1, limits));
+		limits = {};
+		limits.max_groups = 2;
+		REQUIRE_THROWS(current->GetBaseFileFragmentation(file, 1, limits));
+		limits = {};
+		limits.max_workspace_bytes = 65536;
+		REQUIRE_THROWS(current->GetBaseFileFragmentation(file, 1, limits));
+		std::stop_source stop;
+		stop.request_stop();
+		limits = {};
+		limits.stop_token = stop.get_token();
+		REQUIRE_THROWS(current->GetBaseFileFragmentation(file, 1, limits));
+		REQUIRE(manager.GetUsedMemory() == baseline);
+	}
+	options.max_metadata_bytes = 4096;
+	StorageDomain reopened(fs, manager, root, 1, options);
+	const auto restored = reopened.CaptureSnapshot()->GetBaseFileFragmentation(file, 1);
+	REQUIRE(restored.dead_bytes == expected_dead);
+	REQUIRE(restored.live_groups == 2);
+}
+
+TEST_CASE("Base fragmentation refuses inconsistent durable references and authenticates directory metadata",
+          "[rocks_base_file_fragmentation_guards]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("F count disagrees with current manifest references") {
+	}
+	SECTION("a required manifest is missing") {
+		mode = 1;
+	}
+	SECTION("a manifest outlives its RG metadata") {
+		mode = 2;
+	}
+	SECTION("column directory checksum is invalid") {
+		mode = 3;
+	}
+	SECTION("payload remains unread and its health is not certified") {
+		mode = 4;
+	}
+	SECTION("zero reference state is handled by original GC") {
+		mode = 5;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-fragmentation-guards-" + std::to_string(mode));
+	TableId table;
+	BaseFileRef file;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table);
+		file = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	}
+	if (mode < 3 || mode == 5) {
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		rocksdb::WriteBatch corrupt;
+		if (mode == 0 || mode == 5) {
+			const auto key = BaseReferenceKey(1, file.object_id);
+			auto value = DecodeBaseReferences(core->GetRequired({}, key));
+			value.count = mode == 0 ? 2 : 0;
+			Check(corrupt.Put(key, EncodeBaseReferences(value)));
+		} else if (mode == 1) {
+			Check(corrupt.Delete(ManifestKey(1, table, 1, 1)));
+		} else {
+			Check(corrupt.Delete(RowGroupKey(1, table, 1, 1)));
+		}
+		Check(core->Write(corrupt));
+	} else {
+		auto handle = fs.OpenFile(fs.JoinPath(root, file.relative_locator),
+		                          FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+		idx_t offset = 64;
+		if (mode == 3) {
+			std::array<char, 8> bytes;
+			fs.Read(*handle, bytes.data(), bytes.size(), file.file_size - 32);
+			const auto footer = migration::codec::GetLE64(bytes.data());
+			fs.Read(*handle, bytes.data(), bytes.size(), footer + 16 + 24);
+			offset = migration::codec::GetLE64(bytes.data());
+		}
+		uint8_t byte;
+		fs.Read(*handle, &byte, 1, offset);
+		byte ^= 0x80;
+		fs.Write(*handle, &byte, 1, offset);
+		handle->Sync();
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	auto view = domain.CaptureSnapshot();
+	const auto baseline = manager.GetUsedMemory();
+	const auto attempts = domain.Metrics().write_attempts;
+	if (mode == 4) {
+		const auto stats = view->GetBaseFileFragmentation(file, 1);
+		REQUIRE(stats.dead_bytes == 0);
+		REQUIRE(stats.metrics.payload_bytes == 0);
+		REQUIRE(stats.metrics.pages_decoded == 0);
+	} else {
+		REQUIRE_THROWS(view->GetBaseFileFragmentation(file, 1));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE(domain.Metrics().write_attempts == attempts);
+	REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+	auto private_write = domain.Begin();
+	private_write->BeginStatement();
+	private_write->SetCatalogRecord(9001, "private");
+	private_write->FinishStatement();
+	StorageSnapshot private_view(*private_write);
+	REQUIRE_THROWS(private_view.GetBaseFileFragmentation(file, 1));
+}
+
 TEST_CASE("Base file discovery streams durable F records with fixed state and logical continuation",
           "[rocks_base_file_discovery]") {
 	DuckDB db(nullptr);
