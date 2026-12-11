@@ -603,10 +603,8 @@ shared_ptr<StorageExtension> CreateRocksStorageExtension() {
 		    static_cast<RocksStorageInfo &>(*storage_info).Native(BufferManager::GetBufferManager(*context.db));
 		auto domain = make_shared_ptr<StorageDomain>(fs, BufferManager::GetBufferManager(*context.db), info.path, 1,
 		                                             storage_options, native_options);
-		auto maintenance = storage_options.read_only
-		                       ? nullptr
-		                       : static_cast<RocksStorageInfo &>(*storage_info)
-		                             .Maintain(*context.db, domain, native_options.native_resources);
+		auto maintenance = static_cast<RocksStorageInfo &>(*storage_info)
+		                       .Maintain(*context.db, domain, native_options.native_resources);
 		return make_uniq<RocksCatalog>(db, std::move(domain), info.path, std::move(maintenance));
 	};
 	extension->create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,

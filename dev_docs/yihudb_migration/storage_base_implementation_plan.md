@@ -6,6 +6,34 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T6物理碎片计量通过：GetBaseFileFragmentation结合认证footer/列目录与同快照逐物理RG定点manifest/F校验，按实际stored区间并集计有效/失效字节，不用RG数量或bitmap比例推算。原reader共享同一目录/页元数据解码，逻辑scope/coverage/范围校验保留，旧重复内联路径已删除；无新持久统计键/格式或预算变更。3RG中仅退役一个2MiB大RG即可超过50%失效，bitmap逻辑删除仍为0物理失效；旧快照/重开、4KiB snapshot、精确输入少1字节、组数/工作区/取消及损坏一致性控制通过。实际依赖闭包构建成功，相邻93项通过；冻结源码/产物一致，全存储323项通过、0跳过、93秒，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。计量不是载荷健康或安全删除证明，0引用仍走原GC。自动整理、数据重写多RG打包、大文件预算确认及新RG默认、硬背压/恢复和T8/T9继续，P0/P1未完成。
+
+- T6物理碎片计量启动：以认证footer/列目录的实际stored范围及同快照、按文件物理RG定点读取的manifest判断整个物理RG是否仍引用本文件，区间并集计有效字节，保留固定公共元数据；逻辑bitmap洞及尚未整体替换的RG不算物理失效。原footer/manifest/F为持久事实来源，重开重建，不增每RG统计键或扫描整表RG。复用原元数据codec/IO限流/Host和StatsOptions输入、组数、工作区、取消边界；0F引用仍走原GC，统计不能替代删除证明。为避免另造列页目录解析器，抽取原reader同一目录/页元数据解码供读取及计量共享，保持原reader scope/范围/校验语义。先缺API RED，再3RG变长物理大小、bitmap不计失效、退役1个大RG却占大多数字节、旧快照/重开及精确预算/损坏/取消控制。该共享codec进入全部Base读取，影响超过存储10%；先直接/相邻稳定，再冻结源码/产物执行一次全存储cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*，旧85/316不覆盖当前codec消费者；不跑全CBO/性能/Linux/sanitizer，不机械重复全域。不变更既有预算/逻辑身份，自动选择/执行、大文件预算待确认及P0/P1继续。
+
+- 2026-12-11 T6文件/物理RG有界候选发现通过：OpenBaseFileScan复用原F/YHBU2、governed Native iterator/snapshot和64KiB控制租约，object_id续扫，不加载表/RG全目录；OpenBaseFileRowGroups复用认证BaseFileMetadata和原Base IO，点查表存在性及原72字节head，不解码整表schema，只读header/footer/root，不读列目录/页载荷。文件RG是物理候选，可已退役；F可含0引用或待DROP转换，不证明健康/当前映射/可发布/可回收，后续仍须原manifest、维护发布及GC校验。EOF/取消/错误归还，失败粘住，私有overlay拒绝；游标独立保留域、原快照阻止文件回收，EOF后原GC可删除。32文件与单文件根目录均在1KiB snapshot元数据额度下通过，源表整schema解码导致的真实小额度RED已修为点查；损坏F/错key、root checksum、载荷损坏候选不认证、缺文件及工作区拒绝均覆盖。实际公共头host/扩展/program目标闭包构建成功，冻结前后源码/产物一致，相邻85项通过、0跳过、14秒，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。格式仍catalog22，原预算及既有生产写路径不改；不重复全存储316。自动层级/年龄/碎片选择执行、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9继续，P0/P1未完成。
+
+- T6文件/RG候选发现启动：流式读取原F键的YHBU2事实，逻辑object_id续扫，原Native governed iterator/snapshot与64KiB控制租约，不加载表/RG全目录；文件RG候选从原BaseFileMetadata认证header/footer/root目录有界读取，复用原Base IO限流/元数据预算，不读取列目录或页载荷。物理RG可能已退役，调用方仍须同快照/current manifest验证；候选不证明健康/可发布/可回收。复用原快照owner保留源文件生命周期，EOF/取消/错误归还并粘住失败，私有视图拒绝。先API缺失RED，再32文件在1KiB snapshot元数据限额下恒定状态续扫、共享文件局部搬迁后的物理候选、取消/损坏/旧视图/关闭控制及相邻验证；无持久格式/既有生产写路径改变，不重复316全存储，公共头真实依赖闭包仍构建。不等待大文件预算答复、不放大原限额；自动调度/物理碎片与T5/T7等保持活跃。
+
+- 2026-12-11 T6文件层级/首次发布时间持久事实通过：原F记录扩为YHBU2，PreparedBaseFile owner携带生成层级，普通/攒批落地L0、原列折叠/行重写/纯搬迁输出L1；首次F的commit_ms复用原PreparedWriteBatch送写盖章，与manifest/引用/收据同一WAL批。共享文件只盖一个时间，部分/全部退役、DROP转换不重置年龄或层级；GetBaseFileState消费同一已提交快照，私有/错namespace/身份或损坏拒绝，未知合法对象无值。Prepare后推进时钟、时钟0在送写前失败且同prepared可校正后重试、部分/全部退役、旧快照/重开、fold来源、两类真实WAL UNKNOWN恢复及codec边界均通过。内部catalog22拒绝旧21并保留，Base2/YHM1v5/pending/原72字节head及所有预算不变；删除临时L0/0缺省适配，不双读回填。实际公共头扩展/host/program目标依赖闭包构建成功，相邻92项通过、0跳过、19秒；冻结源码/产物前后一致，全存储316项通过、0跳过、88秒，见[证据](acceptance/storage_base_file_state_checkpoint.json)。F仅为治理候选，不代替当前table/manifest、旧快照/pin/恢复及安全回收证明，引用数不能推算碎片物理字节。自动层级/年龄/碎片选择、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9仍开放，整体P0/P1继续。
+
+- T6文件层级/年龄持久事实启动：原F记录仅refcount，无法重开恢复L0十分钟候选；扩展原F而不新建调度/配置权威，文件创建层级随原PreparedBaseFile owner传递，F首次引用的commit_ms沿原PreparedWriteBatch送写盖章，与引用/manifest同批。部分/全部退役保留原时间和层级，旧快照/重开一致；Native快照getter消费F，不从文件mtime、进程时钟或refcount猜碎片物理字节。内部catalog22/YHBU2拒绝旧21且保留；Base2/YHM1v5/pending原格式不变。先API缺失RED，再真实时间/层级发布及私有/旧视图/部分退役/重开、codec损坏与WAL反例。影响全部外置来源发布、DROP/GC和开库超过存储10%；先定向/相邻稳定，再冻结源码/产物执行一次全存储cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*，旧89/311不覆盖新F格式，不跑全CBO/性能/Linux/sanitizer，不机械重跑。自动L0/L1/碎片选择、碎片物理范围及大文件预算确认继续，不因本切片关闭T6或目标。
+
+- 2026-12-11 T6有界纯搬迁Native入口通过：StageBaseRelocation复用原WriteBaseGroups/BaseSegmentWriter多RG输出和base-only来源替换、F引用及GC证明；同表同tablet已sealed完整外置RG按L1目标/硬上限打包，不吸收Delta/bitmap，不改变原RG/ordinal/PK、原页目录或72字节tablet head。未选中兄弟RG继续使用旧共享文件，pending/不存在/重复/混合来源、输入/工作区/任务额度与初始取消拒绝；并发修改或prepare后取消整任务REJECTED并清私有文件。已有列折叠Base与较新Delta及删除物理槽共存控制通过，原始新Base值与逻辑更新/删除分开验证；真实WAL追加前及durable sync后UNKNOWN重开分别保留旧/新引用，Delta语义与行重写区分。真实运行RED为旧pending-only转发对四种外置搬迁场景返回0而非2。实际公共头相关扩展/host/program目标闭包构建成功，冻结前后源码与产物一致，相邻89项通过、0跳过、18秒，见[证据](acceptance/storage_base_relocation_checkpoint.json)。原128MiB维护输入/写批及256MiB私有预算未扩大，当前仅显式Native入口；自动层级/碎片元数据与选择、数据重写多RG打包、较大RG/文件默认、硬背压/恢复及T8/T9仍未完成。1GiB/2GiB L1与原预算冲突已提出具体维护磁盘输出分额建议待用户确认，不能把未答复当批准；独立有界搬迁不依赖该答复，P0/P1继续。
+
+- T6有界纯搬迁入口启动：复用WriteBaseGroups、BaseSegmentWriter多RG目录及base-only原子来源替换；仅选择同表同tablet已sealed且无pending的完整外置RG，用L1目标/上限写出，复制Base层不吸收Delta/bitmap、不改RG/ordinal/PK、原head或行目录。私有/输入/任务预算保持，旧共享文件未选中兄弟RG继续有效，取消/并发冲突整任务不发布；先Native API缺失RED，再真实多文件并为一文件、原始Base值与Delta/bitmap独立、旧快照/重开/共享引用/回收及边界反例。新L1大文件预算与原256MiB私有/128MiB维护写批冲突已提出具体边界待用户确认，未答复前不放大；自动层级/碎片选择及数据重写多RG打包仍继续。本切片先定向与相邻，不重复全存储。
+
+- 2026-12-11 T5完整新RG文件切片通过：原row rewrite的物理批改为向同一BaseSegmentWriter连续Append，仅在新RG边界或任务结束Finish，删除旧compaction每批生成部分RG文件分支；原有界读取、bitmap/Delta吸收、原新RG选择/ordinal/PK重定位、synopsis、原子发布/退役和列折叠语义不变。完整新RG超过原文件/私有/任务上限则整任务失败，不能拆到另一个文件，也未扩大任何预算。真实RED为rewrite_batch_rows=2时5行新RG生成3文件而非1；现单RG跨批、多个新RG分别完整封口、硬上限拒绝、旧快照/重开及26/32MiB累计晚失败/取消均通过。未封口writer异常立即清理，晚失败控制验证已处理多个批次的PK字节且0残留，覆盖此前历史“生成私有文件后再rollback清理”的具体形态。实际扩展/测试依赖闭包构建完成，冻结源码/产物前后一致，相邻76项通过、0跳过、15秒，含事务/WAL/共享引用/回收/SQL，见[证据](acceptance/storage_rewrite_complete_rg_checkpoint.json)。本切片每个完整新RG一个文件仍是中间态，多RG共文件/1GiB输出预算适配及新RG默认尚未完成；T4/T7硬背压/恢复等与T6—T9继续，整体P0/P1未完成。
+
+- T5完整RG输出前置切片启动：检查硬背压入口时确认Commit已持有私有输出及事务预算，不能在那里无条件等待；等待仍须接原写入准入并给维护保留空间，当前不伪称完成。原row rewrite每个物理batch均Finish文件，违反已确认RG不可跨文件；先复用同一BaseSegmentWriter逐批Append，完整新RG才Finish，保持原物理读取批、bitmap吸收、PK及目录原子发布和原预算。多RG文件打包及1GiB文件与私有预算冲突仍需后续整体适配，不扩大预算。先原跨批删除/重写例断言新RG只有一个文件的真实RED，随后覆盖原维护宽表/累计晚失败/取消、PK/bitmap/旧快照/GC/SQL相邻；本切片不预定全存储重复。
+
+- 2026-12-11 T4/T7待落地计量与软水位切片通过：catalog/table/tablet原页字节计量与来源发布/退役/DROP同一原子批，catalog总数在原提交门内取最新值盖章，避免不同表并发prepare覆盖；原tablet/RG/ordinal/PK/Delta/bitmap及预算不改。内部catalog21，旧20开库前拒绝保留；缺失/截断/越界计量拒绝，私有快照不可读。原后台worker消费tablet512MiB/node4GiB软阈值，可提前封口年轻active RG；节点观察含只读库，只读无维护写入且仅首次可写注册启动线程。跨tablet/独立表同快照prepare、flush/行重写退役/DROP、旧快照/重开、陈旧prepare和UNKNOWN均覆盖。真实运行RED保留；相邻29项通过、0跳过，实际host/扩展/program闭包构建成功，冻结前后源码与产物一致，全存储311项通过、0跳过、87秒，见[证据](acceptance/storage_pending_pressure_checkpoint.json)。硬等待/恢复水位、内存/磁盘/文件数与SQL动态配置仍未完成；T5多RG输出聚合/文件预算和新RG默认、T6—T9及整体P0/P1继续。此记录覆盖历史只读不注册描述：现在只注册观察，绝不执行只读写入。
+
+- 本轮计量/软触发当前控制8项通过：跨tablet、不同表同快照prepare后顺序提交不丢catalog总数；flush/drop/行重写退役、旧快照/重开、缺失/截断/越界计量、陈旧prepare拒绝和两类UNKNOWN均覆盖。初始DDL计量初始化插在Table字段AddStamp前，实际运行暴露Publication stamp out of bounds，已保持原Table字段盖章紧邻Table Put后修复；不当作原生产RED。软触发真实运行RED为年轻146字节活动RG在旧worker中8秒仍未落地；现table/node已接入原writer，节点汇总包含只读观察，但只读不执行维护任务，仅首次可写注册启动唤醒线程。只读尾部不造成轮询空转；注销沿原stop/实际任务等待。硬等待/恢复水位、内存/磁盘/文件数及SQL动态配置仍未完成，不据此关闭T7。
+
+- 本轮内部catalog21及同批计量进入所有来源发布/退役/DDL、原提交字段盖章、开库和worker消费者，影响超过存储领域10%；先计量/软水位/格式/事务/WAL/维护/GC/SQL相邻稳定，再冻结源码与产物执行一次cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*。旧305项没有新计量与软触发，不能冒充本轮验收；不跑全DuckDB/CBO、性能、Linux/sanitizer，不因中间失败机械重复全域。
+
+- T4/T7积压计量与软触发切片启动：复用现有来源发布/退役、PreparedWriteBatch固定字段盖章和原提交门，在同一WAL原子域记录catalog/table/tablet派生pending原页字节数；原72字节tablet head与RG/ordinal/PK/Delta/bitmap身份不改。创建初始化0，追加/全来源替换/退役/DROP同批增减；catalog汇总按提交门内最新值盖章，不能把不同表准备时的旧总数覆盖回去。新计量不代替manifest/页的读取与发布校验；内部catalog升21、旧20开库前拒绝保留，不做双读回填。先API RED，再跨tablet/独立表同时prepare、flush/drop/旧快照/重开和UNKNOWN反例；随后原node worker消费tablet512MiB/node4GiB软水位，硬等待与其余T7水位继续，不放大原资源预算、不重开已登记资源边界。
+
 - 2026-12-11 T5按页工作集切片通过：删除原整RG rows×all-columns×2048、全部Base bytes×64及Delta累计×64预估；复用ReadPageWorkspaceBound按当前投影/原页、相交Delta的encoded/decoded长度及固定元数据容量准入，Delta用PinnableSlice借用，同快照touched事实跳过无Delta列。临时固定/页租约计入原transaction.reservation.used，后续PK/目录Charge须与活动工作区同时容纳；释放只扣自身临时字节。行重写按有界物理批推进原ordinal/bitmap/PK，原自动折叠和页面膨胀fallback语义保持，资源不足不改选维护模式。真实RED中的64列×8192行在fold64MiB/rewrite128MiB下通过；8192行单原页以257行批在64MiB通过，26/32MiB保留为生成私有文件后的真实晚失败，rollback后文件/内存归还且无持久送写，prepare后取消同样通过。相邻60项通过、0跳过、13秒；实际host/扩展/program闭包构建成功，冻结后全存储305项通过、0跳过、86秒，见[证据](acceptance/storage_maintenance_page_workspace_checkpoint.json)。原输入/工作区/批/私有Base默认限额未扩大，RG新默认未启用；T5多RG输出聚合/文件预算适配、T4/T7压力背压、T6—T8及其余P0/P1仍未完成。
 
 - 工作集控制首轮宽表64/128MiB两种模式已通过；8192行单原页/257行批的32MiB正例仍被累计PK+活动页占用拒绝，保留26/32MiB为真实晚失败反例（均已生成私有文件，rollback后0文件、内存归还、无持久送写），正例改64MiB并保留prepare后取消。修正使用原transaction.reservation.used临时租约，后续Charge必须同时容纳活动工作区；释放只扣临时部分，不抹去新增PK/目录状态。相交Delta使用PinnableSlice借用并按encoded及decoded长度准入；同快照touched事实跳过无Delta列。保持原自动列折叠/页面膨胀fallback语义，资源不足明确拒绝，不擅自按资源改选维护模式。
@@ -267,6 +295,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 
 ### T4：后台生成不可变 Base
 
+- [x] 持久catalog/table/tablet原页字节计量，接原worker的tablet/node软水位提前封口；只读只观察。见[证据](acceptance/storage_pending_pressure_checkpoint.json)。硬等待/恢复及其他压力仍按T7继续。
+
 - [x] 将sealed/时间到期入口接生产可写ATTACH与节点原生任务队列；有界续扫、低并发、只读/重开、lane占用取消、实际送写注销、UNKNOWN停止送写及归还租约控制通过，见[证据](acceptance/storage_base_background_checkpoint.json)。压力触发/积压水位及综合饱和仍按以下任务继续。
 
 - [x] 消费原持久提交时间，实现sealed立即/active到期的有界维护入口；有效表/节点配置、边界/回拨/追加/重开及原事务发布保护通过，见[证据](acceptance/storage_base_flush_due_checkpoint.json)。自动worker/压力/关闭仍在以下任务，不据此打勾。
@@ -284,6 +314,16 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
 
 ### T5/T6：两种 compaction
+
+- [x] T6按认证物理区间/当前manifest核验文件有效/失效字节，bitmap洞不混算，旧快照/重开/预算/损坏及全存储323项通过，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。50%且64MiB等自动阈值消费、选择执行仍开放。
+
+- [x] T6原F流式发现/逻辑续扫与认证文件物理RG发现，1KiB snapshot下有界、取消/损坏/域及GC生命周期和相邻85项通过，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。候选不替代当前manifest，自动选择/执行及物理范围计量仍开放。
+
+- [x] T6原F记录持久L0/L1与首次发布毫秒时间，同批盖章、保留年龄及旧快照/重开/WAL控制，全存储316项通过，见[证据](acceptance/storage_base_file_state_checkpoint.json)。流式文件/到RG发现、自动整理及物理碎片范围仍未完成。
+
+- [x] T6显式有界纯搬迁、多RG文件输出、原逻辑身份/head/Delta/bitmap保持，已有fold来源、局部共享引用、WAL/重开与相邻89项通过，见[证据](acceptance/storage_base_relocation_checkpoint.json)。自动层级/碎片元数据与选择和大文件预算仍开放。
+
+- [x] 行重写跨物理批连续写出完整新RG，原每批部分RG文件分支删除；硬上限/失败清理/重开和相邻76项通过，见[证据](acceptance/storage_rewrite_complete_rg_checkpoint.json)。多个完整RG共文件及大文件预算仍未完成。
 
 - [x] 修正原维护整RG预估，按投影/原页及相交Delta准入，临时与累计PK状态共享原额度，行重写有界推进；宽表、单大原页、累计晚失败/取消和全存储305项通过，见[证据](acceptance/storage_maintenance_page_workspace_checkpoint.json)。以下多RG输出聚合、完整文件/目录预算与新默认仍未完成。
 

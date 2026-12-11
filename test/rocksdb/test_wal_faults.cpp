@@ -255,8 +255,14 @@ TEST_CASE("Dropped manifest queue conversion recovers from uncertain WAL cleanup
 	}
 }
 
-TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batch",
-          "[rocks_compaction][rocks_wal_fault]") {
+TEST_CASE("Compaction and relocation WAL faults preserve their distinct source semantics",
+          "[rocks_compaction][rocks_wal_fault][rocks_base_relocation_wal]") {
+	bool relocate = false;
+	SECTION("row rewrite absorbs the Delta") {
+	}
+	SECTION("pure relocation keeps the Delta") {
+		relocate = true;
+	}
 	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
 		DuckDB db(nullptr);
 		auto &fs = FileSystem::GetFileSystem(*db.instance);
@@ -264,10 +270,12 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 		auto &allocator = manager.GetBufferAllocator();
 		auto fault = std::make_shared<WalFault>();
 		const auto native = Environment(fault);
-		const auto root = TestCreatePath(mode == FaultMode::BEFORE_APPEND ? "compact-wal-before" : "compact-wal-after");
+		const auto root = TestCreatePath(string(relocate ? "relocate-wal-" : "compact-wal-") +
+		                                 (mode == FaultMode::BEFORE_APPEND ? "before" : "after"));
 		TableId table;
 		CommitOutcome uncertain;
 		BaseFileRef file, old_file;
+		uint64_t old_commit_ms;
 		{
 			StorageDomain domain(fs, manager, root, 1, {}, native);
 			table = Seed(domain);
@@ -280,6 +288,9 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			FlushBase(domain, table);
 			old_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+			const auto state = domain.CaptureSnapshot()->GetBaseFileState(old_file, 1);
+			REQUIRE(state->level == BaseFileLevel::L0);
+			old_commit_ms = state->commit_ms;
 			const auto target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
 			auto update = domain.Begin();
 			update->BeginStatement();
@@ -291,7 +302,12 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 			REQUIRE(Commit(*update).state == CommitState::COMMITTED);
 			auto maintenance = domain.Begin();
 			maintenance->BeginStatement();
-			maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+			if (relocate) {
+				const std::array<RowGroupId, 1> selected {1};
+				maintenance->StageBaseRelocation(table, 1, selected);
+			} else {
+				maintenance->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+			}
 			maintenance->FinishStatement();
 			const auto output = *maintenance->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
 			file = maintenance->BaseFiles(table, 1, output.location.row_group_id).back();
@@ -311,9 +327,14 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 		REQUIRE(result.data.size() == 2);
 		REQUIRE(result.data.data[1].Values<int64_t>()[0].GetValue() == 100);
 		REQUIRE_FALSE(result.data.data[1].Values<int64_t>()[1].IsValid());
+		const auto previous = snapshot->GetBaseFileState(old_file, 1);
+		REQUIRE(previous->commit_ms == old_commit_ms);
+		REQUIRE(previous->level == BaseFileLevel::L0);
 		if (mode == FaultMode::BEFORE_APPEND) {
 			REQUIRE(fault->blocked_appends.load() > 0);
 			REQUIRE(outcome.state == CommitState::REJECTED);
+			REQUIRE(previous->references == 1);
+			REQUIRE_FALSE(snapshot->GetBaseFileState(file, 1));
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group).size() == 1);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group)[0] == old_file);
 			REQUIRE(result.metrics.delta_records > 0);
@@ -322,9 +343,14 @@ TEST_CASE("Compaction WAL faults recover manifest and absorbed Delta as one batc
 		} else {
 			REQUIRE(fault->durable_sync_errors.load() > 0);
 			REQUIRE(outcome.state == CommitState::COMMITTED);
+			REQUIRE(previous->references == 0);
+			const auto installed = snapshot->GetBaseFileState(file, 1);
+			REQUIRE(installed->level == BaseFileLevel::L1);
+			REQUIRE(installed->commit_ms > 0);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group).size() == 1);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group)[0] == file);
-			REQUIRE(result.metrics.delta_records == 0);
+			REQUIRE((result.metrics.delta_records > 0) == relocate);
+			REQUIRE((current_group == 1) == relocate);
 			REQUIRE(reopened.Reclaim() == 1);
 			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
 		}
@@ -555,6 +581,8 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 		REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 		REQUIRE(view->GetPendingBaseStats(table, 1, 1).source_count == (mode == FaultMode::AFTER_DURABLE_SYNC ? 0 : 1));
 		REQUIRE(view->BaseFiles(table, 1, 1).empty() == (mode == FaultMode::BEFORE_APPEND));
+		REQUIRE(view->GetPendingBaseBytes() == view->GetPendingBaseStats(table, 1, 1).bytes);
+		REQUIRE(view->GetPendingBaseBytes(table, 1) == view->GetPendingBaseBytes());
 	}
 }
 

@@ -1,5 +1,15 @@
 # 存储合同与复用审计
 
+2026-12-11 T6物理碎片计量通过：GetBaseFileFragmentation结合认证footer/列目录与同快照逐物理RG定点manifest/F校验，按实际stored区间并集计有效/失效字节，不用RG数量或bitmap比例推算。原reader共享同一目录/页元数据解码，逻辑scope/coverage/范围校验保留，旧重复内联路径已删除；无新持久统计键/格式或预算变更。3RG中仅退役一个2MiB大RG即可超过50%失效，bitmap逻辑删除仍为0物理失效；旧快照/重开、4KiB snapshot、精确输入少1字节、组数/工作区/取消及损坏一致性控制通过。实际依赖闭包构建成功，相邻93项通过；冻结源码/产物一致，全存储323项通过、0跳过、93秒，见[证据](acceptance/storage_base_fragmentation_checkpoint.json)。计量不是载荷健康或安全删除证明，0引用仍走原GC。自动整理、数据重写多RG打包、大文件预算确认及新RG默认、硬背压/恢复和T8/T9继续，P0/P1未完成。
+
+2026-12-11 T6文件/物理RG有界候选发现通过：OpenBaseFileScan复用原F/YHBU2、governed Native iterator/snapshot和64KiB控制租约，object_id续扫，不加载表/RG全目录；OpenBaseFileRowGroups复用认证BaseFileMetadata和原Base IO，点查表存在性及原72字节head，不解码整表schema，只读header/footer/root，不读列目录/页载荷。文件RG是物理候选，可已退役；F可含0引用或待DROP转换，不证明健康/当前映射/可发布/可回收，后续仍须原manifest、维护发布及GC校验。EOF/取消/错误归还，失败粘住，私有overlay拒绝；游标独立保留域、原快照阻止文件回收，EOF后原GC可删除。32文件与单文件根目录均在1KiB snapshot元数据额度下通过，源表整schema解码导致的真实小额度RED已修为点查；损坏F/错key、root checksum、载荷损坏候选不认证、缺文件及工作区拒绝均覆盖。实际公共头host/扩展/program目标闭包构建成功，冻结前后源码/产物一致，相邻85项通过、0跳过、14秒，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。格式仍catalog22，原预算及既有生产写路径不改；不重复全存储316。自动层级/年龄/碎片选择执行、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9继续，P0/P1未完成。
+
+2026-12-11 T6文件层级/首次发布时间持久事实通过：原F记录扩为YHBU2，PreparedBaseFile owner携带生成层级，普通/攒批落地L0、原列折叠/行重写/纯搬迁输出L1；首次F的commit_ms复用原PreparedWriteBatch送写盖章，与manifest/引用/收据同一WAL批。共享文件只盖一个时间，部分/全部退役、DROP转换不重置年龄或层级；GetBaseFileState消费同一已提交快照，私有/错namespace/身份或损坏拒绝，未知合法对象无值。Prepare后推进时钟、时钟0在送写前失败且同prepared可校正后重试、部分/全部退役、旧快照/重开、fold来源、两类真实WAL UNKNOWN恢复及codec边界均通过。内部catalog22拒绝旧21并保留，Base2/YHM1v5/pending/原72字节head及所有预算不变；删除临时L0/0缺省适配，不双读回填。实际公共头扩展/host/program目标依赖闭包构建成功，相邻92项通过、0跳过、19秒；冻结源码/产物前后一致，全存储316项通过、0跳过、88秒，见[证据](acceptance/storage_base_file_state_checkpoint.json)。F仅为治理候选，不代替当前table/manifest、旧快照/pin/恢复及安全回收证明，引用数不能推算碎片物理字节。自动层级/年龄/碎片选择、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9仍开放，整体P0/P1继续。
+
+2026-12-11 T6有界纯搬迁Native入口通过：StageBaseRelocation复用原WriteBaseGroups/BaseSegmentWriter多RG输出和base-only来源替换、F引用及GC证明；同表同tablet已sealed完整外置RG按L1目标/硬上限打包，不吸收Delta/bitmap，不改变原RG/ordinal/PK、原页目录或72字节tablet head。未选中兄弟RG继续使用旧共享文件，pending/不存在/重复/混合来源、输入/工作区/任务额度与初始取消拒绝；并发修改或prepare后取消整任务REJECTED并清私有文件。已有列折叠Base与较新Delta及删除物理槽共存控制通过，原始新Base值与逻辑更新/删除分开验证；真实WAL追加前及durable sync后UNKNOWN重开分别保留旧/新引用，Delta语义与行重写区分。真实运行RED为旧pending-only转发对四种外置搬迁场景返回0而非2。实际公共头相关扩展/host/program目标闭包构建成功，冻结前后源码与产物一致，相邻89项通过、0跳过、18秒，见[证据](acceptance/storage_base_relocation_checkpoint.json)。原128MiB维护输入/写批及256MiB私有预算未扩大，当前仅显式Native入口；自动层级/碎片元数据与选择、数据重写多RG打包、较大RG/文件默认、硬背压/恢复及T8/T9仍未完成。1GiB/2GiB L1与原预算冲突已提出具体维护磁盘输出分额建议待用户确认，不能把未答复当批准；独立有界搬迁不依赖该答复，P0/P1继续。
+
+2026-12-11 T5完整新RG文件切片通过：原row rewrite的物理批改为向同一BaseSegmentWriter连续Append，仅在新RG边界或任务结束Finish，删除旧compaction每批生成部分RG文件分支；原有界读取、bitmap/Delta吸收、原新RG选择/ordinal/PK重定位、synopsis、原子发布/退役和列折叠语义不变。完整新RG超过原文件/私有/任务上限则整任务失败，不能拆到另一个文件，也未扩大任何预算。真实RED为rewrite_batch_rows=2时5行新RG生成3文件而非1；现单RG跨批、多个新RG分别完整封口、硬上限拒绝、旧快照/重开及26/32MiB累计晚失败/取消均通过。未封口writer异常立即清理，晚失败控制验证已处理多个批次的PK字节且0残留，覆盖此前历史“生成私有文件后再rollback清理”的具体形态。实际扩展/测试依赖闭包构建完成，冻结源码/产物前后一致，相邻76项通过、0跳过、15秒，含事务/WAL/共享引用/回收/SQL，见[证据](acceptance/storage_rewrite_complete_rg_checkpoint.json)。本切片每个完整新RG一个文件仍是中间态，多RG共文件/1GiB输出预算适配及新RG默认尚未完成；T4/T7硬背压/恢复等与T6—T9继续，整体P0/P1未完成。
+
 2026-12-11 T5按页工作集切片通过：删除原整RG rows×all-columns×2048、全部Base bytes×64及Delta累计×64预估；复用ReadPageWorkspaceBound按当前投影/原页、相交Delta的encoded/decoded长度及固定元数据容量准入，Delta用PinnableSlice借用，同快照touched事实跳过无Delta列。临时固定/页租约计入原transaction.reservation.used，后续PK/目录Charge须与活动工作区同时容纳；释放只扣自身临时字节。行重写按有界物理批推进原ordinal/bitmap/PK，原自动折叠和页面膨胀fallback语义保持，资源不足不改选维护模式。真实RED中的64列×8192行在fold64MiB/rewrite128MiB下通过；8192行单原页以257行批在64MiB通过，26/32MiB保留为生成私有文件后的真实晚失败，rollback后文件/内存归还且无持久送写，prepare后取消同样通过。相邻60项通过、0跳过、13秒；实际host/扩展/program闭包构建成功，冻结后全存储305项通过、0跳过、86秒，见[证据](acceptance/storage_maintenance_page_workspace_checkpoint.json)。原输入/工作区/批/私有Base默认限额未扩大，RG新默认未启用；T5多RG输出聚合/文件预算适配、T4/T7压力背压、T6—T8及其余P0/P1仍未完成。
 
 2026-12-11 T4生产自动worker切片通过：可写SQL ATTACH接入节点原StorageExtensionInfo owner，原TaskScheduler producer/ASYNC队列承载维护，节点一个唤醒线程、至多一个维护任务；只读不注册。唤醒线程仅协助本producer，threads=1/async_threads=0仍可进展；取原merge lane非阻塞，不新增调度/事务/资源权威。全局pending续扫只保留原逻辑身份，新快照按64候选前缀推进，不在空闲期保留snapshot；原选择/writer处理sealed及按有效配置到期的active，原RG/ordinal/PK/Delta/bitmap不变。注销先取消并等待实际任务，原生送写已开始时等待结果且不提前归还lane；UNKNOWN沿原恢复栅栏停止送写，日志含原事务ID，重开分别恢复pending或已提交Base。69个年轻tablet后到期表、只读/重开、低并发、lane占用取消、内存归还和WAL故障均有控制。正常快进合入远端77f20cf3674（无本次路径交集），重建真实host/扩展/program闭包；相邻75项通过、0跳过、20秒，冻结后全存储303项通过、0跳过、83秒。见[证据](acceptance/storage_base_background_checkpoint.json)。T4压力触发/积压背压、T5维护预算/新RG默认、T6—T8及其余P0/P1仍未完成；不把时间worker验收当整个专项完成。
@@ -74,6 +84,14 @@ Native源模式候选沿用原Full/early-late竞争：TableFunction可选get_sta
 
 Full规划工作量沿用原CTabletScanCost的普通扫描子集：从同一绑定view完整采集Base/Delta/visible/synopsis布局，验证共同page-set，固定chunk缺失键探测也计入，不按谓词匹配率缩小IO。无删除按原模型计两遍读取，有删除只计必需预检的一遍下界；逻辑编码字节是相对工作代理，不是外置Base设备IO实测或统一上界。通过TableFunction可选get_scan_work交给现有NativePhysicalCandidateProvider/NativeCostModel；缺事实保持原合法SCAN估计，不改变候选资格。仅H=1；无回调的普通Native源保持既有估计。输入和索引按原16MiB/65536条事实及128MiB请求workspace有界，64组覆盖全源；缓存归单次CBO provider，按entry/捕获view/策略复用并在规划结束释放，不挂执行绑定。容量保守unknown，损坏/IO/取消传播；未捕获完整谓词决定的automatic源不擅自重推导。early/late候选、依赖、计划捕获和成本竞争继续迁移，Full切片不构成C4完成。见[证据](acceptance/storage_original_full_scan_work_checkpoint.json)。
 
+
+## Base 文件层级与首次发布时间
+
+内部 catalog22，沿用原 `CATALOG + F + object_id` 文件引用键；YHBU2 value 为 magic/version(6)、tablet(u64 BE)、引用数(u64 BE)、level(u8：0=L0，1=L1)、首次发布 commit_ms(u64 BE)、引用编码长度(u32 BE)及原 BaseFileRef。总长为35字节加引用编码；未知层级、0/超过INT64_MAX的已提交时间、旧版本及长度/身份不匹配均拒绝。Base2文件、YHM1v5 manifest、原72字节tablet head及pending格式不变；catalog21在Native开库前拒绝并保留目录，不猜值或回填。
+
+普通/持久攒批落地输出为L0，原列折叠、行重写和纯搬迁的维护输出为L1。层级从原PreparedBaseFile owner带入首次F发布，不作为文件名、目录、文件mtime或reader推断属性。首次发布时间与manifest、F引用、事务收据在同一原WAL批中，沿COMMIT盖章的原送写前回调取Env毫秒值；不是Stage/Prepare或ACK时间。共享文件只发布一个F时间；部分/全部退役及DROP队列转换保留该时间和层级，不能重置小文件整理年龄。
+
+StorageSnapshot::GetBaseFileState读取同一已提交快照中的F，返回原引用、tablet、引用数、层级与首次发布时间；私有overlay拒绝，未知合法对象无值，错namespace/身份或损坏拒绝。F是治理候选事实，不替代当前table/manifest验证和安全删除证明；DROP可尚未完成引用队列转换，引用数为0也不代表旧快照/pin/恢复不再需要文件。物理有效/失效字节不能由引用数、行数或bitmap删除比例推算；有效范围计量与自动选择仍按T6继续。
 
 ## 当前纠正合同（2026-12-09，覆盖下方历史实现）
 
@@ -231,6 +249,18 @@ S4本地catalog名称索引：使用CATALOG namespace完整31字节前缀，随�
 
 H=1使用本地DB/native snapshot和原生任务调度；H>1未来传逻辑ID、版本、范围和对象定位，按fragment/split重新获取受授权的本地/远端读取句柄。当前mutex/DB指针/租约不是跨节点协议，不因值合同可序列化宣称分布式事务已完成。FE仍不施工。
 
+## 待落地字节计量与后台软触发
+
+内部 catalog 21 引入同 WAL 原子域的派生计量；旧 20 在 Native open 前拒绝并保留文件，不双读或回填。原 72 字节 tablet head、RG/ordinal/PK/Delta/bitmap、YHM1v5/YHP1v2 和 Base2 均保持。键是原 CATALOG namespace 的完整 31 字节前缀加 `P`，随后可有 u64 BE table 和 u64 BE tablet：catalog/table/tablet 键长分别为 32/40/48 字节；value 是 8 字节 u64 BE，范围 0..INT64_MAX。
+
+catalog 初始总数为 0，新表及每个 tablet 同批初始化 0；计量取当前 manifest 仍保留的 pending 原列页字节，包含 64 字节原页头。按最终来源列表增减，追加、原始落地、来源完全覆盖/行重写退役与 DROP 同批处理。仍被来源引用而尚未整体退役的页继续计费；逻辑删除不提前扣减。历史 Native snapshot 保留的旧来源不算当前积压，历史磁盘/内存仍按原长期治理计费。
+
+表/tablet 更新沿用原表及 manifest 并发校验；catalog 总数在原提交门内读取最新值，根据本批增减计算，并用原固定宽度 publication stamp 盖章，与来源/PK/Delta/bitmap/收据同批。不同表从同一旧快照准备后均成功提交，不能用各自旧总数覆盖汇总。已存在表缺失或异常计量拒绝，不能默认为 0；派生计量不替代 manifest/页/文件身份与发布校验。公开 Snapshot 计量接口仅消费 committed snapshot，旧快照和重开按同一 Native 可见性读取。
+
+原节点维护 owner 按 NativeResourceOptions 的 tablet 512 MiB、node 4 GiB 软水位提前封口/落地，沿用原有界选择与 writer。字段 `pending_tablet_soft_bytes` / `pending_node_soft_bytes` 在创建原 NativeResources 时配置，须为正且不超过 INT64_MAX，不增加固定资源预留。节点观察包含登记的可写和只读 catalog；跨独立 Rocks 实例的采样仅用于保守后台触发，不是跨库原子准入或硬水位许可。只读仅登记观察，不调度维护写入；首次可写登记才启动原节点唤醒线程。
+
+硬等待、减速/恢复状态、内存/磁盘/文件数水位及完整 SQL 动态配置仍按 T7 实施；不能把本次积压计量和后台软触发当作完整背压验收。没有新增 WAL、并行资源权威或调度框架。
+
 ## 依赖闭包决定
 
 本地只读打开合同（2026-12-09）：ATTACH READ_ONLY使用真实Rocks只读恢复，允许读取已提交WAL，不初始化缺失目录/默认schema、不发号、不允许写语句或flush。因Rocks普通只读打开自身不取锁且与写实例共存行为未定义，当前显式持有已有Delta LOCK的原生独占租约，生命周期覆盖DB关闭；同一路径多个独立只读实例并存及完全只读文件系统挂载尚未支持。该租约不进入持久身份或未来节点间协议；不构造第二套事务状态机。
@@ -242,3 +272,15 @@ DuckDB当前LZ4是命名空间隔离的plain/stream实现，没有HC。本轮复
 CRoaring仅在S2/S6需要稀疏位置/删除bitmap时审计迁入实际依赖，不为S1身份codec提前编译无消费者库；当前不迁旧bitmap wrapper。SHA256直接复用已有mbedTLS，不迁旧OpenSSL封装。RocksDB CMake重写为目标级C++20、静态CRT/PIC/RTTI/可移植ISA/Windows UTF-8文件名，不继承旧全局FORCE、/MD、vcpkg或工具/benchmark开关；默认原生配置不加载此扩展。
 
 CRoaring复用点已核对旧storage/src/position_set_codec.cpp及THIRD_PARTY_ROARING.md：已有portable Roaring、bounded deserialize/internal_validate、ordinal边界、union输入/输出/工作量准入；它不是RocksDB自身的编译依赖。本轮Delta envelope使用严格递增u32 positions，不新增第二份bitmap实现；后续压缩/删除集确有消费者时优先迁其验证/预算机制并纳入统一position encoding，不能直接照搬旧/MD二进制或无预算deserialize。旧OpenSSL SHA256封装与现有mbedTLS重复，明确不迁。
+
+### Base 候选发现消费规则
+
+OpenBaseFileScan按同一Native快照流式返回原F状态；after仅是object_id扫描位置，不是永不回头的提交水位。后续worker空闲时仅保留逻辑身份，EOF后用新快照从头循环，不能遗漏较晚发布的低ID文件或较低ID的引用变化。F状态不隐式过滤DROP队列或已退役文件。
+
+OpenBaseFileRowGroups要求同快照中正F引用及存在的表/head；保留原快照/域owner，root文件句柄先于owner释放。候选来自认证文件根目录，按RG去重流式返回，包含已从当前manifest搬走的物理RG；调用方必须核对该RG仍引用候选文件，再沿原事务fence发布。metrics仅计实际文件根元数据读取，列目录/载荷未读不代表损坏不存在。请求剩余额度约束原root元数据预算，EOF/取消/异常归还；空只读事务仍沿原规则是committed视图，有finished私有写集的overlay才拒绝。
+
+### 当前文件物理碎片计量
+
+GetBaseFileFragmentation返回同快照下完整文件的file/live/dead字节、物理/有效RG数、核验引用数与实际元数据读取量。认证root/列目录给出实际stored范围；当前manifest中仍有本文件引用的物理RG整体视为占用，包含尚未整体替换的列折叠旧来源。有效范围取并集，固定header/trailer/root header保留；不把引用计数或逻辑bitmap洞当物理失效。按文件footer中的RG定点读取manifest/generation与RG键，不扫描整表目录，不增每RG统计键；与F总引用不一致、缺失或损坏即失败。0引用文件交原GC核验，接口不靠0F直接推算可删空间。
+
+沿用StatsOptions输入、组数、工作区与取消上限；只返回完整统计或错误，不返回半份结果。input_bytes计文件root/列目录及所检查RG/manifest/generation记录字节；F/table/head前置点查仍由原元数据读取权威治理。载荷不读，不能认证数据健康；dead_bytes是当前已失效物理范围，旧快照/pin/恢复可继续占用文件，维护发布和安全删除仍走原证明。格式仍catalog22/Base2/YHM1v5/YHBU2，未放大任何既有限额。

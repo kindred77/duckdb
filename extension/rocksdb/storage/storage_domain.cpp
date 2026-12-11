@@ -367,6 +367,37 @@ StorageRowGroupInfo StorageSnapshot::RowGroup(TableId table, TabletId tablet, Ro
 	}
 	return state->core->RowGroup(table, tablet, row_group);
 }
+std::optional<BaseFileState> StorageSnapshot::GetBaseFileState(const BaseFileRef &reference, TabletId tablet) const {
+	Require(!state->overlay, "Base file state requires a committed snapshot");
+	Require(reference.catalog_id == state->core->domain->catalog && tablet > 0 && tablet != UINT64_MAX,
+	        "Invalid Base file state namespace");
+	EncodeBaseFileRef(reference);
+	const auto value = ReadBaseReferences(*state->core, reference, tablet);
+	if (!value) {
+		return std::nullopt;
+	}
+	return BaseFileState {value->reference, value->tablet, value->count, value->level, value->commit_ms};
+}
+uint64_t StorageSnapshot::GetPendingBaseBytes() const {
+	Require(!state->overlay, "Pending byte counters require a committed snapshot");
+	const auto &core = *state->core;
+	return DecodePendingBytes(core.domain->GetRequired(core.Reads(), PendingBytesKey(core.domain->catalog)));
+}
+uint64_t StorageSnapshot::GetPendingBaseBytes(TableId table) const {
+	Require(!state->overlay, "Pending byte counters require a committed snapshot");
+	Table(table);
+	const auto &core = *state->core;
+	return DecodePendingBytes(core.domain->GetRequired(core.Reads(), PendingBytesKey(core.domain->catalog, table)));
+}
+uint64_t StorageSnapshot::GetPendingBaseBytes(TableId table, TabletId tablet) const {
+	Require(!state->overlay, "Pending byte counters require a committed snapshot");
+	const auto definition = Table(table).definition;
+	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
+	        "Unknown pending byte counter tablet");
+	const auto &core = *state->core;
+	return DecodePendingBytes(
+	    core.domain->GetRequired(core.Reads(), PendingBytesKey(core.domain->catalog, table, tablet)));
+}
 PendingBaseStats StorageSnapshot::GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const {
 	Require(!state->overlay, "Pending Base statistics require a committed snapshot");
 	auto &core = *state->core;
@@ -374,6 +405,7 @@ PendingBaseStats StorageSnapshot::GetPendingBaseStats(TableId table, TabletId ta
 	Reservation scratch(core.domain->manager, 0);
 	const auto bases = core.Bases({table, tablet, row_group}, scratch);
 	PendingBaseStats result;
+	result.bytes = PendingBytes(bases);
 	for (const auto &entry : bases) {
 		if (!entry.pending) {
 			continue;
@@ -382,9 +414,6 @@ PendingBaseStats StorageSnapshot::GetPendingBaseStats(TableId table, TabletId ta
 		++result.source_count;
 		if (!result.oldest_commit_ms || entry.pending->commit_ms < result.oldest_commit_ms) {
 			result.oldest_commit_ms = entry.pending->commit_ms;
-		}
-		for (const auto &page : entry.pending->pages) {
-			result.bytes = Add(result.bytes, page.bytes, UINT64_MAX);
 		}
 	}
 	return result;
@@ -515,6 +544,206 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 }
 
 } // namespace
+
+struct BaseFileCursor::State {
+	State(const StorageSnapshot &view, const ReadRequestOptions &options, ObjectId after)
+	    : snapshot(view.state), stop_token(options.stop_token) {
+		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot->core->domain->read_workspace,
+		                                                        options.max_workspace_bytes, stop_token);
+		control = ReserveCursor(workspace, 65536);
+		bounds.lower = BaseReferencePrefix(snapshot->core->domain->catalog);
+		bounds.upper = bounds.lower;
+		++bounds.upper.back();
+		if (after) {
+			bounds.lower += Number(after + 1);
+		}
+		lower = bounds.lower;
+		upper = bounds.upper;
+		auto reads = snapshot->core->Reads();
+		reads.fill_cache = false;
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		iterator = snapshot->core->domain->NewIterator(reads);
+		iterator->SeekToFirst();
+		CheckRead(iterator->status());
+		if (!iterator->Valid()) {
+			Close();
+		}
+	}
+	void Close() {
+		iterator.reset();
+		snapshot.reset();
+		lower = {};
+		upper = {};
+		bounds = {};
+		control.reset();
+		workspace.reset();
+		done = true;
+	}
+	std::shared_ptr<migration::WorkspaceLimit> workspace;
+	CursorCharge control;
+	shared_ptr<StorageSnapshot::State> snapshot;
+	KeyRange bounds;
+	rocksdb::Slice lower, upper;
+	std::unique_ptr<rocksdb::Iterator> iterator;
+	std::stop_token stop_token;
+	std::exception_ptr failure;
+	bool done = false;
+};
+BaseFileCursor::BaseFileCursor(unique_ptr<State> state) : state(std::move(state)) {
+}
+BaseFileCursor::~BaseFileCursor() = default;
+std::optional<BaseFileState> BaseFileCursor::Next() {
+	auto &s = *state;
+	if (s.failure) {
+		std::rethrow_exception(s.failure);
+	}
+	if (s.done) {
+		return std::nullopt;
+	}
+	try {
+		if (s.stop_token.stop_requested()) {
+			throw InterruptException("Base file discovery cancelled");
+		}
+		const auto key = s.iterator->key().ToStringView();
+		const auto prefix = BaseReferencePrefix(s.snapshot->core->domain->catalog);
+		Require(key.size() == prefix.size() + 8 && key.substr(0, prefix.size()) == prefix,
+		        "Invalid Base file discovery key");
+		const auto object = ReadNumber(key.substr(prefix.size()));
+		Require(object > 0 && object != UINT64_MAX, "Invalid Base file discovery object");
+		const auto bytes = s.iterator->value().ToStringView();
+		Require(bytes.size() <= 65536 / 4, "Base file discovery value exceeds workspace");
+		const auto value = DecodeBaseReferences(bytes);
+		Require(value.reference.catalog_id == s.snapshot->core->domain->catalog && value.reference.object_id == object,
+		        "Base file discovery identity mismatch");
+		BaseFileState result {value.reference, value.tablet, value.count, value.level, value.commit_ms};
+		s.iterator->Next();
+		CheckRead(s.iterator->status());
+		if (!s.iterator->Valid()) {
+			s.Close();
+		}
+		return result;
+	} catch (...) {
+		s.failure = std::current_exception();
+		s.Close();
+		throw;
+	}
+}
+unique_ptr<BaseFileCursor> StorageSnapshot::OpenBaseFileScan(const ReadRequestOptions &options, ObjectId after) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Base file discovery cancelled");
+	}
+	Require(!state->overlay && options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            after < UINT64_MAX,
+	        "Invalid Base file discovery request");
+	return unique_ptr<BaseFileCursor>(new BaseFileCursor(make_uniq<BaseFileCursor::State>(*this, options, after)));
+}
+unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
+                                                                          const ReadRequestOptions &options) const {
+	return OpenBaseFileRowGroups(reference, tablet, options, UINT64_MAX);
+}
+unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
+                                                                          const ReadRequestOptions &options,
+                                                                          uint64_t max_input_bytes) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Base file RG discovery cancelled");
+	}
+	Require(!state->overlay && options.max_workspace_bytes > 65536 &&
+	            options.max_workspace_bytes <= uint64_t(INT64_MAX),
+	        "Invalid Base file RG discovery workspace");
+	const auto file = GetBaseFileState(reference, tablet);
+	Require(file && file->references > 0, "Base file discovery requires live reference state");
+	auto &core = *state->core;
+	{
+		rocksdb::PinnableSlice table;
+		const auto status =
+		    core.domain->db->Get(core.Reads(), core.domain->db->DefaultColumnFamily(),
+		                         Key(KeyDomain::TABLE_METADATA, core.domain->catalog, reference.table_id), &table);
+		Require(!status.IsNotFound(), "Base file discovery table was retired");
+		CheckRead(status);
+	}
+	core.Head(reference.table_id, tablet);
+	struct Owner {
+		shared_ptr<StorageSnapshot::State> snapshot;
+		CursorCharge charge;
+	};
+	auto workspace = std::make_shared<migration::WorkspaceLimit>(state->core->domain->read_workspace,
+	                                                             options.max_workspace_bytes, options.stop_token);
+	auto base = state->core->domain->BaseOptions(state->core->domain->options.base.max_page_bytes);
+	base.max_metadata_bytes = MinValue<idx_t>(base.max_metadata_bytes, options.max_workspace_bytes - 65536);
+	auto owner = std::make_shared<Owner>();
+	owner->snapshot = state;
+	owner->charge = ReserveCursor(workspace, 65536 + base.max_metadata_bytes);
+	return unique_ptr<BaseFileRowGroupCursor>(
+	    new BaseFileRowGroupCursor(state->core->domain->fs, state->core->domain->manager, state->core->domain->root,
+	                               reference, base, options.stop_token, std::move(owner), max_input_bytes));
+}
+
+BaseFileFragmentation StorageSnapshot::GetBaseFileFragmentation(const BaseFileRef &reference, TabletId tablet,
+                                                                const StatsOptions &limits) const {
+	Require(!state->overlay && limits.max_groups && limits.max_input_bytes && limits.max_workspace_bytes > 65536 &&
+	            limits.max_workspace_bytes <= uint64_t(INT64_MAX) && !limits.after_group_id &&
+	            limits.through_group_id == UINT32_MAX && !limits.collect_base_layout && !limits.collect_delta_layout &&
+	            !limits.collect_visible_rows && !limits.collect_synopsis,
+	        "Invalid Base fragmentation request");
+	if (limits.stop_token.stop_requested()) {
+		throw InterruptException("Base file fragmentation cancelled");
+	}
+	auto &core = *state->core;
+	auto &domain = *core.domain;
+	const auto file = GetBaseFileState(reference, tablet);
+	Require(file && file->references > 0, "Zero Base references require the original reclamation proof");
+	const auto scratch_bytes =
+	    MinValue<uint64_t>(domain.options.max_metadata_bytes, (limits.max_workspace_bytes - 65536) / 2);
+	Reservation scratch(domain.manager, scratch_bytes);
+	ReadRequestOptions request {limits.max_workspace_bytes - scratch_bytes, limits.stop_token};
+	auto cursor = OpenBaseFileRowGroups(reference, tablet, request, limits.max_input_bytes);
+	auto result = cursor->Inspect(limits.max_groups, limits.max_input_bytes, [&](RowGroupId group, uint64_t &input) {
+		if (limits.stop_token.stop_requested()) {
+			throw InterruptException("Base file fragmentation cancelled");
+		}
+		auto reads = core.Reads();
+		reads.fill_cache = false;
+		rocksdb::PinnableSlice row, manifest, generation;
+		const auto row_status = domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+		                                       RowGroupKey(domain.catalog, reference.table_id, tablet, group), &row);
+		const auto manifest_status =
+		    domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+		                   ManifestKey(domain.catalog, reference.table_id, tablet, group), &manifest);
+		if (!row_status.IsNotFound()) {
+			CheckRead(row_status);
+		}
+		if (!manifest_status.IsNotFound()) {
+			CheckRead(manifest_status);
+		}
+		Require(row_status.IsNotFound() == manifest_status.IsNotFound(), "Base footprint manifest or RG is missing");
+		if (row_status.IsNotFound()) {
+			return uint64_t(0);
+		}
+		input = Add(input, Add(row.size(), manifest.size(), limits.max_input_bytes), limits.max_input_bytes);
+		CheckRead(domain.db->Get(reads, domain.db->DefaultColumnFamily(),
+		                         ManifestGenerationKey(domain.catalog, reference.table_id, tablet, group),
+		                         &generation));
+		input = Add(input, generation.size(), limits.max_input_bytes);
+		const auto version = ReadNumber(generation.ToStringView());
+		Require(version > 0 && version <= core.descriptor.manifest_version,
+		        "Invalid Base footprint manifest generation");
+		Require(manifest.size() <= scratch_bytes / 16, "Base footprint manifest exceeds workspace");
+		uint64_t count = 0;
+		for (const auto &entry : DecodeManifest(manifest.ToStringView())) {
+			Require(entry.Catalog() == domain.catalog && entry.Table() == reference.table_id &&
+			            entry.scope.row_group_id == group && entry.commit_version <= core.descriptor.commit_version,
+			        "Base footprint manifest identity mismatch");
+			if (!entry.pending && entry.Object() == reference.object_id) {
+				Require(entry.reference == reference, "Base footprint file identity mismatch");
+				count = Add(count, 1, UINT64_MAX - 1);
+			}
+		}
+		return count;
+	});
+	Require(result.reference_count == file->references, "Base footprint reference count mismatch");
+	return result;
+}
 
 struct PendingBaseCursor::State {
 	State(const StorageSnapshot &view, const ReadRequestOptions &options,
@@ -2320,6 +2549,19 @@ BaseFlushStats StorageTransaction::StageBaseFlush(TableId table, TabletId tablet
 	}
 }
 
+BaseFlushStats StorageTransaction::StageBaseRelocation(TableId table, TabletId tablet,
+                                                       std::span<const RowGroupId> row_groups,
+                                                       const CompactionOptions &options) {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	auto &core = *state->core;
+	try {
+		return StageBaseRelocationData(core, table, tablet, row_groups, options);
+	} catch (...) {
+		core.invalid = true;
+		throw;
+	}
+}
+
 CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
@@ -2360,6 +2602,13 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 			return reject("row_group manifest changed");
 		}
 	}
+	uint64_t pending_bytes = 0;
+	if (item.batch->HasPendingBytesChange()) {
+		pending_bytes = DecodePendingBytes(domain.GetRequired({}, PendingBytesKey(domain.catalog)));
+		Require(pending_bytes >= item.batch->PendingBytesRemoved(), "Pending byte counter underflow");
+		pending_bytes =
+		    Add(pending_bytes - item.batch->PendingBytesRemoved(), item.batch->PendingBytesAdded(), INT64_MAX);
+	}
 	const auto version = NextVersion(current.commit_version);
 	auto descriptor = current;
 	descriptor.commit_version = version;
@@ -2373,7 +2622,7 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
 	};
 	try {
 		const auto status = domain.Write(*item.batch, [&] {
-			item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000);
+			item.batch->PublishVersions(descriptor, domain.env->NowMicros() / 1000, pending_bytes);
 			item.consumed = true;
 			core.closed = true;
 			for (auto &entry : core.finished.bases) {

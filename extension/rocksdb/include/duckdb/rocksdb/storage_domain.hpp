@@ -275,6 +275,14 @@ struct BaseFlushStats {
 	bool has_more = false;
 };
 
+struct BaseFileState {
+	BaseFileRef reference;
+	TabletId tablet;
+	uint64_t references;
+	BaseFileLevel level;
+	uint64_t commit_ms;
+};
+
 struct PendingBaseStats {
 	uint64_t source_count = 0;
 	uint64_t bytes = 0;
@@ -285,6 +293,18 @@ struct PendingBaseCandidate {
 	TableId table_id;
 	TabletId tablet_id;
 	RowGroupId row_group_id;
+};
+
+class BaseFileCursor {
+public:
+	~BaseFileCursor();
+	std::optional<BaseFileState> Next();
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	explicit BaseFileCursor(unique_ptr<State> state);
+	unique_ptr<State> state;
 };
 
 class PendingBaseCursor {
@@ -307,6 +327,9 @@ public:
 	~StorageSnapshot();
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
+	unique_ptr<BaseFileCursor> OpenBaseFileScan(const ReadRequestOptions &options = {}, ObjectId after = 0) const;
+	unique_ptr<BaseFileRowGroupCursor> OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
+	                                                         const ReadRequestOptions &options = {}) const;
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(const ReadRequestOptions &options = {}) const;
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScanAfter(const PendingBaseCandidate &after,
 	                                                       const ReadRequestOptions &options = {}) const;
@@ -322,6 +345,12 @@ public:
 	         const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;
 	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
 	PendingBaseStats GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const;
+	std::optional<BaseFileState> GetBaseFileState(const BaseFileRef &reference, TabletId tablet) const;
+	BaseFileFragmentation GetBaseFileFragmentation(const BaseFileRef &reference, TabletId tablet,
+	                                               const StatsOptions &options = {}) const;
+	uint64_t GetPendingBaseBytes() const;
+	uint64_t GetPendingBaseBytes(TableId table) const;
+	uint64_t GetPendingBaseBytes(TableId table, TabletId tablet) const;
 	std::optional<AnalyzedStatistics> GetColumnStatistics(TableId table, TabletId tablet,
 	                                                      const ReadRequestOptions &options = {}) const;
 	vector<RowGroupId> RowGroups(TableId table, TabletId tablet) const;
@@ -345,6 +374,10 @@ private:
 	friend class StorageDomain;
 	friend class ColumnScanCursor;
 	friend class PendingBaseCursor;
+	friend class BaseFileCursor;
+	unique_ptr<BaseFileRowGroupCursor> OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
+	                                                         const ReadRequestOptions &options,
+	                                                         uint64_t max_input_bytes) const;
 	struct State;
 	shared_ptr<State> state;
 };
@@ -387,6 +420,8 @@ public:
 	                              const CompactionOptions &options = {});
 	BaseFlushStats StageBaseFlush(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,
 	                              const CompactionOptions &options = {});
+	BaseFlushStats StageBaseRelocation(TableId table, TabletId tablet, std::span<const RowGroupId> row_groups,
+	                                   const CompactionOptions &options = {});
 	void FinishStatement();
 	void AbortStatement();
 	bool HasWrites() const;

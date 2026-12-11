@@ -122,6 +122,34 @@ struct Page {
 	Hash digest;
 };
 
+Page ReadPageMetadata(Cursor &directory, uint8_t physical_type, const BaseFileOptions &options) {
+	Page page;
+	page.first_row = directory.UInt(8);
+	page.row_count = uint32_t(directory.UInt(4));
+	page.encoding = uint16_t(directory.UInt(2));
+	page.compression = uint8_t(directory.UInt(1));
+	Require(directory.UInt(1) == 0, "Invalid Base page reserved flags");
+	page.offset = directory.UInt(8);
+	page.stored_length = directory.UInt(8);
+	page.decoded_length = directory.UInt(8);
+	page.null_count = uint32_t(directory.UInt(4));
+	const auto stats = directory.UInt(1);
+	const auto stats_length = directory.UInt(4);
+	page.digest = directory.ReadHash();
+	Require(stats <= 1 && (stats != 0 || stats_length == 0), "Invalid Base page statistics flags");
+	if (stats == 1) {
+		Cursor bounds(directory.Take(stats_length));
+		bounds.Take(bounds.UInt(4));
+		bounds.Take(bounds.UInt(4));
+		bounds.End();
+	}
+	Require(page.row_count > 0 && page.null_count <= page.row_count && page.stored_length > 0 &&
+	            page.stored_length <= options.max_page_bytes && page.decoded_length <= options.max_page_bytes &&
+	            page.compression <= 1 && page.encoding == (physical_type == 4 ? 2 : 1),
+	        "Invalid Base page metadata");
+	return page;
+}
+
 struct ColumnDirectory {
 	RowGroupId row_group;
 	uint64_t batch_index;
@@ -194,8 +222,8 @@ void Range(idx_t offset, idx_t length, idx_t upper) {
 } // namespace
 
 struct PreparedBaseFile::State {
-	State(FileSystem &fs, string path, BaseFileRef reference)
-	    : fs(fs), path(std::move(path)), reference(std::move(reference)) {
+	State(FileSystem &fs, string path, BaseFileRef reference, BaseFileLevel level)
+	    : fs(fs), path(std::move(path)), reference(std::move(reference)), level(level) {
 	}
 	~State() {
 		file.reset();
@@ -210,6 +238,7 @@ struct PreparedBaseFile::State {
 	FileSystem &fs;
 	string path;
 	BaseFileRef reference;
+	BaseFileLevel level;
 	unique_ptr<FileHandle> file;
 	bool owned = false;
 	bool retained = false;
@@ -224,6 +253,10 @@ const BaseFileRef &PreparedBaseFile::Reference() const {
 	Require(bool(state), "Moved-from prepared Base file");
 	return state->reference;
 }
+BaseFileLevel PreparedBaseFile::Level() const {
+	Require(bool(state), "Moved-from prepared Base file");
+	return state->level;
+}
 void PreparedBaseFile::Retain() noexcept {
 	if (state) {
 		state->retained = true;
@@ -232,10 +265,11 @@ void PreparedBaseFile::Retain() noexcept {
 
 struct BaseSegmentWriter::State {
 	State(FileSystem &fs, BufferManager &manager, string root, BaseFileLayout layout, vector<BaseColumnSpec> columns,
-	      BaseFileOptions options)
+	      BaseFileOptions options, BaseFileLevel level)
 	    : fs(fs), allocator(manager.GetBufferAllocator()), root(std::move(root)), layout(layout),
 	      columns(std::move(columns)), options(CheckOptions(options)),
 	      budget(manager, this->options.max_metadata_bytes) {
+		Require(level == BaseFileLevel::L0 || level == BaseFileLevel::L1, "Invalid Base file level");
 		Require(this->columns.size() <= this->options.max_metadata_bytes / 256,
 		        "Base schema exceeds its metadata budget");
 		CheckColumns(this->columns);
@@ -251,7 +285,8 @@ struct BaseSegmentWriter::State {
 		Require(fs.DirectoryExists(this->root), "Base catalog root must already exist");
 		base_directory = fs.JoinPath(this->root, "base");
 		fs.CreateDirectoryExtended(base_directory, {});
-		owner = make_uniq<PreparedBaseFile::State>(fs, fs.JoinPath(this->root, reference.relative_locator), reference);
+		owner = make_uniq<PreparedBaseFile::State>(fs, fs.JoinPath(this->root, reference.relative_locator), reference,
+		                                           level);
 		owner->file = fs.OpenFile(owner->path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
 		                                           FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
 		owner->owned = true;
@@ -320,8 +355,8 @@ struct BaseSegmentWriter::State {
 };
 
 BaseSegmentWriter::BaseSegmentWriter(FileSystem &fs, BufferManager &manager, string root, BaseFileLayout layout,
-                                     vector<BaseColumnSpec> columns, BaseFileOptions options)
-    : state(make_uniq<State>(fs, manager, std::move(root), layout, std::move(columns), options)) {
+                                     vector<BaseColumnSpec> columns, BaseFileOptions options, BaseFileLevel level)
+    : state(make_uniq<State>(fs, manager, std::move(root), layout, std::move(columns), options, level)) {
 }
 BaseSegmentWriter::~BaseSegmentWriter() = default;
 
@@ -465,9 +500,9 @@ struct BaseFileMetadata {
 	};
 
 	BaseFileMetadata(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
-	                 BaseFileOptions options)
+	                 BaseFileOptions options, uint64_t max_input_bytes = UINT64_MAX)
 	    : fs(fs), manager(manager), reference(std::move(reference)), options(CheckOptions(options)),
-	      budget(manager, this->options.max_metadata_bytes) {
+	      budget(manager, this->options.max_metadata_bytes), max_input_bytes(max_input_bytes) {
 		budget.Take(sizeof(*this) + 128);
 		EncodeBaseFileRef(this->reference);
 		file = fs.OpenFile(fs.JoinPath(root, this->reference.relative_locator), FileFlags::FILE_FLAGS_READ);
@@ -541,6 +576,8 @@ struct BaseFileMetadata {
 		Require(offset <= reference.file_size && length <= reference.file_size - offset &&
 		            length <= options.max_metadata_bytes / 4,
 		        "Base metadata range exceeds its budget");
+		Require(metadata_bytes <= max_input_bytes && length <= max_input_bytes - metadata_bytes,
+		        "Base metadata input budget exceeded");
 		string bytes(length, '\0');
 		if (length) {
 			ReadBase(fs, *file, bytes.data(), length, offset, options);
@@ -559,7 +596,103 @@ struct BaseFileMetadata {
 	vector<std::pair<idx_t, idx_t>> directory_ranges;
 	idx_t root_offset = 0;
 	idx_t metadata_bytes = 0;
+	uint64_t max_input_bytes;
 };
+
+namespace {
+template <class READ, class VISIT>
+void VisitColumnDirectory(const BaseFileMetadata::Entry &entry, const BaseFileOptions &options, READ &&read,
+                          VISIT &&visit) {
+	auto bytes = read(entry.offset, entry.length);
+	Require(Digest(bytes) == entry.digest, "Base column directory checksum mismatch");
+	Cursor directory(bytes);
+	directory.Header("YHBCOL01");
+	Require(directory.UInt(4) == entry.pages, "Base column directory page count mismatch");
+	for (idx_t page = 0; page < entry.pages; ++page) {
+		visit(ReadPageMetadata(directory, entry.physical_type, options));
+	}
+	directory.End();
+}
+void CheckPageFileRange(const Page &page, const BaseFileMetadata &metadata) {
+	Range(page.offset, page.stored_length, metadata.root_offset);
+	const auto directory =
+	    std::lower_bound(metadata.directory_ranges.begin(), metadata.directory_ranges.end(), page.offset,
+	                     [](const std::pair<idx_t, idx_t> &range, idx_t offset) { return range.second <= offset; });
+	Require(directory == metadata.directory_ranges.end() || page.offset + page.stored_length <= directory->first,
+	        "Base page overlaps a column directory");
+}
+} // namespace
+
+struct BaseFileRowGroupCursor::State {
+	State(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference, BaseFileOptions options,
+	      std::stop_token stop, std::shared_ptr<const void> owner, uint64_t max_input_bytes)
+	    : owner(std::move(owner)), stop_token(stop) {
+		if (stop_token.stop_requested()) {
+			throw InterruptException("Base file RG discovery cancelled");
+		}
+		metadata = std::make_shared<BaseFileMetadata>(fs, manager, std::move(root), std::move(reference), options,
+		                                              max_input_bytes);
+		metrics.metadata_bytes = metadata->metadata_bytes;
+		if (stop_token.stop_requested()) {
+			throw InterruptException("Base file RG discovery cancelled");
+		}
+	}
+	~State() {
+		Close();
+	}
+	void Close() {
+		metadata.reset();
+		owner.reset();
+		done = true;
+	}
+	std::shared_ptr<const void> owner;
+	std::shared_ptr<const BaseFileMetadata> metadata;
+	std::stop_token stop_token;
+	BaseReadMetrics metrics;
+	std::exception_ptr failure;
+	idx_t next = 0;
+	bool done = false;
+};
+BaseFileRowGroupCursor::BaseFileRowGroupCursor(FileSystem &fs, BufferManager &manager, string root,
+                                               BaseFileRef reference, BaseFileOptions options, std::stop_token stop,
+                                               std::shared_ptr<const void> owner, uint64_t max_input_bytes)
+    : state(make_uniq<State>(fs, manager, std::move(root), std::move(reference), options, stop, std::move(owner),
+                             max_input_bytes)) {
+}
+BaseFileRowGroupCursor::~BaseFileRowGroupCursor() = default;
+std::optional<RowGroupId> BaseFileRowGroupCursor::Next() {
+	auto &s = *state;
+	if (s.failure) {
+		std::rethrow_exception(s.failure);
+	}
+	if (s.done) {
+		return std::nullopt;
+	}
+	try {
+		if (s.stop_token.stop_requested()) {
+			throw InterruptException("Base file RG discovery cancelled");
+		}
+		if (s.next == s.metadata->entries.size()) {
+			s.Close();
+			return std::nullopt;
+		}
+		const auto group = s.metadata->entries[s.next].row_group;
+		do {
+			++s.next;
+		} while (s.next < s.metadata->entries.size() && s.metadata->entries[s.next].row_group == group);
+		if (s.next == s.metadata->entries.size()) {
+			s.Close();
+		}
+		return group;
+	} catch (...) {
+		s.failure = std::current_exception();
+		s.Close();
+		throw;
+	}
+}
+const BaseReadMetrics &BaseFileRowGroupCursor::Metrics() const {
+	return state->metrics;
+}
 
 namespace {
 std::shared_ptr<const BaseFileMetadata> CheckMetadata(std::shared_ptr<const BaseFileMetadata> metadata) {
@@ -571,6 +704,95 @@ idx_t ScopeMetadataBytes(const BaseFileMetadata &metadata) {
 	return metadata.options.max_metadata_bytes - metadata.budget.bytes;
 }
 } // namespace
+
+BaseFileFragmentation
+BaseFileRowGroupCursor::Inspect(uint32_t max_groups, uint64_t max_input_bytes,
+                                const std::function<uint64_t(RowGroupId, uint64_t &)> &references) {
+	auto &s = *state;
+	Require(!s.done && s.metadata, "Base footprint cursor is closed");
+	try {
+		auto stop = [&] {
+			if (s.stop_token.stop_requested()) {
+				throw InterruptException("Base file fragmentation cancelled");
+			}
+		};
+		stop();
+		const auto &metadata = *s.metadata;
+		MetadataBudget budget(metadata.manager, ScopeMetadataBytes(metadata));
+		budget.Take(512);
+		BaseFileFragmentation result;
+		result.file_bytes = metadata.reference.file_size;
+		result.input_bytes = s.metrics.metadata_bytes;
+		vector<std::pair<idx_t, idx_t>> live;
+		live.emplace_back(0, 64);
+		live.emplace_back(metadata.root_offset, metadata.root_offset + 16);
+		live.emplace_back(result.file_bytes - 32, result.file_bytes);
+		RowGroupId previous = 0;
+		bool used = false;
+		for (idx_t index = 0; index < metadata.entries.size(); ++index) {
+			stop();
+			const auto &entry = metadata.entries[index];
+			if (entry.row_group != previous) {
+				Require(result.physical_groups < max_groups, "Base fragmentation group budget exceeded");
+				++result.physical_groups;
+				const auto count = references(entry.row_group, result.input_bytes);
+				result.reference_count = Add(result.reference_count, count, UINT64_MAX - 1);
+				used = count > 0;
+				result.live_groups += used;
+				previous = entry.row_group;
+			}
+			budget.Take(512);
+			if (used) {
+				live.emplace_back(entry.offset, entry.offset + entry.length);
+				live.emplace_back(metadata.root_offset + 16 + index * 80, metadata.root_offset + 16 + (index + 1) * 80);
+			}
+			idx_t next_row = 0;
+			bool first_page = true;
+			VisitColumnDirectory(
+			    entry, metadata.options,
+			    [&](idx_t offset, idx_t length) {
+				    stop();
+				    result.input_bytes = Add(result.input_bytes, length, max_input_bytes);
+				    Require(length <= metadata.options.max_metadata_bytes / 4,
+				            "Base metadata range exceeds its budget");
+				    string bytes(length, '\0');
+				    ReadBase(metadata.fs, *metadata.file, bytes.data(), length, offset, metadata.options);
+				    s.metrics.metadata_bytes = Add(s.metrics.metadata_bytes, length);
+				    return bytes;
+			    },
+			    [&](const Page &page) {
+				    stop();
+				    budget.Take(512);
+				    Require(first_page || next_row == page.first_row, "Invalid Base footprint row coverage");
+				    next_row = Add(page.first_row, page.row_count, UINT64_MAX - 1);
+				    first_page = false;
+				    CheckPageFileRange(page, metadata);
+				    if (used) {
+					    live.emplace_back(page.offset, page.offset + page.stored_length);
+				    }
+			    });
+			++s.metrics.directories_read;
+		}
+		stop();
+		std::sort(live.begin(), live.end());
+		idx_t end = 0;
+		for (const auto &range : live) {
+			if (range.second > end) {
+				result.live_bytes =
+				    Add(result.live_bytes, range.second - MaxValue(end, range.first), result.file_bytes);
+				end = range.second;
+			}
+		}
+		result.dead_bytes = result.file_bytes - result.live_bytes;
+		result.metrics = s.metrics;
+		s.Close();
+		return result;
+	} catch (...) {
+		s.failure = std::current_exception();
+		s.Close();
+		throw;
+	}
+}
 
 struct BaseSegmentReader::State {
 	State(std::shared_ptr<const BaseFileMetadata> file_metadata, BaseReadScope scope, vector<BaseColumnSpec> projection,
@@ -597,10 +819,6 @@ struct BaseSegmentReader::State {
 			group_found = true;
 			const auto column = entry.column;
 			const auto physical_type = entry.physical_type;
-			const auto offset = entry.offset;
-			const auto length = entry.length;
-			const auto pages = entry.pages;
-			const auto &digest = entry.digest;
 			for (idx_t col = 0; col < this->projection.size(); ++col) {
 				if (column != this->projection[col].column_id) {
 					continue;
@@ -608,42 +826,15 @@ struct BaseSegmentReader::State {
 				Require(StoragePhysicalType(this->projection[col].type) == physical_type,
 				        "Base projected type mismatch");
 				budget.Take(512);
-				auto bytes = ReadMetadata(offset, length);
-				Require(Digest(bytes) == digest, "Base column directory checksum mismatch");
-				Cursor directory(bytes);
-				directory.Header("YHBCOL01");
-				Require(directory.UInt(4) == pages, "Base column directory page count mismatch");
-				for (idx_t j = 0; j < pages; ++j) {
-					budget.Take(512);
-					Page page;
-					page.first_row = directory.UInt(8);
-					page.row_count = uint32_t(directory.UInt(4));
-					page.encoding = uint16_t(directory.UInt(2));
-					page.compression = uint8_t(directory.UInt(1));
-					Require(directory.UInt(1) == 0, "Invalid Base page reserved flags");
-					page.offset = directory.UInt(8);
-					page.stored_length = directory.UInt(8);
-					page.decoded_length = directory.UInt(8);
-					page.null_count = uint32_t(directory.UInt(4));
-					const auto stats = directory.UInt(1);
-					const auto stats_length = directory.UInt(4);
-					page.digest = directory.ReadHash();
-					Require(stats <= 1 && (stats != 0 || stats_length == 0), "Invalid Base page statistics flags");
-					if (stats == 1) {
-						Cursor bounds(directory.Take(stats_length));
-						bounds.Take(bounds.UInt(4));
-						bounds.Take(bounds.UInt(4));
-						bounds.End(); // Statistics are not used as pruning proofs by this reader.
-					}
-					Require(page.row_count > 0 && page.first_row >= scope.first_row && page.first_row <= row_end &&
-					            page.row_count <= row_end - page.first_row && page.null_count <= page.row_count &&
-					            page.stored_length > 0 && page.stored_length <= this->options.max_page_bytes &&
-					            page.decoded_length <= this->options.max_page_bytes && page.compression <= 1 &&
-					            page.encoding == (physical_type == 4 ? 2 : 1),
-					        "Invalid Base page metadata");
-					columns[col].push_back(page);
-				}
-				directory.End();
+				VisitColumnDirectory(
+				    entry, options, [&](idx_t offset, idx_t length) { return ReadMetadata(offset, length); },
+				    [&](const Page &page) {
+					    budget.Take(512);
+					    Require(page.first_row >= scope.first_row && page.first_row <= row_end &&
+					                page.row_count <= row_end - page.first_row,
+					            "Invalid Base page metadata");
+					    columns[col].push_back(page);
+				    });
 				metrics.directories_read = Add(metrics.directories_read, 1);
 			}
 		}
@@ -654,13 +845,7 @@ struct BaseSegmentReader::State {
 			for (const auto &page : column) {
 				Require(page.first_row == next, "Incomplete or overlapping Base projected row coverage");
 				next = Add(next, page.row_count, row_end);
-				Range(page.offset, page.stored_length, metadata->root_offset);
-				const auto directory = std::lower_bound(
-				    metadata->directory_ranges.begin(), metadata->directory_ranges.end(), page.offset,
-				    [](const std::pair<idx_t, idx_t> &range, idx_t offset) { return range.second <= offset; });
-				Require(directory == metadata->directory_ranges.end() ||
-				            page.offset + page.stored_length <= directory->first,
-				        "Base page overlaps a column directory");
+				CheckPageFileRange(page, *metadata);
 				page_ranges.emplace_back(page.offset, page.offset + page.stored_length);
 			}
 			Require(next == row_end, "Base projected column missing rows");

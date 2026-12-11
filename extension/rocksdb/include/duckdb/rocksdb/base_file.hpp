@@ -5,7 +5,10 @@
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include <memory>
+#include <functional>
+#include <optional>
 #include <span>
+#include <stop_token>
 
 namespace rocksdb {
 class RateLimiter;
@@ -13,6 +16,8 @@ class RateLimiter;
 
 namespace duckdb {
 namespace rocks_storage {
+
+enum class BaseFileLevel : uint8_t { L0, L1 };
 
 struct BaseColumnSpec {
 	uint32_t column_id;
@@ -52,6 +57,12 @@ struct BaseReadMetrics {
 	uint64_t rows_returned = 0;
 };
 
+struct BaseFileFragmentation {
+	uint64_t file_bytes = 0, live_bytes = 0, dead_bytes = 0;
+	uint64_t physical_groups = 0, live_groups = 0, reference_count = 0, input_bytes = 0;
+	BaseReadMetrics metrics;
+};
+
 // The filesystem and database must outlive prepared files and readers.
 class PreparedBaseFile {
 public:
@@ -59,6 +70,7 @@ public:
 	PreparedBaseFile &operator=(PreparedBaseFile &&) noexcept;
 	~PreparedBaseFile();
 	const BaseFileRef &Reference() const;
+	BaseFileLevel Level() const;
 	// Called only when a durable commit owns, or may own, this file.
 	void Retain() noexcept;
 
@@ -72,7 +84,8 @@ private:
 class BaseSegmentWriter {
 public:
 	BaseSegmentWriter(FileSystem &fs, BufferManager &manager, string catalog_root, BaseFileLayout layout,
-	                  vector<BaseColumnSpec> columns, BaseFileOptions options = {});
+	                  vector<BaseColumnSpec> columns, BaseFileOptions options = {},
+	                  BaseFileLevel level = BaseFileLevel::L0);
 	~BaseSegmentWriter();
 	void Append(const DataChunk &input);
 	// Close the current group before appending a distinct immutable group to this file.
@@ -88,6 +101,23 @@ private:
 
 struct ScanReadMetrics;
 struct BaseFileMetadata;
+
+class BaseFileRowGroupCursor {
+public:
+	~BaseFileRowGroupCursor();
+	std::optional<RowGroupId> Next();
+	const BaseReadMetrics &Metrics() const;
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	BaseFileRowGroupCursor(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
+	                       BaseFileOptions options, std::stop_token stop, std::shared_ptr<const void> owner,
+	                       uint64_t max_input_bytes = UINT64_MAX);
+	BaseFileFragmentation Inspect(uint32_t max_groups, uint64_t max_input_bytes,
+	                              const std::function<uint64_t(RowGroupId, uint64_t &)> &references);
+	unique_ptr<State> state;
+};
 
 class BaseSegmentReader {
 public:

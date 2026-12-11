@@ -1,0 +1,214 @@
+{
+  "date": "2026-12-11",
+  "status": "T6 snapshot physical fragmentation accounting verified; automatic selection/execution, packing/budgets, hard backpressure and overall P0/P1 remain incomplete",
+  "freeze": {
+    "head": "4fbbe302b94e6e7a6730f8bea76e37606e62efd3",
+    "sources": {
+      "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "cd6722de4d7941c415a70deb8e857fe8872172a0f8cf2968eda006d2e3b77679",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "328f4108bd82122a40fc2e1f53f8f4cba9ad376c0025199efb525be601b493b0",
+      "extension/rocksdb/io/base_file.cpp": "782ec23da1d208566ea337c1857ecba239b39ba6d2812bcd27b02e37e1a19a9f",
+      "extension/rocksdb/storage/storage_domain.cpp": "1ea493a9ed52ab5bf60b2e2326bb5c45f826114f4efec1b34286388b6e01439b",
+      "test/rocksdb/test_delta_transaction.cpp": "2d1a5434e6ade2d0dba98294c6f5c3a161618bd26d77c720a37b7697efd93212"
+    },
+    "artifacts": {
+      "build\\yihudb-migration-release\\src\\duckdb.dll": "01c5ae756e59871de48d4522ca8142d7d0fba1affc6a9ba5b6fa69dfdde5a664",
+      "build\\yihudb-migration-release\\duckdb.exe": "887f3fcd9a2efdac7057d7d66a6dc67e672d89bcc978bf81bd5a83f90b57abd9",
+      "build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "71bc2f865912ed82211bc1e82c57231490b8713486497b877362ffaa13e59205",
+      "build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "b52a747af412839f3bcd5491dd90e8e2b1da6e745cee1b4100cbec8a4017ce93",
+      "build\\yihudb-migration-release\\program\\dbclient\\dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "build\\yihudb-migration-release\\program\\dbserver\\dbserver.exe": "9622598bde1adb24143ddd098286b178a0ecb45224e3c95b924e5ec1f2b27c20"
+    }
+  },
+  "freeze_verified_after_tests": true,
+  "builds": {
+    "base_fragmentation_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 7.222789800027385
+      },
+      "log_sha256": "5636bf153c598e1e35454cd34fbca95a555a19625192110a841dd9018249e64d"
+    },
+    "base_fragmentation_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 83.57670439989306
+      },
+      "log_sha256": "3427b3e2ca534fcd53540889dd32e6ef7e2b9f290f173fbcaed1723a4099012c"
+    },
+    "base_fragmentation_controls_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 83.7068614999298
+      },
+      "log_sha256": "ddb1e35d27527f34b0877f5523f41db62ae2a227e8024b70484b0fe484ecb8ff"
+    }
+  },
+  "tests": {
+    "base_fragmentation_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_fragmentation]",
+          "[rocks_base]",
+          "[rocks_base_file_group_discovery]",
+          "[rocks_base_relocation]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "f011970129570b277aa3ff57bc832c2c5185f7bd29af7b9db4812351fa65d5ce",
+      "tail": "config: patterns=['[rocks_base_file_fragmentation]', '[rocks_base]', '[rocks_base_file_group_discovery]', '[rocks_base_relocation]'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 2s\nran tests: 11 passed, 0 skipped in 2s\n"
+    },
+    "base_fragmentation_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_fragmentation]",
+          "[rocks_base_file_fragmentation_guards]",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_directory_proof]",
+          "[rocks_base_scope_input]",
+          "[rocks_base_file_group_discovery]",
+          "[rocks_base_file_group_guards]",
+          "[rocks_base_relocation_fold]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "2ca54c39b8ccdb00c5c2c81ad20a8078d1c3307cc5af44bbe7462d3dd7a55fda",
+      "tail": "config: patterns=['[rocks_base_file_fragmentation]', '[rocks_base_file_fragmentation_guards]', '[rocks_base]', '[rocks_base_groups]', '[rocks_base_directory_proof]', '[rocks_base_scope_input]', '[rocks_base_file_group_discovery]', '[rocks_base_file_group_guards]', '[rocks_base_relocation_fold]'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 4s\nran tests: 20 passed, 0 skipped in 4s\n"
+    },
+    "base_fragmentation_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_fragmentation]",
+          "[rocks_base_file_fragmentation_guards]",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_size]",
+          "[rocks_base_scope_input]",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_group_scale]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_admission]",
+          "[rocks_base_directory_proof]",
+          "[rocks_base_file_discovery]",
+          "[rocks_base_file_group_discovery]",
+          "[rocks_base_file_discovery_guards]",
+          "[rocks_base_file_discovery_owner]",
+          "[rocks_base_file_group_guards]",
+          "[rocks_base_file_state]",
+          "[rocks_base_relocation]",
+          "[rocks_base_relocation_guards]",
+          "[rocks_base_relocation_fold]",
+          "[rocks_base_relocation_wal]",
+          "[rocks_rewrite_complete_rg]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_base_reference_records]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_reclamation]",
+          "[rocks_reclamation_tablet_proof]",
+          "[rocks_drop_reclamation]",
+          "[rocks_snapshot]",
+          "[rocks_transaction]",
+          "[rocks_native_base_io]",
+          "[rocks_tablet_stats]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "365aad8f78a0b7b8ea054c6d5bda81c7d5a08c9b6409dbd184461a45b27d96d5",
+      "tail": "]', '[rocks_column_base]', '[rocks_base_reference_records]', '[rocks_shared_base_retirement]', '[rocks_reclamation]', '[rocks_reclamation_tablet_proof]', '[rocks_drop_reclamation]', '[rocks_snapshot]', '[rocks_transaction]', '[rocks_native_base_io]', '[rocks_tablet_stats]', 'test/sql/rocksdb/*'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 17s\nran tests: 93 passed, 0 skipped in 17s\n"
+    },
+    "base_fragmentation_storage_full_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:*",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "678a275a592c4f88f49d967958e3812875768776c77e7a9576e089224b9dd19f",
+      "tail": "config: patterns=['cpp:yihudb_rocks_tests:*', 'test/sql/rocksdb/*'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 93s\nran tests: 323 passed, 0 skipped in 93s\n"
+    }
+  },
+  "review": {
+    "reuse": "Original authenticated footer/column directories and same-snapshot targeted manifest/F facts; no new durable per-RG counters or whole-table RG scans",
+    "codec": "Original reader page/directory decoder and physical page-vs-directory range checks shared with inspector; original logical scope/coverage/projected-page overlap validation retained and old inline duplicate code removed",
+    "measurement": "Physical stored intervals of still referenced RGs plus fixed common metadata are unioned; retired RG directory/root-entry/payload intervals become dead bytes. Shared/overlapping live intervals are not double-counted. Bitmap holes, Delta and partially superseded-but-still-published RGs do not alone retire physical RG ranges",
+    "consistency": "Each footer RG is checked with point reads of RG/manifest/generation; exact file identity and total referenced-entry count must agree with F. Missing/corrupt/disagreeing state rejected; F zero-reference cases remain original GC proof work",
+    "bounds": "Existing StatsOptions workspace/input/group/stop limits; complete-file statistics or error, never a partial success. File metadata read input guarded before IO; inspected RG/manifest/generation record bytes included. Fixed F/table/head prerequisite point reads remain original separately governed metadata access",
+    "proof": "Metadata bytes/current reference occupancy only, not payload checksum/read health, safe disk deletion or immediate reclaimable history. Original maintenance source validation/fences and snapshot/pin/recovery GC boundaries remain required",
+    "tests": "Uncompressed2MiB large third RG:logical bitmap delete yields zero dead bytes; retiring1of3RGs yields more than half file dead bytes and matches independent scoped encoded footprint. Old snapshots/reopen,4KiB snapshot metadata, exact input-minus1, groups/workspace/stop, F count drift, missing manifest/RG, invalid directory checksum, payload not read, zero-reference and private overlay controls pass",
+    "format_and_limits": "Catalog22/Base2/YHM1v5/YHBU2 and all original budgets/identities unchanged; large-file budget question still pending, not treated as approved",
+    "scope": "93 affected/adjacent pass;323 full Windows native storage tests pass with zero skips in93s after freezing sources/artifacts. No full CBO/performance/Linux/sanitizer/replication claim",
+    "remaining": "Automatic L0/L1 age/size/fragmentation planning/execution, data-rewrite multi-RG packing, larger output/input budget and RG defaults, hard admission/recovery and T8/T9 remain active"
+  }
+}
