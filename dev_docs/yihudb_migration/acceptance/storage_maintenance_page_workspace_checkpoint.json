@@ -1,0 +1,297 @@
+{
+  "date": "2026-12-11",
+  "status": "T5 original compaction uses projected/page working-set admission and bounded row rewrite:305 storage tests pass; larger RG defaults, multi-RG output packing, pressure/backpressure and overall P0/P1 remain incomplete",
+  "freeze": {
+    "head": "b7227a591982a4f3914754da009a2b7d2c5dca8f",
+    "sources": {
+      "extension/rocksdb/storage/storage_data.cpp": "8a5e9faa6939d05150aade3b9621165e47c1ff7b34c54e12e493bf46b7cdaf4c",
+      "test/rocksdb/test_delta_transaction.cpp": "bf28a535f08d84821efba5bdd4d8c2cfb655902995f293dad083d28f2e69fac2"
+    },
+    "artifacts": {
+      "build\\yihudb-migration-release\\src\\duckdb.dll": {
+        "sha256": "68bf7b4b3819ab84adb2cac27fa2bb169b08af26c7e2fbb96a86e7c46dd8c6f6",
+        "bytes": 48430592,
+        "mtime_ns": 1796945371839757000
+      },
+      "build\\yihudb-migration-release\\duckdb.exe": {
+        "sha256": "f6a0c289d62ed30b411fbd175bf99fd032562684d08752059aae001dd94ca677",
+        "bytes": 49035776,
+        "mtime_ns": 1796945373421441100
+      },
+      "build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": {
+        "sha256": "07fae4c28744f3ade6db3c92ccb014920daba90a4a1b74391bf700807f635175",
+        "bytes": 45293078,
+        "mtime_ns": 1796947022084890200
+      },
+      "build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": {
+        "sha256": "aa38d7db472a578cc48ec3f816d6564fdd07c6a08b2deacad4caa213a277d0ae",
+        "bytes": 60261398,
+        "mtime_ns": 1796947028359695400
+      },
+      "build\\yihudb-migration-release\\program\\dbclient\\dbclient.exe": {
+        "sha256": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+        "bytes": 907264,
+        "mtime_ns": 1796758827421065900
+      },
+      "build\\yihudb-migration-release\\program\\dbserver\\dbserver.exe": {
+        "sha256": "1cb2060b7607c3a207e132053a41cf1ebc61ab183306e7d9b76eb522b07c352e",
+        "bytes": 48520192,
+        "mtime_ns": 1796945377297412700
+      },
+      "build\\yihudb-migration-release\\extension\\rocksdb\\CMakeFiles\\rocks_storage_runtime.dir\\storage\\storage_data.cpp.obj": {
+        "sha256": "f87ea734b6f7557bf634165b71fbd0bb691350b4c0450bf803f7c6d726155f7a",
+        "bytes": 6648273,
+        "mtime_ns": 1796947008937711900
+      }
+    }
+  },
+  "builds": {
+    "maintenance_page_workspace_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 26.924812800018117
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    },
+    "maintenance_page_workspace_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 18.196378799853846
+      },
+      "log_sha256": "8cca9ada6aa599345d91ba1871b80fa30d238e3b768ffea17f6136242409f04b"
+    },
+    "maintenance_page_workspace_controls_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 30.226331299869344
+      },
+      "log_sha256": "30d6ec29bdad59d2eb639a6f1c8195fef7a1a33b94cfc365d9b3417ac3db8a62"
+    },
+    "maintenance_page_workspace_controls_build_02": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 27.09884570003487
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    },
+    "maintenance_page_workspace_final_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 30.42023709998466
+      },
+      "log_sha256": "30d6ec29bdad59d2eb639a6f1c8195fef7a1a33b94cfc365d9b3417ac3db8a62"
+    }
+  },
+  "tests": {
+    "maintenance_page_workspace_red_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_page_workspace]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "0285f6c47372ccd3b2e979a9c1381bea7ed258ebc9e126bf3a7455e8495fbfaf"
+    },
+    "maintenance_page_workspace_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_page_workspace]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "cd5bb86871fca49419d5bd66a9bb663882ebeaeb5cc6c5331e563ca86561112b"
+    },
+    "maintenance_page_workspace_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "0ffdc915f8177e186713a5856e48f173514c797fc9921d75e3a6fe74d6c6679d"
+    },
+    "maintenance_page_workspace_controls_02": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "876edaa2cb0cc7bfe1b55dbc3602cb9ea117b1bddf2577889f1ae4c2179202d8"
+    },
+    "maintenance_page_workspace_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_original_maintenance]",
+          "[rocks_original_maintenance_large]",
+          "[rocks_maintenance_abort]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_base_reference_records]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_pending_source]",
+          "[rocks_reclamation]",
+          "[rocks_drop_reclamation]",
+          "[rocks_wal_fault]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_tablet_stats_private]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "e4b5dcfd27b2f2e90b9f28ee617c79900892378a736ba518597d211897a52f34"
+    },
+    "maintenance_page_workspace_final_domain_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:*",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "d0c75a347f66a8a17123fbbf2c34c241dfb70bd52060c6bd062e32d7bba32ec4"
+    }
+  },
+  "red_green": [
+    "Real runtime RED:64 BIGINT columns x8192rows in1024row original pages; fold64MiB and rewrite128MiB both rejected by whole-RG workspace upper bound",
+    "GREEN:the same two original scenarios pass after projected/page admission",
+    "First extra streaming controls incorrectly assumed32MiB sufficient for8192row original page and cumulative PK state; both normal and prepared-cancel scenarios reject, raw run preserved",
+    "26MiB and32MiB retained as negative controls:each has already produced private files before the real budget failure; rollback removes all files and restores host memory, no native write_attempt",
+    "Positive streaming control uses64MiB with257row batches over one8192row original page, with original4096row Delta range boundary, update, delete, PK relocation and old snapshot",
+    "Final adjacent60pass0skip13s; final frozen domain305pass0skip86s; no source or artifact replacement during final gate"
+  ],
+  "implementation": [
+    "Remove obsolete rows*all_columns*2048, whole_base_bytes*64 and cumulatively summed Delta64x preflight estimates; preserve input byte accounting and original validation",
+    "Account fixed metadata capacities, original page descriptor copies and current projected original-page working set via existing ReadPageWorkspaceBound",
+    "Borrow each intersecting Delta with PinnableSlice; validate before use, account encoded bytes and actual decoded payload length; reuse immutable same-snapshot touched columns to skip absent Delta columns",
+    "Transient fixed/page leases use the original transaction.reservation.used and existing host reservation; subsequent persistent PK/directory Charge must fit while the temporary lease is live; lease release subtracts only its own bytes",
+    "Row rewrite processes bounded physical ranges and adjusts original ordinals/bitmap selections per range; adaptive smaller batches stay within the same original rewrite mode",
+    "Preserve original automatic column fold and page-growth-to-row-rewrite behavior; resource shortage does not choose another maintenance mode",
+    "Original limits unchanged:128MiB input/1GiB default workspace/128MiB maintenance write batch, ordinary metadata and private Base limits unchanged; no persistent format, public API, transaction authority or logical identity redesign"
+  ],
+  "coverage": [
+    "64column fold64MiB preserves RG/ordinal and untouched values; explicit rewrite128MiB absorbs Delta and bitmap, creates newRG, relocates PK atomically and retains old snapshot",
+    "Single8192row original page streams through257row batches with64MiB; counts8192->8191 and last ordinal8191->8190, updated last value retained",
+    "Cumulative26/32MiB failure has real private output before rejection; rollback leaves0 Base files, original source/Delta/bitmap/PK visible and native writes unchanged",
+    "Prepared stream output cancellation rejects atomically with same cleanup and retained original view",
+    "Original full65536row rewrite, automatic/no-op/column-growth fallback, stale publication, Base reference/reclamation, WAL faults, private stats, transaction and snapshot adjacent coverage"
+  ],
+  "remaining": [
+    "T5 complete multi-RG task selection/output packing and L1 file-size/budget adaptation are not complete; RG524288/128MiB defaults remain disabled",
+    "T4 pressure trigger and T7 pending/memory/disk/backpressure thresholds remain incomplete",
+    "T6 pure file relocation/L0-L1 organization/fragment handling, T8 full crash/recovery windows and remaining P0/P1 migration requirements remain active",
+    "No performance/full DuckDB/CBO/Linux/sanitizer/replication acceptance claimed"
+  ]
+}

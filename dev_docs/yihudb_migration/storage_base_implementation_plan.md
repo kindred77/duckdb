@@ -6,6 +6,14 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T5按页工作集切片通过：删除原整RG rows×all-columns×2048、全部Base bytes×64及Delta累计×64预估；复用ReadPageWorkspaceBound按当前投影/原页、相交Delta的encoded/decoded长度及固定元数据容量准入，Delta用PinnableSlice借用，同快照touched事实跳过无Delta列。临时固定/页租约计入原transaction.reservation.used，后续PK/目录Charge须与活动工作区同时容纳；释放只扣自身临时字节。行重写按有界物理批推进原ordinal/bitmap/PK，原自动折叠和页面膨胀fallback语义保持，资源不足不改选维护模式。真实RED中的64列×8192行在fold64MiB/rewrite128MiB下通过；8192行单原页以257行批在64MiB通过，26/32MiB保留为生成私有文件后的真实晚失败，rollback后文件/内存归还且无持久送写，prepare后取消同样通过。相邻60项通过、0跳过、13秒；实际host/扩展/program闭包构建成功，冻结后全存储305项通过、0跳过、86秒，见[证据](acceptance/storage_maintenance_page_workspace_checkpoint.json)。原输入/工作区/批/私有Base默认限额未扩大，RG新默认未启用；T5多RG输出聚合/文件预算适配、T4/T7压力背压、T6—T8及其余P0/P1仍未完成。
+
+- 工作集控制首轮宽表64/128MiB两种模式已通过；8192行单原页/257行批的32MiB正例仍被累计PK+活动页占用拒绝，保留26/32MiB为真实晚失败反例（均已生成私有文件，rollback后0文件、内存归还、无持久送写），正例改64MiB并保留prepare后取消。修正使用原transaction.reservation.used临时租约，后续Charge必须同时容纳活动工作区；释放只扣临时部分，不抹去新增PK/目录状态。相交Delta使用PinnableSlice借用并按encoded及decoded长度准入；同快照touched事实跳过无Delta列。保持原自动列折叠/页面膨胀fallback语义，资源不足明确拒绝，不擅自按资源改选维护模式。
+
+- 本切片修改原维护预检、列折叠和行重写/PK路径，影响维护、bitmap、旧视图、发布、GC等超过存储领域10%；先定向及相邻稳定，再冻结源码/产物，执行一次cpp:yihudb_rocks_tests:*与test/sql/rocksdb/*。旧303项未覆盖当前按页预算与累积资源控制，不能当作本轮验收；不跑全DuckDB/CBO、性能、Linux/sanitizer，不机械重复全域。
+
+- T5工作集预算切片启动：当前StageCompactionData按whole-RG rows×all-columns×2048、全部Base bytes×64及Delta累计值×64预检，阻挡按页/投影可完成的合法维护。先64 BIGINT列×8192行、原1024行页的真实列折叠64MiB/行重写128MiB反例；随后以原页/当前投影及相交Delta解码载荷估算同时存活工作集，复用原宿主Reservation、ReadPageWorkspaceBound和原Native事务/写入上限。行重写逐有界批推进PK/可见性/输出，持久批仍整体发布；不放大输入/工作区/私有Base默认限额、不启用新RG默认，不改原维护模式/统计/身份语义。T4压力背压、T5多RG输出聚合及T6—T8仍活跃。
+
 - 2026-12-11 T4生产自动worker切片通过：可写SQL ATTACH接入节点原StorageExtensionInfo owner，原TaskScheduler producer/ASYNC队列承载维护，节点一个唤醒线程、至多一个维护任务；只读不注册。唤醒线程仅协助本producer，threads=1/async_threads=0仍可进展；取原merge lane非阻塞，不新增调度/事务/资源权威。全局pending续扫只保留原逻辑身份，新快照按64候选前缀推进，不在空闲期保留snapshot；原选择/writer处理sealed及按有效配置到期的active，原RG/ordinal/PK/Delta/bitmap不变。注销先取消并等待实际任务，原生送写已开始时等待结果且不提前归还lane；UNKNOWN沿原恢复栅栏停止送写，日志含原事务ID，重开分别恢复pending或已提交Base。69个年轻tablet后到期表、只读/重开、低并发、lane占用取消、内存归还和WAL故障均有控制。正常快进合入远端77f20cf3674（无本次路径交集），重建真实host/扩展/program闭包；相邻75项通过、0跳过、20秒，冻结后全存储303项通过、0跳过、83秒。见[证据](acceptance/storage_base_background_checkpoint.json)。T4压力触发/积压背压、T5维护预算/新RG默认、T6—T8及其余P0/P1仍未完成；不把时间worker验收当整个专项完成。
 
 - 自动worker最终验证范围预告：生产ATTACH现将启用后台提交，影响全部SQL Rocks消费者和原调度器导出/producer生命周期，超过存储领域10%；最终先定向/相邻稳定，再冻结源码与产物，一次执行cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*。旧61项只证明手动入口，不覆盖生产自动worker；旧294项未启用worker，不能冒充当前证据。不跑全DuckDB/CBO、性能、Linux或sanitizer，不因中间构建/测试失败机械重跑全域。
@@ -276,6 +284,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
 
 ### T5/T6：两种 compaction
+
+- [x] 修正原维护整RG预估，按投影/原页及相交Delta准入，临时与累计PK状态共享原额度，行重写有界推进；宽表、单大原页、累计晚失败/取消和全存储305项通过，见[证据](acceptance/storage_maintenance_page_workspace_checkpoint.json)。以下多RG输出聚合、完整文件/目录预算与新默认仍未完成。
 
 - 文件：`storage/storage_data.cpp`、`include/duckdb/rocksdb/compaction.hpp`、既有 manifest/回收/维护入口；测试 RG 合并与文件搬迁。
 - [ ] T5 RED：只合并 RG1 后 RG2/RG3 有效，bitmap 和 Delta 正确吸收，并发修改不得覆盖；生成新 RG 和 PK 原子重定位。

@@ -2231,25 +2231,20 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	            GetLE32(descriptor.data() + 4) == kFormatVersion && GetLE32(descriptor.data() + 8) == source &&
 	            descriptor.size() == 40ULL + 20ULL * GetLE32(descriptor.data() + 32),
 	        "Invalid original compaction source header");
-	const auto rows = GetLE32(descriptor.data() + 12);
-	uint64_t workspace = 0;
-	auto bound = [&](uint64_t count, uint64_t width) {
-		Require(count <= (compact.max_workspace_bytes - workspace) / width,
-		        "Compaction workspace upper bound exceeds capacity");
-		workspace += count * width;
-	};
-	bound(1, 65536);
-	bound(descriptor.size(), 16);
-	Require(!rows || table.definition.columns.size() <= UINT64_MAX / rows / 2048,
-	        "Compaction workspace estimate overflow");
-	bound(uint64_t(rows) * table.definition.columns.size(), 2048);
-	bound(rows, 64);
+	const auto base_options = domain.BaseOptions(policy.page_max_bytes);
+	const auto preflight_bytes =
+	    Add(65536, Add(descriptor.size() * 16, table.definition.columns.size() * 32, compact.max_workspace_bytes),
+	        compact.max_workspace_bytes);
+	const auto fixed_workspace =
+	    Add(Add(snapshot.metadata.bytes, domain.options.max_metadata_bytes, compact.max_workspace_bytes),
+	        Add(preflight_bytes, base_options.max_metadata_bytes * 2, compact.max_workspace_bytes),
+	        compact.max_workspace_bytes);
 	uint64_t input_bytes = descriptor.size();
 	Require(input_bytes <= compact.max_input_bytes, "Compaction descriptor exceeds input budget");
 	auto input = [&](uint64_t bytes) {
 		input_bytes = Add(input_bytes, bytes, compact.max_input_bytes);
 	};
-	Reservation preflight(domain.manager, Add(1024, table.definition.columns.size() * 32, compact.max_workspace_bytes));
+	Reservation preflight(domain.manager, preflight_bytes);
 	rocksdb::PinnableSlice bitmap_bytes;
 	const auto bitmap_status = domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(),
 	                                          BitmapKey(domain.catalog, table_id, tablet, source), &bitmap_bytes);
@@ -2267,7 +2262,6 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	for (const auto &base : bases) {
 		if (!base.pending) {
 			input(base.reference.relative_locator.size());
-			bound(base.reference.relative_locator.size(), 32);
 		}
 		vector<BaseColumnSpec> projection;
 		for (auto id : base.columns) {
@@ -2279,7 +2273,6 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 			CheckBasePageDirectory(reader, original, table.definition, base, id, bases);
 		}
 	}
-	bound(original.bytes, 64);
 	vector<bool> touched(table.definition.columns.size(), false);
 	{
 		rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
@@ -2292,8 +2285,11 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 			check_stop();
 			input(iterator->key().size());
 			input(iterator->value().size());
-			bound(iterator->key().size(), 32);
-			bound(iterator->value().size(), 64);
+			const auto validation_bytes =
+			    Add(65536, Add(iterator->key().size() * 32, iterator->value().size(), compact.max_workspace_bytes),
+			        compact.max_workspace_bytes);
+			Add(fixed_workspace, validation_bytes, compact.max_workspace_bytes);
+			Reservation delta_metadata(domain.manager, validation_bytes);
 			const auto key = DecodeDeltaKey(iterator->key().ToStringView());
 			Require(key.column_id < touched.size(), "Unknown compaction Delta column");
 			DecodeDeltaRecord(key, iterator->value().ToStringView(),
@@ -2312,7 +2308,60 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	}
 	transaction.compaction_options = compact;
 	transaction.TouchTablet(table_id, tablet);
+	struct WorkspaceLease {
+		WorkspaceLease(TransactionCore &transaction, idx_t bytes) : transaction(transaction), bytes(bytes) {
+			auto &reservation = *transaction.reservation;
+			reservation.Resize(Add(reservation.used, bytes, transaction.Budget()));
+			reservation.Take(bytes);
+		}
+		WorkspaceLease(const WorkspaceLease &) = delete;
+		WorkspaceLease &operator=(const WorkspaceLease &) = delete;
+		~WorkspaceLease() {
+			auto &reservation = *transaction.reservation;
+			reservation.used -= bytes;
+			reservation.Resize(reservation.used);
+		}
+		TransactionCore &transaction;
+		idx_t bytes;
+	} fixed(transaction, fixed_workspace);
 	transaction.Charge(Add(1024, original.pages.size() * sizeof(StoragePageEntry) * 6, transaction.Budget()));
+	auto page_workspace = [&](idx_t first, idx_t count, const vector<uint32_t> &projection) -> std::optional<idx_t> {
+		check_stop();
+		auto bytes = ReadPageWorkspaceBound(table, original, first, projection, false, count, 2, UINT64_MAX);
+		for (const auto logical : projection) {
+			if (logical == table.definition.primary_key_column) {
+				continue;
+			}
+			const auto column = std::find_if(table.definition.columns.begin(), table.definition.columns.end(),
+			                                 [&](const StorageColumn &spec) { return spec.column_id == logical; });
+			Require(column != table.definition.columns.end(), "Unknown maintenance projection column");
+			const auto physical = uint32_t(column - table.definition.columns.begin());
+			if (!touched[physical]) {
+				continue;
+			}
+			for (idx_t range = first / original.delta_rows_per_range;
+			     count && range <= (first + count - 1) / original.delta_rows_per_range; ++range) {
+				check_stop();
+				const DeltaKey key {{KeyDomain::DELTA, domain.catalog, table_id, tablet}, source, physical, range};
+				rocksdb::PinnableSlice value;
+				const auto status =
+				    domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(), EncodeDeltaKey(key), &value);
+				if (status.IsNotFound()) {
+					continue;
+				}
+				CheckRead(status);
+				const auto validation = Add(65536, value.size(), compact.max_workspace_bytes);
+				Add(transaction.reservation->used, validation, compact.max_workspace_bytes);
+				Reservation delta_metadata(domain.manager, validation);
+				const auto record = DecodeDeltaRecord(key, value.ToStringView(),
+				                                      {policy.delta_page_rows, original.row_count, key.column_id},
+				                                      policy.page_max_bytes);
+				bytes = Add(bytes, Add(value.size() * 4, record.Values().decoded_length * 16, UINT64_MAX), UINT64_MAX);
+			}
+		}
+		return bytes <= transaction.Budget() - transaction.reservation->used ? std::optional<idx_t>(bytes)
+		                                                                     : std::nullopt;
+	};
 	auto read_page = [&](idx_t first, idx_t count, const vector<uint32_t> &columns, DataChunk &result) {
 		vector<LogicalType> types;
 		for (auto id : columns)
@@ -2382,9 +2431,12 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 			if (!touched[page.column_id])
 				continue;
 			check_stop();
+			const vector<uint32_t> projection {table.definition.columns[page.column_id].column_id};
+			const auto bytes_needed = page_workspace(page.first_row_ordinal, page.row_count, projection);
+			Require(bool(bytes_needed), "Maintenance column page exceeds workspace");
+			WorkspaceLease workspace(transaction, *bytes_needed);
 			DataChunk values;
-			read_page(page.first_row_ordinal, page.row_count, {table.definition.columns[page.column_id].column_id},
-			          values);
+			read_page(page.first_row_ordinal, page.row_count, projection, values);
 			const auto bytes =
 			    64 + ColumnPageDecodedSize(values.data[0], 0, page.row_count, compact.max_workspace_bytes);
 			if (bytes > policy.page_max_bytes) {
@@ -2429,75 +2481,88 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	for (uint32_t ordinal = 0; ordinal < original.page_set_count; ++ordinal) {
 		check_stop();
 		const auto &page = original.pages[idx_t(ordinal) * table.definition.columns.size()];
-		DataChunk physical;
-		read_page(page.first_row_ordinal, page.row_count, columns, physical);
-		transaction.Charge(Add(1024, page.row_count * 512ULL, transaction.Budget()));
-		auto keys = PrimaryKeys(physical.data[0], transaction.Budget());
-		vector<string> index_keys;
-		index_keys.reserve(keys.size());
-		for (const auto &key : keys) {
-			index_keys.push_back(
-			    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, key));
-		}
-		const auto locations =
-		    LookupRowLocations(*domain.db, *domain.db->DefaultColumnFamily(), snapshot.Reads(), index_keys);
-		auto visible = deleted.SelectVisible(page.first_row_ordinal, page.row_count);
-		Require(visible.ok(), "Invalid rewrite bitmap selection");
-		idx_t next_visible = 0;
-		for (idx_t row = 0; row < keys.size(); ++row) {
-			bool points_here = false;
-			if (locations[row]) {
-				points_here =
-				    locations[row]->group_id == source && locations[row]->row_ordinal == page.first_row_ordinal + row;
+		for (idx_t page_offset = 0; page_offset < page.row_count;) {
+			const auto first = page.first_row_ordinal + page_offset;
+			idx_t count = MinValue<idx_t>(compact.rewrite_batch_rows, page.row_count - page_offset);
+			auto bytes_needed = page_workspace(first, count, columns);
+			while (!bytes_needed && count > 1) {
+				count = (count + 1) / 2;
+				bytes_needed = page_workspace(first, count, columns);
 			}
-			const bool alive = next_visible < visible.value().size() && visible.value()[next_visible] == row;
-			next_visible += alive;
-			if (alive) {
-				Require(points_here, "Visible row and PK index disagree during rewrite");
-				transaction.pending.primary.insert_or_assign(index_keys[row], std::nullopt);
-			} else if (points_here) {
-				transaction.pending.primary.insert_or_assign(index_keys[row], std::nullopt);
+			Require(bool(bytes_needed), "Maintenance read page exceeds workspace");
+			WorkspaceLease workspace(transaction, *bytes_needed);
+			DataChunk physical;
+			read_page(first, count, columns, physical);
+			transaction.Charge(Add(1024, count * 512ULL, transaction.Budget()));
+			auto keys = PrimaryKeys(physical.data[0], transaction.Budget());
+			vector<string> index_keys;
+			index_keys.reserve(keys.size());
+			for (const auto &key : keys) {
+				index_keys.push_back(
+				    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, key));
 			}
-		}
-		SelectionVector selection(page.row_count);
-		for (idx_t row = 0; row < visible.value().size(); ++row)
-			selection.set_index(row, visible.value()[row]);
-		DataChunk visible_rows;
-		visible_rows.InitializeEmpty(physical.GetTypes());
-		visible_rows.Slice(physical, selection, visible.value().size());
-		for (idx_t offset = 0; offset < visible_rows.size();) {
-			idx_t length = MinValue<idx_t>(compact.rewrite_batch_rows, visible_rows.size() - offset);
-			DataChunk batch;
-			vector<uint32_t> sizes;
-			uint64_t bytes = 0;
-			for (;;) {
-				check_stop();
-				batch.Destroy();
-				batch.InitializeEmpty(visible_rows.GetTypes());
-				batch.Slice(visible_rows, offset, offset + length);
-				bool fits = true;
-				sizes.clear();
-				bytes = 0;
-				for (idx_t column = 0; column < batch.ColumnCount(); ++column) {
-					const auto page_bytes =
-					    64 + ColumnPageDecodedSize(batch.data[column], 0, length, compact.max_workspace_bytes);
-					if (page_bytes > policy.page_max_bytes) {
-						fits = false;
+			const auto locations =
+			    LookupRowLocations(*domain.db, *domain.db->DefaultColumnFamily(), snapshot.Reads(), index_keys);
+			auto visible = deleted.SelectVisible(first, count);
+			Require(visible.ok(), "Invalid rewrite bitmap selection");
+			idx_t next_visible = 0;
+			for (idx_t row = 0; row < keys.size(); ++row) {
+				bool points_here = false;
+				if (locations[row]) {
+					points_here = locations[row]->group_id == source && locations[row]->row_ordinal == first + row;
+				}
+				const bool alive = next_visible < visible.value().size() && visible.value()[next_visible] == row;
+				next_visible += alive;
+				if (alive) {
+					Require(points_here, "Visible row and PK index disagree during rewrite");
+					transaction.pending.primary.insert_or_assign(index_keys[row], std::nullopt);
+				} else if (points_here) {
+					transaction.pending.primary.insert_or_assign(index_keys[row], std::nullopt);
+				}
+			}
+			SelectionVector selection(count);
+			for (idx_t row = 0; row < visible.value().size(); ++row) {
+				selection.set_index(row, visible.value()[row]);
+			}
+			DataChunk visible_rows;
+			visible_rows.InitializeEmpty(physical.GetTypes());
+			visible_rows.Slice(physical, selection, visible.value().size());
+			for (idx_t offset = 0; offset < visible_rows.size();) {
+				idx_t length = MinValue<idx_t>(compact.rewrite_batch_rows, visible_rows.size() - offset);
+				DataChunk batch;
+				vector<uint32_t> sizes;
+				uint64_t bytes = 0;
+				for (;;) {
+					check_stop();
+					batch.Destroy();
+					batch.InitializeEmpty(visible_rows.GetTypes());
+					batch.Slice(visible_rows, offset, offset + length);
+					bool fits = true;
+					sizes.clear();
+					bytes = 0;
+					for (idx_t column = 0; column < batch.ColumnCount(); ++column) {
+						const auto page_bytes =
+						    64 + ColumnPageDecodedSize(batch.data[column], 0, length, compact.max_workspace_bytes);
+						if (page_bytes > policy.page_max_bytes) {
+							fits = false;
+							break;
+						}
+						sizes.push_back(uint32_t(page_bytes));
+						bytes = Add(bytes, page_bytes, UINT64_MAX);
+					}
+					if (fits) {
 						break;
 					}
-					sizes.push_back(uint32_t(page_bytes));
-					bytes = Add(bytes, page_bytes, UINT64_MAX);
+					Require(length > 1, "Single rewrite row exceeds original page limit");
+					length = (length + 1) / 2;
 				}
-				if (fits)
-					break;
-				Require(length > 1, "Single rewrite row exceeds original page limit");
-				length = (length + 1) / 2;
+				const auto active = SelectAppendGroup(transaction, table_id, tablet, length, bytes);
+				StageGroupData(transaction, table_id, tablet, active, MutationKind::INSERT, batch, columns, {}, policy,
+				               sizes, bytes);
+				output_rows += length;
+				offset += length;
 			}
-			const auto active = SelectAppendGroup(transaction, table_id, tablet, length, bytes);
-			StageGroupData(transaction, table_id, tablet, active, MutationKind::INSERT, batch, columns, {}, policy,
-			               sizes, bytes);
-			output_rows += length;
-			offset += length;
+			page_offset += count;
 		}
 	}
 	auto restored_head = transaction.Head(table_id, tablet, true);
