@@ -1,5 +1,8 @@
 # A5 全族、规则和入口审计
 
+> [条件内存准入排名切片](gporca_alignment_a6_cte_admission.md)已通过实际 RED→GREEN、饱和边界及完整 CBO **700/700、0 跳过**。预算内 CTE 条件估计参与成本比较，真实未决/超预算和严格已知保护保留；800 万行主样本产品已选共享，1600 万行超预算留出仍选原始。原 DISTINCT 的失败从第 36 行推进到第 431 行 Q16 分组计划门，AVG 仍在第 38 行；优先继续这两个门及实际成本/资源校准，完整 Task 8–10 和 A5/A6 保持开放。以下历史切片数字保留原纪元。
+
+
 状态：**Task 8 未完成**。库存基线以 `8820d787095` 纪元源码核对，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，合并后[406 目标重建与完整 CBO 验证](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已通过；此库存自身仍只提供静态证据。
 
 ## 库存纪元及解释

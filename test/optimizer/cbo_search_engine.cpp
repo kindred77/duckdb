@@ -4274,3 +4274,69 @@ TEST_CASE("CBO stage timers release after cancellation or reentry errors",
 	CHECK(engine.GetOptimizationContext(incumbent->context).best == incumbent);
 	con.Rollback();
 }
+
+TEST_CASE("Conditional CTE estimates inside the budget compete on cost without hiding deferred children",
+          "[cbo][cbo_conditional_admission]") {
+	const auto pruning = GENERATE(false, true);
+	const auto strict = GENERATE(false, true);
+	const auto source_deferred = GENERATE(false, true);
+	const auto memory = GENERATE(67.0, 68.0, std::numeric_limits<double>::max());
+	const auto saturated = memory == std::numeric_limits<double>::max();
+	CAPTURE(pruning, strict, source_deferred, memory, saturated);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto plan = make_uniq<LogicalCrossProduct>(make_uniq<LogicalDummyScan>(TableIndex(0)),
+	                                           make_uniq<LogicalDummyScan>(TableIndex(1)));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto children = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto producer = FrameworkLeaf(memo.GetRepresentativeExpressionId(children[0]), 1, 0);
+	producer.cost.output = saturated ? CostRelation {1, 1, std::numeric_limits<double>::max()} : CostRelation {8, 8, 8};
+	producer.cost.fixed_memory_bytes = 4;
+	producer.cost.memory_check_deferred = source_deferred;
+	auto admitted = producer;
+	admitted.implementation = ImplementationId(2);
+	admitted.physical_operator = PhysicalOperatorId(2);
+	admitted.cost.extra_cpu_work = 100;
+	admitted.cost.memory_check_deferred = false;
+	auto query = FrameworkLeaf(memo.GetRepresentativeExpressionId(children[1]), 3, 0);
+	query.cost.output = {1, 1, 4};
+	auto conditional = FrameworkLeaf(expression, 10, 0);
+	conditional.children = children;
+	conditional.cost.operation = CostOperation::CTE;
+	conditional.cost.inputs = {producer.cost.output, query.cost.output};
+	conditional.cost.output = {1, 1, 8};
+	conditional.cost.memory_check_deferred = true;
+	conditional.child_request = [](idx_t, const OptimizationContextKey &,
+	                               const vector<shared_ptr<const CostContext>> &) {
+		return FrameworkRequest();
+	};
+	auto normal = conditional;
+	normal.implementation = ImplementationId(20);
+	normal.physical_operator = PhysicalOperatorId(20);
+	normal.cost.operation = CostOperation::NESTED_LOOP_JOIN;
+	normal.cost.extra_cpu_work = 1000;
+	normal.cost.memory_check_deferred = false;
+	provider.candidates = {producer, admitted, query, conditional, normal};
+	provider.seeds = {1, 3, 10};
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	SearchEnvironment environment;
+	environment.resources.memory_limit_bytes = saturated ? std::numeric_limits<double>::max() : memory;
+	environment.resources.require_known_memory = strict;
+	auto result = engine.Optimize(root, FrameworkRequest(), environment);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	CHECK(result.best->implementation == ImplementationId(!saturated && !strict && memory == 68 ? 10 : 20));
+	CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+	if (!saturated && !strict && memory == 68) {
+		CHECK(result.best->cost.memory_check_deferred);
+		CHECK(result.best->cost.memory_is_estimate);
+		CHECK(result.best->cost.peak_memory_bytes == 68);
+	}
+	con.Rollback();
+}

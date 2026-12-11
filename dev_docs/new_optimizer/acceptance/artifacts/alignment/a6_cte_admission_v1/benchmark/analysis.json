@@ -1,0 +1,198 @@
+{
+  "protocol_sha256": "52ac2f36a4409c3b0be01eac952bbf118a1c8f6c1d84f050435d6481f12a85b1",
+  "scope": "Two exact single-thread DISTINCT fixtures after conditional admission ranking fix and fixed graphs; unresolved rankings remain unresolved, no global calibration or original plan-gate closure inferred.",
+  "cases": {
+    "distinct_main_narrow": {
+      "variants": {
+        "0": {
+          "kind": "variant",
+          "index": 0,
+          "strategy": "original",
+          "cost": 84221220
+        },
+        "1": {
+          "kind": "variant",
+          "index": 1,
+          "strategy": "shared",
+          "cost": 67354278.28710938
+        },
+        "2": {
+          "kind": "variant",
+          "index": 2,
+          "strategy": "shared",
+          "cost": 67354278.28710938
+        }
+      },
+      "pairs": {
+        "1": {
+          "statistics": {
+            "0": {
+              "median_ms": 99.18751499999999,
+              "mad_ms": 0.8687685000000016,
+              "cohort_medians_ms": [
+                99.18751499999999,
+                99.2963905
+              ],
+              "noise_ms": 0.8687685000000016
+            },
+            "1": {
+              "median_ms": 39.3628975,
+              "mad_ms": 0.32292050000000216,
+              "cohort_medians_ms": [
+                39.3069355,
+                39.396957
+              ],
+              "noise_ms": 0.32292050000000216
+            }
+          },
+          "gate_ms": 9.918751499999999,
+          "faster": "shared",
+          "other_over_original": 0.3968533489320708,
+          "difference_ms": -59.82461749999999,
+          "model_misrank": false
+        },
+        "2": {
+          "statistics": {
+            "0": {
+              "median_ms": 98.68853849999999,
+              "mad_ms": 0.677379000000002,
+              "cohort_medians_ms": [
+                98.68853849999999,
+                98.76688
+              ],
+              "noise_ms": 0.677379000000002
+            },
+            "2": {
+              "median_ms": 39.076979,
+              "mad_ms": 0.7565715000000033,
+              "cohort_medians_ms": [
+                38.968873,
+                39.1461235
+              ],
+              "noise_ms": 0.7565715000000033
+            }
+          },
+          "gate_ms": 9.86885385,
+          "faster": "public",
+          "other_over_original": 0.3959626882102424,
+          "difference_ms": -59.61155949999999,
+          "model_misrank": false
+        }
+      },
+      "cte_modes": [
+        {
+          "kind": "cte_mode",
+          "variant": 1,
+          "execution_mode": 1,
+          "direct": 2,
+          "buffered": 0,
+          "materialized": 0
+        },
+        {
+          "kind": "cte_mode",
+          "variant": 2,
+          "execution_mode": 1,
+          "direct": 2,
+          "buffered": 0,
+          "materialized": 0
+        }
+      ],
+      "fixed_executions": 130,
+      "timed_executions": 112,
+      "thermal_abort": false,
+      "foreign_busy": false
+    },
+    "distinct_holdout_narrow": {
+      "variants": {
+        "0": {
+          "kind": "variant",
+          "index": 0,
+          "strategy": "original",
+          "cost": 168441480
+        },
+        "1": {
+          "kind": "variant",
+          "index": 1,
+          "strategy": "shared",
+          "cost": 134704887.63476562
+        },
+        "2": {
+          "kind": "variant",
+          "index": 2,
+          "strategy": "original",
+          "cost": 168441480
+        }
+      },
+      "pairs": {
+        "1": {
+          "statistics": {
+            "0": {
+              "median_ms": 325.222388,
+              "mad_ms": 12.358123500000033,
+              "cohort_medians_ms": [
+                324.87310449999995,
+                327.92586300000005
+              ],
+              "noise_ms": 12.358123500000033
+            },
+            "1": {
+              "median_ms": 194.149365,
+              "mad_ms": 7.820670500000006,
+              "cohort_medians_ms": [
+                198.743462,
+                191.897955
+              ],
+              "noise_ms": 7.820670500000006
+            }
+          },
+          "gate_ms": 37.0743705000001,
+          "faster": "shared",
+          "other_over_original": 0.5969741695642429,
+          "difference_ms": -131.07302300000003,
+          "model_misrank": false
+        },
+        "2": {
+          "statistics": {
+            "0": {
+              "median_ms": 325.948078,
+              "mad_ms": 14.58669599999999,
+              "cohort_medians_ms": [
+                324.27842050000004,
+                330.04650000000004
+              ],
+              "noise_ms": 14.58669599999999
+            },
+            "2": {
+              "median_ms": 321.9997865,
+              "mad_ms": 11.481698500000022,
+              "cohort_medians_ms": [
+                326.481051,
+                320.707039
+              ],
+              "noise_ms": 11.481698500000022
+            }
+          },
+          "gate_ms": 43.76008799999997,
+          "faster": "unresolved",
+          "other_over_original": 0.9878867471033225,
+          "difference_ms": -3.948291499999982,
+          "model_misrank": false
+        }
+      },
+      "cte_modes": [
+        {
+          "kind": "cte_mode",
+          "variant": 1,
+          "execution_mode": 1,
+          "direct": 2,
+          "buffered": 0,
+          "materialized": 0
+        }
+      ],
+      "fixed_executions": 130,
+      "timed_executions": 112,
+      "thermal_abort": false,
+      "foreign_busy": false
+    }
+  }
+}

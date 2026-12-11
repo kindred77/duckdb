@@ -1,0 +1,100 @@
+#include "duckdb.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include <iostream>
+#include <iomanip>
+#include <stdexcept>
+using namespace duckdb;
+static void Check(bool ok) {
+	if (!ok)
+		throw std::runtime_error("diagnostic precondition failed");
+}
+int main(int argc, char **argv) {
+	try {
+		Check(argc == 5);
+		bool all = string(argv[1]) == "all", eager = string(argv[2]) == "eager", prune = string(argv[3]) == "prune",
+		     staged = string(argv[4]) == "two";
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto init =
+		    con.Query("SET threads=1; SET external_threads=1; SET memory_limit='256MB'; SET max_execution_time=30000; "
+		              "CREATE TABLE d AS SELECT CASE WHEN i%5=0 THEN NULL ELSE i%7 END x,i%11 y FROM range(1000) t(i)");
+		Check(!init->HasError());
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT count(DISTINCT x),count(DISTINCT y) FROM d");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		SearchBudget budget(*con.context, 300000);
+		auto normalized = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(normalized));
+		NativeRuleRegistry registry;
+		if (all)
+			RegisterNativeRowNumberRules(registry);
+		RegisterNativeAggregateRules(registry);
+		if (all) {
+			RegisterNativeSetOperationRules(registry);
+			RegisterNativeJoinRules(registry);
+			RegisterNativeTopNRules(registry);
+			RegisterNativeScanRules(registry);
+			RegisterNativeFilterRules(registry);
+			RegisterNativeCompressionRules(registry);
+			RegisterNativePartitionedExecutionRules(registry);
+		}
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		if (eager)
+			Check(rules.Explore() == SchedulerResult::COMPLETED);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, prune, 100000,
+		                    eager ? optional_ptr<NativeRuleSearch>() : optional_ptr<NativeRuleSearch>(rules), true);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEnvironment env;
+		env.resources.max_threads = 1;
+		env.resources.memory_limit_bytes = 268435456;
+		auto incumbent = engine.CreateIncumbent(root, required, env);
+		vector<SearchStage> stages =
+		    staged ? vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}, 4096}, {SearchStageId(1)}}
+		           : vector<SearchStage> {{SearchStageId(0)}};
+		auto result = engine.OptimizeStages(root, required, stages, env);
+		Check(result.best != nullptr);
+		std::cout << std::setprecision(17) << "RESULT " << all << " " << eager << " " << prune << " " << staged
+		          << " outcome=" << idx_t(result.outcome) << " cost=" << result.best->cost.total
+		          << " incumbent=" << incumbent->cost.total << " work=" << budget.GetConsumedWork()
+		          << " groups=" << memo.GetGroupCount() << " expr=" << memo.GetExpressionCount()
+		          << " contexts=" << engine.GetContextCount() << "\n";
+		for (auto &record : rules.GetCandidateRecords())
+			std::cout << "RULE " << record.rule.index << " source=" << record.source.index
+			          << " target=" << record.target.index << " insertion=" << record.insertion.expression.index
+			          << " all=" << record.invalidates_all << "\n";
+		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+			auto &ctx = engine.GetOptimizationContext(OptimizationContextId(i));
+			for (auto &cost : ctx.cost_contexts) {
+				std::cout << "COST context=" << i << " group=" << ctx.key.group.index
+				          << " stage=" << ctx.key.stage.index << " id=" << cost->id.index
+				          << " expression=" << cost->expression.index
+				          << " type=" << memo.GetOperatorSnapshot(cost->expression).GetOperator().GetName()
+				          << " state=" << idx_t(cost->state) << " exec=" << cost->IsExecutable()
+				          << " pruned=" << cost->pruned << " feasible=" << cost->cost.feasible
+				          << " total=" << cost->cost.total << " children=";
+				for (auto &child : cost->children)
+					std::cout << child->id.index << ",";
+				std::cout << "\n";
+			}
+		}
+		auto fixed = NativePlanSelection::Extract(memo, root, *result.best, provider, budget, *planner.binder);
+		std::cout << fixed.logical->ToString() << std::endl;
+		con.Rollback();
+		return 0;
+	} catch (std::exception &e) {
+		std::cerr << e.what() << std::endl;
+		return 1;
+	}
+}

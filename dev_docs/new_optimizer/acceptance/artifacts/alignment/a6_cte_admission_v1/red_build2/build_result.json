@@ -1,0 +1,19 @@
+{
+  "command": [
+    "cmake",
+    "--build",
+    "build/reldebug",
+    "--target",
+    "duckdb_tests_loadable_extension",
+    "test_loadable_extension",
+    "shell",
+    "loadable_extension_demo_loadable_extension",
+    "loadable_extension_demo_double_loadable_extension",
+    "explicit_extension_schema_alias_loadable_extension",
+    "-j1"
+  ],
+  "before_cpu_c": 38.0,
+  "thermal_abort": false,
+  "returncode": 0,
+  "after_cpu_c": 43.0
+}

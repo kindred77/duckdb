@@ -1,0 +1,18 @@
+{
+  "agg_eager_no_prune_one": 0,
+  "agg_eager_no_prune_two": 0,
+  "agg_eager_prune_one": 0,
+  "agg_eager_prune_two": 0,
+  "agg_lazy_no_prune_one": 0,
+  "agg_lazy_no_prune_two": 0,
+  "agg_lazy_prune_one": 0,
+  "agg_lazy_prune_two": 0,
+  "all_eager_no_prune_one": 0,
+  "all_eager_no_prune_two": 0,
+  "all_eager_prune_one": 0,
+  "all_eager_prune_two": 0,
+  "all_lazy_no_prune_one": 0,
+  "all_lazy_no_prune_two": 0,
+  "all_lazy_prune_one": 0,
+  "all_lazy_prune_two": 0
+}

@@ -1,0 +1,29 @@
+import json,statistics,hashlib
+from pathlib import Path
+r=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark');complete=json.loads((r/'measure/complete.json').read_text());assert complete['identity_stable']
+assert all(x==0 for x in complete['results'].values())
+result={}
+for name in complete['results']:
+ p=r/'measure'/name
+ j=[]
+ for line in (p/'tests.log').read_text().splitlines():
+  if line.startswith('{"kind":'):j.append(json.loads(line))
+ final=[x for x in j if x['kind']=='complete'];assert len(final)==1 and final[0]['executions']==130 and final[0]['collector_calls']==130
+ samples=[x for x in j if x['kind']=='timing'];assert len(samples)==112 and all(x['verified'] for x in samples)
+ variants={x['index']:x for x in j if x['kind']=='variant'};assert set(variants)=={0,1,2}
+ pairs={}
+ for other in [1,2]:
+  stats={}
+  for index in [0,other]:
+   values=[x['ms'] for x in samples if x['pair']==other and x['variant']==index];assert len(values)==28
+   median=statistics.median(values);mad=statistics.median(abs(x-median) for x in values)
+   cohorts=[statistics.median(x['ms'] for x in samples if x['pair']==other and x['variant']==index and x['cohort']==c) for c in [0,1]]
+   stats[index]={'median_ms':median,'mad_ms':mad,'cohort_medians_ms':cohorts,'noise_ms':max(mad,abs(cohorts[0]-cohorts[1]))}
+  base=stats[0]['median_ms'];alternative=stats[other]['median_ms'];noise=max(x['noise_ms'] for x in stats.values());gate=max(.1*base,2,3*noise)
+  faster=('original' if base<alternative else ('shared' if other==1 else 'public')) if abs(base-alternative)>gate else 'unresolved'
+  pairs[str(other)]={'statistics':stats,'gate_ms':gate,'faster':faster,'other_over_original':alternative/base,'difference_ms':alternative-base,'model_misrank':other==1 and faster=='shared' and variants[0]['cost']<variants[1]['cost']}
+ record=json.loads((p/'tests_result.json').read_text());assert not record['thermal_abort'] and not record.get('foreign_busy') and record['returncode']==0
+ result[name]={'variants':variants,'pairs':pairs,'cte_modes':[x for x in j if x['kind']=='cte_mode'],'fixed_executions':130,'timed_executions':112,'thermal_abort':False,'foreign_busy':False}
+(r/'analysis.json').write_text(json.dumps({'protocol_sha256':hashlib.sha256((r/'frozen_protocol.json').read_bytes()).hexdigest(),'scope':'Two exact single-thread DISTINCT fixtures after conditional admission ranking fix and fixed graphs; unresolved rankings remain unresolved, no global calibration or original plan-gate closure inferred.','cases':result},indent=2)+'\n')
+for name,v in result.items():
+ print(name, json.dumps(v['pairs']['1']))

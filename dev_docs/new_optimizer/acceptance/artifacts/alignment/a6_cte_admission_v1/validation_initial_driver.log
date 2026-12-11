@@ -1,0 +1,2 @@
+PHASE final_controls
+python3: can't open file '/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/guarded_tests.py': [Errno 2] No such file or directory

@@ -1,5 +1,7 @@
 # Task 8 / A6：无分组 DISTINCT 去重工作量与状态
 
+> 后续联合流程诊断已定位并修复条件内存准入排名，见[后续切片](gporca_alignment_a6_cte_admission.md)。以下诊断和结果保留本切片历史纪元。
+
 状态：本切片实现及回归完成；**原共享 DISTINCT、AVG 计划门及完整 A5/A6 仍未完成**。基线 `2b2b27fc9b7`。仅修改 CBO 定价准备、C++ 回归及新增公共 SQL；原生 RBO/执行内核、公共头文件、成本系数和产品预算未改。
 
 证据见[结果与范围](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/result.json)、[实际 RED](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/red_tests_actual/tests.log)、[最终验证](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/validation_complete.json)及[归档说明](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/README.md)。

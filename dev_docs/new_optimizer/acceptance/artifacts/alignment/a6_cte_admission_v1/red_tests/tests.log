@@ -1,0 +1,285 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_conditional_admission],[cbo_conditional_admission_native]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Complete native product search competes with its costed conditional CTE alternatives
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3587
+    [90m3584[0m  auto physical = product.Optimize(std::move(product_plan));
+    [90m3585[0m  REQUIRE(product.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3586[0m  CAPTURE(product.GetInfo().selected_cost, minimum->cost.total);
+  [31m>[0m [90m3587[0m  CHECK(product.GetInfo().selected_cost <= minimum->cost.total);
+    [90m3588[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared[1]->GetName()));
+    [90m3589[0m  owner.physical_plan = std::move(physical);
+    [90m3590[0m  owner.properties.always_require_rebind = false;
+10049.8125 <= 8140.38671875
+pruning := false
+staged := false
+product.GetInfo().selected_cost := 10049.8125
+minimum->cost.total := 8140.38671875
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3587
+    [90m3584[0m  auto physical = product.Optimize(std::move(product_plan));
+    [90m3585[0m  REQUIRE(product.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3586[0m  CAPTURE(product.GetInfo().selected_cost, minimum->cost.total);
+  [31m>[0m [90m3587[0m  CHECK(product.GetInfo().selected_cost <= minimum->cost.total);
+    [90m3588[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared[1]->GetName()));
+    [90m3589[0m  owner.physical_plan = std::move(physical);
+    [90m3590[0m  owner.properties.always_require_rebind = false;
+10049.8125 <= 8140.38671875
+pruning := false
+staged := true
+product.GetInfo().selected_cost := 10049.8125
+minimum->cost.total := 8140.38671875
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3587
+    [90m3584[0m  auto physical = product.Optimize(std::move(product_plan));
+    [90m3585[0m  REQUIRE(product.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3586[0m  CAPTURE(product.GetInfo().selected_cost, minimum->cost.total);
+  [31m>[0m [90m3587[0m  CHECK(product.GetInfo().selected_cost <= minimum->cost.total);
+    [90m3588[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared[1]->GetName()));
+    [90m3589[0m  owner.physical_plan = std::move(physical);
+    [90m3590[0m  owner.properties.always_require_rebind = false;
+10049.8125 <= 8140.38671875
+pruning := true
+staged := false
+product.GetInfo().selected_cost := 10049.8125
+minimum->cost.total := 8140.38671875
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3587
+    [90m3584[0m  auto physical = product.Optimize(std::move(product_plan));
+    [90m3585[0m  REQUIRE(product.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3586[0m  CAPTURE(product.GetInfo().selected_cost, minimum->cost.total);
+  [31m>[0m [90m3587[0m  CHECK(product.GetInfo().selected_cost <= minimum->cost.total);
+    [90m3588[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared[1]->GetName()));
+    [90m3589[0m  owner.physical_plan = std::move(physical);
+    [90m3590[0m  owner.properties.always_require_rebind = false;
+10049.8125 <= 8140.38671875
+pruning := true
+staged := true
+product.GetInfo().selected_cost := 10049.8125
+minimum->cost.total := 8140.38671875
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Conditional CTE estimates inside the budget compete on cost without hiding deferred children
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4333
+    [90m4330[0m  auto result = engine.Optimize(root, FrameworkRequest(), environment);
+    [90m4331[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m4332[0m  REQUIRE(result.best);
+  [31m>[0m [90m4333[0m  CHECK(result.best->implementation == ImplementationId(!strict && memory == 68 ? 10 : 20));
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+    [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+{?} == {?}
+pruning := false
+strict := false
+source_deferred := false
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4336
+    [90m4333[0m  CHECK(result.best->implementation == ImplementationId(!strict && memory == 68 ? 10 : 20));
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+  [31m>[0m [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+    [90m4337[0m      CHECK(result.best->cost.memory_is_estimate);
+    [90m4338[0m      CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m  }
+false
+pruning := false
+strict := false
+source_deferred := false
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4337
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+    [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+  [31m>[0m [90m4337[0m      CHECK(result.best->cost.memory_is_estimate);
+    [90m4338[0m      CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m  }
+    [90m4340[0m  con.Rollback();
+false
+pruning := false
+strict := false
+source_deferred := false
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4338
+    [90m4335[0m      if (!strict && memory == 68) {
+    [90m4336[0m          CHECK(result.best->cost.memory_check_deferred);
+    [90m4337[0m          CHECK(result.best->cost.memory_is_estimate);
+  [31m>[0m [90m4338[0m          CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m      }
+    [90m4340[0m      con.Rollback();
+    [90m4341[0m  }
+8.0 == 68
+pruning := false
+strict := false
+source_deferred := false
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4333
+    [90m4330[0m  auto result = engine.Optimize(root, FrameworkRequest(), environment);
+    [90m4331[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m4332[0m  REQUIRE(result.best);
+  [31m>[0m [90m4333[0m  CHECK(result.best->implementation == ImplementationId(!strict && memory == 68 ? 10 : 20));
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+    [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+{?} == {?}
+pruning := false
+strict := false
+source_deferred := true
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4336
+    [90m4333[0m  CHECK(result.best->implementation == ImplementationId(!strict && memory == 68 ? 10 : 20));
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+  [31m>[0m [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+    [90m4337[0m      CHECK(result.best->cost.memory_is_estimate);
+    [90m4338[0m      CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m  }
+false
+pruning := false
+strict := false
+source_deferred := true
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4337
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+    [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+  [31m>[0m [90m4337[0m      CHECK(result.best->cost.memory_is_estimate);
+    [90m4338[0m      CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m  }
+    [90m4340[0m  con.Rollback();
+false
+pruning := false
+strict := false
+source_deferred := true
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4338
+    [90m4335[0m      if (!strict && memory == 68) {
+    [90m4336[0m          CHECK(result.best->cost.memory_check_deferred);
+    [90m4337[0m          CHECK(result.best->cost.memory_is_estimate);
+  [31m>[0m [90m4338[0m          CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m      }
+    [90m4340[0m      con.Rollback();
+    [90m4341[0m  }
+8.0 == 68
+pruning := false
+strict := false
+source_deferred := true
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4333
+    [90m4330[0m  auto result = engine.Optimize(root, FrameworkRequest(), environment);
+    [90m4331[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m4332[0m  REQUIRE(result.best);
+  [31m>[0m [90m4333[0m  CHECK(result.best->implementation == ImplementationId(!strict && memory == 68 ? 10 : 20));
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+    [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+{?} == {?}
+pruning := true
+strict := false
+source_deferred := false
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4336
+    [90m4333[0m  CHECK(result.best->implementation == ImplementationId(!strict && memory == 68 ? 10 : 20));
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+  [31m>[0m [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+    [90m4337[0m      CHECK(result.best->cost.memory_is_estimate);
+    [90m4338[0m      CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m  }
+false
+pruning := true
+strict := false
+source_deferred := false
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4337
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+    [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+  [31m>[0m [90m4337[0m      CHECK(result.best->cost.memory_is_estimate);
+    [90m4338[0m      CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m  }
+    [90m4340[0m  con.Rollback();
+false
+pruning := true
+strict := false
+source_deferred := false
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4338
+    [90m4335[0m      if (!strict && memory == 68) {
+    [90m4336[0m          CHECK(result.best->cost.memory_check_deferred);
+    [90m4337[0m          CHECK(result.best->cost.memory_is_estimate);
+  [31m>[0m [90m4338[0m          CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m      }
+    [90m4340[0m      con.Rollback();
+    [90m4341[0m  }
+8.0 == 68
+pruning := true
+strict := false
+source_deferred := false
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4333
+    [90m4330[0m  auto result = engine.Optimize(root, FrameworkRequest(), environment);
+    [90m4331[0m  REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+    [90m4332[0m  REQUIRE(result.best);
+  [31m>[0m [90m4333[0m  CHECK(result.best->implementation == ImplementationId(!strict && memory == 68 ? 10 : 20));
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+    [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+{?} == {?}
+pruning := true
+strict := false
+source_deferred := true
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4336
+    [90m4333[0m  CHECK(result.best->implementation == ImplementationId(!strict && memory == 68 ? 10 : 20));
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+  [31m>[0m [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+    [90m4337[0m      CHECK(result.best->cost.memory_is_estimate);
+    [90m4338[0m      CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m  }
+false
+pruning := true
+strict := false
+source_deferred := true
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4337
+    [90m4334[0m  CHECK(result.best->children[0]->implementation == ImplementationId(source_deferred ? 2 : 1));
+    [90m4335[0m  if (!strict && memory == 68) {
+    [90m4336[0m      CHECK(result.best->cost.memory_check_deferred);
+  [31m>[0m [90m4337[0m      CHECK(result.best->cost.memory_is_estimate);
+    [90m4338[0m      CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m  }
+    [90m4340[0m  con.Rollback();
+false
+pruning := true
+strict := false
+source_deferred := true
+memory := 68.0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_search_engine.cpp:4338
+    [90m4335[0m      if (!strict && memory == 68) {
+    [90m4336[0m          CHECK(result.best->cost.memory_check_deferred);
+    [90m4337[0m          CHECK(result.best->cost.memory_is_estimate);
+  [31m>[0m [90m4338[0m          CHECK(result.best->cost.peak_memory_bytes == 68);
+    [90m4339[0m      }
+    [90m4340[0m      con.Rollback();
+    [90m4341[0m  }
+8.0 == 68
+pruning := true
+strict := false
+source_deferred := true
+memory := 68.0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 20):
+
+[0/2] (0%): Conditional CTE estimates inside the budget compete on cost without hiding deferred children
+[1/2] (50%): Conditional CTE estimates inside the budget compete on cost without hiding deferred children took 0.299s
+[2/2] (100%): Complete native product search competes with its costed conditional CTE alternatives took 0.136s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Complete native product search competes with its costed conditional CTE alternatives","cpp:duckdb_tests:Conditional CTE estimates inside the budget compete on cost without hiding deferred children"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Complete native product search competes with its costed conditional CTE alternatives","cpp:duckdb_tests:Conditional CTE estimates inside the budget compete on cost without hiding deferred children"'

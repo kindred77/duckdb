@@ -1,0 +1,53 @@
+{
+  "baseline": "dae8781bdf75fef7e7dd503495d7f2da40958ce4",
+  "owned_source_sha256": {
+    "src/optimizer/cbo/search_engine.cpp": "73edc902c1c18f48a700f8f791488b511dc2f5cdd2ac6b820f0303c6113054a1",
+    "test/optimizer/cbo_search_engine.cpp": "3e54d4e1042f6f770e47d2cf34911155e0dfdfd3bdeef7f007898d3b0c673dd8",
+    "test/optimizer/cbo_optimizer.cpp": "5c577cb19effae6bec8fa25a56a7b04814e7d371d79e96ea512e3e233d261ab6"
+  },
+  "initial_red": "Two tests,20 CHECK failures; independent fixed-root results passed",
+  "saturation_red": "8 CHECK failures before component-wise saturated-budget comparison",
+  "final_controls": 12,
+  "full_cbo": 700,
+  "full_cbo_skipped": 0,
+  "full_cbo_seconds": 180,
+  "original_distinct": {
+    "passed": 22,
+    "failed": 1,
+    "previous_location": 36,
+    "current_location": 431,
+    "path": "test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test",
+    "later_statements": "unverified after current failing plan assertion"
+  },
+  "original_avg": {
+    "failed": 1,
+    "location": "test/optimizer/avg_rewrite_profitability.test:38",
+    "later_statements": "unverified"
+  },
+  "identity": {
+    "identity_stable": true,
+    "source_count": 20528,
+    "runtime_count": 10,
+    "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+    "original_work_preserved": true,
+    "results": {
+      "final_controls": 0,
+      "public": 0,
+      "warnings": 0,
+      "serializer": 0,
+      "disabled": 0,
+      "full_cbo": 0,
+      "distinct": 1,
+      "profitability": 1
+    },
+    "scope": "SearchEngine conditional-memory admission ranking: budget-fit CTE estimates compete by cost; non-CTE deferred, child deferral, strict unknown-memory rejection and overbudget/saturation priority remain. Native kernels/coefficient/resource checks unchanged. Focused boundaries, public/config, fullCBO and original gates on stable source/runtime epoch; wholeA5/A6 remains open."
+  },
+  "scope": "Refine winner admission tier for budget-fit conditional CTE estimates. Preserve raw estimated/deferred flags, strict rejection, real child/nonCTE deferral, overbudget and saturation priority. No coefficient, kernel, public ABI or product budget changes.",
+  "remaining": [
+    "Q16 grouped distinct plan gate",
+    "AVG profitability",
+    "complete Task8",
+    "Tasks9-10",
+    "A5/A6 whole goal"
+  ]
+}

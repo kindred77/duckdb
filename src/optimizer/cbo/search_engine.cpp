@@ -388,6 +388,7 @@ struct SearchEngine::State {
 	idx_t cost_context_count = 0;
 	idx_t pruned = 0;
 	idx_t frontier_comparisons = 0;
+	unordered_set<idx_t> deferred_admissions;
 	vector<unique_ptr<OptimizationContext>> contexts;
 	unordered_map<idx_t, SearchTaskId> context_tasks;
 	MemoRequestRegistry requests;
@@ -739,8 +740,12 @@ struct SearchEngine::State {
 
 	bool PreferPlan(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
 	                bool mandatory) {
-		if (right && left->cost.memory_check_deferred != right->cost.memory_check_deferred) {
-			return !left->cost.memory_check_deferred;
+		if (right) {
+			auto left_deferred = deferred_admissions.count(left->id.index) != 0;
+			auto right_deferred = deferred_admissions.count(right->id.index) != 0;
+			if (left_deferred != right_deferred) {
+				return !left_deferred;
+			}
 		}
 		if (!right || left->cost.total != right->cost.total) {
 			return !right || left->cost.total < right->cost.total;
@@ -882,8 +887,10 @@ struct SearchEngine::State {
 	void PriceCost(OptimizationContext &context, shared_ptr<CostContext> plan, bool initial = false) {
 		auto &properties = plan->properties;
 		vector<CostEstimate> child_costs;
+		bool deferred_admission = false;
 		for (auto &child : plan->children) {
 			child_costs.push_back(child->cost);
+			deferred_admission = deferred_admission || deferred_admissions.count(child->id.index) != 0;
 		}
 		auto &input = plan->input;
 		if (pruning && !initial) {
@@ -912,6 +919,24 @@ struct SearchEngine::State {
 		PublishCost(context, plan, cost);
 		if (!cost.feasible) {
 			return;
+		}
+		const auto memory_limit = context.key.environment.resources.memory_limit_bytes;
+		auto over_budget = cost.peak_memory_bytes > memory_limit;
+		if (cost.deferred_memory) {
+			const auto &memory = *cost.deferred_memory;
+			over_budget = over_budget ||
+			              memory.required_peak_bytes > MaxValue(0.0, memory_limit - memory.conditional_peak_bytes) ||
+			              memory.conditional_peak_bytes > MaxValue(0.0, memory_limit - memory.required_peak_bytes);
+		}
+		// A conditional estimate that fits is not a deferred allocation admission.
+		deferred_admission =
+		    deferred_admission || (cost.memory_check_deferred &&
+		                           (!cost.deferred_memory || over_budget ||
+		                            (input.memory_check_deferred && input.operation != CostOperation::CTE) ||
+		                            std::any_of(input.window_stages.begin(), input.window_stages.end(),
+		                                        [](const CostInput &stage) { return stage.memory_check_deferred; })));
+		if (deferred_admission) {
+			deferred_admissions.insert(plan->id.index);
 		}
 		if (initial && PreferPlan(plan, context.seed_plan, true)) {
 			context.seed_plan = plan;

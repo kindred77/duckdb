@@ -1,0 +1,44 @@
+import json,subprocess,sys
+from pathlib import Path
+root=Path.cwd();r=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan');out=r/'joint_distinct_flow_v1'
+assert json.loads((out/'final_build/build_result.json').read_text())['returncode']==0
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+
+source=source_fingerprints(root)
+runtime_paths=[entry['path'] for entry in json.loads(Path('dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_group_metadata_v1/identity.json').read_text())['runtime']]
+def runtime_metadata():
+ result={}
+ for name in runtime_paths:
+  info=Path(name).stat();result[name]=[info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns]
+ return result
+runtime_meta=runtime_metadata()
+runtime={name:digest(name) for name in runtime_paths}
+assert runtime_metadata()==runtime_meta
+(out/'runtime_metadata.json').write_text(json.dumps(runtime_meta,indent=2)+'\n')
+original=json.loads((r/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+def verify_identity(final=False):
+ assert source_fingerprints(root)==source
+ assert runtime_metadata()==runtime_meta
+ if final:assert {name:digest(name) for name in runtime_paths}==runtime
+ for path,sha in original.items():assert digest(path)==sha,path
+verify_identity()
+(out/'source_manifest.json').write_text(json.dumps(source,indent=2)+'\n')
+(out/'runtime_manifest.json').write_text(json.dumps(runtime,indent=2)+'\n')
+phases=[('final_controls','[cbo_conditional_admission],[cbo_conditional_admission_native],[cbo_deferred_memory],[cbo_seed_alternatives],[cbo_a54_cte_admission]',None),('public','test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test',None),('warnings','test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test','test/configs/warnings_as_errors.json'),('serializer','test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test','test/configs/verify_serializer.json'),('disabled','test/optimizer/cbo/native_ungrouped_distinct.test,test/optimizer/cbo/native_aggregate_rewrites.test','test/configs/disable_optimizer.json'),('full_cbo','[cbo]',None)]
+results={}
+for name,pattern,config in phases:
+ folder=out/name;folder.mkdir(exist_ok=True)
+ print('PHASE '+name,flush=True)
+ command=['python3',str(out/'guarded_tests.py'),str(folder),pattern]
+ if config:command.append(config)
+ results[name]=subprocess.run(command).returncode
+ verify_identity();(out/'validation_results.json').write_text(json.dumps(results,indent=2)+'\n')
+ if results[name]:raise SystemExit(results[name])
+for name,pattern in [('distinct',','.join((r/'distinct_sql_files.txt').read_text().splitlines())),('profitability','test/optimizer/avg_rewrite_profitability.test')]:
+ folder=out/('original_'+name);folder.mkdir()
+ print('ORIGINAL '+name,flush=True)
+ results[name]=subprocess.run(['python3',str(out/'guarded_tests.py'),str(folder),pattern,str(r/'distinct_cbo_config.json')]).returncode
+ verify_identity();(out/'validation_results.json').write_text(json.dumps(results,indent=2)+'\n')
+verify_identity(final=True)
+(out/'validation_complete.json').write_text(json.dumps({'identity_stable':True,'source_count':len(source),'runtime_count':len(runtime),'runtime_verification':'Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary','original_work_preserved':True,'results':results,'scope':'SearchEngine conditional-memory admission ranking: budget-fit CTE estimates compete by cost; non-CTE deferred, child deferral, strict unknown-memory rejection and overbudget/saturation priority remain. Native kernels/coefficient/resource checks unchanged. Focused boundaries, public/config, fullCBO and original gates on stable source/runtime epoch; wholeA5/A6 remains open.'},indent=2)+'\n')

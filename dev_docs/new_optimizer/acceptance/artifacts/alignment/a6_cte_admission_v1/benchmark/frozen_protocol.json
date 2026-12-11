@@ -1,0 +1,161 @@
+{
+  "status": "frozen_before_first_timing",
+  "baseline": "dae8781bdf7 + conditional admission ranking fix (source/runtime frozen before first timing)",
+  "families": [
+    "distinct"
+  ],
+  "sizes": {
+    "main_narrow": {
+      "rows": 8388608,
+      "distinct_x": 256,
+      "distinct_y": 512
+    },
+    "holdout_narrow": {
+      "rows": 16777216,
+      "distinct_x": 257,
+      "distinct_y": 509
+    }
+  },
+  "variants": [
+    "lowest model-cost executable original root observed in aggregate-only unpruned2M search",
+    "lowest model-cost executable shared root observed in same search",
+    "actual full-registry/default300k product fixed physical plan"
+  ],
+  "timing": "steady_clock around PreparedStatement.Execute plus blocking Collection access, ensuring new deferred-result API is fully executed/materialized; full typed bag validation and fixed-root identity observer outside/at collector. No planning or profiling timing claim.",
+  "measurement": {
+    "cohorts": 2,
+    "warmups_per_variant_per_cohort": 2,
+    "abba_blocks": 7,
+    "pairs": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ]
+    ],
+    "idle_seconds_after_planning": 60,
+    "gate": "max(10% base median,2ms,3*max(MAD,cohort gap)); no selective retry/threshold change"
+  },
+  "limits": [
+    "No timing assertions in unit tests",
+    "Tiny cases primarily diagnose semantics/plans; below-noise timings unresolved",
+    "Conditional A/B graph scope is explicit, not exhaustive full-registry optimum",
+    "No performance claim until protocol/identity frozen and thermal guarded measurement completes",
+    "No parallel/skew/memory calibration claim; unknown runtime peak remains open",
+    "Two DISTINCT preflights must pass before timing; stop on semantic/resource rejection",
+    "Old v2 timing remains its own runtime epoch; current measurements are a new epoch, not a rewrite of prior samples",
+    "Production work/state tests, fullCBO and original gates are verified separately; complete A5/A6 remains open",
+    "No change to frozen v2 noise gate, fixtures, timing interval or ABBA design",
+    "Source/raw marker remains estimated even when admission tier permits cost comparison; no full memory calibration claim"
+  ],
+  "registered_utc": "2026-12-11T05:44:53.813476+00:00",
+  "hypothesis": "Verify actual product choice and execution after ranking budget-fit conditional estimates by cost. Retain overbudget/strict/opaque-child safety priority; do not expect or force the heldout 16M case to choose shared if its conservative conditional estimate exceeds the 256MB budget.",
+  "oracle": "Independent seen-bit distinct counts, complete BIGINT/BIGINT row and fixed root identity on every execution; no tolerance changes.",
+  "frozen_utc": "2026-12-11T05:47:58.714402+00:00",
+  "fixed_executions_per_case": 130,
+  "timed_executions_per_case": 112,
+  "affinity": [
+    0,
+    1
+  ],
+  "platform": "Linux-6.14.0-27-generic-x86_64-with-glibc2.39",
+  "lscpu": "Architecture:                         x86_64\nCPU op-mode(s):                       32-bit, 64-bit\nAddress sizes:                        39 bits physical, 48 bits virtual\nByte Order:                           Little Endian\nCPU(s):                               20\nOn-line CPU(s) list:                  0-19\nVendor ID:                            GenuineIntel\nModel name:                           Intel(R) Core(TM) i9-10850K CPU @ 3.60GHz\nCPU family:                           6\nModel:                                165\nThread(s) per core:                   2\nCore(s) per socket:                   10\nSocket(s):                            1\nStepping:                             5\nCPU(s) scaling MHz:                   44%\nCPU max MHz:                          5200.0000\nCPU min MHz:                          800.0000\nBogoMIPS:                             7200.00\nFlags:                                fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf pni pclmulqdq dtes64 monitor ds_cpl vmx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx rdseed adx smap clflushopt intel_pt xsaveopt xsavec xgetbv1 xsaves dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp vnmi pku ospke md_clear flush_l1d arch_capabilities\nVirtualization:                       VT-x\nL1d cache:                            320 KiB (10 instances)\nL1i cache:                            320 KiB (10 instances)\nL2 cache:                             2.5 MiB (10 instances)\nL3 cache:                             20 MiB (1 instance)\nNUMA node(s):                         1\nNUMA node0 CPU(s):                    0-19\nVulnerability Gather data sampling:   Vulnerable\nVulnerability Ghostwrite:             Not affected\nVulnerability Itlb multihit:          KVM: Mitigation: Split huge pages\nVulnerability L1tf:                   Not affected\nVulnerability Mds:                    Not affected\nVulnerability Meltdown:               Not affected\nVulnerability Mmio stale data:        Mitigation; Clear CPU buffers; SMT vulnerable\nVulnerability Reg file data sampling: Not affected\nVulnerability Retbleed:               Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:   Not affected\nVulnerability Spec store bypass:      Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:             Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:             Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI SW loop, KVM SW loop\nVulnerability Srbds:                  Mitigation; Microcode\nVulnerability Tsx async abort:        Not affected\n",
+  "inputs_sha256": {
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/probe": "76205f45615d8adc9abec19ef9f0a327a84c0f448af8793b42ee6fdbcec467f9",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/probe.cpp": "9c36b2e42dc18e66baa380f88b6f7328f3a8284c96db66a51111e298a7a5c401",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/probe.d": "007ac047d3bc55abc12db73aadc717082e7595d56674631b9cc6549d59e64f0b",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/guarded_probe.py": "38803dac67e973c41b0f6cb835ea95c295c2b3103d3da71a0708ee3659ffa352",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/measure.py": "5ac280133473d86f658c50c304fc8b638e0f13bd8f723b3ccce65939dd7c7724",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/preflight/complete.json": "8cf90afcc39f9fda7afbc8d83a06da80792582b06917adaf21f15db10c80bdc5",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/compile/green_build_result.json": "3ae1d1f6a4d9c0faa6f97b1144bdf36244e8b1fb5eb0f747668b5584d1ad31ae",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/compile/source_manifest.json": "94f83d53737618f839f1026c887d69470fc71c645ca7b67f9baddb2ee78faff5",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/protocol_draft.json": "7822d5578e515ed3baf701ab2c02560e9c97ef0b693117da612a0eaa20c16f5f",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/analyze.py": "fea57c4b4121a82fa5f90e7103ecb18ec21b281a74d549792a70498bc5bde2ba",
+    "build/reldebug/src/libduckdb.so": "2266c0eb51af5ff323e97de95fc146090d9b50be94f6814bb66a909b3a058412",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/preflight/distinct_main_narrow/tests.log": "201642aa2f1d546df06cf6adc450bf09e8f4fa181e8432caeba810f4a9f092f1",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/joint_distinct_flow_v1/benchmark/preflight/distinct_holdout_narrow/tests.log": "bd1185c39317468f37505c6c04f793aaae311bb44ad9654724fead69f1c88359"
+  },
+  "preflight_observations": {
+    "distinct_main_narrow": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 84221220
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 67354278.28710938
+      },
+      {
+        "kind": "cte_mode",
+        "variant": 1,
+        "execution_mode": 1,
+        "direct": 2,
+        "buffered": 0,
+        "materialized": 0
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "shared",
+        "cost": 67354278.28710938
+      },
+      {
+        "kind": "cte_mode",
+        "variant": 2,
+        "execution_mode": 1,
+        "direct": 2,
+        "buffered": 0,
+        "materialized": 0
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 1,
+        "verified": true
+      }
+    ],
+    "distinct_holdout_narrow": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 168441480
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 134704887.63476562
+      },
+      {
+        "kind": "cte_mode",
+        "variant": 1,
+        "execution_mode": 1,
+        "direct": 2,
+        "buffered": 0,
+        "materialized": 0
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 168441480
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 1,
+        "verified": true
+      }
+    ]
+  }
+}

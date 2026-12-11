@@ -1,0 +1,38 @@
+{
+  "matrix": {
+    "agg_eager_no_prune_one": "RESULT 0 1 0 0 outcome=0 cost=10049.8125 incumbent=10049.8125 work=3387 groups=15 expr=50 contexts=16",
+    "agg_eager_no_prune_two": "RESULT 0 1 0 1 outcome=0 cost=10049.8125 incumbent=10049.8125 work=5658 groups=15 expr=50 contexts=32",
+    "agg_eager_prune_one": "RESULT 0 1 1 0 outcome=0 cost=10049.8125 incumbent=10049.8125 work=3427 groups=15 expr=50 contexts=16",
+    "agg_eager_prune_two": "RESULT 0 1 1 1 outcome=0 cost=10049.8125 incumbent=10049.8125 work=5738 groups=15 expr=50 contexts=32",
+    "agg_lazy_no_prune_one": "RESULT 0 0 0 0 outcome=0 cost=10049.8125 incumbent=10049.8125 work=3034 groups=15 expr=53 contexts=16",
+    "agg_lazy_no_prune_two": "RESULT 0 0 0 1 outcome=0 cost=10049.8125 incumbent=10049.8125 work=3456 groups=15 expr=57 contexts=16",
+    "agg_lazy_prune_one": "RESULT 0 0 1 0 outcome=0 cost=10049.8125 incumbent=10049.8125 work=3074 groups=15 expr=53 contexts=16",
+    "agg_lazy_prune_two": "RESULT 0 0 1 1 outcome=0 cost=10049.8125 incumbent=10049.8125 work=3499 groups=15 expr=57 contexts=16",
+    "all_eager_no_prune_one": "RESULT 1 1 0 0 outcome=0 cost=10049.8125 incumbent=10049.8125 work=7144 groups=21 expr=70 contexts=24",
+    "all_eager_no_prune_two": "RESULT 1 1 0 1 outcome=0 cost=10049.8125 incumbent=10049.8125 work=10651 groups=21 expr=70 contexts=48",
+    "all_eager_prune_one": "RESULT 1 1 1 0 outcome=0 cost=10049.8125 incumbent=10049.8125 work=7210 groups=21 expr=70 contexts=24",
+    "all_eager_prune_two": "RESULT 1 1 1 1 outcome=0 cost=10049.8125 incumbent=10049.8125 work=10783 groups=21 expr=70 contexts=48",
+    "all_lazy_no_prune_one": "RESULT 1 0 0 0 outcome=0 cost=10049.8125 incumbent=10049.8125 work=6845 groups=21 expr=73 contexts=24",
+    "all_lazy_no_prune_two": "RESULT 1 0 0 1 outcome=0 cost=10049.8125 incumbent=10049.8125 work=7267 groups=21 expr=77 contexts=24",
+    "all_lazy_prune_one": "RESULT 1 0 1 0 outcome=0 cost=10049.8125 incumbent=10049.8125 work=6911 groups=21 expr=73 contexts=24",
+    "all_lazy_prune_two": "RESULT 1 0 1 1 outcome=0 cost=10049.8125 incumbent=10049.8125 work=7336 groups=21 expr=77 contexts=24"
+  },
+  "post_matrix": {
+    "agg_eager_no_prune_one": "RESULT 0 1 0 0 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=3387 groups=15 expr=50 contexts=16",
+    "agg_eager_no_prune_two": "RESULT 0 1 0 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=5658 groups=15 expr=50 contexts=32",
+    "agg_eager_prune_one": "RESULT 0 1 1 0 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=3427 groups=15 expr=50 contexts=16",
+    "agg_eager_prune_two": "RESULT 0 1 1 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=5738 groups=15 expr=50 contexts=32",
+    "agg_lazy_no_prune_one": "RESULT 0 0 0 0 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=3034 groups=15 expr=53 contexts=16",
+    "agg_lazy_no_prune_two": "RESULT 0 0 0 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=3456 groups=15 expr=57 contexts=16",
+    "agg_lazy_prune_one": "RESULT 0 0 1 0 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=3074 groups=15 expr=53 contexts=16",
+    "agg_lazy_prune_two": "RESULT 0 0 1 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=3499 groups=15 expr=57 contexts=16",
+    "all_eager_no_prune_one": "RESULT 1 1 0 0 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=7144 groups=21 expr=70 contexts=24",
+    "all_eager_no_prune_two": "RESULT 1 1 0 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=10651 groups=21 expr=70 contexts=48",
+    "all_eager_prune_one": "RESULT 1 1 1 0 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=7210 groups=21 expr=70 contexts=24",
+    "all_eager_prune_two": "RESULT 1 1 1 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=10783 groups=21 expr=70 contexts=48",
+    "all_lazy_no_prune_one": "RESULT 1 0 0 0 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=6845 groups=21 expr=73 contexts=24",
+    "all_lazy_no_prune_two": "RESULT 1 0 0 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=7267 groups=21 expr=77 contexts=24",
+    "all_lazy_prune_one": "RESULT 1 0 1 0 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=6911 groups=21 expr=73 contexts=24",
+    "all_lazy_prune_two": "RESULT 1 0 1 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=7336 groups=21 expr=77 contexts=24"
+  }
+}

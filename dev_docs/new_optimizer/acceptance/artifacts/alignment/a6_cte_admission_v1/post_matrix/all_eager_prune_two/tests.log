@@ -1,0 +1,175 @@
+RESULT 1 1 1 1 outcome=0 cost=8140.38671875 incumbent=10049.8125 work=10783 groups=21 expr=70 contexts=48
+RULE 3 source=1 target=1 insertion=14 all=1
+RULE 18 source=5 target=5 insertion=17 all=1
+RULE 18 source=9 target=9 insertion=20 all=1
+COST context=0 group=2 stage=0 id=2 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=10049.8125 children=1,
+COST context=0 group=2 stage=0 id=63 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=10049.8125 children=1,
+COST context=0 group=2 stage=0 id=64 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=10108.38671875 children=60,
+COST context=0 group=2 stage=0 id=65 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=9124.38671875 children=61,
+COST context=0 group=2 stage=0 id=66 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8140.38671875 children=62,
+COST context=1 group=1 stage=0 id=1 expression=1 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=10046.8125 children=0,
+COST context=1 group=1 stage=0 id=5 expression=1 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=10046.8125 children=0,
+COST context=1 group=1 stage=0 id=60 expression=14 type=CTE state=2 exec=1 pruned=0 feasible=1 total=10105.38671875 children=3,16,
+COST context=1 group=1 stage=0 id=61 expression=14 type=CTE state=2 exec=1 pruned=0 feasible=1 total=9121.38671875 children=3,58,
+COST context=1 group=1 stage=0 id=62 expression=14 type=CTE state=2 exec=1 pruned=0 feasible=1 total=8137.38671875 children=3,59,
+COST context=2 group=0 stage=0 id=0 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=2 group=0 stage=0 id=4 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=3 group=3 stage=0 id=3 expression=3 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1006.90625 children=0,
+COST context=3 group=3 stage=0 id=6 expression=3 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1006.90625 children=0,
+COST context=4 group=13 stage=0 id=16 expression=13 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8090.66796875 children=15,
+COST context=4 group=13 stage=0 id=57 expression=13 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8090.66796875 children=15,
+COST context=4 group=13 stage=0 id=58 expression=13 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=7106.66796875 children=54,
+COST context=4 group=13 stage=0 id=59 expression=13 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=6122.66796875 children=56,
+COST context=5 group=12 stage=0 id=15 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=8087.66796875 children=10,14,
+COST context=5 group=12 stage=0 id=53 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=8087.66796875 children=10,14,
+COST context=5 group=12 stage=0 id=54 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=7103.66796875 children=10,52,
+COST context=5 group=12 stage=0 id=55 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=7103.66796875 children=34,14,
+COST context=5 group=12 stage=0 id=56 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=6119.66796875 children=34,52,
+COST context=6 group=7 stage=0 id=10 expression=7 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=4038.826171875 children=9,
+COST context=6 group=7 stage=0 id=33 expression=7 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=4038.826171875 children=9,
+COST context=6 group=7 stage=0 id=34 expression=7 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=3054.826171875 children=30,
+COST context=7 group=6 stage=0 id=9 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4036.826171875 children=8,
+COST context=7 group=6 stage=0 id=29 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4036.826171875 children=8,
+COST context=7 group=6 stage=0 id=30 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=3052.826171875 children=19,
+COST context=7 group=6 stage=0 id=31 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8060.025146484375 children=27,
+COST context=7 group=6 stage=0 id=32 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=7076.025146484375 children=28,
+COST context=8 group=5 stage=0 id=8 expression=5 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4014.8125 children=7,
+COST context=8 group=5 stage=0 id=18 expression=5 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4014.8125 children=7,
+COST context=8 group=5 stage=0 id=19 expression=5 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=3030.8125 children=7,
+COST context=8 group=5 stage=0 id=27 expression=17 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8038.011474609375 children=22,
+COST context=8 group=5 stage=0 id=28 expression=17 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=7054.011474609375 children=26,
+COST context=9 group=4 stage=0 id=7 expression=4 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=9 group=4 stage=0 id=17 expression=4 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=10 group=11 stage=0 id=14 expression=11 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=4046.8359375 children=13,
+COST context=10 group=11 stage=0 id=51 expression=11 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=4046.8359375 children=13,
+COST context=10 group=11 stage=0 id=52 expression=11 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=3062.8359375 children=48,
+COST context=11 group=10 stage=0 id=13 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4044.8359375 children=12,
+COST context=11 group=10 stage=0 id=47 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4044.8359375 children=12,
+COST context=11 group=10 stage=0 id=48 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=3060.8359375 children=37,
+COST context=11 group=10 stage=0 id=49 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8077.033935546875 children=45,
+COST context=11 group=10 stage=0 id=50 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=7093.033935546875 children=46,
+COST context=12 group=9 stage=0 id=12 expression=9 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4019.8125 children=11,
+COST context=12 group=9 stage=0 id=36 expression=9 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4019.8125 children=11,
+COST context=12 group=9 stage=0 id=37 expression=9 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=3035.8125 children=11,
+COST context=12 group=9 stage=0 id=45 expression=20 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8054.012451171875 children=40,
+COST context=12 group=9 stage=0 id=46 expression=20 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=7070.012451171875 children=44,
+COST context=13 group=8 stage=0 id=11 expression=8 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=13 group=8 stage=0 id=35 expression=8 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=15 group=16 stage=0 id=22 expression=16 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8017.009765625 children=21,
+COST context=15 group=16 stage=0 id=25 expression=16 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8017.009765625 children=21,
+COST context=15 group=16 stage=0 id=26 expression=16 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=7033.009765625 children=21,
+COST context=16 group=15 stage=0 id=21 expression=15 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=5007.8125 children=20,
+COST context=16 group=15 stage=0 id=24 expression=15 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=5007.8125 children=20,
+COST context=17 group=4 stage=0 id=20 expression=4 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=17 group=4 stage=0 id=23 expression=4 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=20 group=19 stage=0 id=40 expression=19 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8021.009765625 children=39,
+COST context=20 group=19 stage=0 id=43 expression=19 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8021.009765625 children=39,
+COST context=20 group=19 stage=0 id=44 expression=19 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=7037.009765625 children=39,
+COST context=21 group=18 stage=0 id=39 expression=18 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=5007.8125 children=38,
+COST context=21 group=18 stage=0 id=42 expression=18 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=5007.8125 children=38,
+COST context=22 group=8 stage=0 id=38 expression=8 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=22 group=8 stage=0 id=41 expression=8 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=24 group=2 stage=1 id=69 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=10049.8125 children=68,
+COST context=24 group=2 stage=1 id=130 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=10049.8125 children=68,
+COST context=24 group=2 stage=1 id=131 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=10108.38671875 children=127,
+COST context=24 group=2 stage=1 id=132 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=9124.38671875 children=128,
+COST context=24 group=2 stage=1 id=133 expression=2 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8140.38671875 children=129,
+COST context=25 group=1 stage=1 id=68 expression=1 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=10046.8125 children=67,
+COST context=25 group=1 stage=1 id=72 expression=1 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=10046.8125 children=67,
+COST context=25 group=1 stage=1 id=127 expression=14 type=CTE state=2 exec=1 pruned=0 feasible=1 total=10105.38671875 children=70,83,
+COST context=25 group=1 stage=1 id=128 expression=14 type=CTE state=2 exec=1 pruned=0 feasible=1 total=9121.38671875 children=70,125,
+COST context=25 group=1 stage=1 id=129 expression=14 type=CTE state=2 exec=1 pruned=0 feasible=1 total=8137.38671875 children=70,126,
+COST context=26 group=0 stage=1 id=67 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=26 group=0 stage=1 id=71 expression=0 type=SEQ_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=27 group=3 stage=1 id=70 expression=3 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1006.90625 children=67,
+COST context=27 group=3 stage=1 id=73 expression=3 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=1006.90625 children=67,
+COST context=28 group=13 stage=1 id=83 expression=13 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8090.66796875 children=82,
+COST context=28 group=13 stage=1 id=124 expression=13 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8090.66796875 children=82,
+COST context=28 group=13 stage=1 id=125 expression=13 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=7106.66796875 children=121,
+COST context=28 group=13 stage=1 id=126 expression=13 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=6122.66796875 children=123,
+COST context=29 group=12 stage=1 id=82 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=8087.66796875 children=77,81,
+COST context=29 group=12 stage=1 id=120 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=8087.66796875 children=77,81,
+COST context=29 group=12 stage=1 id=121 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=7103.66796875 children=77,119,
+COST context=29 group=12 stage=1 id=122 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=7103.66796875 children=101,81,
+COST context=29 group=12 stage=1 id=123 expression=12 type=CROSS_PRODUCT state=2 exec=1 pruned=0 feasible=1 total=6119.66796875 children=101,119,
+COST context=30 group=7 stage=1 id=77 expression=7 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=4038.826171875 children=76,
+COST context=30 group=7 stage=1 id=100 expression=7 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=4038.826171875 children=76,
+COST context=30 group=7 stage=1 id=101 expression=7 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=3054.826171875 children=97,
+COST context=31 group=6 stage=1 id=76 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4036.826171875 children=75,
+COST context=31 group=6 stage=1 id=96 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4036.826171875 children=75,
+COST context=31 group=6 stage=1 id=97 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=3052.826171875 children=86,
+COST context=31 group=6 stage=1 id=98 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8060.025146484375 children=94,
+COST context=31 group=6 stage=1 id=99 expression=6 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=7076.025146484375 children=95,
+COST context=32 group=5 stage=1 id=75 expression=5 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4014.8125 children=74,
+COST context=32 group=5 stage=1 id=85 expression=5 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4014.8125 children=74,
+COST context=32 group=5 stage=1 id=86 expression=5 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=3030.8125 children=74,
+COST context=32 group=5 stage=1 id=94 expression=17 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8038.011474609375 children=89,
+COST context=32 group=5 stage=1 id=95 expression=17 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=7054.011474609375 children=93,
+COST context=33 group=4 stage=1 id=74 expression=4 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=33 group=4 stage=1 id=84 expression=4 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=34 group=11 stage=1 id=81 expression=11 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=4046.8359375 children=80,
+COST context=34 group=11 stage=1 id=118 expression=11 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=4046.8359375 children=80,
+COST context=34 group=11 stage=1 id=119 expression=11 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=3062.8359375 children=115,
+COST context=35 group=10 stage=1 id=80 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4044.8359375 children=79,
+COST context=35 group=10 stage=1 id=114 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4044.8359375 children=79,
+COST context=35 group=10 stage=1 id=115 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=3060.8359375 children=104,
+COST context=35 group=10 stage=1 id=116 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8077.033935546875 children=112,
+COST context=35 group=10 stage=1 id=117 expression=10 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=7093.033935546875 children=113,
+COST context=36 group=9 stage=1 id=79 expression=9 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4019.8125 children=78,
+COST context=36 group=9 stage=1 id=103 expression=9 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=4019.8125 children=78,
+COST context=36 group=9 stage=1 id=104 expression=9 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=3035.8125 children=78,
+COST context=36 group=9 stage=1 id=112 expression=20 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=8054.012451171875 children=107,
+COST context=36 group=9 stage=1 id=113 expression=20 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=7070.012451171875 children=111,
+COST context=37 group=8 stage=1 id=78 expression=8 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=37 group=8 stage=1 id=102 expression=8 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=38 group=16 stage=1 id=89 expression=16 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8017.009765625 children=88,
+COST context=38 group=16 stage=1 id=92 expression=16 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8017.009765625 children=88,
+COST context=38 group=16 stage=1 id=93 expression=16 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=7033.009765625 children=88,
+COST context=39 group=15 stage=1 id=88 expression=15 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=5007.8125 children=87,
+COST context=39 group=15 stage=1 id=91 expression=15 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=5007.8125 children=87,
+COST context=40 group=4 stage=1 id=87 expression=4 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=40 group=4 stage=1 id=90 expression=4 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=43 group=19 stage=1 id=107 expression=19 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8021.009765625 children=106,
+COST context=43 group=19 stage=1 id=110 expression=19 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=8021.009765625 children=106,
+COST context=43 group=19 stage=1 id=111 expression=19 type=AGGREGATE state=2 exec=1 pruned=0 feasible=1 total=7037.009765625 children=106,
+COST context=44 group=18 stage=1 id=106 expression=18 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=5007.8125 children=105,
+COST context=44 group=18 stage=1 id=109 expression=18 type=PROJECTION state=2 exec=1 pruned=0 feasible=1 total=5007.8125 children=105,
+COST context=45 group=8 stage=1 id=105 expression=8 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+COST context=45 group=8 stage=1 id=108 expression=8 type=CTE_SCAN state=2 exec=1 pruned=0 feasible=1 total=1003.90625 children=
+╭─ Projection ────────────────────╮
+│ Expressions: count(DISTINCT x), │
+│              count(DISTINCT y)  │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ CTE ──────────┴────────────────╮
+│ CTE Name: __aggregate_cte_7     │
+│ Table Index: 26                 │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+                 ├──────────────────────────────────╮
+╭─ Projection ───┴────────────────╮  ╭─ Projection ─┴──────────────╮
+│ Expressions: #[27.0], #[27.1]   │  │ Expressions: #[34.0],       │
+│ ~1,000 rows                     │  │              #[40.0]        │
+╰────────────────┬────────────────╯  │ ~1 row                      │
+╭─ Seq Scan ─────┴────────────────╮  ╰──────────────┬──────────────╯
+│ Table: memory.main.d            │  ╭─ Cross Product ─────────────╮
+│ Type: Sequential Scan           │  │ ~1 row                      │
+│ ~1,000 rows                     │  ╰──────────────┬──────────────╯
+╰─────────────────────────────────╯                 ├───────────────────────────────╮
+                                     ╭─ Projection ─┴──────────────╮  ╭─ Projection ┴─────────────╮
+                                     │ Expressions: #[33.0]        │  │ Expressions: #[39.0]      │
+                                     │ ~1 row                      │  │ ~1 row                    │
+                                     ╰──────────────┬──────────────╯  ╰─────────────┬─────────────╯
+                                     ╭─ Aggregate ──┴──────────────╮  ╭─ Aggregate ─┴─────────────╮
+                                     │ Expressions: count(#[30.0]) │  │ Expressions: count_star() │
+                                     │ ~1 row                      │  │ ~1 row                    │
+                                     ╰──────────────┬──────────────╯  ╰─────────────┬─────────────╯
+                                     ╭─ Aggregate ──┴──────────────╮  ╭─ Aggregate ─┴─────────────╮
+                                     │ Groups: x                   │  │ Groups: y                 │
+                                     │ ~7 rows                     │  │ ~12 rows                  │
+                                     ╰──────────────┬──────────────╯  ╰─────────────┬─────────────╯
+                                     ╭─ CTE Scan ───┴──────────────╮  ╭─ CTE Scan ──┴─────────────╮
+                                     │ CTE Index: 26               │  │ CTE Index: 26             │
+                                     │ ~1,000 rows                 │  │ ~1,000 rows               │
+                                     ╰─────────────────────────────╯  ╰───────────────────────────╯
+

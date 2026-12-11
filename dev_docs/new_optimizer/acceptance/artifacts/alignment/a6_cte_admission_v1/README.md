@@ -1,0 +1,7 @@
+# Conditional CTE admission ranking
+
+The source/runtime manifests and validation_complete.json bind this local source epoch, including existing user work. A commit alone does not recreate that worktree. Frozen Python drivers have .py.txt suffixes and preserve exact bytes/original workspace paths; they are provenance, not portable archive entry points. No binaries are archived. Nested identical build source manifests share the root source_manifest.json.
+
+red_tests is the actual initial behavior RED, saturation_red_tests the actual overflow-boundary RED. red_build contains an initial test compilation error (private constructor), not a behavioral RED. validation_initial failed before any test because a reused guarded runner had not been copied; final validation reused verified identical source/runtime identities and completed all phases. Individual original-gate failures remain in validation_results.json; driver completion is not a claim that those gates passed.
+
+matrix records the pre-fix sixteen complete searches and post_matrix records the current equivalent matrix. benchmark holds a protocol frozen after semantic preflight and before any timing, full independent tuple/root checks, expected negative controls, balanced measurements and analysis. Historical v2 timings remain at their old identity. Full A5/A6 and total peak/parallel/skew calibration remain open. Existing interface_contracts.md blanket deferred-priority wording is refined by the new a6_cte_admission document; the pre-existing user modification to that file is preserved.

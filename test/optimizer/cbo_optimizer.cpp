@@ -3521,3 +3521,94 @@ TEST_CASE("CBO product reports a timed stage without a plan as a timeout rather 
 	CHECK(optimizer.GetInfo().stages[0].optional_work == 0);
 	con.Rollback();
 }
+
+TEST_CASE("Complete native product search competes with its costed conditional CTE alternatives",
+          "[cbo][cbo_conditional_admission_native]") {
+	const auto pruning = GENERATE(false, true);
+	const auto staged = GENERATE(false, true);
+	CAPTURE(pruning, staged);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='256MB'; CREATE TABLE conditional_inputs AS "
+	                          "SELECT CASE WHEN i%5=0 THEN NULL ELSE i%7 END x,i%11 y FROM range(1000) t(i)"));
+	const string sql = "SELECT count(DISTINCT x),count(DISTINCT y) FROM conditional_inputs";
+	vector<unique_ptr<PreparedStatement>> prepared;
+	for (idx_t i = 0; i < 2; i++) {
+		prepared.push_back(con.Prepare(sql));
+		REQUIRE_FALSE(prepared.back()->HasError());
+	}
+	con.BeginTransaction();
+	{
+		shared_ptr<Binder> binder;
+		auto plan = BindOptimizerQuery(con, sql, binder);
+		Optimizer native(*binder, *con.context);
+		SearchBudget budget(*con.context, 2000000);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(NativeRuleAdapter::NormalizeInput(native, std::move(plan), budget));
+		NativeRuleRegistry registry;
+		RegisterNativeAggregateRules(registry);
+		NativeRuleSearch rules(native, memo, budget, registry);
+		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEnvironment environment;
+		environment.resources.memory_limit_bytes = 268435456;
+		SearchEngine reference(memo, statistics, budget, provider, false);
+		auto result = reference.Optimize(root, required, environment);
+		REQUIRE(result.best);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		shared_ptr<const CostContext> minimum;
+		for (auto &cost : reference.GetOptimizationContext(result.best->context).cost_contexts) {
+			if (cost->IsExecutable() && cost->cost.peak_memory_bytes <= environment.resources.memory_limit_bytes &&
+			    (!minimum || cost->cost.total < minimum->cost.total)) {
+				minimum = cost;
+			}
+		}
+		REQUIRE(minimum);
+		auto fixed = NativePlanSelection::Extract(memo, root, *minimum, provider, budget, *binder);
+		auto &reference_owner =
+		    *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared[0]->GetName()));
+		reference_owner.physical_plan =
+		    NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
+		reference_owner.properties.always_require_rebind = false;
+		shared_ptr<Binder> product_binder;
+		auto product_plan = BindOptimizerQuery(con, sql, product_binder);
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = pruning;
+		if (!staged) {
+			options.stages = vector<SearchStage> {{SearchStageId(0)}};
+		}
+		CostBasedOptimizer product(*product_binder, *con.context, options);
+		auto physical = product.Optimize(std::move(product_plan));
+		REQUIRE(product.GetInfo().outcome == SearchOutcome::COMPLETED);
+		CAPTURE(product.GetInfo().selected_cost, minimum->cost.total);
+		CHECK(product.GetInfo().selected_cost <= minimum->cost.total);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared[1]->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+	}
+	con.Commit();
+	for (auto &statement : prepared) {
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement->GetName()));
+		optional_ptr<PhysicalOperator> root = owner.physical_plan->Root();
+		idx_t calls = 0;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == root.get());
+			calls++;
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto actual = statement->Execute();
+			REQUIRE_NO_FAIL(*actual);
+			REQUIRE(actual->Collection().Count() == 1);
+			CHECK(actual->GetTypes() == vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT});
+			CHECK(actual->Collection().GetValue(0, 0) == Value::BIGINT(7));
+			CHECK(actual->Collection().GetValue(1, 0) == Value::BIGINT(11));
+		}
+		config.get_result_collector = nullptr;
+		CHECK(calls == 2);
+	}
+}

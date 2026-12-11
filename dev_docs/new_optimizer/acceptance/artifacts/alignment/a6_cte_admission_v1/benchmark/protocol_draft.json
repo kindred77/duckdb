@@ -1,0 +1,57 @@
+{
+  "status": "preregistered_before_postfix_preflight_and_timing",
+  "baseline": "dae8781bdf7 + conditional admission ranking fix (source/runtime frozen before first timing)",
+  "families": [
+    "distinct"
+  ],
+  "sizes": {
+    "main_narrow": {
+      "rows": 8388608,
+      "distinct_x": 256,
+      "distinct_y": 512
+    },
+    "holdout_narrow": {
+      "rows": 16777216,
+      "distinct_x": 257,
+      "distinct_y": 509
+    }
+  },
+  "variants": [
+    "lowest model-cost executable original root observed in aggregate-only unpruned2M search",
+    "lowest model-cost executable shared root observed in same search",
+    "actual full-registry/default300k product fixed physical plan"
+  ],
+  "timing": "steady_clock around PreparedStatement.Execute plus blocking Collection access, ensuring new deferred-result API is fully executed/materialized; full typed bag validation and fixed-root identity observer outside/at collector. No planning or profiling timing claim.",
+  "measurement": {
+    "cohorts": 2,
+    "warmups_per_variant_per_cohort": 2,
+    "abba_blocks": 7,
+    "pairs": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ]
+    ],
+    "idle_seconds_after_planning": 60,
+    "gate": "max(10% base median,2ms,3*max(MAD,cohort gap)); no selective retry/threshold change"
+  },
+  "limits": [
+    "No timing assertions in unit tests",
+    "Tiny cases primarily diagnose semantics/plans; below-noise timings unresolved",
+    "Conditional A/B graph scope is explicit, not exhaustive full-registry optimum",
+    "No performance claim until protocol/identity frozen and thermal guarded measurement completes",
+    "No parallel/skew/memory calibration claim; unknown runtime peak remains open",
+    "Two DISTINCT preflights must pass before timing; stop on semantic/resource rejection",
+    "Old v2 timing remains its own runtime epoch; current measurements are a new epoch, not a rewrite of prior samples",
+    "Production work/state tests, fullCBO and original gates are verified separately; complete A5/A6 remains open",
+    "No change to frozen v2 noise gate, fixtures, timing interval or ABBA design",
+    "Source/raw marker remains estimated even when admission tier permits cost comparison; no full memory calibration claim"
+  ],
+  "registered_utc": "2026-12-11T05:44:53.813476+00:00",
+  "hypothesis": "Verify actual product choice and execution after ranking budget-fit conditional estimates by cost. Retain overbudget/strict/opaque-child safety priority; do not expect or force the heldout 16M case to choose shared if its conservative conditional estimate exceeds the 256MB budget.",
+  "oracle": "Independent seen-bit distinct counts, complete BIGINT/BIGINT row and fixed root identity on every execution; no tolerance changes."
+}

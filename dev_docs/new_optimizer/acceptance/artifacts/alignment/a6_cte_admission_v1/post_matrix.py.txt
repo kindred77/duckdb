@@ -1,0 +1,12 @@
+import itertools,json,subprocess
+from pathlib import Path
+r=Path(__file__).resolve().parent
+out=r/'post_matrix';out.mkdir()
+results={}
+for registry,evaluation,pruning,stages in itertools.product(['agg','all'],['eager','lazy'],['no_prune','prune'],['one','two']):
+ key='_'.join([registry,evaluation,pruning,stages]);folder=out/key;folder.mkdir()
+ rc=subprocess.run(['python3',str(r/'guarded_probe.py'),str(folder),registry,evaluation,pruning,stages],stdout=subprocess.DEVNULL).returncode
+ results[key]=rc
+ (out/'results.json').write_text(json.dumps(results,indent=2)+'\n')
+ assert rc==0,key
+(out/'complete.json').write_text(json.dumps(results,indent=2)+'\n')
