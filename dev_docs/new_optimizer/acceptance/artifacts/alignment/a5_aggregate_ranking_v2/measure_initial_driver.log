@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/measure.py", line 26, in <module>
+    records=[json.loads(x) for x in p.read_text().splitlines() if x.startswith('{"kind":')]
+                                    ^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/pathlib.py", line 1029, in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/pathlib.py", line 1015, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '.superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight2/avg_main_narrow/tests.log'

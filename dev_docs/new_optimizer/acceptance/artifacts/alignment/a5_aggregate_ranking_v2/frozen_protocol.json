@@ -1,0 +1,357 @@
+{
+  "status": "frozen_before_first_timing",
+  "baseline": "c0c6e250d61ab6c47a8f7ef59fedab3bd01e9310",
+  "families": [
+    "avg",
+    "distinct"
+  ],
+  "sizes": {
+    "main_narrow": {
+      "rows": 8388608,
+      "avg_groups": 32,
+      "avg_type": "INTEGER",
+      "avg_scale": 1,
+      "distinct_x": 256,
+      "distinct_y": 512
+    },
+    "holdout_narrow": {
+      "rows": 16777216,
+      "avg_groups": 257,
+      "avg_type": "INTEGER",
+      "avg_scale": 1,
+      "distinct_x": 257,
+      "distinct_y": 509
+    },
+    "main_wide": {
+      "rows": 8388608,
+      "avg_groups": 32,
+      "avg_type": "BIGINT",
+      "avg_scale": 281474976710656,
+      "distinct_x": 131072,
+      "distinct_y": 262144
+    },
+    "holdout_wide": {
+      "rows": 16777216,
+      "avg_groups": 65537,
+      "avg_type": "BIGINT",
+      "avg_scale": 281474976710656,
+      "distinct_x": 131071,
+      "distinct_y": 262139
+    }
+  },
+  "variants": [
+    "lowest model-cost executable original root observed in aggregate-only unpruned2M search",
+    "lowest model-cost executable shared root observed in same search",
+    "actual full-registry/default300k product fixed physical plan"
+  ],
+  "timing": "steady_clock around PreparedStatement.Execute plus blocking Collection access, ensuring new deferred-result API is fully executed/materialized; full typed bag validation and fixed-root identity observer outside/at collector. No planning or profiling timing claim.",
+  "measurement": {
+    "cohorts": 2,
+    "warmups_per_variant_per_cohort": 2,
+    "abba_blocks": 7,
+    "pairs": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ]
+    ],
+    "idle_seconds_after_planning": 60,
+    "gate": "max(10% base median,2ms,3*max(MAD,cohort gap)); no selective retry/threshold change"
+  },
+  "limits": [
+    "No timing assertions in unit tests",
+    "Tiny cases primarily diagnose semantics/plans; below-noise timings unresolved",
+    "Conditional A/B graph scope is explicit, not exhaustive full-registry optimum",
+    "No performance claim until protocol/identity frozen and thermal guarded measurement completes",
+    "All eight preflights must succeed before timing; a semantics/resource rejection stops timing",
+    "Group-key oracle uses checked unique key lookup to avoid quadratic validation at 65537 groups",
+    "No parallel/skew/memory calibration claim; unknown runtime peak remains open"
+  ],
+  "registered_utc": "2026-12-11T03:50:56.406372+00:00",
+  "hypothesis": "Larger row counts can expose operator work differences above the unchanged v1 noise rule; no expected winner is prescribed. AVG input representation/group counts and DISTINCT cardinality are explicit fixture axes; not a one-factor causal comparison or global calibration.",
+  "oracle": "Independent C++ hugeint integer sums/counts and typed full group-key bag validation; DISTINCT independent seen bits. No tolerance increase or ignored mismatches.",
+  "frozen_utc": "2026-12-11T03:54:51.126204+00:00",
+  "fixed_executions_per_case": 130,
+  "timed_executions_per_case": 112,
+  "affinity": [
+    0,
+    1
+  ],
+  "platform": "Linux-6.14.0-27-generic-x86_64-with-glibc2.39",
+  "lscpu": "Architecture:                         x86_64\nCPU op-mode(s):                       32-bit, 64-bit\nAddress sizes:                        39 bits physical, 48 bits virtual\nByte Order:                           Little Endian\nCPU(s):                               20\nOn-line CPU(s) list:                  0-19\nVendor ID:                            GenuineIntel\nModel name:                           Intel(R) Core(TM) i9-10850K CPU @ 3.60GHz\nCPU family:                           6\nModel:                                165\nThread(s) per core:                   2\nCore(s) per socket:                   10\nSocket(s):                            1\nStepping:                             5\nCPU(s) scaling MHz:                   52%\nCPU max MHz:                          5200.0000\nCPU min MHz:                          800.0000\nBogoMIPS:                             7200.00\nFlags:                                fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf pni pclmulqdq dtes64 monitor ds_cpl vmx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx rdseed adx smap clflushopt intel_pt xsaveopt xsavec xgetbv1 xsaves dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp vnmi pku ospke md_clear flush_l1d arch_capabilities\nVirtualization:                       VT-x\nL1d cache:                            320 KiB (10 instances)\nL1i cache:                            320 KiB (10 instances)\nL2 cache:                             2.5 MiB (10 instances)\nL3 cache:                             20 MiB (1 instance)\nNUMA node(s):                         1\nNUMA node0 CPU(s):                    0-19\nVulnerability Gather data sampling:   Vulnerable\nVulnerability Ghostwrite:             Not affected\nVulnerability Itlb multihit:          KVM: Mitigation: Split huge pages\nVulnerability L1tf:                   Not affected\nVulnerability Mds:                    Not affected\nVulnerability Meltdown:               Not affected\nVulnerability Mmio stale data:        Mitigation; Clear CPU buffers; SMT vulnerable\nVulnerability Reg file data sampling: Not affected\nVulnerability Retbleed:               Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:   Not affected\nVulnerability Spec store bypass:      Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:             Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:             Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI SW loop, KVM SW loop\nVulnerability Srbds:                  Mitigation; Microcode\nVulnerability Tsx async abort:        Not affected\n",
+  "inputs_sha256": {
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/probe": "b4a6268df16941646a04306fbb61f84fcf30c0aecda1b129a50ff7c530b04771",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/probe.cpp": "456c042d160264416d91343172b7e5fe73b1626d771063c29dcb6a4551bbc4ea",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/probe.d": "a87c0d147d26c8af3e610607167005c5315587978da96175a0c0910caa91bf2d",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/guarded_probe.py": "0796bb929977232140e24fdf94d959f88406e9dec1c229cbea8a49844bb71f35",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/measure.py": "f3b24d1daefae4c1a76b5559711859c1c042b14d3c91f1578e5c4f303883f875",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/complete.json": "ce2f56a4e64cb9ee5e1d0e1921529f71a38b9aa900ad35d5220ce4969b26f54e",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/compile2/green_build_result.json": "521750177c01825de9f4b50badda8953a73ffe80802ee32c142d38a6ea1c4f75",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/compile2/source_manifest.json": "19e96c63965ba74dc2fe9b2dc7338134ff1e547bff24f5a8cd9f74c2aa8b64dc",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/protocol_draft.json": "e77ce1d578559bf1d0926c5b005b3aeaaeb58bb9917b0b0661d0a9259285c503",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/analyze.py": "8ba206baaeeb4af0c7ab07c40cc90dd2d2164075b5652df8ec7cb338cb6d55e6",
+    "build/reldebug/src/libduckdb.so": "2a8ba06de34f9ee20abfe1800e0785dc5203fc697af69e305853fd7a0e33ba4d",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/avg_main_narrow/tests.log": "c6beff1a9c3a7d17ea8992c2d2926e8f117d88d3f9bb44d31cb3a167349fa779",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/avg_holdout_narrow/tests.log": "77d8f8cec12e1a04b217257d72ea0dec470f9a0395ea0c38298a2c4f4d4dd12c",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/avg_main_wide/tests.log": "ec671f265bbfe7adf7fcad4c14dc0f7006f05e85e4488f3810ce73c7d1548b0e",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/avg_holdout_wide/tests.log": "73c855bdb15406934c5c7eec6519ada052ae8f3ce5c78dcdfa21b33392e74034",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/distinct_main_narrow/tests.log": "e81786f5ad49a8a20694d56c5d77957415e8e2f7b94a7d2450e3610d0f640e0e",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/distinct_holdout_narrow/tests.log": "5d42c72e2564832b3db2445670bf4ee8973a985d52e7e00f1ba0f9a8efddc262",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/distinct_main_wide/tests.log": "0f092ac83ecdf4ee73fe4969506b20e6b8bcc2eed5b52326acac44bfbd2044d6",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/preflight/distinct_holdout_wide/tests.log": "dc0819267f9808743b269cb7cd58b3fa61e24f19c46a95090b3e073773c7fc71"
+  },
+  "preflight_observations": {
+    "avg_main_narrow": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 58753122
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 58753362.205078125
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 58753122
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 32,
+        "verified": true
+      }
+    ],
+    "avg_holdout_narrow": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 117506854
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 117509175.98242188
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 117506854
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 257,
+        "verified": true
+      }
+    ],
+    "avg_main_wide": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 58769506
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 58769746.205078125
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 58769506
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 32,
+        "verified": true
+      }
+    ],
+    "avg_holdout_wide": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 134374271
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 134839652.3251953
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 134374271
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 65537,
+        "verified": true
+      }
+    ],
+    "distinct_main_narrow": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 50397188
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 67354278.28710938
+      },
+      {
+        "kind": "cte_mode",
+        "variant": 1,
+        "execution_mode": 1,
+        "direct": 2,
+        "buffered": 0,
+        "materialized": 0
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 50397188
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 1,
+        "verified": true
+      }
+    ],
+    "distinct_holdout_narrow": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 100794372
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 134704887.63476562
+      },
+      {
+        "kind": "cte_mode",
+        "variant": 1,
+        "execution_mode": 1,
+        "direct": 2,
+        "buffered": 0,
+        "materialized": 0
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 100794372
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 1,
+        "verified": true
+      }
+    ],
+    "distinct_main_wide": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 50397188
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 84556001.34570312
+      },
+      {
+        "kind": "cte_mode",
+        "variant": 1,
+        "execution_mode": 1,
+        "direct": 2,
+        "buffered": 0,
+        "materialized": 0
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 50397188
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 1,
+        "verified": true
+      }
+    ],
+    "distinct_holdout_wide": [
+      {
+        "kind": "variant",
+        "index": 0,
+        "strategy": "original",
+        "cost": 100794372
+      },
+      {
+        "kind": "variant",
+        "index": 1,
+        "strategy": "shared",
+        "cost": 169682122.26171875
+      },
+      {
+        "kind": "cte_mode",
+        "variant": 1,
+        "execution_mode": 1,
+        "direct": 2,
+        "buffered": 0,
+        "materialized": 0
+      },
+      {
+        "kind": "variant",
+        "index": 2,
+        "strategy": "original",
+        "cost": 100794372
+      },
+      {
+        "kind": "complete",
+        "executions": 6,
+        "collector_calls": 6,
+        "rows": 1,
+        "verified": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "pid": 3918992,
+  "reason": "Intentionally stopped preflight: harness repeated ColumnDataCollection.GetValue constructs whole GetRows view per cell; no measured samples yet; not production behavior RED",
+  "signal": "SIGTERM",
+  "time": 1796961190.9840631
+}

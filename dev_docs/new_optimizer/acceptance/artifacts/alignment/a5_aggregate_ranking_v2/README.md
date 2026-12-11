@@ -1,0 +1,13 @@
+# Larger aggregate fixed-plan ranking evidence
+
+Baseline `c0c6e250d61ab6c47a8f7ef59fedab3bd01e9310`; eight exact single-thread main/holdout fixtures. Run `python3 dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_ranking_v2/verify.py` to check this archive. The verifier checks hashes, the frozen input mapping, every ABBA block, 1040 fixed execution counts, 896 timing samples, negative controls, variants, CTE observations and all sixteen pair rankings. This is archived evidence verification, not another DuckDB execution.
+
+Final successful compilation is `compile2/`. Its full 20527-path source manifest includes existing user changes, so the baseline commit alone is insufficient to recreate the measured tree. Probe and shared-library binaries are not archived; frozen hashes identify them. `compile_initial/` preserves the earlier compile log/result/temperature record without duplicating its source manifest, whose digest equals the final source manifest digest.
+
+`preflight_initial/` preserves the intentionally stopped high-group oracle run and earlier three successful cases. `probe_initial.cpp` shows repeated Collection.GetValue calls; each call constructs a whole GetRows view. Final probe creates that view once per check and uses checked unique group keys. The stopped run is a harness problem, not production behavior RED or thermal failure. Its debugger attach was denied by ptrace policy; the diagnostic log is preserved and no kernel policy was changed.
+
+The first measurement driver failed on a copied preflight2 path before freezing a protocol or timing. Its original source and log are preserved. Final eight-case preflight and measurement use the corrected path. No fixture or noise criterion was changed after timing began.
+
+Exact historical scripts are archived as frozen_drivers/*.py.txt. They refer to their original workspace-relative scratch paths and are evidence rather than portable archive commands. For a fresh rerun restore them without .txt alongside probe.cpp at the documented scratch location in a prepared matching environment, compile, run preflight, then freeze a new protocol with measure.py and run analyze.py. All output directories must be new; never overwrite this archive or an existing run. A fresh run has its own source/runtime identity.
+
+See ../../../../gporca_alignment_a5_aggregate_ranking_v2.md for interpretation. Source/model/quotas/old plan assertions were not changed. No full CBO/default/config/resource/parallel acceptance is claimed. evidence_sha256.json binds the raw copied inputs, results, this explanation and verifier; result.json records publication-time checks separately.

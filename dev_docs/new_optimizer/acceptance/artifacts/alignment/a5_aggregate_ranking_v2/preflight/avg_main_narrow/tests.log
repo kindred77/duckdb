@@ -1,0 +1,69 @@
+{"kind":"candidate","variant":0,"context":2,"cost":67141666}
+{"kind":"candidate","variant":0,"context":20,"cost":67141666}
+{"kind":"candidate","variant":0,"context":21,"cost":58753122}
+{"kind":"candidate","variant":1,"context":22,"cost":67141906.205078125}
+{"kind":"candidate","variant":1,"context":23,"cost":58753362.205078125}
+{"kind":"variant","index":0,"strategy":"original","cost":58753122}
+physical_plan_begin 0
+╭─ Perfect Hash Group By ───╮
+│ Groups: #0                │
+│ Aggregates: avg(#1),      │
+│             sum(#1)       │
+│ ~30 rows                  │
+╰─────────────┬─────────────╯
+╭─ Projection ┴─────────────╮
+│ Projections: g, x         │
+│ ~8,388,608 rows           │
+╰─────────────┬─────────────╯
+╭─ Seq Scan ──┴─────────────╮
+│ Table: memory.main.inputs │
+│ Type: Sequential Scan     │
+│ ~8,388,608 rows           │
+╰───────────────────────────╯
+
+physical_plan_end
+{"kind":"variant","index":1,"strategy":"shared","cost":58753362.205078125}
+physical_plan_begin 1
+╭─ Projection ─────────────────────────────────╮
+│ Projections:                                 │
+│ #0,                                          │
+│ "/"(CAST(#1 AS DOUBLE), CAST(#2 AS DOUBLE)), │
+│ #1                                           │
+│ ~30 rows                                     │
+╰───────────────────────┬──────────────────────╯
+╭─ Perfect Hash Group By ──────────────────────╮
+│ Groups: #0                                   │
+│ Aggregates: sum(#1), count(#1)               │
+│ ~30 rows                                     │
+╰───────────────────────┬──────────────────────╯
+╭─ Projection ──────────┴──────────────────────╮
+│ Projections: g, x                            │
+│ ~8,388,608 rows                              │
+╰───────────────────────┬──────────────────────╯
+╭─ Seq Scan ────────────┴──────────────────────╮
+│ Table: memory.main.inputs                    │
+│ Type: Sequential Scan                        │
+│ ~8,388,608 rows                              │
+╰──────────────────────────────────────────────╯
+
+physical_plan_end
+{"kind":"variant","index":2,"strategy":"original","cost":58753122}
+physical_plan_begin 2
+╭─ Perfect Hash Group By ───╮
+│ Groups: #0                │
+│ Aggregates: avg(#1),      │
+│             sum(#1)       │
+│ ~30 rows                  │
+╰─────────────┬─────────────╯
+╭─ Projection ┴─────────────╮
+│ Projections: g, x         │
+│ ~8,388,608 rows           │
+╰─────────────┬─────────────╯
+╭─ Seq Scan ──┴─────────────╮
+│ Table: memory.main.inputs │
+│ Type: Sequential Scan     │
+│ ~8,388,608 rows           │
+╰───────────────────────────╯
+
+physical_plan_end
+{"kind":"complete","executions":6,"collector_calls":6,"rows":32,"verified":true}

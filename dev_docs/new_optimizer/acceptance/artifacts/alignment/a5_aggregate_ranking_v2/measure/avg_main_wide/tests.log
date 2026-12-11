@@ -1,0 +1,182 @@
+{"kind":"candidate","variant":0,"context":2,"cost":67158050}
+{"kind":"candidate","variant":0,"context":20,"cost":67158050}
+{"kind":"candidate","variant":0,"context":21,"cost":58769506}
+{"kind":"candidate","variant":1,"context":22,"cost":67158290.205078125}
+{"kind":"candidate","variant":1,"context":23,"cost":58769746.205078125}
+{"kind":"variant","index":0,"strategy":"original","cost":58769506}
+physical_plan_begin 0
+╭─ Perfect Hash Group By ───╮
+│ Groups: #0                │
+│ Aggregates: avg(#1),      │
+│             sum(#1)       │
+│ ~30 rows                  │
+╰─────────────┬─────────────╯
+╭─ Projection ┴─────────────╮
+│ Projections: g, x         │
+│ ~8,388,608 rows           │
+╰─────────────┬─────────────╯
+╭─ Seq Scan ──┴─────────────╮
+│ Table: memory.main.inputs │
+│ Type: Sequential Scan     │
+│ ~8,388,608 rows           │
+╰───────────────────────────╯
+
+physical_plan_end
+{"kind":"variant","index":1,"strategy":"shared","cost":58769746.205078125}
+physical_plan_begin 1
+╭─ Projection ─────────────────────────────────╮
+│ Projections:                                 │
+│ #0,                                          │
+│ "/"(CAST(#1 AS DOUBLE), CAST(#2 AS DOUBLE)), │
+│ #1                                           │
+│ ~30 rows                                     │
+╰───────────────────────┬──────────────────────╯
+╭─ Perfect Hash Group By ──────────────────────╮
+│ Groups: #0                                   │
+│ Aggregates: sum(#1), count(#1)               │
+│ ~30 rows                                     │
+╰───────────────────────┬──────────────────────╯
+╭─ Projection ──────────┴──────────────────────╮
+│ Projections: g, x                            │
+│ ~8,388,608 rows                              │
+╰───────────────────────┬──────────────────────╯
+╭─ Seq Scan ────────────┴──────────────────────╮
+│ Table: memory.main.inputs                    │
+│ Type: Sequential Scan                        │
+│ ~8,388,608 rows                              │
+╰──────────────────────────────────────────────╯
+
+physical_plan_end
+{"kind":"variant","index":2,"strategy":"original","cost":58769506}
+physical_plan_begin 2
+╭─ Perfect Hash Group By ───╮
+│ Groups: #0                │
+│ Aggregates: avg(#1),      │
+│             sum(#1)       │
+│ ~30 rows                  │
+╰─────────────┬─────────────╯
+╭─ Projection ┴─────────────╮
+│ Projections: g, x         │
+│ ~8,388,608 rows           │
+╰─────────────┬─────────────╯
+╭─ Seq Scan ──┴─────────────╮
+│ Table: memory.main.inputs │
+│ Type: Sequential Scan     │
+│ ~8,388,608 rows           │
+╰───────────────────────────╯
+
+physical_plan_end
+{"kind":"idle","seconds":60}
+{"kind":"timing","cohort":0,"pair":1,"block":0,"variant":0,"ms":36.651561000000001,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":0,"variant":1,"ms":33.811414999999997,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":0,"variant":1,"ms":34.439973999999999,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":0,"variant":0,"ms":36.422986000000002,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":1,"variant":0,"ms":36.074818999999998,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":1,"variant":1,"ms":34.292596000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":1,"variant":1,"ms":35.036261000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":1,"variant":0,"ms":37.104942999999999,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":2,"variant":0,"ms":37.422207999999998,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":2,"variant":1,"ms":34.405495000000002,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":2,"variant":1,"ms":34.006836999999997,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":2,"variant":0,"ms":36.59854,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":3,"variant":0,"ms":36.379863,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":3,"variant":1,"ms":34.226882000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":3,"variant":1,"ms":32.937899000000002,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":3,"variant":0,"ms":36.558304,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":4,"variant":0,"ms":37.413051000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":4,"variant":1,"ms":33.615859,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":4,"variant":1,"ms":33.262802000000001,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":4,"variant":0,"ms":36.429340000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":5,"variant":0,"ms":36.382818,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":5,"variant":1,"ms":33.211793999999998,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":5,"variant":1,"ms":34.692799000000001,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":5,"variant":0,"ms":39.503779000000002,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":6,"variant":0,"ms":36.910755999999999,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":6,"variant":1,"ms":34.593367999999998,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":6,"variant":1,"ms":34.228758999999997,"verified":true}
+{"kind":"timing","cohort":0,"pair":1,"block":6,"variant":0,"ms":37.278258000000001,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":0,"variant":0,"ms":37.005074,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":0,"variant":2,"ms":36.506419999999999,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":0,"variant":2,"ms":37.118926999999999,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":0,"variant":0,"ms":36.508732999999999,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":1,"variant":0,"ms":37.516801000000001,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":1,"variant":2,"ms":36.167364999999997,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":1,"variant":2,"ms":37.228883000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":1,"variant":0,"ms":37.964530000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":2,"variant":0,"ms":37.301326000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":2,"variant":2,"ms":38.380915999999999,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":2,"variant":2,"ms":36.996952999999998,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":2,"variant":0,"ms":37.268023999999997,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":3,"variant":0,"ms":37.558647000000001,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":3,"variant":2,"ms":36.857934,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":3,"variant":2,"ms":41.171568000000001,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":3,"variant":0,"ms":39.121076000000002,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":4,"variant":0,"ms":37.999862,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":4,"variant":2,"ms":37.905144,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":4,"variant":2,"ms":38.167968000000002,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":4,"variant":0,"ms":37.904812999999997,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":5,"variant":0,"ms":37.662142000000003,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":5,"variant":2,"ms":39.515667999999998,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":5,"variant":2,"ms":41.137591,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":5,"variant":0,"ms":38.298155000000001,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":6,"variant":0,"ms":38.094524,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":6,"variant":2,"ms":37.888942999999998,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":6,"variant":2,"ms":38.037660000000002,"verified":true}
+{"kind":"timing","cohort":0,"pair":2,"block":6,"variant":0,"ms":37.012369,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":0,"variant":0,"ms":36.69735,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":0,"variant":1,"ms":33.439552999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":0,"variant":1,"ms":37.074353000000002,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":0,"variant":0,"ms":36.516705000000002,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":1,"variant":0,"ms":36.234820999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":1,"variant":1,"ms":34.248432999999999,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":1,"variant":1,"ms":33.066884000000002,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":1,"variant":0,"ms":37.114462000000003,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":2,"variant":0,"ms":37.303801,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":2,"variant":1,"ms":32.945650000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":2,"variant":1,"ms":33.604700000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":2,"variant":0,"ms":37.373430999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":3,"variant":0,"ms":35.946617000000003,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":3,"variant":1,"ms":33.992130000000003,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":3,"variant":1,"ms":33.757927000000002,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":3,"variant":0,"ms":39.302354000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":4,"variant":0,"ms":39.727730000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":4,"variant":1,"ms":34.146327999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":4,"variant":1,"ms":33.980103,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":4,"variant":0,"ms":37.601224999999999,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":5,"variant":0,"ms":36.047829999999998,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":5,"variant":1,"ms":33.594130999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":5,"variant":1,"ms":34.866402000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":5,"variant":0,"ms":36.708815999999999,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":6,"variant":0,"ms":36.669759999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":6,"variant":1,"ms":34.218823,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":6,"variant":1,"ms":33.366003999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":1,"block":6,"variant":0,"ms":36.302263000000004,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":0,"variant":0,"ms":37.463726999999999,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":0,"variant":2,"ms":36.789980999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":0,"variant":2,"ms":39.997354999999999,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":0,"variant":0,"ms":36.303342000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":1,"variant":0,"ms":36.594048000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":1,"variant":2,"ms":36.577733000000002,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":1,"variant":2,"ms":35.949831000000003,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":1,"variant":0,"ms":36.501776999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":2,"variant":0,"ms":37.355508,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":2,"variant":2,"ms":36.484050000000003,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":2,"variant":2,"ms":37.571233999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":2,"variant":0,"ms":36.303027999999998,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":3,"variant":0,"ms":37.364587,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":3,"variant":2,"ms":37.807856999999998,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":3,"variant":2,"ms":38.306679000000003,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":3,"variant":0,"ms":38.238740999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":4,"variant":0,"ms":39.897483000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":4,"variant":2,"ms":37.211295,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":4,"variant":2,"ms":38.099995999999997,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":4,"variant":0,"ms":37.205643000000002,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":5,"variant":0,"ms":37.084746000000003,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":5,"variant":2,"ms":37.281233999999998,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":5,"variant":2,"ms":36.807397999999999,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":5,"variant":0,"ms":36.474091000000001,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":6,"variant":0,"ms":37.382434000000003,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":6,"variant":2,"ms":37.409295,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":6,"variant":2,"ms":36.115507999999998,"verified":true}
+{"kind":"timing","cohort":1,"pair":2,"block":6,"variant":0,"ms":37.644567000000002,"verified":true}
+{"kind":"complete","executions":130,"collector_calls":130,"rows":32,"verified":true}

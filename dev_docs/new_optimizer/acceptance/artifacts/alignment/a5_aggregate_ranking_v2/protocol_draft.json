@@ -1,0 +1,77 @@
+{
+  "status": "preregistered_before_preflight_and_timing",
+  "baseline": "c0c6e250d61ab6c47a8f7ef59fedab3bd01e9310",
+  "families": [
+    "avg",
+    "distinct"
+  ],
+  "sizes": {
+    "main_narrow": {
+      "rows": 8388608,
+      "avg_groups": 32,
+      "avg_type": "INTEGER",
+      "avg_scale": 1,
+      "distinct_x": 256,
+      "distinct_y": 512
+    },
+    "holdout_narrow": {
+      "rows": 16777216,
+      "avg_groups": 257,
+      "avg_type": "INTEGER",
+      "avg_scale": 1,
+      "distinct_x": 257,
+      "distinct_y": 509
+    },
+    "main_wide": {
+      "rows": 8388608,
+      "avg_groups": 32,
+      "avg_type": "BIGINT",
+      "avg_scale": 281474976710656,
+      "distinct_x": 131072,
+      "distinct_y": 262144
+    },
+    "holdout_wide": {
+      "rows": 16777216,
+      "avg_groups": 65537,
+      "avg_type": "BIGINT",
+      "avg_scale": 281474976710656,
+      "distinct_x": 131071,
+      "distinct_y": 262139
+    }
+  },
+  "variants": [
+    "lowest model-cost executable original root observed in aggregate-only unpruned2M search",
+    "lowest model-cost executable shared root observed in same search",
+    "actual full-registry/default300k product fixed physical plan"
+  ],
+  "timing": "steady_clock around PreparedStatement.Execute plus blocking Collection access, ensuring new deferred-result API is fully executed/materialized; full typed bag validation and fixed-root identity observer outside/at collector. No planning or profiling timing claim.",
+  "measurement": {
+    "cohorts": 2,
+    "warmups_per_variant_per_cohort": 2,
+    "abba_blocks": 7,
+    "pairs": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ]
+    ],
+    "idle_seconds_after_planning": 60,
+    "gate": "max(10% base median,2ms,3*max(MAD,cohort gap)); no selective retry/threshold change"
+  },
+  "limits": [
+    "No timing assertions in unit tests",
+    "Tiny cases primarily diagnose semantics/plans; below-noise timings unresolved",
+    "Conditional A/B graph scope is explicit, not exhaustive full-registry optimum",
+    "No performance claim until protocol/identity frozen and thermal guarded measurement completes",
+    "All eight preflights must succeed before timing; a semantics/resource rejection stops timing",
+    "Group-key oracle uses checked unique key lookup to avoid quadratic validation at 65537 groups",
+    "No parallel/skew/memory calibration claim; unknown runtime peak remains open"
+  ],
+  "registered_utc": "2026-12-11T03:50:56.406372+00:00",
+  "hypothesis": "Larger row counts can expose operator work differences above the unchanged v1 noise rule; no expected winner is prescribed. AVG input representation/group counts and DISTINCT cardinality are explicit fixture axes; not a one-factor causal comparison or global calibration.",
+  "oracle": "Independent C++ hugeint integer sums/counts and typed full group-key bag validation; DISTINCT independent seen bits. No tolerance increase or ignored mismatches."
+}

@@ -1,0 +1,22 @@
+{"kind":"candidate","variant":0,"context":2,"cost":134374271}
+{"kind":"candidate","variant":0,"context":16,"cost":134374271}
+{"kind":"candidate","variant":1,"context":18,"cost":134839652.32519531}
+{"kind":"variant","index":0,"strategy":"original","cost":134374271}
+physical_plan_begin 0
+╭─ Hash Group By ───────────╮
+│ Groups: #0                │
+│ Aggregates: avg(#1),      │
+│             sum(#1)       │
+│ ~58,123 rows              │
+╰─────────────┬─────────────╯
+╭─ Projection ┴─────────────╮
+│ Projections: g, x         │
+│ ~16,777,216 rows          │
+╰─────────────┬─────────────╯
+╭─ Seq Scan ──┴─────────────╮
+│ Table: memory.main.inputs │
+│ Type: Sequential Scan     │
+│ ~16,777,216 rows          │
+╰───────────────────────────╯
+
+physical_plan_end

@@ -1,0 +1,78 @@
+{"kind":"candidate","variant":0,"context":2,"cost":50397188}
+{"kind":"candidate","variant":0,"context":43,"cost":50397188}
+{"kind":"candidate","variant":1,"context":44,"cost":84129958.287109375}
+{"kind":"candidate","variant":1,"context":45,"cost":75742374.287109375}
+{"kind":"candidate","variant":1,"context":46,"cost":75741862.287109375}
+{"kind":"candidate","variant":1,"context":47,"cost":67354278.287109375}
+{"kind":"variant","index":0,"strategy":"original","cost":50397188}
+physical_plan_begin 0
+╭─ Ungrouped Aggregate ───────────╮
+│ Aggregates: count(DISTINCT #0), │
+│             count(DISTINCT #1)  │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ Projection ───┴────────────────╮
+│ Projections: x, y               │
+│ ~8,388,608 rows                 │
+╰────────────────┬────────────────╯
+╭─ Seq Scan ─────┴────────────────╮
+│ Table: memory.main.inputs       │
+│ Type: Sequential Scan           │
+│ ~8,388,608 rows                 │
+╰─────────────────────────────────╯
+
+physical_plan_end
+{"kind":"variant","index":1,"strategy":"shared","cost":67354278.287109375}
+physical_plan_begin 1
+╭─ CTE ──────────────────────────────╮
+│ CTE Name: __aggregate_cte_7        │
+│ Table Index: 83                    │
+│ Execution Mode: PIPELINE_DEPENDENT │
+│ ~1 row                             │
+╰──────────────────┬─────────────────╯
+                   ├─────────────────────────────────╮
+╭─ Seq Scan ───────┴─────────────────╮  ╭─ Cross Product ─────────╮
+│ Table: memory.main.inputs          │  ╰────────────┬────────────╯
+│ Type: Sequential Scan              │               ├─────────────────────────────╮
+│ ~8,388,608 rows                    │  ╭─ Ungrouped Aggregate ───╮  ╭─ Ungrouped Aggregate ────╮
+╰────────────────────────────────────╯  │ Aggregates: count(#0)   │  │ Aggregates: count_star() │
+                                        │ ~1 row                  │  │ ~1 row                   │
+                                        ╰────────────┬────────────╯  ╰─────────────┬────────────╯
+                                        ╭─ Projection ────────────╮  ╭─ Perfect Hash Group By ──╮
+                                        │ Projections: #0         │  │ Groups: #0               │
+                                        │ ~231 rows               │  │ ~425 rows                │
+                                        ╰────────────┬────────────╯  ╰─────────────┬────────────╯
+                                        ╭─ Perfect Hash Group By ─╮  ╭─ Projection ┴────────────╮
+                                        │ Groups: #0              │  │ Projections: y           │
+                                        │ ~231 rows               │  │ ~8,388,608 rows          │
+                                        ╰────────────┬────────────╯  ╰─────────────┬────────────╯
+                                        ╭─ Projection ────────────╮  ╭─ CTE Scan ──┴────────────╮
+                                        │ Projections: x          │  │ CTE Index: 83            │
+                                        │ ~8,388,608 rows         │  │ ~8,388,608 rows          │
+                                        ╰────────────┬────────────╯  ╰──────────────────────────╯
+                                        ╭─ CTE Scan ─┴────────────╮
+                                        │ CTE Index: 83           │
+                                        │ ~8,388,608 rows         │
+                                        ╰─────────────────────────╯
+
+physical_plan_end
+{"kind":"cte_mode","variant":1,"execution_mode":1,"direct":2,"buffered":0,"materialized":0}
+{"kind":"variant","index":2,"strategy":"original","cost":50397188}
+physical_plan_begin 2
+╭─ Ungrouped Aggregate ───────────╮
+│ Aggregates: count(DISTINCT #0), │
+│             count(DISTINCT #1)  │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ Projection ───┴────────────────╮
+│ Projections: x, y               │
+│ ~8,388,608 rows                 │
+╰────────────────┬────────────────╯
+╭─ Seq Scan ─────┴────────────────╮
+│ Table: memory.main.inputs       │
+│ Type: Sequential Scan           │
+│ ~8,388,608 rows                 │
+╰─────────────────────────────────╯
+
+physical_plan_end
+{"kind":"complete","executions":6,"collector_calls":6,"rows":1,"verified":true}

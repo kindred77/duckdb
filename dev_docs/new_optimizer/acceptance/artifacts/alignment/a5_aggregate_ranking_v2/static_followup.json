@@ -1,0 +1,22 @@
+{
+  "status": "static inspection only; no runtime/model defect or OOM claim",
+  "sources": {
+    "src/optimizer/cbo/physical_candidate.cpp": "ddc89b028f6abbda76663fe83570a1b7e0a04446113f2aa732a83c8911adbb4a",
+    "src/optimizer/cbo/cost_model.cpp": "7c64c4a393479a69762c5e6412990903816a91417d8300086569a51836bb2484",
+    "src/execution/operator/aggregate/physical_ungrouped_aggregate.cpp": "c678ba5790dbcb0298458a96697d3738427b836ea7cc3df04353a33b7f7b4ba1",
+    "src/execution/operator/aggregate/distinct_aggregate_data.cpp": "385854f642bca9a21d1cf9652a3a4a629c9749271069861431fc4590bab56395",
+    "src/common/types/column/column_data_collection.cpp": "1068a903dba5a2e747a81b79482277528f94931ee80e2144b50d745d6eed0619"
+  },
+  "observations": [
+    "PrepareAggregateCost initializes extra_cpu_work from all prepared expression-node count times input rows; this does not distinguish native AVG update/finalize operation count",
+    "PrepareAggregateCost invokes PrepareHashAggregateMemory only for HASH_AGGREGATE, not UNGROUPED_AGGREGATE",
+    "PhysicalUngroupedAggregate::SinkDistinct iterates actual distinct radix tables and skips shared-table aliases before RadixPartitionedHashTable::Sink",
+    "Existing grouped hash-memory preparation already describes distinct layouts, reservations and spill using native services; reusing its main grouped hash layout for ungrouped would not be exact",
+    "ColumnDataCollection::GetValue constructs a full ColumnDataRowCollection on each call; final measurement oracle builds GetRows once outside timed interval"
+  ],
+  "next_proof": [
+    "Capture actual UNGROUPED original candidate CostInput/CostEstimate and actual prepared distinct table shapes without planning/executing during costing",
+    "Test native-positive known/unknown rows, distinct argument sharing, filters, empty input, budget/strict memory and bounded cancellation before changing resource description",
+    "Use completed frozen main/holdout rankings to distinguish observed misranking from merely missing detail; do not force tiny original plan assertions"
+  ]
+}

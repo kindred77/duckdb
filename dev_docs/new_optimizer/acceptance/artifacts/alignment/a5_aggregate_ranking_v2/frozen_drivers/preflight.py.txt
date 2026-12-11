@@ -1,0 +1,19 @@
+import subprocess,json,os
+from pathlib import Path
+os.sched_setaffinity(0,sorted(os.sched_getaffinity(0))[:2])
+r=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2')
+out=r/'preflight';out.mkdir()
+results={}
+for family in ['avg','distinct']:
+ for size in ['main_narrow','holdout_narrow','main_wide','holdout_wide']:
+  p=out/(family+'_'+size);p.mkdir()
+  rc=subprocess.run(['python3',str(r/'guarded_probe.py'),str(p),family,size,'preflight','none']).returncode
+  results[family+'_'+size]=rc
+  (out/'results.json').write_text(json.dumps(results,indent=2)+'\n')
+  if rc:raise SystemExit(rc)
+for negative in ['root','values']:
+ p=out/('negative_'+negative);p.mkdir()
+ rc=subprocess.run(['python3',str(r/'guarded_probe.py'),str(p),'avg','main_narrow','preflight',negative]).returncode
+ assert rc!=0,'negative control incorrectly passed'
+ results['negative_'+negative]={'expected_failure':True,'returncode':rc}
+(out/'complete.json').write_text(json.dumps(results,indent=2)+'\n')

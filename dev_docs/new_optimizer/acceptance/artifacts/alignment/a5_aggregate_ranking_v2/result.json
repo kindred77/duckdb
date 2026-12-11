@@ -1,0 +1,35 @@
+{
+  "baseline": "c0c6e250d61ab6c47a8f7ef59fedab3bd01e9310",
+  "scope": "Eight larger fixed-plan aggregate fixtures; no production change or full acceptance claim",
+  "cases": 8,
+  "fixed_executions": 1040,
+  "timed_samples": 896,
+  "preflight_fixed_executions": 48,
+  "resolved_original_shared_rankings": {
+    "distinct_main_narrow": "shared",
+    "distinct_holdout_narrow": "shared"
+  },
+  "observed_model_misranks": [
+    "distinct_main_narrow",
+    "distinct_holdout_narrow"
+  ],
+  "source_manifest_current_exact": true,
+  "source_count": 20527,
+  "library_current_exact": true,
+  "original_work_preserved": true,
+  "archive_verifier": "PASS all hashes/frozen mapping/ABBA/counts/controls/16 pair rankings",
+  "format": "Archive verifier black; probe final and initial clang-format; raw historical drivers preserved byte-exact as .py.txt",
+  "not_run": [
+    "full CBO",
+    "default/config suites",
+    "resource acceptance",
+    "parallel acceptance"
+  ],
+  "open": [
+    "two original aggregate plan gates",
+    "complete Task8",
+    "Task9",
+    "Task10",
+    "A5/A6 completion"
+  ]
+}

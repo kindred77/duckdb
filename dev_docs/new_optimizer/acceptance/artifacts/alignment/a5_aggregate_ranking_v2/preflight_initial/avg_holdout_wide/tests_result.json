@@ -1,0 +1,13 @@
+{
+  "command": [
+    "/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v2/probe",
+    "avg",
+    "holdout_wide",
+    "preflight",
+    "none"
+  ],
+  "before_cpu_c": 36.0,
+  "thermal_abort": false,
+  "returncode": -15,
+  "after_cpu_c": 56.0
+}
