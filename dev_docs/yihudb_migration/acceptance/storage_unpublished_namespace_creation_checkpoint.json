@@ -286,5 +286,42 @@
     "No Linux, sanitizer, full storage, CBO or scale rerun.",
     "Combined pressure, cancellation/shutdown and long history remain open.",
     "Independent merge lease and disk decisions remain pending."
-  ]
+  ],
+  "remote_integration": {
+    "remote": "b7c0ac23c5a",
+    "merge": "cb2a10660c38ba518e530e4146f3fd0ea4f55892",
+    "storage_source_equals": "060b341c02d",
+    "scope": "6 CBO/partition source or test paths; no storage or AGENTS intersection",
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 89.43141199997626
+    },
+    "sql": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*"
+      ],
+      "exit_code": 0
+    },
+    "summary": "11 passed, 0 skipped in 2s",
+    "log_sha256": "bec0a626729f46c2517ea80473be1cc98b6793056cca30d5f9f3d1f045dd3106",
+    "frozen_count": 121,
+    "frozen_unchanged": true,
+    "frozen_manifest_sha256": "d66acf011780ce56cbf872aa841aba8ae56adbec01f00b9780617b7474ee80b8",
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "8507c8f5512b9cc2c2a003b5928bfa94a1c4454b3cd694e3febcc8876b5c15a3",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "1e3cb765dca9e9179d3a40a4352af4147001fc994c21acbd9a3a370056b36ba0",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "84ed801decca7fa0889712fb6fd113a7764a5844097365c7d6fec294fd086dfd",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "9df95eb1db891d984625b72634c58376a2ae232dfaf0c015f491a55c0352805d",
+      "build/yihudb-migration-release/src/duckdb.dll": "fc8423915190af98d0f39d71b03337a3b6ff26316b646f5bb1d1f44333c3a088",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "54c68747b2daaf88128029b8ed6f4432e6a4eb2c5a510a7b34958e871a2cf9b6"
+    },
+    "limits": "Earlier API/process proofs retain original source/runtime epoch; no unaffected API/process, full storage or CBO rerun."
+  }
 }
