@@ -1,0 +1,213 @@
+{
+  "date": "2026-12-11",
+  "base_commit": "d254a05c6f799eecb6bf9b660ddad6b6b18faae9",
+  "status": "Production Base creation registration and atomic publication/discard implemented; orphan collection and full P0/P1 remain active",
+  "catalog_format": 24,
+  "base_file_format_changed": false,
+  "record": {
+    "namespace": "Original Rocks catalog, I/object",
+    "version": 1,
+    "encoded_bytes": 120,
+    "fields": "catalog/table/object/schema/tablet/creator transaction, L0/L1, explicit discard flag, original 64-byte header"
+  },
+  "reused": [
+    "Four existing production writers use one creation callback; standalone unregistered writers remain unknown",
+    "Original NativeResources write admission, synchronous WAL and transaction receipt domain",
+    "Original PreparedWriteBatch publishes/removes creation ownership or explicitly discards unused output with business changes",
+    "Existing FilePin map and PreparedBaseFile owner retain producer lifetime; no new resource pool or transaction authority"
+  ],
+  "costs": {
+    "per_physical_base": "One extra header FileSync and one synchronous Native metadata write before payload",
+    "per_created_file_metadata_charge": 2048,
+    "ordinary_transaction_budget": "Unchanged 16 MiB",
+    "ordinary_native_write_headroom": "Unchanged 128 MiB",
+    "small_pending_commits": "Do not create Base or add the file registration IO"
+  },
+  "validated": [
+    "Initial real RED: production private Base lacked producer pin",
+    "Second real RED: AbortStatement bookkeeping admission rejection incorrectly allowed FinishStatement afterward; now follows original invalid transaction failure contract",
+    "Pending flush publication removes registration with F/manifest/receipt; ordinary 128 MiB direct source then DROP explicitly discards registration",
+    "Rollback retains durable uncommitted ownership while best-effort removing file; no fabricated abort receipt",
+    "Abort maintenance and ordinary continuation preserves bounded ownership bookkeeping and commits explicit discard; host denial fences further use",
+    "Registration WAL before append / after successful durable sync yields original UNKNOWN fence, reopens with creator REJECTED and original pending/PK/value intact; record absence/presence matches actual durability",
+    "Existing file sync checkpoints remain final complete-file sync, separate from the new 64-byte header sync",
+    "Old workspace failure cases retain zero registration; prepared cancellation and late output/publication failures authenticate exactly one registration and no business receipt or new F",
+    "Producer pin remains while committed producer owner survives, then releases after its real owner reset"
+  ],
+  "builds": {
+    "base_creation_ownership_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 97.82925299997441
+    },
+    "base_creation_ownership_build_20261211g": {
+      "exit_code": 0,
+      "elapsed_seconds": 19.55367789999582
+    },
+    "base_creation_ownership_fixture_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 35.67921259999275
+    }
+  },
+  "runs": {
+    "base_creation_ownership_red_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_creation_ownership]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s",
+      "log_sha256": "730b69a045370c02a51bff63b39393188744630a7a4716e09f8d162d1e547a1b"
+    },
+    "base_creation_abort_budget_red_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_creation_ownership]",
+          "[rocks_maintenance_page_stream]"
+        ],
+        "exit_code": 1
+      },
+      "summary": "❌ ran tests: 2 passed, 1 failed, 0 skipped in 1s",
+      "log_sha256": "caad81f83b7bd06f96e35351593d4f4a52c313ed295e43a984380aeef64b80db"
+    },
+    "base_creation_ownership_final_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_wal_fault]",
+          "[rocks_base_background_unknown]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_close]",
+          "[rocks_base_background_io_shutdown]",
+          "[rocks_base_creation_ownership]",
+          "[rocks_reclamation]",
+          "[rocks_maintenance_abort]",
+          "[rocks_maintenance_output_budget]",
+          "[rocks_compaction]",
+          "[rocks_pending_insert_routing]",
+          "[rocks_base_relocation_fold]",
+          "[rocks_base_flush_groups]",
+          "[rocks_rewrite_file_packing]",
+          "[rocks_catalog_format]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_base_relocation_guards]",
+          "[rocks_multi_rg_compaction_guards]",
+          "[rocks_compaction_selection_guards]",
+          "test/sql/rocksdb/base_node_policy.test",
+          "test/sql/rocksdb/base_policy.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 39 passed, 0 skipped in 31s",
+      "log_sha256": "99631c8f1da93151aea5a99887ed9a4b3c62e0265a9cb98c8c20ae24942ae91e"
+    },
+    "base_creation_ownership_full_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:*",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 1
+      },
+      "summary": "❌ ran tests: 364 passed, 2 failed, 0 skipped in 128s",
+      "log_sha256": "ea420113511fde445867c984bcdf4e0404960f51084c296c3722145c11afa0b9"
+    },
+    "base_creation_ownership_fixture_closure_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_maintenance_output_guards]",
+          "cpp:yihudb_rocks_tests:Storage pending inserts flush to pinned Base preserving same-commit later Delta updates",
+          "[rocks_base_creation_ownership]",
+          "[rocks_base_creation_wal]",
+          "[rocks_maintenance_abort]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_catalog_format]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 8 passed, 0 skipped in 3s",
+      "log_sha256": "6c4e635f359da40cb71b5702c87f756fff3f8378fd3b95597796848039ee6e46"
+    }
+  },
+  "process_matrix": {
+    "status": "PASS",
+    "cases": 18,
+    "elapsed_seconds": 12.076964400010183,
+    "result_sha256": "ba2c847d5244b5d820229b4db68930db39433520af20a0d895d4a69bd4318d88",
+    "inputs_sha256": {
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "8f1623a47e037da25103c2dda10f0a04950e778a4d5ca707e1d3ba0ffd62ed8c",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "94f899841dc358a9019c4c6c142fbc8b0fa91417e94c387e03643d37301b8b66",
+      "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "ed697dfee75fbfd3d8e7838b814fb43533a86d78263691564cb1318a80aafe6c",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "23b4268e7834d65dd93cd5a91fa09d055a4622e8600ce827d4cd724d591e3736",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+      "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "f780ade9f5c2612bc58528f54c6dcee351c4c47b6c95c666ecafc41bf20f197d",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\core_functions\\core_functions.duckdb_extension": "176c7c430716f38359f8d54a42d48820fb1b2f509a1947a5cb53934fafd9bc83"
+    }
+  },
+  "full_epoch_audit": {
+    "inputs": 115,
+    "manifest_sha256": "edb07ac2e11320cf5731e07ffaaa585436b06883643e0b16bd95dc5294a11e2c",
+    "only_changed_after_full": {
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "1f3b5cdc110be5ed16875c90529381de0a3695e791b32ff60bbd17e66fcc6a95",
+      "test/rocksdb/test_delta_transaction.cpp": "c3dc1949d3100b09c8d8e9ff4b7c44ef7d7a7f00b75a907733da404f5c2dac9e"
+    },
+    "exact_full_test_source_reconstructed_by_restoring_two_failed_fixtures_from_HEAD": true,
+    "other_frozen_inputs_unchanged": 113,
+    "full_repeated": false
+  },
+  "current_changed_cpp_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "138e47487739532a6377d37e31a50d48cc0970fa58f066ce7f714f2989541445",
+    "extension/rocksdb/io/base_file.cpp": "7210ad8e29f1410e990a179833c7541425e60a703a866b711b7ed78c6fa9c4f0",
+    "extension/rocksdb/storage/prepared_batch.hpp": "97c311630bd9bd3423b9d4d186b477fa748344e2ce674e0c378135d64fa12de4",
+    "extension/rocksdb/storage/storage_data.cpp": "5c2992394a9afbed97fc52de5dcd95b6c5d48b130175596679ae6f97d595c1d0",
+    "extension/rocksdb/storage/storage_domain.cpp": "e21e700f0f934af7a7486824e420f66e16c7005544277f5395b1c02a0754d784",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "f73e8a0f6623e1693f52ac799a92f0bd669692c3e5924bae106c33cd1d21367b",
+    "test/rocksdb/test_delta_transaction.cpp": "c3dc1949d3100b09c8d8e9ff4b7c44ef7d7a7f00b75a907733da404f5c2dac9e",
+    "test/rocksdb/test_domain_metadata.cpp": "c1d88c58f9b67531c4fea28e3d9516d938a9c54aa5419ec8a5e7d81aa5e58711",
+    "test/rocksdb/test_wal_faults.cpp": "2d0ac4514431e830ee6d0272847afee456063f20f6f0ec6338a2ae26508a5317"
+  },
+  "format": "All 9 changed C++ ranges checked at formatting fixed point; git diff --check",
+  "remaining": [
+    "No production ReclaimFiles consumer for I records yet; no claim that orphan collection is complete",
+    "Registration admission refusal before Native submission and retained private-view/multiple-output cases need explicit registration/GC combined controls",
+    "New registration internal process-kill windows, partial output identity validation and cleanup replay still pending",
+    "Merge lease scope and disk watermark scope remain separate pending decisions",
+    "Windows only; no power-loss, scale, Linux or sanitizer acceptance"
+  ]
+}

@@ -376,6 +376,48 @@ inline KeyRange PendingBaseRange(CatalogId catalog, TableId table, TabletId tabl
 	UInt(upper, object + 1);
 	return {std::move(lower), std::move(upper)};
 }
+struct UnpublishedBase {
+	BaseFileRef reference;
+	TabletId tablet;
+	uint64_t transaction;
+	BaseFileLevel level;
+	bool discarded = false;
+	string header;
+};
+inline string UnpublishedBaseKey(CatalogId catalog, ObjectId object) {
+	return TaggedKey(KeyDomain::CATALOG, catalog, 'I', object);
+}
+inline string EncodeUnpublishedBase(const UnpublishedBase &entry) {
+	EncodeBaseFileRef(entry.reference);
+	Require(entry.tablet > 0 && entry.tablet != UINT64_MAX && entry.transaction > 0 &&
+	            entry.transaction != UINT64_MAX && entry.header.size() == 64 &&
+	            (entry.level == BaseFileLevel::L0 || entry.level == BaseFileLevel::L1),
+	        "Invalid unpublished Base ownership");
+	string bytes("YHUP\0\1", 6);
+	for (auto id : {entry.reference.catalog_id, entry.reference.table_id, entry.reference.object_id,
+	                entry.reference.schema_version, entry.tablet, entry.transaction}) {
+		UInt(bytes, id);
+	}
+	UInt(bytes, uint8_t(entry.level), 1);
+	UInt(bytes, entry.discarded ? 1 : 0, 1);
+	bytes.append(entry.header);
+	return bytes;
+}
+inline UnpublishedBase DecodeUnpublishedBase(std::string_view bytes) {
+	Reader reader(bytes);
+	reader.ReadHeader("YHUP", 1);
+	BaseFileRef reference {reader.Get(8), reader.Get(8), reader.Get(8), reader.Get(8)};
+	reference.file_size = 112;
+	reference.relative_locator = BaseObjectLocator(reference.object_id);
+	const auto tablet = reader.Get(8), transaction = reader.Get(8);
+	const auto level = reader.Get(1), discarded = reader.Get(1);
+	Require(level <= 1 && discarded <= 1, "Invalid unpublished Base disposition");
+	UnpublishedBase result {std::move(reference), tablet,         transaction,
+	                        BaseFileLevel(level), discarded != 0, string(reader.Take(64))};
+	reader.End();
+	EncodeUnpublishedBase(result);
+	return result;
+}
 struct FilePin {};
 struct BaseEntry {
 	BaseFileRef reference {};
@@ -594,7 +636,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\27", 6);
+		string identity("YHC1\0\30", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -662,7 +704,7 @@ struct DomainCore {
 		}
 		const auto descriptor = DecodeSnapshot(GetRequired({}, Key(KeyDomain::CATALOG, catalog)));
 		Require(descriptor.catalog_id == catalog, "Storage catalog identity mismatch");
-		DecodePendingBytes(GetRequired({}, PendingBytesKey(catalog)));
+		pending_account.emplace(native_resources, DecodePendingBytes(GetRequired({}, PendingBytesKey(catalog))));
 		transaction_high = Counter('T');
 		object_high = Counter('O');
 		opened_transaction_high = transaction_high;
@@ -831,6 +873,7 @@ struct DomainCore {
 	std::shared_ptr<rocksdb::Env> env;
 	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
 	std::unique_ptr<rocksdb::DB> db;
+	std::optional<migration::NativeResources::PendingAccount> pending_account;
 	mutable std::mutex gate;
 	std::condition_variable pending_changed;
 	Reservation pending_pressure_memory;
@@ -1131,6 +1174,7 @@ inline TabletMetadata ReadTabletHead(const SnapshotCore &snapshot, const Metadat
 }
 
 struct TransactionCore {
+	static constexpr idx_t BASE_CREATION_METADATA_BYTES = 2048;
 	explicit TransactionCore(shared_ptr<DomainCore> domain)
 	    : snapshot(make_shared_ptr<SnapshotCore>(std::move(domain))) {
 	}
@@ -1173,6 +1217,38 @@ struct TransactionCore {
 	idx_t PrivateBaseLimit() const {
 		return compaction_options ? compaction_options->max_output_bytes
 		                          : snapshot->domain->options.max_private_base_bytes;
+	}
+	void TrackBaseCreation(BaseFileOptions &options, TabletId tablet, BaseFileLevel level) {
+		Charge(BASE_CREATION_METADATA_BYTES);
+		options.register_creation = [&transaction = *this, tablet, level](const BaseFileRef &reference,
+		                                                                  std::string_view header) {
+			auto domain = transaction.snapshot->domain;
+			Require(reference.catalog_id == domain->catalog, "Base creation catalog mismatch");
+			UnpublishedBase record {reference, tablet, transaction.Id(), level, false, string(header)};
+			const auto bytes = EncodeUnpublishedBase(record);
+			Require(transaction.unpublished_bases.emplace(reference.object_id, record).second,
+			        "Duplicate Base creation object");
+			struct Owner {
+				shared_ptr<DomainCore> domain;
+				shared_ptr<FilePin> pin;
+			};
+			auto owner = std::make_shared<Owner>(Owner {domain, make_shared_ptr<FilePin>()});
+			std::lock_guard<std::mutex> guard(domain->gate);
+			Require(!domain->recovery, "Storage domain requires recovery");
+			Require(!domain->Get({}, UnpublishedBaseKey(domain->catalog, reference.object_id)) &&
+			            !domain->Get({}, TaggedKey(KeyDomain::CATALOG, domain->catalog, 'F', reference.object_id)),
+			        "Base creation already has durable ownership");
+			{
+				std::lock_guard<std::mutex> pin_guard(domain->pins_gate);
+				auto &pin = domain->pins[reference.object_id];
+				Require(pin.expired(), "New Base object already has an active pin");
+				pin = owner->pin;
+			}
+			rocksdb::WriteBatch registration;
+			Check(registration.Put(UnpublishedBaseKey(domain->catalog, reference.object_id), bytes));
+			Check(domain->Write(registration));
+			return std::static_pointer_cast<const void>(owner);
+		};
 	}
 	void CheckBaseDiskSpace(idx_t output_bytes, idx_t batch_bytes) const {
 		if (!compaction_options) {
@@ -1270,6 +1346,7 @@ struct TransactionCore {
 	shared_ptr<Reservation> reservation;
 	MetadataChanges pending;
 	MetadataChanges finished;
+	std::map<ObjectId, UnpublishedBase> unpublished_bases;
 	uint64_t id = 0;
 	uint32_t next_statement = 0;
 	uint32_t statement_ordinal = 0;

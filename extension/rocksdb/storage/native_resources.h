@@ -61,6 +61,23 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
 	std::uint64_t pending_node_soft_bytes() const {
 		return options_.pending_node_soft_bytes;
 	}
+	std::uint64_t pending_node_hard_bytes() const {
+		return options_.pending_node_hard_bytes;
+	}
+	std::uint64_t pending_node_bytes() const;
+	bool PendingNodeStalled() const;
+	class PendingAccount {
+	public:
+		PendingAccount(std::shared_ptr<NativeResources> owner, std::uint64_t bytes);
+		~PendingAccount();
+		PendingAccount(const PendingAccount &) = delete;
+		bool TryAdmit(std::uint64_t bytes);
+		void Set(std::uint64_t bytes);
+
+	private:
+		std::shared_ptr<NativeResources> owner_;
+		std::uint64_t bytes_;
+	};
 	Result<void> SetEnvironmentBeforeOpen(std::shared_ptr<rocksdb::Env> environment);
     // First use freezes the environment for the whole native owner lifetime.
     rocksdb::Env* environment();
@@ -148,12 +165,15 @@ private:
     std::shared_ptr<rocksdb::WriteBufferManager> wbm_;
     std::shared_ptr<rocksdb::RateLimiter> io_;
     NativeResourceOptions options_;
-    std::shared_ptr<storage_common::WorkspaceMemoryAdmission> host_admission_;
-    std::shared_ptr<storage_common::WorkspaceMemoryAdmission> write_admission_;
-    std::mutex write_mutex_;
-    std::atomic<std::uint64_t> write_gate_refusals_{0}, write_buffer_refusals_{0};
-    std::mutex merge_mutex_;
-    std::condition_variable merge_available_;
-    std::atomic<std::uint32_t> merges_{0}, iterators_{0};
+	std::shared_ptr<storage_common::WorkspaceMemoryAdmission> host_admission_;
+	std::shared_ptr<storage_common::WorkspaceMemoryAdmission> write_admission_;
+	std::mutex write_mutex_;
+	mutable std::mutex pending_mutex_;
+	std::uint64_t pending_bytes_ = 0;
+	bool pending_stalled_ = false;
+	std::atomic<std::uint64_t> write_gate_refusals_ {0}, write_buffer_refusals_ {0};
+	std::mutex merge_mutex_;
+	std::condition_variable merge_available_;
+	std::atomic<std::uint32_t> merges_ {0}, iterators_ {0};
 };
-}  // namespace duckdb::rocks_storage::migration
+} // namespace duckdb::rocks_storage::migration

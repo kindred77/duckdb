@@ -1,6 +1,7 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/disk_space.hpp"
 
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/time_point.hpp"
@@ -112,6 +113,13 @@ bool PathMatched(const string &path, const string &sub_path) {
 	return path.rfind(sub_path, 0) == 0;
 }
 
+struct NativeDiskSpace {
+	idx_t unit_bytes;
+	idx_t capacity_units;
+	idx_t available_units;
+	idx_t free_units;
+};
+
 #ifndef _WIN32
 
 string FileSystem::GetEnvVariable(const string &name) {
@@ -153,22 +161,13 @@ optional_idx FileSystem::GetAvailableMemory() {
 	return max_memory;
 }
 
-optional_idx FileSystem::GetAvailableDiskSpace(const string &path) {
+static optional<NativeDiskSpace> GetNativeDiskSpace(const string &path) {
 	struct statvfs vfs;
-
-	auto ret = statvfs(path.c_str(), &vfs);
-	if (ret == -1) {
-		return optional_idx();
+	if (statvfs(path.c_str(), &vfs) == -1) {
+		return nullopt;
 	}
-	auto block_size = vfs.f_frsize;
-	// These are the blocks available for creating new files or extending existing ones
-	auto available_blocks = vfs.f_bfree;
-	idx_t available_disk_space = DConstants::INVALID_INDEX;
-	if (!TryMultiplyOperator::Operation(static_cast<idx_t>(block_size), static_cast<idx_t>(available_blocks),
-	                                    available_disk_space)) {
-		return optional_idx();
-	}
-	return available_disk_space;
+	return NativeDiskSpace {static_cast<idx_t>(vfs.f_frsize), static_cast<idx_t>(vfs.f_blocks),
+	                        static_cast<idx_t>(vfs.f_bavail), static_cast<idx_t>(vfs.f_bfree)};
 }
 
 string FileSystem::GetWorkingDirectory() {
@@ -262,16 +261,14 @@ optional_idx FileSystem::GetAvailableMemory() {
 	return optional_idx();
 }
 
-optional_idx FileSystem::GetAvailableDiskSpace(const string &path) {
+static optional<NativeDiskSpace> GetNativeDiskSpace(const string &path) {
 	ULARGE_INTEGER available_bytes, total_bytes, free_bytes;
-
-	auto unicode_path = WindowsUtil::UTF8ToUnicode(path.c_str());
+	const auto unicode_path = WindowsUtil::UTF8ToUnicode(path.c_str());
 	if (!GetDiskFreeSpaceExW(unicode_path.c_str(), &available_bytes, &total_bytes, &free_bytes)) {
-		return optional_idx();
+		return nullopt;
 	}
-	(void)total_bytes;
-	(void)free_bytes;
-	return NumericCast<idx_t>(available_bytes.QuadPart);
+	return NativeDiskSpace {1, NumericCast<idx_t>(total_bytes.QuadPart), NumericCast<idx_t>(available_bytes.QuadPart),
+	                        NumericCast<idx_t>(free_bytes.QuadPart)};
 }
 
 string FileSystem::GetWorkingDirectory() {
@@ -288,6 +285,37 @@ string FileSystem::GetWorkingDirectory() {
 }
 
 #endif
+
+optional<DiskSpaceInfo> GetLocalDiskSpace(const string &path) {
+	const auto native = GetNativeDiskSpace(path);
+	if (!native) {
+		return nullopt;
+	}
+	DiskSpaceInfo result {};
+	if (!TryMultiplyOperator::Operation(native->unit_bytes, native->capacity_units, result.capacity_bytes) ||
+	    !TryMultiplyOperator::Operation(native->unit_bytes, native->available_units, result.available_bytes) ||
+	    !TryMultiplyOperator::Operation(native->unit_bytes, native->free_units, result.free_bytes)) {
+		return nullopt;
+	}
+	return result;
+}
+
+optional_idx FileSystem::GetAvailableDiskSpace(const string &path) {
+	const auto native = GetNativeDiskSpace(path);
+	if (!native) {
+		return optional_idx();
+	}
+#ifdef _WIN32
+	const auto units = native->available_units;
+#else
+	const auto units = native->free_units;
+#endif
+	idx_t result;
+	if (!TryMultiplyOperator::Operation(native->unit_bytes, units, result)) {
+		return optional_idx();
+	}
+	return result;
+}
 
 optional_idx FileSystem::GetFileDescriptorLimit() {
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)

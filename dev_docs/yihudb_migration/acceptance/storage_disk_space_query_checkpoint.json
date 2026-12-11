@@ -1,0 +1,183 @@
+{
+  "date": "2026-12-11",
+  "status": "Windows local disk-space query foundation verified; disk watermarks not enabled; full T7/P0/P1 active",
+  "base_commit": "63f7c84d5caa72eaf5eed78d427936f41f40cde5",
+  "scope": "Extends existing raw OS disk query in base_file_system.cpp. Full-info and legacy byte-only getters share that raw query; legacy converts only its original field, so unrelated new-capacity conversion failure cannot invalidate an otherwise valid legacy result. No disk watermark/admission/lease/scheduler/resource policy change",
+  "api": "GetLocalDiskSpace(path) -> optional<DiskSpaceInfo> {capacity_bytes, available_bytes, free_bytes}",
+  "semantics": [
+    "One GetDiskFreeSpaceExW call on Windows or one statvfs call on POSIX; no per-file scan or fabricated total",
+    "Windows capacity and availability retain caller/quota semantics from the OS; free bytes are filesystem free, not necessarily caller-allocatable",
+    "POSIX capacity=f_blocks*f_frsize, available=f_bavail*f_frsize, free=f_bfree*f_frsize; checked multiplication returns unknown on unaddressable information",
+    "OS query failure returns nullopt; old helper converts to original invalid optional_idx. No assumed zero/unlimited capacity",
+    "Independent common header adds no FileSystem main-header dependency fanout; no new implementation file or CMake registration, no dynamic registry/cache/budget",
+    "Existing legacy POSIX field remains f_bfree; changing it to f_bavail is outside this slice"
+  ],
+  "authoritative_api_source": {
+    "title": "Microsoft GetDiskFreeSpaceExW",
+    "url": "https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw",
+    "verified": "Capacity and caller availability can be quota limited; all-free field differs; preserve full 64-bit quantities",
+    "posix_verification": "Existing source and POSIX struct contract audited; online Open Group pages unavailable to the tool, no claim of runtime POSIX evidence"
+  },
+  "red": {
+    "run": "disk_space_info_red_20261211a",
+    "result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "[rocks_disk_space_info]"
+      ],
+      "exit_code": 1
+    },
+    "failure": "Actual Catch REQUIRE(info) failed for existing UTF8 local directory with the temporary missing-info stub",
+    "driver_presentation_issue": "Wrapper printed exit code and saved raw log/JSON, then GBK console encoding raised UnicodeEncodeError while echoing a source excerpt. Raw Catch failure was inspected independently; no repeat needed",
+    "stub_removed": true
+  },
+  "builds": {
+    "disk_space_info_red_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 74.03447720012628
+    },
+    "disk_space_info_green_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 75.86113930004649
+    },
+    "disk_space_info_final_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 70.01307359989733
+    }
+  },
+  "runs": {
+    "disk_space_info_green_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_disk_space_info]"
+        ],
+        "exit_code": 0
+      },
+      "passed": 1,
+      "skipped": 0,
+      "elapsed_seconds": 0,
+      "log_sha256": "f379f55d94f4e9851bf767b83bb5bf2538cc55579cae9d4f943915ea9188b357"
+    },
+    "disk_space_info_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_disk_space_info]",
+          "[rocks_maintenance_output_budget]",
+          "[rocks_maintenance_output_guards]",
+          "[rocks_pending_pressure_sql_interrupt]",
+          "[rocks_pending_node_unknown_flush]",
+          "test/sql/storage/temp_directory/max_swap_space_inmemory.test",
+          "test/sql/storage/temp_directory/max_swap_space_explicit.test",
+          "test/sql/storage/temp_directory/initialization_retry.test",
+          "test/sql/storage/temp_directory/test_runner_temp_directory.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 11,
+      "skipped": 0,
+      "elapsed_seconds": 4,
+      "log_sha256": "155f00daf4b4bffa33dafde3ccfc685a2f589413a1d5624a4d24a66f31119592"
+    },
+    "disk_space_info_final_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_disk_space_info]",
+          "[rocks_maintenance_output_budget]",
+          "[rocks_maintenance_output_guards]",
+          "[rocks_pending_pressure_sql_interrupt]",
+          "[rocks_pending_node_unknown_flush]",
+          "test/sql/storage/temp_directory/max_swap_space_inmemory.test",
+          "test/sql/storage/temp_directory/max_swap_space_explicit.test",
+          "test/sql/storage/temp_directory/initialization_retry.test",
+          "test/sql/storage/temp_directory/test_runner_temp_directory.test",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 11,
+      "skipped": 0,
+      "elapsed_seconds": 4,
+      "log_sha256": "155f00daf4b4bffa33dafde3ccfc685a2f589413a1d5624a4d24a66f31119592",
+      "scope": "Final implementation after preserving legacy conversion independence; distinct epoch from preliminary 1/11 checks, no sums"
+    }
+  },
+  "frozen_inputs_sha256": {
+    "src/common/base_file_system.cpp": "2cd9d110435788683a985c9a1c866c18c3460e06d849563d505e4dcb662b604e",
+    "src/include/duckdb/common/disk_space.hpp": "446ee3b23f8fe5a7028c362e286ffabe5b4018fba6fe655ea9c8969f63cf78ea",
+    "test/rocksdb/test_native_resources.cpp": "0ecd75518deac35bbc47996378102296a4ff6112354a0f0608c2e41a0a40e299",
+    "build/yihudb-migration-release/duckdb.exe": "8f1623a47e037da25103c2dda10f0a04950e778a4d5ca707e1d3ba0ffd62ed8c",
+    "build/yihudb-migration-release/src/duckdb.dll": "23b4268e7834d65dd93cd5a91fa09d055a4622e8600ce827d4cd724d591e3736",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "c2344ac09c84d071e72486e714071fe24ead89ba5736e0a7416054789110e09a",
+    "build/yihudb-migration-release/extension/test/test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "e86cc6bcc08668aa9b0a40742c238c5d15e60f5680547c1fb6fc1a2fb811b1b8",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "e0c0a639fe8d730f6898392616e8ae9454ae7e7acb2fd18b74f18b940069e3ec"
+  },
+  "inputs_unchanged_after_all_checks": true,
+  "checks": [
+    "Existing UTF8 and space-containing directory and child query return capacity >0 and available <= capacity/free",
+    "Parent and child report same capacity, legacy helper returns valid space",
+    "Missing and empty paths return unknown; old helper retains invalid optional for missing directory",
+    "Legacy temporary-file-manager defaults, explicit max swap, failed initialization/retry and runner directory isolation pass",
+    "Original maintenance output/absolute free-space guards, SQL cancellation, node UNKNOWN, transactions and DML pass",
+    "Actual MSVC flags include /utf-8; changed-range and new-header format dry-run -Werror pass"
+  ],
+  "pending_decision": {
+    "question": "Volume-scoped shared hysteresis vs any-volume global node stop, and explicit error on unavailable capacity",
+    "recommendation": "Same actual filesystem volume shares state across all catalogs; healthy volumes may continue. Missing query is an explicit foreground error; necessary maintenance retains original absolute free-space checks",
+    "status": "Asked once via async question; no response yet. Policy integration, volume identity/registry and new configuration interface are not implemented or presumed approved"
+  },
+  "remaining": [
+    "Implement disk 20/10/25 watermark pressure after boundary confirmation, soft slowdown and combined pressure/shutdown/scale",
+    "Existing merge lease scope question remains pending separately, not reopened",
+    "Other P0/P1 maintenance expansion/new RG defaults, automatic debt scheduling, orphan GC, complete T7/T8 and consumer/facts/scale requirements"
+  ],
+  "platform": "Windows native build/runtime verified; Linux/sanitizer/replication remain paused. POSIX branch not claimed as platform acceptance",
+  "review": [
+    "Original OS query code extended rather than a Rocks-only parallel implementation",
+    "Old helper remains actively used, obsolete duplicated OS-query bodies removed, no legacy alias/shadow cache",
+    "New header contains plain values with explicit caller semantics; unknown cannot be confused with genuine zero availability",
+    "No full-domain rerun: no storage policy change or common FileSystem header expansion; targeted consumers cover actual legacy helper use",
+    "Final self-review isolated byte conversion from raw OS query: new capacity/available/free conversion validates all required fields; legacy only validates its original selected field. Avoids expanding legacy failure conditions when other fields are unaddressable. Final closure and same 11 consumers rerun; no new injection hook or full rerun"
+  ],
+  "pre_review_frozen_inputs_sha256": {
+    "src/common/base_file_system.cpp": "a9b96e2edefd90557068b54201dacead5cc477da59d5dd1ddc874f395c632c7b",
+    "src/include/duckdb/common/disk_space.hpp": "446ee3b23f8fe5a7028c362e286ffabe5b4018fba6fe655ea9c8969f63cf78ea",
+    "test/rocksdb/test_native_resources.cpp": "0ecd75518deac35bbc47996378102296a4ff6112354a0f0608c2e41a0a40e299",
+    "build/yihudb-migration-release/duckdb.exe": "0c98448cf4b0de6d6cafff496f0991bbac6bd6923b5d1a6fc1dc9924d8294655",
+    "build/yihudb-migration-release/src/duckdb.dll": "dc2ecd985fecd8c6f5fe2a9c33049d6435bc09a1b3af601606ed764dd815f6cc",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "8c1772454c56f75505701063418c70603c9d52e1bfa086b0f2bb088eb587b201",
+    "build/yihudb-migration-release/extension/test/test.duckdb_extension": "0df4c208a0b0414de666d93f2e742aa70b9fb0e661b8336e9d16185b00b44f77",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "29f78f13875fd5722b0e44b000b0c0f99b9312abbaecff9e07c8d426c08c47c9",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "ecfdb50cbb0ed56420fe0e25c8a0878df555987d752068af13c1ca7a4e83cdcc"
+  }
+}

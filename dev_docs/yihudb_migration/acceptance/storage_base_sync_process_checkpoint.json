@@ -1,0 +1,518 @@
+{
+  "date": "2026-12-11",
+  "status": "Windows process termination at Base file/directory sync boundaries verified; full T8/P0/P1 active",
+  "base_commit": "cb8bdaad8e05f1914979e578523c0584c1c18f28",
+  "production_changes": false,
+  "priority_audit": "Complete facts/SQL ANALYZE is currently T9/P2; no implementation beyond active P0/P1 scope",
+  "reused": [
+    "Existing BoundFileSystem and actual LocalFileSystem virtual FileSync/DirectorySync, not a memory filesystem or fake sync",
+    "Existing WalFault pause/release and original test bundle/run_tests",
+    "Existing one-process recovery driver, Session live kill/wait and shared checkpoint case flow",
+    "Original StorageDomain/ResolveCommit, pending/PK/Delta/bitmap/catalog and GC authority"
+  ],
+  "checkpoints": {
+    "base_before_file_sync": [
+      0,
+      0,
+      0
+    ],
+    "base_after_file_sync": [
+      1,
+      0,
+      0
+    ],
+    "base_after_base_directory_sync": [
+      1,
+      1,
+      0
+    ],
+    "base_after_catalog_directory_sync": [
+      1,
+      1,
+      1
+    ]
+  },
+  "counter_order": [
+    "successful Base FileSync",
+    "successful Base directory DirectorySync",
+    "successful catalog directory DirectorySync"
+  ],
+  "scenario": [
+    "Seed committed pending RG1 plus PK, Delta UPDATE1->100, bitmap DELETE2, pending RG2 key3->30 and baseline catalog record",
+    "Pause actual RG1 Base writer Finish boundaries, before StageBaseFlush returns and before the business publication WAL",
+    "Parent requires exact phase marker and counts, confirms writer alive, kills and waits; writer destructors do not clean up the Base",
+    "Fresh process resolves allocated creator receipt REJECTED/version0; original pending and per-RG bytes, PK coordinates 1/0 and 2/0, catalog, Delta and bitmap visibility preserved",
+    "Current BaseFiles empty for both RGs, original F cursor empty; original Reclaim returns0 and leaves unclassified private output",
+    "Driver hashes the one Base file after kill and after verification; exact identity/content unchanged, no marker-based deletion authority",
+    "Default Catch execution runs all four actual pause/release controls, checks old state while paused and then commits successfully; no default NoOp or termination of ordinary runner"
+  ],
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 18.428184300195426
+  },
+  "runs": {
+    "base_sync_process_controls_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_process_checkpoint]"
+        ],
+        "exit_code": 0
+      },
+      "passed": 1,
+      "skipped": 0,
+      "elapsed_seconds": 0,
+      "log_sha256": "0123a8cb3c0c5a3e6055e4fa1cb4f5c859ef792f97fddd8e878ea056da858841"
+    },
+    "base_sync_process_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_wal_fault]",
+          "[rocks_reclamation]",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_pending_pressure_sql_interrupt]",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 28,
+      "skipped": 0,
+      "elapsed_seconds": 7,
+      "log_sha256": "b793f7f30baf45ef65fbea374c692863520b282a03b948b114f8988f0028989d"
+    }
+  },
+  "matrix": {
+    "directory": ".superpowers/sdd/storage_s2_s3/runs/base_sync_process_matrix_20261211a",
+    "status": "PASS",
+    "elapsed_seconds": 10.986976800020784,
+    "result_sha256": "cb5d61e96c3dadd7b02becacfb98b0f46618247c40928767826adf461827703a",
+    "inputs_sha256": {
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "8f1623a47e037da25103c2dda10f0a04950e778a4d5ca707e1d3ba0ffd62ed8c",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "c2344ac09c84d071e72486e714071fe24ead89ba5736e0a7416054789110e09a",
+      "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "9aa7deedc381b2445930d0dc5ddb920e3920bd20b2e93d566cec7cbd1e204b1d",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "23b4268e7834d65dd93cd5a91fa09d055a4622e8600ce827d4cd724d591e3736",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+      "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "d93c5e343c26a7bb1e694de2eae753ff95c22d681991f33e3ccd7a3a27ebb9e5",
+      "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\core_functions\\core_functions.duckdb_extension": "176c7c430716f38359f8d54a42d48820fb1b2f509a1947a5cb53934fafd9bc83"
+    },
+    "cases": {
+      "pending": {
+        "status": "PASS",
+        "writer_pid": 402224,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": "acknowledged_commit",
+        "recovered": null,
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "pending_private_tail": {
+        "status": "PASS",
+        "writer_pid": 401112,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": "private_tail",
+        "recovered": null,
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "mixed": {
+        "status": "PASS",
+        "writer_pid": 397208,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": "acknowledged_commit",
+        "recovered": null,
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "mixed_private_tail": {
+        "status": "PASS",
+        "writer_pid": 397380,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": "private_tail",
+        "recovered": null,
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "wal_mutation_before_append": {
+        "status": "PASS",
+        "writer_pid": 401208,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "3",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "0",
+          "pending_group": "0",
+          "output_group": "1",
+          "phase": "before_append",
+          "operation": "mutation"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "0",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        },
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "wal_mutation_after_sync": {
+        "status": "PASS",
+        "writer_pid": 401644,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "3",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "0",
+          "pending_group": "0",
+          "output_group": "1",
+          "phase": "after_sync",
+          "operation": "mutation"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        },
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "wal_flush_before_append": {
+        "status": "PASS",
+        "writer_pid": 395948,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "3",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "308",
+          "pending_group": "162",
+          "output_group": "1",
+          "phase": "before_append",
+          "operation": "flush"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "wal_flush_after_sync": {
+        "status": "PASS",
+        "writer_pid": 402204,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "3",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "308",
+          "pending_group": "162",
+          "output_group": "1",
+          "phase": "after_sync",
+          "operation": "flush"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        },
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "wal_rewrite_before_append": {
+        "status": "PASS",
+        "writer_pid": 397032,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "4",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "146",
+          "pending_group": "0",
+          "output_group": "3",
+          "phase": "before_append",
+          "operation": "rewrite"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "wal_rewrite_after_sync": {
+        "status": "PASS",
+        "writer_pid": 397968,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "4",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "146",
+          "pending_group": "0",
+          "output_group": "3",
+          "phase": "after_sync",
+          "operation": "rewrite"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "wal_reclaim_before_append": {
+        "status": "PASS",
+        "writer_pid": 401832,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "4",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "146",
+          "pending_group": "0",
+          "output_group": "3",
+          "phase": "before_append",
+          "operation": "reclaim"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "1",
+          "orphan_remains": "0"
+        },
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "wal_reclaim_after_sync": {
+        "status": "PASS",
+        "writer_pid": 401188,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "4",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "146",
+          "pending_group": "0",
+          "output_group": "3",
+          "phase": "after_sync",
+          "operation": "reclaim"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "COMMITTED",
+          "pending_bytes": "146",
+          "reclaimed": "0",
+          "orphan_remains": "0"
+        },
+        "completed_sync_calls": null,
+        "base_before_verification": null
+      },
+      "base_before_file_sync": {
+        "status": "PASS",
+        "writer_pid": 393744,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "3",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "308",
+          "pending_group": "162",
+          "output_group": "1",
+          "phase": "before_file_sync",
+          "operation": "base"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "completed_sync_calls": {
+          "file_syncs": 0,
+          "base_directory_syncs": 0,
+          "catalog_directory_syncs": 0
+        },
+        "base_before_verification": {
+          "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa"
+        }
+      },
+      "base_after_file_sync": {
+        "status": "PASS",
+        "writer_pid": 400792,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "3",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "308",
+          "pending_group": "162",
+          "output_group": "1",
+          "phase": "after_file_sync",
+          "operation": "base"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "completed_sync_calls": {
+          "file_syncs": 1,
+          "base_directory_syncs": 0,
+          "catalog_directory_syncs": 0
+        },
+        "base_before_verification": {
+          "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa"
+        }
+      },
+      "base_after_base_directory_sync": {
+        "status": "PASS",
+        "writer_pid": 397296,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "3",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "308",
+          "pending_group": "162",
+          "output_group": "1",
+          "phase": "after_base_directory_sync",
+          "operation": "base"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "completed_sync_calls": {
+          "file_syncs": 1,
+          "base_directory_syncs": 1,
+          "catalog_directory_syncs": 0
+        },
+        "base_before_verification": {
+          "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa"
+        }
+      },
+      "base_after_catalog_directory_sync": {
+        "status": "PASS",
+        "writer_pid": 400068,
+        "live_before_kill": true,
+        "writer_exit_code": 1,
+        "checkpoint": {
+          "transaction_id": "3",
+          "table_id": "1",
+          "catalog_object": "2",
+          "pending_before": "308",
+          "pending_group": "162",
+          "output_group": "1",
+          "phase": "after_catalog_directory_sync",
+          "operation": "base"
+        },
+        "recovered": {
+          "status": "verified",
+          "receipt": "REJECTED",
+          "pending_bytes": "308",
+          "reclaimed": "0",
+          "orphan_remains": "1"
+        },
+        "completed_sync_calls": {
+          "file_syncs": 1,
+          "base_directory_syncs": 1,
+          "catalog_directory_syncs": 1
+        },
+        "base_before_verification": {
+          "base\\0000000000000005.yhb": "eaa713722e032a0d6f9311247c69d8a68cc0e0d81a8e814566362ef95775b3aa"
+        }
+      }
+    }
+  },
+  "frozen_inputs_sha256": {
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\duckdb.exe": "8f1623a47e037da25103c2dda10f0a04950e778a4d5ca707e1d3ba0ffd62ed8c",
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "c2344ac09c84d071e72486e714071fe24ead89ba5736e0a7416054789110e09a",
+    "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_rocksdb_process_recovery.py": "9aa7deedc381b2445930d0dc5ddb920e3920bd20b2e93d566cec7cbd1e204b1d",
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\src\\duckdb.dll": "23b4268e7834d65dd93cd5a91fa09d055a4622e8600ce827d4cd724d591e3736",
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+    "D:\\mywork\\projects\\cpp\\duckdb\\scripts\\ci\\run_tests.py": "c85287709b9ae3c543aa0e8eca2ab5fbe127e83da56db608c2242db457c17c4c",
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "d93c5e343c26a7bb1e694de2eae753ff95c22d681991f33e3ccd7a3a27ebb9e5",
+    "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\core_functions\\core_functions.duckdb_extension": "176c7c430716f38359f8d54a42d48820fb1b2f509a1947a5cb53934fafd9bc83",
+    "test/rocksdb/test_wal_faults.cpp": "04e25ffd3f1b013a9c29f894a9d3c354ef2013030627e1d59fe354f66bbe72cc",
+    "test/include/bound_file_system.hpp": "1bd2c321565b534ed99c2bfa387b31ddf3fa4ea8fb15b922483b7ef08fab359d",
+    "src/common/local_file_system.cpp": "a8788e1aba04a2e5a8923675d0c565b947eab09d0415d065ab49468ab7149267",
+    "extension/rocksdb/io/base_file.cpp": "e1d891fe769ea0eabfeffce5646b6f5ee351e019e6a119c25a21e831a8d951d8",
+    "extension/rocksdb/storage/storage_domain.cpp": "98ec1f4ba2c89e7c38fdf0806ba55f03b0446f358de470a70c2b59de66be0c1e",
+    "extension/rocksdb/io/native_environment.cpp": "c9920dcab1405c09376a2ee44602c4f1cfa171377e6cacda3fca191a559156a3"
+  },
+  "inputs_unchanged_after_all_checks": true,
+  "format": "Changed C++ range dry-run -Werror and Black check passed",
+  "review": [
+    "Shared driver checkpoint path now selects original WAL or Base case; old internal wal_query/run_wal_case wrappers removed instead of kept as aliases",
+    "Only dedicated test environment parameters enable external checkpoints; no production hook, configuration, CMake target or new executable",
+    "Base FS observer filters canonical catalog/base/*.yhb and only counts successful actual calls; atomics and original pause synchronization protect observed state",
+    "Proof and markers use the ordinary unwrapped filesystem, avoiding recursive interception; no domain API is called from the sync observer",
+    "All four states are before business publication, so even after both directory syncs the correct receipt remains REJECTED",
+    "The current lack of persistent orphan ownership explains retention; future approved ownership implementation must validate actual proof rather than blindly preserve/delete by this marker"
+  ],
+  "remaining": [
+    "Actual power loss and interruption inside OS sync/native append/sync calls are not proved. Ordinary process kill retains OS page-cache effects; no assumption that unsynced bytes vanish",
+    "GC physical delete/directory-sync boundaries and remaining pressure/long-snapshot/shutdown combinations",
+    "Pending Base ownership protocol, disk volume scope and merge lease scope decisions unchanged/unanswered; no approval inferred",
+    "Maintenance expansion/new RG defaults, other pressure/soft slowdown and full P0/P1 gates remain active"
+  ],
+  "targeted_four": {
+    "directory": "base_sync_process_four_20261211a",
+    "status": "PASS",
+    "result_sha256": "70e0ddcc5721b61f69fac709f331732ff01fa97c0d13dc54788a6956f4dded8f"
+  }
+}

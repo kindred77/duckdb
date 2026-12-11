@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-11",
+  "base_commit": "81eda05041f246ad5977652babcc8f3d861f3554",
+  "status": "Windows in-flight Base IO unregister/final-owner shutdown lifecycle checkpoint verified; P0/P1 remains active",
+  "production_changes": false,
+  "scope": "Existing BaseMaintenance producer, NativeResources, BoundFileSystem and real LocalFileSystem FileSync observer; threads=1, async_threads=0",
+  "branches": [
+    "Unregister while an external runtime owner remains",
+    "Drop external runtime owner, then unregister the final registration owner"
+  ],
+  "assertions": [
+    "An actual pending flush reaches the real Base FileSync before-call checkpoint; no fake IO or new production hook",
+    "While IO remains paused, unregister does not return and charged host workspace is retained",
+    "Source remains pending with the original RG and ordinal until publication; old snapshot always returns its original data",
+    "Release IO explicitly, await unregister and final shutdown, require original merge/iterator/write headroom usage zero",
+    "Either original atomic cancellation or complete publication is allowed; no partial source transition",
+    "Shared node pending accounting agrees with the current persistent pending bytes; current/old PK and data remain correct",
+    "No leftover private Base after cancellation, exactly one Base after publication; host memory returns to the original snapshot baseline"
+  ],
+  "limits": [
+    "The thread-start marker does not establish a stop-request or cancellation linearization point",
+    "No change or assertion freezing the pending merge-lease scope decision",
+    "No overload, long-snapshot growth, full-domain, CBO, Linux, sanitizer or power-loss acceptance"
+  ],
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 18.938023099908605
+  },
+  "runs": {
+    "base_background_io_shutdown_direct_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_background_io_shutdown]"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 1 passed, 0 skipped in 1s",
+      "log_sha256": "de3c4882924b138ce1c4bd984747bc59b3c55beddfd39874b6af6301c165ca4a"
+    },
+    "base_background_io_shutdown_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_background_io_shutdown]",
+          "[rocks_base_background_close]",
+          "[rocks_base_background_unknown]",
+          "[rocks_base_fragment_background_unknown]",
+          "[rocks_base_background_lane]",
+          "[rocks_base_background_discovery]",
+          "[rocks_base_background_fragmentation]",
+          "[rocks_l0_background]",
+          "[rocks_pending_pressure_hard_background]",
+          "[rocks_pending_node_hard]",
+          "[rocks_pending_node_unknown_flush]",
+          "[rocks_wal_process_checkpoint]",
+          "[rocks_base_process_checkpoint]",
+          "[rocks_gc_process_checkpoint]",
+          "test/sql/rocksdb/base_node_policy.test",
+          "test/sql/rocksdb/base_policy.test",
+          "test/sql/rocksdb/transactions.test"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 17 passed, 0 skipped in 28s",
+      "log_sha256": "72ba06d33c985dc20f717036f226c9ef052103530d307f99a6188cdbbbf6f310"
+    }
+  },
+  "frozen_inputs_sha256": {
+    "test/rocksdb/test_wal_faults.cpp": "98712d4c2b7aedb8e58c5a382d07db28f6b890e6121f3ced176e3b60056fb3a1",
+    "test/rocksdb/test_native_resources.cpp": "0ecd75518deac35bbc47996378102296a4ff6112354a0f0608c2e41a0a40e299",
+    "build/yihudb-migration-release/duckdb.exe": "8f1623a47e037da25103c2dda10f0a04950e778a4d5ca707e1d3ba0ffd62ed8c",
+    "build/yihudb-migration-release/src/duckdb.dll": "23b4268e7834d65dd93cd5a91fa09d055a4622e8600ce827d4cd724d591e3736",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "c2344ac09c84d071e72486e714071fe24ead89ba5736e0a7416054789110e09a",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "aa54e1d20b7340ffb3fcc1b141552ba6421564d03b8694aa56622b10cd42e278",
+    "build/yihudb-migration-release/extension/test/test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+    "test/sql/rocksdb/base_node_policy.test": "13c321273f4be6418dfee8e45cb8803d2e0e19a69e55fde58756b22b16aa36d0",
+    "test/sql/rocksdb/base_policy.test": "d6132de3955940c57fcf9d290cf695214953beef7d39bbcd454fcd646907cc24",
+    "test/sql/rocksdb/transactions.test": "f31051d71155d4839772d20b5eec33ead4745d7557b04ddcf3805727e9a335be"
+  },
+  "frozen_inputs_unchanged": true
+}

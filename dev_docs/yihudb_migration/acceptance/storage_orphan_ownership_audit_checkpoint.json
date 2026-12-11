@@ -1,0 +1,97 @@
+{
+  "date": "2026-12-11",
+  "status": "Orphan deletion proof gap audited with concrete retention guards; no production GC change; P0-2/C8/T8 active",
+  "base_commit": "ff0ab6db4a1f92a93ae2c523c2a0ab4b6b220af9",
+  "production_changes": false,
+  "audit": {
+    "Base2_header": "64 bytes: magic/version/reserved/length and catalog/table/object/schema IDs; no tablet or creator transaction",
+    "footer": "RG/column/page directories and metadata integrity, no creator transaction or tablet binding",
+    "object_counter": "General persistent O allocation upper bound, including unused reserved IDs and non-file objects; not creation or publication authority",
+    "receipt": "ResolveCommit requires transaction ID; no current file-to-transaction mapping. Only opened_transaction_high is captured as original recovery fence",
+    "current_gc": "RetiredBase + F zero count + scope/manifest/physical identity + original snapshot/pin/recovery checks; no directory-based unknown-file deletion",
+    "original_source": "Read-only search in original yihudb storage/storage_common did not find an external Base file ownership protocol to reuse; no original code changed"
+  },
+  "new_guard": "Valid Base headers and allocated object IDs do not authorize orphan deletion without durable ownership",
+  "evidence": [
+    "Create and publish L1 through original row rewrite, reclaim old Base normally, save committed receipt and trusted live file reference",
+    "Allocate another legitimate object ID, roll back its allocator transaction, then create a valid standalone L1 Base through original writer; Retain deliberately leaves it unregistered",
+    "Both objects <= persistent O upper bound; both physical files validate their known header/footer, scope and actual 10/20 vs 990/1000 payloads",
+    "Delete only live L1 F derived record using test raw Native batch; live manifest still names it, unknown file never appears in manifest",
+    "Both have no F or retirement record; original GC returns zero without another metadata write, both files survive reopen",
+    "Original committed receipt remains COMMITTED; file header does not supply the transaction identity needed to link it",
+    "Demonstrates why header + counter + absent F is insufficient; not a new safe-orphan-GC implementation or acceptance of corrupt F as healthy data"
+  ],
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 33.60419599991292
+  },
+  "runs": {
+    "orphan_ownership_audit_targeted_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_orphan_ownership_guards]"
+        ],
+        "exit_code": 0
+      },
+      "passed": 1,
+      "skipped": 0,
+      "elapsed_seconds": 0,
+      "log_sha256": "72486334808841789b0c5fe8cfed1df50cda095f1af228cc2ba25cbc2f671c91"
+    },
+    "orphan_ownership_audit_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_reclamation]",
+          "[rocks_wal_fault]",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 26,
+      "skipped": 0,
+      "elapsed_seconds": 6,
+      "log_sha256": "4b8dc45d211cf5c9c4b1ec645056ef3e4b6c007923756e42385505e7e10eddd3"
+    }
+  },
+  "frozen_inputs_sha256": {
+    "test/rocksdb/test_delta_transaction.cpp": "6da721ac08b3ad7d03bf66429a1af36d1afbd95d7ed7baa470607de261276809",
+    "extension/rocksdb/io/base_file.cpp": "e1d891fe769ea0eabfeffce5646b6f5ee351e019e6a119c25a21e831a8d951d8",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "3b16ce997b97f00010f76072b1eead832d4406626741c5ba81b2b00ac166c566",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_contracts.hpp": "1d6ebb0f6986fc1fb8d2bb287da02aedfd1375b50998ea5db1cb53a0fdf45054",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "ccc4ae95d7f5a425b3da15cdd31b414c44ed8cf9e98bf3ccaaa2deae9beb1320",
+    "extension/rocksdb/storage/reclamation.hpp": "bbc9832c9874aa24dd4a83c92c7a25be45aa48319e4c07042bfb22ebfe676ab1",
+    "extension/rocksdb/storage/manifest_retirement.hpp": "128a45a01c78fcfd26ad5b1fb28b67941816633ce1aca8735aba6ed6960dbba9",
+    "build/yihudb-migration-release/duckdb.exe": "8f1623a47e037da25103c2dda10f0a04950e778a4d5ca707e1d3ba0ffd62ed8c",
+    "build/yihudb-migration-release/src/duckdb.dll": "23b4268e7834d65dd93cd5a91fa09d055a4622e8600ce827d4cd724d591e3736",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "c2344ac09c84d071e72486e714071fe24ead89ba5736e0a7416054789110e09a",
+    "build/yihudb-migration-release/extension/test/test.duckdb_extension": "2bb2dc04be1bd183901d8b004360ec073bf81d3a2f69f019b53af6370f80eeee",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "ff2d6c4af37c6818d6b8d7367eb92e940b8d87803e997fb4490ad08483126e08",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "e0c0a639fe8d730f6898392616e8ae9454ae7e7acb2fd18b74f18b940069e3ec"
+  },
+  "inputs_unchanged_after_all_checks": true,
+  "format": "Changed-range clang-format dry-run -Werror passed",
+  "proposal_status": "Detailed protocol in implementation plan line 529; asked once via async question. No response or approval yet, no production key/format/IO/publisher/delete path implemented",
+  "remaining": [
+    "Confirm ownership protocol before implementing new persistent file lifecycle bookkeeping",
+    "Unknown pre-registration and foreign files remain preserved; no header/counter backfill into ownership",
+    "Implement registration, original atomic publication/discard disposition and bounded recovery GC with pins/receipt proof and all failure windows if approved",
+    "Other T7/T8/P0/P1 including separate pending lease and disk-scope decisions stay active"
+  ]
+}

@@ -12,6 +12,17 @@ import subprocess
 import sys
 import time
 
+WAL_CASES = [
+    f"wal_{operation}_{phase}"
+    for operation in ("mutation", "flush", "rewrite", "reclaim")
+    for phase in ("before_append", "after_sync")
+]
+
+BASE_PHASES = ("before_file_sync", "after_file_sync", "after_base_directory_sync", "after_catalog_directory_sync")
+BASE_CASES = ["base_" + phase for phase in BASE_PHASES]
+GC_CASES = ["gc_before_remove", "gc_after_remove"]
+CHECKPOINT_CASES = WAL_CASES + BASE_CASES + GC_CASES
+
 
 def sql_string(value):
     return "'" + str(value).replace("'", "''") + "'"
@@ -30,22 +41,25 @@ def base_files(root):
 
 
 class Session:
-    def __init__(self, args, directory, name):
+    def __init__(self, args, directory, name, environment=None):
         self.args = args
         self.directory = directory
         self.name = name
         self.sql_path = directory / (name + ".sql")
         self.out = (directory / (name + ".stdout")).open("xb")
         self.err = (directory / (name + ".stderr")).open("xb")
-        self.command = [str(args.duckdb), "-unsigned", "-batch", "-bail", "-csv", "-noheader"]
+        self.command = [str(args.duckdb), "-unsigned", "-no-agent", "-no-init", "-batch", "-bail", "-csv", "-noheader"]
         self.process = subprocess.Popen(
             self.command,
             stdin=subprocess.PIPE,
             stdout=self.out,
             stderr=self.err,
+            env={**os.environ, **environment} if environment else None,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         self.record = {"command": self.command, "pid": self.process.pid, "sql": str(self.sql_path)}
+        if environment:
+            self.record["test_environment"] = dict(environment)
 
     def __enter__(self):
         return self
@@ -62,11 +76,12 @@ class Session:
             if self.process.poll() is not None:
                 raise RuntimeError(f"{self.name} exited before checkpoint; see {self.directory}")
             try:
-                ready = marker.read_text(encoding="utf-8").strip() == expected
+                text = marker.read_text(encoding="utf-8").strip()
+                ready = expected(text) if callable(expected) else text == expected
             except (FileNotFoundError, PermissionError):
                 ready = False
             if ready:
-                return
+                return text
             time.sleep(0.025)
         raise TimeoutError(f"{self.name} checkpoint did not complete within {self.args.timeout}s")
 
@@ -286,26 +301,160 @@ def run_case(args, name):
     return result
 
 
+def test_protocol(args):
+    repository = Path(__file__).resolve().parents[2]
+    if str(repository) not in sys.path:
+        sys.path.insert(0, str(repository))
+    from scripts.ci import run_tests
+
+    return run_tests
+
+
+def checkpoint_query(args, state_database, operation):
+    protocol = test_protocol(args)
+    _, _, bundles = protocol.resolve_test_protocol_paths(str(args.duckdb))
+    if operation == "base":
+        selector = "cpp:yihudb_rocks_tests:Base process checkpoints preserve pending data before publication"
+    elif operation == "gc":
+        selector = "cpp:yihudb_rocks_tests:GC process checkpoints preserve live Base across physical deletion"
+    else:
+        selector = "cpp:yihudb_rocks_tests:Rocks WAL process checkpoints preserve atomic recovery"
+    query = (
+        f"SELECT * FROM run_tests({protocol.sql_string_list([selector])}, "
+        f"extension_roots={protocol.sql_string_list(bundles)}, "
+        f"state_database={sql_string(state_database.as_posix())});"
+    )
+    return protocol.build_test_protocol_sql(str(args.duckdb), query)
+
+
+def run_checkpoint_case(args, name):
+    directory = args.output_dir / name
+    directory.mkdir()
+    if name in BASE_CASES:
+        operation, phase = "base", name.removeprefix("base_")
+    elif name in GC_CASES:
+        operation, phase = "gc", name.removeprefix("gc_")
+    else:
+        operation, phase = name.removeprefix("wal_").split("_", 1)
+    root, proof, verified = directory / "catalog", directory / "checkpoint.csv", directory / "verified.csv"
+    environment = {
+        "DUCKDB_TEST_BUILD_DIRECTORY": str(args.duckdb.parent),
+        "DUCKDB_ROCKS_WAL_PROCESS_ACTION": "write",
+        "DUCKDB_ROCKS_WAL_PROCESS_PHASE": phase,
+        "DUCKDB_ROCKS_WAL_PROCESS_OPERATION": operation,
+        "DUCKDB_ROCKS_WAL_PROCESS_ROOT": root.as_posix(),
+        "DUCKDB_ROCKS_WAL_PROCESS_PROOF": proof.as_posix(),
+        "DUCKDB_ROCKS_WAL_PROCESS_VERIFIED": verified.as_posix(),
+    }
+    with Session(args, directory, "writer", environment) as writer:
+        writer.send(checkpoint_query(args, directory / "writer-state.duckdb", operation))
+        text = writer.wait_marker(proof, lambda value: value.endswith("\npaused"))
+        fields = list(csv.DictReader(text.splitlines()[:2]))
+        if len(fields) != 1 or fields[0]["phase"] != phase or fields[0]["operation"] != operation:
+            raise AssertionError("The writer reached a different process checkpoint")
+        writer.kill_live()
+        result = {"writer": writer.record, "checkpoint": fields[0], "probes": []}
+        if operation == "base":
+            result["base_before_verification"] = base_files(root)
+            if len(result["base_before_verification"]) != 1:
+                raise AssertionError("Base checkpoint did not leave exactly one private output")
+            with Path(str(proof) + ".sync.csv").open(newline="", encoding="utf-8") as source:
+                counters = list(csv.DictReader(source))
+            expected_counts = dict(
+                zip(
+                    ("file_syncs", "base_directory_syncs", "catalog_directory_syncs"),
+                    [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 1)][BASE_PHASES.index(phase)],
+                )
+            )
+            if len(counters) != 1 or {key: int(value) for key, value in counters[0].items()} != expected_counts:
+                raise AssertionError(f"Unexpected completed sync calls: {counters!r}")
+            result["completed_sync_calls"] = expected_counts
+        if operation == "gc":
+            before = base_files(root)
+            live_key = str(Path(Path(str(proof) + ".output.path").read_text(encoding="utf-8")))
+            old_key = str(Path(Path(str(proof) + ".old.path").read_text(encoding="utf-8")))
+            if live_key not in before or (old_key in before) != (phase == "before_remove"):
+                raise AssertionError("GC checkpoint has unexpected live/retired files")
+            if len(before) != (2 if phase == "before_remove" else 1):
+                raise AssertionError("GC fixture has unexpected Base files")
+            with Path(str(proof) + ".sync.csv").open(newline="", encoding="utf-8") as source:
+                counters = list(csv.DictReader(source))
+            expected_counts = {"removes": int(phase == "after_remove"), "base_directory_syncs": 0}
+            if len(counters) != 1 or {key: int(value) for key, value in counters[0].items()} != expected_counts:
+                raise AssertionError(f"Unexpected completed GC calls: {counters!r}")
+            result["completed_gc_calls"] = expected_counts
+            result["base_before_verification"] = before
+            result["expected_live_files"] = {live_key: before[live_key]}
+        (directory / "crash.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    environment["DUCKDB_ROCKS_WAL_PROCESS_ACTION"] = "verify"
+    with Session(args, directory, "verify", environment) as verification:
+        verification.send(checkpoint_query(args, directory / "verify-state.duckdb", operation))
+        code = verification.finish()
+        result["probes"].append(verification.record)
+    if code != 0 or not verified.is_file():
+        raise AssertionError(f"Native checkpoint recovery verification failed; see {directory}")
+    with verified.open(newline="", encoding="utf-8") as source:
+        rows = list(csv.DictReader(source))
+    expected = "COMMITTED" if phase == "after_sync" or operation in ("reclaim", "gc") else "REJECTED"
+    if len(rows) != 1 or rows[0]["status"] != "verified" or rows[0]["receipt"] != expected:
+        raise AssertionError(f"Unexpected recovered receipt: {rows!r}")
+    if operation == "base" and base_files(root) != result["base_before_verification"]:
+        raise AssertionError("Recovery changed or removed an unclassified Base output")
+    if operation == "gc" and base_files(root) != result["expected_live_files"]:
+        raise AssertionError("GC recovery lost or changed the live Base or retained a retired Base")
+    result["recovered"] = rows[0]
+    result["verified_sha256"] = digest(verified)
+    result["status"] = "PASS"
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duckdb", type=Path, required=True)
     parser.add_argument("--extension", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--wal-checkpoints", action="store_true", help="Also run eight Native WAL checkpoint cases")
     parser.add_argument(
-        "--case", action="append", choices=["pending", "pending_private_tail", "mixed", "mixed_private_tail"]
+        "--base-checkpoints", action="store_true", help="Also run four Base file/directory sync checkpoints"
+    )
+    parser.add_argument("--gc-checkpoints", action="store_true", help="Also run two GC physical deletion checkpoints")
+    parser.add_argument(
+        "--case",
+        action="append",
+        choices=["pending", "pending_private_tail", "mixed", "mixed_private_tail"] + CHECKPOINT_CASES,
     )
     args = parser.parse_args()
     if not 0 < args.timeout <= 60:
         parser.error("--timeout must be positive and at most 60 seconds")
     args.duckdb = args.duckdb.resolve(strict=True)
     args.extension = args.extension.resolve(strict=True)
+    selected = args.case or ["pending", "pending_private_tail", "mixed", "mixed_private_tail"]
+    if args.wal_checkpoints:
+        selected = list(dict.fromkeys(selected + WAL_CASES))
+    if args.base_checkpoints:
+        selected = list(dict.fromkeys(selected + BASE_CASES))
+    if args.gc_checkpoints:
+        selected = list(dict.fromkeys(selected + GC_CASES))
+    if len(selected) != len(set(selected)):
+        parser.error("--case entries must be distinct")
+    if any(name in CHECKPOINT_CASES for name in selected) and sys.version_info < (3, 10):
+        parser.error("Native process checkpoints reuse the CI protocol and require Python 3.10+")
     args.output_dir = args.output_dir.resolve()
     args.output_dir.mkdir(parents=True, exist_ok=False)
     inputs = [args.duckdb, args.extension, Path(__file__).resolve()]
     native_host = args.duckdb.parent / "src" / "duckdb.dll"
     if native_host.exists():
         inputs.append(native_host)
+    if any(name in CHECKPOINT_CASES for name in selected):
+        protocol = test_protocol(args)
+        extension, _, bundles = protocol.resolve_test_protocol_paths(str(args.duckdb))
+        inputs.extend([extension.resolve(strict=True), Path(protocol.__file__).resolve()])
+        found = [root / "yihudb_rocks_tests.duckdb_extension" for root in bundles]
+        inputs.append(next(path.resolve() for path in found if path.is_file()))
+        core = args.duckdb.parent / "extension" / "core_functions" / "core_functions.duckdb_extension"
+        if core.exists():
+            inputs.append(core)
     frozen = {str(path): digest(path) for path in inputs}
     result = {
         "status": "RUNNING",
@@ -317,8 +466,10 @@ def main():
     }
     started = time.monotonic()
     try:
-        for name in args.case or ["pending", "pending_private_tail", "mixed", "mixed_private_tail"]:
-            result["cases"][name] = run_case(args, name)
+        for name in selected:
+            result["cases"][name] = (
+                run_checkpoint_case(args, name) if name in CHECKPOINT_CASES else run_case(args, name)
+            )
             print(f"PASS {name}", flush=True)
         if {str(path): digest(path) for path in inputs} != frozen:
             raise AssertionError("Input identities changed during the recovery run")

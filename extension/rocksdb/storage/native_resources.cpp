@@ -98,7 +98,10 @@ Result<std::shared_ptr<NativeResources>> NativeResources::Create(
 	if (!options.pending_tablet_soft_bytes || !options.pending_node_soft_bytes ||
 	    options.pending_tablet_soft_bytes >= options.pending_tablet_hard_bytes ||
 	    options.pending_tablet_resume_bytes >= options.pending_tablet_soft_bytes ||
-	    options.pending_tablet_hard_bytes > INT64_MAX || options.pending_node_soft_bytes > INT64_MAX) {
+	    options.pending_tablet_hard_bytes > INT64_MAX ||
+	    options.pending_node_soft_bytes >= options.pending_node_hard_bytes ||
+	    options.pending_node_resume_bytes >= options.pending_node_soft_bytes ||
+	    options.pending_node_hard_bytes > INT64_MAX) {
 		return Error {ErrorCode::kInvalidArgument, "invalid pending byte watermarks"};
 	}
 	if (!options.background_flush_threads || !options.background_compaction_threads ||
@@ -306,6 +309,55 @@ Result<void> NativeResources::CheckWritePreparation() {
         return probe.error();
     }
     return {};
+}
+std::uint64_t NativeResources::pending_node_bytes() const {
+	std::lock_guard<std::mutex> guard(pending_mutex_);
+	return pending_bytes_;
+}
+bool NativeResources::PendingNodeStalled() const {
+	std::lock_guard<std::mutex> guard(pending_mutex_);
+	return pending_stalled_;
+}
+NativeResources::PendingAccount::PendingAccount(std::shared_ptr<NativeResources> owner, std::uint64_t bytes)
+    : owner_(std::move(owner)), bytes_(bytes) {
+	std::lock_guard<std::mutex> guard(owner_->pending_mutex_);
+	if (bytes > UINT64_MAX - owner_->pending_bytes_) {
+		throw std::invalid_argument("Node pending counter overflow");
+	}
+	owner_->pending_bytes_ += bytes;
+}
+NativeResources::PendingAccount::~PendingAccount() {
+	Set(0);
+}
+bool NativeResources::PendingAccount::TryAdmit(std::uint64_t bytes) {
+	std::lock_guard<std::mutex> guard(owner_->pending_mutex_);
+	if (bytes <= bytes_) {
+		return true;
+	}
+	const auto growth = bytes - bytes_;
+	if (owner_->pending_bytes_ <= owner_->options_.pending_node_resume_bytes) {
+		owner_->pending_stalled_ = false;
+	}
+	if (growth >= owner_->options_.pending_node_hard_bytes || owner_->pending_stalled_ ||
+	    owner_->pending_bytes_ >= owner_->options_.pending_node_hard_bytes - growth) {
+		owner_->pending_stalled_ = true;
+		return false;
+	}
+	owner_->pending_bytes_ += growth;
+	bytes_ = bytes;
+	return true;
+}
+void NativeResources::PendingAccount::Set(std::uint64_t bytes) {
+	std::lock_guard<std::mutex> guard(owner_->pending_mutex_);
+	// Growth is pre-admitted; completion and destruction only return capacity.
+	if (bytes > bytes_) {
+		std::terminate();
+	}
+	owner_->pending_bytes_ -= bytes_ - bytes;
+	bytes_ = bytes;
+	if (owner_->pending_bytes_ <= owner_->options_.pending_node_resume_bytes) {
+		owner_->pending_stalled_ = false;
+	}
 }
 bool NativeResources::TryAcquireIterator() {
     auto current = iterators_.load();
