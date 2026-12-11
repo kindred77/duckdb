@@ -1,0 +1,81 @@
+{
+  "scope": "Task8 contextual native LIMITED_DISTINCT candidate and selected group/projection metadata",
+  "baseline_commit": "77f20cf367446d4cc9cdd452cf7fff4998c35b59",
+  "a5_complete": false,
+  "a6_complete": false,
+  "aggregate_family_complete": false,
+  "controls": {
+    "passed": 4,
+    "skipped": 0
+  },
+  "matrix": {
+    "profiles": 9,
+    "optional_work_limits": [
+      0,
+      300000
+    ],
+    "threads": [
+      1,
+      2
+    ],
+    "fixed_roots": 36,
+    "replays_per_root": 2,
+    "typed_fixed_executions": 72
+  },
+  "contract": {
+    "pruning": [
+      false,
+      true
+    ],
+    "optional_work_limits": [
+      0,
+      300000
+    ],
+    "complete_selected_input_rows": 1000000,
+    "native_repricing": true,
+    "strict_unknown_memory_rejection": true,
+    "stale_consuming_limit_rejection": true
+  },
+  "results": {
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "limited_cbo": 0,
+    "limited_native": 0,
+    "full_cbo": 0,
+    "native": 0,
+    "order": 0,
+    "profitability": 1,
+    "distinct": 1
+  },
+  "summaries": {
+    "public": "1 passed, 0 skipped in 0s",
+    "warnings": "1 passed, 0 skipped in 1s",
+    "serializer": "1 passed, 0 skipped in 1s",
+    "disabled": "1 passed, 0 skipped in 1s",
+    "limited_cbo": "1 passed, 0 skipped in 1s",
+    "limited_native": "1 passed, 0 skipped in 1s",
+    "full_cbo": "689 passed, 0 skipped in 199s",
+    "native": "437 passed, 8 skipped (1 partially) in 95s",
+    "order": "1 passed, 0 skipped in 0s",
+    "profitability": "0 passed, 1 failed, 0 skipped in 0s",
+    "distinct": "21 passed, 2 failed, 0 skipped in 6s"
+  },
+  "identity": {
+    "source": 1081,
+    "runtime": 10,
+    "reference": 28
+  },
+  "original_work_paths_preserved": 43,
+  "identity_stable": true,
+  "historical_identity_note": "Intermediate RED/GREEN have their own scope/identity. Final native SQL files are frozen before validation, not retroactively included in earlier tests.",
+  "remaining": [
+    "Other aggregate functions/types/policies/contexts and full Task8 families/rules/entries",
+    "Full A6 framework/product/resource/parallel/cancel/rebind/recovery gates",
+    "Actual stop/cost/memory measurements, skew and held-out calibration; fixed STRUCT vector child allocations need explicit native measurement",
+    "Original remaining AVG/DISTINCT gates as recorded, without changing assertions",
+    "Whole-goal fresh independent review and requirement-by-requirement audit"
+  ],
+  "build_warning": "Existing Wsubobject-linkage at FinalizeStagedFilter lambda, unchanged line; raw logs retained."
+}

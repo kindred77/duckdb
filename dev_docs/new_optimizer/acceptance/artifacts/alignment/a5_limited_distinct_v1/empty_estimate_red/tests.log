@@ -1,0 +1,32 @@
+config: test_flags=--max-threads 2, patterns=['test/optimizer/cbo/native_limited_distinct.test'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m sql:test/optimizer/cbo/native_limited_distinct.test
+test/optimizer/cbo/native_limited_distinct.test:38
+    [90m35[0m  ----
+    [90m36[0m  10  10
+    [90m37[0m  
+  [31m>[0m [90m38[0m  query I
+    [90m39[0m  SELECT count(*) FROM (SELECT DISTINCT i FROM range(0) t(i) LIMIT 10)
+    [90m40[0m  ----
+    [90m41[0m  0
+
+1. test/optimizer/cbo/native_limited_distinct.test:38
+================================================================================
+Query unexpectedly failed (test/optimizer/cbo/native_limited_distinct.test:38)
+ (test/optimizer/cbo/native_limited_distinct.test:38)!
+================================================================================
+SELECT count(*) FROM (SELECT DISTINCT i FROM range(0) t(i) LIMIT 10);
+================================================================================
+Actual result:
+================================================================================
+Invalid Input Error: CBO plan statistics have an invalid child layout or estimate
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/native_limited_distinct.test"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 0s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/native_limited_distinct.test"'

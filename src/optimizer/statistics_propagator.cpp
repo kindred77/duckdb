@@ -74,6 +74,7 @@ void StatisticsPropagator::PropagateOperatorExpressions(
 	if (node.type == LogicalOperatorType::LOGICAL_WINDOW) {
 		PropagateWindowExpressions(node.Cast<LogicalWindow>());
 	} else {
+		PropagateAggregateGroups(node.Cast<LogicalAggregate>());
 		for (auto &expression : node.expressions) {
 			context.InterruptCheck();
 			PropagateExpression(expression);

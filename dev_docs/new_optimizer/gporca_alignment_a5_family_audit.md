@@ -12,7 +12,7 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 | 范围 | 当前源码事实 | 必须完成的后续工作 |
 | --- | --- | --- |
-| DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；完整函数/类型/策略、聚合状态共享与统计相关准备、原生兼容分派及 三个 DISTINCT 计划门仍待闭合，先迁 LIMITED_DISTINCT。 |
+| DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；[LIMITED_DISTINCT 后续切片](gporca_alignment_a5_limited_distinct.md)已接通上下文许可、选定统计/成本与固定执行，原文件 CBO/默认原生均完整通过；当前 DISTINCT 为 21 通过/2 个原有计划失败。继续完整函数/类型/策略、聚合状态共享与统计准备及兼容分派，保留剩余计划门。 |
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | 完成 raw Delim/LATERAL owner、完整 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
 | Join 的其余实现 | 工厂只有普通 comparison Join 的 HASH/NESTED_LOOP；snapshot 未接 ASOF、ANY、POSITIONAL、非默认 Delim 等节点。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
@@ -25,7 +25,7 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 ## 执行顺序
 
-下一优先项为 LIMITED_DISTINCT 的原生候选、选定子统计/成本与固定构造，保留 distinct_limit.test 的全部原断言及结果检查；随后继续完整聚合/表函数与其余 Join、共享状态和动作入口。当前定向及相邻 11/11、完整 CBO 684/684；完整 A5/A6 仍开放。
+[LIMITED_DISTINCT 后续切片](gporca_alignment_a5_limited_distinct.md)已通过 4 项定向合同、36 个固定图的 72 次重放及完整 CBO 689/689；原 `distinct_limit.test` 的全部原断言在 CBO/默认原生均通过。下一优先项为剩余两个 DISTINCT 计划失败与 AVG 盈利性/实际成本门，随后继续完整聚合/表函数、其余 Join、共享状态和动作入口。相邻原生 437 通过/8 条件跳过，另 1 项部分跳过；完整 A5/A6 保持开放。
 
 Task 6 已按[逐项审计](gporca_alignment_a5_4_audit.md)关闭；旧 enforcer 已退出，mandatory 与 DISTINCT 准备入口已完成。[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)和[选定排序/非空上下文](gporca_alignment_a5_aggregate_contexts.md)按各自范围保留验收；[原生公共聚合候选](gporca_alignment_a5_common_aggregate.md)追加第五条规则，公共聚合切片纪元完整 CBO 648/648；注册数不是全族验收证明。
 

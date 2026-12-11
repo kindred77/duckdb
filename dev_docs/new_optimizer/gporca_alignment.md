@@ -1,5 +1,5 @@
 # GPORCA 核心框架对齐与优先级
-> [VOLATILE 聚合发生身份切片](gporca_alignment_a5_intrinsic_volatile_aggregate.md)已修复共享 Binder 对源调用/别名的处理，验证实际 CBO 准入及固定物理执行；完整 CBO 674/674、0 跳过。全族/规则/A6 与原 AVG/DISTINCT 计划门继续开放。
+> [LIMITED_DISTINCT 上下文与原生候选切片](gporca_alignment_a5_limited_distinct.md)已通过原始 LIMIT/DISTINCT 文件的全部计划与语义断言；完整 CBO 689/689、0 跳过。原 AVG 盈利性及两个 DISTINCT 计划失败、全族/规则/A6 继续开放。
 
 
 - 更新：2026-12-11。
@@ -40,7 +40,7 @@ A0–A4 已完成，交付及当前证据见下文和最终审计。剩余工作
 | 后续验收 | A6 | 在新核心上完成框架对照、全量语义/资源/取消回归及实际成本校准 | A4 起随切片验证；完整关闭依赖 A5 | 小空间候选覆盖和剪枝对照；完整产品门及性能证据绑定新纪元 |
 | 后续验收 | A7 | 收尾来源/许可/依赖/目标平台检查，移除过渡生产搜索路径，更新产品验收状态 | 逐批登记；完整关闭依赖 A5、A6 | 适用声明保留、构建闭包清楚、无遗留双核心；不以本项自动触发默认切换 |
 
-当前全族迁移的具体缺口及源码绑定库存见[Task 8 全族审计](gporca_alignment_a5_family_audit.md)；静态注册数不作为验收完成依据。[table-in-out 输入与常量源切片](gporca_alignment_a5_table_in_out.md)定向及相邻 11/11、完整 CBO 684/684 已通过；新暴露的 LIMITED_DISTINCT 计划门列为下一优先项，完整全族/规则和 A6 仍开放。
+当前全族迁移的具体缺口及源码绑定库存见[Task 8 全族审计](gporca_alignment_a5_family_audit.md)；静态注册数不作为验收完成依据。[table-in-out 输入与常量源切片](gporca_alignment_a5_table_in_out.md)定向及相邻 11/11、完整 CBO 684/684 已通过；该纪元暴露的 LIMITED_DISTINCT 计划门已由[后续切片](gporca_alignment_a5_limited_distinct.md)关闭：36 个固定图、72 次重放、完整 CBO 689/689；DISTINCT 当前 21 通过/2 个原有计划失败。下一步处理剩余聚合计划/成本门，继续完整全族/规则和 A6。
 
 ### A0：参考与对应表
 

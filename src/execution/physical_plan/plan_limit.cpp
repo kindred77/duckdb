@@ -59,36 +59,10 @@ bool UseBatchLimit(PhysicalOperator &child_node, BoundLimitNode &limit_val, Boun
 #endif
 }
 
-static optional_idx GetLimit(BoundLimitNode &limit_val, BoundLimitNode &offset_val) {
-	if (limit_val.Type() != LimitNodeType::CONSTANT_VALUE) {
-		return optional_idx();
-	}
-	if (offset_val.Type() != LimitNodeType::CONSTANT_VALUE && offset_val.Type() != LimitNodeType::UNSET) {
-		return optional_idx();
-	}
-
-	idx_t total = limit_val.GetConstantValue();
-	if (offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
-	    !TryAddOperator::Operation(total, offset_val.GetConstantValue(), total)) {
-		return optional_idx();
-	}
-	return optional_idx(total);
-}
-
-static bool CanUseLimitedDistinct(const PhysicalHashAggregate &hash_aggregate) {
-	if (hash_aggregate.grouped_aggregate_data.groups.empty()) {
-		return false;
-	}
-	if (hash_aggregate.grouping_sets.size() != 1) {
-		return false;
-	}
-	if (!hash_aggregate.grouped_aggregate_data.GetGroupingFunctions().empty()) {
-		return false;
-	}
-	if (!hash_aggregate.grouped_aggregate_data.aggregates.empty()) {
-		return false;
-	}
-	return true;
+static bool CanUseLimitedDistinct(const PhysicalHashAggregate &op) {
+	return NativeLimitedDistinctPlan::SupportsGroups(
+	    op.grouped_aggregate_data.groups.size(), op.grouped_aggregate_data.aggregates.size(), op.grouping_sets.size(),
+	    op.grouped_aggregate_data.GetGroupingFunctions().size());
 }
 
 static PhysicalOperator &CreateLimitedDistinct(PhysicalPlanGenerator &generator, PhysicalHashAggregate &hash_aggregate,
@@ -101,20 +75,9 @@ static PhysicalOperator &CreateLimitedDistinct(PhysicalPlanGenerator &generator,
 	return limited;
 }
 
-static bool CanUseLimitedDistinct(const PhysicalPerfectHashAggregate &perfect_aggregate, idx_t limit) {
-	if (perfect_aggregate.groups.empty() || !perfect_aggregate.aggregates.empty()) {
-		return false;
-	}
-	// the group bounds cap the number of groups: when the limit cannot be reached a scan that stops early gains
-	// nothing over the perfect hash table
-	idx_t total_bits = 0;
-	for (const auto &bits : perfect_aggregate.required_bits) {
-		total_bits += bits;
-	}
-	if (total_bits < sizeof(idx_t) * 8 && (idx_t(1) << total_bits) <= limit) {
-		return false;
-	}
-	return true;
+static bool CanUseLimitedDistinct(const PhysicalPerfectHashAggregate &op, idx_t limit) {
+	return NativeLimitedDistinctPlan::SupportsGroups(op.groups.size(), op.aggregates.size(), 1, 0) &&
+	       NativeLimitedDistinctPlan::CanUsePerfectHash(op.required_bits, limit);
 }
 
 static PhysicalOperator &CreateLimitedDistinct(PhysicalPlanGenerator &generator,
@@ -179,11 +142,10 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalLimit &op) {
 	D_ASSERT(op.children.size() == 1);
 	auto &plan = CreatePlanRecursive(*op.children[0]);
 	auto *limit_child = &plan;
-	auto total_limit = GetLimit(op.limit_val, op.offset_val);
+	auto total_limit = NativeLimitedDistinctPlan::GetLimit(op);
 	ValidateLimitOffsetOrder(context, op, plan);
 	// Unpartitioned hash tables become expensive to Combine at large sizes
-	static constexpr idx_t LIMITED_DISTINCT_THRESHOLD = 100000;
-	if (total_limit.IsValid() && total_limit.GetIndex() <= LIMITED_DISTINCT_THRESHOLD) {
+	if (total_limit.IsValid()) {
 		// Create the child plan first, then rewrite safe DISTINCT/GROUP BY hash aggregates into LIMITED_DISTINCT.
 		// The LIMIT node still stays on top to enforce the actual LIMIT/OFFSET semantics.
 		if (auto *limited_plan = TryCreateLimitedDistinct(*this, plan, total_limit.GetIndex())) {

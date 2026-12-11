@@ -11,6 +11,7 @@
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/list.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
@@ -270,49 +271,50 @@ static bool IsMultiColumnExpression(const Expression &expression) {
 
 //! Number of values a key computed from base columns (e.g. ts::DATE, year(ts)) can take, from its derived range
 static optional_idx DeriveExpressionDomain(const Expression &expression, const RelationColumnStatsLookup &child_columns,
-                                           ClientContext &context) {
+                                           ClientContext &context, unique_ptr<BaseStatistics> &derived_stats) {
 	if (expression.IsVolatile()) {
 		return optional_idx();
 	}
 	auto expr_copy = expression.Copy();
 	vector<BaseStatistics> input_stats;
 	column_binding_map_t<idx_t> indexes;
-	bool usable = true;
-	// column refs become positional refs into input_stats, so the expression's statistics callbacks can run
-	std::function<void(unique_ptr<Expression> &)> rewrite = [&](unique_ptr<Expression> &child) {
-		if (!usable) {
-			return;
-		}
+	vector<reference<unique_ptr<Expression>>> pending;
+	pending.emplace_back(expr_copy);
+	while (!pending.empty()) {
+		context.InterruptCheck();
+		auto &child = pending.back().get();
+		pending.pop_back();
 		if (child->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 			auto &ref = child->Cast<BoundColumnRefExpression>();
+			auto column = child_columns.Find(ref.Binding());
+			if (ref.Depth() || !column ||
+			    (column->base_stats && !column->base_stats->GetType().EqualsIncludingCollation(ref.GetReturnType()))) {
+				return optional_idx();
+			}
 			auto entry = indexes.find(ref.Binding());
 			if (entry == indexes.end()) {
-				auto column = child_columns.Find(ref.Binding());
-				if (!column || !column->base_stats) {
-					usable = false;
-					return;
-				}
 				auto index = input_stats.size();
 				indexes.emplace(ref.Binding(), index);
-				input_stats.push_back(column->base_stats->Copy());
+				input_stats.push_back(column->base_stats ? column->base_stats->Copy()
+				                                         : BaseStatistics::CreateUnknown(ref.GetReturnType()));
 				child = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), index);
 			} else {
 				child = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), entry->second);
 			}
-			return;
+			continue;
 		}
-		ExpressionIterator::EnumerateChildren(*child, rewrite);
-	};
-	ExpressionIterator::EnumerateChildren(*expr_copy, rewrite);
-	if (!usable || input_stats.empty()) {
+		ExpressionIterator::EnumerateChildren(*child,
+		                                      [&](unique_ptr<Expression> &entry) { pending.emplace_back(entry); });
+	}
+	if (input_stats.empty()) {
 		return optional_idx();
 	}
-	auto derived = ExpressionFilter::TryGetExpressionStatistics(
+	derived_stats = ExpressionFilter::TryGetExpressionStatistics(
 	    context, *expr_copy, array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
-	if (!derived) {
+	if (!derived_stats) {
 		return optional_idx();
 	}
-	return RelationStatisticsHelper::NumericStatsDistinctCount(*derived);
+	return RelationStatisticsHelper::NumericStatsDistinctCount(*derived_stats);
 }
 
 static bool TypeIsResolved(const LogicalType &type) {
@@ -395,6 +397,7 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 			}
 			distinct_count = child_column->total_domain;
 		}
+		unique_ptr<BaseStatistics> derived_stats;
 		auto current_domain = distinct_count;
 		if (child_column) {
 			current_domain = child_column->current_domain;
@@ -402,7 +405,7 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
 			} else {
 				// cap a derived key (cast or function) by the range of the expression
-				auto bound = DeriveExpressionDomain(expression, child_columns, context);
+				auto bound = DeriveExpressionDomain(expression, child_columns, context, derived_stats);
 				if (bound.IsValid()) {
 					if (bound.GetIndex() < distinct_count.distinct_count) {
 						// keep HLL/EXACT sources, SelectTotalDomain ranks them above MIN_MAX
@@ -428,6 +431,9 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 		if (child_column && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 			// keep base stats for a projection on top of this one
 			result.columns.back().base_stats = child_column->base_stats;
+		} else if (derived_stats) {
+			result.columns.back().base_stats = make_shared_ptr<BaseStatistics>(std::move(*derived_stats));
+			result.columns.back().value_bounds = result.columns.back().base_stats;
 		}
 		result.columns.back().list_stats = DeriveListStats(expression, child_columns, context);
 		if (child_column && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&

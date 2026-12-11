@@ -54,6 +54,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::PROJECTION:
 	case CostOperation::VECTOR_PROJECTION:
 	case CostOperation::HASH_AGGREGATE:
+	case CostOperation::LIMITED_DISTINCT:
 	case CostOperation::PARTITIONED_AGGREGATE:
 	case CostOperation::PERFECT_HASH_AGGREGATE:
 	case CostOperation::SORT:
@@ -127,7 +128,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	ValidateCostNumber(input.group_state_bytes);
 	if (input.aggregate_memory_bytes) {
 		ValidateCostNumber(*input.aggregate_memory_bytes);
-		if (input.operation != CostOperation::HASH_AGGREGATE && input.operation != CostOperation::HASH_JOIN) {
+		if (input.operation != CostOperation::HASH_AGGREGATE && input.operation != CostOperation::LIMITED_DISTINCT &&
+		    input.operation != CostOperation::HASH_JOIN) {
 			throw InvalidInputException("Native aggregate memory requires a hash aggregate or hash join cost");
 		}
 		if (input.operation == CostOperation::HASH_JOIN &&
@@ -173,6 +175,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
+	ValidateCostNumber(input.consumed_rows);
 	ValidateCostNumber(input.executions);
 	if (input.can_spill_while_scanning && !input.can_spill) {
 		throw InvalidInputException("CBO source eviction requires spill support");
@@ -210,7 +213,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	    input.build_child >= 2) {
 		throw InvalidInputException("CBO join cost has an invalid build child");
 	}
-	if ((input.operation == CostOperation::HASH_AGGREGATE || input.operation == CostOperation::PERFECT_HASH_AGGREGATE ||
+	if ((input.operation == CostOperation::HASH_AGGREGATE || input.operation == CostOperation::LIMITED_DISTINCT ||
+	     input.operation == CostOperation::PERFECT_HASH_AGGREGATE ||
 	     input.operation == CostOperation::PARTITIONED_AGGREGATE || input.operation == CostOperation::UNION_DISTINCT ||
 	     input.operation == CostOperation::EXCEPT_DISTINCT || input.operation == CostOperation::INTERSECT_DISTINCT) &&
 	    input.output.local_rows > 0 && (!input.groups || !input.group_state_bytes)) {
@@ -238,10 +242,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	if (input.operation == CostOperation::WINDOW) {
 		if (input.window_stages.empty() || input.window_stages.size() > 10000 || !input.window_inputs.empty() ||
 		    input.fixed_memory_bytes || input.extra_cpu_work || input.groups || input.allocated_groups ||
-		    input.retained_rows || input.group_state_bytes || input.sort_key_bytes || input.sort_payload_bytes ||
-		    input.variable_state || input.can_spill || input.can_spill_while_scanning || input.aggregate_memory_bytes ||
-		    input.memory_check_deferred || input.sample_memory_bytes || input.top_key_memory_bytes ||
-		    input.sample_blocking) {
+		    input.retained_rows || input.consumed_rows || input.group_state_bytes || input.sort_key_bytes ||
+		    input.sort_payload_bytes || input.variable_state || input.can_spill || input.can_spill_while_scanning ||
+		    input.aggregate_memory_bytes || input.memory_check_deferred || input.sample_memory_bytes ||
+		    input.top_key_memory_bytes || input.sample_blocking) {
 			throw InvalidInputException("Invalid fixed Window cost pipeline");
 		}
 		auto same_relation = [](const CostRelation &a, const CostRelation &b) {
@@ -474,16 +478,23 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	case CostOperation::PARTITIONED_AGGREGATE:
 	case CostOperation::PERFECT_HASH_AGGREGATE:
+	case CostOperation::LIMITED_DISTINCT:
 	case CostOperation::HASH_AGGREGATE: {
 		const bool perfect = input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
+		const bool limited = input.operation == CostOperation::LIMITED_DISTINCT;
+		auto consumed =
+		    limited ? MinValue(input.inputs[0].local_rows, input.consumed_rows) : input.inputs[0].local_rows;
+		if (limited) {
+			read_bytes = MultiplyCost(consumed, input.inputs[0].width_bytes);
+		}
 		auto slots = perfect ? input.allocated_groups : input.groups;
 		result.groups = input.groups;
 		result.group_state_bytes = input.group_state_bytes;
-		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
+		cpu = AddCost(cpu, AddCost(consumed, input.output.local_rows));
 		if (perfect) {
 			cpu = AddCost(cpu, slots);
 		}
-		startup_cpu = AddCost(AddCost(input.inputs[0].local_rows, input.extra_cpu_work), perfect ? slots : 0);
+		startup_cpu = AddCost(AddCost(consumed, input.extra_cpu_work), perfect ? slots : 0);
 		startup_bytes = read_bytes;
 		child_startup = result.child_cost;
 		memory = input.aggregate_memory_bytes ? MaxValue(memory, *input.aggregate_memory_bytes)

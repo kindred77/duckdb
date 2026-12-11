@@ -4,8 +4,46 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/common/operator/add.hpp"
 
 namespace duckdb {
+
+optional_idx NativeLimitedDistinctPlan::GetLimit(const LogicalLimit &op) {
+	if (op.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+	    (op.offset_val.Type() != LimitNodeType::CONSTANT_VALUE && op.offset_val.Type() != LimitNodeType::UNSET)) {
+		return {};
+	}
+	auto total = op.limit_val.GetConstantValue();
+	if (op.offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+	    !TryAddOperator::Operation(total, op.offset_val.GetConstantValue(), total)) {
+		return {};
+	}
+	return total <= MAXIMUM_LIMIT ? optional_idx(total) : optional_idx();
+}
+
+bool NativeLimitedDistinctPlan::SupportsGroups(idx_t groups, idx_t aggregates, idx_t sets, idx_t functions) {
+	return groups && !aggregates && sets <= 1 && !functions;
+}
+
+bool NativeLimitedDistinctPlan::CanUsePerfectHash(const vector<idx_t> &bits, idx_t limit) {
+	idx_t total_bits = 0;
+	for (auto value : bits) {
+		if (value >= sizeof(idx_t) * 8 || total_bits >= sizeof(idx_t) * 8 - value) {
+			return true;
+		}
+		total_bits += value;
+	}
+	return (idx_t(1) << total_bits) > limit;
+}
+
+void NativeLimitedDistinctPlan::Validate(const LogicalAggregate &op) const {
+	if (limit > MAXIMUM_LIMIT || !SupportsGroups(op.groups.size(), op.expressions.size(), op.grouping_sets.size(),
+	                                             op.grouping_functions.size())) {
+		throw InternalException("Invalid frozen native limited distinct plan");
+	}
+}
 
 static vector<LogicalType> GetPayloadTypes(const vector<unique_ptr<Expression>> &aggregates) {
 	vector<LogicalType> payload_types;

@@ -1087,6 +1087,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		           node->expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			column.statistics = make_shared_ptr<BaseStatistics>(
 			    BaseStatistics::FromConstant(node->expressions[i]->Cast<BoundConstantExpression>().GetValue()));
+		} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION && result.relation.columns[i].base_stats &&
+		           result.relation.columns[i].base_stats->GetType().EqualsIncludingCollation(column.type)) {
+			column.statistics = make_shared_ptr<BaseStatistics>(result.relation.columns[i].base_stats->Copy());
 		}
 		if (node->type == LogicalOperatorType::LOGICAL_GET &&
 		    result.relation.columns[i].binding.table_index != node->Cast<LogicalGet>().table_index) {

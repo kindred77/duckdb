@@ -1,3 +1,4 @@
+#include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/execution/top_n_plan.hpp"
@@ -114,6 +115,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		break;
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
+	case NativePhysicalImplementation::LIMITED_DISTINCT:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
 		expected = LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
@@ -370,7 +372,19 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 			throw InternalException("Native physical recipe path exceeds depth limit");
 		}
 		reference<LogicalOperator> current(logical);
+		optional_idx distinct_permission;
+		bool projection_permission = false;
 		for (auto index : recipe.path) {
+			if (!index && current.get().type == LogicalOperatorType::LOGICAL_LIMIT) {
+				distinct_permission = NativeLimitedDistinctPlan::GetLimit(current.get().Cast<LogicalLimit>());
+				projection_permission = distinct_permission.IsValid();
+			} else if (!index && current.get().type == LogicalOperatorType::LOGICAL_PROJECTION &&
+			           projection_permission) {
+				projection_permission = false;
+			} else {
+				distinct_permission = optional_idx();
+				projection_permission = false;
+			}
 			if (index >= current.get().children.size()) {
 				throw InternalException("Invalid native physical recipe path");
 			}
@@ -444,6 +458,19 @@ void NativePhysicalPlanBuilder::Validate(ClientContext &context, LogicalOperator
 			scan_programs.emplace(current, recipe.scan_program);
 		} else if (recipe.scan_program) {
 			throw InternalException("Unexpected staged source program on another implementation");
+		}
+		if (recipe.implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
+			if (!recipe.limited_distinct_program) {
+				throw InternalException("Missing frozen native limited distinct plan");
+			}
+			if (!distinct_permission.IsValid() ||
+			    distinct_permission.GetIndex() > recipe.limited_distinct_program->limit) {
+				throw InternalException("Limited distinct lost its consuming LIMIT permission");
+			}
+			recipe.limited_distinct_program->Validate(current.get().Cast<LogicalAggregate>());
+			limited_distinct_programs.emplace(current, recipe.limited_distinct_program);
+		} else if (recipe.limited_distinct_program) {
+			throw InternalException("Unexpected limited distinct plan on another implementation");
 		}
 		if (recipe.implementation == NativePhysicalImplementation::TABLE_IN_OUT) {
 			if (!recipe.table_in_out_program) {
@@ -656,6 +683,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 	}
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
+	case NativePhysicalImplementation::LIMITED_DISTINCT:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 		auto &aggregate = op.Cast<LogicalAggregate>();
@@ -663,6 +691,15 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreatePlanInternal(PhysicalPlanGene
 		const bool ungrouped = entry->second == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
 		auto &input = generator.ExtractAggregateExpressions(child, aggregate.expressions, aggregate.groups,
 		                                                    aggregate.grouping_sets, !ungrouped);
+		if (entry->second == NativePhysicalImplementation::LIMITED_DISTINCT) {
+			auto &program = *limited_distinct_programs.at(op);
+			program.Validate(aggregate);
+			auto &result = generator.Make<PhysicalLimitedDistinct>(op.types, std::move(aggregate.groups),
+			                                                       std::move(aggregate.expressions), program.limit,
+			                                                       op.estimated_cardinality);
+			result.children.emplace_back(input);
+			return result;
+		}
 		if (ungrouped) {
 			auto &result = generator.Make<PhysicalUngroupedAggregate>(
 			    op.types, std::move(aggregate.expressions), op.estimated_cardinality, aggregate.distinct_validity);

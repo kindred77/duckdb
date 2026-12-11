@@ -1,3 +1,4 @@
+#include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/planner/operator/logical_top_key_filter.hpp"
@@ -132,6 +133,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::ORDER:
 	case NativePhysicalImplementation::TOP_N:
 		return {OrderPreservationType::FIXED_ORDER, true};
+	case NativePhysicalImplementation::LIMITED_DISTINCT:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNION_DISTINCT:
@@ -289,6 +291,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 	case NativePhysicalImplementation::ORDER:
 	case NativePhysicalImplementation::TOP_N:
+	case NativePhysicalImplementation::LIMITED_DISTINCT:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
@@ -334,8 +337,8 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		return {NativePhysicalImplementation::HASH_JOIN, NativePhysicalImplementation::NESTED_LOOP_JOIN};
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		return {NativePhysicalImplementation::HASH_AGGREGATE, NativePhysicalImplementation::UNGROUPED_AGGREGATE,
-		        NativePhysicalImplementation::PERFECT_HASH_AGGREGATE,
+		return {NativePhysicalImplementation::LIMITED_DISTINCT, NativePhysicalImplementation::HASH_AGGREGATE,
+		        NativePhysicalImplementation::UNGROUPED_AGGREGATE, NativePhysicalImplementation::PERFECT_HASH_AGGREGATE,
 		        NativePhysicalImplementation::PARTITIONED_AGGREGATE};
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		return {NativePhysicalImplementation::ORDER};
@@ -679,7 +682,8 @@ struct NativePhysicalCandidateProvider::State {
 	                          shared_ptr<const NativeAggregateRecipe> aggregate_program = nullptr,
 	                          shared_ptr<const NativeCTEParameters> cte_parameters = nullptr,
 	                          shared_ptr<const TableScanPlan> scan_program = nullptr,
-	                          shared_ptr<const NativeTableInOutInputPlan> table_in_out_program = nullptr) {
+	                          shared_ptr<const NativeTableInOutInputPlan> table_in_out_program = nullptr,
+	                          shared_ptr<const NativeLimitedDistinctPlan> limited_distinct_program = nullptr) {
 		auto hash = CombineHash(Hash(expression.index), Hash(memo.GetVersion()));
 		hash = CombineHash(hash, Hash(estimated_cardinality));
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
@@ -692,8 +696,8 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(order.keys.empty() ? PropertyScope::LOCAL : order.scope)));
 		// Selected metadata can differ even at equal cardinality.
-		const bool reusable =
-		    !aggregate_program && group_statistics.empty() && !cte_parameters && !scan_program && !table_in_out_program;
+		const bool reusable = !aggregate_program && group_statistics.empty() && !cte_parameters && !scan_program &&
+		                      !table_in_out_program && !limited_distinct_program;
 		auto found = recipe_index.find(hash);
 		if (reusable && found != recipe_index.end()) {
 			for (auto id : found->second) {
@@ -708,21 +712,22 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		work.Step();
 		auto id = ImplementationId(recipes.size());
-		StoreRecipe(
-		    make_uniq<NativePhysicalCandidateRecipe>(NativePhysicalCandidateRecipe {expression,
-		                                                                            implementation,
-		                                                                            order,
-		                                                                            memo.GetVersion(),
-		                                                                            estimated_cardinality,
-		                                                                            std::move(enforced_keys),
-		                                                                            std::move(group_statistics),
-		                                                                            {},
-		                                                                            std::move(aggregate_program),
-		                                                                            {},
-		                                                                            {},
-		                                                                            std::move(cte_parameters),
-		                                                                            std::move(scan_program),
-		                                                                            std::move(table_in_out_program)}));
+		StoreRecipe(make_uniq<NativePhysicalCandidateRecipe>(
+		    NativePhysicalCandidateRecipe {expression,
+		                                   implementation,
+		                                   order,
+		                                   memo.GetVersion(),
+		                                   estimated_cardinality,
+		                                   std::move(enforced_keys),
+		                                   std::move(group_statistics),
+		                                   {},
+		                                   std::move(aggregate_program),
+		                                   {},
+		                                   {},
+		                                   std::move(cte_parameters),
+		                                   std::move(scan_program),
+		                                   std::move(table_in_out_program),
+		                                   std::move(limited_distinct_program)}));
 		if (reusable) {
 			recipe_index[hash].push_back(id);
 		}
@@ -1526,6 +1531,160 @@ struct NativePhysicalCandidateProvider::State {
 			projection.variable_state = true;
 		}
 		result.output = current;
+		return result;
+	}
+
+	optional<SearchCandidate> LimitedDistinct(GroupExpressionId expression, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, NativeCandidateWork &work) {
+		if (!required.distinct_limit.IsValid() || !required.order.keys.empty() ||
+		    required.distinct_limit.GetIndex() > NativeLimitedDistinctPlan::MAXIMUM_LIMIT) {
+			return nullopt;
+		}
+		auto &logical = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalAggregate>();
+		if (!NativeLimitedDistinctPlan::SupportsGroups(logical.groups.size(), logical.expressions.size(),
+		                                               logical.grouping_sets.size(),
+		                                               logical.grouping_functions.size())) {
+			return nullopt;
+		}
+		const auto limit = required.distinct_limit.GetIndex();
+		auto program = make_shared_ptr<const NativeLimitedDistinctPlan>(limit);
+		program->Validate(logical);
+		auto child = memo.GetChildGroups(expression)[0];
+		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
+		auto properties = NativeCandidateProperties(Columns(canonical, work));
+		properties.distinct_limit = optional_idx(limit);
+		properties.single_source = true;
+		properties.native_single_source = true;
+		SetNativeSourceProperties(properties, {OrderPreservationType::NO_ORDER, false}, preserve_insertion_order);
+		SearchCandidate result;
+		result.expression = expression;
+		result.children = {child};
+		result.physical_operator =
+		    PhysicalOperatorId(static_cast<idx_t>(NativePhysicalImplementation::LIMITED_DISTINCT) * 2);
+		RequiredProperties input;
+		input.columns = Columns(memo.ResolveGroup(child), work);
+		result.child_request = [input](idx_t index, const OptimizationContextKey &,
+		                               const vector<shared_ptr<const CostContext>> &) {
+			if (index) {
+				throw InternalException("Limited distinct requires one complete input");
+			}
+			return ChildOptimizationRequest(input);
+		};
+		result.derive = [properties](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+			return properties;
+		};
+		result.cost.operation = CostOperation::LIMITED_DISTINCT;
+		result.cost.inputs = {CostRelation::FromStatistics(statistics.GetGroupStatistics(child), 0)};
+		result.cost.inputs[0].local_rows = result.cost.inputs[0].global_rows;
+		result.cost.topology = environment.topology;
+		result.implementation = Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {}, 0, work, {},
+		                                 {}, nullptr, nullptr, nullptr, nullptr, program);
+		result.derive_plan_statistics = true;
+		const auto version = memo.GetVersion();
+		result.finalize = [this, expression, program, properties, version,
+		                   environment](const CostContext &owner, SearchBudget &budget,
+		                                bool initial) -> optional<FinalizedCandidate> {
+			NativeCandidateWork work {budget, initial};
+			work.Step();
+			GetVersion();
+			if (version != memo.GetVersion() || !owner.statistics || !owner.baseline_statistics ||
+			    owner.children.size() != 1 || !owner.children[0] || !owner.children[0]->statistics) {
+				throw InternalException("Limited distinct requires the selected statistics pair");
+			}
+			auto node = PrepareFunctionMetadata(expression, work, owner.children[0].get());
+			auto &aggregate = node->Cast<LogicalAggregate>();
+			program->Validate(aggregate);
+			CostInput dense;
+			dense.inputs = {CostRelation::FromSingleHostStatistics(*owner.children[0]->statistics)};
+			dense.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
+			vector<shared_ptr<const BaseStatistics>> group_statistics;
+			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, group_statistics) &&
+			    dense.allocated_groups <= double(program->limit)) {
+				return nullopt;
+			}
+			FinalizedCandidate result;
+			result.properties = properties;
+			auto &cost = result.cost;
+			cost.operation = CostOperation::LIMITED_DISTINCT;
+			cost.topology = environment.topology;
+			cost.inputs = {CostRelation::FromSingleHostStatistics(*owner.children[0]->statistics)};
+			const double local_bound = program->limit ? double(program->limit) + STANDARD_VECTOR_SIZE - 1 : 0;
+			const double global_bound = local_bound * double(native_threads);
+			auto refine = [&](const shared_ptr<const NativeStatisticsSnapshot> &source) {
+				auto view = source->CopyStatistics(budget);
+				RelationStatisticsHelper::ApplyCardinality(
+				    view.relation, MinValue(view.relation.cardinality, CardinalityValue(global_bound)));
+				if (view.rows.IsValid()) {
+					view.rows = optional_idx(view.relation.cardinality.GetIndex());
+				}
+				for (idx_t i = 0; i < view.columns.size(); i++) {
+					work.Step();
+					if (view.columns[i].distinct_count.IsValid()) {
+						view.columns[i].distinct_count = optional_idx(
+						    MinValue(view.columns[i].distinct_count.GetIndex(), view.relation.cardinality.GetIndex()));
+					}
+				}
+				return make_shared_ptr<const NativeStatisticsSnapshot>(source->version, source->group, view, budget);
+			};
+			result.statistics = PlanStatistics {refine(owner.statistics), refine(owner.baseline_statistics)};
+			cost.output = CostRelation::FromSingleHostStatistics(*result.statistics->current);
+			const auto groups = owner.statistics->GetCardinalityForCost().GetDouble();
+			const auto rows = cost.inputs[0].local_rows;
+			const auto fraction = groups > 0 ? MinValue(1.0, double(program->limit) / groups) : 1.0;
+			cost.consumed_rows = program->limit
+			                         ? MinValue(rows, std::ceil(rows * fraction / double(STANDARD_VECTOR_SIZE)) *
+			                                              STANDARD_VECTOR_SIZE * double(native_threads))
+			                         : 0;
+			idx_t expressions = 0;
+			bool can_push = true;
+			if (!InspectExpressions(aggregate, work, expressions, can_push)) {
+				return nullopt;
+			}
+			cost.extra_cpu_work =
+			    NativeCandidateAdd(0, double(expressions + aggregate.groups.size()) * cost.consumed_rows);
+			cost.groups = cost.output.local_rows;
+			vector<LogicalType> types;
+			double vectors = 0;
+			for (auto &group : aggregate.groups) {
+				work.Step();
+				types.push_back(group->GetReturnType());
+				vectors += double(GetTypeIdSize(group->GetReturnType().InternalType())) * STANDARD_VECTOR_SIZE +
+				           ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE);
+			}
+			types.push_back(LogicalType::HASH);
+			TupleDataLayout layout;
+			layout.Initialize(std::move(types), vector<AggregateObject> {},
+			                  TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+			auto &buffers = BufferManager::GetBufferManager(context);
+			const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
+			if (!rows_per_block) {
+				return nullopt;
+			}
+			auto memory = [&](double count) {
+				auto rows = NativeCandidateEstimatedRows(count);
+				auto initial_capacity = GroupedAggregateHashTable::InitialCapacity();
+				auto capacity = rows <= GroupedAggregateHashTable::ResizeThreshold(initial_capacity)
+				                    ? initial_capacity
+				                    : GroupedAggregateHashTable::GetCapacityForCount(rows);
+				return NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t),
+				                          std::ceil(count / double(rows_per_block)) * buffers.GetBlockAllocSize());
+			};
+			cost.group_state_bytes = double(layout.GetRowWidth());
+			cost.aggregate_memory_bytes =
+			    NativeCandidateAdd(memory(global_bound), double(native_threads) * memory(local_bound));
+			cost.aggregate_memory_bytes =
+			    NativeCandidateAdd(*cost.aggregate_memory_bytes, vectors * double(native_threads + 1));
+			cost.memory_check_deferred = !layout.AllConstant();
+			cost.variable_state = !layout.AllConstant();
+			cost.can_spill = false;
+			cost.can_spill_while_scanning = false;
+			result.implementation = Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {},
+			                                 result.statistics->current->GetCardinalityForPlan(), work, {}, {}, nullptr,
+			                                 nullptr, nullptr, nullptr, program);
+			return result;
+		};
+		PrepareStatisticsRequests(result, work);
+		result.executable = true;
 		return result;
 	}
 
@@ -2432,6 +2591,9 @@ struct NativePhysicalCandidateProvider::State {
 		    !NativePhysicalPlanBuilder::IsSupported(op, implementation, children.size())) {
 			return nullopt;
 		}
+		if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
+			return LimitedDistinct(expression, required, environment, work);
+		}
 		if (implementation == NativePhysicalImplementation::WINDOW) {
 			return Window(expression, required, environment, work);
 		}
@@ -2521,6 +2683,14 @@ struct NativePhysicalCandidateProvider::State {
 		if (staged_filter) {
 			child_requests[0].filter_scan_input = true;
 		}
+		if (implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+			child_requests[0].distinct_limit = NativeLimitedDistinctPlan::GetLimit(op.Cast<LogicalLimit>());
+			child_requests[0].allow_distinct_limit_projection = child_requests[0].distinct_limit.IsValid();
+		} else if (implementation == NativePhysicalImplementation::PROJECTION &&
+		           required.allow_distinct_limit_projection) {
+			child_requests[0].distinct_limit = required.distinct_limit;
+		}
+
 		if (source_kind == NativeSourceKind::PROBE) {
 			child_requests[source_child].single_source = required.single_source;
 		}
@@ -2689,6 +2859,10 @@ struct NativePhysicalCandidateProvider::State {
 		                 partition_output = required.single_value_partitions](
 		                    const RequiredProperties &, const vector<reference<const DerivedProperties>> &selected) {
 			auto derived = properties;
+			if (implementation == NativePhysicalImplementation::PROJECTION && selected.size() == 1) {
+				derived.distinct_limit = selected[0].get().distinct_limit;
+			}
+
 			auto sources = NativeChildSourceCapabilities(selected);
 			if (!cte && !cte_scan && (sources || source_kind == NativeSourceKind::SINGLE) &&
 			    selected.size() == memo.GetChildGroups(expression).size()) {
@@ -2847,6 +3021,7 @@ struct NativePhysicalCandidateProvider::State {
 			break;
 		case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 		case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
+		case NativePhysicalImplementation::LIMITED_DISTINCT:
 		case NativePhysicalImplementation::HASH_AGGREGATE:
 		case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 			aggregate_program = PrepareAggregateCost(expression, implementation, environment, nullptr, work,
@@ -3465,11 +3640,11 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 		}
 		return result;
 	}
-	const bool deferred = first->cost.memory_check_deferred ||
-	                      first_kind == NativePhysicalImplementation::SAMPLE_SCAN ||
-	                      first_kind == NativePhysicalImplementation::SAMPLE;
+	const bool needs_alternatives =
+	    first->cost.memory_check_deferred || first_kind == NativePhysicalImplementation::LIMITED_DISTINCT ||
+	    first_kind == NativePhysicalImplementation::SAMPLE_SCAN || first_kind == NativePhysicalImplementation::SAMPLE;
 	result.push_back(std::move(*first));
-	if (!deferred) {
+	if (!needs_alternatives) {
 		return result;
 	}
 	NativeCandidateWork work {budget, true};

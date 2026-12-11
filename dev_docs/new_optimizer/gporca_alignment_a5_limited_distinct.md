@@ -1,0 +1,42 @@
+# A5：LIMITED_DISTINCT 的上下文与原生物理候选
+
+状态：本切片已验证；Task 8、完整 A5/A6 继续开放。基线 `77f20cf3674`。
+
+## 合同
+
+常量 LIMIT 的 limit+offset（含溢出检查）不超过 100000 时，向直接孩子请求允许提前停止的分组结果；权限最多穿过一个输出 Projection，不穿过 Filter/Order/其他节点。请求进入 OptimizationContext 身份；完整结果可以服务该请求，部分结果不能服务完整或更大的请求。Projection 传递实际部分结果标记，Limit 消费标记。
+
+LIMITED_DISTINCT 为独立的聚合物理实现。真实 child Job 搜索完整输入，固定 CostContext 子选择；current/baseline 原子细化，最终原生图按冻结配方构造。没有在 LIMIT 构造后替换已定价孩子的算法。提取时检查实际祖先 LIMIT/Projection 权限；放大或移除消费者后拒绝旧部分结果配方。
+
+共享 `NativeLimitedDistinctPlan` 负责阈值、常量/offset、纯分组及 PerfectHash 稠密范围合法性，默认原生路径与 CBO 共用。GROUP BY 有聚合函数、ORDER 屏障及多 grouping sets 不获该实现。
+
+## 统计与成本
+
+运行时原生 LimitedDistinct 在处理完整 input chunk 后检查本地 hash table 的组数，输出可超出 N；多个 local table 还会合并。因此不把输出语义上界改为 N，也不把当前线程估计当成长期硬上界。估计包含每 worker 最多 N+STANDARD_VECTOR_SIZE-1 个组；current/baseline 保留原有效最大基数。
+
+成本输入保留真实完整孩子的关系和成本，另记该算子自身预计消耗的行数；依据原生 GroupedAggregateHashTable 的容量、tuple block 和分组向量估计 global/local 状态。该算子不能 spill；变长状态保留 deferred/unknown 标记。停止位置和成本仍是估计，后续 A6 要求真实测量、分布偏斜和留出校准。
+
+计算列统计复用原生 ExpressionFilter 服务：缺少基列统计时提供局部 typed unknown，保存返回的计算列 bounds，再冻结到选定计划统计。该服务包含原生常量和单调范围传播，不能称为完全不求值；原有 volatile 保护保留。原生完整与独立聚合准备共用分组键传播，包含 grouping-set NULL 与 additive statistics 规则，避免另外实现模运算或 cast 公式。
+
+## 验证记录
+
+[最终结果与逐批原始日志](acceptance/artifacts/alignment/a5_limited_distinct_v1/result.json)绑定 1081 个源码/测试文件、10 个运行文件和 28 个参考文件；整个最终验证期间指纹稳定，原有 43 个工作区文件保留。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 四项 C++ 定向合同 | 4 通过、0 跳过；包含剪枝开关、零/正搜索额度、真实子输入定价及过期消费者拒绝 |
+| 固定物理执行 | 9 类形态 × 两额度 × 1/2 线程，共 36 图，各重复两次完整类型/元组汇总验证；另有默认原生阳性与正常 CBO 执行 |
+| 新公共 SQL | 8 条查询；默认及 disabled/warnings/serializer 三配置各 1 文件通过 |
+| 原 `distinct_limit.test` | 未修改任何断言；CBO 与默认原生各整份通过，包含原来未执行到的后半段 |
+| 完整 CBO | 689/689、0 跳过、199 秒 |
+| 相邻默认原生 SQL | 445 文件中 437 通过、8 条件跳过，另有 1 项部分跳过；95 秒 |
+| 原冗余排序门 | 1 通过 |
+| 原 AVG / DISTINCT 门 | AVG 盈利性仍失败；DISTINCT 为 21 通过、2 个原有计划失败，原断言保留 |
+
+八个条件跳过分别为 autocomplete 2、longdouble 2、quack 1、sqlite_scanner 1、tpch 2；部分跳过为 mode skip instable。不能把这些范围记为已验证。中间阶段使用各自的身份/范围，不把最后的全范围指纹追溯归给早期 RED。
+
+原始六类固定图 RED 证明缺少候选；后续原生范围 RED 与密集分组 RED 分别定位 Projection 丢失 metadata、独立聚合准备遗漏 group keys。错误的内存 operation whitelist 中间失败保留为诊断，不冒称语义 RED。密集范围资格必须消费选定子统计；初始候选若在最终准备时被拒绝，seed 继续尝试正常 Hash/Perfect 备选，因此零额度也保留可执行方案。新公共 SQL 的空输入 RED 修复了把计划最小整数 hint 写入原始估计行数的问题，统计行数与计划 hint 保持分离。
+
+实际内存与成本校准尚未完成。静态审阅发现固定 STRUCT 的分组向量子分配没有在当前分量估计中单列；hash table 预估可能仍有余量，因此尚不宣称实际总内存低估或 OOM。A6 必须补原生 DataChunk/运行峰值测量，并据真实证据修正该资源描述。
+
+完整聚合函数/类型/策略、其余消费者与 VOLATILE 上下文、其余族/规则/入口、完整生命周期和 A6 仍按既有矩阵推进。原 AVG/DISTINCT 其他计划失败项继续逐项保留；本切片不关闭 Task 8 或 A6。

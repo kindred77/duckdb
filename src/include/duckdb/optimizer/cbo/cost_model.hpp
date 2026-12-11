@@ -39,7 +39,8 @@ enum class CostOperation : uint8_t {
 	TOP_KEY_FILTER,
 	CTE,
 	FILTER_SCAN,
-	TABLE_IN_OUT
+	TABLE_IN_OUT,
+	LIMITED_DISTINCT
 };
 
 enum class CostRejection : uint8_t { NONE, CHILD, THREADS, MEMORY, UNKNOWN_MEMORY };
@@ -108,6 +109,8 @@ struct CostInput {
 	double fixed_memory_bytes = 0;
 	double extra_cpu_work = 0;
 	double executions = 1;
+	//! Estimated rows processed before a bounded distinct sink stops its input.
+	double consumed_rows = 0;
 };
 
 struct CostDeferredMemory {

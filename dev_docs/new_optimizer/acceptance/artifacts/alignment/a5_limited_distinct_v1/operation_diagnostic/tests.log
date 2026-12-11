@@ -1,0 +1,119 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_limited_distinct],[cbo_a58_limited_distinct_properties]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4753
+    [90m4750[0m                                "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+    [90m4751[0m                                "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)"};
+    [90m4752[0m  auto profile = GENERATE(range(idx_t(0), idx_t(6)));
+  [31m>[0m [90m4753[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+    [90m4754[0m  INFO(queries[profile]);
+    [90m4755[0m  INFO(quota);
+    [90m4756[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Native aggregate memory requires a hash aggregate or hash join cost"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM (SELECT DISTINCT i%100 v FROM range(1000000) t(i) LIMIT 10)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4753
+    [90m4750[0m                                "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+    [90m4751[0m                                "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)"};
+    [90m4752[0m  auto profile = GENERATE(range(idx_t(0), idx_t(6)));
+  [31m>[0m [90m4753[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+    [90m4754[0m  INFO(queries[profile]);
+    [90m4755[0m  INFO(quota);
+    [90m4756[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Native aggregate memory requires a hash aggregate or hash join cost"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM (SELECT DISTINCT i%100 v FROM range(1000000) t(i) LIMIT 10)
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4753
+    [90m4750[0m                                "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+    [90m4751[0m                                "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)"};
+    [90m4752[0m  auto profile = GENERATE(range(idx_t(0), idx_t(6)));
+  [31m>[0m [90m4753[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+    [90m4754[0m  INFO(queries[profile]);
+    [90m4755[0m  INFO(quota);
+    [90m4756[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Native aggregate memory requires a hash aggregate or hash join cost"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM (SELECT i%100 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 10)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4753
+    [90m4750[0m                                "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+    [90m4751[0m                                "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)"};
+    [90m4752[0m  auto profile = GENERATE(range(idx_t(0), idx_t(6)));
+  [31m>[0m [90m4753[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+    [90m4754[0m  INFO(queries[profile]);
+    [90m4755[0m  INFO(quota);
+    [90m4756[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Native aggregate memory requires a hash aggregate or hash join cost"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM (SELECT i%100 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 10)
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4753
+    [90m4750[0m                                "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+    [90m4751[0m                                "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)"};
+    [90m4752[0m  auto profile = GENERATE(range(idx_t(0), idx_t(6)));
+  [31m>[0m [90m4753[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+    [90m4754[0m  INFO(queries[profile]);
+    [90m4755[0m  INFO(quota);
+    [90m4756[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Native aggregate memory requires a hash aggregate or hash join cost"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM (SELECT DISTINCT i%100 v FROM range(1000000) t(i) LIMIT 5 OFFSET 3)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4753
+    [90m4750[0m                                "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+    [90m4751[0m                                "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)"};
+    [90m4752[0m  auto profile = GENERATE(range(idx_t(0), idx_t(6)));
+  [31m>[0m [90m4753[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+    [90m4754[0m  INFO(queries[profile]);
+    [90m4755[0m  INFO(quota);
+    [90m4756[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Native aggregate memory requires a hash aggregate or hash join cost"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM (SELECT DISTINCT i%100 v FROM range(1000000) t(i) LIMIT 5 OFFSET 3)
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4753
+    [90m4750[0m                                "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+    [90m4751[0m                                "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)"};
+    [90m4752[0m  auto profile = GENERATE(range(idx_t(0), idx_t(6)));
+  [31m>[0m [90m4753[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+    [90m4754[0m  INFO(queries[profile]);
+    [90m4755[0m  INFO(quota);
+    [90m4756[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Native aggregate memory requires a hash aggregate or hash join cost"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4753
+    [90m4750[0m                                "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+    [90m4751[0m                                "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)"};
+    [90m4752[0m  auto profile = GENERATE(range(idx_t(0), idx_t(6)));
+  [31m>[0m [90m4753[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+    [90m4754[0m  INFO(queries[profile]);
+    [90m4755[0m  INFO(quota);
+    [90m4756[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Native aggregate memory requires a hash aggregate or hash join cost"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+300000
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 8):
+
+[0/2] (0%): CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives
+[1/2] (50%): CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives took 0.666s
+[2/2] (100%): CBO partial distinct results cannot satisfy complete or larger group requests took 0.007s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives","cpp:duckdb_tests:CBO partial distinct results cannot satisfy complete or larger group requests"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 1 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives"'

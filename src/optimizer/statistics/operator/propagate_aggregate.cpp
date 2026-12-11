@@ -549,11 +549,7 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 	node_ptr = std::move(expression_get);
 }
 
-unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggregate &aggr,
-                                                                     unique_ptr<LogicalOperator> &node_ptr) {
-	// first propagate statistics in the child node
-	node_stats = PropagateStatistics(aggr.children[0]);
-
+void StatisticsPropagator::PropagateAggregateGroups(LogicalAggregate &aggr) {
 	// handle the groups: simply propagate statistics and assign the stats to the group binding
 	aggr.group_stats.resize(aggr.groups.size());
 	// with multiple grouping sets a key appearing in several sets is emitted once per set
@@ -573,6 +569,14 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggr
 		ColumnBinding group_binding(aggr.group_index, ProjectionIndex(group_idx));
 		statistics_map[group_binding] = std::move(stats);
 	}
+}
+
+unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggregate &aggr,
+                                                                     unique_ptr<LogicalOperator> &node_ptr) {
+	// first propagate statistics in the child node
+	node_stats = PropagateStatistics(aggr.children[0]);
+
+	PropagateAggregateGroups(aggr);
 
 	// propagate statistics in the aggregates
 	for (idx_t aggregate_idx = 0; aggregate_idx < aggr.expressions.size(); aggregate_idx++) {

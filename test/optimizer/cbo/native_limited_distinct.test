@@ -1,0 +1,50 @@
+# name: test/optimizer/cbo/native_limited_distinct.test
+# description: Native CBO bounded distinct results preserve complete aggregate and ordered inputs
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true
+
+query II
+SELECT count(*),count(DISTINCT v) FROM (SELECT DISTINCT i%100 v FROM range(100000) t(i) LIMIT 10)
+----
+10	10
+
+query I
+SELECT count(*) FROM (SELECT i%8 v FROM range(100000) t(i) GROUP BY 1 LIMIT 100)
+----
+8
+
+query I
+SELECT sum(n)::BIGINT FROM (SELECT i%100 v,count(*) n FROM range(100000) t(i) GROUP BY 1 LIMIT 10)
+----
+10000
+
+query II
+SELECT count(*),count(DISTINCT v) FROM (SELECT DISTINCT repeat('x',40)||CAST(i%100 AS VARCHAR) v FROM range(100000) t(i) LIMIT 10)
+----
+10	10
+
+query II
+SELECT count(*),count(DISTINCT v) FROM (SELECT DISTINCT struct_pack(k:=CASE WHEN i%100=0 THEN NULL ELSE i%100 END) v FROM range(100000) t(i) LIMIT 10)
+----
+10	10
+
+query II
+SELECT count(*),count(DISTINCT v) FROM (SELECT DISTINCT [i%100,NULL] v FROM range(100000) t(i) LIMIT 10)
+----
+10	10
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT i FROM range(0) t(i) LIMIT 10)
+----
+0
+
+query I
+SELECT DISTINCT i%100 v FROM range(100000) t(i) ORDER BY v LIMIT 5
+----
+0
+1
+2
+3
+4

@@ -82,6 +82,7 @@ private:
 	reference_map_t<const LogicalOperator, shared_ptr<const NativeCTEParameters>> cte_parameters;
 	reference_map_t<const LogicalOperator, shared_ptr<const TableScanPlan>> scan_programs;
 	reference_map_t<const LogicalOperator, shared_ptr<const NativeTableInOutInputPlan>> table_in_out_programs;
+	reference_map_t<const LogicalOperator, shared_ptr<const NativeLimitedDistinctPlan>> limited_distinct_programs;
 
 	void CheckCurrent() const {
 		budget.CheckInterrupt();
@@ -219,6 +220,9 @@ private:
 			base = *base.get().children[0];
 		}
 		const auto &base_recipe = provider.GetRecipe(base.get().implementation);
+		if (base_recipe.limited_distinct_program) {
+			limited_distinct_programs.emplace(*logical, base_recipe.limited_distinct_program);
+		}
 		if (base_recipe.table_in_out_program) {
 			table_in_out_programs.emplace(*logical, base_recipe.table_in_out_program);
 		}
@@ -428,6 +432,10 @@ private:
 		auto sample = sample_programs.find(logical);
 		if (sample != sample_programs.end()) {
 			recipes.back().sample_program = sample->second;
+		}
+		auto limited = limited_distinct_programs.find(logical);
+		if (limited != limited_distinct_programs.end()) {
+			recipes.back().limited_distinct_program = limited->second;
 		}
 		auto table_in_out = table_in_out_programs.find(logical);
 		if (table_in_out != table_in_out_programs.end()) {

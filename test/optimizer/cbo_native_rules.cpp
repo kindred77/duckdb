@@ -1,3 +1,4 @@
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "cbo_table_in_out_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -4733,4 +4734,132 @@ TEST_CASE("CBO table-in-out input casts defer runtime errors and recover after e
 		auto recovered = prepared->Execute();
 		CheckCommonAggregateRows(*recovered, {{Value::BIGINT(42)}});
 	}
+}
+
+TEST_CASE("CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives",
+          "[cbo][cbo_native_rules][cbo_a58_limited_distinct]") {
+	const vector<string> queries {
+	    "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM "
+	    "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) LIMIT 10)",
+	    "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM "
+	    "(SELECT i%100 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 10)",
+	    "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<100) FROM "
+	    "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) LIMIT 5 OFFSET 3)",
+	    "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM "
+	    "(SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)",
+	    "SELECT count(*),count(DISTINCT v),bool_and(n=10000) FROM "
+	    "(SELECT i%100 v,count(*) n FROM range(1000000) t(i) GROUP BY 1 LIMIT 10)",
+	    "SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM "
+	    "(SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)",
+	    "SELECT count(*),count(DISTINCT v),bool_and(length(v)>40) FROM "
+	    "(SELECT DISTINCT repeat('x',40)||CAST(i%100 AS VARCHAR) v FROM range(1000000) t(i) LIMIT 10)",
+	    "SELECT count(*),count(DISTINCT v),bool_and(v.k IS NULL OR (v.k>=0 AND v.k<100)) FROM "
+	    "(SELECT DISTINCT struct_pack(k:=CASE WHEN i%100=0 THEN NULL ELSE i%100 END) v "
+	    "FROM range(1000000) t(i) LIMIT 10)",
+	    "SELECT count(*),count(DISTINCT v),bool_and(len(v)=2) FROM "
+	    "(SELECT DISTINCT [i%100,NULL] v FROM range(1000000) t(i) LIMIT 10)"};
+	auto profile = GENERATE(range(idx_t(0), idx_t(9)));
+	auto quota = GENERATE(idx_t(0), idx_t(300000));
+	auto threads = GENERATE(idx_t(1), idx_t(2));
+	INFO(queries[profile]);
+	INFO(quota);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	const int64_t count = profile == 2 ? 5 : profile == 3 ? 8 : 10;
+	const vector<vector<Value>> expected {{Value::BIGINT(count), Value::BIGINT(count), Value::BOOLEAN(true)}};
+	auto native = con.Query(queries[profile]);
+	CheckCommonAggregateRows(*native, expected);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(queries[profile]);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	CostBasedOptimizerOptions options;
+	options.optional_work_limit = quota;
+	CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+	PreparedStatementData data(StatementType::SELECT_STATEMENT);
+	data.types = planner.plan->types;
+	data.physical_plan = optimizer.Optimize(std::move(planner.plan));
+	REQUIRE(optimizer.GetInfo().had_incumbent);
+	REQUIRE(optimizer.GetInfo().physical_built);
+	idx_t limited = 0;
+	idx_t perfect = 0;
+	vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
+	while (!pending.empty()) {
+		auto &node = pending.back().get();
+		pending.pop_back();
+		limited += node.type == PhysicalOperatorType::LIMITED_DISTINCT;
+		perfect += node.type == PhysicalOperatorType::PERFECT_HASH_GROUP_BY;
+		for (auto &child : node.GetChildren()) {
+			pending.push_back(child);
+		}
+	}
+	CHECK(limited == ((profile < 3 || profile >= 6) ? 1 : 0));
+	if (profile == 3) {
+		CHECK(perfect == 1);
+	}
+	AggregateCandidateCollector collector(data);
+	AggregateCandidateExecutor executor(*con.context);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		executor.Initialize(collector);
+		auto start = std::chrono::steady_clock::now();
+		for (;;) {
+			auto state = executor.ExecuteTask();
+			if (IsTerminal(state)) {
+				REQUIRE(state == QueryResultState::FINISHED);
+				break;
+			}
+			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
+			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+				executor.WaitForTask();
+			}
+		}
+		executor.CancelTasks();
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == 1);
+		REQUIRE(rows[0].size() == 3);
+		for (idx_t col = 0; col < 3; col++) {
+			REQUIRE(rows[0][col].type() == expected[0][col].type());
+			CHECK(Value::NotDistinctFrom(rows[0][col], expected[0][col]));
+		}
+		executor.Reset();
+	}
+	con.Rollback();
+	auto actual = con.Query(queries[profile]);
+	CheckCommonAggregateRows(*actual, expected);
+}
+
+TEST_CASE("CBO projection statistics retain native scalar bounds without source range metadata",
+          "[cbo][cbo_native_rules][cbo_a58_limited_distinct_projection]") {
+	const vector<string> expressions {"i%8", "CAST(i%8 AS SMALLINT)", "(i%8)+1"};
+	auto profile = GENERATE(range(idx_t(0), idx_t(3)));
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string sql = "SELECT " + expressions[profile] + " v FROM range(100) t(i)";
+	auto native = con.Query("SELECT min(v)::BIGINT,max(v)::BIGINT FROM (" + sql + ")");
+	CheckCommonAggregateRows(*native, {{Value::BIGINT(profile == 2 ? 1 : 0), Value::BIGINT(profile == 2 ? 8 : 7)}});
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto view = statistics.GetGroupStatistics(root);
+	REQUIRE(view.columns.size() == 1);
+	REQUIRE(view.columns[0].statistics);
+	CHECK(NumericStats::HasMinMax(*view.columns[0].statistics));
+	CHECK(NumericStats::Min(*view.columns[0].statistics).DefaultCastAs(LogicalType::BIGINT) ==
+	      Value::BIGINT(profile == 2 ? -6 : -7));
+	CHECK(NumericStats::Max(*view.columns[0].statistics).DefaultCastAs(LogicalType::BIGINT) ==
+	      Value::BIGINT(profile == 2 ? 8 : 7));
+	con.Rollback();
 }

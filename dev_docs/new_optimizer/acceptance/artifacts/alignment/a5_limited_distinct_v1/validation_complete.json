@@ -1,0 +1,16 @@
+{
+  "identity_stable": true,
+  "results": {
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "limited_cbo": 0,
+    "limited_native": 0,
+    "full_cbo": 0,
+    "native": 0,
+    "order": 0,
+    "profitability": 1,
+    "distinct": 1
+  }
+}

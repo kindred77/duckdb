@@ -9,8 +9,23 @@
 #pragma once
 
 #include "duckdb/execution/physical_operator.hpp"
+#include "duckdb/common/optional_idx.hpp"
 
 namespace duckdb {
+class LogicalAggregate;
+class LogicalLimit;
+
+class NativeLimitedDistinctPlan {
+public:
+	static constexpr idx_t MAXIMUM_LIMIT = 100000;
+	explicit NativeLimitedDistinctPlan(idx_t limit_p) : limit(limit_p) {
+	}
+	static optional_idx GetLimit(const LogicalLimit &op);
+	static bool SupportsGroups(idx_t groups, idx_t aggregates, idx_t grouping_sets, idx_t grouping_functions);
+	static bool CanUsePerfectHash(const vector<idx_t> &bits, idx_t limit);
+	void Validate(const LogicalAggregate &op) const;
+	const idx_t limit;
+};
 
 //! PhysicalLimitedDistinct implements DISTINCT ... LIMIT N or GROUP BY ... LIMIT N
 //! using a hash table with early termination once enough distinct groups are found.
@@ -29,7 +44,7 @@ public:
 	vector<unique_ptr<Expression>> aggregates;
 	//! The types of the group columns
 	vector<LogicalType> group_types;
-	//! The maximum number of distinct groups to collect (includes offset, enforced by LIMIT on top)
+	//! Per-local group stop threshold; the consuming LIMIT enforces the final row count.
 	idx_t limit;
 
 public:

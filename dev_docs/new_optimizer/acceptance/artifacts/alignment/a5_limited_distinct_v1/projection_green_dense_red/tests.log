@@ -1,0 +1,68 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_limited_distinct],[cbo_a58_limited_distinct_properties],[cbo_a58_limited_distinct_projection]'], workers=1, retry=0, max_retries=0, batch_size=3, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4793
+    [90m4790[0m          pending.push_back(child);
+    [90m4791[0m      }
+    [90m4792[0m  }
+  [31m>[0m [90m4793[0m  CHECK(limited == (profile < 3 ? 1 : 0));
+    [90m4794[0m  if (profile == 3) {
+    [90m4795[0m      CHECK(perfect == 1);
+    [90m4796[0m  }
+1 == 0
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4795
+    [90m4792[0m  }
+    [90m4793[0m  CHECK(limited == (profile < 3 ? 1 : 0));
+    [90m4794[0m  if (profile == 3) {
+  [31m>[0m [90m4795[0m      CHECK(perfect == 1);
+    [90m4796[0m  }
+    [90m4797[0m  AggregateCandidateCollector collector(data);
+    [90m4798[0m  AggregateCandidateExecutor executor(*con.context);
+0 == 1
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4793
+    [90m4790[0m          pending.push_back(child);
+    [90m4791[0m      }
+    [90m4792[0m  }
+  [31m>[0m [90m4793[0m  CHECK(limited == (profile < 3 ? 1 : 0));
+    [90m4794[0m  if (profile == 3) {
+    [90m4795[0m      CHECK(perfect == 1);
+    [90m4796[0m  }
+1 == 0
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4795
+    [90m4792[0m  }
+    [90m4793[0m  CHECK(limited == (profile < 3 ? 1 : 0));
+    [90m4794[0m  if (profile == 3) {
+  [31m>[0m [90m4795[0m      CHECK(perfect == 1);
+    [90m4796[0m  }
+    [90m4797[0m  AggregateCandidateCollector collector(data);
+    [90m4798[0m  AggregateCandidateExecutor executor(*con.context);
+0 == 1
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+300000
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/3] (0%): CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives
+[1/3] (33%): CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives took 1.708s
+[2/3] (66%): CBO projection statistics retain native scalar bounds without source range metadata took 0.070s
+[3/3] (100%): CBO partial distinct results cannot satisfy complete or larger group requests took 0.004s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives","cpp:duckdb_tests:CBO partial distinct results cannot satisfy complete or larger group requests","cpp:duckdb_tests:CBO projection statistics retain native scalar bounds without source range metadata"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 2 passed, 1 failed, 0 skipped in 2s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives"'

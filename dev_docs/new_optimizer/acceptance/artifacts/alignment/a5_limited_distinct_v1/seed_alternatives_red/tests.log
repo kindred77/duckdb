@@ -1,0 +1,71 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_limited_distinct],[cbo_a58_limited_distinct_properties],[cbo_a58_limited_distinct_projection],[cbo_a58_limited_distinct_contract]'], workers=1, retry=0, max_retries=0, batch_size=4, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4763
+    [90m4760[0m      "(SELECT DISTINCT [i%100,NULL] v FROM range(1000000) t(i) LIMIT 10)"};
+    [90m4761[0m  auto profile = GENERATE(range(idx_t(0), idx_t(9)));
+    [90m4762[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+  [31m>[0m [90m4763[0m  auto threads = GENERATE(idx_t(1), idx_t(2));
+    [90m4764[0m  INFO(queries[profile]);
+    [90m4765[0m  INFO(quota);
+    [90m4766[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"CBO budget exhausted without a feasible physical plan"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4763
+    [90m4760[0m      "(SELECT DISTINCT [i%100,NULL] v FROM range(1000000) t(i) LIMIT 10)"};
+    [90m4761[0m  auto profile = GENERATE(range(idx_t(0), idx_t(9)));
+    [90m4762[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+  [31m>[0m [90m4763[0m  auto threads = GENERATE(idx_t(1), idx_t(2));
+    [90m4764[0m  INFO(queries[profile]);
+    [90m4765[0m  INFO(quota);
+    [90m4766[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"CBO budget exhausted without a feasible physical plan"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4788
+    [90m4785[0m  PreparedStatementData data(StatementType::SELECT_STATEMENT);
+    [90m4786[0m  data.types = planner.plan->types;
+    [90m4787[0m  data.physical_plan = optimizer.Optimize(std::move(planner.plan));
+  [31m>[0m [90m4788[0m  REQUIRE(optimizer.GetInfo().had_incumbent);
+    [90m4789[0m  REQUIRE(optimizer.GetInfo().physical_built);
+    [90m4790[0m  idx_t limited = 0;
+    [90m4791[0m  idx_t perfect = 0;
+false
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4788
+    [90m4785[0m  PreparedStatementData data(StatementType::SELECT_STATEMENT);
+    [90m4786[0m  data.types = planner.plan->types;
+    [90m4787[0m  data.physical_plan = optimizer.Optimize(std::move(planner.plan));
+  [31m>[0m [90m4788[0m  REQUIRE(optimizer.GetInfo().had_incumbent);
+    [90m4789[0m  REQUIRE(optimizer.GetInfo().physical_built);
+    [90m4790[0m  idx_t limited = 0;
+    [90m4791[0m  idx_t perfect = 0;
+false
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<8) FROM (SELECT i%8 v FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+300000
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/4] (0%): CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives
+[1/4] (25%): CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives took 3.014s
+[2/4] (50%): CBO projection statistics retain native scalar bounds without source range metadata took 0.360s
+[3/4] (75%): CBO partial distinct results cannot satisfy complete or larger group requests took 0.010s
+[4/4] (100%): CBO limited distinct prices selected complete input and validates its consuming limit took 0.574s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives","cpp:duckdb_tests:CBO limited distinct prices selected complete input and validates its consuming limit","cpp:duckdb_tests:CBO partial distinct results cannot satisfy complete or larger group requests","cpp:duckdb_tests:CBO projection statistics retain native scalar bounds without source range metadata"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 3 passed, 1 failed, 0 skipped in 4s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives"'

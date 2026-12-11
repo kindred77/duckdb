@@ -7,6 +7,7 @@
 #include "duckdb/planner/bound_result_modifier.hpp"
 
 namespace duckdb {
+class NativeLimitedDistinctPlan;
 class NativeAggregateRecipe;
 class NativeTableInOutInputPlan;
 
@@ -30,6 +31,7 @@ struct NativePhysicalCandidateRecipe {
 	shared_ptr<const NativeCTEParameters> cte_parameters;
 	shared_ptr<const TableScanPlan> scan_program;
 	shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
+	shared_ptr<const NativeLimitedDistinctPlan> limited_distinct_program;
 };
 
 //! Query-local fixed native implementations. Registration never constructs a physical operator.

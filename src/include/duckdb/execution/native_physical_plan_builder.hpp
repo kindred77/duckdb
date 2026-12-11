@@ -14,6 +14,7 @@
 #include "duckdb/planner/logical_operator.hpp"
 
 namespace duckdb {
+class NativeLimitedDistinctPlan;
 class ClientContext;
 class LogicalDependencyList;
 class PhysicalOperator;
@@ -78,6 +79,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	STAGED_TABLE_SCAN,
 	STAGED_FILTER,
 	TABLE_IN_OUT,
+	LIMITED_DISTINCT,
 };
 
 struct NativePhysicalPlanRecipe {
@@ -91,6 +93,7 @@ struct NativePhysicalPlanRecipe {
 	shared_ptr<const NativeCTEParameters> cte_parameters;
 	shared_ptr<const TableScanPlan> scan_program;
 	shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
+	shared_ptr<const NativeLimitedDistinctPlan> limited_distinct_program;
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
@@ -113,6 +116,7 @@ private:
 	reference_map_t<LogicalOperator, shared_ptr<const NativeCTEParameters>> cte_parameters;
 	reference_map_t<LogicalOperator, shared_ptr<const TableScanPlan>> scan_programs;
 	reference_map_t<LogicalOperator, shared_ptr<const NativeTableInOutInputPlan>> table_in_out_programs;
+	reference_map_t<LogicalOperator, shared_ptr<const NativeLimitedDistinctPlan>> limited_distinct_programs;
 
 private:
 	void Validate(ClientContext &context, LogicalOperator &logical, const vector<NativePhysicalPlanRecipe> &recipes);

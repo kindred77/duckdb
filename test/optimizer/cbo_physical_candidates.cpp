@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "cbo_table_in_out_helpers.hpp"
 #include "cbo_test_helpers.hpp"
@@ -7306,5 +7307,80 @@ TEST_CASE("CBO bound table-in-out sources retain native capabilities and defer c
 	CHECK(selected.best->cost.memory_check_deferred);
 	CHECK(selected.best->cost.memory_is_estimate);
 	CHECK_FALSE(engine.Optimize(root, required, strict).best);
+	con.Rollback();
+}
+
+TEST_CASE("CBO limited distinct prices selected complete input and validates its consuming limit",
+          "[cbo][cbo_native_physical][cbo_a58_limited_distinct_contract]") {
+	auto quota = GENERATE(idx_t(0), idx_t(300000));
+	auto pruning = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT DISTINCT i%100 v FROM range(1000000) t(i) LIMIT 10");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_LIMIT);
+	planner.plan->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, quota);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	vector<shared_ptr<const CostContext>> pending {selected.best};
+	shared_ptr<const CostContext> limited;
+	while (!pending.empty()) {
+		auto cost = pending.back();
+		pending.pop_back();
+		if (cost->input.operation == CostOperation::LIMITED_DISTINCT) {
+			REQUIRE_FALSE(limited);
+			limited = cost;
+		}
+		for (auto &child : cost->children) {
+			pending.push_back(child);
+		}
+	}
+	REQUIRE(limited);
+	REQUIRE(limited->children.size() == 1);
+	auto &child = *limited->children[0];
+	REQUIRE(child.statistics);
+	REQUIRE(child.baseline_statistics);
+	CHECK_FALSE(child.properties.distinct_limit.IsValid());
+	CHECK(limited->properties.distinct_limit == optional_idx(10));
+	CHECK(limited->input.inputs[0].global_rows == child.statistics->GetCardinalityForCost().GetDouble());
+	CHECK(limited->input.inputs[0].global_rows == 1000000);
+	CHECK(limited->input.consumed_rows > 0);
+	CHECK(limited->input.consumed_rows < limited->input.inputs[0].global_rows);
+	CHECK_FALSE(limited->input.can_spill);
+	CHECK_FALSE(limited->input.can_spill_while_scanning);
+	REQUIRE(limited->input.aggregate_memory_bytes);
+	CHECK(*limited->input.aggregate_memory_bytes > 0);
+	REQUIRE(limited->statistics);
+	REQUIRE(limited->baseline_statistics);
+	CHECK(limited->input.output.global_rows == limited->statistics->GetCardinalityForCost().GetDouble());
+	CHECK(limited->statistics->max_cardinality == limited->baseline_statistics->max_cardinality);
+	NativeCostModel model;
+	CostResources resources;
+	auto price = model.Estimate(limited->input, resources, {child.cost});
+	CHECK(price.total == Approx(limited->cost.total));
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(limited->input, resources, {child.cost}).rejection == CostRejection::UNKNOWN_MEMORY);
+	auto artifact = NativePlanSelection::Extract(memo, root, *selected.best, provider, budget, *planner.binder);
+	artifact.logical->Cast<LogicalLimit>().limit_val = BoundLimitNode::ConstantValue(100001);
+	REQUIRE_THROWS_MATCHES(NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact.logical), artifact.recipes),
+	                       std::exception,
+	                       ExceptionMatches(ExceptionType::INTERNAL,
+	                                        Catch::Contains("Limited distinct lost its consuming LIMIT permission")));
 	con.Rollback();
 }

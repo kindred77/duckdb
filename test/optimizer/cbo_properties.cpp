@@ -250,3 +250,27 @@ TEST_CASE("Native sample scan input requests require an explicit proof", "[cbo][
 	REQUIRE_FALSE(derived == plain);
 	REQUIRE(derived.Satisfies(required, LocalTopology()));
 }
+
+TEST_CASE("CBO partial distinct results cannot satisfy complete or larger group requests",
+          "[cbo][cbo_properties][cbo_a58_limited_distinct_properties]") {
+	LocalTopology topology;
+	auto complete = PropertyInput();
+	auto partial = complete;
+	partial.distinct_limit = optional_idx(10);
+	RequiredProperties required;
+	required.columns = complete.columns;
+	CHECK(complete.Satisfies(required, topology));
+	CHECK_FALSE(partial.Satisfies(required, topology));
+	required.distinct_limit = optional_idx(8);
+	CHECK(complete.Satisfies(required, topology));
+	CHECK(partial.Satisfies(required, topology));
+	auto larger = required;
+	larger.distinct_limit = optional_idx(12);
+	CHECK_FALSE(partial.Satisfies(larger, topology));
+	CHECK(complete.Satisfies(larger, topology));
+	CHECK_FALSE(required == larger);
+	auto projection = required;
+	projection.allow_distinct_limit_projection = true;
+	CHECK_FALSE(projection == required);
+	CHECK(partial.Satisfies(projection, topology));
+}
