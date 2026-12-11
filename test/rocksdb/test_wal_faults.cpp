@@ -1287,3 +1287,154 @@ TEST_CASE("Node pending admission conservatively retains UNKNOWN growth until or
 		REQUIRE(bool(reopened.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))) == (expected != 0));
 	}
 }
+
+TEST_CASE("Node pressure retains uncertain flush debt across domains and old snapshot ownership",
+          "[rocks_pending_node_unknown_flush][rocks_wal_fault]") {
+	for (const auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB host(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*host.instance);
+		auto &fs = FileSystem::GetFileSystem(*host.instance);
+		auto fault = std::make_shared<WalFault>();
+		migration::NativeResourceOptions limits;
+		limits.pending_node_soft_bytes = 292;
+		limits.pending_node_hard_bytes = 584;
+		limits.pending_node_resume_bytes = 146;
+		auto native = domain_detail::CreateHostNativeResources(manager, limits);
+		REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+		NativeDeltaOptions backend;
+		backend.native_resources = native;
+		StorageOptions options;
+		options.rowgroup_max_rows = 1;
+		const auto suffix = std::to_string(uint32_t(mode));
+		const auto root = TestCreatePath("node-unknown-flush-first-" + suffix);
+		auto first = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+		StorageDomain second(fs, manager, TestCreatePath("node-unknown-flush-second-" + suffix), 2, options, backend);
+		const auto a = Seed(*first), b = Seed(second);
+		auto stage = [&](StorageDomain &domain, TableId table, int64_t key) {
+			auto transaction = domain.Begin();
+			transaction->BeginStatement();
+			DataChunk row;
+			Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+			transaction->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+			transaction->FinishStatement();
+			return transaction;
+		};
+		for (int64_t key : {1, 2, 3}) {
+			auto transaction = stage(*first, a, key);
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		auto old = first->CaptureSnapshot();
+		REQUIRE(old->GetPendingBaseBytes() == 438);
+		auto transaction = stage(second, b, 1);
+		auto prepared = transaction->PrepareCommit();
+		const auto attempts = second.Metrics().write_attempts;
+		std::stop_source stop;
+		std::mutex mutex;
+		std::condition_variable changed;
+		idx_t checks = 0;
+		bool done = false;
+		std::exception_ptr error;
+		std::thread writer([&] {
+			try {
+				transaction->Commit(*prepared, stop.get_token(), [&] {
+					std::lock_guard<std::mutex> guard(mutex);
+					++checks;
+					changed.notify_all();
+				});
+			} catch (...) {
+				error = std::current_exception();
+			}
+			std::lock_guard<std::mutex> guard(mutex);
+			done = true;
+			changed.notify_all();
+		});
+		struct Join {
+			std::thread &writer;
+			std::stop_source &stop;
+			~Join() {
+				stop.request_stop();
+				if (writer.joinable()) {
+					writer.join();
+				}
+			}
+		} join {writer, stop};
+		{
+			std::unique_lock<std::mutex> guard(mutex);
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done || checks >= 2; }));
+			REQUIRE_FALSE(done);
+		}
+		REQUIRE(native->PendingNodeStalled());
+		auto flush = first->Begin();
+		flush->BeginStatement();
+		const vector<RowGroupId> groups {1, 2};
+		CompactionOptions flush_limits;
+		flush_limits.max_groups = 2;
+		REQUIRE(flush->StageBaseFlush(a, 1, groups, flush_limits).row_groups == 2);
+		flush->FinishStatement();
+		auto flushing = flush->PrepareCommit();
+		const auto receipt = flushing->TransactionId();
+		fault->mode = mode;
+		REQUIRE(flush->Commit(*flushing).state == CommitState::UNKNOWN);
+		REQUIRE(first->NeedsRecovery());
+		REQUIRE(native->pending_node_bytes() == 438);
+		{
+			std::unique_lock<std::mutex> guard(mutex);
+			const auto target = checks + 2;
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done || checks >= target; }));
+			REQUIRE_FALSE(done);
+		}
+		REQUIRE(second.Metrics().write_attempts == attempts);
+		REQUIRE_FALSE(second.CaptureSnapshot()->Lookup(b, 1, EncodePrimaryKey(int64_t(1))));
+		REQUIRE(old->GetPendingBaseBytes() == 438);
+		for (RowGroupId group : {1, 2, 3}) {
+			REQUIRE(old->BaseFiles(a, 1, group).empty());
+			REQUIRE(old->Read(a, 1, group, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == int64_t(group * 10));
+		}
+		stop.request_stop();
+		{
+			std::unique_lock<std::mutex> guard(mutex);
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+		}
+		writer.join();
+		REQUIRE(error);
+		REQUIRE_THROWS_MATCHES(std::rethrow_exception(error), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+		REQUIRE(second.Metrics().write_attempts == attempts);
+		prepared.reset();
+		transaction->Rollback();
+		transaction.reset();
+		flushing.reset();
+		flush.reset();
+		first.reset();
+		REQUIRE(native->pending_node_bytes() == 438);
+		old.reset();
+		REQUIRE(native->pending_node_bytes() == 0);
+		fault->mode = FaultMode::NONE;
+		first = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+		const auto committed = mode == FaultMode::AFTER_DURABLE_SYNC;
+		REQUIRE(first->ResolveCommit(receipt).state == (committed ? CommitState::COMMITTED : CommitState::REJECTED));
+		REQUIRE(native->pending_node_bytes() == (committed ? 146 : 438));
+		REQUIRE(first->CaptureSnapshot()->GetPendingBaseBytes() == (committed ? 146 : 438));
+		if (!committed) {
+			auto retry = first->Begin();
+			retry->BeginStatement();
+			retry->StageBaseFlush(a, 1, groups, flush_limits);
+			retry->FinishStatement();
+			REQUIRE(Commit(*retry).state == CommitState::COMMITTED);
+		}
+		REQUIRE(native->pending_node_bytes() == 146);
+		auto growing = stage(second, b, 1);
+		REQUIRE(Commit(*growing).state == CommitState::COMMITTED);
+		REQUIRE(native->pending_node_bytes() == 292);
+		auto current = first->CaptureSnapshot();
+		REQUIRE(current->BaseFiles(a, 1, 1).at(0) == current->BaseFiles(a, 1, 2).at(0));
+		for (int64_t key : {1, 2, 3}) {
+			const auto location = current->Lookup(a, 1, EncodePrimaryKey(key))->location;
+			REQUIRE(location.row_group_id == RowGroupId(key));
+			REQUIRE(location.ordinal == 0);
+			REQUIRE(WalProcessValue(*current, a, key) == key * 10);
+		}
+		REQUIRE_FALSE(first->NeedsRecovery());
+		REQUIRE_FALSE(second.NeedsRecovery());
+	}
+}

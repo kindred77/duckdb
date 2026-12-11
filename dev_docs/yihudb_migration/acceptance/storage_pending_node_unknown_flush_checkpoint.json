@@ -1,0 +1,125 @@
+{
+  "date": "2026-12-11",
+  "status": "Windows cross-domain node pressure, decreasing UNKNOWN and retained snapshot lifecycle slice verified; full T7/T8/P0/P1 active",
+  "base_commit": "f3a7373f6e5fa3c0c61e90e13cc1d8b2cf6b6602",
+  "production_changes": false,
+  "new_test": "Node pressure retains uncertain flush debt across domains and old snapshot ownership",
+  "scope": "Original WalFault real IOStatus before append and after successful Sync; not process kill or actual power loss",
+  "reused": [
+    "Existing WalFault/FSWritableFile and bundle",
+    "Original NativeResources node accounting, cancellable commit wait and metrics",
+    "Original multi-RG Base flush, snapshot ownership, ResolveCommit and durable pending counter"
+  ],
+  "scenario": [
+    "A holds 438 pending bytes in three RGs; B 146-byte growth reaches hard 584 and waits before WAL",
+    "A flushes RG1 and RG2 in one atomic task, which would reduce current pending to resume 146; both actual WAL fault modes return UNKNOWN",
+    "Native account remains conservative 438 in both cases; two further waiter callbacks confirm B still blocked, B write_attempts unchanged, no PK visible",
+    "B cancellation returns INTERRUPT before WAL and leaves no row or recovery fault in B",
+    "Frozen A snapshot still reads all three original pending groups and sees no Base, despite A fault",
+    "Closing A handle with only old snapshot remaining preserves node contribution 438; releasing final original owner removes contribution",
+    "Reopen resolves original flush receipt to REJECTED/before append or COMMITTED/after successful sync, and pending count to 438/146 respectively",
+    "Explicit new known-outcome flush only for rejected outcome reaches A=146; new B transaction then commits and node total=292",
+    "RG/ordinal/PK remain 1/0,2/0,3/0; RG1/RG2 share one live Base file and all values remain 10,20,30"
+  ],
+  "bounds": [
+    "Node watermarks intentionally micro-sized 292/584/146 for deterministic boundary checks; original defaults remain 4/8/2GiB",
+    "Every thread wait bounded at 2 seconds; RAII requests stop and joins on failures; no Catch assertions in worker",
+    "Cancellation ends waiter before close/reopen. Does not claim persistence of runtime hysteresis across detach/reattach or atomic replacement of a domain",
+    "No change to original merge lease lifetime or pending approval"
+  ],
+  "initial_failure": {
+    "run": "node_unknown_flush_targeted_20261211a",
+    "reason": "Fixture selected two RGs with original default max_groups=1; Invalid Base flush limits correctly refused it",
+    "correction": "Explicit CompactionOptions.max_groups=2 on original multi-RG API, production defaults unchanged",
+    "classification": "Fixture error, not production RED or product bug"
+  },
+  "builds": {
+    "node_unknown_flush_build_20261211a": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.79095680010505
+    },
+    "node_unknown_flush_build_20261211b": {
+      "exit_code": 0,
+      "elapsed_seconds": 17.53236180008389
+    }
+  },
+  "runs": {
+    "node_unknown_flush_targeted_20261211b": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_pending_node_unknown_flush]"
+        ],
+        "exit_code": 0
+      },
+      "passed": 1,
+      "skipped": 0,
+      "elapsed_seconds": 1,
+      "log_sha256": "522cf7c3dd4aaa404ba5847d0604f828c48f1ef9b52346b3ee228a127b2b0c28"
+    },
+    "node_unknown_flush_adjacent_20261211a": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_wal_fault]",
+          "[rocks_reclamation]",
+          "[rocks_pending_node_hard]",
+          "[rocks_pending_node_accounts]",
+          "[rocks_pending_node_rollback]",
+          "[rocks_pending_node_background]",
+          "[rocks_pending_pressure_node]",
+          "[rocks_pending_pressure_sql_interrupt]",
+          "test/sql/rocksdb/transactions.test",
+          "test/sql/rocksdb/dml.test"
+        ],
+        "exit_code": 0
+      },
+      "passed": 20,
+      "skipped": 0,
+      "elapsed_seconds": 7,
+      "log_sha256": "e28c42c2b0d1a8dc3d72bc99236b354e67f6fe83074a584fff859219c362c25f"
+    }
+  },
+  "frozen_inputs_sha256": {
+    "extension/rocksdb/storage/base_maintenance.cpp": "52cc98b9368e0854c5a00ce5465e5b39108e89b2852717c2dc4882014a11dc86",
+    "extension/rocksdb/storage/native_resource_options.h": "853ca81c9ee8f4eac48f71a5b8c7d2387014c93f4a15c47b791666dea96bbc2e",
+    "extension/rocksdb/storage/native_resources.cpp": "7bc67d8a8cf2392b75aee99037335c6f65f8502c36a3872cb8a9cbd07bba5ba1",
+    "extension/rocksdb/storage/native_resources.h": "552bba0f54ace1d3677908169dcfc0e39ee149dfb6822153b1a5050913c605ea",
+    "extension/rocksdb/storage/storage_domain.cpp": "98ec1f4ba2c89e7c38fdf0806ba55f03b0446f358de470a70c2b59de66be0c1e",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "ccc4ae95d7f5a425b3da15cdd31b414c44ed8cf9e98bf3ccaaa2deae9beb1320",
+    "test/rocksdb/test_native_resources.cpp": "37f4ffa432b2cb178accdc8e6f9a6dd8863683eb49bb783d6f900aafe33715e4",
+    "test/rocksdb/test_wal_faults.cpp": "1f9260a6b5baf8ce4bebecb5d0c447084a36ba9f67381a0aeafe9883e4228d15",
+    "build/yihudb-migration-release/duckdb.exe": "a3e1219aacff4c671bfa5dc95f03beb9f4a1058a6b4ee0bbbc15925afeb64334",
+    "build/yihudb-migration-release/src/duckdb.dll": "b679ecd78456a7c9d9f4aec4ae0bc34ba3ff10ad31f3944baca758314defe2eb",
+    "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "6528c2e0f4dfa00199daddcd1db40087ba2b070067c0f605c33168a4d6721022",
+    "build/yihudb-migration-release/extension/test/test.duckdb_extension": "d97aef306392a4547b1019703e8ce1951bf518cde8add6f22184ebdf93fe5a13",
+    "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "987842e27751d298e423a39a8ebf86fdf3b77a1da4339d06181b77baf83e1bdb",
+    "build/yihudb-migration-release/test/extension/yihudb_program_tests.duckdb_extension": "3154891e2cb752a307acab6bcf57fcbc3730c6d4029e58b8888c809d66d6190a"
+  },
+  "identities_unchanged_after_all_checks": true,
+  "format": "Changed range clang-format dry-run -Werror passed",
+  "review": [
+    "Test-only single new Catch case generates both real WAL fault modes, uses original helpers and contains no new product hook/config/executable",
+    "Old snapshot exercises original owner lifetime and committed old data; does not use current aggregate as historical disk accounting",
+    "No automatic retry of UNKNOWN: ResolveCommit first, then an explicit new flush only for REJECTED",
+    "No full-domain rerun for added test; original 357-test frozen result remains bound to its earlier source epoch"
+  ],
+  "remaining": [
+    "Combined memory/disk/file-count pressure and soft slowdown, sustained overload and long-duration history accounting/scale",
+    "Remaining crash windows, orphan classification/GC and complete T7/T8",
+    "Maintenance expansion/new RG defaults and automatic debt consumer, pending lease scope decision unchanged",
+    "Other P0/P1 facts/consumer/scale requirements"
+  ]
+}
