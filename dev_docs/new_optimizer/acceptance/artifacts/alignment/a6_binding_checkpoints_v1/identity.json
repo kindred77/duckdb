@@ -1,0 +1,32 @@
+{
+  "parent_head": "a59e4eb3941af476b64b50dfe191aae59f5020ca",
+  "source_count": 20535,
+  "runtime_count": 10,
+  "owned_sources": {
+    "src/optimizer/cbo/memo.cpp": "8cbf7df7f0693f4acfbd11eb0bd4f04cff5436ecfdf820d35f0596e7ba252f74",
+    "src/optimizer/cbo/native_filter_properties.cpp": "8ea7e43930c6ea39d230018c2627a37baa817875d489283b2f2b7010c9c239bc",
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp": "75725f9ac57d6a1eb1d80f47e72a19838f45730aa9974ef601e9ccdc59678c7a",
+    "src/optimizer/cbo/native_rule_adapter.cpp": "91858ab237fa617ad97614c968ce07788b592c9ce4d27999c75175bd055cadc7",
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp": "c7fbe47f8d489df0933a4d0a4ff70282a6a1a4e550bbec5ee8cc1b7ed745206a",
+    "src/optimizer/cbo/rule_registry.cpp": "64880ae0e475af111c44f717313a6a7e43284d4b972d54a8aa4f3a3341ba3692",
+    "src/include/duckdb/optimizer/cbo/rule_registry.hpp": "3bb0d8be4431c34748d9dcea8684998ccf13f63b4124c6753cb7cd0cf28c9da9",
+    "src/optimizer/cbo/search_scheduler.cpp": "e266055fb935bde47ba1a45f2ee5a2c41672e56cbfb25faf49f4969bfed10cbd",
+    "src/include/duckdb/optimizer/cbo/search_scheduler.hpp": "af4197f36a91796dba1cf141f5af93f5fe536ee8603a19469a606da5c63359aa",
+    "src/optimizer/cbo/memo_search.cpp": "6dee174f05c8e3f817c8603d6660869d6eb05d30f07bb5554c7f45ccf5895086",
+    "test/optimizer/cbo_memo.cpp": "d08561c95a62ccc70dd3189116f20b2544e7e500cc40076dc5c407ff0d2822a8",
+    "test/optimizer/cbo_native_rules.cpp": "0b9a751cbb3cd1b840d5074b7c542bdb926ce36ee62bcb95ce6813589013329c",
+    "test/optimizer/cbo_rules.cpp": "42946025b26251ae492fcea5a0e7a212e4f96b57256590dc09c8c0da2107d253",
+    "src/optimizer/pushdown/pushdown_filter.cpp": "ce79a8b2c08da926d4b0a35a8ee9d005aaa96f0d3475dc7c3b9129317df8e7c2",
+    "test/optimizer/filter_pushdown_join_projection.cpp": "3883b18aecd08d193bb94bc784351e12c7856e272be547a40d9c5a0f7f689d22",
+    "src/optimizer/cbo/native_filter_rules.cpp": "d71bab0f1e93c86e746ac5c8c03659cbaa9a3d90e4c517f0a0f2c9bd3141c974"
+  },
+  "original_work_preserved": 290,
+  "source_runtime_identity_stable": true,
+  "references": {
+    "src/optimizer/filter_combiner.cpp": "3d5720a278fbcbfec62a949789227604b7b98c5508256a6534719fce4e4ee9fd",
+    "src/optimizer/filter_pushdown.cpp": "c9050932175b2a027c1e18e732a10179ffedb4e76b296b4c44dd2de229606e86",
+    "src/optimizer/cbo/native_rule_fragment.cpp": "4d81e8de384662534f307ed0039eff682d4b25de1988fef2f16c33e0d3d1d25d",
+    "src/include/duckdb/planner/joinside.hpp": "3a949bc894b5487ab579b74667ef5549badf78addea6f9d4debc2386a325fe15",
+    "src/planner/logical_operator.cpp": "89522003d03510a64619ccec6937b7254bc163e812a3567f4aee076e5eefa3dc"
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "focused": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 65 passed, 0 skipped in 14s"
+    ],
+    "failures": [],
+    "failure_locations": []
+  },
+  "public": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 2s"
+    ],
+    "failures": [],
+    "failure_locations": []
+  },
+  "warnings_as_errors": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 2s"
+    ],
+    "failures": [],
+    "failure_locations": []
+  },
+  "verify_serializer": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 2s"
+    ],
+    "failures": [],
+    "failure_locations": []
+  },
+  "disable_optimizer": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 1s"
+    ],
+    "failures": [],
+    "failure_locations": []
+  },
+  "verification_projection": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 31s"
+    ],
+    "failures": [],
+    "failure_locations": []
+  },
+  "verify_column_bindings": {
+    "returncode": 0,
+    "summary": [
+      "ran tests: 6 passed, 0 skipped in 2s"
+    ],
+    "failures": [],
+    "failure_locations": []
+  },
+  "full_cbo": {
+    "returncode": 1,
+    "summary": [
+      "ran tests: 734 passed, 2 failed, 0 skipped in 194s"
+    ],
+    "failures": [
+      "cpp:duckdb_tests:CBO product compilation consumes default and explicit search strategies and reuses their fixed plans",
+      "cpp:duckdb_tests:CBO product stage cost targets stop later search only with a qualifying native plan"
+    ],
+    "failure_locations": []
+  }
+}

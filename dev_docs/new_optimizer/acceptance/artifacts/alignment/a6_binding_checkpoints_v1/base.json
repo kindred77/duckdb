@@ -1,0 +1,20 @@
+{
+  "head": "a59e4eb3941af476b64b50dfe191aae59f5020ca",
+  "owned_sources": [
+    "src/optimizer/cbo/memo.cpp",
+    "src/optimizer/cbo/native_filter_properties.cpp",
+    "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp",
+    "src/optimizer/cbo/native_rule_adapter.cpp",
+    "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp",
+    "src/optimizer/cbo/rule_registry.cpp",
+    "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+    "src/optimizer/cbo/search_scheduler.cpp",
+    "src/include/duckdb/optimizer/cbo/search_scheduler.hpp",
+    "src/optimizer/cbo/memo_search.cpp",
+    "test/optimizer/cbo_memo.cpp",
+    "test/optimizer/cbo_native_rules.cpp",
+    "test/optimizer/cbo_rules.cpp",
+    "src/optimizer/pushdown/pushdown_filter.cpp",
+    "test/optimizer/filter_pushdown_join_projection.cpp"
+  ]
+}

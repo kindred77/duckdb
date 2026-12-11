@@ -1,3 +1,4 @@
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -11,7 +12,18 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
 	auto &filter = op->Cast<LogicalFilter>();
 	if (filter.HasProjectionMap()) {
 		if (!filter.expressions.empty()) {
-			return FinishPushdown(std::move(op));
+			for (auto &expression : filter.expressions) {
+				if (expression->CanThrow() || expression->IsVolatile() || ExpressionBarrier::Contains(*expression)) {
+					return FinishPushdown(std::move(op));
+				}
+			}
+			auto predicates = make_uniq<LogicalFilter>();
+			predicates->expressions = std::move(filter.expressions);
+			predicates->children.push_back(std::move(filter.children[0]));
+			if (filter.has_estimated_cardinality) {
+				predicates->SetEstimatedCardinality(filter.estimated_cardinality);
+			}
+			filter.children[0] = std::move(predicates);
 		}
 		vector<unique_ptr<Expression>> remain_expressions;
 		for (idx_t i = 0; i < filters.size(); i++) {
@@ -23,6 +35,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
 		}
 		// Preserve the output layout and the evaluation boundary of unsafe predicates.
 		RewriteChild(*op, 0);
+		if (filter.GetColumnBindings() == filter.children[0]->GetColumnBindings()) {
+			auto child = std::move(filter.children[0]);
+			op = std::move(child);
+		}
 		return AddLogicalFilter(std::move(op), std::move(remain_expressions));
 	}
 	// filter: gather the filters and remove the filter from the set of operations

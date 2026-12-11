@@ -1,3 +1,4 @@
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/filter_implication.hpp"
@@ -7,6 +8,7 @@
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
@@ -19,6 +21,7 @@ NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Mem
 void NativeFilterProperties::Refresh() {
 	if (version != memo.GetVersion()) {
 		fragments.clear();
+		dependency_ids.clear();
 		safe.clear();
 		guarantees.clear();
 		visiting.clear();
@@ -26,8 +29,40 @@ void NativeFilterProperties::Refresh() {
 	}
 }
 
+idx_t NativeFilterProperties::DependencyKeyHash::operator()(const vector<idx_t> &key) const {
+	hash_t hash = 0;
+	for (auto value : key) {
+		hash = CombineHash(hash, value);
+	}
+	return hash;
+}
+
 bool NativeFilterProperties::AppendDependencyKey(GroupId group, vector<idx_t> &key) {
 	Refresh();
+	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+		return false;
+	}
+	auto found = dependency_ids.find(group.index);
+	if (found == dependency_ids.end()) {
+		vector<idx_t> dependency;
+		if (!BuildDependencyKey(group, dependency)) {
+			return false;
+		}
+		auto existing = dependency_keys.find(dependency);
+		idx_t id;
+		if (existing == dependency_keys.end()) {
+			id = dependency_keys.size();
+			dependency_keys.emplace(std::move(dependency), id);
+		} else {
+			id = existing->second;
+		}
+		found = dependency_ids.emplace(group.index, id).first;
+	}
+	key.insert(key.end(), {group.index, found->second});
+	return true;
+}
+
+bool NativeFilterProperties::BuildDependencyKey(GroupId group, vector<idx_t> &key) {
 	vector<GroupId> pending {group};
 	unordered_set<idx_t> seen;
 	while (!pending.empty()) {
@@ -39,13 +74,17 @@ bool NativeFilterProperties::AppendDependencyKey(GroupId group, vector<idx_t> &k
 		auto canonical = memo.ResolveGroup(input);
 		key.push_back(input.index);
 		key.push_back(canonical.index);
-		auto slots = memo.GetGroupSlotMapping(input, canonical);
-		key.push_back(slots.size());
-		for (auto slot : slots) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return false;
+		if (input == canonical) {
+			key.push_back(DConstants::INVALID_INDEX);
+		} else {
+			auto slots = memo.GetGroupSlotMapping(input, canonical);
+			key.push_back(slots.size());
+			for (auto slot : slots) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				key.push_back(slot);
 			}
-			key.push_back(slot);
 		}
 		if (!seen.insert(canonical.index).second) {
 			key.push_back(DConstants::INVALID_INDEX);
@@ -224,6 +263,20 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
 			});
 			if (found) {
 				return true;
+			}
+		}
+		if (!hint && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			auto &join = op.Cast<LogicalComparisonJoin>();
+			if (join.join_type == JoinType::INNER) {
+				for (auto &condition : join.conditions) {
+					if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+						return false;
+					}
+					auto predicate = JoinCondition::CreateExpression(condition.Copy());
+					if (FilterCombiner::CanCopyFilter(*predicate)) {
+						guaranteed.push_back(std::move(predicate));
+					}
+				}
 			}
 		}
 		if (!hint && !guaranteed.empty() && FilterSetImplies(optimizer.context, guaranteed, *mapped)) {

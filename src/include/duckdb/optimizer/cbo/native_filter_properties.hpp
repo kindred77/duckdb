@@ -11,6 +11,7 @@ class BoundColumnRefExpression;
 class NativeFilterProperties {
 public:
 	NativeFilterProperties(Optimizer &optimizer, const Memo &memo, SearchBudget &budget);
+	//! Append an exact query-local input identity after completing all dependencies.
 	bool AppendDependencyKey(GroupId group, vector<idx_t> &key);
 	bool IsRewriteSafe(GroupId group);
 	//! Availability of the same native pruning hint is not a row constraint.
@@ -20,7 +21,11 @@ public:
 	                              vector<unique_ptr<Expression>> &result);
 
 private:
+	struct DependencyKeyHash {
+		idx_t operator()(const vector<idx_t> &key) const;
+	};
 	void Refresh();
+	bool BuildDependencyKey(GroupId group, vector<idx_t> &key);
 	optional_ptr<NativeRuleFragment> GetExpressionFragment(GroupId group, GroupExpressionId expression);
 	bool FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint);
 	bool IsRewriteSafe(GroupId group, idx_t depth);
@@ -33,6 +38,8 @@ private:
 	SearchBudget &budget;
 	idx_t version = DConstants::INVALID_INDEX;
 	unordered_map<idx_t, unordered_map<idx_t, unique_ptr<NativeRuleFragment>>> fragments;
+	unordered_map<idx_t, idx_t> dependency_ids;
+	unordered_map<vector<idx_t>, idx_t, DependencyKeyHash> dependency_keys;
 	unordered_map<idx_t, bool> safe;
 	unordered_map<idx_t, unordered_map<idx_t, vector<unique_ptr<Expression>>>> guarantees;
 	unordered_set<idx_t> visiting;

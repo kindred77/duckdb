@@ -263,7 +263,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [ ] 依主覆盖矩阵迁完 Join、Aggregate、Order/TopN、SetOp、Window、Sample、TopKey，以及相关/CTE/递归/共享状态和原生扩展/特殊入口的既定能力；逐项消费所需合同，不按单个成功 SQL 关闭一族。
 - [x] 范围分区匹配复用原生键追踪输入边界；原 Q16 完整搜索门在原预算、全部规则和两种剪枝模式下通过，固定根重复执行正确。见[结果](gporca_alignment_a6_partition_binding.md)。
 - [ ] 原生过滤性质与局部边界已接入，继续核对其余候选准备、上下文及预算路径，保留合法候选域；原 DISTINCT/AVG 成本门和完整产品范围继续按矩阵验证。
-  最新[绑定完成依赖诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)在受控原型中以290208/291342完成原预算并各固定重放两次；正式实现、局部额度/取消及完整产品验收尚未完成。本项继续开放，按该页五步推进，不将原型数字当成生产门通过。
+  [历史绑定依赖诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)的290208/291342为当时原型工作量；[正式实现与恢复验收](gporca_alignment_a6_binding_checkpoints.md)已完成本切片，完整候选域对照及本项全族范围继续开放。
   [原生输入性质接口](gporca_alignment_a6_filter_input_properties.md)已验证同步回调、子工作器继承及异常恢复，原生保证谓词算法不复制；26项原生过滤/34项相邻控制通过，完整CBO711通过/1已知Q16失败。Memo性质派生、依赖身份与局部匹配已在上述检查点接入，七种局部闭包通过；完整产品候选覆盖与Q16工作仍开放。
   [布局载体修复](gporca_alignment_a6_opaque_input.md)已验证；下一步必须提供原生保证谓词与求值性质的准确依赖，或由等价子变换暴露所需结构，并做完整候选覆盖对照；不能将不透明节点直接视为无副作用或空关系。
   [列生命周期局部化](gporca_alignment_a6_column_locality.md)已替换该规则的整区域路径，完整候选闭包、其他边界与生命周期对照继续按Task8/9验收。
@@ -271,6 +271,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [Memo 同余重建去重](gporca_alignment_a6_memo_congruence.md)：重复表达式退出活动成员，保留稳定 ID、代表表达式和原始输出槽；独立完整 CBO 与 Q16 原预算门通过，不代替本 Task 的全族/规则验收。
 - [x] [等待中的探索 Job 生命周期](gporca_alignment_a6_inactive_expression.md)：退出活动成员的旧表达式 Job 在版本恢复时结束；两种真实等待/合并顺序及独立 CBO 验证通过。过滤准备组合与完整候选覆盖继续开放。
 - [x] [原生性质只读片段复用](gporca_alignment_a6_filter_property_fragments.md)：同一 Memo 版本内共享只读适配片段；原始槽、别名/合并、局部停止与重试控制及独立完整 CBO 通过。过滤准备组合的严格预算回归继续开放。
+- [x] [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)：正式实现完整读依赖、暂停恢复、纯合取身份及映射过滤准备；INNER ON性质与声明式输入依赖修复阶段间接环，原Q16严格预算及完整CBO通过。其余候选覆盖、原DISTINCT/AVG和全族范围继续开放。
 - [ ] 核对全部规则与后处理成本依赖、发生身份/列映射/volatile 与副作用、绑定/求值/资源恢复；未完成门保持活跃。
 - [ ] 随每个替代 slice 移除旧适配、接口与构建引用；只有全部族、规则和入口的验收证据匹配当前源码后关闭 A5。
 

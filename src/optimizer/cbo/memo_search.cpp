@@ -463,6 +463,9 @@ void MemoSearch::CompleteOptimization(GroupId group) {
 void MemoSearch::Clear() noexcept {
 	state->lifecycle.Clear();
 	state->revisions.clear();
+	if (state->rules) {
+		state->rules->ResetApplications();
+	}
 }
 
 } // namespace duckdb

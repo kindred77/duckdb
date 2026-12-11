@@ -1,0 +1,46 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_filter_dependency_identity],[cbo_filter_conjunction],[cbo_application_dependencies],[cbo_filter_search_progress]'], workers=1, retry=0, max_retries=0, batch_size=7, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO application dependencies revisit failed matches and new opaque input facts
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1902
+    [90m1900[0m  TEST_CASE("CBO application dependencies revisit failed matches and new opaque input facts",
+    [90m1901[0m            "[cbo][cbo_rules][cbo_application_dependencies]") {
+  [31m>[0m [90m1902[0m      const bool properties_only = GENERATE(false, true);
+    [90m1903[0m      DuckDB db(nullptr);
+    [90m1904[0m      Connection con(db);
+    [90m1905[0m      con.BeginTransaction();
+{Unknown expression after the reported line}
+{"exception_type":"INTERNAL","exception_message":"Memo output type count mismatch","stack_trace_pointers":"110929314084189;110929314084312;110929314100565;110929291140997;110929325982157;129401772400530;129401781742554;129401781887459;129401781971297;129401782028415;129401782030766;129401782033542;129401833371473;110929317980610;110929317982178;110929318736323;110929320676118;110929320678389;110929320688700;110929320307744;110929320303704;110929320330693;110929320333118;110929320351424;110929320351934;110929320352098;110929293109825;110929293170778;110929293176680;110929293178966;110929293185288;110929293044249;129409468244426;129409468244619;110929293045733"}
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1902
+    [90m1900[0m  TEST_CASE("CBO application dependencies revisit failed matches and new opaque input facts",
+    [90m1901[0m            "[cbo][cbo_rules][cbo_application_dependencies]") {
+  [31m>[0m [90m1902[0m      const bool properties_only = GENERATE(false, true);
+    [90m1903[0m      DuckDB db(nullptr);
+    [90m1904[0m      Connection con(db);
+    [90m1905[0m      con.BeginTransaction();
+{Unknown expression after the reported line}
+{"exception_type":"INTERNAL","exception_message":"Memo output type count mismatch","stack_trace_pointers":"110929314084189;110929314084312;110929314100565;110929291140997;110929325982157;129401772400530;129401781742554;129401781887459;129401781971297;129401782028415;129401782030766;129401782033542;129401833371473;110929317980610;110929317982178;110929318736323;110929320676118;110929320678389;110929320688700;110929320307744;110929320303704;110929320330693;110929320333118;110929320351424;110929320351934;110929320352098;110929293109825;110929293170778;110929293176680;110929293178966;110929293185288;110929293044249;129409468244426;129409468244619;110929293045733"}
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/7] (0%): Memo pure filter conjunctions preserve multiplicity while ignoring predicate order
+[1/7] (14%): Memo pure filter conjunctions preserve multiplicity while ignoring predicate order took 0.082s
+[2/7] (28%): Memo filter conjunctions retain observable predicate ordering took 0.066s
+[3/7] (42%): CBO filter rule application checkpoints avoid rematching unchanged dependencies took 0.024s
+[4/7] (57%): CBO application dependencies revisit failed matches and new opaque input facts took 0.042s
+[5/7] (71%): CBO application prechecks preserve new binding progress under outer local limits took 0.049s
+[6/7] (85%): Memo filter dependency construction does not materialize canonical identity slots took 0.044s
+[7/7] (100%): Q16 product search completes within its original work budget and replays its fixed root took 0.484s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO application dependencies revisit failed matches and new opaque input facts","cpp:duckdb_tests:CBO application prechecks preserve new binding progress under outer local limits","cpp:duckdb_tests:CBO filter rule application checkpoints avoid rematching unchanged dependencies","cpp:duckdb_tests:Memo filter conjunctions retain observable predicate ordering","cpp:duckdb_tests:Memo filter dependency construction does not materialize canonical identity slots","cpp:duckdb_tests:Memo pure filter conjunctions preserve multiplicity while ignoring predicate order","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 6 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO application dependencies revisit failed matches and new opaque input facts"'

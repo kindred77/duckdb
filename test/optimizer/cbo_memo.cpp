@@ -45,6 +45,8 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
@@ -2265,4 +2267,108 @@ TEST_CASE("Memo reuses raw binding aliases through representative changes and ca
 	CHECK(memo.GetExpressionCount() == expressions);
 	CHECK(memo.GetVersion() == version);
 	REQUIRE_NOTHROW(memo.InsertEquivalentExpression(base.group, snapshot(14), {fifth}));
+}
+
+TEST_CASE("Memo pure filter conjunctions preserve multiplicity while ignoring predicate order",
+          "[cbo][cbo_filter_conjunction]") {
+	const bool repeated = GENERATE(false, true);
+	const bool null_input = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	auto make_filter = [&](bool reverse, bool different) {
+		auto column =
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+		auto lower = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, column->Copy(),
+		                                               make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+		auto upper = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN, column->Copy(),
+		                                               make_uniq<BoundConstantExpression>(Value::INTEGER(50)));
+		auto filter = make_uniq<LogicalFilter>();
+		filter->expressions.push_back(reverse ? upper->Copy() : lower->Copy());
+		filter->expressions.push_back(reverse ? lower->Copy() : upper->Copy());
+		if (repeated) {
+			filter->expressions.push_back(different ? upper->Copy() : lower->Copy());
+		} else if (different) {
+			filter->expressions[1] = filter->expressions[0]->Copy();
+		}
+		auto input = MemoConstant(1, 42);
+		if (null_input) {
+			input->expressions[0] = make_uniq<BoundConstantExpression>(Value(LogicalType::INTEGER));
+		}
+		filter->children.push_back(std::move(input));
+		filter->ResolveOperatorTypes();
+		return filter;
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(make_filter(false, false));
+	auto representative = memo.GetRepresentativeExpressionId(first);
+	auto original = memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString();
+	auto reversed = memo.InsertLogicalPlan(make_filter(true, false));
+	CHECK(reversed == first);
+	CHECK(memo.GetRepresentativeExpressionId(first) == representative);
+	CHECK(memo.GetOperatorSnapshot(representative).GetOperator().expressions[0]->ToString() == original);
+	CHECK(memo.InsertLogicalPlan(make_filter(false, true)) != first);
+	auto hidden = make_filter(false, false);
+	hidden->project_none = true;
+	hidden->ResolveOperatorTypes();
+	CHECK(memo.InsertLogicalPlan(std::move(hidden)) != first);
+	auto duplicated = make_filter(false, false);
+	duplicated->projection_map = {ProjectionIndex(0), ProjectionIndex(0)};
+	duplicated->ResolveOperatorTypes();
+	CHECK(memo.InsertLogicalPlan(std::move(duplicated)) != first);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	SearchBudget budget(*con.context, 100000);
+	for (auto group : {first, reversed}) {
+		auto plan = memo.ExtractLogicalPlan(group, *binder, budget);
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->GetTypes() == vector<LogicalType> {LogicalType::INTEGER});
+		REQUIRE(actual->Collection().Count() == (null_input ? 0 : 1));
+		if (!null_input) {
+			CHECK(actual->Collection().GetValue(0, 0) == Value::INTEGER(42));
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Memo filter conjunctions retain observable predicate ordering", "[cbo][cbo_filter_conjunction]") {
+	const idx_t kind = GENERATE(0, 1, 2);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE memo_conjunction_sequence"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT nextval('memo_conjunction_sequence') > 0");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto observable = planner.plan->expressions[0]->Copy();
+	if (kind == 0) {
+		auto cast = BoundCastExpression::AddCastToType(*con.context, make_uniq<BoundConstantExpression>(Value("bad")),
+		                                               LogicalType::INTEGER);
+		observable = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(cast),
+		                                               make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+		REQUIRE(observable->CanThrow());
+	} else if (kind == 1) {
+		observable = ExpressionBarrier::Wrap(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		REQUIRE(ExpressionBarrier::Contains(*observable));
+	} else {
+		REQUIRE(observable->IsVolatile());
+	}
+	auto make_filter = [&](bool reverse) {
+		auto filter = make_uniq<LogicalFilter>();
+		auto pure = BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHAN,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+		filter->expressions.push_back(reverse ? observable->Copy() : pure->Copy());
+		filter->expressions.push_back(reverse ? pure->Copy() : observable->Copy());
+		filter->children.push_back(MemoConstant(1, 42));
+		filter->ResolveOperatorTypes();
+		return filter;
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(make_filter(false));
+	CHECK(memo.InsertLogicalPlan(make_filter(true)) != first);
+	con.Rollback();
 }

@@ -97,6 +97,15 @@ idx_t SearchBudget::GetRemainingWork() const {
 	return remaining;
 }
 
+bool SearchBudget::HasLocalLimit() const {
+	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->limit || scope->time_limit_ms) {
+			return true;
+		}
+	}
+	return false;
+}
+
 idx_t SearchBudget::GetConsumedWork(SearchWork kind) const {
 	if (kind >= SearchWork::COUNT) {
 		throw InternalException("Invalid CBO search work kind");

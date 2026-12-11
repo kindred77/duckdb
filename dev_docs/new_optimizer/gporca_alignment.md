@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)已通过正式原预算、暂停恢复、JOIN性质及阶段回归；完整CBO与默认/配置、原生过滤影响面证据见该页。原DISTINCT/AVG、完整Task8–10与A5/A6仍开放。
+
+
 > [绑定完成依赖与预算诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)已找到受控原型的原预算完成路径：两种剪枝290208/291342工作，固定根各执行两次正确。生产实现与局部额度/取消控制仍待完成，原产品门及完整A5/A6保持开放。
 
 

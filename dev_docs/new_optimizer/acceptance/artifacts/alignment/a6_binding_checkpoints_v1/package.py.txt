@@ -1,0 +1,72 @@
+import json,shutil,sys,subprocess
+from pathlib import Path
+root=Path.cwd(); base=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan'); work=base/'binding_formal_v1'; val=work/'validation2'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+complete=json.loads((val/'complete.json').read_text()); results=complete['results']
+assert all(r['returncode']==0 for name,r in results.items() if name not in ['distinct','avg'])
+assert source_fingerprints(root)==json.loads((val/'source_manifest.json').read_text())
+original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text())
+assert all(digest(f)==h for f,h in original.items())
+archive=root/'dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_binding_checkpoints_v1'
+assert not archive.exists(); archive.mkdir(parents=True)
+folders=['red_build_fixed','red_tests','green_tests','observer_red_tests','final_focused','resume_red_tests','resume_green_tests','join_facts_red_build','join_facts_red_tests','join_facts_green_build','join_facts_green_tests','join_facts_alias_build','join_facts_alias_tests','acceptance_build','validation','validation2']
+for folder in folders:
+ for src in (work/folder).rglob('*'):
+  if not src.is_file() or src.name=='source_before.json': continue
+  dst=archive/folder/src.relative_to(work/folder); dst.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(src,dst)
+for name in ['base.json','validation_scope.md','format_files.txt','format_check.log','native_filter_files.txt']:
+ shutil.copyfile(work/name,archive/name)
+for name in ['validate2.py','package.py']:
+ shutil.copyfile(work/name,archive/(name+'.txt'))
+sources=(work/'format_files.txt').read_text().splitlines()
+(archive/'scoped_changes.patch').write_bytes(subprocess.check_output(['git','diff','--',*sources]))
+references=['src/optimizer/filter_combiner.cpp','src/optimizer/filter_pushdown.cpp','src/optimizer/cbo/native_rule_fragment.cpp','src/include/duckdb/planner/joinside.hpp','src/planner/logical_operator.cpp']
+identity={'parent_head':json.loads((work/'base.json').read_text())['head'],'source_count':complete['source_count'],'runtime_count':complete['runtime_count'],'owned_sources':{f:digest(f) for f in sources},'original_work_preserved':len(original),'source_runtime_identity_stable':True,'references':{f:digest(f) for f in references}}
+(archive/'identity.json').write_text(json.dumps(identity,indent=2)+'\n')
+result={'scope':'Formal query-owned exact binding/application dependencies, resumable cursor publication, pure Filter conjunction identity, mapped native filter preparation, INNER ON facts and declarative property inputs. Full Tasks8-10/A5/A6 remain open.','red':['Root hot rematch10work exceeded6; widecanonical8work exhausted; pureFilterAND permutations failed samegroup identity.','Read observer mutation could publish stale bindings.','EighteenCartesian STOPresume controls lost ordered bindings.','FullCBO734PASS2stageFAIL: retained INNERON equality over compression aliases generated indirectcycle.','Two fullINNERON/outer/nullsafe and matched-property-input tests failed six checks.'],'validation':results,'identity':identity,'limitations':['Original DISTINCT431 and AVG38 profitability gates remain open; later statements after failure are unverified.','Working-tree tests do not prove a clean committed-tree build.','No complete all-family/rule/entry/product/resource/performance or whole-goal review closure.','Earlier validation/ is explicitly failed diagnostic evidence; acceptance uses validation2/.','One native SQL test requires missing tpcds; it is skipped and not accepted as complete.']}
+(archive/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+full=results['full_cbo']['summary'][0]; focused=results['focused']['summary'][0]; native=results['native_filter']['summary'][0]
+doc=root/'dev_docs/new_optimizer/gporca_alignment_a6_binding_checkpoints.md'
+assert not doc.exists()
+doc.write_text(f"""# 绑定完成依赖与原生过滤候选准备
+
+本切片关闭过滤准备组合中的重复匹配、局部暂停丢绑定及已成立 JOIN 条件残留问题。完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_binding_checkpoints_v1/result.json)。此前[原型诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)的工作量数字保留其历史身份。
+
+## 框架与原生职责
+
+NativeRuleSearch 在完整规则应用后记录实际读取的原始组、活动成员顺序与性质输入；匹配失败的分支也纳入依赖。依赖包含别名槽及完整等价逻辑图，使用查询内精确比较的身份复用。性质仍由 NativeFilterProperties 和原生服务推导，不引入另一套谓词算法。记录先于候选插入取快照、全部成功后发布；局部数值或时间额度、截断、取消及错误均不发布整次应用的完成记录，阶段重置清除应用检查点。
+
+NativeBindingCursor 在 STOP_SEARCH 后保留孩子的遍历进度与尚未发布的完整绑定，避免跳过 Cartesian 组合。读观察回调前后检查 Memo 版本及表达式数量，拒绝回调修改后的过期绑定。
+
+Memo 对不抛错、非 volatile、无屏障的 Filter 合取使用完整表达式等价和重复计数判断身份，保留原始表达式顺序与重复次数；其他表达式继续有序比较。规范组的恒等槽依赖使用标记，真实别名仍记录完整映射。
+
+原生映射 Filter 将安全的自身谓词交给普通孩子 Filter 下推，继续由原生逻辑重写列映射；仅实际输出绑定相同时移除空布局包装，危险求值边界保持。
+
+INNER JOIN 的完整 ON 条件可作为输出行保证性质，外连接不作此推断，NULL 安全比较不会变成普通等式。过滤规则显式声明原始根孩子的性质依赖，在复制出的片段改写前使用原始坐标消除已成立条件；该读取同时进入逐绑定和整次应用的完成键。此前残留跨列等式在同批候选合并后形成间接环，正式修复在候选准备处处理，Memo 环保护保持。
+
+## 验证与边界
+
+- 实际 RED 覆盖热匹配、宽恒等布局、纯合取身份、观察回调修改、十八组合暂停恢复，以及 JOIN 性质/输入事实失效。此前完整 CBO 的两项阶段回归作为失败证据保留，未修改原断言。
+- 原 Q16 的300000预算、全部规则及两种剪枝下完成，固定物理根重复执行校验完整类型与元组；未增加预算或缩减合法候选域。
+- 最终定向与相邻控制：**{focused}**。
+- 六份公共 SQL 默认及 warnings、serializer、disabled、projection、bindings 五配置通过。
+- 原生过滤下推影响面：**{native}**，条件跳过为缺少 tpcds 扩展的1项，继续保留未完成边界。
+- 当前完整 CBO：**{full}**。
+- {complete['source_count']}项源码、{complete['runtime_count']}项运行输入在最终批内稳定；原有{len(original)}项工作保持。
+- 原 DISTINCT/AVG 的剩余计划门及失败后的语句继续待办；全族、规则、入口、完整框架/产品/资源验收、固定候选成本校准、完整提交树构建和最终 review 均未由本切片关闭。
+""")
+main=root/'dev_docs/new_optimizer/gporca_alignment.md'; plan=root/'dev_docs/new_optimizer/gporca_alignment_a5_a6_plan.md'
+assert all(str(f.relative_to(root)) not in original for f in [doc,main,plan])
+s=main.read_text(); pos=s.index('\n')+1
+main.write_text(s[:pos]+'\n> [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)已通过正式原预算、暂停恢复、JOIN性质及阶段回归；完整CBO与默认/配置、原生过滤影响面证据见该页。原DISTINCT/AVG、完整Task8–10与A5/A6仍开放。\n\n'+s[pos:])
+s=plan.read_text(); marker='- [ ] 核对全部规则与后处理成本依赖、发生身份/列映射/volatile 与副作用、绑定/求值/资源恢复；未完成门保持活跃。'; assert marker in s
+old='最新[绑定完成依赖诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)在受控原型中以290208/291342完成原预算并各固定重放两次；正式实现、局部额度/取消及完整产品验收尚未完成。本项继续开放，按该页五步推进，不将原型数字当成生产门通过。'
+new='[历史绑定依赖诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)的290208/291342为当时原型工作量；[正式实现与恢复验收](gporca_alignment_a6_binding_checkpoints.md)已完成本切片，完整候选域对照及本项全族范围继续开放。'
+assert old in s
+s=s.replace(old,new)
+plan.write_text(s.replace(marker,'- [x] [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)：正式实现完整读依赖、暂停恢复、纯合取身份及映射过滤准备；INNER ON性质与声明式输入依赖修复阶段间接环，原Q16严格预算及完整CBO通过。其余候选覆盖、原DISTINCT/AVG和全族范围继续开放。\n'+marker))
+manifest={str(f.relative_to(archive)):digest(f) for f in sorted(archive.rglob('*')) if f.is_file()}; (archive/'manifest.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
+owned=sources+[str(doc.relative_to(root)),str(main.relative_to(root)),str(plan.relative_to(root))]+[str(f.relative_to(root)) for f in sorted(archive.rglob('*')) if f.is_file()]
+(work/'publication_paths.json').write_text(json.dumps(owned,indent=2)+'\n')
+print(json.dumps({'archive_files':len(manifest)+1,'owned_paths':len(owned),'full_cbo':full,'focused':focused,'native_filter':native}))

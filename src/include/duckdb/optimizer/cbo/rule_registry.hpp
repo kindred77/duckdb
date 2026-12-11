@@ -4,6 +4,7 @@
 #include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/map.hpp"
 
 namespace duckdb {
 
@@ -67,6 +68,8 @@ struct NativeRuleDefinition {
 	optional<idx_t> binding_limit;
 	optional<idx_t> work_limit;
 	optional<idx_t> remaining_work_divisor;
+	//! Additional groups whose logical alternatives supply filter facts for this binding.
+	std::function<vector<GroupId>(const MemoBinding &, const Memo &)> filter_inputs;
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
 	std::function<void(const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &)> generate;
@@ -126,12 +129,21 @@ public:
 	MemoSearch &GetMemoSearch();
 
 private:
+	friend class MemoSearch;
+	struct ApplicationCheckpoint {
+		map<idx_t, bool> groups;
+		set<idx_t> properties;
+		vector<idx_t> key;
+	};
 	struct BindingKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key);
 	bool BuildStatisticsKey(const MemoBinding &binding, vector<idx_t> &key);
-	bool BuildFilterPropertiesKey(const MemoBinding &binding, vector<idx_t> &key);
+	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule, vector<idx_t> &key,
+	                              optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
+	bool BuildApplicationKey(const ApplicationCheckpoint &checkpoint, vector<idx_t> &key);
+	void ResetApplications() noexcept;
 
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
 
@@ -147,6 +159,10 @@ private:
 	unique_ptr<NativeFilterProperties> filter_properties;
 	vector<NativeRuleTrigger> triggers;
 	unordered_set<vector<idx_t>, BindingKeyHash> generated_bindings;
+	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
+	idx_t group_dependency_version = DConstants::INVALID_INDEX;
+	map<pair<idx_t, bool>, idx_t> group_dependency_ids;
+	unordered_map<vector<idx_t>, idx_t, BindingKeyHash> group_dependency_keys;
 	bool applying = false;
 	bool running = false;
 	bool failed = false;

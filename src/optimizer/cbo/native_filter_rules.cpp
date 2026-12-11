@@ -3,6 +3,7 @@
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/optimizer/filter_pullup.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -67,6 +68,12 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
 	rule.option = OptimizerType::FILTER_PUSHDOWN;
 	rule.pattern = MemoPattern::CreateFilterLocalPattern();
+	rule.filter_inputs = [](const MemoBinding &binding, const Memo &memo) {
+		if (memo.GetOperatorSnapshot(binding.expression).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER) {
+			return memo.GetChildGroups(binding.expression);
+		}
+		return vector<GroupId> {};
+	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		return IsRegionLegal(binding, context);
 	};
@@ -75,6 +82,28 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		                                                64, 64, true);
 		if (!fragment) {
 			return;
+		}
+		bool removed_implied = false;
+		auto &original_root = context.memo.GetOperatorSnapshot(binding.expression).GetOperator();
+		if (original_root.type == LogicalOperatorType::LOGICAL_FILTER) {
+			auto &copied_root = *fragment->GetPlan();
+			D_ASSERT(copied_root.type == LogicalOperatorType::LOGICAL_FILTER);
+			D_ASSERT(original_root.expressions.size() == copied_root.expressions.size());
+			auto input = context.memo.GetChildGroups(binding.expression)[0];
+			vector<unique_ptr<Expression>> retained;
+			for (idx_t i = 0; i < original_root.expressions.size(); i++) {
+				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return;
+				}
+				auto &predicate = original_root.expressions[i];
+				if (!predicate->CanThrow() && !predicate->IsVolatile() && !ExpressionBarrier::Contains(*predicate) &&
+				    context.filter_properties->IsFilterImplied(input, *predicate)) {
+					removed_implied = true;
+				} else {
+					retained.push_back(std::move(copied_root.expressions[i]));
+				}
+			}
+			copied_root.expressions = std::move(retained);
 		}
 		struct OriginalNode {
 			optional_ptr<LogicalOperator> node;
@@ -214,7 +243,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			}
 		}
 		context.budget.CheckInterrupt();
-		bool changed = false;
+		bool changed = removed_implied;
 		bool changed_scan = false;
 		idx_t remaining_cross_products = 0;
 		idx_t remaining_nodes = 0;

@@ -55,10 +55,12 @@ enum class MemoBindingResult : uint8_t { MATCHED, EXHAUSTED, BUDGET_EXHAUSTED };
 
 class NativeBindingCursor {
 public:
+	//! Reports raw group coordinates and reads of ordered logical members.
+	using ReadCallback = std::function<void(GroupId, bool)>;
 	NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
-	                    idx_t maximum_depth = 1000);
+	                    idx_t maximum_depth = 1000, ReadCallback on_read = {});
 	NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern, SearchBudget &budget,
-	                    idx_t maximum_depth = 1000);
+	                    idx_t maximum_depth = 1000, ReadCallback on_read = {});
 	~NativeBindingCursor();
 	NativeBindingCursor(const NativeBindingCursor &) = delete;
 	NativeBindingCursor &operator=(const NativeBindingCursor &) = delete;
@@ -80,10 +82,12 @@ public:
 	//! Callbacks may stage candidates, but must not mutate the Memo during enumeration.
 	static MemoMatchResult EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
 	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,
-	                                         idx_t maximum_depth = 1000);
+	                                         idx_t maximum_depth = 1000,
+	                                         NativeBindingCursor::ReadCallback on_read = {});
 	static MemoMatchResult EnumerateBindings(const Memo &memo, GroupExpressionId expression, const MemoPattern &pattern,
 	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,
-	                                         idx_t maximum_depth = 1000);
+	                                         idx_t maximum_depth = 1000,
+	                                         NativeBindingCursor::ReadCallback on_read = {});
 };
 
 struct NativeCandidateRecord {

@@ -4,6 +4,9 @@
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -1848,5 +1851,439 @@ TEST_CASE("Completed empty rule bindings survive unrelated changes while partial
 	CHECK(legal_calls == expected);
 	CHECK(generations == (mode == 1 ? 0 : expected));
 	CHECK(rules.GetCandidateRecords().empty());
+	con.Rollback();
+}
+
+TEST_CASE("CBO filter rule application checkpoints avoid rematching unchanged dependencies",
+          "[cbo][cbo_rules][cbo_application_dependencies]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto filter = make_uniq<LogicalFilter>();
+	filter->children.push_back(RuleConstant(1, 42));
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	NativeRuleDefinition rule;
+	rule.name = "observe_input_property_dependencies";
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	REQUIRE(calls == 1);
+	auto start = budget.GetConsumedWork();
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(budget.GetConsumedWork() - start <= 6);
+	CHECK(calls == 1);
+	con.Interrupt();
+	REQUIRE_THROWS_WITH(search.ApplyRule(head, id), Catch::Contains("Interrupted!"));
+	con.context->ClearInterrupt();
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 1);
+	memo.InsertLogicalPlan(RuleConstant(91, 117));
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 1);
+}
+
+TEST_CASE("CBO application dependencies revisit failed matches and new opaque input facts",
+          "[cbo][cbo_rules][cbo_application_dependencies]") {
+	const bool properties_only = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto filter = make_uniq<LogicalFilter>();
+	filter->children.push_back(RuleConstant(1, 42));
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto input = memo.GetChildGroups(head)[0];
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	idx_t facts = 0;
+	NativeRuleDefinition rule;
+	rule.name = "observe_new_dependency";
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	auto child = properties_only ? MemoPattern::CreateGroupPattern()
+	                             : MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
+	                                                                  {MemoPattern::CreateGroupPattern()});
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {child});
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &context) {
+		calls++;
+		if (properties_only) {
+			auto group = binding.children[0].group;
+			BoundColumnRefExpression column(LogicalType::INTEGER, context.memo.GetOriginalOutputBindings(group)[0]);
+			vector<unique_ptr<Expression>> filters;
+			REQUIRE(context.filter_properties->CollectGuaranteedFilters(group, column, filters));
+			facts += filters.size();
+		}
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == (properties_only ? 1 : 0));
+	CHECK(facts == 0);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	auto other = memo.InsertLogicalPlan(RuleConstant(2, 42));
+	auto alternative = make_uniq<LogicalFilter>();
+	if (properties_only) {
+		alternative->expressions.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex(0))),
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(8))));
+	}
+	alternative->children.push_back(RuleConstant(2, 42));
+	alternative->ResolveOperatorTypes();
+	auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot;
+	memo.InsertEquivalentExpression(input, std::move(snapshot), {other}, {0});
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == (properties_only ? 2 : 1));
+	if (properties_only) {
+		CHECK(facts > 0);
+	}
+	auto matches = budget.GetConsumedWork(SearchWork::MATCH);
+	search.GetMemoSearch().Prepare(17);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) > matches);
+	auto prior = calls;
+	NativeRuleSearch isolated(optimizer, memo, budget, registry);
+	REQUIRE(isolated.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == prior + 1);
+	con.Rollback();
+}
+
+TEST_CASE("CBO application prechecks preserve new binding progress under outer local limits",
+          "[cbo][cbo_rules][cbo_application_dependencies]") {
+	const bool stop = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto earlier = memo.InsertLogicalPlan(RuleConstant(900, 42));
+	auto filter = make_uniq<LogicalFilter>();
+	filter->children.push_back(RuleConstant(1, 42));
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto input = memo.GetChildGroups(head)[0];
+	auto dummy = memo.GetChildGroups(memo.GetRepresentativeExpressionId(input))[0];
+	for (idx_t table = 10; table < 74; table++) {
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(RuleConstant(table, 42)).snapshot;
+		memo.InsertEquivalentExpression(input, std::move(snapshot), {dummy}, {0});
+	}
+	REQUIRE(memo.GetLogicalGroupExpressions(input).size() >= 64);
+	NativeRuleRegistry registry;
+	idx_t new_calls = 0;
+	NativeRuleDefinition rule;
+	rule.name = "observe_new_first_member";
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
+	                                       {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                                           {MemoPattern::CreateGroupPattern()})});
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &context) {
+		auto expression = binding.children[0].expression;
+		if (context.memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalProjection>().table_index ==
+		    TableIndex(900)) {
+			new_calls++;
+		}
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(new_calls == 0);
+	memo.MergeGroups(earlier, input, {0});
+	{
+		SearchBudget::WorkScope scope(budget, 25,
+		                              stop ? SearchBudget::WorkScope::LimitMode::STOP_SEARCH
+		                                   : SearchBudget::WorkScope::LimitMode::THROW);
+		if (stop) {
+			CHECK(search.ApplyRule(head, id) == NativeRuleResult::BUDGET_EXHAUSTED);
+		} else {
+			CHECK_THROWS_AS(search.ApplyRule(head, id), SearchBudget::WorkLimitReached);
+		}
+	}
+	CHECK(new_calls == 1);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(new_calls == 2);
+}
+
+TEST_CASE("CBO application completion is not published on generation or insertion failure",
+          "[cbo][cbo_rules][cbo_application_dependencies]") {
+	const idx_t kind = GENERATE(0, 1, 2);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto filter = make_uniq<LogicalFilter>();
+	filter->children.push_back(RuleConstant(1, 42));
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	bool fail = true;
+	NativeRuleDefinition rule;
+	rule.name = "retry_failed_application";
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		calls++;
+		auto children = fail && kind == 2 ? vector<GroupId> {} : context.memo.GetChildGroups(binding.expression);
+		auto candidate = context.memo.GetOperatorSnapshot(binding.expression).CopyOperatorWithoutChildren();
+		for (auto child : context.memo.GetChildGroups(binding.expression)) {
+			candidate->children.push_back(context.memo.CopyRepresentativePlan(child));
+		}
+		candidate->ResolveOperatorTypes();
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(candidate)).snapshot;
+		REQUIRE(emit.EmitCandidate(std::move(snapshot), std::move(children), {0}));
+		if (fail && kind == 0) {
+			throw InternalException("application generation failed");
+		}
+		if (fail && kind == 1) {
+			con.Interrupt();
+			context.budget.CheckInterrupt();
+		}
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto groups = memo.GetGroupCount();
+	auto expressions = memo.GetExpressionCount();
+	REQUIRE_THROWS(search.ApplyRule(head, id));
+	if (kind == 1) {
+		con.context->ClearInterrupt();
+	}
+	CHECK(calls == 1);
+	CHECK(memo.GetGroupCount() == groups);
+	CHECK(memo.GetExpressionCount() == expressions);
+	CHECK(search.GetCandidateRecords().empty());
+	fail = false;
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 2);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 2);
+}
+
+TEST_CASE("CBO binding read observers cannot modify the Memo or publish stale bindings",
+          "[cbo][cbo_rules][cbo_application_dependencies]") {
+	const idx_t kind = GENERATE(0, 1, 2);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 1000);
+	bool modified = false;
+	NativeBindingCursor cursor(memo, head,
+	                           MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                              {MemoPattern::CreateGroupPattern()}),
+	                           budget, 1000, [&](GroupId, bool) {
+		                           if (modified) {
+			                           return;
+		                           }
+		                           modified = true;
+		                           if (kind == 1) {
+			                           PhysicalExpressionDescriptor descriptor;
+			                           descriptor.origin = head;
+			                           descriptor.implementation = PhysicalOperatorId(17);
+			                           REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(head)));
+		                           } else {
+			                           memo.InsertLogicalPlan(RuleConstant(99, 117));
+		                           }
+		                           if (kind == 2) {
+			                           for (idx_t step = 0; step < 16; step++) {
+				                           budget.TryConsumeWork(SearchWork::CONTEXT);
+			                           }
+		                           }
+	                           });
+	MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
+	{
+		SearchBudget::WorkScope scope(budget, 8);
+		REQUIRE_THROWS_WITH(cursor.Next(binding), Catch::Contains("Memo changed during native rule matching"));
+	}
+	CHECK(binding.group == GroupId(91));
+	CHECK(binding.expression == GroupExpressionId(92));
+	CHECK(binding.memo_version == 93);
+	CHECK(binding.children.empty());
+}
+
+TEST_CASE("CBO binding read observation resumes after a local search stop",
+          "[cbo][cbo_rules][cbo_application_dependencies]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 1000);
+	NativeBindingCursor cursor(memo, head,
+	                           MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                              {MemoPattern::CreateGroupPattern()}),
+	                           budget, 1000, [&](GroupId, bool) { budget.TryConsumeWork(SearchWork::CONTEXT); });
+	MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
+	{
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(cursor.Next(binding) == MemoBindingResult::BUDGET_EXHAUSTED);
+	}
+	CHECK(binding.group == GroupId(91));
+	CHECK(binding.expression == GroupExpressionId(92));
+	CHECK(binding.memo_version == 93);
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+	CHECK(binding.expression == head);
+	CHECK(binding.memo_version == memo.GetVersion());
+}
+
+TEST_CASE("CBO binding observation preserves the Cartesian cursor across a local stop",
+          "[cbo][cbo_rules][cbo_application_dependencies]") {
+	const idx_t prefix = GENERATE(0, 1, 3);
+	const idx_t allowance = GENERATE(1, 3, 6, 12, 20, 40);
+	CAPTURE(prefix, allowance);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 42), RuleConstant(2, 99)));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto inputs = memo.GetChildGroups(head);
+	auto dummy = memo.GetChildGroups(memo.GetRepresentativeExpressionId(inputs[0]))[0];
+	for (idx_t side = 0; side < 2; side++) {
+		memo.InsertEquivalentExpression(inputs[side], RuleConstantSnapshot(side ? 20 : 10, side ? 99 : 42), {dummy},
+		                                {0});
+	}
+	auto input_pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                        {MemoPattern::CreateGroupPattern()});
+	auto pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {input_pattern, input_pattern});
+	vector<pair<idx_t, idx_t>> expected;
+	SearchBudget reference_budget(*con.context, 100000);
+	REQUIRE(
+	    NativeRuleAdapter::EnumerateBindings(memo, head, pattern, reference_budget, [&](const MemoBinding &binding) {
+		    expected.emplace_back(binding.children[0].expression.index, binding.children[1].expression.index);
+		    return true;
+	    }) == MemoMatchResult::COMPLETED);
+	REQUIRE(expected.size() == 4);
+	SearchBudget budget(*con.context, 100000);
+	NativeBindingCursor cursor(memo, head, pattern, budget, 1000,
+	                           [&](GroupId, bool) { budget.TryConsumeWork(SearchWork::CONTEXT); });
+	MemoBinding binding {GroupId(91), GroupExpressionId(92), 93, {}};
+	vector<pair<idx_t, idx_t>> actual;
+	auto record = [&]() {
+		REQUIRE(binding.children.size() == 2);
+		actual.emplace_back(binding.children[0].expression.index, binding.children[1].expression.index);
+		REQUIRE(actual.size() <= expected.size());
+	};
+	for (idx_t i = 0; i < prefix; i++) {
+		REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+		record();
+	}
+	auto previous = binding;
+	MemoBindingResult result;
+	{
+		SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		result = cursor.Next(binding);
+	}
+	REQUIRE(result != MemoBindingResult::EXHAUSTED);
+	if (result == MemoBindingResult::MATCHED) {
+		record();
+	} else {
+		CHECK(binding.group == previous.group);
+		CHECK(binding.expression == previous.expression);
+		CHECK(binding.memo_version == previous.memo_version);
+		CHECK(binding.children.size() == previous.children.size());
+	}
+	for (;;) {
+		auto next = cursor.Next(binding);
+		if (next == MemoBindingResult::EXHAUSTED) {
+			break;
+		}
+		REQUIRE(next == MemoBindingResult::MATCHED);
+		record();
+	}
+	CHECK(actual == expected);
+}
+
+TEST_CASE("CBO declared filter fact inputs invalidate matched expression completion records",
+          "[cbo][cbo_rules][cbo_application_dependencies][cbo_filter_join_properties]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto filter = make_uniq<LogicalFilter>();
+	filter->children.push_back(RuleConstant(1, 42));
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto input = memo.GetChildGroups(head)[0];
+	auto predicate = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, memo.GetOriginalOutputBindings(input)[0]),
+	    make_uniq<BoundConstantExpression>(Value::INTEGER(8)));
+	NativeRuleRegistry registry;
+	idx_t calls = 0;
+	idx_t proofs = 0;
+	NativeRuleDefinition rule;
+	rule.name = "observe_matched_input_facts";
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
+	                                       {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                                           {MemoPattern::CreateGroupPattern()})});
+	rule.filter_inputs = [](const MemoBinding &binding, const Memo &memo) {
+		return memo.GetChildGroups(binding.expression);
+	};
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		calls++;
+		proofs += context.filter_properties->IsFilterImplied(input, *predicate);
+		return false;
+	};
+	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 1);
+	CHECK(proofs == 0);
+	auto other = memo.InsertLogicalPlan(RuleConstant(2, 42));
+	auto alternative = make_uniq<LogicalFilter>();
+	alternative->expressions.push_back(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, memo.GetOriginalOutputBindings(other)[0]),
+	    make_uniq<BoundConstantExpression>(Value::INTEGER(8))));
+	alternative->children.push_back(memo.CopyRepresentativePlan(other));
+	alternative->ResolveOperatorTypes();
+	memo.InsertEquivalentExpression(input, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
+	                                {other}, {0});
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 2);
+	CHECK(proofs == 1);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 2);
 	con.Rollback();
 }

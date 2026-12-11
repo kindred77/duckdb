@@ -1,0 +1,77 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_filter_join_properties]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO declared filter fact inputs invalidate matched expression completion records
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2284
+    [90m2281[0m  memo.InsertEquivalentExpression(input, NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
+    [90m2282[0m                                  {other}, {0});
+    [90m2283[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m2284[0m  CHECK(calls == 2);
+    [90m2285[0m  CHECK(proofs == 1);
+    [90m2286[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+    [90m2287[0m  CHECK(calls == 2);
+1 == 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2285
+    [90m2282[0m                                  {other}, {0});
+    [90m2283[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+    [90m2284[0m  CHECK(calls == 2);
+  [31m>[0m [90m2285[0m  CHECK(proofs == 1);
+    [90m2286[0m  REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+    [90m2287[0m  CHECK(calls == 2);
+    [90m2288[0m  con.Rollback();
+0 == 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:2287
+    [90m2284[0m      CHECK(calls == 2);
+    [90m2285[0m      CHECK(proofs == 1);
+    [90m2286[0m      REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m2287[0m      CHECK(calls == 2);
+    [90m2288[0m      con.Rollback();
+    [90m2289[0m  }
+1 == 2
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Memo filter properties retain full inner join conditions without assuming outer or null-safe equality
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6411
+    [90m6408[0m                   .GetOperator().Cast<LogicalComparisonJoin>();
+    [90m6409[0m  REQUIRE(join.conditions.size() == 1);
+    [90m6410[0m  auto condition = JoinCondition::CreateExpression(join.conditions[0].Copy());
+  [31m>[0m [90m6411[0m  CHECK(properties.IsFilterImplied(group, *condition) == (mode == 0 || mode == 4));
+    [90m6412[0m  auto equality = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+    [90m6413[0m                                                  join.conditions[0].GetLHS().Copy(),
+    [90m6414[0m                                                  join.conditions[0].GetRHS().Copy());
+false == true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6415
+    [90m6412[0m      auto equality = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+    [90m6413[0m                                                      join.conditions[0].GetLHS().Copy(),
+    [90m6414[0m                                                      join.conditions[0].GetRHS().Copy());
+  [31m>[0m [90m6415[0m      CHECK(properties.IsFilterImplied(group, *equality) == (mode == 0));
+    [90m6416[0m      con.Rollback();
+    [90m6417[0m  }
+false == true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:6411
+    [90m6408[0m                   .GetOperator().Cast<LogicalComparisonJoin>();
+    [90m6409[0m  REQUIRE(join.conditions.size() == 1);
+    [90m6410[0m  auto condition = JoinCondition::CreateExpression(join.conditions[0].Copy());
+  [31m>[0m [90m6411[0m  CHECK(properties.IsFilterImplied(group, *condition) == (mode == 0 || mode == 4));
+    [90m6412[0m  auto equality = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+    [90m6413[0m                                                  join.conditions[0].GetLHS().Copy(),
+    [90m6414[0m                                                  join.conditions[0].GetRHS().Copy());
+false == true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 6):
+
+[0/2] (0%): CBO declared filter fact inputs invalidate matched expression completion records
+[1/2] (50%): CBO declared filter fact inputs invalidate matched expression completion records took 0.025s
+[2/2] (100%): Memo filter properties retain full inner join conditions without assuming outer or null-safe equality took 0.129s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO declared filter fact inputs invalidate matched expression completion records","cpp:duckdb_tests:Memo filter properties retain full inner join conditions without assuming outer or null-safe equality"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO declared filter fact inputs invalidate matched expression completion records","cpp:duckdb_tests:Memo filter properties retain full inner join conditions without assuming outer or null-safe equality"'

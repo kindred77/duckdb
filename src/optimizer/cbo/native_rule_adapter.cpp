@@ -252,9 +252,10 @@ struct NativeBindingCursor::State {
 		vector<unique_ptr<Frame>> children;
 	};
 
-	State(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget, idx_t maximum_depth)
+	State(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget, idx_t maximum_depth,
+	      ReadCallback on_read)
 	    : memo(memo), budget(budget), version(memo.GetVersion()), maximum_depth(maximum_depth),
-	      pattern(std::move(pattern)) {
+	      pattern(std::move(pattern)), on_read(std::move(on_read)) {
 		if (!maximum_depth) {
 			throw InvalidInputException("Native rule matching depth limit must be positive");
 		}
@@ -267,11 +268,39 @@ struct NativeBindingCursor::State {
 	idx_t version;
 	idx_t maximum_depth;
 	MemoPattern pattern;
+	ReadCallback on_read;
 	unique_ptr<Frame> root;
 	bool exhausted = false;
 	bool failed = false;
+	//! Retain a selected frame until its binding has been published.
+	bool pending_binding = false;
+
+	bool ReadGroup(GroupId group, bool members) {
+		D_ASSERT(on_read);
+		auto count = memo.GetExpressionCount();
+		auto verify = [&]() {
+			if (memo.GetVersion() != version || memo.GetExpressionCount() != count) {
+				throw InternalException("Memo changed during native rule matching");
+			}
+		};
+		try {
+			on_read(group, members);
+		} catch (const SearchBudget::WorkLimitReached &) {
+			verify();
+			throw;
+		}
+		verify();
+		return !budget.IsExhausted();
+	}
 
 	bool Match(Frame &frame, GroupExpressionId expression) {
+		if (on_read) {
+			for (auto child : memo.GetChildGroups(expression)) {
+				if (!ReadGroup(child, false)) {
+					return false;
+				}
+			}
+		}
 		if (memo.ContainsCircularDependencies(expression)) {
 			return false;
 		}
@@ -389,8 +418,11 @@ struct NativeBindingCursor::State {
 				frame.children.resize(++index);
 				continue;
 			}
+			if (budget.IsExhausted()) {
+				return false;
+			}
 			frame.children.resize(index);
-			if (budget.IsExhausted() || !index) {
+			if (!index) {
 				return false;
 			}
 			index--;
@@ -404,6 +436,10 @@ struct NativeBindingCursor::State {
 		if (!frame.initialized) {
 			memo.ResolveGroup(frame.group);
 			if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+				return false;
+			}
+			if (on_read &&
+			    !ReadGroup(frame.group, !frame.pattern.get().group_leaf && !frame.fixed_expression.IsValid())) {
 				return false;
 			}
 			frame.initialized = true;
@@ -427,6 +463,7 @@ struct NativeBindingCursor::State {
 				return true;
 			}
 			if (budget.IsExhausted()) {
+				frame.current = true;
 				return false;
 			}
 		}
@@ -435,6 +472,7 @@ struct NativeBindingCursor::State {
 				return false;
 			}
 			auto expression = frame.alternatives[frame.next++];
+			const auto opaque_emitted = frame.opaque_emitted;
 			frame.children.clear();
 			frame.expanded.reset();
 			if (Match(frame, expression) && AdvanceChildren(frame, 0)) {
@@ -442,6 +480,10 @@ struct NativeBindingCursor::State {
 				return true;
 			}
 			if (budget.IsExhausted()) {
+				frame.next--;
+				frame.children.clear();
+				frame.expanded.reset();
+				frame.opaque_emitted = opaque_emitted;
 				return false;
 			}
 		}
@@ -469,13 +511,14 @@ struct NativeBindingCursor::State {
 };
 
 NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
-                                         idx_t maximum_depth)
-    : state(make_uniq<State>(memo, group, std::move(pattern), budget, maximum_depth)) {
+                                         idx_t maximum_depth, ReadCallback on_read)
+    : state(make_uniq<State>(memo, group, std::move(pattern), budget, maximum_depth, std::move(on_read))) {
 }
 
 NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern,
-                                         SearchBudget &budget, idx_t maximum_depth)
-    : NativeBindingCursor(memo, memo.GetExpressionGroup(expression), std::move(pattern), budget, maximum_depth) {
+                                         SearchBudget &budget, idx_t maximum_depth, ReadCallback on_read)
+    : NativeBindingCursor(memo, memo.GetExpressionGroup(expression), std::move(pattern), budget, maximum_depth,
+                          std::move(on_read)) {
 	if (!memo.IsLogicalExpression(expression) || state->pattern.group_leaf) {
 		throw InvalidInputException("Expression binding requires a logical operator root");
 	}
@@ -500,18 +543,22 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
 		if (state->budget.IsExhausted()) {
 			return MemoBindingResult::BUDGET_EXHAUSTED;
 		}
-		if (!state->Advance(*state->root)) {
-			if (state->budget.IsExhausted()) {
-				return MemoBindingResult::BUDGET_EXHAUSTED;
+		if (!state->pending_binding) {
+			if (!state->Advance(*state->root)) {
+				if (state->budget.IsExhausted()) {
+					return MemoBindingResult::BUDGET_EXHAUSTED;
+				}
+				state->exhausted = true;
+				return MemoBindingResult::EXHAUSTED;
 			}
-			state->exhausted = true;
-			return MemoBindingResult::EXHAUSTED;
+			state->pending_binding = true;
 		}
 		MemoBinding value;
 		if (!state->BuildBinding(*state->root, value)) {
 			return MemoBindingResult::BUDGET_EXHAUSTED;
 		}
 		binding = std::move(value);
+		state->pending_binding = false;
 		return MemoBindingResult::MATCHED;
 	} catch (...) {
 		state->failed = true;
@@ -559,16 +606,16 @@ static MemoMatchResult EnumerateCursorBindings(const Memo &memo, NativeBindingCu
 MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
                                                      SearchBudget &budget,
                                                      const std::function<bool(const MemoBinding &)> &emit,
-                                                     idx_t maximum_depth) {
-	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth);
+                                                     idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
+	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth, std::move(on_read));
 	return EnumerateCursorBindings(memo, cursor, budget, emit);
 }
 
 MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpressionId expression,
                                                      const MemoPattern &pattern, SearchBudget &budget,
                                                      const std::function<bool(const MemoBinding &)> &emit,
-                                                     idx_t maximum_depth) {
-	NativeBindingCursor cursor(memo, expression, pattern, budget, maximum_depth);
+                                                     idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
+	NativeBindingCursor cursor(memo, expression, pattern, budget, maximum_depth, std::move(on_read));
 	return EnumerateCursorBindings(memo, cursor, budget, emit);
 }
 
