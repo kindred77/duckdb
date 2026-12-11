@@ -1,0 +1,128 @@
+{
+  "date": "2026-12-12",
+  "status": "Windows integration after normal remote CBO merge verified; overall P0/P1 active",
+  "integration": {
+    "ours": "8f6fa3bb68a08103cad733f6d5a3e3eb923cbadd",
+    "remote": "15020607c9145025b8d98a117fc6dd71b25b2a85",
+    "merge": "879a7ff580f02d50f2aaad077996306deb02d197",
+    "remote_production_paths": [
+      "src/include/duckdb/optimizer/cbo/memo.hpp",
+      "src/include/duckdb/optimizer/cbo/native_filter_properties.hpp",
+      "src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp",
+      "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp",
+      "src/include/duckdb/optimizer/cbo/rule_registry.hpp",
+      "src/include/duckdb/optimizer/filter_implication.hpp",
+      "src/optimizer/cbo/CMakeLists.txt",
+      "src/optimizer/cbo/memo.cpp",
+      "src/optimizer/cbo/native_filter_properties.cpp",
+      "src/optimizer/cbo/native_filter_rules.cpp",
+      "src/optimizer/cbo/native_rule_adapter.cpp",
+      "src/optimizer/cbo/native_rule_fragment.cpp",
+      "src/optimizer/cbo/rule_registry.cpp",
+      "src/optimizer/filter_pushdown.cpp",
+      "src/optimizer/pushdown/pushdown_projection.cpp",
+      "test/optimizer/cbo_memo.cpp",
+      "test/optimizer/cbo_native_rules.cpp",
+      "test/optimizer/cbo_rules.cpp",
+      "test/optimizer/cbo_search_engine.cpp"
+    ]
+  },
+  "storage_code_equals_commit": "8f6fa3bb68a08103cad733f6d5a3e3eb923cbadd",
+  "remote_scope": "19 CBO/filter production or test paths; no storage source/test, storage docs or AGENTS intersection",
+  "build": {
+    "exit_code": 0,
+    "elapsed_seconds": 163.90001510013826
+  },
+  "validation": {
+    "result": {
+      "command": [
+        "E:/software/msys64/ucrt64/bin/python.exe",
+        "build/yihudb-migration-release/test/unittest.py",
+        "--workers",
+        "1",
+        "--batch-timeout",
+        "120",
+        "--fail-require-skip",
+        "test/sql/rocksdb/*",
+        "[rocks_base_creation_admission]",
+        "[rocks_unpublished_reclamation]",
+        "[rocks_unpublished_reclamation_guards]",
+        "[rocks_unpublished_reclamation_budget]",
+        "[rocks_unpublished_reclamation_wal]",
+        "[rocks_unpublished_reclamation_stat]"
+      ],
+      "exit_code": 0
+    },
+    "summary": "ran tests: 17 passed, 0 skipped in 6s",
+    "log_sha256": "4d8ac31f632e9b01f0b286daed8e1eb9c5b8ccceaae09e9c5d8c0656b3ad9312",
+    "scope": "All current 11 Rocks storage SQL cases affected by native filtering/projection plus 6 direct ownership/collection admission, private-view, identity/budget, cleanup-WAL, strict-open cases; no CBO or full storage rerun"
+  },
+  "frozen": {
+    "count": 134,
+    "manifest_sha256": "8dbef3dc1ebfcb79067867f90e1f00b794ab30f97c45a8f1893dc885425b9803",
+    "unchanged": true,
+    "runtime_sha256": {
+      "build/yihudb-migration-release/duckdb.exe": "36af2b7f0378e757ccc63259163344e2a65f26a1e25366da19e9678e1eac5240",
+      "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "8db81bd04632a896f9bc8bcfb608d31c485ae6bcdf529a7e154639bf088d205f",
+      "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "4df6ea9840710ae2100ab60408e6dea4d31c203f944377d82319449e8b8a5b9d",
+      "build/yihudb-migration-release/extension/test/test.duckdb_extension": "48ba958df78d42b92bc9f753e6f512b9839c19892fb2c75fc5df13c706b5a991",
+      "build/yihudb-migration-release/src/duckdb.dll": "2879f11436fab44b474de804251c8c29e70ffe84138f326125ab91ba47918970",
+      "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "d5587a8991cb826943b9921cca02e959acf4f244f196f8d24b74090e74635e02",
+      "build/yihudb-migration-release/test/unittest.py": "6abc40b3a7624f9c351810d5d5522480a0bedb095c7790b5cb0e0b71a8b15344"
+    }
+  },
+  "previous_proof": "storage_unpublished_reclamation_checkpoint.json remains bound to its original pre-merge source/runtime epochs; this record supplies the composed Windows SQL/host check",
+  "remaining": "Original P0/P1 backlog and new registration-internal kill/missing-directory/OS failure/combined recovery closure remain open",
+  "projection_followup": {
+    "integration": {
+      "remote": "570d2a2abd262e159472a9a3faef734e05350da8",
+      "merge": "a9f1851aafdce3cf63dd45d6c9363ab63cb408a2",
+      "remote_production_paths": [
+        "src/execution/physical_plan/plan_projection.cpp",
+        "src/include/duckdb/execution/projection_plan.hpp",
+        "src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp",
+        "src/optimizer/cbo/native_rule_fragment.cpp",
+        "src/optimizer/cbo/physical_candidate.cpp",
+        "test/optimizer/cbo_optimizer.cpp",
+        "test/optimizer/cbo_physical_candidates.cpp"
+      ]
+    },
+    "storage_unchanged": true,
+    "build": {
+      "exit_code": 0,
+      "elapsed_seconds": 76.4569900999777
+    },
+    "validation": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "summary": "ran tests: 11 passed, 0 skipped in 2s",
+      "log_sha256": "bec0a626729f46c2517ea80473be1cc98b6793056cca30d5f9f3d1f045dd3106",
+      "scope": "Only all 11 storage SQL tests affected by the new projection construction/cost layout; no repeated pure API or CBO-wide run"
+    },
+    "frozen": {
+      "count": 139,
+      "manifest_sha256": "1a185b1e5c7f983681aae2159dc8c61a8bbe153583c3ffe617545a14292847e6",
+      "unchanged": true,
+      "runtime_sha256": {
+        "build/yihudb-migration-release/duckdb.exe": "d6d7e4027ea9f054a30c9772f2a336c001e2f00ef019aab9f7c93659f87bd45f",
+        "build/yihudb-migration-release/extension/core_functions/core_functions.duckdb_extension": "960d8722402b85441848c21cd45794452c46ce7751f57238280ed3c46498087a",
+        "build/yihudb-migration-release/extension/rocksdb/rocksdb.duckdb_extension": "c95333abefebf42e9477192d2e326a4e982ba363c6bdf82787632aa38cf57b36",
+        "build/yihudb-migration-release/extension/test/test.duckdb_extension": "025b49520133e290c79b15ff2bd06d2382a9f23693913a738c8f1e7c085c1597",
+        "build/yihudb-migration-release/src/duckdb.dll": "29d9f7e8129f847bd3cc66e34bcdeb3d5d36fccccd1373f1a6d093cb4dc89fb3",
+        "build/yihudb-migration-release/test/extension/yihudb_rocks_tests.duckdb_extension": "feff37bce5c223d9e6fc55b008ee3ca1d6586a209404b49bcf36f3728fd78abc",
+        "build/yihudb-migration-release/test/unittest.py": "6abc40b3a7624f9c351810d5d5522480a0bedb095c7790b5cb0e0b71a8b15344"
+      }
+    }
+  }
+}

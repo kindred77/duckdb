@@ -429,6 +429,7 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group).size() == 1);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group)[0] == old_file);
 			REQUIRE(result.metrics.delta_records > 0);
+			REQUIRE(reopened.Reclaim() == 1);
 			REQUIRE(reopened.Reclaim() == 0);
 			REQUIRE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
 		} else {
@@ -445,7 +446,7 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 			REQUIRE(reopened.Reclaim() == 1);
 			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, old_file.relative_locator)));
 		}
-		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)));
+		REQUIRE(fs.FileExists(fs.JoinPath(root, file.relative_locator)) == (mode == FaultMode::AFTER_DURABLE_SYNC));
 	}
 }
 
@@ -1116,6 +1117,14 @@ void VerifyPublicationProcess(FileSystem &fs, BufferManager &manager, const stri
 			REQUIRE(domain.Reclaim() == 0);
 			REQUIRE_FALSE(domain.CaptureSnapshot()->GetBaseFileState(*old, 1));
 		}
+		if (!reclaim) {
+			const bool removed_output = output && !installed;
+			REQUIRE(reclaimed == (removed_output || (operation == "rewrite" && installed) ? 1 : 0));
+			REQUIRE(domain.Reclaim() == 0);
+			if (removed_output) {
+				REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, output->relative_locator)));
+			}
+		}
 		if (old) {
 			REQUIRE(fs.FileExists(fs.JoinPath(root, old->relative_locator)) ==
 			        !((operation == "rewrite" || reclaim) && installed));
@@ -1124,6 +1133,7 @@ void VerifyPublicationProcess(FileSystem &fs, BufferManager &manager, const stri
 			REQUIRE(fs.FileExists(fs.JoinPath(root, output->relative_locator)));
 		}
 		orphan_remains = output && !installed && fs.FileExists(fs.JoinPath(root, output->relative_locator));
+		REQUIRE_FALSE(orphan_remains);
 		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), table, 1) == (changed ? 100 : 10));
 		REQUIRE_FALSE(domain.NeedsRecovery());
 	}
@@ -1198,9 +1208,11 @@ TEST_CASE("Rocks WAL process checkpoints preserve atomic recovery", "[rocks_wal_
 			}
 			if (initial.old_file) {
 				WriteWalProcessProof(fs, proof + ".old.ref", EncodeBaseFileRef(*initial.old_file));
+				WriteWalProcessProof(fs, proof + ".old.path", initial.old_file->relative_locator);
 			}
 			if (output) {
 				WriteWalProcessProof(fs, proof + ".output.ref", EncodeBaseFileRef(*output));
+				WriteWalProcessProof(fs, proof + ".output.path", output->relative_locator);
 			}
 			WriteWalProcessProof(
 			    fs, proof,
@@ -1528,6 +1540,21 @@ public:
 			Pause(FaultMode::PAUSE_AFTER_BASE_CATALOG_SYNC);
 		}
 	}
+	bool FileExists(Context &context, const string &path) override {
+		const auto base = BaseObject(path);
+		if (base && *base == target_object.load() && hide_target_from_exists.load()) {
+			return false;
+		}
+		return LocalFileSystem::FileExists(context, path);
+	}
+	bool TryRemoveFile(Context &context, const string &path) override {
+		const auto base = BaseObject(path);
+		if (base && *base == target_object.load() && refuse_private_cleanup.load()) {
+			++private_cleanup_refusals;
+			return false;
+		}
+		return LocalFileSystem::TryRemoveFile(context, path);
+	}
 	void RemoveFile(Context &context, const string &path) override {
 		const auto base = BaseObject(path);
 		const bool target = base && *base == target_object.load();
@@ -1541,6 +1568,9 @@ public:
 			Pause(FaultMode::PAUSE_AFTER_BASE_REMOVE);
 		}
 	}
+	std::atomic<uint64_t> private_cleanup_refusals {0};
+	std::atomic<bool> refuse_private_cleanup {false};
+	std::atomic<bool> hide_target_from_exists {false};
 	std::atomic<uint64_t> removes {0};
 	std::atomic<ObjectId> target_object {0};
 	std::atomic<bool> armed {false};
@@ -1613,13 +1643,14 @@ void VerifyBaseProcess(FileSystem &fs, BufferManager &manager, const string &roo
 			REQUIRE(rows.metrics.delta_records > 0);
 		}
 		view.reset();
+		REQUIRE(domain.Reclaim() == 1);
 		REQUIRE(domain.Reclaim() == 0);
-		REQUIRE(fs.FileExists(path));
+		REQUIRE_FALSE(fs.FileExists(path));
 		REQUIRE_FALSE(domain.NeedsRecovery());
 	}
 	WriteWalProcessProof(fs, verified,
 	                     "status,receipt,pending_bytes,reclaimed,orphan_remains\nverified,REJECTED," +
-	                         std::to_string(before) + ",0,1\n");
+	                         std::to_string(before) + ",1,0\n");
 }
 } // namespace
 
@@ -2090,4 +2121,313 @@ TEST_CASE("Base creation registration WAL errors preserve original pending data 
 	REQUIRE(view->BaseFiles(table, 1, 1).empty());
 	REQUIRE(WalProcessValue(*view, table, 1) == 10);
 	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
+
+TEST_CASE("Base registration respects original Native write leases before any durable submission",
+          "[rocks_base_creation_admission][rocks_wal_fault]") {
+	using namespace domain_detail;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("base-registration-admission");
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	auto native = CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	ObjectId denied;
+	uint64_t rejected, committed;
+	{
+		StorageDomain domain(fs, manager, root, 1, {}, backend);
+		const auto table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		const auto pending = domain.CaptureSnapshot()->GetPendingBaseBytes();
+		auto flush = domain.Begin();
+		rejected = flush->TransactionId();
+		flush->BeginStatement();
+		const auto attempts = domain.Metrics().write_attempts;
+		const auto refusals = native->stats().write_gate_refusals;
+		local.armed = true;
+		{
+			auto first = native->TryAdmitWrite(0, 0);
+			auto second = native->TryAdmitWrite(0, 0);
+			auto third = native->TryAdmitWrite(0, 0);
+			REQUIRE(first.ok());
+			REQUIRE(second.ok());
+			REQUIRE(third.ok());
+			REQUIRE(native->stats().write_headroom_in_use_bytes == 120ULL << 20);
+			REQUIRE_THROWS_MATCHES(flush->StageBaseFlush(table, 1, RowGroupId(1)), std::exception,
+			                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("backpressure")));
+			denied = local.output_object.load();
+			REQUIRE(denied > 0);
+			REQUIRE(local.header_syncs.load() == 1);
+			REQUIRE(local.file_syncs.load() == 0);
+			REQUIRE(native->stats().write_gate_refusals == refusals + 1);
+			REQUIRE(domain.Metrics().write_attempts == attempts);
+			REQUIRE_FALSE(domain.NeedsRecovery());
+			REQUIRE_FALSE(domain.IsFilePinned(denied));
+			REQUIRE_FALSE(plain.FileExists(plain.JoinPath(root, BaseObjectLocator(denied))));
+			REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == pending);
+			REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), table, 1) == 10);
+			flush->Rollback();
+		}
+		REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+		auto retry = domain.Begin();
+		retry->BeginStatement();
+		retry->StageBaseFlush(table, 1, RowGroupId(1));
+		retry->FinishStatement();
+		const auto outcome = Commit(*retry);
+		REQUIRE(outcome.state == CommitState::COMMITTED);
+		committed = outcome.transaction_id;
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), table, 1) == 10);
+		local.armed = false;
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, backend);
+		REQUIRE_FALSE(core->Get({}, UnpublishedBaseKey(1, denied)));
+	}
+	StorageDomain reopened(fs, manager, root, 1, {}, backend);
+	REQUIRE(reopened.ResolveCommit(rejected).state == CommitState::REJECTED);
+	REQUIRE(reopened.ResolveCommit(committed).state == CommitState::COMMITTED);
+}
+
+TEST_CASE(
+    "Unpublished collection honors private views and only discards the unused output of one committed transaction",
+    "[rocks_unpublished_reclamation][rocks_wal_fault]") {
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("unpublished-partial-disposition");
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	local.armed = true;
+	StorageDomain domain(fs, manager, root, 1);
+	TableId discarded_table, live_table;
+	{
+		auto create = domain.Begin();
+		create->BeginStatement();
+		auto definition = Definition();
+		definition.columns[1].type = LogicalType::VARCHAR;
+		discarded_table = create->CreateTable(definition);
+		live_table = create->CreateTable(definition);
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	}
+	auto insert = domain.Begin();
+	DataChunk data;
+	data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 1);
+	const string payload(1ULL << 20, 'x');
+	for (const auto table : {discarded_table, live_table}) {
+		insert->BeginStatement();
+		for (int64_t row = 0; row < 128; ++row) {
+			data.Reset();
+			FlatVector::Writer<int64_t>(data.data[0], 1).WriteValue(row);
+			FlatVector::Writer<string_t>(data.data[1], 1).WriteValue(string_t(payload));
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		}
+		insert->FinishStatement();
+	}
+	const auto unused = insert->BaseFiles(discarded_table, 1, 1).at(0);
+	const auto live = insert->BaseFiles(live_table, 1, 1).at(0);
+	REQUIRE(unused.object_id != live.object_id);
+	REQUIRE(domain.IsFilePinned(unused.object_id));
+	REQUIRE(domain.IsFilePinned(live.object_id));
+	auto private_view = make_uniq<StorageSnapshot>(*insert);
+	insert->BeginStatement();
+	insert->DropTable(discarded_table);
+	insert->FinishStatement();
+	const auto outcome = Commit(*insert);
+	REQUIRE(outcome.state == CommitState::COMMITTED);
+	local.target_object = unused.object_id;
+	local.refuse_private_cleanup = true;
+	insert.reset();
+	REQUIRE(domain.IsFilePinned(unused.object_id));
+	REQUIRE(domain.IsFilePinned(live.object_id));
+	REQUIRE(domain.Reclaim() == 0);
+	REQUIRE(private_view->Read(discarded_table, 1, 1, 0, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<string>() ==
+	        payload);
+	REQUIRE(private_view->Read(live_table, 1, 1, 0, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<string>() == payload);
+	REQUIRE(plain.FileExists(plain.JoinPath(root, unused.relative_locator)));
+	private_view.reset();
+	REQUIRE_FALSE(domain.IsFilePinned(unused.object_id));
+	REQUIRE(local.private_cleanup_refusals.load() == 1);
+	REQUIRE(plain.FileExists(plain.JoinPath(root, unused.relative_locator)));
+	REQUIRE(domain.Reclaim() == 1);
+	REQUIRE(domain.Reclaim() == 0);
+	REQUIRE_FALSE(plain.FileExists(plain.JoinPath(root, unused.relative_locator)));
+	REQUIRE(plain.FileExists(plain.JoinPath(root, live.relative_locator)));
+	REQUIRE(domain.ResolveCommit(outcome.transaction_id).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	REQUIRE_THROWS(current->Table(discarded_table));
+	REQUIRE(current->BaseFiles(live_table, 1, 1).at(0) == live);
+	REQUIRE(current->Read(live_table, 1, 1, 0, 1, VALUE_ONLY).data.GetValue(0, 0).GetValue<string>() == payload);
+	const auto target = current->Lookup(live_table, 1, EncodePrimaryKey(int64_t(0)))->location;
+	REQUIRE(target.row_group_id == 1);
+	REQUIRE(target.ordinal == 0);
+	REQUIRE_FALSE(domain.NeedsRecovery());
+}
+
+TEST_CASE("Unpublished cleanup WAL faults replay safely after deleting the owned output",
+          "[rocks_unpublished_reclamation_wal][rocks_reclamation][rocks_wal_fault]") {
+	using namespace domain_detail;
+	const auto cleanup_mode = GENERATE(FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("unpublished-cleanup-wal-" + std::to_string(uint8_t(cleanup_mode)));
+	auto fault = std::make_shared<WalFault>();
+	const auto backend = Environment(fault);
+	TableId table;
+	uint64_t creator, pending;
+	BaseFileRef output;
+	{
+		StorageDomain domain(fs, manager, root, 1, {}, backend);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		pending = domain.CaptureSnapshot()->GetPendingBaseBytes();
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		flush->StageBaseFlush(table, 1, RowGroupId(1));
+		flush->FinishStatement();
+		output = flush->BaseFiles(table, 1, 1).at(0);
+		auto prepared = flush->PrepareCommit();
+		creator = prepared->TransactionId();
+		fault->mode = FaultMode::BEFORE_APPEND;
+		REQUIRE(flush->Commit(*prepared).state == CommitState::UNKNOWN);
+	}
+	fault->mode = FaultMode::NONE;
+	{
+		StorageDomain domain(fs, manager, root, 1, {}, backend);
+		REQUIRE(domain.ResolveCommit(creator).state == CommitState::REJECTED);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, output.relative_locator)));
+		auto old = domain.CaptureSnapshot();
+		fault->mode = cleanup_mode;
+		REQUIRE_THROWS(domain.Reclaim());
+		REQUIRE(domain.NeedsRecovery());
+		REQUIRE_THROWS(domain.CaptureSnapshot());
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, output.relative_locator)));
+		REQUIRE(old->GetPendingBaseBytes() == pending);
+		REQUIRE(WalProcessValue(*old, table, 1) == 10);
+		const auto attempts = domain.Metrics().write_attempts;
+		REQUIRE_THROWS(domain.Reclaim());
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+	}
+	fault->mode = FaultMode::NONE;
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, backend);
+		REQUIRE(core->Get({}, UnpublishedBaseKey(1, output.object_id)).has_value() ==
+		        (cleanup_mode == FaultMode::BEFORE_APPEND));
+	}
+	StorageDomain reopened(fs, manager, root, 1, {}, backend);
+	REQUIRE(reopened.ResolveCommit(creator).state == CommitState::REJECTED);
+	REQUIRE(reopened.Reclaim() == (cleanup_mode == FaultMode::BEFORE_APPEND ? 1 : 0));
+	REQUIRE(reopened.Reclaim() == 0);
+	REQUIRE(reopened.CaptureSnapshot()->GetPendingBaseBytes() == pending);
+	REQUIRE(WalProcessValue(*reopened.CaptureSnapshot(), table, 1) == 10);
+	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, output.relative_locator)));
+	auto next = reopened.Begin();
+	next->BeginStatement();
+	DataChunk data;
+	Rows(data, manager.GetBufferAllocator(), {{2, 20}});
+	next->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+	next->FinishStatement();
+	REQUIRE(Commit(*next).state == CommitState::COMMITTED);
+	const auto first = reopened.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
+	REQUIRE(first.row_group_id == 1);
+	REQUIRE(first.ordinal == 0);
+	const auto second = reopened.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(2)))->location;
+	REQUIRE(second.row_group_id == 1);
+	REQUIRE(second.ordinal == 1);
+	REQUIRE(WalProcessValue(*reopened.CaptureSnapshot(), table, 2) == 20);
+	REQUIRE_FALSE(reopened.NeedsRecovery());
+}
+
+TEST_CASE("Unpublished cleanup never treats a false existence probe as proof that an owned file is absent",
+          "[rocks_unpublished_reclamation_stat][rocks_reclamation]") {
+	const auto corrupt = GENERATE(false, true);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("unpublished-false-stat-" + std::to_string(corrupt));
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	local.armed = true;
+	const auto backend = Environment(fault);
+	TableId table;
+	BaseFileRef output;
+	uint64_t creator;
+	{
+		StorageDomain domain(fs, manager, root, 1, {}, backend);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		flush->StageBaseFlush(table, 1, RowGroupId(1));
+		flush->FinishStatement();
+		output = flush->BaseFiles(table, 1, 1).at(0);
+		auto prepared = flush->PrepareCommit();
+		creator = prepared->TransactionId();
+		fault->mode = FaultMode::BEFORE_APPEND;
+		REQUIRE(flush->Commit(*prepared).state == CommitState::UNKNOWN);
+	}
+	fault->mode = FaultMode::NONE;
+	const auto path = plain.JoinPath(root, output.relative_locator);
+	if (corrupt) {
+		auto file = plain.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+		char byte;
+		plain.Read(*file, &byte, 1, 16);
+		byte ^= 1;
+		plain.Write(*file, &byte, 1, 16);
+		file->Sync();
+	}
+	{
+		StorageDomain domain(fs, manager, root, 1, {}, backend);
+		REQUIRE(domain.ResolveCommit(creator).state == CommitState::REJECTED);
+		local.target_object = output.object_id;
+		local.hide_target_from_exists = true;
+		REQUIRE_FALSE(fs.FileExists(path));
+		REQUIRE(plain.FileExists(path));
+		const auto attempts = domain.Metrics().write_attempts;
+		if (corrupt) {
+			REQUIRE_THROWS(domain.Reclaim());
+			REQUIRE(domain.Metrics().write_attempts == attempts);
+			REQUIRE(plain.FileExists(path));
+		} else {
+			REQUIRE(domain.Reclaim() == 1);
+			REQUIRE_FALSE(plain.FileExists(path));
+		}
+		REQUIRE(WalProcessValue(*domain.CaptureSnapshot(), table, 1) == 10);
+		REQUIRE_FALSE(domain.NeedsRecovery());
+	}
+	local.hide_target_from_exists = false;
+	auto core = make_shared_ptr<domain_detail::DomainCore>(fs, manager, root, 1, StorageOptions {}, backend);
+	REQUIRE(core->Get({}, domain_detail::UnpublishedBaseKey(1, output.object_id)).has_value() == corrupt);
 }

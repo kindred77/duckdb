@@ -89,6 +89,18 @@ public:
 	}
 };
 
+void CheckBaseFileHeader(std::string_view bytes, const BaseFileRef &identity) {
+	Cursor header(bytes);
+	header.Header("YHBASE01");
+	Require(header.UInt(4) == 64, "Invalid Base header size");
+	for (auto id : {identity.catalog_id, identity.table_id, identity.object_id, identity.schema_version}) {
+		Require(header.UInt(8) == id, "Base file logical identity mismatch");
+	}
+	Require(header.Take(16) == std::string_view("\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16),
+	        "Invalid Base header reserved bytes");
+	header.End();
+}
+
 BaseFileOptions CheckOptions(BaseFileOptions options) {
 	Require(options.max_file_bytes >= 112 && options.max_file_bytes <= idx_t(INT64_MAX), "Invalid Base file budget");
 	Require(options.page_rows > 0 && options.page_rows <= UINT32_MAX && options.max_read_rows > 0 &&
@@ -583,16 +595,7 @@ struct BaseFileMetadata {
 		const auto file_size = fs.GetFileSize(*file);
 		Require(file_size >= 0 && idx_t(file_size) == this->reference.file_size, "Base file length mismatch");
 		auto header_bytes = ReadMetadata(0, 64);
-		Cursor header(header_bytes);
-		header.Header("YHBASE01");
-		Require(header.UInt(4) == 64, "Invalid Base header size");
-		for (auto id : {this->reference.catalog_id, this->reference.table_id, this->reference.object_id,
-		                this->reference.schema_version}) {
-			Require(header.UInt(8) == id, "Base file logical identity mismatch");
-		}
-		Require(header.Take(16) == std::string_view("\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16),
-		        "Invalid Base header reserved bytes");
-		header.End();
+		CheckBaseFileHeader(header_bytes, this->reference);
 		const auto end = this->reference.file_size - 32;
 		auto trailer_bytes = ReadMetadata(end, 32);
 		Cursor trailer(trailer_bytes);
@@ -696,6 +699,69 @@ void CheckPageFileRange(const Page &page, const BaseFileMetadata &metadata) {
 	        "Base page overlaps a column directory");
 }
 } // namespace
+
+bool ValidateUnpublishedBaseFile(FileSystem &fs, BufferManager &manager, const string &root,
+                                 const BaseFileRef &identity, std::string_view expected_header,
+                                 BaseFileOptions options) {
+	options = CheckOptions(options);
+	EncodeBaseFileRef(identity);
+	CheckBaseFileHeader(expected_header, identity);
+	const auto path = fs.JoinPath(root, identity.relative_locator);
+	auto completed = identity;
+	{
+		MetadataBudget budget(manager, options.max_metadata_bytes);
+		budget.Take(256);
+		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS);
+		if (!file) {
+			return false;
+		}
+		const auto size = file->GetFileSize();
+		Require(size >= 64, "Registered Base is missing its durable creation header");
+		string header(64, '\0');
+		ReadBase(fs, *file, header.data(), header.size(), 0, options);
+		Require(header == expected_header, "Registered Base creation header mismatch");
+		if (size < 112) {
+			return true;
+		}
+		string trailer(32, '\0');
+		ReadBase(fs, *file, trailer.data(), trailer.size(), idx_t(size) - 32, options);
+		if (std::string_view(trailer).substr(24) != "YHBFEND1") {
+			return true;
+		}
+		Cursor cursor(trailer);
+		const auto offset = cursor.UInt(8), length = cursor.UInt(8);
+		Require(cursor.UInt(2) == BASE_FORMAT_VERSION && cursor.UInt(2) == 0 && cursor.UInt(4) == 32 &&
+		            cursor.Take(8) == "YHBFEND1",
+		        "Invalid Base trailer format");
+		const auto end = idx_t(size) - 32;
+		Range(offset, length, end);
+		Require(length >= 16 && offset + length == end, "Invalid Base footer range");
+		Require(length <= options.max_metadata_bytes / 4, "Base metadata range exceeds its budget");
+		budget.Take(length * 2);
+		string bytes(length, '\0');
+		ReadBase(fs, *file, bytes.data(), bytes.size(), offset, options);
+		completed.file_size = idx_t(size);
+		completed.footer_sha256 = Digest(bytes);
+	}
+	// The creation record authenticates ownership, not a checksum of an unfinished footer.
+	BaseFileMetadata metadata(fs, manager, root, completed, options);
+	MetadataBudget directory_memory(manager, options.max_metadata_bytes - metadata.budget.bytes);
+	for (const auto &entry : metadata.entries) {
+		directory_memory.Take(Add(entry.length * 2, 128));
+		idx_t next_row = 0;
+		bool first_page = true;
+		VisitColumnDirectory(
+		    entry, options, [&](idx_t offset, idx_t length) { return metadata.ReadMetadata(offset, length); },
+		    [&](const Page &page) {
+			    Require(first_page || next_row == page.first_row, "Invalid Base footprint row coverage");
+			    next_row = Add(page.first_row, page.row_count, UINT64_MAX - 1);
+			    first_page = false;
+			    CheckPageFileRange(page, metadata);
+		    });
+		directory_memory.used = 0;
+	}
+	return true;
+}
 
 struct BaseFileRowGroupCursor::State {
 	State(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference, BaseFileOptions options,

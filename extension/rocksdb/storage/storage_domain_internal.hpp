@@ -788,6 +788,17 @@ struct DomainCore {
 		}
 		return wait;
 	}
+	CommitOutcome ResolveCommit(uint64_t id) const {
+		Require(id > 0 && id != UINT64_MAX, "Invalid transaction receipt ID");
+		auto value = Get({}, TaggedKey(KeyDomain::COMMIT_RECEIPT, catalog, 'R', id));
+		if (value) {
+			const auto version = ReadNumber(*value);
+			CommitOutcome result {CommitState::COMMITTED, id, version};
+			ValidateCommitOutcome(result);
+			return result;
+		}
+		return {(!recovery && id <= opened_transaction_high) ? CommitState::REJECTED : CommitState::UNKNOWN, id, 0};
+	}
 	uint64_t Counter(char kind) const {
 		auto value = Get({}, TaggedKey(KeyDomain::CATALOG, catalog, kind));
 		return value ? ReadNumber(*value) : 0;
@@ -881,6 +892,8 @@ struct DomainCore {
 	std::pair<TableId, TabletId> pending_stall_after {};
 	std::mutex reclamation_gate;
 	ObjectId next_reclaim_object = 0;
+	ObjectId next_unpublished_object = 0;
+	bool reclaim_unpublished_first = false;
 	TableId next_dropped_table = 0;
 	bool recovery = false;
 	uint64_t write_attempts = 0;

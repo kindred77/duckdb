@@ -9771,3 +9771,198 @@ TEST_CASE("Aborted Base flush can continue with an ordinary commit and explicitl
 	REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, output)));
 	REQUIRE(core->Get({}, TaggedKey(KeyDomain::COMMIT_RECEIPT, 1, 'R', creator)).has_value() == !deny_abort);
 }
+
+namespace {
+struct UnpublishedOutputFixture {
+	BaseFileRef file;
+	uint64_t transaction;
+	string ownership;
+};
+UnpublishedOutputFixture CreateUnpublishedOutputFixture(shared_ptr<domain_detail::DomainCore> core, TableId table) {
+	using namespace domain_detail;
+	TransactionCore transaction(core);
+	const auto schema = transaction.Table(table).schema_version;
+	auto options = core->BaseOptions();
+	transaction.TrackBaseCreation(options, 1, BaseFileLevel::L0);
+	BaseSegmentWriter writer(core->fs, core->manager, core->root,
+	                         {core->catalog, table, core->Allocate(false), schema, 1},
+	                         {{1, LogicalType::BIGINT}, {2, LogicalType::BIGINT}}, options);
+	DataChunk data;
+	Rows(data, core->manager.GetBufferAllocator(), {{99, 990}});
+	writer.Append(data);
+	auto file = writer.Finish();
+	UnpublishedOutputFixture result {
+	    file.Reference(), transaction.Id(),
+	    core->GetRequired({}, UnpublishedBaseKey(core->catalog, file.Reference().object_id))};
+	file.Retain();
+	return result;
+}
+} // namespace
+
+TEST_CASE(
+    "Unpublished collection requires original rejected receipts and authenticated complete or partial file identity",
+    "[rocks_unpublished_reclamation_guards][rocks_reclamation]") {
+	using namespace domain_detail;
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("unpublished-reclamation-guards-" + std::to_string(mode));
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	UnpublishedOutputFixture output;
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		output = CreateUnpublishedOutputFixture(core, table);
+		REQUIRE(core->ResolveCommit(output.transaction).state == CommitState::UNKNOWN);
+		const auto attempts = core->write_attempts;
+		REQUIRE(ReclaimFiles(core, 1) == 0);
+		REQUIRE(core->write_attempts == attempts);
+		REQUIRE(fs.FileExists(fs.JoinPath(root, output.file.relative_locator)));
+		REQUIRE(core->GetRequired({}, UnpublishedBaseKey(1, output.file.object_id)) == output.ownership);
+	}
+	const auto path = fs.JoinPath(root, output.file.relative_locator);
+	if (mode == 1 || mode == 2 || mode == 12) {
+		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE);
+		fs.Truncate(*file, mode == 1 ? 64 : mode == 2 ? 96 : 0);
+		file->Sync();
+	}
+	if (mode == 3) {
+		fs.RemoveFile(path);
+		fs.DirectorySync(fs.JoinPath(root, "base"));
+	}
+	if (mode == 4 || mode == 13 || mode == 14) {
+		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+		const auto offset = mode == 4 ? 16 : output.file.file_size - (mode == 13 ? 33 : 32);
+		char byte;
+		fs.Read(*file, &byte, 1, offset);
+		byte ^= 1;
+		fs.Write(*file, &byte, 1, offset);
+		file->Sync();
+	}
+	if (mode == 11) {
+		StorageOptions readonly;
+		readonly.read_only = true;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, readonly, NativeDeltaOptions {});
+		REQUIRE_THROWS(ReclaimFiles(core, 1));
+		REQUIRE(core->GetRequired({}, UnpublishedBaseKey(1, output.file.object_id)) == output.ownership);
+		REQUIRE(fs.FileExists(path));
+	}
+	const bool rejected = mode == 4 || mode == 5 || mode == 6 || mode == 7 || mode == 8 || mode == 9 || mode == 10 ||
+	                      mode == 12 || mode == 13 || mode == 14 || mode == 15;
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		REQUIRE(core->ResolveCommit(output.transaction).state == CommitState::REJECTED);
+		auto bytes = output.ownership;
+		rocksdb::WriteBatch corrupt;
+		if (mode == 5 || mode == 8 || mode == 9) {
+			auto record = DecodeUnpublishedBase(bytes);
+			if (mode == 5) {
+				record.header[16] ^= 1;
+			}
+			if (mode == 8) {
+				record.discarded = true;
+			}
+			if (mode == 9) {
+				record.reference.catalog_id = 2;
+			}
+			bytes = EncodeUnpublishedBase(record);
+			Check(corrupt.Put(UnpublishedBaseKey(1, output.file.object_id), bytes));
+		}
+		if (mode == 6) {
+			Check(corrupt.Put(BaseReferenceKey(1, output.file.object_id),
+			                  EncodeBaseReferences({output.file, 1, 1, BaseFileLevel::L0, 1})));
+		}
+		if (mode == 7) {
+			Check(corrupt.Put(TaggedKey(KeyDomain::COMMIT_RECEIPT, 1, 'R', output.transaction), Number(1)));
+		}
+		if (mode == 15) {
+			bytes.pop_back();
+			Check(corrupt.Put(UnpublishedBaseKey(1, output.file.object_id), bytes));
+		}
+		if (corrupt.Count()) {
+			Check(core->Write(corrupt));
+		}
+		if (mode == 10) {
+			core->options.base.max_metadata_bytes = 112;
+		}
+		const auto attempts = core->write_attempts;
+		if (rejected) {
+			CAPTURE(mode);
+			REQUIRE_THROWS(ReclaimFiles(core, 1));
+			REQUIRE(core->write_attempts == attempts);
+			REQUIRE(fs.FileExists(path));
+			REQUIRE(core->GetRequired({}, UnpublishedBaseKey(1, output.file.object_id)) == bytes);
+		} else {
+			REQUIRE(ReclaimFiles(core, 1) == 1);
+			REQUIRE(ReclaimFiles(core, 1) == 0);
+			REQUIRE_FALSE(core->Get({}, UnpublishedBaseKey(1, output.file.object_id)));
+			REQUIRE_FALSE(fs.FileExists(path));
+			REQUIRE(core->ResolveCommit(output.transaction).state == CommitState::REJECTED);
+		}
+	}
+	StorageDomain source(fs, manager, root, 1);
+	REQUIRE(source.CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+	REQUIRE(source.CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+}
+
+TEST_CASE("Retired and unpublished collection share one candidate bound and make progress past UNKNOWN records",
+          "[rocks_unpublished_reclamation_budget][rocks_reclamation]") {
+	using namespace domain_detail;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("unpublished-reclamation-budget");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto unknown = CreateUnpublishedOutputFixture(core, table);
+	const auto first = CreateUnpublishedOutputFixture(core, table);
+	const auto second = CreateUnpublishedOutputFixture(core, table);
+	const auto retired = CreateUnpublishedOutputFixture(core, table);
+	const auto version = DecodeSnapshot(core->GetRequired({}, Key(KeyDomain::CATALOG, 1))).commit_version;
+	rocksdb::WriteBatch fixture;
+	for (const auto &output : {first, second}) {
+		auto record = DecodeUnpublishedBase(output.ownership);
+		record.discarded = true;
+		Check(fixture.Put(UnpublishedBaseKey(1, output.file.object_id), EncodeUnpublishedBase(record)));
+		Check(fixture.Put(TaggedKey(KeyDomain::COMMIT_RECEIPT, 1, 'R', output.transaction), Number(version)));
+	}
+	Check(fixture.Delete(UnpublishedBaseKey(1, retired.file.object_id)));
+	Check(fixture.Put(BaseReferenceKey(1, retired.file.object_id),
+	                  EncodeBaseReferences({retired.file, 1, 0, BaseFileLevel::L0, 1})));
+	Check(
+	    fixture.Put(RetiredBaseKey(1, retired.file.object_id), EncodeRetiredBase({retired.file, 1, {1, 1}, version})));
+	Check(core->Write(fixture));
+	auto pin = make_shared_ptr<FilePin>();
+	core->pins[retired.file.object_id] = pin;
+	REQUIRE(ReclaimFiles(core, 1) == 0);
+	REQUIRE(ReclaimFiles(core, 1) == 0);
+	pin.reset();
+	REQUIRE(ReclaimFiles(core, 1) == 1);
+	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, retired.file.relative_locator)));
+	REQUIRE(fs.FileExists(fs.JoinPath(root, first.file.relative_locator)));
+	REQUIRE(fs.FileExists(fs.JoinPath(root, second.file.relative_locator)));
+	REQUIRE(ReclaimFiles(core, 1) == 1);
+	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, first.file.relative_locator)));
+	REQUIRE(ReclaimFiles(core, 1) == 1);
+	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, second.file.relative_locator)));
+	REQUIRE(ReclaimFiles(core, 1) == 0);
+	REQUIRE(fs.FileExists(fs.JoinPath(root, unknown.file.relative_locator)));
+	REQUIRE(core->GetRequired({}, UnpublishedBaseKey(1, unknown.file.object_id)) == unknown.ownership);
+	REQUIRE(core->ResolveCommit(unknown.transaction).state == CommitState::UNKNOWN);
+	REQUIRE(core->native_resources->stats().active_iterators == 0);
+}

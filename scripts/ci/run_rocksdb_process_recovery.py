@@ -369,6 +369,7 @@ def run_checkpoint_case(args, name):
             if len(counters) != 1 or {key: int(value) for key, value in counters[0].items()} != expected_counts:
                 raise AssertionError(f"Unexpected completed sync calls: {counters!r}")
             result["completed_sync_calls"] = expected_counts
+            result["expected_live_files"] = {}
         if operation == "gc":
             before = base_files(root)
             live_key = str(Path(Path(str(proof) + ".output.path").read_text(encoding="utf-8")))
@@ -385,6 +386,20 @@ def run_checkpoint_case(args, name):
             result["completed_gc_calls"] = expected_counts
             result["base_before_verification"] = before
             result["expected_live_files"] = {live_key: before[live_key]}
+        if operation not in ("base", "gc"):
+            before = base_files(root)
+            result["base_before_verification"] = before
+            selected = (
+                ".old.path"
+                if operation == "mutation" or (operation == "rewrite" and phase == "before_append")
+                else ".output.path" if operation in ("reclaim", "rewrite") or phase == "after_sync" else None
+            )
+            result["expected_live_files"] = {}
+            if selected:
+                live_key = str(Path(Path(str(proof) + selected).read_text(encoding="utf-8")))
+                if live_key not in before:
+                    raise AssertionError("WAL checkpoint is missing its retained Base")
+                result["expected_live_files"] = {live_key: before[live_key]}
         (directory / "crash.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     environment["DUCKDB_ROCKS_WAL_PROCESS_ACTION"] = "verify"
     with Session(args, directory, "verify", environment) as verification:
@@ -398,10 +413,10 @@ def run_checkpoint_case(args, name):
     expected = "COMMITTED" if phase == "after_sync" or operation in ("reclaim", "gc") else "REJECTED"
     if len(rows) != 1 or rows[0]["status"] != "verified" or rows[0]["receipt"] != expected:
         raise AssertionError(f"Unexpected recovered receipt: {rows!r}")
-    if operation == "base" and base_files(root) != result["base_before_verification"]:
-        raise AssertionError("Recovery changed or removed an unclassified Base output")
-    if operation == "gc" and base_files(root) != result["expected_live_files"]:
-        raise AssertionError("GC recovery lost or changed the live Base or retained a retired Base")
+    if base_files(root) != result["expected_live_files"]:
+        raise AssertionError("Recovery lost or changed retained Base bytes, or failed to collect proven unused Base")
+    if rows[0]["orphan_remains"] != "0":
+        raise AssertionError("Recovery retained a registered unpublished output with a rejected creator")
     result["recovered"] = rows[0]
     result["verified_sha256"] = digest(verified)
     result["status"] = "PASS"
