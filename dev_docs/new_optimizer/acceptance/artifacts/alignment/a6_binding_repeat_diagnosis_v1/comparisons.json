@@ -1,0 +1,56 @@
+{
+  "baseline_closure vs closure": {
+    "NODE": {
+      "equal": true,
+      "count": 114
+    },
+    "TRIGGER": {
+      "equal": true,
+      "count": 512
+    },
+    "RULE": {
+      "equal": true,
+      "count": 313
+    },
+    "COST": {
+      "equal": true,
+      "count": 416
+    }
+  },
+  "baseline_closure vs intern_closure": {
+    "NODE": {
+      "equal": true,
+      "count": 114
+    },
+    "TRIGGER": {
+      "equal": true,
+      "count": 512
+    },
+    "RULE": {
+      "equal": true,
+      "count": 313
+    },
+    "COST": {
+      "equal": true,
+      "count": 416
+    }
+  },
+  "combined_repeat_closure vs identity_closure": {
+    "NODE": {
+      "equal": true,
+      "count": 110
+    },
+    "TRIGGER": {
+      "equal": true,
+      "count": 478
+    },
+    "RULE": {
+      "equal": true,
+      "count": 285
+    },
+    "COST": {
+      "equal": true,
+      "count": 412
+    }
+  }
+}

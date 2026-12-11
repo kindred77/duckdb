@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [绑定完成依赖与预算诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)已找到受控原型的原预算完成路径：两种剪枝290208/291342工作，固定根各执行两次正确。生产实现与局部额度/取消控制仍待完成，原产品门及完整A5/A6保持开放。
+
+
 > [原生过滤性质只读片段复用](gporca_alignment_a6_filter_property_fragments.md)已验证：同版本内复用原始 group/表达式片段，版本改变即清空；独立性质/别名/重试控制、公共 SQL 默认/五配置及完整 CBO 通过。待完成过滤准备的严格预算门、原 DISTINCT/AVG 与完整 A5/A6 仍开放。
 
 
