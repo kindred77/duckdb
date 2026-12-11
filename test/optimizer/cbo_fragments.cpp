@@ -11,6 +11,9 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/optimizer/projection_pullup.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_pullup.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -603,5 +606,110 @@ TEST_CASE("CBO generated CTE fragments validate consumer ownership and layout",
 		REQUIRE_THROWS_WITH(fragment->CreateCandidatePlan(), Catch::Contains("generated producer"));
 		REQUIRE(memo.GetVersion() == version);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("Opaque fragment inputs survive native projection and set rewrites without becoming empty relations",
+          "[cbo][cbo_opaque_input]") {
+	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5), idx_t(6), idx_t(7));
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE opaque_a(k INTEGER); INSERT INTO opaque_a VALUES (1),(1),(2),(NULL); "
+	                          "CREATE TABLE opaque_b(k INTEGER); INSERT INTO opaque_b VALUES (1),(3),(NULL)"));
+	con.BeginTransaction();
+	const vector<string> queries {"SELECT k FROM opaque_a",
+	                              "SELECT k FROM opaque_a WHERE k>0",
+	                              "SELECT k FROM opaque_a UNION ALL SELECT k FROM opaque_b",
+	                              "SELECT k FROM opaque_a UNION SELECT k FROM opaque_b",
+	                              "SELECT k FROM opaque_a EXCEPT ALL SELECT k FROM opaque_b",
+	                              "SELECT k FROM opaque_a EXCEPT SELECT k FROM opaque_b",
+	                              "SELECT k FROM opaque_a INTERSECT ALL SELECT k FROM opaque_b",
+	                              "SELECT k FROM opaque_a INTERSECT SELECT k FROM opaque_b"};
+	const vector<vector<Value>> expected {{1, 1, 2, Value()}, {1, 1, 2},   {1, 1, 1, 2, 3, Value(), Value()},
+	                                      {1, 2, 3, Value()}, {1, 2},      {2},
+	                                      {1, Value()},       {1, Value()}};
+	Parser parser(*con.context);
+	parser.ParseQuery(queries[mode]);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	if (mode >= 2) {
+		while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			REQUIRE(planner.plan->children.size() == 1);
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	const auto type = memo.GetOperatorSnapshot(source).GetOperator().type;
+	auto inputs = memo.GetChildGroups(source);
+	vector<MemoPattern> leaves(inputs.size(), MemoPattern::CreateGroupPattern());
+	auto pattern = MemoPattern::CreateOperatorPattern(type, std::move(leaves));
+	SearchBudget budget(*con.context, 10000);
+	auto bindings = FragmentBindings(memo, root, budget, pattern);
+	REQUIRE(bindings.size() == 1);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *planner.binder, 3);
+	REQUIRE(fragment);
+	Optimizer optimizer(*planner.binder, *con.context);
+	FilterPullup pullup(*con.context);
+	fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
+	FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+	fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
+	REQUIRE(fragment->GetPlan()->type == type);
+	REQUIRE(fragment->GetPlan()->children.size() == inputs.size());
+	auto candidate = fragment->CreateCandidatePlan();
+	REQUIRE(candidate);
+	REQUIRE(candidate->GetExpressionCount() == 1);
+	auto inserted = memo.InsertEquivalentPlan(root, std::move(*candidate));
+	REQUIRE(inserted);
+	const auto &actual_inputs = memo.GetChildGroups(inserted->expression);
+	REQUIRE(actual_inputs.size() == inputs.size());
+	for (idx_t i = 0; i < inputs.size(); i++) {
+		REQUIRE(memo.ResolveGroup(actual_inputs[i]) == memo.ResolveGroup(inputs[i]));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto selected = memo.ExtractLogicalPlan(inserted->expression, *planner.binder, budget);
+		const auto types = selected->types;
+		auto columns = selected->GetColumnBindings();
+		REQUIRE(columns.size() == 1);
+		vector<BoundOrderByNode> orders;
+		orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		                    make_uniq<BoundColumnRefExpression>(types[0], columns[0]));
+		auto sorted = make_uniq<LogicalOrder>(std::move(orders));
+		sorted->children.push_back(std::move(selected));
+		sorted->ResolveOperatorTypes();
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(sorted)));
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->GetTypes() == types);
+		REQUIRE(CHECK_COLUMN(actual, 0, expected[mode]));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Opaque fragment layouts cannot provide cardinality or become physical input plans",
+          "[cbo][cbo_opaque_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	auto input = FragmentConstants(2);
+	input->children[0] = FragmentConstants(1);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	SearchBudget budget(*con.context, 1000);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	auto binding = FragmentBindings(memo, root, budget, pattern);
+	REQUIRE(binding.size() == 1);
+	auto fragment = NativeRuleFragment::CopyBinding(memo, binding[0], budget, *binder, 2);
+	REQUIRE(fragment);
+	CHECK_THROWS_WITH(fragment->GetPlan()->children[0]->EstimateCardinality(*con.context),
+	                  Catch::Contains("opaque native fragment input"));
+	PhysicalPlanGenerator generator(*con.context);
+	CHECK_THROWS_WITH(generator.Plan(std::move(fragment->GetPlan()->children[0])),
+	                  Catch::Contains("opaque native fragment input"));
 	con.Rollback();
 }

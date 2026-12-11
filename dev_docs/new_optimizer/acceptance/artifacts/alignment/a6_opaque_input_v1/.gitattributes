@@ -1,0 +1,5 @@
+*.log -text -whitespace
+*.patch -text -whitespace
+*.txt -text -whitespace
+*.cpp -text -whitespace
+*.before -text -whitespace

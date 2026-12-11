@@ -1,0 +1,51 @@
+{
+  "baseline_commit": "33717a1a4029133b296d612d096f3c9afe7ab2c2",
+  "owned_source_sha256": {
+    "src/optimizer/cbo/native_rule_fragment.cpp": "0f449e9394f0a555c7393b788f13f8dc3b68817dc902919d55ada0e8a459ba37",
+    "test/optimizer/cbo_fragments.cpp": "b1a9130d149d3c04ab55be074ed15771e2e11de8ede04d5501b76e6821dd525f"
+  },
+  "red": "Two cases fail seven checks: two projections plus UNION ALL/EXCEPT ALL/INTERSECT ALL incorrectly fold to EMPTY_RESULT, and the layout carrier reports0rows and can be physically planned. The three DISTINCT SQL forms lower differently and serve as positive controls.",
+  "not_behavior_red": "red_build was an incorrect PhysicalPlanGenerator fixture call; corrected to the public Plan entrypoint before red_build2/red_tests2.",
+  "green": "Two new cases pass across eight SQL forms;16exported logical executions with optimization disabled verify exact types,NULLs and duplicate multiplicities. Cardinality and physical-plan guards throw explicit opaque-input errors. Source/group layout and original input references remain stable.",
+  "scope": {
+    "identity_stable": true,
+    "source_count": 20529,
+    "runtime_count": 10,
+    "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+    "original_work_preserved": true,
+    "results": {
+      "final_controls": 0,
+      "public": 0,
+      "warnings": 0,
+      "serializer": 0,
+      "disabled": 0,
+      "verification_projection": 0,
+      "verify_column_bindings": 0,
+      "full_cbo": 1,
+      "distinct": 1,
+      "profitability": 1
+    },
+    "scope": "Replace the opaque fragment layout carrier with an internal non-executable LogicalExtensionOperator leaf. It exposes exact bindings/types/table references but rejects cardinality and physical planning. Native passthrough rewrites must not infer an empty relation or discard its group. The current relation-filter rule still fully expands inputs; predicate/purity guarantees are not invented. Product budget, rule set, coefficients and kernels unchanged; full A5/A6 remains open."
+  },
+  "full_cbo": {
+    "passed": 710,
+    "failed": 1,
+    "skipped": 0,
+    "known_failure": "Q16 complete product search within original300k budget",
+    "green": false
+  },
+  "controls": "33pass/0skip; earlier fragment/column control13pass/0skip",
+  "sql": "Five public SQL files each pass default and warnings,serializer,disabled,verification_projection,verify_column_bindings; no configuration skips.",
+  "original_plan_gates": {
+    "distinct": "22pass/1fail at distinct_aggregate_rewrite.test:431",
+    "avg": "0pass/1fail at avg_rewrite_profitability.test:38",
+    "later_statements": "Unverified after failing assertions"
+  },
+  "format": "Official format check --jobs1 --skip-typos passes for both owned source files; typos binary unavailable.",
+  "implementation": "An internal LogicalExtensionOperator leaf exposes immutable types/bindings/table indexes and rejects EstimateCardinality and CreatePlan. It is restored to the original Memo group before candidate publication. No extension support is added, no executable placeholder survives, and the old fragment EMPTY_RESULT carrier is removed.",
+  "limits": [
+    "This is a layout-only boundary, not a predicate,volatility,repeatability or row-bound proof. Native extension repeatability remains conservative; it must not be treated as a semantic proof about the referenced group.",
+    "Existing relation-filter production rule still uses full regions. Future local rules must explicitly obtain native guaranteed filters/evaluation properties and track their dependencies; unknown is not an empty/pure relation.",
+    "No new timing,peak-memory or exhaustive candidate-closure proof. Full Task8/9/10 and A5/A6 remain open."
+  ]
+}

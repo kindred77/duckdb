@@ -1,0 +1,20 @@
+{
+  "identity_stable": true,
+  "source_count": 20529,
+  "runtime_count": 10,
+  "runtime_verification": "Configured ten runtime/runner inputs: full byte hashes before/after; dev/inode/size/mtime_ns/ctime_ns stable at every phase boundary",
+  "original_work_preserved": true,
+  "results": {
+    "final_controls": 0,
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "verification_projection": 0,
+    "verify_column_bindings": 0,
+    "full_cbo": 1,
+    "distinct": 1,
+    "profitability": 1
+  },
+  "scope": "Replace the opaque fragment layout carrier with an internal non-executable LogicalExtensionOperator leaf. It exposes exact bindings/types/table references but rejects cardinality and physical planning. Native passthrough rewrites must not infer an empty relation or discard its group. The current relation-filter rule still fully expands inputs; predicate/purity guarantees are not invented. Product budget, rule set, coefficients and kernels unchanged; full A5/A6 remains open."
+}

@@ -1,0 +1,346 @@
+[1/2] Building CXX object test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o
+FAILED: [code=1] test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o 
+/usr/bin/c++ -DDUCKDB_BUILD_LIBRARY -DDUCKDB_HAVE_FDATASYNC=1 -DDUCKDB_MAJOR_VERSION=2 -DDUCKDB_MINOR_VERSION=1 -DDUCKDB_PATCH_VERSION=0 -I/home/kindred/mywork/projects/cpp/duckdb/test/include -I/home/kindred/mywork/projects/cpp/duckdb/src/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fsst -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fmt/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/hyperloglog -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fastpforlib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/skiplist -I/home/kindred/mywork/projects/cpp/duckdb/third_party/ska_sort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/fast_float -I/home/kindred/mywork/projects/cpp/duckdb/third_party/re2 -I/home/kindred/mywork/projects/cpp/duckdb/third_party/miniz -I/home/kindred/mywork/projects/cpp/duckdb/third_party/utf8proc/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/concurrentqueue -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pcg -I/home/kindred/mywork/projects/cpp/duckdb/third_party/pdqsort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/tdigest -I/home/kindred/mywork/projects/cpp/duckdb/third_party/mbedtls/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/httplib -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jaro_winkler -I/home/kindred/mywork/projects/cpp/duckdb/third_party/vergesort -I/home/kindred/mywork/projects/cpp/duckdb/third_party/yyjson/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/zstd/include -I/home/kindred/mywork/projects/cpp/duckdb/third_party/jemalloc/include -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/catch -I/home/kindred/mywork/projects/cpp/duckdb/test/../third_party/sqlite/include -I/home/kindred/mywork/projects/cpp/duckdb/test/extension/debug_fs/include -DDUCKDB_ENABLE_JEMALLOC -O3 -DNDEBUG -ffunction-sections -fdata-sections -O3 -DNDEBUG   -g -std=c++17 -fPIC -fdiagnostics-color=always -MD -MT test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o -MF test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o.d -o test/optimizer/CMakeFiles/test_cbo_fragments.dir/ub_test_cbo_fragments.cpp.o -c /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_fragments.cpp
+In file included from /home/kindred/mywork/projects/cpp/duckdb/test/include/catch.hpp:11,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:2,
+                 from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/ub_test_cbo_fragments.cpp:2:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp: In function ‘void ____C_A_T_C_H____T_E_S_T____48()’:
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:712:47: error: no matching function for call to ‘duckdb::PhysicalPlanGenerator::CreatePlan(std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type)’
+  712 |         CHECK_THROWS_WITH(generator.CreatePlan(std::move(fragment->GetPlan()->children[0])),
+      |                           ~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:24:
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:202:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalPivot&)’
+  202 |         PhysicalOperator &CreatePlan(LogicalPivot &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:202:52: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalPivot&’
+  202 |         PhysicalOperator &CreatePlan(LogicalPivot &op);
+      |                                      ~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:201:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCTERef&)’
+  201 |         PhysicalOperator &CreatePlan(LogicalCTERef &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:201:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalCTERef&’
+  201 |         PhysicalOperator &CreatePlan(LogicalCTERef &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:200:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalMaterializedCTE&)’
+  200 |         PhysicalOperator &CreatePlan(LogicalMaterializedCTE &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:200:62: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalMaterializedCTE&’
+  200 |         PhysicalOperator &CreatePlan(LogicalMaterializedCTE &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:199:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalRecursiveCTE&)’
+  199 |         PhysicalOperator &CreatePlan(LogicalRecursiveCTE &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:199:59: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalRecursiveCTE&’
+  199 |         PhysicalOperator &CreatePlan(LogicalRecursiveCTE &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:198:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalUnnest&)’
+  198 |         PhysicalOperator &CreatePlan(LogicalUnnest &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:198:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalUnnest&’
+  198 |         PhysicalOperator &CreatePlan(LogicalUnnest &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:197:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalVacuum&)’
+  197 |         PhysicalOperator &CreatePlan(LogicalVacuum &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:197:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalVacuum&’
+  197 |         PhysicalOperator &CreatePlan(LogicalVacuum &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:196:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalUpdateExtensions&)’
+  196 |         PhysicalOperator &CreatePlan(LogicalUpdateExtensions &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:196:63: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalUpdateExtensions&’
+  196 |         PhysicalOperator &CreatePlan(LogicalUpdateExtensions &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:195:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalTransaction&)’
+  195 |         PhysicalOperator &CreatePlan(LogicalTransaction &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:195:58: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalTransaction&’
+  195 |         PhysicalOperator &CreatePlan(LogicalTransaction &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:194:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalLoad&)’
+  194 |         PhysicalOperator &CreatePlan(LogicalLoad &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:194:51: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalLoad&’
+  194 |         PhysicalOperator &CreatePlan(LogicalLoad &op);
+      |                                      ~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:193:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalDrop&)’
+  193 |         PhysicalOperator &CreatePlan(LogicalDrop &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:193:51: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalDrop&’
+  193 |         PhysicalOperator &CreatePlan(LogicalDrop &op);
+      |                                      ~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:192:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalDisconnect&)’
+  192 |         PhysicalOperator &CreatePlan(LogicalDisconnect &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:192:57: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalDisconnect&’
+  192 |         PhysicalOperator &CreatePlan(LogicalDisconnect &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:191:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalDetach&)’
+  191 |         PhysicalOperator &CreatePlan(LogicalDetach &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:191:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalDetach&’
+  191 |         PhysicalOperator &CreatePlan(LogicalDetach &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:190:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalExternalResource&)’
+  190 |         PhysicalOperator &CreatePlan(LogicalExternalResource &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:190:63: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalExternalResource&’
+  190 |         PhysicalOperator &CreatePlan(LogicalExternalResource &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:189:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalConnect&)’
+  189 |         PhysicalOperator &CreatePlan(LogicalConnect &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:189:54: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalConnect&’
+  189 |         PhysicalOperator &CreatePlan(LogicalConnect &op);
+      |                                      ~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:188:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalAttach&)’
+  188 |         PhysicalOperator &CreatePlan(LogicalAttach &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:188:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalAttach&’
+  188 |         PhysicalOperator &CreatePlan(LogicalAttach &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:187:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalAlter&)’
+  187 |         PhysicalOperator &CreatePlan(LogicalAlter &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:187:52: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalAlter&’
+  187 |         PhysicalOperator &CreatePlan(LogicalAlter &op);
+      |                                      ~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:186:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalReset&)’
+  186 |         PhysicalOperator &CreatePlan(LogicalReset &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:186:52: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalReset&’
+  186 |         PhysicalOperator &CreatePlan(LogicalReset &op);
+      |                                      ~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:185:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalSet&)’
+  185 |         PhysicalOperator &CreatePlan(LogicalSet &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:185:50: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalSet&’
+  185 |         PhysicalOperator &CreatePlan(LogicalSet &op);
+      |                                      ~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:184:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalSecureView&)’
+  184 |         PhysicalOperator &CreatePlan(LogicalSecureView &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:184:57: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalSecureView&’
+  184 |         PhysicalOperator &CreatePlan(LogicalSecureView &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:183:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalSample&)’
+  183 |         PhysicalOperator &CreatePlan(LogicalSample &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:183:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalSample&’
+  183 |         PhysicalOperator &CreatePlan(LogicalSample &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:182:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalPragma&)’
+  182 |         PhysicalOperator &CreatePlan(LogicalPragma &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:182:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalPragma&’
+  182 |         PhysicalOperator &CreatePlan(LogicalPragma &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:181:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalWindow&)’
+  181 |         PhysicalOperator &CreatePlan(LogicalWindow &expr);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:181:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalWindow&’
+  181 |         PhysicalOperator &CreatePlan(LogicalWindow &expr);
+      |                                      ~~~~~~~~~~~~~~~^~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:180:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalPrepare&)’
+  180 |         PhysicalOperator &CreatePlan(LogicalPrepare &expr);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:180:54: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalPrepare&’
+  180 |         PhysicalOperator &CreatePlan(LogicalPrepare &expr);
+      |                                      ~~~~~~~~~~~~~~~~^~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:179:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalUpdate&)’
+  179 |         PhysicalOperator &CreatePlan(LogicalUpdate &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:179:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalUpdate&’
+  179 |         PhysicalOperator &CreatePlan(LogicalUpdate &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:178:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalSetOperation&)’
+  178 |         PhysicalOperator &CreatePlan(LogicalSetOperation &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:178:59: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalSetOperation&’
+  178 |         PhysicalOperator &CreatePlan(LogicalSetOperation &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:177:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalExplain&)’
+  177 |         PhysicalOperator &CreatePlan(LogicalExplain &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:177:54: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalExplain&’
+  177 |         PhysicalOperator &CreatePlan(LogicalExplain &op);
+      |                                      ~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:176:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCopyToFile&)’
+  176 |         PhysicalOperator &CreatePlan(LogicalCopyToFile &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:176:57: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalCopyToFile&’
+  176 |         PhysicalOperator &CreatePlan(LogicalCopyToFile &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:175:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalInsert&)’
+  175 |         PhysicalOperator &CreatePlan(LogicalInsert &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:175:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalInsert&’
+  175 |         PhysicalOperator &CreatePlan(LogicalInsert &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:174:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalProjection&)’
+  174 |         PhysicalOperator &CreatePlan(LogicalProjection &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:174:57: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalProjection&’
+  174 |         PhysicalOperator &CreatePlan(LogicalProjection &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:173:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalPositionalJoin&)’
+  173 |         PhysicalOperator &CreatePlan(LogicalPositionalJoin &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:173:61: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalPositionalJoin&’
+  173 |         PhysicalOperator &CreatePlan(LogicalPositionalJoin &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:172:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalTopKeyFilter&)’
+  172 |         PhysicalOperator &CreatePlan(LogicalTopKeyFilter &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:172:59: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalTopKeyFilter&’
+  172 |         PhysicalOperator &CreatePlan(LogicalTopKeyFilter &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:171:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalTopN&)’
+  171 |         PhysicalOperator &CreatePlan(LogicalTopN &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:171:51: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalTopN&’
+  171 |         PhysicalOperator &CreatePlan(LogicalTopN &op);
+      |                                      ~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:170:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalOrder&)’
+  170 |         PhysicalOperator &CreatePlan(LogicalOrder &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:170:52: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalOrder&’
+  170 |         PhysicalOperator &CreatePlan(LogicalOrder &op);
+      |                                      ~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:169:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalMergeInto&)’
+  169 |         PhysicalOperator &CreatePlan(LogicalMergeInto &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:169:56: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalMergeInto&’
+  169 |         PhysicalOperator &CreatePlan(LogicalMergeInto &op);
+      |                                      ~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:168:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalLimit&)’
+  168 |         PhysicalOperator &CreatePlan(LogicalLimit &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:168:52: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalLimit&’
+  168 |         PhysicalOperator &CreatePlan(LogicalLimit &op);
+      |                                      ~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:166:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalGet&)’
+  166 |         PhysicalOperator &CreatePlan(LogicalGet &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:166:50: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalGet&’
+  166 |         PhysicalOperator &CreatePlan(LogicalGet &op);
+      |                                      ~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:165:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalFilter&)’
+  165 |         PhysicalOperator &CreatePlan(LogicalFilter &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:165:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalFilter&’
+  165 |         PhysicalOperator &CreatePlan(LogicalFilter &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:164:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalExport&)’
+  164 |         PhysicalOperator &CreatePlan(LogicalExport &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:164:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalExport&’
+  164 |         PhysicalOperator &CreatePlan(LogicalExport &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:163:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalExpressionGet&)’
+  163 |         PhysicalOperator &CreatePlan(LogicalExpressionGet &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:163:60: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalExpressionGet&’
+  163 |         PhysicalOperator &CreatePlan(LogicalExpressionGet &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:162:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalEmptyResult&)’
+  162 |         PhysicalOperator &CreatePlan(LogicalEmptyResult &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:162:58: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalEmptyResult&’
+  162 |         PhysicalOperator &CreatePlan(LogicalEmptyResult &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:161:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalDummyScan&)’
+  161 |         PhysicalOperator &CreatePlan(LogicalDummyScan &expr);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:161:56: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalDummyScan&’
+  161 |         PhysicalOperator &CreatePlan(LogicalDummyScan &expr);
+      |                                      ~~~~~~~~~~~~~~~~~~^~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:160:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalDistinct&)’
+  160 |         PhysicalOperator &CreatePlan(LogicalDistinct &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:160:55: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalDistinct&’
+  160 |         PhysicalOperator &CreatePlan(LogicalDistinct &op);
+      |                                      ~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:159:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalDelimGet&)’
+  159 |         PhysicalOperator &CreatePlan(LogicalDelimGet &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:159:55: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalDelimGet&’
+  159 |         PhysicalOperator &CreatePlan(LogicalDelimGet &op);
+      |                                      ~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:158:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalDelete&)’
+  158 |         PhysicalOperator &CreatePlan(LogicalDelete &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:158:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalDelete&’
+  158 |         PhysicalOperator &CreatePlan(LogicalDelete &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:157:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCrossProduct&)’
+  157 |         PhysicalOperator &CreatePlan(LogicalCrossProduct &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:157:59: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalCrossProduct&’
+  157 |         PhysicalOperator &CreatePlan(LogicalCrossProduct &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:156:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCreateSecret&)’
+  156 |         PhysicalOperator &CreatePlan(LogicalCreateSecret &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:156:59: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalCreateSecret&’
+  156 |         PhysicalOperator &CreatePlan(LogicalCreateSecret &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:155:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCreateIndex&)’
+  155 |         PhysicalOperator &CreatePlan(LogicalCreateIndex &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:155:58: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalCreateIndex&’
+  155 |         PhysicalOperator &CreatePlan(LogicalCreateIndex &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:154:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCreateTable&)’
+  154 |         PhysicalOperator &CreatePlan(LogicalCreateTable &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:154:58: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalCreateTable&’
+  154 |         PhysicalOperator &CreatePlan(LogicalCreateTable &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:153:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCreate&)’
+  153 |         PhysicalOperator &CreatePlan(LogicalCreate &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:153:53: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalCreate&’
+  153 |         PhysicalOperator &CreatePlan(LogicalCreate &op);
+      |                                      ~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:152:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCopyDatabase&)’
+  152 |         PhysicalOperator &CreatePlan(LogicalCopyDatabase &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:152:59: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalCopyDatabase&’
+  152 |         PhysicalOperator &CreatePlan(LogicalCopyDatabase &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:151:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalComparisonJoin&)’
+  151 |         PhysicalOperator &CreatePlan(LogicalComparisonJoin &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:151:61: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalComparisonJoin&’
+  151 |         PhysicalOperator &CreatePlan(LogicalComparisonJoin &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:150:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalColumnDataGet&)’
+  150 |         PhysicalOperator &CreatePlan(LogicalColumnDataGet &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:150:60: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalColumnDataGet&’
+  150 |         PhysicalOperator &CreatePlan(LogicalColumnDataGet &op);
+      |                                      ~~~~~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:149:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalAnyJoin&)’
+  149 |         PhysicalOperator &CreatePlan(LogicalAnyJoin &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:149:54: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalAnyJoin&’
+  149 |         PhysicalOperator &CreatePlan(LogicalAnyJoin &op);
+      |                                      ~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:148:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalAggregate&)’
+  148 |         PhysicalOperator &CreatePlan(LogicalAggregate &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:148:56: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalAggregate&’
+  148 |         PhysicalOperator &CreatePlan(LogicalAggregate &op);
+      |                                      ~~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:113:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalOperator&)’
+  113 |         PhysicalOperator &CreatePlan(LogicalOperator &op);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:113:55: note:   no known conversion for argument 1 from ‘std::remove_reference<duckdb::unique_ptr<duckdb::LogicalOperator>&>::type’ {aka ‘duckdb::unique_ptr<duckdb::LogicalOperator>’} to ‘duckdb::LogicalOperator&’
+  113 |         PhysicalOperator &CreatePlan(LogicalOperator &op);
+      |                                      ~~~~~~~~~~~~~~~~~^~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:145:27: note: candidate: ‘duckdb::PhysicalOperator& duckdb::PhysicalPlanGenerator::CreatePlan(duckdb::LogicalCopyToFile&, duckdb::PhysicalOperator&)’
+  145 |         PhysicalOperator &CreatePlan(LogicalCopyToFile &op, PhysicalOperator &plan);
+      |                           ^~~~~~~~~~
+/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/physical_plan_generator.hpp:145:27: note:   candidate expects 2 arguments, 1 provided
+ninja: build stopped: subcommand failed.

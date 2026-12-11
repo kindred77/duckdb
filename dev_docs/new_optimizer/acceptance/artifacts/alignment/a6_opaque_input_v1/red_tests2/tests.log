@@ -1,0 +1,93 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_opaque_input]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Opaque fragment inputs survive native projection and set rewrites without becoming empty relations
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:660
+    [90m657[0m  fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
+    [90m658[0m  FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+    [90m659[0m  fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
+  [31m>[0m [90m660[0m  REQUIRE(fragment->GetPlan()->type == type);
+    [90m661[0m  REQUIRE(fragment->GetPlan()->children.size() == inputs.size());
+    [90m662[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m663[0m  REQUIRE(candidate);
+30 == 1
+mode := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:660
+    [90m657[0m  fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
+    [90m658[0m  FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+    [90m659[0m  fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
+  [31m>[0m [90m660[0m  REQUIRE(fragment->GetPlan()->type == type);
+    [90m661[0m  REQUIRE(fragment->GetPlan()->children.size() == inputs.size());
+    [90m662[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m663[0m  REQUIRE(candidate);
+30 == 1
+mode := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:660
+    [90m657[0m  fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
+    [90m658[0m  FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+    [90m659[0m  fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
+  [31m>[0m [90m660[0m  REQUIRE(fragment->GetPlan()->type == type);
+    [90m661[0m  REQUIRE(fragment->GetPlan()->children.size() == inputs.size());
+    [90m662[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m663[0m  REQUIRE(candidate);
+30 == 'K'
+mode := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:660
+    [90m657[0m  fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
+    [90m658[0m  FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+    [90m659[0m  fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
+  [31m>[0m [90m660[0m  REQUIRE(fragment->GetPlan()->type == type);
+    [90m661[0m  REQUIRE(fragment->GetPlan()->children.size() == inputs.size());
+    [90m662[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m663[0m  REQUIRE(candidate);
+30 == 'L'
+mode := 4
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:660
+    [90m657[0m  fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
+    [90m658[0m  FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+    [90m659[0m  fragment->GetPlan() = pushdown.Rewrite(std::move(fragment->GetPlan()));
+  [31m>[0m [90m660[0m  REQUIRE(fragment->GetPlan()->type == type);
+    [90m661[0m  REQUIRE(fragment->GetPlan()->children.size() == inputs.size());
+    [90m662[0m  auto candidate = fragment->CreateCandidatePlan();
+    [90m663[0m  REQUIRE(candidate);
+30 == 'M'
+mode := 6
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Opaque fragment layouts cannot provide cardinality or become physical input plans
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:709
+    [90m706[0m  REQUIRE(binding.size() == 1);
+    [90m707[0m  auto fragment = NativeRuleFragment::CopyBinding(memo, binding[0], budget, *binder, 2);
+    [90m708[0m  REQUIRE(fragment);
+  [31m>[0m [90m709[0m  CHECK_THROWS_WITH(fragment->GetPlan()->children[0]->EstimateCardinality(*con.context),
+    [90m710[0m                    Catch::Contains("opaque native fragment input"));
+    [90m711[0m  PhysicalPlanGenerator generator(*con.context);
+    [90m712[0m  CHECK_THROWS_WITH(generator.Plan(std::move(fragment->GetPlan()->children[0])),
+fragment->GetPlan()->children[0]->EstimateCardinality(*con.context), Catch::Contains("opaque native fragment input")
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_fragments.cpp:712
+    [90m709[0m      CHECK_THROWS_WITH(fragment->GetPlan()->children[0]->EstimateCardinality(*con.context),
+    [90m710[0m                        Catch::Contains("opaque native fragment input"));
+    [90m711[0m      PhysicalPlanGenerator generator(*con.context);
+  [31m>[0m [90m712[0m      CHECK_THROWS_WITH(generator.Plan(std::move(fragment->GetPlan()->children[0])),
+    [90m713[0m                        Catch::Contains("opaque native fragment input"));
+    [90m714[0m      con.Rollback();
+    [90m715[0m  }
+generator.Plan(std::move(fragment->GetPlan()->children[0])), Catch::Contains("opaque native fragment input")
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 7):
+
+[0/2] (0%): Opaque fragment inputs survive native projection and set rewrites without becoming empty relations
+[1/2] (50%): Opaque fragment inputs survive native projection and set rewrites without becoming empty relations took 0.179s
+[2/2] (100%): Opaque fragment layouts cannot provide cardinality or become physical input plans took 0.023s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Opaque fragment inputs survive native projection and set rewrites without becoming empty relations","cpp:duckdb_tests:Opaque fragment layouts cannot provide cardinality or become physical input plans"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 2 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Opaque fragment inputs survive native projection and set rewrites without becoming empty relations","cpp:duckdb_tests:Opaque fragment layouts cannot provide cardinality or become physical input plans"'
