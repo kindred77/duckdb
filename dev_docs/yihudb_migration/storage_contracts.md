@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 T6文件/物理RG有界候选发现通过：OpenBaseFileScan复用原F/YHBU2、governed Native iterator/snapshot和64KiB控制租约，object_id续扫，不加载表/RG全目录；OpenBaseFileRowGroups复用认证BaseFileMetadata和原Base IO，点查表存在性及原72字节head，不解码整表schema，只读header/footer/root，不读列目录/页载荷。文件RG是物理候选，可已退役；F可含0引用或待DROP转换，不证明健康/当前映射/可发布/可回收，后续仍须原manifest、维护发布及GC校验。EOF/取消/错误归还，失败粘住，私有overlay拒绝；游标独立保留域、原快照阻止文件回收，EOF后原GC可删除。32文件与单文件根目录均在1KiB snapshot元数据额度下通过，源表整schema解码导致的真实小额度RED已修为点查；损坏F/错key、root checksum、载荷损坏候选不认证、缺文件及工作区拒绝均覆盖。实际公共头host/扩展/program目标闭包构建成功，冻结前后源码/产物一致，相邻85项通过、0跳过、14秒，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。格式仍catalog22，原预算及既有生产写路径不改；不重复全存储316。自动层级/年龄/碎片选择执行、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9继续，P0/P1未完成。
+
 2026-12-11 T6文件层级/首次发布时间持久事实通过：原F记录扩为YHBU2，PreparedBaseFile owner携带生成层级，普通/攒批落地L0、原列折叠/行重写/纯搬迁输出L1；首次F的commit_ms复用原PreparedWriteBatch送写盖章，与manifest/引用/收据同一WAL批。共享文件只盖一个时间，部分/全部退役、DROP转换不重置年龄或层级；GetBaseFileState消费同一已提交快照，私有/错namespace/身份或损坏拒绝，未知合法对象无值。Prepare后推进时钟、时钟0在送写前失败且同prepared可校正后重试、部分/全部退役、旧快照/重开、fold来源、两类真实WAL UNKNOWN恢复及codec边界均通过。内部catalog22拒绝旧21并保留，Base2/YHM1v5/pending/原72字节head及所有预算不变；删除临时L0/0缺省适配，不双读回填。实际公共头扩展/host/program目标依赖闭包构建成功，相邻92项通过、0跳过、19秒；冻结源码/产物前后一致，全存储316项通过、0跳过、88秒，见[证据](acceptance/storage_base_file_state_checkpoint.json)。F仅为治理候选，不代替当前table/manifest、旧快照/pin/恢复及安全回收证明，引用数不能推算碎片物理字节。自动层级/年龄/碎片选择、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9仍开放，整体P0/P1继续。
 
 2026-12-11 T6有界纯搬迁Native入口通过：StageBaseRelocation复用原WriteBaseGroups/BaseSegmentWriter多RG输出和base-only来源替换、F引用及GC证明；同表同tablet已sealed完整外置RG按L1目标/硬上限打包，不吸收Delta/bitmap，不改变原RG/ordinal/PK、原页目录或72字节tablet head。未选中兄弟RG继续使用旧共享文件，pending/不存在/重复/混合来源、输入/工作区/任务额度与初始取消拒绝；并发修改或prepare后取消整任务REJECTED并清私有文件。已有列折叠Base与较新Delta及删除物理槽共存控制通过，原始新Base值与逻辑更新/删除分开验证；真实WAL追加前及durable sync后UNKNOWN重开分别保留旧/新引用，Delta语义与行重写区分。真实运行RED为旧pending-only转发对四种外置搬迁场景返回0而非2。实际公共头相关扩展/host/program目标闭包构建成功，冻结前后源码与产物一致，相邻89项通过、0跳过、18秒，见[证据](acceptance/storage_base_relocation_checkpoint.json)。原128MiB维护输入/写批及256MiB私有预算未扩大，当前仅显式Native入口；自动层级/碎片元数据与选择、数据重写多RG打包、较大RG/文件默认、硬背压/恢复及T8/T9仍未完成。1GiB/2GiB L1与原预算冲突已提出具体维护磁盘输出分额建议待用户确认，不能把未答复当批准；独立有界搬迁不依赖该答复，P0/P1继续。
@@ -268,3 +270,9 @@ DuckDB当前LZ4是命名空间隔离的plain/stream实现，没有HC。本轮复
 CRoaring仅在S2/S6需要稀疏位置/删除bitmap时审计迁入实际依赖，不为S1身份codec提前编译无消费者库；当前不迁旧bitmap wrapper。SHA256直接复用已有mbedTLS，不迁旧OpenSSL封装。RocksDB CMake重写为目标级C++20、静态CRT/PIC/RTTI/可移植ISA/Windows UTF-8文件名，不继承旧全局FORCE、/MD、vcpkg或工具/benchmark开关；默认原生配置不加载此扩展。
 
 CRoaring复用点已核对旧storage/src/position_set_codec.cpp及THIRD_PARTY_ROARING.md：已有portable Roaring、bounded deserialize/internal_validate、ordinal边界、union输入/输出/工作量准入；它不是RocksDB自身的编译依赖。本轮Delta envelope使用严格递增u32 positions，不新增第二份bitmap实现；后续压缩/删除集确有消费者时优先迁其验证/预算机制并纳入统一position encoding，不能直接照搬旧/MD二进制或无预算deserialize。旧OpenSSL SHA256封装与现有mbedTLS重复，明确不迁。
+
+### Base 候选发现消费规则
+
+OpenBaseFileScan按同一Native快照流式返回原F状态；after仅是object_id扫描位置，不是永不回头的提交水位。后续worker空闲时仅保留逻辑身份，EOF后用新快照从头循环，不能遗漏较晚发布的低ID文件或较低ID的引用变化。F状态不隐式过滤DROP队列或已退役文件。
+
+OpenBaseFileRowGroups要求同快照中正F引用及存在的表/head；保留原快照/域owner，root文件句柄先于owner释放。候选来自认证文件根目录，按RG去重流式返回，包含已从当前manifest搬走的物理RG；调用方必须核对该RG仍引用候选文件，再沿原事务fence发布。metrics仅计实际文件根元数据读取，列目录/载荷未读不代表损坏不存在。请求剩余额度约束原root元数据预算，EOF/取消/异常归还；空只读事务仍沿原规则是committed视图，有finished私有写集的overlay才拒绝。

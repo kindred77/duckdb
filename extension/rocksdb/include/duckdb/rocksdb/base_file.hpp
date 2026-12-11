@@ -5,7 +5,9 @@
 #include "duckdb/rocksdb/storage_contracts.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include <memory>
+#include <optional>
 #include <span>
+#include <stop_token>
 
 namespace rocksdb {
 class RateLimiter;
@@ -92,6 +94,20 @@ private:
 
 struct ScanReadMetrics;
 struct BaseFileMetadata;
+
+class BaseFileRowGroupCursor {
+public:
+	~BaseFileRowGroupCursor();
+	std::optional<RowGroupId> Next();
+	const BaseReadMetrics &Metrics() const;
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	BaseFileRowGroupCursor(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
+	                       BaseFileOptions options, std::stop_token stop, std::shared_ptr<const void> owner);
+	unique_ptr<State> state;
+};
 
 class BaseSegmentReader {
 public:

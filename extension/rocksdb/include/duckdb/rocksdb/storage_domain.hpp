@@ -295,6 +295,18 @@ struct PendingBaseCandidate {
 	RowGroupId row_group_id;
 };
 
+class BaseFileCursor {
+public:
+	~BaseFileCursor();
+	std::optional<BaseFileState> Next();
+
+private:
+	friend class StorageSnapshot;
+	struct State;
+	explicit BaseFileCursor(unique_ptr<State> state);
+	unique_ptr<State> state;
+};
+
 class PendingBaseCursor {
 public:
 	~PendingBaseCursor();
@@ -315,6 +327,9 @@ public:
 	~StorageSnapshot();
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
+	unique_ptr<BaseFileCursor> OpenBaseFileScan(const ReadRequestOptions &options = {}, ObjectId after = 0) const;
+	unique_ptr<BaseFileRowGroupCursor> OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
+	                                                         const ReadRequestOptions &options = {}) const;
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(const ReadRequestOptions &options = {}) const;
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScanAfter(const PendingBaseCandidate &after,
 	                                                       const ReadRequestOptions &options = {}) const;
@@ -357,6 +372,7 @@ private:
 	friend class StorageDomain;
 	friend class ColumnScanCursor;
 	friend class PendingBaseCursor;
+	friend class BaseFileCursor;
 	struct State;
 	shared_ptr<State> state;
 };

@@ -1,0 +1,278 @@
+{
+  "date": "2026-12-11",
+  "status": "T6 bounded file/physical-RG candidate discovery verified; automatic selection/compaction, physical fragmentation bytes and overall P0/P1 remain incomplete",
+  "freeze": {
+    "head": "dc316707eea40bc9909ef7374c06cbe8054b4fb4",
+    "sources": {
+      "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "a1170ac73a2835c7c79ea66f0d140415e171ef33f2ade6c4a7f61d5f167f2d15",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "7e9a1d278c0b294d4cefcf89a4726ba2a04cd34cf2a0c921b0375358cfec262b",
+      "extension/rocksdb/io/base_file.cpp": "f26c9be13511ab1eeeeab389c0fc3d69ac2941a64b8d5e289a37810b746d8e14",
+      "extension/rocksdb/storage/manifest_retirement.hpp": "d49075abdcf5ca2bdd545fb5bc96828a9747c331354c614866b6e6a28be7f755",
+      "extension/rocksdb/storage/storage_domain.cpp": "14cb741a988d8bd78137a570df7c197a0a77fdedadaeae6259e3752e0d7a2b2b",
+      "test/rocksdb/test_delta_transaction.cpp": "e81c25cda5fdeb4d87460133df687c5bb2656d8e1495ffca87f74af642f03440"
+    },
+    "artifacts": {
+      "build\\yihudb-migration-release\\src\\duckdb.dll": "01c5ae756e59871de48d4522ca8142d7d0fba1affc6a9ba5b6fa69dfdde5a664",
+      "build\\yihudb-migration-release\\duckdb.exe": "887f3fcd9a2efdac7057d7d66a6dc67e672d89bcc978bf81bd5a83f90b57abd9",
+      "build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "3c67092eab1b22361a20b1392e0531b7211220bd5d2f8d26613465499c11b7f8",
+      "build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "127a02a0e0838f264964061f67050c2af77a3d74b06f410d24406b396b05c3e6",
+      "build\\yihudb-migration-release\\program\\dbclient\\dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "build\\yihudb-migration-release\\program\\dbserver\\dbserver.exe": "9622598bde1adb24143ddd098286b178a0ecb45224e3c95b924e5ec1f2b27c20"
+    }
+  },
+  "freeze_verified_after_tests": true,
+  "builds": {
+    "base_file_discovery_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 6.934653999982402
+      },
+      "log_sha256": "99971e0d2f388fa15db54decdf5bb0797c93e50a6e7f0bf07d1447acb08bfcd7"
+    },
+    "base_file_discovery_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 82.57427609991282
+      },
+      "log_sha256": "d4180a511da896fa5a872092aca1a4b31c871b4fe91981cfb5e7b20c2d533da5"
+    },
+    "base_file_discovery_final_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 83.0477027001325
+      },
+      "log_sha256": "4929f3d0ce2233186cb2f690f7be8d8df172b79ec8ba1dffc6a61aef3c024e10"
+    },
+    "base_file_discovery_small_snapshot_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 28.82237029983662
+      },
+      "log_sha256": "351d22648e70a2a55eda9ef65e01589f7c16a667076c312dadd54b4fc9a23563"
+    },
+    "base_file_discovery_small_snapshot_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 18.893461800180376
+      },
+      "log_sha256": "da20c5677e40782eb13c8f160f497c3c17e346f904aee2a8091301dce4091225"
+    }
+  },
+  "tests": {
+    "base_file_discovery_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_discovery]",
+          "[rocks_base_file_group_discovery]",
+          "[rocks_base_file_state]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "936f35bd76b287bc8162711df1721f769bcfa282811d6469365833e8665bcbb5",
+      "tail": "t\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:Authenticated Base footer discovery yields physical RG candidates and retains the original snapshot\\\",\\\"cpp:yihudb_rocks_tests:Base file discovery streams durable F records with fixed state and logical continuation\\\"\"\n"
+    },
+    "base_file_discovery_guards_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_discovery]",
+          "[rocks_base_file_discovery_guards]",
+          "[rocks_base_file_discovery_owner]",
+          "[rocks_base_file_group_guards]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "34560e742a66054f84b95f02737144704564c589c5d34ae14827693938b92344",
+      "tail": "config: patterns=['[rocks_base_file_discovery]', '[rocks_base_file_discovery_guards]', '[rocks_base_file_discovery_owner]', '[rocks_base_file_group_guards]'], workers=1, retry=0, max_retries=4, batch_size=4, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 1s\nran tests: 4 passed, 0 skipped in 1s\n"
+    },
+    "base_file_discovery_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_discovery]",
+          "[rocks_base_file_group_discovery]",
+          "[rocks_base_file_discovery_guards]",
+          "[rocks_base_file_discovery_owner]",
+          "[rocks_base_file_group_guards]",
+          "[rocks_base_file_state]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "32b46a05c199e561ba9270b390187a4438906afc655390b1bc55c6e1b881a5d4",
+      "tail": "config: patterns=['[rocks_base_file_discovery]', '[rocks_base_file_group_discovery]', '[rocks_base_file_discovery_guards]', '[rocks_base_file_discovery_owner]', '[rocks_base_file_group_guards]', '[rocks_base_file_state]'], workers=1, retry=0, max_retries=4, batch_size=6, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 2s\nran tests: 6 passed, 0 skipped in 2s\n"
+    },
+    "base_file_discovery_small_snapshot_red_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_discovery]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "026b247df5492107f6229e48d9dcbab240bee1d2284679fffc44f4b752bfb794",
+      "tail": "yihudb-migration-release\\duckdb.exe --test-extension D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:Base file discovery streams durable F records with fixed state and logical continuation\\\"\"\n"
+    },
+    "base_file_discovery_controls_02": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_discovery]",
+          "[rocks_base_file_group_discovery]",
+          "[rocks_base_file_discovery_guards]",
+          "[rocks_base_file_discovery_owner]",
+          "[rocks_base_file_group_guards]",
+          "[rocks_base_file_state]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "32b46a05c199e561ba9270b390187a4438906afc655390b1bc55c6e1b881a5d4",
+      "tail": "config: patterns=['[rocks_base_file_discovery]', '[rocks_base_file_group_discovery]', '[rocks_base_file_discovery_guards]', '[rocks_base_file_discovery_owner]', '[rocks_base_file_group_guards]', '[rocks_base_file_state]'], workers=1, retry=0, max_retries=4, batch_size=6, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 2s\nran tests: 6 passed, 0 skipped in 2s\n"
+    },
+    "base_file_discovery_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_discovery]",
+          "[rocks_base_file_group_discovery]",
+          "[rocks_base_file_discovery_guards]",
+          "[rocks_base_file_discovery_owner]",
+          "[rocks_base_file_group_guards]",
+          "[rocks_base_file_state]",
+          "[rocks_base]",
+          "[rocks_base_groups]",
+          "[rocks_base_size]",
+          "[rocks_base_scope_input]",
+          "[rocks_base_shared_metadata]",
+          "[rocks_base_group_scale]",
+          "[rocks_base_group_admission]",
+          "[rocks_base_admission]",
+          "[rocks_base_directory_proof]",
+          "[rocks_base_reference_records]",
+          "[rocks_base_relocation]",
+          "[rocks_base_relocation_guards]",
+          "[rocks_base_relocation_fold]",
+          "[rocks_base_relocation_wal]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_reclamation]",
+          "[rocks_reclamation_tablet_proof]",
+          "[rocks_drop_reclamation]",
+          "[rocks_snapshot]",
+          "[rocks_transaction]",
+          "[rocks_native_base_io]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "95e726e347e6e21603130572474ae1d92b02ecfc682fb3bf5f2d8430d96dd47c",
+      "tail": "records]', '[rocks_base_relocation]', '[rocks_base_relocation_guards]', '[rocks_base_relocation_fold]', '[rocks_base_relocation_wal]', '[rocks_shared_base_retirement]', '[rocks_reclamation]', '[rocks_reclamation_tablet_proof]', '[rocks_drop_reclamation]', '[rocks_snapshot]', '[rocks_transaction]', '[rocks_native_base_io]', 'test/sql/rocksdb/*'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 14s\nran tests: 85 passed, 0 skipped in 14s\n"
+    }
+  },
+  "review": {
+    "reuse": "OpenBaseFileScan reads original F/YHBU2 with governed Native iterator, original snapshot and WorkspaceLimit; OpenBaseFileRowGroups uses original authenticated BaseFileMetadata and original Base IO limiter",
+    "bounds": "F cursor has64KiB control and object_id continuation, no growing table/RG catalog cache. Root cursor checks table existence with PinnableSlice and original72-byte tablet head point read, retains authenticated footer within caller remaining workspace/host metadata limits, does not parse full schema or scan RG directories",
+    "ownership": "Cursor retains original snapshot/domain and releases at EOF/cancel/error. Root metadata/file handle closes before snapshot owner. Actual old snapshot prevents retirement GC until cursor EOF; F cursor alone preserves domain/file lock until EOF",
+    "proof": "F entries are candidates including zero-ref/deferred DROP state; physical root RGs can already be retired. Root authentication does not read column directories or payload and cannot certify payload health. Callers still need current table/manifest and original maintenance publication/GC validation",
+    "continuation": "After object_id is a bounded scan position, not a permanent high-water mark: future workers must drop idle snapshots and cycle from the beginning after EOF so delayed low-ID publication/refcount changes are revisited",
+    "red_evidence": "Missing native APIs compile RED. Added1KiB-snapshot root test failed on unnecessary whole-table schema decoding; point existence/head checks removed that dependency. Initial private-view assertions used empty read-only transactions with no overlay; fixtures now create a finished private write, preserving original view semantics",
+    "scope": "Public-header dependent host/extensions/program targets built;85 native Windows affected/adjacent tests passed with zero skips in14s. No storage-format or existing production-write behavior change; no repeated full316/CBO/performance/Linux/sanitizer run",
+    "limits": "Original input/workspace/private/write/native resource caps unchanged; pending large-file budget question not treated as approved",
+    "remaining": "Automatic L0/L1 age/size/fragmentation selection and execution, exact physical valid/dead ranges, data-rewrite multi-RG packing, larger file/RG budget adaptations/defaults, hard backpressure/recovery and T8/T9 remain active"
+  }
+}

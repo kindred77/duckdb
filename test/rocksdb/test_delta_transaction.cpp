@@ -312,6 +312,341 @@ TEST_CASE("Data rewrite retires pending counters and rejected preparations canno
 	REQUIRE(old->GetPendingBaseBytes() == original);
 }
 
+TEST_CASE("Base file discovery streams durable F records with fixed state and logical continuation",
+          "[rocks_base_file_discovery]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-file-discovery");
+	TableId table;
+	vector<ObjectId> objects;
+	{
+		StorageOptions options;
+		options.rowgroup_max_rows = 1;
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		for (int64_t key = 1; key <= 32; ++key) {
+			{
+				auto insert = domain.Begin();
+				insert->BeginStatement();
+				DataChunk data;
+				Rows(data, manager.GetBufferAllocator(), {{key, key * 10}});
+				insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+				insert->FinishStatement();
+				REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			}
+			auto flush = domain.Begin();
+			flush->BeginStatement();
+			flush->StageBaseFlush(table, 1, RowGroupId(key));
+			flush->FinishStatement();
+			REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+			objects.push_back(domain.CaptureSnapshot()->BaseFiles(table, 1, key).at(0).object_id);
+		}
+	}
+	StorageOptions options;
+	options.max_metadata_bytes = 1024;
+	StorageDomain domain(fs, manager, root, 1, options);
+	auto view = domain.CaptureSnapshot();
+	const auto baseline = manager.GetUsedMemory();
+	auto cursor = view->OpenBaseFileScan({65536});
+	BaseFileRef first_reference;
+	const auto held = manager.GetUsedMemory();
+	for (idx_t index = 0; index < objects.size(); ++index) {
+		const auto file = cursor->Next();
+		REQUIRE(file.has_value());
+		REQUIRE(file->reference.object_id == objects[index]);
+		REQUIRE(file->reference.table_id == table);
+		REQUIRE(file->tablet == 1);
+		REQUIRE(file->level == BaseFileLevel::L0);
+		REQUIRE(file->references == 1);
+		REQUIRE(file->commit_ms > 0);
+		if (!index) {
+			first_reference = file->reference;
+		}
+		if (index + 1 < objects.size()) {
+			REQUIRE(manager.GetUsedMemory() == held);
+		}
+	}
+	REQUIRE_FALSE(cursor->Next());
+	REQUIRE_FALSE(cursor->Next());
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	{
+		auto groups = view->OpenBaseFileRowGroups(first_reference, 1, {65536 + 4096});
+		REQUIRE(groups->Next() == RowGroupId(1));
+		REQUIRE_FALSE(groups->Next());
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	cursor = view->OpenBaseFileScan({65536}, objects[15]);
+	for (idx_t index = 16; index < objects.size(); ++index) {
+		REQUIRE(cursor->Next()->reference.object_id == objects[index]);
+	}
+	REQUIRE_FALSE(cursor->Next());
+	REQUIRE_THROWS(view->OpenBaseFileScan({65535}));
+	REQUIRE_THROWS(view->OpenBaseFileScan({}, UINT64_MAX));
+	std::stop_source stop;
+	ReadRequestOptions reads {65536, stop.get_token()};
+	cursor = view->OpenBaseFileScan(reads);
+	stop.request_stop();
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	REQUIRE_THROWS(view->OpenBaseFileScan(reads));
+	auto transaction = domain.Begin();
+	transaction->BeginStatement();
+	transaction->SetCatalogRecord(9001, "private");
+	transaction->FinishStatement();
+	StorageSnapshot private_view(*transaction);
+	REQUIRE_THROWS(private_view.OpenBaseFileScan());
+}
+
+TEST_CASE("Authenticated Base footer discovery yields physical RG candidates and retains the original snapshot",
+          "[rocks_base_file_group_discovery]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-file-group-discovery");
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, root, 1, options);
+	const auto table = Seed(domain);
+	for (int64_t key = 1; key <= 2; ++key) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	{
+		auto flush = domain.Begin();
+		flush->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = 2;
+		const std::array<RowGroupId, 2> selected {1, 2};
+		flush->StageBaseFlush(table, 1, selected, limits);
+		flush->FinishStatement();
+		REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto reference = old->BaseFiles(table, 1, 1).at(0);
+	const auto baseline = manager.GetUsedMemory();
+	auto cursor = old->OpenBaseFileRowGroups(reference, 1);
+	REQUIRE(cursor->Metrics().metadata_bytes == 112 + 80 * 4);
+	REQUIRE(cursor->Metrics().directories_read == 0);
+	REQUIRE(cursor->Metrics().payload_bytes == 0);
+	REQUIRE(cursor->Next() == RowGroupId(1));
+	REQUIRE(cursor->Next() == RowGroupId(2));
+	REQUIRE_FALSE(cursor->Next());
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	cursor = old->OpenBaseFileRowGroups(reference, 1);
+	auto pinned = old->OpenBaseFileRowGroups(reference, 1);
+	{
+		auto move = domain.Begin();
+		move->BeginStatement();
+		const std::array<RowGroupId, 1> selected {1};
+		move->StageBaseRelocation(table, 1, selected);
+		move->FinishStatement();
+		REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+	}
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->BaseFiles(table, 1, 1).at(0) != reference);
+	REQUIRE(current->BaseFiles(table, 1, 2).at(0) == reference);
+	auto physical = current->OpenBaseFileRowGroups(reference, 1);
+	REQUIRE(physical->Next() == RowGroupId(1));
+	REQUIRE(physical->Next() == RowGroupId(2));
+	REQUIRE_FALSE(physical->Next());
+	old.reset();
+	REQUIRE(cursor->Next() == RowGroupId(1));
+	REQUIRE(cursor->Next() == RowGroupId(2));
+	REQUIRE_FALSE(cursor->Next());
+	REQUIRE_THROWS(current->OpenBaseFileRowGroups(reference, 2));
+	REQUIRE_THROWS(current->OpenBaseFileRowGroups(reference, 1, {65536}));
+	const auto held = manager.GetUsedMemory();
+	std::stop_source stop;
+	cursor = current->OpenBaseFileRowGroups(reference, 1, {128ULL << 20, stop.get_token()});
+	stop.request_stop();
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE(manager.GetUsedMemory() == held);
+	{
+		auto transaction = domain.Begin();
+		transaction->BeginStatement();
+		transaction->SetCatalogRecord(9001, "private");
+		transaction->FinishStatement();
+		StorageSnapshot private_view(*transaction);
+		REQUIRE_THROWS(private_view.OpenBaseFileRowGroups(reference, 1));
+		transaction->Rollback();
+	}
+	{
+		auto move = domain.Begin();
+		move->BeginStatement();
+		const std::array<RowGroupId, 1> selected {2};
+		move->StageBaseRelocation(table, 1, selected);
+		move->FinishStatement();
+		REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+	}
+	current.reset();
+	REQUIRE_THROWS(domain.CaptureSnapshot()->OpenBaseFileRowGroups(reference, 1));
+	REQUIRE(domain.Reclaim() == 0);
+	REQUIRE(fs.FileExists(fs.JoinPath(root, reference.relative_locator)));
+	REQUIRE(pinned->Next() == RowGroupId(1));
+	REQUIRE(pinned->Next() == RowGroupId(2));
+	REQUIRE_FALSE(pinned->Next());
+	REQUIRE(domain.Reclaim() == 1);
+	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, reference.relative_locator)));
+}
+
+TEST_CASE("F discovery rejects malformed identity and sticky failures release the original iterator",
+          "[rocks_base_file_discovery_guards]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("zero committed file time") {
+	}
+	SECTION("key disagrees with the file object") {
+		mode = 1;
+	}
+	SECTION("malformed F key length") {
+		mode = 2;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-file-discovery-corrupt-" + std::to_string(mode));
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		const auto table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		FlushBase(domain, table);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		SnapshotCore view(core);
+		const auto table = view.Tables().at(0);
+		const auto reference = view.Bases({table, 1, 1}).at(0).reference;
+		const auto key = BaseReferenceKey(1, reference.object_id);
+		auto value = core->GetRequired({}, key);
+		rocksdb::WriteBatch corrupt;
+		if (mode == 0) {
+			value.replace(23, 8, 8, char(0));
+			Check(corrupt.Put(key, value));
+		} else {
+			Check(corrupt.Delete(key));
+			Check(corrupt.Put(mode == 1 ? BaseReferenceKey(1, reference.object_id + 1) : BaseReferencePrefix(1) + 'x',
+			                  value));
+		}
+		Check(core->Write(corrupt));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	auto view = domain.CaptureSnapshot();
+	const auto baseline = manager.GetUsedMemory();
+	auto cursor = view->OpenBaseFileScan({65536});
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("F discovery alone retains the Native domain until EOF", "[rocks_base_file_discovery_owner]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-file-discovery-owner");
+	auto domain = make_uniq<StorageDomain>(fs, manager, root, 1);
+	const auto table = Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(*domain, table);
+	auto view = domain->CaptureSnapshot();
+	auto cursor = view->OpenBaseFileScan({65536});
+	view.reset();
+	domain.reset();
+	REQUIRE_THROWS(StorageDomain(fs, manager, root, 1));
+	REQUIRE(cursor->Next()->reference.table_id == table);
+	REQUIRE_FALSE(cursor->Next());
+	StorageDomain reopened(fs, manager, root, 1);
+	REQUIRE(reopened.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+}
+
+TEST_CASE("File RG discovery authenticates only root metadata and releases failed open admission",
+          "[rocks_base_file_group_guards]") {
+	uint32_t mode = 0;
+	SECTION("root checksum corruption refuses candidates") {
+	}
+	SECTION("payload corruption is not certified by root candidates") {
+		mode = 1;
+	}
+	SECTION("missing physical file is not hidden by F discovery") {
+		mode = 2;
+	}
+	SECTION("root metadata must fit the caller workspace") {
+		mode = 3;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-file-group-guards-" + std::to_string(mode));
+	StorageDomain domain(fs, manager, root, 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto view = domain.CaptureSnapshot();
+	const auto reference = view->BaseFiles(table, 1, 1).at(0);
+	const auto path = fs.JoinPath(root, reference.relative_locator);
+	if (mode < 2) {
+		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE);
+		const auto offset = mode == 0 ? reference.file_size - 33 : 64;
+		uint8_t byte;
+		fs.Read(*file, &byte, 1, offset);
+		byte ^= 0x80;
+		fs.Write(*file, &byte, 1, offset);
+		file->Sync();
+	} else if (mode == 2) {
+		fs.RemoveFile(path);
+	}
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto files = view->OpenBaseFileScan();
+		REQUIRE(files->Next()->reference == reference);
+		REQUIRE_FALSE(files->Next());
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	if (mode == 1) {
+		auto groups = view->OpenBaseFileRowGroups(reference, 1);
+		REQUIRE(groups->Next() == RowGroupId(1));
+		REQUIRE_FALSE(groups->Next());
+		REQUIRE(groups->Metrics().payload_bytes == 0);
+		REQUIRE_THROWS(view->Read(table, 1, 1, 0, 1, BOTH));
+	} else {
+		ReadRequestOptions options;
+		if (mode == 3) {
+			options.max_workspace_bytes = 65536 + 128;
+		}
+		REQUIRE_THROWS(view->OpenBaseFileRowGroups(reference, 1, options));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Base file level and publication time survive partial retirement old snapshots and reopen",
           "[rocks_base_file_state]") {
 	DuckDB db(nullptr);

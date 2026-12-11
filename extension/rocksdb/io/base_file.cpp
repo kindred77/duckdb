@@ -568,6 +568,75 @@ struct BaseFileMetadata {
 	idx_t metadata_bytes = 0;
 };
 
+struct BaseFileRowGroupCursor::State {
+	State(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference, BaseFileOptions options,
+	      std::stop_token stop, std::shared_ptr<const void> owner)
+	    : owner(std::move(owner)), stop_token(stop) {
+		if (stop_token.stop_requested()) {
+			throw InterruptException("Base file RG discovery cancelled");
+		}
+		metadata = std::make_shared<BaseFileMetadata>(fs, manager, std::move(root), std::move(reference), options);
+		metrics.metadata_bytes = metadata->metadata_bytes;
+		if (stop_token.stop_requested()) {
+			throw InterruptException("Base file RG discovery cancelled");
+		}
+	}
+	~State() {
+		Close();
+	}
+	void Close() {
+		metadata.reset();
+		owner.reset();
+		done = true;
+	}
+	std::shared_ptr<const void> owner;
+	std::shared_ptr<const BaseFileMetadata> metadata;
+	std::stop_token stop_token;
+	BaseReadMetrics metrics;
+	std::exception_ptr failure;
+	idx_t next = 0;
+	bool done = false;
+};
+BaseFileRowGroupCursor::BaseFileRowGroupCursor(FileSystem &fs, BufferManager &manager, string root,
+                                               BaseFileRef reference, BaseFileOptions options, std::stop_token stop,
+                                               std::shared_ptr<const void> owner)
+    : state(make_uniq<State>(fs, manager, std::move(root), std::move(reference), options, stop, std::move(owner))) {
+}
+BaseFileRowGroupCursor::~BaseFileRowGroupCursor() = default;
+std::optional<RowGroupId> BaseFileRowGroupCursor::Next() {
+	auto &s = *state;
+	if (s.failure) {
+		std::rethrow_exception(s.failure);
+	}
+	if (s.done) {
+		return std::nullopt;
+	}
+	try {
+		if (s.stop_token.stop_requested()) {
+			throw InterruptException("Base file RG discovery cancelled");
+		}
+		if (s.next == s.metadata->entries.size()) {
+			s.Close();
+			return std::nullopt;
+		}
+		const auto group = s.metadata->entries[s.next].row_group;
+		do {
+			++s.next;
+		} while (s.next < s.metadata->entries.size() && s.metadata->entries[s.next].row_group == group);
+		if (s.next == s.metadata->entries.size()) {
+			s.Close();
+		}
+		return group;
+	} catch (...) {
+		s.failure = std::current_exception();
+		s.Close();
+		throw;
+	}
+}
+const BaseReadMetrics &BaseFileRowGroupCursor::Metrics() const {
+	return state->metrics;
+}
+
 namespace {
 std::shared_ptr<const BaseFileMetadata> CheckMetadata(std::shared_ptr<const BaseFileMetadata> metadata) {
 	Require(bool(metadata), "Base reader requires authenticated file metadata");

@@ -63,8 +63,11 @@ inline RetiredBase DecodeRetiredBase(std::string_view bytes) {
 	return {reference, tablet, scope, version};
 }
 
+inline string BaseReferencePrefix(CatalogId catalog) {
+	return Key(KeyDomain::CATALOG, catalog) + 'F';
+}
 inline string BaseReferenceKey(CatalogId catalog, ObjectId object) {
-	return Key(KeyDomain::CATALOG, catalog) + 'F' + Number(object);
+	return BaseReferencePrefix(catalog) + Number(object);
 }
 
 struct BaseReferences {

@@ -6,6 +6,10 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T6文件/物理RG有界候选发现通过：OpenBaseFileScan复用原F/YHBU2、governed Native iterator/snapshot和64KiB控制租约，object_id续扫，不加载表/RG全目录；OpenBaseFileRowGroups复用认证BaseFileMetadata和原Base IO，点查表存在性及原72字节head，不解码整表schema，只读header/footer/root，不读列目录/页载荷。文件RG是物理候选，可已退役；F可含0引用或待DROP转换，不证明健康/当前映射/可发布/可回收，后续仍须原manifest、维护发布及GC校验。EOF/取消/错误归还，失败粘住，私有overlay拒绝；游标独立保留域、原快照阻止文件回收，EOF后原GC可删除。32文件与单文件根目录均在1KiB snapshot元数据额度下通过，源表整schema解码导致的真实小额度RED已修为点查；损坏F/错key、root checksum、载荷损坏候选不认证、缺文件及工作区拒绝均覆盖。实际公共头host/扩展/program目标闭包构建成功，冻结前后源码/产物一致，相邻85项通过、0跳过、14秒，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。格式仍catalog22，原预算及既有生产写路径不改；不重复全存储316。自动层级/年龄/碎片选择执行、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9继续，P0/P1未完成。
+
+- T6文件/RG候选发现启动：流式读取原F键的YHBU2事实，逻辑object_id续扫，原Native governed iterator/snapshot与64KiB控制租约，不加载表/RG全目录；文件RG候选从原BaseFileMetadata认证header/footer/root目录有界读取，复用原Base IO限流/元数据预算，不读取列目录或页载荷。物理RG可能已退役，调用方仍须同快照/current manifest验证；候选不证明健康/可发布/可回收。复用原快照owner保留源文件生命周期，EOF/取消/错误归还并粘住失败，私有视图拒绝。先API缺失RED，再32文件在1KiB snapshot元数据限额下恒定状态续扫、共享文件局部搬迁后的物理候选、取消/损坏/旧视图/关闭控制及相邻验证；无持久格式/既有生产写路径改变，不重复316全存储，公共头真实依赖闭包仍构建。不等待大文件预算答复、不放大原限额；自动调度/物理碎片与T5/T7等保持活跃。
+
 - 2026-12-11 T6文件层级/首次发布时间持久事实通过：原F记录扩为YHBU2，PreparedBaseFile owner携带生成层级，普通/攒批落地L0、原列折叠/行重写/纯搬迁输出L1；首次F的commit_ms复用原PreparedWriteBatch送写盖章，与manifest/引用/收据同一WAL批。共享文件只盖一个时间，部分/全部退役、DROP转换不重置年龄或层级；GetBaseFileState消费同一已提交快照，私有/错namespace/身份或损坏拒绝，未知合法对象无值。Prepare后推进时钟、时钟0在送写前失败且同prepared可校正后重试、部分/全部退役、旧快照/重开、fold来源、两类真实WAL UNKNOWN恢复及codec边界均通过。内部catalog22拒绝旧21并保留，Base2/YHM1v5/pending/原72字节head及所有预算不变；删除临时L0/0缺省适配，不双读回填。实际公共头扩展/host/program目标依赖闭包构建成功，相邻92项通过、0跳过、19秒；冻结源码/产物前后一致，全存储316项通过、0跳过、88秒，见[证据](acceptance/storage_base_file_state_checkpoint.json)。F仅为治理候选，不代替当前table/manifest、旧快照/pin/恢复及安全回收证明，引用数不能推算碎片物理字节。自动层级/年龄/碎片选择、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9仍开放，整体P0/P1继续。
 
 - T6文件层级/年龄持久事实启动：原F记录仅refcount，无法重开恢复L0十分钟候选；扩展原F而不新建调度/配置权威，文件创建层级随原PreparedBaseFile owner传递，F首次引用的commit_ms沿原PreparedWriteBatch送写盖章，与引用/manifest同批。部分/全部退役保留原时间和层级，旧快照/重开一致；Native快照getter消费F，不从文件mtime、进程时钟或refcount猜碎片物理字节。内部catalog22/YHBU2拒绝旧21且保留；Base2/YHM1v5/pending原格式不变。先API缺失RED，再真实时间/层级发布及私有/旧视图/部分退役/重开、codec损坏与WAL反例。影响全部外置来源发布、DROP/GC和开库超过存储10%；先定向/相邻稳定，再冻结源码/产物执行一次全存储cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*，旧89/311不覆盖新F格式，不跑全CBO/性能/Linux/sanitizer，不机械重跑。自动L0/L1/碎片选择、碎片物理范围及大文件预算确认继续，不因本切片关闭T6或目标。
@@ -306,6 +310,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
 
 ### T5/T6：两种 compaction
+
+- [x] T6原F流式发现/逻辑续扫与认证文件物理RG发现，1KiB snapshot下有界、取消/损坏/域及GC生命周期和相邻85项通过，见[证据](acceptance/storage_base_file_discovery_checkpoint.json)。候选不替代当前manifest，自动选择/执行及物理范围计量仍开放。
 
 - [x] T6原F记录持久L0/L1与首次发布毫秒时间，同批盖章、保留年龄及旧快照/重开/WAL控制，全存储316项通过，见[证据](acceptance/storage_base_file_state_checkpoint.json)。流式文件/到RG发现、自动整理及物理碎片范围仍未完成。
 

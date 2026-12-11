@@ -545,6 +545,135 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 
 } // namespace
 
+struct BaseFileCursor::State {
+	State(const StorageSnapshot &view, const ReadRequestOptions &options, ObjectId after)
+	    : snapshot(view.state), stop_token(options.stop_token) {
+		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot->core->domain->read_workspace,
+		                                                        options.max_workspace_bytes, stop_token);
+		control = ReserveCursor(workspace, 65536);
+		bounds.lower = BaseReferencePrefix(snapshot->core->domain->catalog);
+		bounds.upper = bounds.lower;
+		++bounds.upper.back();
+		if (after) {
+			bounds.lower += Number(after + 1);
+		}
+		lower = bounds.lower;
+		upper = bounds.upper;
+		auto reads = snapshot->core->Reads();
+		reads.fill_cache = false;
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		iterator = snapshot->core->domain->NewIterator(reads);
+		iterator->SeekToFirst();
+		CheckRead(iterator->status());
+		if (!iterator->Valid()) {
+			Close();
+		}
+	}
+	void Close() {
+		iterator.reset();
+		snapshot.reset();
+		lower = {};
+		upper = {};
+		bounds = {};
+		control.reset();
+		workspace.reset();
+		done = true;
+	}
+	std::shared_ptr<migration::WorkspaceLimit> workspace;
+	CursorCharge control;
+	shared_ptr<StorageSnapshot::State> snapshot;
+	KeyRange bounds;
+	rocksdb::Slice lower, upper;
+	std::unique_ptr<rocksdb::Iterator> iterator;
+	std::stop_token stop_token;
+	std::exception_ptr failure;
+	bool done = false;
+};
+BaseFileCursor::BaseFileCursor(unique_ptr<State> state) : state(std::move(state)) {
+}
+BaseFileCursor::~BaseFileCursor() = default;
+std::optional<BaseFileState> BaseFileCursor::Next() {
+	auto &s = *state;
+	if (s.failure) {
+		std::rethrow_exception(s.failure);
+	}
+	if (s.done) {
+		return std::nullopt;
+	}
+	try {
+		if (s.stop_token.stop_requested()) {
+			throw InterruptException("Base file discovery cancelled");
+		}
+		const auto key = s.iterator->key().ToStringView();
+		const auto prefix = BaseReferencePrefix(s.snapshot->core->domain->catalog);
+		Require(key.size() == prefix.size() + 8 && key.substr(0, prefix.size()) == prefix,
+		        "Invalid Base file discovery key");
+		const auto object = ReadNumber(key.substr(prefix.size()));
+		Require(object > 0 && object != UINT64_MAX, "Invalid Base file discovery object");
+		const auto bytes = s.iterator->value().ToStringView();
+		Require(bytes.size() <= 65536 / 4, "Base file discovery value exceeds workspace");
+		const auto value = DecodeBaseReferences(bytes);
+		Require(value.reference.catalog_id == s.snapshot->core->domain->catalog && value.reference.object_id == object,
+		        "Base file discovery identity mismatch");
+		BaseFileState result {value.reference, value.tablet, value.count, value.level, value.commit_ms};
+		s.iterator->Next();
+		CheckRead(s.iterator->status());
+		if (!s.iterator->Valid()) {
+			s.Close();
+		}
+		return result;
+	} catch (...) {
+		s.failure = std::current_exception();
+		s.Close();
+		throw;
+	}
+}
+unique_ptr<BaseFileCursor> StorageSnapshot::OpenBaseFileScan(const ReadRequestOptions &options, ObjectId after) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Base file discovery cancelled");
+	}
+	Require(!state->overlay && options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            after < UINT64_MAX,
+	        "Invalid Base file discovery request");
+	return unique_ptr<BaseFileCursor>(new BaseFileCursor(make_uniq<BaseFileCursor::State>(*this, options, after)));
+}
+unique_ptr<BaseFileRowGroupCursor> StorageSnapshot::OpenBaseFileRowGroups(const BaseFileRef &reference, TabletId tablet,
+                                                                          const ReadRequestOptions &options) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Base file RG discovery cancelled");
+	}
+	Require(!state->overlay && options.max_workspace_bytes > 65536 &&
+	            options.max_workspace_bytes <= uint64_t(INT64_MAX),
+	        "Invalid Base file RG discovery workspace");
+	const auto file = GetBaseFileState(reference, tablet);
+	Require(file && file->references > 0, "Base file discovery requires live reference state");
+	auto &core = *state->core;
+	{
+		rocksdb::PinnableSlice table;
+		const auto status =
+		    core.domain->db->Get(core.Reads(), core.domain->db->DefaultColumnFamily(),
+		                         Key(KeyDomain::TABLE_METADATA, core.domain->catalog, reference.table_id), &table);
+		Require(!status.IsNotFound(), "Base file discovery table was retired");
+		CheckRead(status);
+	}
+	core.Head(reference.table_id, tablet);
+	struct Owner {
+		shared_ptr<StorageSnapshot::State> snapshot;
+		CursorCharge charge;
+	};
+	auto workspace = std::make_shared<migration::WorkspaceLimit>(state->core->domain->read_workspace,
+	                                                             options.max_workspace_bytes, options.stop_token);
+	auto base = state->core->domain->BaseOptions(state->core->domain->options.base.max_page_bytes);
+	base.max_metadata_bytes = MinValue<idx_t>(base.max_metadata_bytes, options.max_workspace_bytes - 65536);
+	auto owner = std::make_shared<Owner>();
+	owner->snapshot = state;
+	owner->charge = ReserveCursor(workspace, 65536 + base.max_metadata_bytes);
+	return unique_ptr<BaseFileRowGroupCursor>(
+	    new BaseFileRowGroupCursor(state->core->domain->fs, state->core->domain->manager, state->core->domain->root,
+	                               reference, base, options.stop_token, std::move(owner)));
+}
+
 struct PendingBaseCursor::State {
 	State(const StorageSnapshot &view, const ReadRequestOptions &options,
 	      std::optional<PendingBaseCandidate> scope = std::nullopt,
