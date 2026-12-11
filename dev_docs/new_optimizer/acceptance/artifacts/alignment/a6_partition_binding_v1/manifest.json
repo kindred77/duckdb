@@ -36,6 +36,7 @@
   "green_prune/tests.log": "7e7afcf874056ec602cae6e854523a010de8b5f57c0e9d97ae2058f35a14a8bd",
   "green_prune/tests_result.json": "4af96f0571241d0a1830c266aa199d87e7a470fbabc76bb5c59b9832a44d2087",
   "green_prune/tests_temperatures.jsonl": "f1caf364fa69db1892aab43aa64da1b2bc6352705399881d69d961c3f3e32cff",
+  "integration.json": "06129d253d594f0f9a2fa3dad2af62db0959f507b4acfbb945670a56b5a0c8b8",
   "probe.cpp": "a7054914af37af6aecff12b76a0d922c849b3adbfb6bd6a9c417b4be835ddc9a",
   "probe_profile.cpp": "619883db0e71bedba124144519fcd6b10531f548d67079b9e3fb12889d50e59e",
   "profile.hpp": "dc28d68c904328295895b529f406854aa22d18679f360252f38a5b0b1919a1fe",

@@ -1,0 +1,56 @@
+{
+  "feature_commit": "38c69a208f37d1832a1590aee514469ce9cc76d9",
+  "remote_commit": "02823a933ad",
+  "merge_commit": "22486884398311da5d12dc0b0681495eda4004d6",
+  "source_count": 20535,
+  "source_delta": {
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": {
+      "before": "138e47487739532a6377d37e31a50d48cc0970fa58f066ce7f714f2989541445",
+      "after": "15fcfb172858bdd08b8767bb9a1148f211d1930f1c3b8354ef9289866fbbe449"
+    },
+    "extension/rocksdb/io/base_file.cpp": {
+      "before": "7210ad8e29f1410e990a179833c7541425e60a703a866b711b7ed78c6fa9c4f0",
+      "after": "5aa4371423cd62da37c583378e60d8cd860067e65464cd0b3729a53198ab2278"
+    },
+    "extension/rocksdb/storage/reclamation.hpp": {
+      "before": "41c71215cb760aeec52debc10bdab7a3b97e34d8ce608d86ea8ae17ab6e1ba97",
+      "after": "3a1edbc85807bfdbb14d58d601a84d6584696e02541df787826e3a58886fa944"
+    },
+    "extension/rocksdb/storage/storage_domain.cpp": {
+      "before": "e21e700f0f934af7a7486824e420f66e16c7005544277f5395b1c02a0754d784",
+      "after": "75d8e15bef3df5a117064f94d2c6c693c7fee1304a3411d4f7c92c7b794b9559"
+    },
+    "extension/rocksdb/storage/storage_domain_internal.hpp": {
+      "before": "f73e8a0f6623e1693f52ac799a92f0bd669692c3e5924bae106c33cd1d21367b",
+      "after": "e9516114f381efa190c33bfedb78eb1a367e125f673c13ea9ecd1ab3e87dec25"
+    },
+    "scripts/ci/run_rocksdb_process_recovery.py": {
+      "before": "b4abc9b85cf85b4acf066727c28b11e8f451ba6431dbbf0338f26be39e9fadb4",
+      "after": "5ab0a1b784d4181fb77c55d4f0d2e4a5828b51bd0d0d97c1fdc36f861343fa03"
+    },
+    "test/rocksdb/test_delta_transaction.cpp": {
+      "before": "c3dc1949d3100b09c8d8e9ff4b7c44ef7d7a7f00b75a907733da404f5c2dac9e",
+      "after": "abbb55f13d0c6d781338aaec54895a252476ff53538e932b280f16269c0cb898"
+    },
+    "test/rocksdb/test_wal_faults.cpp": {
+      "before": "2d0ac4514431e830ee6d0272847afee456063f20f6f0ec6338a2ae26508a5317",
+      "after": "0090fbc7352fb1b21b6298fe1fc91670eb8e4d89f8bcd8263a1e68b2b0d70a24"
+    }
+  },
+  "owned_sources_unchanged": true,
+  "runtime_byte_identities_unchanged": {
+    "build/reldebug/duckdb": "4427f8c539651f1c3afd926b1c5e69d5e58901bea4f1158361c5d06634b13ebd",
+    "build/reldebug/extension/test/test.duckdb_extension": "e5e326c7746115b69f8c8e29d6c1788c9655c73073eda31bee753f14d541aba8",
+    "build/reldebug/src/libduckdb.so": "8461f843cef39388b4e5cf31ed7880336d87cfb4f345c26fbd33c9b4b24d33a9",
+    "build/reldebug/test/extension/duckdb_tests.duckdb_extension": "1cc071521bc7578fe5c595e3cadd95c596bf4bd729316b2d2a10889c284b8d4c",
+    "build/reldebug/test/extension/explicit_extension_schema_alias.duckdb_extension": "f4e8c8c8e22d2a36ab4bf7dd231f86c67a61dab18d2b3e584b60d3614d7e5007",
+    "build/reldebug/test/extension/loadable_extension_demo.duckdb_extension": "413f6a4976e33e0c67efad4d4792a49728caf7afbc28fd95f42454f26ed2e658",
+    "build/reldebug/test/extension/loadable_extension_demo_double.duckdb_extension": "edefff1cbe192ed59b9fbfa57383f7ba2a44116f475c793f7e00e23345a97087",
+    "build/reldebug/test/unittest": "4c3bfd97c2b8ddada455e8b131e5e820740ae38376c9faf8163ec7afc00056b6",
+    "scripts/ci/run_tests.py": "899930b474b086df8ac75832538bcb8dd00d34fc873a63b408b6ae4e8473151b",
+    "scripts/ci/test_runner_wrapper.py": "70f915c004023e0969546617ba7003207e411c9c6c31ad5e94fca08c8de997e1"
+  },
+  "configured_build_graph": "No extension/rocksdb or test/rocksdb inputs; remote changes affect only disabled extension, its recovery script/tests and migration documentation. CBO build/runtime inputs unchanged; do not relabel feature validation as tests of disabled RocksDB.",
+  "original_work_preserved": true,
+  "additional_full_suite": "Not run: no configured active core or actual validation runner delta."
+}
