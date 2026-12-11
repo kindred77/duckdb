@@ -1,0 +1,15 @@
+{
+  "q16/compile/source_manifest.json": {
+    "same_bytes_as": "green_compile/source_manifest.json",
+    "sha256": "7a4c765df440129fb63f5034925bc31cdef957b8b6a490ae859bda20fee50bdd"
+  },
+  "red_compile2/source_manifest.json": {
+    "same_bytes_as": "red_compile/source_manifest.json",
+    "sha256": "4eff988eb068a88f7d2977e0cce2c5f848cff06d8308bef825c6cf7d04eafdc4"
+  },
+  "source_manifest.json": {
+    "same_bytes_as": "green_compile/source_manifest.json",
+    "sha256": "7a4c765df440129fb63f5034925bc31cdef957b8b6a490ae859bda20fee50bdd"
+  },
+  "note": "Duplicate source manifests share the exact archived bytes named above; originals were not edited."
+}

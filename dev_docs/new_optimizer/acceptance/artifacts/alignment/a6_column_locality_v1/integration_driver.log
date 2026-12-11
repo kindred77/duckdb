@@ -1,0 +1,34 @@
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "[cbo_cross_filter],[cbo_column_locality],[cbo_fragment_scan_reuse],[cbo_empty_rule_completion],[cbo_alias_interning],[cbo_scan_pushdown],[cbo_filter_region],[cbo_rule_work_limit],[cbo_conditional_admission],[cbo_conditional_admission_native]"], "before_cpu_c": 54.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 39.0}
+config: test_flags=--max-threads 2, patterns=['[cbo_cross_filter],[cbo_column_locality],[cbo_fragment_scan_reuse],[cbo_empty_rule_completion],[cbo_alias_interning],[cbo_scan_pushdown],[cbo_filter_region],[cbo_rule_work_limit],[cbo_conditional_admission],[cbo_conditional_admission_native]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+.................................................. [ 50%]
+.................................................. [100%]
+all tests passed in 8s
+ran tests: 23 passed, 0 skipped in 8s
+
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "[cbo_filter_search_progress]"], "before_cpu_c": 53.0, "thermal_abort": false, "returncode": 1, "after_cpu_c": 53.0}
+nt_cost);
+    [90m3706[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3707[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/1] (0%): Q16 product search completes within its original work budget and replays its fixed root
+[1/1] (100%): Q16 product search completes within its original work budget and replays its fixed root took 0.336s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"'
+
+Integration controls23pass and known Q16 gate verified; source/runtime bytes and original work stable

@@ -19,7 +19,7 @@ struct FilterRegionLeaf {
 	optional_idx filtered_files;
 };
 
-bool IsFilterRegionLegal(const MemoBinding &binding, NativeRuleContext &context) {
+bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool opaque_inputs) {
 	vector<pair<reference<const MemoBinding>, idx_t>> pending {{binding, 0}};
 	bool has_filter = false;
 	bool has_relation = false;
@@ -30,7 +30,13 @@ bool IsFilterRegionLegal(const MemoBinding &binding, NativeRuleContext &context)
 		}
 		auto entry = pending.back();
 		pending.pop_back();
-		if (!entry.first.get().expression.IsValid() || entry.second >= 48) {
+		if (entry.second >= 48) {
+			return false;
+		}
+		if (!entry.first.get().expression.IsValid()) {
+			if (opaque_inputs) {
+				continue;
+			}
 			return false;
 		}
 		auto &op = context.memo.GetOperatorSnapshot(entry.first.get().expression).GetOperator();
@@ -55,7 +61,7 @@ bool IsFilterRegionLegal(const MemoBinding &binding, NativeRuleContext &context)
 			pending.emplace_back(child, entry.second + 1);
 		}
 	}
-	return has_filter && has_relation;
+	return opaque_inputs || (has_filter && has_relation);
 }
 } // namespace
 
@@ -65,7 +71,9 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.option = OptimizerType::FILTER_PUSHDOWN;
 	rule.pattern = MemoPattern::CreateFilterRegionPattern();
-	rule.legal = IsFilterRegionLegal;
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return IsRegionLegal(binding, context, false);
+	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
 		                                                64, 64, true);
@@ -175,17 +183,25 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 
 	NativeRuleDefinition columns;
 	columns.name = "native_filter_output_columns";
-	columns.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	columns.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	columns.option = OptimizerType::COLUMN_LIFETIME;
-	columns.pattern = MemoPattern::CreateFilterRegionPattern();
-	columns.legal = IsFilterRegionLegal;
+	columns.pattern = MemoPattern::CreateColumnLifetimePattern();
+	columns.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
+		auto type = context.memo.GetOperatorSnapshot(expression).GetOperator().type;
+		return type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+	};
+	columns.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return IsRegionLegal(binding, context, true);
+	};
 	columns.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
 		                                                64, 64, true);
 		if (!fragment) {
 			return;
 		}
-		vector<pair<reference<LogicalFilter>, pair<vector<ProjectionIndex>, bool>>> filters;
+		vector<pair<reference<LogicalFilter>, bool>> filters;
+		vector<pair<reference<vector<ProjectionIndex>>, vector<ProjectionIndex>>> maps;
 		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
 		while (!pending.empty()) {
 			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -195,10 +211,14 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			pending.pop_back();
 			if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
 				auto &filter = op.Cast<LogicalFilter>();
-				filters.emplace_back(filter, make_pair(filter.projection_map, filter.project_none));
+				filters.emplace_back(filter, filter.project_none);
 			}
-			for (auto &child : op.children) {
-				pending.emplace_back(*child);
+			for (idx_t i = 0; i < op.children.size(); i++) {
+				auto projection = LogicalOperatorVisitor::GetProjectionMap(op, i);
+				if (projection) {
+					maps.emplace_back(*projection, *projection);
+				}
+				pending.emplace_back(*op.children[i]);
 			}
 		}
 		ColumnLifetimeAnalyzer analyzer(context.optimizer, *fragment->GetPlan(), true, true);
@@ -206,8 +226,10 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		context.budget.CheckInterrupt();
 		bool changed = false;
 		for (auto &filter : filters) {
-			changed = changed || filter.first.get().projection_map != filter.second.first ||
-			          filter.first.get().project_none != filter.second.second;
+			changed = changed || filter.first.get().project_none != filter.second;
+		}
+		for (auto &map : maps) {
+			changed = changed || map.first.get() != map.second;
 		}
 		if (!changed) {
 			return;

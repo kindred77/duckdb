@@ -1,0 +1,536 @@
+diff --git a/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp b/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+index 4d9fd07dbd1..79e10d2dd1d 100644
+--- a/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
++++ b/src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+@@ -18,6 +18,7 @@ public:
+ 	static MemoPattern CreateAggregateOutputPattern();
+ 	static MemoPattern CreateAggregateInputPattern();
+ 	static MemoPattern CreateFilterRegionPattern();
++	static MemoPattern CreateColumnLifetimePattern();
+ 	bool IsFullySpecified() const;
+ 	bool CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const;
+ 	static MemoPattern CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children = {});
+@@ -31,6 +32,7 @@ private:
+ 	bool aggregate_output_filters = false;
+ 	bool aggregate_input = false;
+ 	bool filter_region = false;
++	bool column_lifetime = false;
+ 	bool allow_scan = false;
+ 	LogicalOperatorType type = LogicalOperatorType::LOGICAL_INVALID;
+ 	vector<MemoPattern> children;
+diff --git a/src/optimizer/cbo/native_filter_rules.cpp b/src/optimizer/cbo/native_filter_rules.cpp
+index 82ee0301b05..da8b4b4cd20 100644
+--- a/src/optimizer/cbo/native_filter_rules.cpp
++++ b/src/optimizer/cbo/native_filter_rules.cpp
+@@ -19,7 +19,7 @@ struct FilterRegionLeaf {
+ 	optional_idx filtered_files;
+ };
+ 
+-bool IsFilterRegionLegal(const MemoBinding &binding, NativeRuleContext &context) {
++bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool opaque_inputs) {
+ 	vector<pair<reference<const MemoBinding>, idx_t>> pending {{binding, 0}};
+ 	bool has_filter = false;
+ 	bool has_relation = false;
+@@ -30,7 +30,13 @@ bool IsFilterRegionLegal(const MemoBinding &binding, NativeRuleContext &context)
+ 		}
+ 		auto entry = pending.back();
+ 		pending.pop_back();
+-		if (!entry.first.get().expression.IsValid() || entry.second >= 48) {
++		if (entry.second >= 48) {
++			return false;
++		}
++		if (!entry.first.get().expression.IsValid()) {
++			if (opaque_inputs) {
++				continue;
++			}
+ 			return false;
+ 		}
+ 		auto &op = context.memo.GetOperatorSnapshot(entry.first.get().expression).GetOperator();
+@@ -55,7 +61,7 @@ bool IsFilterRegionLegal(const MemoBinding &binding, NativeRuleContext &context)
+ 			pending.emplace_back(child, entry.second + 1);
+ 		}
+ 	}
+-	return has_filter && has_relation;
++	return opaque_inputs || (has_filter && has_relation);
+ }
+ } // namespace
+ 
+@@ -65,7 +71,9 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
+ 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+ 	rule.option = OptimizerType::FILTER_PUSHDOWN;
+ 	rule.pattern = MemoPattern::CreateFilterRegionPattern();
+-	rule.legal = IsFilterRegionLegal;
++	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
++		return IsRegionLegal(binding, context, false);
++	};
+ 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+ 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+ 		                                                64, 64, true);
+@@ -175,17 +183,25 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
+ 
+ 	NativeRuleDefinition columns;
+ 	columns.name = "native_filter_output_columns";
+-	columns.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
++	columns.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+ 	columns.option = OptimizerType::COLUMN_LIFETIME;
+-	columns.pattern = MemoPattern::CreateFilterRegionPattern();
+-	columns.legal = IsFilterRegionLegal;
++	columns.pattern = MemoPattern::CreateColumnLifetimePattern();
++	columns.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
++		auto type = context.memo.GetOperatorSnapshot(expression).GetOperator().type;
++		return type == LogicalOperatorType::LOGICAL_PROJECTION ||
++		       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
++	};
++	columns.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
++		return IsRegionLegal(binding, context, true);
++	};
+ 	columns.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+ 		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
+ 		                                                64, 64, true);
+ 		if (!fragment) {
+ 			return;
+ 		}
+-		vector<pair<reference<LogicalFilter>, pair<vector<ProjectionIndex>, bool>>> filters;
++		vector<pair<reference<LogicalFilter>, bool>> filters;
++		vector<pair<reference<vector<ProjectionIndex>>, vector<ProjectionIndex>>> maps;
+ 		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
+ 		while (!pending.empty()) {
+ 			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+@@ -195,10 +211,14 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
+ 			pending.pop_back();
+ 			if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+ 				auto &filter = op.Cast<LogicalFilter>();
+-				filters.emplace_back(filter, make_pair(filter.projection_map, filter.project_none));
++				filters.emplace_back(filter, filter.project_none);
+ 			}
+-			for (auto &child : op.children) {
+-				pending.emplace_back(*child);
++			for (idx_t i = 0; i < op.children.size(); i++) {
++				auto projection = LogicalOperatorVisitor::GetProjectionMap(op, i);
++				if (projection) {
++					maps.emplace_back(*projection, *projection);
++				}
++				pending.emplace_back(*op.children[i]);
+ 			}
+ 		}
+ 		ColumnLifetimeAnalyzer analyzer(context.optimizer, *fragment->GetPlan(), true, true);
+@@ -206,8 +226,10 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
+ 		context.budget.CheckInterrupt();
+ 		bool changed = false;
+ 		for (auto &filter : filters) {
+-			changed = changed || filter.first.get().projection_map != filter.second.first ||
+-			          filter.first.get().project_none != filter.second.second;
++			changed = changed || filter.first.get().project_none != filter.second;
++		}
++		for (auto &map : maps) {
++			changed = changed || map.first.get() != map.second;
+ 		}
+ 		if (!changed) {
+ 			return;
+diff --git a/src/optimizer/cbo/native_rule_adapter.cpp b/src/optimizer/cbo/native_rule_adapter.cpp
+index 1715776ec9f..b75637ef948 100644
+--- a/src/optimizer/cbo/native_rule_adapter.cpp
++++ b/src/optimizer/cbo/native_rule_adapter.cpp
+@@ -99,7 +99,8 @@ bool MemoPattern::IsFullySpecified() const {
+ 	while (!pending.empty()) {
+ 		auto &current = pending.back().get();
+ 		pending.pop_back();
+-		if (current.group_leaf || current.projection_order || current.projection_aggregate || current.aggregate_input) {
++		if (current.group_leaf || current.projection_order || current.projection_aggregate || current.aggregate_input ||
++		    current.column_lifetime) {
+ 			return false;
+ 		}
+ 		for (auto &child : current.children) {
+@@ -120,7 +121,7 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
+ 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
+ 		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
+ 	}
+-	if (filter_region) {
++	if (filter_region || column_lifetime) {
+ 		switch (operator_type) {
+ 		case LogicalOperatorType::LOGICAL_GET:
+ 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+@@ -177,6 +178,13 @@ MemoPattern MemoPattern::CreateFilterRegionPattern() {
+ 	return result;
+ }
+ 
++MemoPattern MemoPattern::CreateColumnLifetimePattern() {
++	MemoPattern result;
++	result.group_leaf = false;
++	result.column_lifetime = true;
++	return result;
++}
++
+ MemoPattern MemoPattern::CreateAggregateInputPattern() {
+ 	MemoPattern result;
+ 	result.group_leaf = false;
+@@ -264,13 +272,27 @@ struct NativeBindingCursor::State {
+ 			}
+ 			matched = expanded;
+ 		}
+-		if (pattern.filter_region) {
++		if (pattern.column_lifetime && frame.depth &&
++		    (type == LogicalOperatorType::LOGICAL_PROJECTION ||
++		     type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
++		     type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
++		     type == LogicalOperatorType::LOGICAL_INTERSECT)) {
++			if (frame.opaque_emitted) {
++				return false;
++			}
++			frame.opaque_emitted = true;
++			frame.expanded = MemoPattern::CreateGroupPattern();
++			frame.expression = GroupExpressionId();
++			return true;
++		}
++		if (pattern.filter_region || pattern.column_lifetime) {
+ 			vector<MemoPattern> child_patterns;
+ 			for (idx_t i = 0; i < children.size(); i++) {
+ 				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+ 					return false;
+ 				}
+-				child_patterns.push_back(MemoPattern::CreateFilterRegionPattern());
++				child_patterns.push_back(pattern.column_lifetime ? MemoPattern::CreateColumnLifetimePattern()
++				                                                 : MemoPattern::CreateFilterRegionPattern());
+ 			}
+ 			expanded = MemoPattern::CreateOperatorPattern(type, std::move(child_patterns));
+ 			matched = expanded;
+@@ -309,7 +331,7 @@ struct NativeBindingCursor::State {
+ 			return false;
+ 		}
+ 		if (pattern.join_region || pattern.filter_region || pattern.projection_order || pattern.projection_aggregate ||
+-		    pattern.aggregate_input) {
++		    pattern.aggregate_input || pattern.column_lifetime) {
+ 			frame.expanded = std::move(expanded);
+ 		}
+ 		frame.expression = expression;
+diff --git a/test/optimizer/cbo_native_rules.cpp b/test/optimizer/cbo_native_rules.cpp
+index 8f42b857a1f..d57bb771a06 100644
+--- a/test/optimizer/cbo_native_rules.cpp
++++ b/test/optimizer/cbo_native_rules.cpp
+@@ -4,9 +4,11 @@
+ #include "cbo_table_in_out_helpers.hpp"
+ #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+ #include "duckdb/planner/operator/logical_projection.hpp"
++#include "duckdb/planner/operator/logical_comparison_join.hpp"
+ #include "test_exception_matcher.hpp"
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
++#include "duckdb/planner/expression/bound_cast_expression.hpp"
+ #include "duckdb/optimizer/row_number_rewriter.hpp"
+ #include "duckdb/planner/operator/logical_get.hpp"
+ #include "duckdb/planner/operator/logical_window.hpp"
+@@ -5517,3 +5519,251 @@ TEST_CASE("Rewrite-capable fragments reuse unchanged scan boundaries without hid
+ 	}
+ 	con.Rollback();
+ }
++
++TEST_CASE("Column lifetime factors independent input alternatives and preserves their evaluation",
++          "[cbo][cbo_column_locality]") {
++	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3));
++	CAPTURE(mode);
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE local_columns(x INTEGER,y INTEGER); "
++	                          "INSERT INTO local_columns VALUES (1,2),(2,3),(NULL,4),(4,0),"
++	                          "(2147483647,1),(-2147483648,1); CREATE SEQUENCE local_evaluation"));
++	con.BeginTransaction();
++	Parser parser(*con.context);
++	const auto output = mode == 1 ? "42" : mode == 2 ? "count(*)" : "x";
++	const auto extra = mode == 3 ? ",nextval('local_evaluation') AS v" : "";
++	parser.ParseQuery(string("SELECT ") + output + " FROM (SELECT x,y" + extra +
++	                  " FROM local_columns WHERE y>0) q WHERE x>0");
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	if (mode == 2) {
++		while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
++			REQUIRE(planner.plan->children.size() == 1);
++			auto child = std::move(planner.plan->children[0]);
++			planner.plan = std::move(child);
++		}
++	}
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	auto filter = memo.GetRepresentativeExpressionId(memo.GetChildGroups(head)[0]);
++	REQUIRE(memo.GetOperatorSnapshot(filter).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
++	auto inner_group = memo.GetChildGroups(filter)[0];
++	auto inner = memo.GetRepresentativeExpressionId(inner_group);
++	REQUIRE(memo.GetOperatorSnapshot(inner).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
++	for (idx_t i = 1; i <= (mode == 3 ? 0 : 8); i++) {
++		auto node = memo.GetOperatorSnapshot(inner).CopyOperatorWithoutChildren();
++		auto value = node->expressions[0]->Copy();
++		for (idx_t j = 0; j < i; j++) {
++			value = BoundCastExpression::AddCastToType(*con.context, std::move(value), LogicalType::BIGINT);
++			value = BoundCastExpression::AddCastToType(*con.context, std::move(value), LogicalType::INTEGER);
++		}
++		node->expressions[0] = std::move(value);
++		node->children.push_back(memo.CopyRepresentativePlan(memo.GetChildGroups(inner)[0]));
++		node->ResolveOperatorTypes();
++		memo.InsertEquivalentExpression(inner_group, NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot,
++		                                memo.GetChildGroups(inner));
++	}
++	REQUIRE(memo.GetLogicalGroupExpressions(inner_group).size() == (mode == 3 ? 1 : 9));
++	Optimizer optimizer(*planner.binder, *con.context);
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleRegistry registry;
++	RegisterNativeFilterRules(registry);
++	NativeRuleSearch rules(optimizer, memo, budget, registry);
++	REQUIRE(rules.ApplyRule(head, RuleId(1)) == NativeRuleResult::COMPLETED);
++	idx_t generated = 0;
++	for (auto &trigger : rules.GetRuleTriggers()) {
++		generated += trigger.legal;
++	}
++	CHECK(generated == 1);
++	REQUIRE(rules.GetCandidateRecords().size() == 1);
++	auto selected = rules.GetCandidateRecords()[0].insertion.expression;
++	auto mapped_filter = memo.GetRepresentativeExpressionId(memo.GetChildGroups(selected)[0]);
++	const auto &mapped = memo.GetOperatorSnapshot(mapped_filter).GetOperator().Cast<LogicalFilter>();
++	CHECK(mapped.project_none == (mode == 1 || mode == 2));
++	if (!mapped.project_none) {
++		REQUIRE(mapped.projection_map.size() == 1);
++		CHECK(mapped.projection_map[0].GetIndex() == 0);
++	}
++	CHECK(memo.ResolveGroup(memo.GetChildGroups(mapped_filter)[0]) == memo.ResolveGroup(inner_group));
++	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
++	for (idx_t repeat = 0; repeat < 2; repeat++) {
++		auto plan = memo.ExtractLogicalPlan(selected, *planner.binder, budget);
++		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
++		REQUIRE_NO_FAIL(*actual);
++		if (mode == 2) {
++			REQUIRE(CHECK_COLUMN(actual, 0, {3}));
++		} else if (mode == 1) {
++			REQUIRE(CHECK_COLUMN(actual, 0, {42, 42, 42}));
++		} else {
++			REQUIRE(CHECK_COLUMN(actual, 0, {1, 2, 2147483647}));
++		}
++	}
++	if (mode == 3) {
++		auto calls = con.Query("SELECT nextval('local_evaluation')");
++		REQUIRE_NO_FAIL(*calls);
++		REQUIRE(CHECK_COLUMN(calls, 0, {11}));
++	}
++	con.Rollback();
++}
++
++TEST_CASE("Local column analysis retains parent join maps above independently trimmed inputs",
++          "[cbo][cbo_column_locality]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("CREATE TABLE local_join_columns(x INTEGER,y INTEGER,z INTEGER); "
++	                          "INSERT INTO local_join_columns VALUES (1,5,1),(1,6,1),(2,7,0),(NULL,8,1)"));
++	con.BeginTransaction();
++	Parser parser(*con.context);
++	parser.ParseQuery("SELECT l.x FROM (SELECT x,y FROM local_join_columns WHERE z>0) l "
++	                  "JOIN (SELECT x,y FROM local_join_columns WHERE z>0) r ON l.x=r.x");
++	Planner planner(*con.context);
++	planner.CreatePlan(std::move(parser.statements[0]));
++	Optimizer optimizer(*planner.binder, *con.context);
++	Memo memo;
++	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++	auto head = memo.GetRepresentativeExpressionId(root);
++	SearchBudget budget(*con.context, 100000);
++	NativeRuleRegistry registry;
++	RegisterNativeFilterRules(registry);
++	NativeRuleSearch rules(optimizer, memo, budget, registry);
++	REQUIRE(rules.ApplyRule(head, RuleId(1)) == NativeRuleResult::COMPLETED);
++	REQUIRE(rules.GetCandidateRecords().size() == 1);
++	auto selected = rules.GetCandidateRecords()[0].insertion.expression;
++	auto join = memo.GetRepresentativeExpressionId(memo.GetChildGroups(selected)[0]);
++	const auto &mapped = memo.GetOperatorSnapshot(join).GetOperator().Cast<LogicalComparisonJoin>();
++	REQUIRE(mapped.left_projection_map.size() == 1);
++	CHECK(mapped.left_projection_map[0].GetIndex() == 0);
++	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
++	bool trimmed_input = false;
++	for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
++		auto id = GroupExpressionId(i);
++		if (!memo.IsLogicalExpression(id)) {
++			continue;
++		}
++		const auto &op = memo.GetOperatorSnapshot(id).GetOperator();
++		if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
++			trimmed_input = trimmed_input || op.Cast<LogicalFilter>().projection_map.size() == 2;
++		}
++	}
++	CHECK(trimmed_input);
++	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
++	for (idx_t repeat = 0; repeat < 2; repeat++) {
++		auto plan = memo.ExtractLogicalPlan(selected, *planner.binder, budget);
++		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
++		REQUIRE_NO_FAIL(*actual);
++		REQUIRE(CHECK_COLUMN(actual, 0, {1, 1, 1, 1}));
++	}
++	con.Rollback();
++}
++
++TEST_CASE("Local column trimming preserves a volatile input below a comma filter in a fixed graph",
++          "[cbo][cbo_column_locality]") {
++	DuckDB db(nullptr);
++	Connection con(db);
++	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE local_barrier_a(k INTEGER); "
++	                          "INSERT INTO local_barrier_a VALUES (1),(2),(NULL); "
++	                          "CREATE TABLE local_barrier_b(k INTEGER); "
++	                          "INSERT INTO local_barrier_b VALUES (1),(1),(2),(NULL); "
++	                          "CREATE SEQUENCE local_barrier_seq"));
++	con.BeginTransaction();
++	PreparedStatementData data(StatementType::SELECT_STATEMENT);
++	{
++		Parser parser(*con.context);
++		parser.ParseQuery("SELECT a.v,b.k FROM (SELECT k,nextval('local_barrier_seq') v FROM local_barrier_a) a,"
++		                  "local_barrier_b b WHERE a.k=b.k");
++		Planner planner(*con.context);
++		planner.CreatePlan(std::move(parser.statements[0]));
++		Optimizer optimizer(*planner.binder, *con.context);
++		Memo memo;
++		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
++		SearchBudget budget(*con.context, 100000);
++		NativeRuleRegistry registry;
++		RegisterNativeFilterRules(registry);
++		NativeRuleSearch rules(optimizer, memo, budget, registry);
++		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
++		REQUIRE(rules.GetCandidateRecords().size() == 1);
++		const auto &candidate = rules.GetCandidateRecords()[0];
++		REQUIRE(candidate.rule == RuleId(1));
++		REQUIRE(memo.ResolveGroup(candidate.target) == memo.ResolveGroup(root));
++		NativeStatisticsProvider statistics(*con.context, memo, budget);
++		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
++		SearchEngine engine(memo, statistics, budget, provider, false);
++		RequiredProperties required;
++		required.columns = provider.GetOutputColumns(root, budget);
++		auto result = engine.Optimize(root, required);
++		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
++		REQUIRE(result.best);
++		bool found = false;
++		for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
++			if (cost->expression != candidate.insertion.expression || !cost->IsExecutable()) {
++				continue;
++			}
++			auto fixed = NativePlanSelection::Extract(memo, root, *cost, provider, budget, *planner.binder);
++			data.types = fixed.logical->types;
++			data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed.logical), fixed.recipes);
++			found = true;
++			break;
++		}
++		REQUIRE(found);
++	}
++	REQUIRE(data.types == vector<LogicalType> {LogicalType::BIGINT, LogicalType::INTEGER});
++	idx_t cross_products = 0;
++	vector<reference<const PhysicalOperator>> pending {data.physical_plan->Root()};
++	while (!pending.empty()) {
++		const auto &op = pending.back().get();
++		pending.pop_back();
++		cross_products += op.type == PhysicalOperatorType::CROSS_PRODUCT;
++		REQUIRE(op.type != PhysicalOperatorType::HASH_JOIN);
++		REQUIRE(op.type != PhysicalOperatorType::NESTED_LOOP_JOIN);
++		for (auto child : op.GetChildren()) {
++			pending.emplace_back(child.get());
++		}
++	}
++	REQUIRE(cross_products == 1);
++	auto untouched = con.Query("SELECT nextval('local_barrier_seq')");
++	REQUIRE_NO_FAIL(*untouched);
++	REQUIRE(CHECK_COLUMN(untouched, 0, {1}));
++	optional_ptr<const PhysicalOperator> root = data.physical_plan->Root();
++	AggregateCandidateCollector collector(data);
++	AggregateCandidateExecutor executor(*con.context);
++	for (idx_t repeat = 0; repeat < 2; repeat++) {
++		REQUIRE(&data.physical_plan->Root() == root.get());
++		executor.Initialize(collector);
++		auto start = std::chrono::steady_clock::now();
++		for (;;) {
++			auto state = executor.ExecuteTask();
++			if (IsTerminal(state)) {
++				REQUIRE(state == QueryResultState::FINISHED);
++				break;
++			}
++			REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
++			if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
++				executor.WaitForTask();
++			}
++		}
++		executor.CancelTasks();
++		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
++		REQUIRE(rows.size() == 3);
++		idx_t ones = 0;
++		for (const auto &row : rows) {
++			REQUIRE(row.size() == 2);
++			REQUIRE(row[0].type() == LogicalType::BIGINT);
++			REQUIRE(row[1].type() == LogicalType::INTEGER);
++			if (row[1] == Value::INTEGER(1)) {
++				ones++;
++				REQUIRE(row[0] == Value::BIGINT(repeat ? 5 : 2));
++			} else {
++				REQUIRE(row[1] == Value::INTEGER(2));
++				REQUIRE(row[0] == Value::BIGINT(repeat ? 6 : 3));
++			}
++		}
++		REQUIRE(ones == 2);
++		executor.Reset();
++	}
++	auto calls = con.Query("SELECT nextval('local_barrier_seq')");
++	REQUIRE_NO_FAIL(*calls);
++	REQUIRE(CHECK_COLUMN(calls, 0, {8}));
++	con.Rollback();
++}
+diff --git a/test/optimizer/cbo_optimizer.cpp b/test/optimizer/cbo_optimizer.cpp
+index eb5fb7c1df3..583f01f808b 100644
+--- a/test/optimizer/cbo_optimizer.cpp
++++ b/test/optimizer/cbo_optimizer.cpp
+@@ -2811,6 +2811,7 @@ TEST_CASE("CBO comma-filter regions retain effect barriers and arbitrary predica
+ 	REQUIRE_NO_FAIL(con.Query(
+ 	    "CREATE TABLE cf_guard_a(k INTEGER); INSERT INTO cf_guard_a VALUES (1),(2),(NULL); CREATE TABLE cf_guard_b(k "
+ 	    "INTEGER); INSERT INTO cf_guard_b VALUES (1),(1),(2),(NULL); CREATE SEQUENCE cf_guard_seq"));
++	idx_t query_index = 0;
+ 	for (const auto &sql :
+ 	     {"SELECT a.v,b.k FROM (SELECT k,nextval('cf_guard_seq') v FROM cf_guard_a) a,cf_guard_b b WHERE a.k=b.k",
+ 	      "SELECT a.k,b.k FROM cf_guard_a a,cf_guard_b b WHERE false"}) {
+@@ -2819,7 +2820,7 @@ TEST_CASE("CBO comma-filter regions retain effect barriers and arbitrary predica
+ 		shared_ptr<Binder> binder;
+ 		auto logical = BindOptimizerQuery(con, sql, binder);
+ 		Memo memo;
+-		memo.InsertLogicalPlan(std::move(logical));
++		auto root = memo.InsertLogicalPlan(std::move(logical));
+ 		auto count = memo.GetExpressionCount();
+ 		Optimizer optimizer(*binder, *con.context);
+ 		NativeRuleRegistry registry;
+@@ -2827,8 +2828,39 @@ TEST_CASE("CBO comma-filter regions retain effect barriers and arbitrary predica
+ 		SearchBudget budget(*con.context, 100000);
+ 		NativeRuleSearch search(optimizer, memo, budget, registry);
+ 		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+-		REQUIRE(search.GetCandidateRecords().empty());
+-		REQUIRE(memo.GetExpressionCount() == count);
++		if (query_index++ == 0) {
++			REQUIRE(search.GetCandidateRecords().size() == 1);
++			const auto &candidate = search.GetCandidateRecords()[0];
++			REQUIRE(candidate.rule == RuleId(1));
++			REQUIRE(memo.ResolveGroup(candidate.target) == memo.ResolveGroup(root));
++			auto selected = memo.ExtractLogicalPlan(candidate.insertion.expression, *binder, budget);
++			idx_t crosses = 0;
++			idx_t filters = 0;
++			idx_t scans = 0;
++			idx_t volatile_expressions = 0;
++			vector<reference<LogicalOperator>> pending {*selected};
++			while (!pending.empty()) {
++				auto &op = pending.back().get();
++				pending.pop_back();
++				crosses += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
++				filters += op.type == LogicalOperatorType::LOGICAL_FILTER;
++				scans += op.type == LogicalOperatorType::LOGICAL_GET;
++				REQUIRE(op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
++				for (auto &expression : op.expressions) {
++					volatile_expressions += expression->IsVolatile();
++				}
++				for (auto &child : op.children) {
++					pending.emplace_back(*child);
++				}
++			}
++			REQUIRE(crosses == 1);
++			REQUIRE(filters == 1);
++			REQUIRE(scans == 2);
++			REQUIRE(volatile_expressions == 1);
++		} else {
++			REQUIRE(search.GetCandidateRecords().empty());
++			REQUIRE(memo.GetExpressionCount() == count);
++		}
+ 		con.Rollback();
+ 	}
+ 	auto sequence = con.Query("SELECT nextval('cf_guard_seq')");

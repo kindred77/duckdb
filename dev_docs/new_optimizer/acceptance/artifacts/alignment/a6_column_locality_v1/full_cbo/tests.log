@@ -1,0 +1,107 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+..................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO comma-filter regions retain effect barriers and arbitrary predicate fallback
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:2830
+    [90m2827[0m      SearchBudget budget(*con.context, 100000);
+    [90m2828[0m      NativeRuleSearch search(optimizer, memo, budget, registry);
+    [90m2829[0m      REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+  [31m>[0m [90m2830[0m      REQUIRE(search.GetCandidateRecords().empty());
+    [90m2831[0m      REQUIRE(memo.GetExpressionCount() == count);
+    [90m2832[0m      con.Rollback();
+    [90m2833[0m  }
+false
+SELECT a.v,b.k FROM (SELECT k,nextval('cf_guard_seq') v FROM cf_guard_a) a,cf_guard_b b WHERE a.k=b.k
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 1):
+
+[0/10] (0%): CBO common aggregate native work limits are atomic and recover without resetting query work
+[1/10] (10%): CBO common aggregate native work limits are atomic and recover without resetting query work took 0.283s
+[2/10] (20%): CBO common aggregate states retain the exact volatile input boundary evaluation count took 0.153s
+[3/10] (30%): CBO compression and TopKey retain certified evaluation occurrences took 0.563s
+[4/10] (40%): CBO complete statistics snapshots isolate every native metadata role took 0.047s
+[5/10] (50%): CBO compares TopN with its executable sort limit incumbent took 0.031s
+[6/10] (60%): CBO competes native perfect hash aggregation against hash aggregation took 0.043s
+[7/10] (70%): CBO compressed alternatives restore order aggregate join and collated outputs took 0.056s
+[8/10] (80%): CBO compression exploration obeys quota and native disabled options took 0.057s
+[9/10] (90%): CBO compressed range branches preserve estimates and fixed execution took 0.052s
+[10/10] (100%): CBO comma-filter regions retain effect barriers and arbitrary predicate fallback took 0.103s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO comma-filter regions retain effect barriers and arbitrary predicate fallback","cpp:duckdb_tests:CBO common aggregate native work limits are atomic and recover without resetting query work","cpp:duckdb_tests:CBO common aggregate states retain the exact volatile input boundary evaluation count","cpp:duckdb_tests:CBO compares TopN with its executable sort limit incumbent","cpp:duckdb_tests:CBO competes native perfect hash aggregation against hash aggregation","cpp:duckdb_tests:CBO complete statistics snapshots isolate every native metadata role","cpp:duckdb_tests:CBO compressed alternatives restore order aggregate join and collated outputs","cpp:duckdb_tests:CBO compressed range branches preserve estimates and fixed execution","cpp:duckdb_tests:CBO compression and TopKey retain certified evaluation occurrences","cpp:duckdb_tests:CBO compression exploration obeys quota and native disabled options"'[0m
+
+................................ [ 50%]
+............................................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3671
+    [90m3668[0m  options.enable_pruning = pruning;
+    [90m3669[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3670[0m  auto physical = optimizer.Optimize(std::move(plan));
+  [31m>[0m [90m3671[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3672[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3673[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3674[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+2 == 0
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3672
+    [90m3669[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3670[0m  auto physical = optimizer.Optimize(std::move(plan));
+    [90m3671[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m3672[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3673[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3674[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3675[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3671
+    [90m3668[0m  options.enable_pruning = pruning;
+    [90m3669[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3670[0m  auto physical = optimizer.Optimize(std::move(plan));
+  [31m>[0m [90m3671[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+    [90m3672[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3673[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3674[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+2 == 0
+pruning := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:3672
+    [90m3669[0m  CostBasedOptimizer optimizer(*binder, *con.context, options);
+    [90m3670[0m  auto physical = optimizer.Optimize(std::move(plan));
+    [90m3671[0m  CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m3672[0m  CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+    [90m3673[0m  CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+    [90m3674[0m  auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+    [90m3675[0m  owner.physical_plan = std::move(physical);
+300000 (0x493e0) < 300000 (0x493e0)
+pruning := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/10] (0%): Shared native sampling executes empty sources without optimizing the sample away
+[1/10] (10%): Shared native sampling executes empty sources without optimizing the sample away took 0.033s
+[2/10] (20%): Projection pullup preserves implicit root output permutations took 0.044s
+[3/10] (30%): Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes took 0.238s
+[4/10] (40%): Source capabilities separate cached search contexts at zero and normal budget took 0.044s
+[5/10] (50%): Partitioned aggregate eligibility follows prepared native function metadata took 0.176s
+[6/10] (60%): Selected native source metadata matches physical source order and batch support took 5.223s
+[7/10] (70%): SYSTEM row sampling can stream the same batch capable input under a small memory budget took 0.501s
+[8/10] (80%): Q16 product search completes within its original work budget and replays its fixed root took 0.703s
+[9/10] (90%): Shared top key descriptions bound expansion and retain interrupt checkpoints took 0.136s
+[10/10] (100%): TopKey costs consume complete selected statistics without changing source capacity took 0.128s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Partitioned aggregate eligibility follows prepared native function metadata","cpp:duckdb_tests:Projection pullup preserves implicit root output permutations","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root","cpp:duckdb_tests:Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes","cpp:duckdb_tests:SYSTEM row sampling can stream the same batch capable input under a small memory budget","cpp:duckdb_tests:Selected native source metadata matches physical source order and batch support","cpp:duckdb_tests:Shared native sampling executes empty sources without optimizing the sample away","cpp:duckdb_tests:Shared top key descriptions bound expansion and retain interrupt checkpoints","cpp:duckdb_tests:Source capabilities separate cached search contexts at zero and normal budget","cpp:duckdb_tests:TopKey costs consume complete selected statistics without changing source capacity"'[0m
+
+...... [100%]
+❌ ran tests: 706 passed, 2 failed, 0 skipped in 202s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO comma-filter regions retain effect barriers and arbitrary predicate fallback","cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root"'

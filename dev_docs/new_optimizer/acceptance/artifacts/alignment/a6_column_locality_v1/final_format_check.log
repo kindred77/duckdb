@@ -1,0 +1,7 @@
+Checking files listed in .superpowers/sdd/gporca_alignment_a5_a6_plan/column_locality_v1/format_files.txt
+test/optimizer/cbo_native_rules.cpp
+src/optimizer/cbo/native_filter_rules.cpp
+src/optimizer/cbo/native_rule_adapter.cpp
+src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+test/optimizer/cbo_optimizer.cpp
+Passed format-check

@@ -99,7 +99,8 @@ bool MemoPattern::IsFullySpecified() const {
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
 		pending.pop_back();
-		if (current.group_leaf || current.projection_order || current.projection_aggregate || current.aggregate_input) {
+		if (current.group_leaf || current.projection_order || current.projection_aggregate || current.aggregate_input ||
+		    current.column_lifetime) {
 			return false;
 		}
 		for (auto &child : current.children) {
@@ -120,7 +121,7 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
 		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
 	}
-	if (filter_region) {
+	if (filter_region || column_lifetime) {
 		switch (operator_type) {
 		case LogicalOperatorType::LOGICAL_GET:
 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
@@ -174,6 +175,13 @@ MemoPattern MemoPattern::CreateFilterRegionPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
 	result.filter_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateColumnLifetimePattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.column_lifetime = true;
 	return result;
 }
 
@@ -264,13 +272,27 @@ struct NativeBindingCursor::State {
 			}
 			matched = expanded;
 		}
-		if (pattern.filter_region) {
+		if (pattern.column_lifetime && frame.depth &&
+		    (type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		     type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		     type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
+		     type == LogicalOperatorType::LOGICAL_INTERSECT)) {
+			if (frame.opaque_emitted) {
+				return false;
+			}
+			frame.opaque_emitted = true;
+			frame.expanded = MemoPattern::CreateGroupPattern();
+			frame.expression = GroupExpressionId();
+			return true;
+		}
+		if (pattern.filter_region || pattern.column_lifetime) {
 			vector<MemoPattern> child_patterns;
 			for (idx_t i = 0; i < children.size(); i++) {
 				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
 					return false;
 				}
-				child_patterns.push_back(MemoPattern::CreateFilterRegionPattern());
+				child_patterns.push_back(pattern.column_lifetime ? MemoPattern::CreateColumnLifetimePattern()
+				                                                 : MemoPattern::CreateFilterRegionPattern());
 			}
 			expanded = MemoPattern::CreateOperatorPattern(type, std::move(child_patterns));
 			matched = expanded;
@@ -309,7 +331,7 @@ struct NativeBindingCursor::State {
 			return false;
 		}
 		if (pattern.join_region || pattern.filter_region || pattern.projection_order || pattern.projection_aggregate ||
-		    pattern.aggregate_input) {
+		    pattern.aggregate_input || pattern.column_lifetime) {
 			frame.expanded = std::move(expanded);
 		}
 		frame.expression = expression;

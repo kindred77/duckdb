@@ -1,0 +1,5 @@
+test/optimizer/cbo_native_rules.cpp
+src/optimizer/cbo/native_filter_rules.cpp
+src/optimizer/cbo/native_rule_adapter.cpp
+src/include/duckdb/optimizer/cbo/native_rule_adapter.hpp
+test/optimizer/cbo_optimizer.cpp

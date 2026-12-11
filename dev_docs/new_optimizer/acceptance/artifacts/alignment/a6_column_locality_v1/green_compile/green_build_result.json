@@ -1,0 +1,29 @@
+{
+  "command": [
+    "g++",
+    "-std=c++17",
+    "-O2",
+    "-g0",
+    "-MMD",
+    "-MF",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/column_locality_v1/probe.d",
+    "-Isrc/include",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/column_locality_v1/probe.cpp",
+    "-Lbuild/reldebug/src",
+    "-lduckdb",
+    "-Wl,-rpath,/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src",
+    "-o",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/column_locality_v1/probe"
+  ],
+  "before_cpu_c": 62.0,
+  "thermal_abort": false,
+  "returncode": 0,
+  "after_cpu_c": 44.0,
+  "sources_unchanged": true,
+  "library_unchanged": true,
+  "probe_source_unchanged": true,
+  "source_manifest_sha256": "7a4c765df440129fb63f5034925bc31cdef957b8b6a490ae859bda20fee50bdd",
+  "source_count": 20529,
+  "library_sha256": "60b5e21bbb7b6cd43ef731ff1bd740d71c1ec98dcc6cb1c986b9c361408463c6",
+  "probe_source_sha256": "25ffbabd5794dfc91341bafaac7f8347343e922f362faefb8eac85479b5f13ae"
+}
