@@ -1,0 +1,49 @@
+{
+  "feature_commit": "8217ea535c87f205c264a88fc490c181d55ff243",
+  "remote_commit": "0836ee863da0f9c65730691270dc113575e6a127",
+  "remote_paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_base_file_discovery_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_base_file_state_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_base_fragmentation_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_base_relocation_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_pending_pressure_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_rewrite_complete_rg_checkpoint.json",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/\u4e3b\u8ddf\u8e2a\u6587\u6863.md",
+    "extension/rocksdb/catalog/rocks_catalog.cpp",
+    "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/io/base_file.cpp",
+    "extension/rocksdb/storage/base_maintenance.cpp",
+    "extension/rocksdb/storage/manifest_retirement.hpp",
+    "extension/rocksdb/storage/native_resource_options.h",
+    "extension/rocksdb/storage/native_resources.cpp",
+    "extension/rocksdb/storage/native_resources.h",
+    "extension/rocksdb/storage/prepared_batch.hpp",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "extension/rocksdb/storage/storage_domain_internal.hpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_domain_metadata.cpp",
+    "test/rocksdb/test_native_resources.cpp",
+    "test/rocksdb/test_wal_faults.cpp"
+  ],
+  "source_intersection": [],
+  "owned_source_intersection": [],
+  "six_target_commands_sha256": "434db960e67a2982bed886c552305b94758761f5b9c613d665c23be777061b45",
+  "six_target_commands_contain_rocksdb": false,
+  "rocks_cache": [
+    "//Build the optional yihudb Rocks storage backend",
+    "BUILD_YIHUDB_ROCKS_STORAGE:BOOL=OFF"
+  ],
+  "scope": "Remote26paths confined to Rocks backend and its tests/docs; no CMake/shared/core/source1082/feature13 paths changed. Active six-target command graph has no Rocks sources or includes. Verify postmerge frozen identity; reuse CBO evidence, no unrelated Rocks build claim.",
+  "merge_commit": "44ba9d2c66994651084d29f6c79afd54ebd42c23",
+  "postmerge_identity_exact": true,
+  "postmerge_identity_counts": {
+    "source": 1082,
+    "runtime": 10,
+    "reference": 28
+  },
+  "original_work_paths_preserved": 43
+}
