@@ -1,0 +1,19 @@
+{
+  "feature_commit": "52310e838bf",
+  "remote_tip": "ee9cda51813",
+  "merge_commit": "611ad0e7ecae6278ea126bc52cbdf1dec6137c50",
+  "changed_source_sha256": {
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "3e0f0eaaca651ae016050fb9e645b09854a1a17f2fd3519161e4e0944db044d9",
+    "extension/rocksdb/storage/storage_data.cpp": "370db01a9cb1e11f30e8c35286784919185bc01ecd1a956d9232ca2c6aad6274",
+    "extension/rocksdb/storage/storage_domain.cpp": "f04fbddb446f08be2cb0de59218735aaa9db7692da25aa240a2223910cda21aa",
+    "extension/rocksdb/storage/storage_domain_internal.hpp": "8e52f0b43250428e5ccc8d2f77203b80794256dad239b9078724eb3be9f70692",
+    "test/rocksdb/test_delta_transaction.cpp": "8a69b8d1cfeab0836efea40ff446a8931f4aa4e234fd1b371697fbc9a0c0678d",
+    "test/rocksdb/test_wal_faults.cpp": "eccf8c0ddc47a57614ebbf57ab6daa9aeaab1ea27b3d123536ff65934db2d929"
+  },
+  "source_base_manifest": "source_manifest.json",
+  "owned_source_hashes_unchanged": true,
+  "runtime_tokens_unchanged": true,
+  "original_work_preserved": true,
+  "rocksdb_unconfigured": true,
+  "scope": "Only unconfigured Rocks sources/tests changed. No active CBO or configured build input changed. Full710pass/1known failure retains original validation identity; no postmerge rerun claimed."
+}
