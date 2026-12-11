@@ -1,0 +1,41 @@
+import os,json,subprocess,re,sys
+from pathlib import Path
+os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
+r=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan/column_locality_v1')
+assert json.loads((r/'integration_build/build_result.json').read_text())['returncode']==0
+sys.path.insert(0,'dev_docs/new_optimizer/acceptance')
+from source_identity import source_fingerprints,digest
+source=json.loads((r/'integration_source_manifest.json').read_text())
+paths=list(json.loads((r/'final_validation/runtime_manifest.json').read_text()))
+def tokens():
+ result={}
+ for name in paths:
+  s=Path(name).stat();result[name]=[s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns]
+ return result
+metadata=tokens();runtime={name:digest(name) for name in paths}
+assert tokens()==metadata
+(r/'integration_runtime_metadata.json').write_text(json.dumps(metadata,indent=2)+'\n')
+(r/'integration_runtime_manifest.json').write_text(json.dumps(runtime,indent=2)+'\n')
+def verify():
+ assert source_fingerprints(Path.cwd())==source
+ assert tokens()==metadata
+verify()
+pattern=json.loads((r/'final_validation/final_controls/tests_result.json').read_text())['command'][-1]
+control=subprocess.run(['python3',str(r/'guarded_tests.py'),str(r/'integration_controls'),pattern]).returncode
+verify();assert control==0
+folder=r/'integration_q16';folder.mkdir()
+q16=subprocess.run(['python3',str(r/'guarded_tests.py'),str(folder),'[cbo_filter_search_progress]']).returncode
+verify();assert q16==1
+raw=re.sub(r'\x1b\[[0-9;]*m','',(folder/'tests.log').read_text())
+assert re.findall(r'^error:\s+FAIL\s+(.+)$',raw,re.M)==['cpp:duckdb_tests:Q16 product search completes within its original work budget and replays its fixed root']
+assert '0 passed, 1 failed, 0 skipped' in raw
+assert 'Catch exit code 4' in raw
+failing=re.findall(r'^\s*>\s+\d+\s+(.+)$',raw,re.M)
+assert len(failing)==4 and all('optimizer.GetInfo().outcome == SearchOutcome::COMPLETED' in x or 'optimizer.GetInfo().optional_work < options.optional_work_limit' in x for x in failing),failing
+assert {name:digest(name) for name in paths}==runtime
+for p,h in json.loads(Path('.superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v1/original_work_before_publication.json').read_text()).items():assert digest(p)==h,p
+before=json.loads((r/'final_validation/source_manifest.json').read_text())
+record=json.loads((r/'integration_before.json').read_text())
+record.update({'source_base_manifest':'final_validation/source_manifest.json','source_sha256_delta':{p:source.get(p) for p in before.keys()|source.keys() if before.get(p)!=source.get(p)},'source_count':len(source),'runtime_count':len(runtime),'runtime_byte_hashes_stable':True,'original_work_preserved':True,'controls_returncode':control,'controls':'23pass/0skip','q16_returncode':q16,'q16':'Only four unchanged completion/budget CHECK failures, both pruning modes; fixed-root result and identity checks pass.','full_cbo':'Historical708pass/1fail remains premerge; no postmerge full suite claimed.'})
+(r/'integration_result.json').write_text(json.dumps(record,indent=2)+'\n')
+print('Integration controls23pass and known Q16 gate verified; source/runtime bytes and original work stable',flush=True)

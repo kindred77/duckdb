@@ -1,0 +1,32 @@
+{
+  "feature_commit": "304d66226e4",
+  "remote_tip": "37dee5e58bf",
+  "merge_commit": "3450a473d73674160f220a5c1ce0ff6fc23209cc",
+  "changed_source_inputs": [
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_statement.hpp",
+    "extension/rocksdb/transaction/rocks_transaction.cpp",
+    "extension/rocksdb/transaction/rocks_transaction_manager.cpp",
+    "src/optimizer/cbo/native_operator_view.cpp",
+    "test/rocksdb/test_catalog_scan.cpp",
+    "test/rocksdb/test_native_resources.cpp"
+  ],
+  "scope": "One live CBO scan-comparison term removed upstream, plus unconfigured Rocks sources/tests. Existing owned5source hashes and original user work unchanged. Coherent rebuild and targeted scan/layout/atomicity controls required; historical full708/1 is not a postmerge full run.",
+  "source_base_manifest": "final_validation/source_manifest.json",
+  "source_sha256_delta": {
+    "src/optimizer/cbo/native_operator_view.cpp": "f143b30c1141ca4becdb7def7d93e620099c3199b41ef702ec62a7ba421b575c",
+    "extension/rocksdb/transaction/rocks_transaction_manager.cpp": "d2ac0d7437155f02030fd2f0c428d15b5510b2897d5ce447a1d1b504e005215f",
+    "test/rocksdb/test_catalog_scan.cpp": "d55b0b7f1a1371dcd63271d841cfa108cabbb806bc006d5866d724f3cf7572da",
+    "extension/rocksdb/transaction/rocks_transaction.cpp": "421a4e892f09b42278ff1062f1442c9f5cabe1b55bd72f70fbc86c3c8c50f4c4",
+    "test/rocksdb/test_native_resources.cpp": "2fe9a940217aa1729a49a4f78b50b8260c3171378b3d3f6c4167fa0d7560ec7d",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_statement.hpp": "539846c33a50be62d7fb6992373accecf062f14aa78c17462a4f81ab294fc46c"
+  },
+  "source_count": 20529,
+  "runtime_count": 10,
+  "runtime_byte_hashes_stable": true,
+  "original_work_preserved": true,
+  "controls_returncode": 0,
+  "controls": "23pass/0skip",
+  "q16_returncode": 1,
+  "q16": "Only four unchanged completion/budget CHECK failures, both pruning modes; fixed-root result and identity checks pass.",
+  "full_cbo": "Historical708pass/1fail remains premerge; no postmerge full suite claimed."
+}

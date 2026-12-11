@@ -1,0 +1,14 @@
+{
+  "feature_commit": "304d66226e4",
+  "remote_tip": "37dee5e58bf",
+  "merge_commit": "3450a473d73674160f220a5c1ce0ff6fc23209cc",
+  "changed_source_inputs": [
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_statement.hpp",
+    "extension/rocksdb/transaction/rocks_transaction.cpp",
+    "extension/rocksdb/transaction/rocks_transaction_manager.cpp",
+    "src/optimizer/cbo/native_operator_view.cpp",
+    "test/rocksdb/test_catalog_scan.cpp",
+    "test/rocksdb/test_native_resources.cpp"
+  ],
+  "scope": "One live CBO scan-comparison term removed upstream, plus unconfigured Rocks sources/tests. Existing owned5source hashes and original user work unchanged. Coherent rebuild and targeted scan/layout/atomicity controls required; historical full708/1 is not a postmerge full run."
+}
