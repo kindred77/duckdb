@@ -1,0 +1,37 @@
+import datetime,hashlib,json,os,platform,subprocess
+from pathlib import Path
+os.sched_setaffinity(0,sorted(os.sched_getaffinity(0))[:2])
+r=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v1')
+assert all(x==0 for k,x in json.loads((r/'preflight2/complete.json').read_text()).items() if not k.startswith('negative'))
+assert json.loads((r/'compile3/green_build_result.json').read_text())['returncode']==0
+def digest(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+protocol=json.loads((r/'protocol_draft.json').read_text())
+protocol['status']='frozen_before_first_timing'
+protocol['frozen_utc']=datetime.datetime.now(datetime.timezone.utc).isoformat()
+protocol['fixed_executions_per_case']=130;protocol['timed_executions_per_case']=112
+protocol['affinity']=sorted(os.sched_getaffinity(0));protocol['platform']=platform.platform()
+protocol['lscpu']=subprocess.check_output(['lscpu'],text=True)
+inputs=[r/x for x in ['probe','probe.cpp','probe.d','guarded_probe.py','measure.py','preflight2/complete.json','compile3/green_build_result.json']]
+inputs += [Path('build/reldebug/src/libduckdb.so')]
+protocol['inputs_sha256']={str(p):digest(p) for p in inputs}
+protocol['preflight_observations']={}
+for family in ['avg','distinct']:
+ for size in ['tiny','primary','holdout']:
+  key=family+'_'+size;p=r/'preflight2'/key/'tests.log'
+  records=[json.loads(x) for x in p.read_text().splitlines() if x.startswith('{"kind":')]
+  protocol['preflight_observations'][key]=[x for x in records if x['kind'] in ['variant','complete','cte_mode']]
+  protocol['inputs_sha256'][str(p)]=digest(p)
+frozen=r/'frozen_protocol.json'
+assert not frozen.exists();frozen.write_text(json.dumps(protocol,indent=2)+'\n')
+out=r/'measure';out.mkdir()
+results={}
+for family in ['avg','distinct']:
+ for size in ['tiny','primary','holdout']:
+  for p,sha in protocol['inputs_sha256'].items():assert digest(p)==sha,p
+  key=family+'_'+size;folder=out/key;folder.mkdir()
+  print('MEASURE '+key,flush=True)
+  rc=subprocess.run(['python3',str(r/'guarded_probe.py'),str(folder),family,size,'measure','none']).returncode
+  results[key]=rc;(out/'results.json').write_text(json.dumps(results,indent=2)+'\n')
+  if rc:raise SystemExit(rc)
+for p,sha in protocol['inputs_sha256'].items():assert digest(p)==sha,p
+(out/'complete.json').write_text(json.dumps({'results':results,'protocol_sha256':digest(frozen),'identity_stable':True},indent=2)+'\n')

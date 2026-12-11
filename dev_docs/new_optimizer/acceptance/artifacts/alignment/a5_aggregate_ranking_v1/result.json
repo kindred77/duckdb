@@ -1,0 +1,34 @@
+{
+  "baseline": "6f3041ae7ef86de776b49be84557b743c2bd436a",
+  "scope": "Fixed-plan aggregate measurement evidence only; no production change or full acceptance claim",
+  "fixed_executions": 780,
+  "timed_samples": 672,
+  "cases": 6,
+  "all_rankings": "unresolved",
+  "production_changed": false,
+  "source_manifest_current_exact": true,
+  "source_count": 20527,
+  "library_current_exact": true,
+  "preexisting_file_hashes_preserved": 290,
+  "archive_verifier": "PASS; all raw hashes, ABBA sequences, counts, negative controls and 12 pair rankings checked",
+  "format": {
+    "official_driver": "Invoked with explicit --files-from; excludes dev_docs, no files formatted",
+    "direct_black": "PASS --check --skip-string-normalization --line-length 120 verify.py",
+    "direct_clang_format": "PASS --dry-run --Werror probe.cpp",
+    "frozen_drivers": "Original byte-exact historical scripts archived as .py.txt, not reformatted",
+    "typos": "unavailable; not checked"
+  },
+  "not_run": [
+    "full CBO",
+    "default/config SQL suites",
+    "resource acceptance",
+    "parallel acceptance"
+  ],
+  "open": [
+    "two original aggregate plan gates",
+    "full Task8 families/rules/entries",
+    "Task9",
+    "Task10",
+    "A5/A6 completion"
+  ]
+}

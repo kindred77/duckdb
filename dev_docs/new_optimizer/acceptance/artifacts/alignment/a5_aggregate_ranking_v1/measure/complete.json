@@ -1,0 +1,12 @@
+{
+  "results": {
+    "avg_tiny": 0,
+    "avg_primary": 0,
+    "avg_holdout": 0,
+    "distinct_tiny": 0,
+    "distinct_primary": 0,
+    "distinct_holdout": 0
+  },
+  "protocol_sha256": "71a828662fc40d2a9890be3162feba63c1c9baa5576f61e064298cc8ffc7ac46",
+  "identity_stable": true
+}

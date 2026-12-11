@@ -1,0 +1,16 @@
+{
+  "avg_tiny": 0,
+  "avg_primary": 0,
+  "avg_holdout": 0,
+  "distinct_tiny": 0,
+  "distinct_primary": 0,
+  "distinct_holdout": 0,
+  "negative_root": {
+    "expected_failure": true,
+    "returncode": 1
+  },
+  "negative_values": {
+    "expected_failure": true,
+    "returncode": 1
+  }
+}

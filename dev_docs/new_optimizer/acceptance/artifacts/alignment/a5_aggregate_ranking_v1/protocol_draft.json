@@ -1,0 +1,55 @@
+{
+  "status": "preflight_only_no_timing_evidence",
+  "baseline": "6f3041ae7ef86de776b49be84557b743c2bd436a",
+  "families": [
+    "avg",
+    "distinct"
+  ],
+  "sizes": {
+    "tiny": {
+      "avg_rows": 5,
+      "distinct_rows": 100
+    },
+    "primary": {
+      "rows": 262144,
+      "avg_groups": 32,
+      "distinct_x": 8192,
+      "distinct_y": 4096
+    },
+    "holdout": {
+      "rows": 1048576,
+      "avg_groups": 257,
+      "distinct_x": 32768,
+      "distinct_y": 16384
+    }
+  },
+  "variants": [
+    "lowest model-cost executable original root observed in aggregate-only unpruned2M search",
+    "lowest model-cost executable shared root observed in same search",
+    "actual full-registry/default300k product fixed physical plan"
+  ],
+  "timing": "steady_clock around PreparedStatement.Execute plus blocking Collection access, ensuring new deferred-result API is fully executed/materialized; full typed bag validation and fixed-root identity observer outside/at collector. No planning or profiling timing claim.",
+  "measurement": {
+    "cohorts": 2,
+    "warmups_per_variant_per_cohort": 2,
+    "abba_blocks": 7,
+    "pairs": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ]
+    ],
+    "idle_seconds_after_planning": 60,
+    "gate": "max(10% base median,2ms,3*max(MAD,cohort gap)); no selective retry/threshold change"
+  },
+  "limits": [
+    "No timing assertions in unit tests",
+    "Tiny cases primarily diagnose semantics/plans; below-noise timings unresolved",
+    "Conditional A/B graph scope is explicit, not exhaustive full-registry optimum",
+    "No performance claim until protocol/identity frozen and thermal guarded measurement completes"
+  ]
+}

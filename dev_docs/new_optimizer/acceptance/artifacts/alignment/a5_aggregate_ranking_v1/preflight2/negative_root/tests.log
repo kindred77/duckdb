@@ -1,0 +1,25 @@
+{"kind":"candidate","variant":0,"context":2,"cost":46.01953125}
+{"kind":"candidate","variant":0,"context":20,"cost":46.01953125}
+{"kind":"candidate","variant":0,"context":21,"cost":45.01953125}
+{"kind":"candidate","variant":1,"context":22,"cost":62.033203125}
+{"kind":"candidate","variant":1,"context":23,"cost":61.033203125}
+{"kind":"variant","index":0,"strategy":"original","cost":45.01953125}
+physical_plan_begin 0
+╭─ Perfect Hash Group By ───╮
+│ Groups: #0                │
+│ Aggregates: avg(#1),      │
+│             sum(#1)       │
+│ ~2 rows                   │
+╰─────────────┬─────────────╯
+╭─ Projection ┴─────────────╮
+│ Projections: g, x         │
+│ ~5 rows                   │
+╰─────────────┬─────────────╯
+╭─ Seq Scan ──┴─────────────╮
+│ Table: memory.main.inputs │
+│ Type: Sequential Scan     │
+│ ~5 rows                   │
+╰───────────────────────────╯
+
+physical_plan_end
+{"exception_type":"Invalid Input","exception_message":"Attempting to get collection from an unsuccessful query result\n: Error Invalid Error: Fixed root rebound"}

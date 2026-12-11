@@ -1,0 +1,75 @@
+{"kind":"candidate","variant":0,"context":2,"cost":6299652}
+{"kind":"candidate","variant":0,"context":30,"cost":6299652}
+{"kind":"candidate","variant":1,"context":31,"cost":10578798.298828125}
+{"kind":"variant","index":0,"strategy":"original","cost":6299652}
+physical_plan_begin 0
+╭─ Ungrouped Aggregate ───────────╮
+│ Aggregates: count(DISTINCT #0), │
+│             count(DISTINCT #1)  │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ Projection ───┴────────────────╮
+│ Projections: x, y               │
+│ ~1,048,576 rows                 │
+╰────────────────┬────────────────╯
+╭─ Seq Scan ─────┴────────────────╮
+│ Table: memory.main.inputs       │
+│ Type: Sequential Scan           │
+│ ~1,048,576 rows                 │
+╰─────────────────────────────────╯
+
+physical_plan_end
+{"kind":"variant","index":1,"strategy":"shared","cost":10578798.298828125}
+physical_plan_begin 1
+╭─ CTE ──────────────────────────────╮
+│ CTE Name: __aggregate_cte_7        │
+│ Table Index: 32                    │
+│ Execution Mode: PIPELINE_DEPENDENT │
+│ ~1 row                             │
+╰──────────────────┬─────────────────╯
+                   ├────────────────────────────────╮
+╭─ Seq Scan ───────┴─────────────────╮  ╭─ Cross Product ───────╮
+│ Table: memory.main.inputs          │  ╰───────────┬───────────╯
+│ Type: Sequential Scan              │              ├────────────────────────────╮
+│ ~1,048,576 rows                    │  ╭─ Ungrouped Aggregate ─╮  ╭─ Ungrouped Aggregate ────╮
+╰────────────────────────────────────╯  │ Aggregates: count(#0) │  │ Aggregates: count_star() │
+                                        │ ~1 row                │  │ ~1 row                   │
+                                        ╰───────────┬───────────╯  ╰─────────────┬────────────╯
+                                        ╭─ Projection ──────────╮  ╭─ Hash Group By ──────────╮
+                                        │ Projections: #0       │  │ Groups: #0               │
+                                        │ ~11,645 rows          │  │ ~5,401 rows              │
+                                        ╰───────────┬───────────╯  ╰─────────────┬────────────╯
+                                        ╭─ Hash Group By ───────╮  ╭─ Projection ┴────────────╮
+                                        │ Groups: #0            │  │ Projections: y           │
+                                        │ ~11,645 rows          │  │ ~1,048,576 rows          │
+                                        ╰───────────┬───────────╯  ╰─────────────┬────────────╯
+                                        ╭─ Projection ──────────╮  ╭─ CTE Scan ──┴────────────╮
+                                        │ Projections: x        │  │ CTE Index: 32            │
+                                        │ ~1,048,576 rows       │  │ ~1,048,576 rows          │
+                                        ╰───────────┬───────────╯  ╰──────────────────────────╯
+                                        ╭─ CTE Scan ┴───────────╮
+                                        │ CTE Index: 32         │
+                                        │ ~1,048,576 rows       │
+                                        ╰───────────────────────╯
+
+physical_plan_end
+{"kind":"cte_mode","variant":1,"execution_mode":1,"direct":2,"buffered":0,"materialized":0}
+{"kind":"variant","index":2,"strategy":"original","cost":6299652}
+physical_plan_begin 2
+╭─ Ungrouped Aggregate ───────────╮
+│ Aggregates: count(DISTINCT #0), │
+│             count(DISTINCT #1)  │
+│ ~1 row                          │
+╰────────────────┬────────────────╯
+╭─ Projection ───┴────────────────╮
+│ Projections: x, y               │
+│ ~1,048,576 rows                 │
+╰────────────────┬────────────────╯
+╭─ Seq Scan ─────┴────────────────╮
+│ Table: memory.main.inputs       │
+│ Type: Sequential Scan           │
+│ ~1,048,576 rows                 │
+╰─────────────────────────────────╯
+
+physical_plan_end
+{"kind":"complete","executions":6,"collector_calls":6,"rows":1,"verified":true}

@@ -1,0 +1,29 @@
+{
+  "command": [
+    "g++",
+    "-std=c++17",
+    "-O2",
+    "-g0",
+    "-MMD",
+    "-MF",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v1/probe.d",
+    "-Isrc/include",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v1/probe.cpp",
+    "-Lbuild/reldebug/src",
+    "-lduckdb",
+    "-Wl,-rpath,/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/src",
+    "-o",
+    ".superpowers/sdd/gporca_alignment_a5_a6_plan/aggregate_ranking_v1/probe"
+  ],
+  "before_cpu_c": 48.0,
+  "thermal_abort": false,
+  "returncode": 0,
+  "after_cpu_c": 31.0,
+  "sources_unchanged": true,
+  "library_unchanged": true,
+  "probe_source_unchanged": true,
+  "source_manifest_sha256": "0aa5b61510fa8d6da0626cf1c9ba19ed6d83b97186b95c1663f1e27bfb85a0fb",
+  "source_count": 20527,
+  "library_sha256": "2a8ba06de34f9ee20abfe1800e0785dc5203fc697af69e305853fd7a0e33ba4d",
+  "probe_source_sha256": "8fc9da1a059ab6810042ce08b3c98831a3b839d92147a1a1f7f098138e6e1fb4"
+}

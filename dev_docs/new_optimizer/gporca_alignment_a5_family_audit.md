@@ -25,6 +25,8 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 
 ## 执行顺序
 
+[聚合固定候选实测](gporca_alignment_a5_aggregate_ranking.md)已完成六组、780 次固定执行及 672 次计时；按预先冻结的噪声门限，全部配对均未分辨，不能据此调整系数或关闭共享 DISTINCT/AVG 计划门。下一轮先冻结更大输入及状态宽度/分组数/去重率对照，再作固定图实测；其余全族/规则/入口及 A6 范围保持开放。
+
 最新[分组输出统计与压缩子组边界切片](gporca_alignment_a5_group_metadata.md)已通过 25 项定向、完整 CBO 696/696（0 跳过）、两份公共 SQL 的默认及三配置检查；过滤 DISTINCT 原文件整份通过。原 DISTINCT 当前 22 通过/1 个共享输入计划失败，AVG 盈利性仍失败；两个失败文件的后续语句仍需验证。下一优先项是这两个实际成本/计划门，随后继续完整聚合/表函数、其余 Join、共享状态和动作/扩展入口，规则与旧接口退出同步推进。下表及后续旧切片数字保留各自历史纪元，完整 A5/A6 不据局部通过关闭。
 
 Task 6 已按[逐项审计](gporca_alignment_a5_4_audit.md)关闭；旧 enforcer 已退出，mandatory 与 DISTINCT 准备入口已完成。[生成边界](gporca_alignment_a5_aggregate_generation_bounds.md)和[选定排序/非空上下文](gporca_alignment_a5_aggregate_contexts.md)按各自范围保留验收；[原生公共聚合候选](gporca_alignment_a5_common_aggregate.md)追加第五条规则，公共聚合切片纪元完整 CBO 648/648；注册数不是全族验收证明。

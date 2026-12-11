@@ -1,0 +1,2 @@
+*.log -text -whitespace
+frozen_drivers/*.txt -text
