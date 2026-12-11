@@ -40,3 +40,9 @@ LIMITED_DISTINCT 为独立的聚合物理实现。真实 child Job 搜索完整�
 实际内存与成本校准尚未完成。静态审阅发现固定 STRUCT 的分组向量子分配没有在当前分量估计中单列；hash table 预估可能仍有余量，因此尚不宣称实际总内存低估或 OOM。A6 必须补原生 DataChunk/运行峰值测量，并据真实证据修正该资源描述。
 
 完整聚合函数/类型/策略、其余消费者与 VOLATILE 上下文、其余族/规则/入口、完整生命周期和 A6 仍按既有矩阵推进。原 AVG/DISTINCT 其他计划失败项继续逐项保留；本切片不关闭 Task 8 或 A6。
+
+## 远程集成
+
+功能提交后远程前进两条存储提交，已正常合并。见[集成证据](acceptance/artifacts/alignment/a5_limited_distinct_v1/integration.json)：21 个远程路径与冻结的 1081 文件及原有 43 文件均无交集；两个公共调度头只新增 `DUCKDB_API`，实际 Linux 编译器确认该宏为空，去除空宏后的头文件 token 一致，且当前六目标命令图没有宏覆盖或 Rocks 目标。Rocks 后端关闭；不宣称执行了 Rocks 或 Windows 验证。
+
+合并后的 1081 源码/测试、10 运行、28 参考身份与已验证版本逐项相等，22 个功能源码/测试提交 blob 也与测试 SHA 相等。基于明确的 Linux token 等价与构建闭包证据复用本切片验证，没有机械重建或改写历史测试纪元。

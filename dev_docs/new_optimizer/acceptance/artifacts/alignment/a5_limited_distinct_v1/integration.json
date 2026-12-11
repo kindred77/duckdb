@@ -1,0 +1,84 @@
+{
+  "feature_commit": "796d3fe0b11429233fdf64b08ac4f604b40de286",
+  "remote": "51c412625765fc608f844141b80aff48172f63f2",
+  "remote_commits": [
+    "51c412625765fc608f844141b80aff48172f63f2",
+    "b7227a591982a4f3914754da009a2b7d2c5dca8f"
+  ],
+  "remote_paths": [
+    "dev_docs/yihudb_migration/acceptance/storage_base_background_checkpoint.json",
+    "dev_docs/yihudb_migration/acceptance/storage_maintenance_page_workspace_checkpoint.json",
+    "dev_docs/yihudb_migration/storage_base_implementation_plan.md",
+    "dev_docs/yihudb_migration/storage_contracts.md",
+    "dev_docs/yihudb_migration/\u4e3b\u8ddf\u8e2a\u6587\u6863.md",
+    "extension/rocksdb/CMakeLists.txt",
+    "extension/rocksdb/catalog/rocks_catalog.cpp",
+    "extension/rocksdb/include/duckdb/rocksdb/rocks_catalog.hpp",
+    "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp",
+    "extension/rocksdb/storage/base_maintenance.cpp",
+    "extension/rocksdb/storage/base_maintenance.hpp",
+    "extension/rocksdb/storage/native_resources.h",
+    "extension/rocksdb/storage/storage_data.cpp",
+    "extension/rocksdb/storage/storage_domain.cpp",
+    "src/include/duckdb/parallel/task_scheduler.hpp",
+    "src/include/duckdb/parallel/task_scheduler_token.hpp",
+    "test/rocksdb/test_catalog_scan.cpp",
+    "test/rocksdb/test_delta_transaction.cpp",
+    "test/rocksdb/test_native_resources.cpp",
+    "test/rocksdb/test_scan_cursor.cpp",
+    "test/rocksdb/test_wal_faults.cpp"
+  ],
+  "header_empty_macro_equivalence": [
+    {
+      "path": "src/include/duckdb/parallel/task_scheduler.hpp",
+      "before_sha256": "332e9b0ba364a33cc4a620aaad2ed4c48df79dc21fa1d41eb86100fe7765acec",
+      "after_sha256": "37a373143d4b41ffa33eb9fc276afa9df25bc2006b1e537d7755ccc83b57207d",
+      "tokens_equal_with_empty_api_macro": true
+    },
+    {
+      "path": "src/include/duckdb/parallel/task_scheduler_token.hpp",
+      "before_sha256": "ca04d857b1e248bbf40cf13997b2d070a7f40b1219bb2c126ec259dd799d9fa1",
+      "after_sha256": "252f0216ae73491b501eeb4efbbbe8ecd239567ed93ed2ae968f0212e57e1646",
+      "tokens_equal_with_empty_api_macro": true
+    }
+  ],
+  "linux_api_macro_empty": true,
+  "active_command_graph_has_no_macro_override": true,
+  "active_command_graph_excludes_rocksdb": true,
+  "rocks_backend_built": false,
+  "active_commands_sha256": "434db960e67a2982bed886c552305b94758761f5b9c613d665c23be777061b45",
+  "rebuild_decision": "No Linux source-token/layout/behavior change: remote shared headers only add DUCKDB_API, proven empty with actual compiler; remaining changes target disabled Rocks/backend or docs/tests. Preserve existing exact tested1081/10/28 evidence after verifying postmerge equality; no Windows/Rocks execution claim.",
+  "merge_commit": "485a0b28223dd4ca35c8ff25ebc8fb90bd70a139",
+  "postmerge_tested_identity_exact": {
+    "source": 1081,
+    "runtime": 10,
+    "reference": 28
+  },
+  "original_work_paths_preserved": 43,
+  "active_command_graph_command": [
+    "ninja",
+    "-C",
+    "build/reldebug",
+    "-t",
+    "commands",
+    "duckdb_tests_loadable_extension",
+    "test_loadable_extension",
+    "shell",
+    "loadable_extension_demo_loadable_extension",
+    "loadable_extension_demo_double_loadable_extension",
+    "explicit_extension_schema_alias_loadable_extension"
+  ],
+  "actual_compiler_macro_check": {
+    "command": [
+      "/usr/bin/c++",
+      "-dM",
+      "-E",
+      "-x",
+      "c++",
+      "-include",
+      "src/include/duckdb/common/winapi.hpp",
+      "/dev/null"
+    ],
+    "observed_macro_line": "#define DUCKDB_API"
+  }
+}
