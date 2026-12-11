@@ -17,6 +17,19 @@ using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
+class MaintenanceSpaceEnv final : public rocksdb::EnvWrapper {
+public:
+	MaintenanceSpaceEnv() : EnvWrapper(rocksdb::Env::Default()) {
+	}
+	rocksdb::Status GetFreeSpace(const std::string &path, uint64_t *bytes) override {
+		if (available.load() == UINT64_MAX) {
+			return target()->GetFreeSpace(path, bytes);
+		}
+		*bytes = available.load();
+		return rocksdb::Status::OK();
+	}
+	std::atomic<uint64_t> available {UINT64_MAX};
+};
 class PendingCommitClock final : public rocksdb::SystemClockWrapper {
 public:
 	PendingCommitClock()
@@ -2152,7 +2165,7 @@ TEST_CASE("Pending Base sources feed original reads mutations maintenance and sn
 		if (flush) {
 			std::array<CompactionOptions, 4> rejected;
 			rejected[0].max_input_bytes = 1;
-			rejected[1].max_write_batch_bytes = 64;
+			rejected[1].max_output_bytes = 64;
 			rejected[2].max_workspace_bytes = 65536;
 			std::stop_source cancelled;
 			cancelled.request_stop();
@@ -2482,7 +2495,7 @@ TEST_CASE("Pure Base relocation rejects invalid sources and bounded admissions b
 		} else if (boundary == 2) {
 			limits.max_input_bytes = 1;
 		} else if (boundary == 3) {
-			limits.max_write_batch_bytes = 1;
+			limits.max_output_bytes = 1;
 		} else {
 			limits.mode = CompactionMode::kRewriteRows;
 		}
@@ -2674,7 +2687,7 @@ TEST_CASE("One Base flush task packs complete RGs and atomically owns every outp
 			rejected->Rollback();
 		}
 		if (exhausted) {
-			limits.max_write_batch_bytes = 800;
+			limits.max_output_bytes = 800;
 		}
 		auto flush = domain.Begin();
 		flush->BeginStatement();
@@ -5919,7 +5932,7 @@ TEST_CASE("Compaction admission failures publish no files or absorbed ranges", "
 		if (mode == 3)
 			compact.rewrite_batch_rows = 0;
 		if (mode == 4)
-			compact.max_write_batch_bytes = 32;
+			compact.max_output_bytes = 32;
 		REQUIRE_THROWS(maintenance->StageCompaction(table, 1, 1, compact));
 		REQUIRE_THROWS(maintenance->FinishStatement());
 		maintenance->Rollback();
@@ -7874,4 +7887,203 @@ TEST_CASE("Fragmented Base selection applies both thresholds and publishes the f
 	} else if (mode == 5 || mode == 6) {
 		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, output.relative_locator)));
 	}
+}
+
+TEST_CASE("Maintenance Base output is independent of frontend capacity and serialized atomic batch bytes",
+          "[rocks_maintenance_output_budget]") {
+	uint32_t mode = 0;
+	SECTION("pending flush") {
+	}
+	SECTION("pure relocation") {
+		mode = 1;
+	}
+	SECTION("column fold") {
+		mode = 2;
+	}
+	SECTION("row rewrite") {
+		mode = 3;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("maintenance-output-budget-" + std::to_string(mode));
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	options.base.compress_pages = false;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		auto create = domain.Begin();
+		create->BeginStatement();
+		auto definition = Definition();
+		definition.columns[1].type = LogicalType::VARCHAR;
+		table = create->CreateTable(definition);
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+		{
+			auto keys = FlatVector::Writer<int64_t>(data.data[0], 2);
+			keys.WriteValue(1);
+			keys.WriteValue(2);
+			auto values = FlatVector::Writer<string_t>(data.data[1], 2);
+			const string text(16384, 'a');
+			values.WriteValue(string_t(text));
+			values.WriteValue(string_t(text));
+		}
+		data.SetChildCardinality(2);
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (mode) {
+			FlushBase(domain, table);
+		}
+		if (mode >= 2) {
+			auto change = domain.Begin();
+			const auto first = *change->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+			change->BeginStatement();
+			DataChunk value;
+			value.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR});
+			const string text(16384, 'b');
+			FlatVector::Writer<string_t>(value.data[0], 1).WriteValue(string_t(text));
+			value.SetChildCardinality(1);
+			change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&first, 1});
+			change->FinishStatement();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+		}
+	}
+	options.max_private_base_bytes = 1024;
+	StorageDomain domain(fs, manager, root, 1, options);
+	CompactionOptions limits;
+	limits.max_write_batch_bytes = 8192;
+	limits.mode = mode == 3 ? CompactionMode::kRewriteRows : CompactionMode::kAutomatic;
+	BaseFileRef output;
+	{
+		auto maintenance = domain.Begin();
+		maintenance->BeginStatement();
+		if (mode == 0) {
+			maintenance->StageBaseFlush(table, 1, RowGroupId(1), limits);
+		} else if (mode == 1) {
+			const std::array<RowGroupId, 1> groups {1};
+			maintenance->StageBaseRelocation(table, 1, groups, limits);
+		} else {
+			maintenance->StageCompaction(table, 1, 1, limits);
+		}
+		maintenance->FinishStatement();
+		const auto group =
+		    mode == 3 ? maintenance->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id : 1;
+		output = maintenance->BaseFiles(table, 1, group).back();
+		REQUIRE(output.file_size > limits.max_write_batch_bytes);
+		REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	}
+	auto view = domain.CaptureSnapshot();
+	const auto first = *view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	auto data = view->Read(table, 1, first.location.row_group_id, first.location.ordinal, 1, BOTH);
+	REQUIRE(data.data.GetValue(1, 0).GetValue<string>() == string(16384, mode >= 2 ? 'b' : 'a'));
+	REQUIRE(view->GetPendingBaseBytes() == 0);
+	REQUIRE(view->GetBaseFileState(output, 1)->level == (mode ? BaseFileLevel::L1 : BaseFileLevel::L0));
+}
+
+TEST_CASE("Maintenance output and publication budgets reject without installing partial references",
+          "[rocks_maintenance_output_guards]") {
+	uint32_t mode = 0;
+	SECTION("exact output capacity") {
+	}
+	SECTION("one byte short output") {
+		mode = 1;
+	}
+	SECTION("zero output limit") {
+		mode = 2;
+	}
+	SECTION("output beyond addressable capacity") {
+		mode = 3;
+	}
+	SECTION("metadata atomic batch is still independently bounded") {
+		mode = 4;
+	}
+	SECTION("insufficient disk before creating output") {
+		mode = 5;
+	}
+	SECTION("disk exhausted after output before prepare") {
+		mode = 6;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("maintenance-output-guard-" + std::to_string(mode));
+	auto space = std::make_shared<MaintenanceSpaceEnv>();
+	NativeDeltaOptions native;
+	native.env = space;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, root, 1, options, native);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	const auto source = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	CompactionOptions limits;
+	REQUIRE(limits.max_output_bytes == 2ULL << 30);
+	REQUIRE(limits.max_write_batch_bytes == 128ULL << 20);
+	limits.max_output_bytes = source.file_size;
+	if (mode == 1) {
+		--limits.max_output_bytes;
+	}
+	if (mode == 2) {
+		limits.max_output_bytes = 0;
+	}
+	if (mode == 3) {
+		limits.max_output_bytes = uint64_t(INT64_MAX) + 1;
+	}
+	if (mode == 4) {
+		limits.max_write_batch_bytes = 32;
+	}
+	if (mode == 5) {
+		space->available = source.file_size + limits.max_write_batch_bytes - 1;
+	}
+	const auto attempts = domain.Metrics().write_attempts;
+	const auto baseline = manager.GetUsedMemory();
+	BaseFileRef output;
+	{
+		auto move = domain.Begin();
+		move->BeginStatement();
+		const std::array<RowGroupId, 1> groups {1};
+		if (mode == 1 || mode == 2 || mode == 3 || mode == 5) {
+			REQUIRE_THROWS(move->StageBaseRelocation(table, 1, groups, limits));
+			move->Rollback();
+		} else {
+			REQUIRE(move->StageBaseRelocation(table, 1, groups, limits).output_bytes == source.file_size);
+			move->FinishStatement();
+			output = move->BaseFiles(table, 1, 1).back();
+			if (mode == 6) {
+				space->available = 0;
+			}
+			if (mode == 4 || mode == 6) {
+				REQUIRE_THROWS(move->PrepareCommit());
+				move->Rollback();
+			} else {
+				REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+			}
+		}
+	}
+	space->available = UINT64_MAX;
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	if (mode) {
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0) == source);
+		REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"), [&](const string &name, bool directory) {
+			REQUIRE_FALSE(directory);
+			REQUIRE(name == fs.ExtractName(source.relative_locator));
+		}));
+	}
+	REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }

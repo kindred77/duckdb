@@ -1093,8 +1093,21 @@ struct TransactionCore {
 		return compaction_options ? compaction_options->max_workspace_bytes
 		                          : snapshot->domain->options.max_transaction_bytes;
 	}
+	idx_t PrivateBaseLimit() const {
+		return compaction_options ? compaction_options->max_output_bytes
+		                          : snapshot->domain->options.max_private_base_bytes;
+	}
+	void CheckBaseDiskSpace(idx_t output_bytes, idx_t batch_bytes) const {
+		if (!compaction_options) {
+			return;
+		}
+		uint64_t available = 0;
+		CheckRead(snapshot->domain->env->GetFreeSpace(snapshot->domain->root, &available));
+		Require(batch_bytes <= available && output_bytes <= available - batch_bytes,
+		        "Insufficient disk space for maintenance Base output and atomic publication");
+	}
 	idx_t PrivateBaseBytes() const {
-		const auto limit = snapshot->domain->options.max_private_base_bytes;
+		const auto limit = PrivateBaseLimit();
 		idx_t bytes = private_base_bytes;
 		for (const auto *changes : {&finished, &pending}) {
 			for (const auto &entry : changes->bases) {

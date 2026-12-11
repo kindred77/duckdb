@@ -1823,10 +1823,11 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
                                BaseWriteMode mode) {
 	const bool inserts = mode == BaseWriteMode::Insert;
 	const bool relocation = mode == BaseWriteMode::Relocate;
+	const auto output_limit = inserts ? limits.max_write_batch_bytes : limits.max_output_bytes;
 	Require(limits.mode == CompactionMode::kAutomatic && !sources.empty() && sources.size() <= limits.max_groups &&
 	            limits.rewrite_batch_rows && limits.max_input_bytes && limits.max_write_batch_bytes &&
-	            limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
-	            limits.max_write_batch_bytes <= uint64_t(INT64_MAX),
+	            limits.max_output_bytes && limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            limits.max_write_batch_bytes <= uint64_t(INT64_MAX) && limits.max_output_bytes <= uint64_t(INT64_MAX),
 	        "Invalid Base flush limits");
 	auto stop = [&] {
 		if (limits.stop_token.stop_requested()) {
@@ -1979,9 +1980,8 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 		stop();
 		auto prepared = writer->Finish();
 		const auto bytes = prepared.Reference().file_size;
-		transaction.private_base_bytes =
-		    Add(transaction.private_base_bytes, bytes, domain.options.max_private_base_bytes);
-		stats.output_bytes = Add(stats.output_bytes, bytes, limits.max_write_batch_bytes);
+		transaction.private_base_bytes = Add(transaction.private_base_bytes, bytes, transaction.PrivateBaseLimit());
+		stats.output_bytes = Add(stats.output_bytes, bytes, output_limit);
 		auto owner = make_shared_ptr<PreparedBaseFile>(std::move(prepared));
 		for (const auto plan : active) {
 			const auto source = plan->group.row_group_id;
@@ -2025,8 +2025,8 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 			const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
 			target_bytes = relocation ? files.l1_target_bytes : files.l0_target_bytes;
 			cap = MinValue<idx_t>(options.max_file_bytes, relocation ? files.l1_max_bytes : files.l0_max_bytes);
-			cap = MinValue(cap, domain.options.max_private_base_bytes - transaction.PrivateBaseBytes());
-			cap = MinValue<idx_t>(cap, limits.max_write_batch_bytes - stats.output_bytes);
+			cap = MinValue(cap, transaction.PrivateBaseLimit() - transaction.PrivateBaseBytes());
+			cap = MinValue<idx_t>(cap, output_limit - stats.output_bytes);
 			if (cap < 112 || increment > cap - 112) {
 				if (!exact) {
 					increment = exact_increment(plan.group);
@@ -2034,6 +2034,7 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 				Require(cap >= 112 && increment <= cap - 112,
 				        "Complete Base flush RG exceeds remaining output capacity");
 			}
+			transaction.CheckBaseDiskSpace(cap, transaction.BatchLimit());
 			auto file_options = options;
 			file_options.max_file_bytes = cap;
 			writer =
@@ -2088,8 +2089,9 @@ BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId 
                                           bool include_active, bool only_due) {
 	Require(limits.mode == CompactionMode::kAutomatic && limits.max_groups && limits.max_groups_examined &&
 	            limits.rewrite_batch_rows && limits.max_input_bytes && limits.max_write_batch_bytes &&
-	            limits.max_workspace_bytes && limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
-	            limits.max_write_batch_bytes <= uint64_t(INT64_MAX),
+	            limits.max_output_bytes && limits.max_workspace_bytes &&
+	            limits.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            limits.max_write_batch_bytes <= uint64_t(INT64_MAX) && limits.max_output_bytes <= uint64_t(INT64_MAX),
 	        "Invalid bounded Base flush limits");
 	auto stop = [&] {
 		if (limits.stop_token.stop_requested()) {
@@ -2220,9 +2222,10 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 	transaction.CheckMutation();
 	Require(transaction.finished.Empty() && transaction.pending.Empty(), "Maintenance cannot mix with user writes");
 	Require(compact.max_groups && compact.rewrite_batch_rows && compact.max_write_batch_bytes &&
-	            compact.max_workspace_bytes && compact.max_input_bytes,
+	            compact.max_workspace_bytes && compact.max_input_bytes && compact.max_output_bytes,
 	        "Invalid original compaction limits");
-	Require(compact.max_workspace_bytes <= uint64_t(INT64_MAX) && compact.max_write_batch_bytes <= uint64_t(INT64_MAX),
+	Require(compact.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            compact.max_write_batch_bytes <= uint64_t(INT64_MAX) && compact.max_output_bytes <= uint64_t(INT64_MAX),
 	        "Compaction limit exceeds addressable capacity");
 	Require(compact.mode == CompactionMode::kAutomatic || compact.mode == CompactionMode::kRewriteRows,
 	        "Invalid original compaction mode");
@@ -2414,12 +2417,11 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		options.max_file_bytes = MinValue<idx_t>(
 		    options.max_file_bytes,
 		    ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage).l1_max_bytes);
-		Require(transaction.private_base_bytes < domain.options.max_private_base_bytes &&
-		            transaction.private_base_bytes < compact.max_write_batch_bytes,
+		Require(transaction.private_base_bytes < transaction.PrivateBaseLimit(),
 		        "Compaction Base output budget exhausted");
-		options.max_file_bytes = MinValue(
-		    options.max_file_bytes, MinValue(domain.options.max_private_base_bytes - transaction.private_base_bytes,
-		                                     compact.max_write_batch_bytes - transaction.private_base_bytes));
+		options.max_file_bytes =
+		    MinValue(options.max_file_bytes, transaction.PrivateBaseLimit() - transaction.private_base_bytes);
+		transaction.CheckBaseDiskSpace(options.max_file_bytes, transaction.BatchLimit());
 		BaseSegmentWriter writer(
 		    domain.fs, domain.manager, domain.root,
 		    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, source, page.first_row_ordinal},
@@ -2427,7 +2429,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		writer.Append(values);
 		auto prepared = writer.Finish();
 		transaction.private_base_bytes =
-		    Add(transaction.private_base_bytes, prepared.Reference().file_size, compact.max_write_batch_bytes);
+		    Add(transaction.private_base_bytes, prepared.Reference().file_size, transaction.PrivateBaseLimit());
 		transaction.Charge(1024);
 		BaseEntry entry {prepared.Reference(),
 		                 {source, page.row_count, page.first_row_ordinal},
@@ -2505,7 +2507,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		check_stop();
 		auto prepared = rewrite_writer->Finish();
 		transaction.private_base_bytes =
-		    Add(transaction.private_base_bytes, prepared.Reference().file_size, compact.max_write_batch_bytes);
+		    Add(transaction.private_base_bytes, prepared.Reference().file_size, transaction.PrivateBaseLimit());
 		BaseEntry entry {prepared.Reference(),
 		                 {writing_group, writing_rows, 0},
 		                 0,
@@ -2528,14 +2530,12 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 			Require(first == 0, "Rewrite output must start at the new RG beginning");
 			auto options = domain.BaseOptions(policy.page_max_bytes);
 			const auto files = ResolveBaseStoragePolicy(domain.BaseStorageDefaults(), table.definition.base_storage);
-			Require(transaction.private_base_bytes < domain.options.max_private_base_bytes &&
-			            transaction.private_base_bytes < compact.max_write_batch_bytes,
+			Require(transaction.private_base_bytes < transaction.PrivateBaseLimit(),
 			        "Compaction Base output budget exhausted");
 			options.max_file_bytes = MinValue<idx_t>(options.max_file_bytes, files.l1_max_bytes);
-			options.max_file_bytes = MinValue(options.max_file_bytes,
-			                                  domain.options.max_private_base_bytes - transaction.private_base_bytes);
 			options.max_file_bytes =
-			    MinValue<idx_t>(options.max_file_bytes, compact.max_write_batch_bytes - transaction.private_base_bytes);
+			    MinValue(options.max_file_bytes, transaction.PrivateBaseLimit() - transaction.private_base_bytes);
+			transaction.CheckBaseDiskSpace(options.max_file_bytes, transaction.BatchLimit());
 			vector<BaseColumnSpec> specs;
 			for (const auto &column : table.definition.columns) {
 				specs.push_back({column.column_id, column.type});
