@@ -3335,7 +3335,8 @@ TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	const auto root = TestCreatePath("maintenance-page-stream-" + std::to_string(mode));
-	StorageDomain domain(fs, manager, root, 1);
+	auto domain_owner = make_uniq<StorageDomain>(fs, manager, root, 1);
+	auto &domain = *domain_owner;
 	const auto table = Seed(domain);
 	{
 		auto insert = domain.Begin();
@@ -3384,6 +3385,7 @@ TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative
 	};
 	const auto baseline = manager.GetUsedMemory();
 	const auto attempts = domain.Metrics().write_attempts;
+	uint64_t creator = 0;
 	{
 		std::stop_source stop;
 		CompactionOptions limits;
@@ -3391,6 +3393,7 @@ TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative
 		limits.rewrite_batch_rows = 257;
 		limits.stop_token = stop.get_token();
 		auto maintenance = domain.Begin();
+		creator = maintenance->TransactionId();
 		maintenance->BeginStatement();
 		if (mode == 1 || mode == 3) {
 			REQUIRE_THROWS(maintenance->StageCompaction(table, 1, 1, limits));
@@ -3423,7 +3426,8 @@ TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative
 	}
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	if (mode) {
-		REQUIRE(domain.Metrics().write_attempts == attempts);
+		CAPTURE(mode);
+		REQUIRE(domain.Metrics().write_attempts == attempts + (mode == 2 ? 1 : 0));
 		REQUIRE(file_count() == 0);
 	}
 	auto current = domain.CaptureSnapshot();
@@ -3435,6 +3439,35 @@ TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative
 	            .data.GetValue(1, 0)
 	            .GetValue<int64_t>() == 999);
 	REQUIRE(old->Read(table, 1, 1, 8191, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == -8192);
+	if (mode) {
+		current.reset();
+		old.reset();
+		domain_owner.reset();
+		using namespace domain_detail;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto prefix = Key(KeyDomain::CATALOG, 1) + 'I';
+		auto end_key = prefix;
+		++end_key.back();
+		rocksdb::Slice lower(prefix), upper(end_key);
+		auto reads = migration::ForegroundReadOptions();
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		auto cursor = core->NewIterator(reads);
+		cursor->Seek(prefix);
+		if (mode == 2) {
+			REQUIRE(cursor->Valid());
+			const auto record = DecodeUnpublishedBase(cursor->value().ToStringView());
+			REQUIRE(cursor->key().ToString() == UnpublishedBaseKey(1, record.reference.object_id));
+			REQUIRE(record.transaction == creator);
+			REQUIRE_FALSE(record.discarded);
+			REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, record.reference.object_id)));
+			REQUIRE_FALSE(core->Get({}, TaggedKey(KeyDomain::COMMIT_RECEIPT, 1, 'R', creator)));
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, record.reference.relative_locator)));
+			cursor->Next();
+		}
+		REQUIRE_FALSE(cursor->Valid());
+		CheckRead(cursor->status());
+	}
 }
 
 TEST_CASE("Original maintenance rewrites a default 65536 row group", "[rocks_original_maintenance_large]") {
@@ -6557,6 +6590,8 @@ TEST_CASE("Storage pending inserts flush to pinned Base preserving same-commit l
 		REQUIRE(result.data.GetValue(1, 1).IsNull());
 		REQUIRE(result.metrics.delta_records == 1);
 	}
+	REQUIRE(domain.IsFilePinned(object));
+	flush.reset();
 	REQUIRE_FALSE(domain.IsFilePinned(object));
 }
 
@@ -8042,7 +8077,8 @@ TEST_CASE("Maintenance output and publication budgets reject without installing 
 	native.env = space;
 	StorageOptions options;
 	options.rowgroup_max_rows = 1;
-	StorageDomain domain(fs, manager, root, 1, options, native);
+	auto domain_owner = make_uniq<StorageDomain>(fs, manager, root, 1, options, native);
+	auto &domain = *domain_owner;
 	const auto table = Seed(domain);
 	{
 		auto insert = domain.Begin();
@@ -8077,8 +8113,10 @@ TEST_CASE("Maintenance output and publication budgets reject without installing 
 	const auto attempts = domain.Metrics().write_attempts;
 	const auto baseline = manager.GetUsedMemory();
 	BaseFileRef output;
+	uint64_t creator = 0;
 	{
 		auto move = domain.Begin();
+		creator = move->TransactionId();
 		move->BeginStatement();
 		const std::array<RowGroupId, 1> groups {1};
 		if (mode == 1 || mode == 2 || mode == 3 || mode == 5) {
@@ -8102,7 +8140,8 @@ TEST_CASE("Maintenance output and publication budgets reject without installing 
 	space->available = UINT64_MAX;
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	if (mode) {
-		REQUIRE(domain.Metrics().write_attempts == attempts);
+		CAPTURE(mode);
+		REQUIRE(domain.Metrics().write_attempts == attempts + ((mode == 4 || mode == 6) ? 1 : 0));
 		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0) == source);
 		REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"), [&](const string &name, bool directory) {
 			REQUIRE_FALSE(directory);
@@ -8110,6 +8149,36 @@ TEST_CASE("Maintenance output and publication budgets reject without installing 
 		}));
 	}
 	REQUIRE(domain.CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	if (mode) {
+		domain_owner.reset();
+		using namespace domain_detail;
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto prefix = Key(KeyDomain::CATALOG, 1) + 'I';
+		auto end_key = prefix;
+		++end_key.back();
+		rocksdb::Slice lower(prefix), upper(end_key);
+		auto reads = migration::ForegroundReadOptions();
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		auto cursor = core->NewIterator(reads);
+		cursor->Seek(prefix);
+		if (mode == 4 || mode == 6) {
+			REQUIRE(cursor->Valid());
+			const auto record = DecodeUnpublishedBase(cursor->value().ToStringView());
+			REQUIRE(cursor->key().ToString() == UnpublishedBaseKey(1, output.object_id));
+			REQUIRE(record.reference.object_id == output.object_id);
+			REQUIRE(record.transaction == creator);
+			REQUIRE_FALSE(record.discarded);
+			REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, output.object_id)));
+			REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, output.relative_locator)));
+			cursor->Next();
+		}
+		REQUIRE_FALSE(cursor->Valid());
+		CheckRead(cursor->status());
+		REQUIRE_FALSE(core->Get({}, TaggedKey(KeyDomain::COMMIT_RECEIPT, 1, 'R', creator)));
+		SnapshotCore snapshot(core);
+		REQUIRE(ReadBaseReferences(snapshot, source, 1)->count == 1);
+	}
 }
 
 TEST_CASE("Row rewrite packs complete variable RGs with bitmap holes and atomic file ownership",
@@ -9543,4 +9612,162 @@ TEST_CASE("Valid Base headers and allocated object IDs do not authorize orphan d
 		REQUIRE(rows.GetValue(0, 0).GetValue<int64_t>() == (reference == live ? 10 : 990));
 		REQUIRE(rows.GetValue(0, 1).GetValue<int64_t>() == (reference == live ? 20 : 1000));
 	}
+}
+
+TEST_CASE("Production Base outputs retain producer pins and durable ownership through publication disposition",
+          "[rocks_base_creation_ownership][rocks_reclamation]") {
+	using namespace domain_detail;
+	const auto disposition = GENERATE(0, 1, 2);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("base-creation-ownership-" + std::to_string(disposition));
+	TableId table;
+	BaseFileRef output;
+	uint64_t creator;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		if (disposition == 1) {
+			auto create = domain.Begin();
+			create->BeginStatement();
+			auto definition = Definition();
+			definition.columns[1].type = LogicalType::VARCHAR;
+			table = create->CreateTable(definition);
+			create->FinishStatement();
+			REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+		} else {
+			table = Seed(domain);
+		}
+		if (disposition != 1) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}, {2, 20}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto flush = domain.Begin();
+		creator = flush->TransactionId();
+		const auto writes = domain.Metrics().write_attempts;
+		flush->BeginStatement();
+		if (disposition == 1) {
+			DataChunk data;
+			data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR}, 1);
+			const string payload(1ULL << 20, 'x');
+			for (int64_t row = 0; row < 128; ++row) {
+				data.Reset();
+				FlatVector::Writer<int64_t>(data.data[0], 1).WriteValue(row);
+				FlatVector::Writer<string_t>(data.data[1], 1).WriteValue(string_t(payload));
+				flush->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			}
+		} else {
+			flush->StageBaseFlush(table, 1, 1);
+		}
+		flush->FinishStatement();
+		output = flush->BaseFiles(table, 1, 1).at(0);
+		REQUIRE(domain.IsFilePinned(output.object_id));
+		REQUIRE(domain.Metrics().write_attempts == writes + 1);
+		if (disposition == 1) {
+			REQUIRE(domain.CaptureSnapshot()->RowGroups(table, 1).empty());
+		} else {
+			REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+		}
+		if (disposition == 2) {
+			flush->Rollback();
+		} else {
+			if (disposition == 1) {
+				flush->BeginStatement();
+				flush->DropTable(table);
+				flush->FinishStatement();
+			}
+			REQUIRE(Commit(*flush).state == CommitState::COMMITTED);
+		}
+		flush.reset();
+		REQUIRE_FALSE(domain.IsFilePinned(output.object_id));
+		REQUIRE(fs.FileExists(fs.JoinPath(root, output.relative_locator)) == (disposition == 0));
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto ownership = core->Get({}, TaggedKey(KeyDomain::CATALOG, 1, 'I', output.object_id));
+		REQUIRE(ownership.has_value() == (disposition != 0));
+		if (ownership) {
+			const auto record = DecodeUnpublishedBase(*ownership);
+			REQUIRE(record.reference.catalog_id == 1);
+			REQUIRE(record.reference.table_id == table);
+			REQUIRE(record.reference.object_id == output.object_id);
+			REQUIRE(record.reference.schema_version == output.schema_version);
+			REQUIRE(record.tablet == 1);
+			REQUIRE(record.transaction == creator);
+			REQUIRE(record.level == BaseFileLevel::L0);
+			REQUIRE(record.discarded == (disposition == 1));
+			REQUIRE(record.header.size() == 64);
+			REQUIRE(record.header.substr(0, 8) == "YHBASE01");
+		}
+		REQUIRE(core->Get({}, BaseReferenceKey(1, output.object_id)).has_value() == (disposition == 0));
+		REQUIRE(core->Get({}, TaggedKey(KeyDomain::COMMIT_RECEIPT, 1, 'R', creator)).has_value() == (disposition != 2));
+	}
+}
+
+TEST_CASE("Aborted Base flush can continue with an ordinary commit and explicitly discard its output",
+          "[rocks_base_creation_ownership][rocks_reclamation]") {
+	using namespace domain_detail;
+	const auto deny_abort = GENERATE(false, true);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &fs = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("base-creation-abort-discard-" + std::to_string(deny_abort));
+	ObjectId output = 0;
+	uint64_t creator;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto work = domain.Begin();
+		creator = work->TransactionId();
+		work->BeginStatement();
+		work->StageBaseFlush(table, 1, RowGroupId(1));
+		REQUIRE(fs.ListFiles(fs.JoinPath(root, "base"), [&](const string &name, bool directory) {
+			REQUIRE_FALSE(directory);
+			REQUIRE(output == 0);
+			output = std::stoull(fs.ExtractBaseName(name), nullptr, 16);
+		}));
+		REQUIRE(output > 0);
+		REQUIRE(domain.IsFilePinned(output));
+		if (deny_abort) {
+			const auto previous_limit = manager.GetMaxMemory();
+			manager.SetMemoryLimit(manager.GetUsedMemory());
+			REQUIRE_THROWS(work->AbortStatement());
+			manager.SetMemoryLimit(previous_limit);
+			REQUIRE_THROWS(work->FinishStatement());
+			work->Rollback();
+		} else {
+			work->AbortStatement();
+		}
+		REQUIRE_FALSE(domain.IsFilePinned(output));
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, BaseObjectLocator(output))));
+		if (!deny_abort) {
+			work->BeginStatement();
+			const auto marker = work->AllocateObjectId();
+			work->SetCatalogRecord(marker, "after abort");
+			work->FinishStatement();
+			REQUIRE(Commit(*work).state == CommitState::COMMITTED);
+		}
+		REQUIRE(domain.CaptureSnapshot()->BaseFiles(table, 1, 1).empty());
+	}
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto record = DecodeUnpublishedBase(core->GetRequired({}, UnpublishedBaseKey(1, output)));
+	REQUIRE(record.transaction == creator);
+	REQUIRE(record.discarded == !deny_abort);
+	REQUIRE_FALSE(core->Get({}, BaseReferenceKey(1, output)));
+	REQUIRE(core->Get({}, TaggedKey(KeyDomain::COMMIT_RECEIPT, 1, 'R', creator)).has_value() == !deny_abort);
 }

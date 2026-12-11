@@ -246,6 +246,7 @@ struct PreparedBaseFile::State {
 	BaseFileRef reference;
 	BaseFileLevel level;
 	unique_ptr<FileHandle> file;
+	std::shared_ptr<const void> creation_owner;
 	bool owned = false;
 	bool retained = false;
 };
@@ -306,6 +307,11 @@ struct BaseSegmentWriter::State {
 		}
 		header.append(16, '\0');
 		Write(header);
+		if (this->options.register_creation) {
+			fs.FileSync(*owner->file);
+			owner->creation_owner = this->options.register_creation(reference, header);
+			Require(bool(owner->creation_owner), "Base creation registration must retain its owner");
+		}
 	}
 
 	void Write(void *bytes, idx_t length) {

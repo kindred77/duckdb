@@ -996,6 +996,7 @@ void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tab
 				options.max_file_bytes = MinValue(options.max_file_bytes, domain.options.max_private_base_bytes -
 				                                                              transaction.PrivateBaseBytes());
 
+				transaction.TrackBaseCreation(options, tablet, BaseFileLevel::L0);
 				BaseSegmentWriter writer(
 				    domain.fs, domain.manager, domain.root,
 				    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, group_id, first},
@@ -2042,6 +2043,7 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 			transaction.CheckBaseDiskSpace(cap, transaction.BatchLimit());
 			auto file_options = options;
 			file_options.max_file_bytes = cap;
+			transaction.TrackBaseCreation(file_options, tablet, relocation ? BaseFileLevel::L1 : BaseFileLevel::L0);
 			writer =
 			    make_uniq<BaseSegmentWriter>(domain.fs, domain.manager, domain.root,
 			                                 BaseFileLayout {domain.catalog, table_id, domain.Allocate(false),
@@ -2520,6 +2522,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 		options.max_file_bytes =
 		    MinValue(options.max_file_bytes, transaction.PrivateBaseLimit() - transaction.private_base_bytes);
 		transaction.CheckBaseDiskSpace(options.max_file_bytes, transaction.BatchLimit());
+		transaction.TrackBaseCreation(options, tablet, BaseFileLevel::L1);
 		BaseSegmentWriter writer(
 		    domain.fs, domain.manager, domain.root,
 		    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, source, page.first_row_ordinal},
@@ -2780,6 +2783,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 			transaction.CheckBaseDiskSpace(cap, transaction.BatchLimit());
 			auto options = base_options;
 			options.max_file_bytes = cap;
+			transaction.TrackBaseCreation(options, tablet, BaseFileLevel::L1);
 			rewrite_writer = make_uniq<BaseSegmentWriter>(
 			    domain.fs, domain.manager, domain.root,
 			    BaseFileLayout {domain.catalog, table_id, domain.Allocate(false), table.schema_version, output.id},

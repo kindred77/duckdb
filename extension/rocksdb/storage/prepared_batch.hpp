@@ -565,6 +565,16 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		                Number(0));
 		batch.AddStamp(false, 0, PublicationField::MANIFEST);
 	}
+	for (const auto &entry : core.unpublished_bases) {
+		const auto found = references.Changes().find(entry.first);
+		if (found != references.Changes().end() && found->second.value.count > 0) {
+			batch.DeleteRecord(UnpublishedBaseKey(domain.catalog, entry.first));
+		} else {
+			auto discarded = entry.second;
+			discarded.discarded = true;
+			batch.PutRecord(UnpublishedBaseKey(domain.catalog, entry.first), EncodeUnpublishedBase(discarded));
+		}
+	}
 	WriteBaseReferenceUpdates(batch, references);
 	for (const auto &entry : core.finished.tables) {
 		if (entry.second) {

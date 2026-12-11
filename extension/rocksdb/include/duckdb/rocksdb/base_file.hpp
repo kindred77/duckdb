@@ -41,6 +41,8 @@ struct BaseFileOptions {
 	idx_t max_file_bytes = idx_t(INT64_MAX);
 	bool compress_pages = true;
 	std::shared_ptr<rocksdb::RateLimiter> rate_limiter;
+	// Runs after the exclusive file header is synced, before any user payload is written.
+	std::function<std::shared_ptr<const void>(const BaseFileRef &, std::string_view)> register_creation;
 };
 
 struct BaseReadScope {

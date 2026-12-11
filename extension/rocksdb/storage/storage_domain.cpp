@@ -2491,10 +2491,24 @@ void StorageTransaction::AbortStatement() {
 	core.pending = {};
 	core.statement_base_bytes.clear();
 	if (core.compaction_options && core.finished.Empty()) {
-		core.compaction_options.reset();
-		core.reservation.reset();
-		core.logical_bytes = 0;
-		core.private_base_bytes = 0;
+		try {
+			const auto limit = core.snapshot->domain->options.max_transaction_bytes;
+			Require(core.unpublished_bases.size() <= limit / TransactionCore::BASE_CREATION_METADATA_BYTES,
+			        "Aborted Base ownership exceeds transaction budget");
+			const auto retained = core.unpublished_bases.size() * TransactionCore::BASE_CREATION_METADATA_BYTES;
+			shared_ptr<Reservation> bookkeeping;
+			if (retained) {
+				bookkeeping = make_shared_ptr<Reservation>(core.snapshot->domain->manager, limit);
+				bookkeeping->Take(retained);
+			}
+			core.compaction_options.reset();
+			core.reservation = std::move(bookkeeping);
+			core.logical_bytes = retained;
+			core.private_base_bytes = 0;
+		} catch (...) {
+			core.invalid = true;
+			throw;
+		}
 	}
 	core.statement = false;
 }
@@ -3161,6 +3175,7 @@ void StorageTransaction::Rollback() noexcept {
 	auto &core = *state->core;
 	core.pending = {};
 	core.finished = {};
+	core.unpublished_bases.clear();
 	core.reservation.reset();
 	core.closed = true;
 }

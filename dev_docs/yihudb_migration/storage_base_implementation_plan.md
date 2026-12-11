@@ -1,5 +1,9 @@
 # Base 文件与持久攒批实施任务
 
+2026-12-11 P0-2/C8创建归属与原子处置已接入生产：四处原writer统一在64字节头同步后、用户页写入前，沿原Native准入/WAL登记I/object归属（120字节）；原pin随PreparedBaseFile owner保持，原业务原子批发布时删除登记、未采用输出明确标记放弃。原TransactionCore按每物理文件2048字节计入既有预算，Abort维护转普通提交保留记账；宿主拒绝该记账后按原失败契约使事务无效，RED已实证。catalog升24、Base格式不变、普通16MiB/Native128MiB不扩。创建pin RED、发布/普通大批后DROP/rollback/Abort继续与宿主拒绝、登记WAL两错误窗和原数据/收据均有控制。相邻39项通过；预声明唯一full实际364通过/2旧夹具失败/0跳过、128秒，修正late-prepare旧零WAL及producer尚存活旧无pin假设后8项定向通过；增加持久登记/无F/无收据/实际owner释放证明，不修改生产以迁就夹具。精确还原两个夹具后源码哈希等于full冻结版本，115输入仅该测试源及bundle变化，其余113不变；不重跑full。原18场景进程矩阵全部通过。见[证据](acceptance/storage_base_creation_ownership_checkpoint.json)。仅本生产接入检查点完成：I记录回收消费者、登记送写前准入拒绝/私有视图/部分采用与GC组合、新登记内部kill及部分输出恢复仍待完成；P0/P1继续，未知文件继续保留。
+
+2026-12-11 创建归属第一切片整体回归预声明：真实 producer pin RED、AbortStatement 记账准入失败后仍可 Finish 的 RED 均已复现并修正；最终定向/相邻39项通过、0跳过、31秒。四处生产 writer、原 PreparedWriteBatch 与内部公共头/新 catalog24 影响整个存储创建/读取/维护/回收闭包，超过存储领域10%；相邻尚未覆盖全部类型、统计/索引/目录消费者，旧 catalog23/无创建登记的 full 不能证明这些新路径。因此在9个改动C++文件格式固定点和真实host/扩展/program依赖闭包成功后冻结源码/输入/产物，先原18场景进程矩阵，再只运行一次 cpp:yihudb_rocks_tests:* 与 test/sql/rocksdb/*。不并行构建/测试、不重跑CBO/规模/Linux/sanitizer；若该次full失败，仅按根因修复并复核失败及必要相邻，不能因测试bundle重链接自动重复全域。生产回收消费者及新登记内部崩溃窗口仍是后续切片，不据本次通过关闭P0-2/C8/T8。
+
 2026-12-11 T7后台真实IO注销/最终关闭切片通过：threads=1/async=0，原producer实际落地在Local FileSync前挂起，普通注销和最后owner关闭两分支均等待IO完成且不提前归还工作额度；释放IO后原merge/iterator/write headroom归零、宿主内存回到保留旧snapshot的基线，无残留私有Base。按原取消/提交竞态允许整体取消或整体发布，原RG/ordinal/PK、当前及旧视图、共享pending计量均一致；不以thread-start推定stop线性化点。定向1项（两分支）及含本用例的相邻17项通过，0跳过、28秒，10源码/产物/输入冻结不变，测试bundle构建及改动行格式通过；仅新增测试。见[证据](acceptance/storage_base_background_io_shutdown_checkpoint.json)。本子项完成，持续超吞吐/长期历史、其他组合背压、待确认租约修正与T7/T8综合仍开放，不重复全领域；P0/P1继续。
 
 2026-12-11 用户确认按最新建议实施未发布 Base 持久归属证明：采用本计划对应八项协议，原 Rocks catalog 登记创建归属、业务原子批完成发布或明确放弃、原收据/pin/引用/身份共同证明回收；每物理文件新增头同步和 Native WAL 同步，登记前及旧未知文件继续保留。本次仅将该建议转为已确认待实施，不宣称生产回收已完成，也不将独立磁盘策略或 merge lease 范围一并视为批准。先收尾正在验证的后台 IO 注销/关闭切片，随后按 P0-2/C8/T8 实施、逐项验证。P0/P1 保持活跃。
@@ -527,7 +531,7 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 使用`--case pending`、`pending_private_tail`、`mixed`、`mixed_private_tail`选择定向场景；默认依次运行四项，超时有界，已有目录明确拒绝且不自动清理数据。当前仅验证Windows；脚本的POSIX路径不视为Linux验收。
 
 - [x] T8当前Windows Native WAL临界点六场景：mutation/flush/rewrite各在Append前与成功Sync后真实进程kill并新进程恢复；见storage_wal_process_checkpoint.json，仅该切片完成。
-- [ ] P0-2/C8/T8：实施已确认的未发布 Base 持久归属证明与有界回收；已有反例与进程证据仅证明未知文件应保留，尚未完成生产登记/回收协议。
+- [ ] P0-2/C8/T8：实施已确认的未发布 Base 持久归属证明与有界回收；创建登记/原子发布与放弃已接入，未知文件继续保留；归属回收消费者及组合故障验证仍未完成。
 
 在上述恢复驱动命令增加 `--wal-checkpoints` 可运行全部10场景（Python 3.10+，需要当前test扩展及yihudb_rocks_tests bundle）；`--case wal_rewrite_before_append` 等可单独定位，默认仍仅原四场景。
 
@@ -542,7 +546,7 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 
 ## 已确认待实施：未发布 Base 的持久归属证明
 
-2026-12-11；**用户已确认按建议实施，生产协议尚未实现**。实际反例见[证据](acceptance/storage_orphan_ownership_audit_checkpoint.json)：有效文件头、已分配 object ID 与缺失 F 并不能区分未发布输出、外来文件和已发布文件的派生记录损坏。不能按这些条件扫描删除，也不能从现有目录反向补造可信归属。
+2026-12-11；**用户已确认；创建登记/原子处置已接入，归属回收消费及恢复综合仍待完成**。实际反例见[证据](acceptance/storage_orphan_ownership_audit_checkpoint.json)：有效文件头、已分配 object ID 与缺失 F 并不能区分未发布输出、外来文件和已发布文件的派生记录损坏。不能按这些条件扫描删除，也不能从现有目录反向补造可信归属。
 
 建议在现有 RocksDB catalog 内增加文件生命周期记录，继续使用原事务收据、原子发布、pin 和资源入口，不另建业务事务、rowset、独立日志或资源池：
 
@@ -560,3 +564,15 @@ python scripts/ci/run_rocksdb_process_recovery.py --duckdb build/yihudb-migratio
 - [x] T8当前Windows已退役Base真实RemoveFile前/成功后进程kill、目录及元数据清理重放/幂等，见storage_gc_remove_process_checkpoint.json。驱动新增`--gc-checkpoints`，与`--wal-checkpoints --base-checkpoints`一起运行全部18场景，默认仍原四场景；可`--case gc_before_remove`或`--case gc_after_remove`定向。其他压力/长快照/关闭组合及断电边界仍开放。
 
 - [x] T7实际后台Base IO挂起时，普通注销及最终owner关闭等待、工作信用/原Native资源释放与旧snapshot一致性；见[证据](acceptance/storage_base_background_io_shutdown_checkpoint.json)。只完成本生命周期检查点，长期过载/历史空间/组合压力仍待验收。
+
+## P0-2/C8 创建归属与原子发布实施步骤（2026-12-11）
+
+沿用已确认八项协议，使用 executing-plans 与 test-driven-development 执行，不新增设计确认项。
+
+- [ ] 第一切片：四处生产 writer（直接 INSERT、pending flush/纯搬迁、列折叠、行重写）复用一个文件创建回调；仅生产回调启用头同步与原 Native 同步登记。PreparedBaseFile 持现有 pin 至真实 owner 销毁。原 TransactionCore 有界保留全部创建记录，含后来被覆盖/丢弃的输出；BuildPreparedBatch 按最终原引用变更，已发布删除登记，未采用原子标记明确放弃。内部 catalog 格式升版拒绝未知旧开发产物，不双读。先生产 pending flush 的 producer pin、发布/创建后 DROP/rollback 的持久归属 RED；再实现及验证四入口、失败准入、生命周期/预算。
+- [ ] 第二切片：原 ReclaimFiles 以同一 metadata 预算有界消费登记；仅原收据已拒绝或明确放弃且无 pin/引用/身份矛盾时删除，部分输出头与完整输出身份按原协议验证；文件缺失和删除/目录同步/清理 WAL 幂等。不扫描文件名或旧未知目录推断归属。
+- [ ] 第三切片：沿现有 WalFault/LocalFS 观察器与单一进程驱动验证新头同步/登记/发布/放弃/回收的故障窗、UNKNOWN、私有视图和取消关闭；更新旧恢复 oracle 使其区分有证明输出与未知文件，而不放宽原收据/数据校验。
+
+当前仅启动第一切片的定向 RED/实现；公开 BaseFileOptions 与内部公共头影响真实 reader/writer/域闭包，按实际依赖重建。稳定后先直接/相邻，若定向不足以覆盖四个生产入口和公共 header 的未知影响，再预声明必要一次存储领域回归；无 CBO/性能/Linux/sanitizer 自动扩围。每个物理文件一次额外头同步/登记 WAL 是用户已确认成本，小批 pending 提交不增加这项 IO。第二/三切片未通过前不宣称孤儿回收完成；merge lease 与磁盘策略仍独立待确认。
+
+- [x] P0-2/C8创建归属生产接入/原子处置与当前Windows基本控制，见[证据](acceptance/storage_base_creation_ownership_checkpoint.json)。上述第一切片尚欠独立登记准入拒绝与私有视图组合控制，不据此勾选完整归属/GC任务；下一步先补这两类控制，再接原ReclaimFiles消费。

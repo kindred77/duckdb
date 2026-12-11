@@ -10,6 +10,7 @@
 #include "rocksdb/file_system.h"
 #include "../../extension/rocksdb/storage/base_maintenance.hpp"
 #include "../../extension/rocksdb/storage/host_native_resources.hpp"
+#include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "duckdb/main/config.hpp"
 #include <chrono>
 #include <thread>
@@ -40,6 +41,7 @@ enum class FaultMode : uint8_t {
 };
 struct WalFault {
 	std::atomic<FaultMode> mode {FaultMode::NONE};
+	std::atomic<uint64_t> successful_syncs_to_pass {0};
 	std::atomic<uint64_t> blocked_appends {0};
 	std::atomic<uint64_t> durable_sync_errors {0};
 	std::mutex pause_mutex;
@@ -91,6 +93,10 @@ public:
 
 private:
 	bool BlockAppend() {
+		if (fault->successful_syncs_to_pass.load()) {
+			return false;
+		}
+
 		if (fault->mode.load() == FaultMode::PAUSE_BEFORE_APPEND) {
 			fault->Pause(FaultMode::PAUSE_BEFORE_APPEND);
 			return false;
@@ -102,6 +108,12 @@ private:
 		return true;
 	}
 	rocksdb::IOStatus AfterSync(rocksdb::IOStatus status) {
+		auto pass = fault->successful_syncs_to_pass.load();
+		while (status.ok() && pass) {
+			if (fault->successful_syncs_to_pass.compare_exchange_weak(pass, pass - 1)) {
+				return status;
+			}
+		}
 		if (status.ok() && fault->mode.load() == FaultMode::PAUSE_AFTER_DURABLE_SYNC) {
 			fault->Pause(FaultMode::PAUSE_AFTER_DURABLE_SYNC);
 		}
@@ -638,6 +650,7 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 		insert->FinishStatement();
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	}
+	fault->successful_syncs_to_pass = 1;
 	fault->mode = mode;
 	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
 	auto registration = runtime->Register(domain);
@@ -646,6 +659,7 @@ TEST_CASE("Background Base UNKNOWN stops sending writes until the original domai
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 	REQUIRE(domain->NeedsRecovery());
+	REQUIRE(fault->successful_syncs_to_pass.load() == 0);
 	const auto attempts = domain->Metrics().write_attempts;
 	std::this_thread::sleep_for(std::chrono::milliseconds(1200));
 	REQUIRE(domain->Metrics().write_attempts == attempts);
@@ -722,6 +736,7 @@ TEST_CASE("Background fragmented Base UNKNOWN stops sending writes until the ori
 		move->FinishStatement();
 		REQUIRE(Commit(*move).state == CommitState::COMMITTED);
 	}
+	fault->successful_syncs_to_pass = 1;
 	fault->mode = mode;
 	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
 	auto registration = runtime->Register(domain);
@@ -730,6 +745,7 @@ TEST_CASE("Background fragmented Base UNKNOWN stops sending writes until the ori
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 	REQUIRE(domain->NeedsRecovery());
+	REQUIRE(fault->successful_syncs_to_pass.load() == 0);
 	const auto attempts = domain->Metrics().write_attempts;
 	std::this_thread::sleep_for(std::chrono::milliseconds(1200));
 	REQUIRE(domain->Metrics().write_attempts == attempts);
@@ -789,6 +805,7 @@ TEST_CASE("Unregister waits for an already submitted background commit and retai
 			fault->Release();
 		}
 	};
+	fault->successful_syncs_to_pass = 1;
 	fault->mode = FaultMode::PAUSE_BEFORE_APPEND;
 	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
 	auto registration = runtime->Register(domain);
@@ -833,6 +850,7 @@ TEST_CASE("Unregister waits for an already submitted background commit and retai
 	REQUIRE(held == 1);
 	REQUIRE(unregistered);
 	runtime.reset();
+	REQUIRE(fault->successful_syncs_to_pass.load() == 0);
 	REQUIRE(native->stats().active_merges == 0);
 	REQUIRE_FALSE(domain->NeedsRecovery());
 	auto view = domain->CaptureSnapshot();
@@ -1482,6 +1500,11 @@ public:
 		const auto base = BaseObject(handle.GetPath());
 		if (base) {
 			output_object = *base;
+			if (handle.GetFileSize() == 64) {
+				LocalFileSystem::FileSync(handle);
+				++header_syncs;
+				return;
+			}
 			Pause(FaultMode::PAUSE_BEFORE_BASE_FILE_SYNC);
 		}
 		LocalFileSystem::FileSync(handle);
@@ -1521,7 +1544,7 @@ public:
 	std::atomic<uint64_t> removes {0};
 	std::atomic<ObjectId> target_object {0};
 	std::atomic<bool> armed {false};
-	std::atomic<uint64_t> file_syncs {0}, base_syncs {0}, catalog_syncs {0};
+	std::atomic<uint64_t> header_syncs {0}, file_syncs {0}, base_syncs {0}, catalog_syncs {0};
 	std::atomic<ObjectId> output_object {0};
 
 private:
@@ -2002,4 +2025,69 @@ TEST_CASE("Base maintenance unregister and final shutdown retain in-flight IO un
 	CAPTURE(baseline, manager.GetUsedMemory());
 	REQUIRE(manager.GetUsedMemory() == baseline);
 	REQUIRE_FALSE(domain->NeedsRecovery());
+}
+
+TEST_CASE("Base creation registration WAL errors preserve original pending data and recovery receipts",
+          "[rocks_base_creation_wal][rocks_wal_fault]") {
+	using namespace domain_detail;
+	const auto mode = GENERATE(FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC);
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	auto &plain = FileSystem::GetFileSystem(*host.instance);
+	const auto root = TestCreatePath("base-creation-wal-" + std::to_string(uint8_t(mode)));
+	auto fault = std::make_shared<WalFault>();
+	CheckpointLocalFileSystem local(root, fault);
+	BoundFileSystem fs(local, host.instance->GetContext());
+	TableId table;
+	uint64_t transaction, pending;
+	{
+		StorageDomain domain(fs, manager, root, 1, {}, Environment(fault));
+		table = Seed(domain);
+		{
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		pending = domain.CaptureSnapshot()->GetPendingBaseBytes();
+		auto flush = domain.Begin();
+		transaction = flush->TransactionId();
+		flush->BeginStatement();
+		local.armed = true;
+		fault->mode = mode;
+		REQUIRE_THROWS(flush->StageBaseFlush(table, 1, RowGroupId(1)));
+		REQUIRE(local.header_syncs.load() == 1);
+		REQUIRE(local.file_syncs.load() == 0);
+		REQUIRE(local.base_syncs.load() == 0);
+		REQUIRE(local.catalog_syncs.load() == 0);
+		REQUIRE(domain.NeedsRecovery());
+		REQUIRE(domain.ResolveCommit(transaction).state == CommitState::UNKNOWN);
+		REQUIRE_FALSE(domain.IsFilePinned(local.output_object.load()));
+		const auto attempts = domain.Metrics().write_attempts;
+		flush->Rollback();
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		fault->mode = FaultMode::NONE;
+		local.armed = false;
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto record = core->Get({}, UnpublishedBaseKey(1, local.output_object.load()));
+		REQUIRE(record.has_value() == (mode == FaultMode::AFTER_DURABLE_SYNC));
+		if (record) {
+			const auto ownership = DecodeUnpublishedBase(*record);
+			REQUIRE(ownership.transaction == transaction);
+			REQUIRE(ownership.tablet == 1);
+			REQUIRE_FALSE(ownership.discarded);
+		}
+	}
+	StorageDomain reopened(fs, manager, root, 1);
+	REQUIRE(reopened.ResolveCommit(transaction).state == CommitState::REJECTED);
+	auto view = reopened.CaptureSnapshot();
+	REQUIRE(view->GetPendingBaseBytes() == pending);
+	REQUIRE(view->BaseFiles(table, 1, 1).empty());
+	REQUIRE(WalProcessValue(*view, table, 1) == 10);
+	REQUIRE_FALSE(reopened.NeedsRecovery());
 }
