@@ -13,14 +13,26 @@ enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST, COMMIT_MILLIS,
 // application fields change. Tags, sequence header and native framing stay intact.
 class PreparedWriteBatch final : public rocksdb::WriteBatch {
 public:
+	struct PendingGrowth {
+		TableId table;
+		TabletId tablet;
+		uint64_t bytes;
+	};
 	PreparedWriteBatch(Reservation &buffer, Reservation &metadata, idx_t stamp_count, idx_t limit,
-	                   idx_t payload_limit = 0)
+	                   idx_t payload_limit = 0, idx_t pending_scope_count = 0)
 	    : rocksdb::WriteBatch(0, Add(limit, payload_limit, UINT64_MAX)), buffer(buffer), metadata(metadata),
 	      metadata_limit(limit), payload_limit(payload_limit) {
 		Require(GetDataSize() <= metadata_limit, "Prepared batch header exceeds metadata budget");
 		buffer.Resize(rep_.capacity() + 1);
+		Require(metadata.used <= metadata.bytes && stamp_count <= (metadata.bytes - metadata.used) / sizeof(Stamp),
+		        "Prepared stamps exceed reservation");
+		const auto spare = metadata.bytes - metadata.used - stamp_count * sizeof(Stamp);
+		Require(pending_scope_count <= spare / sizeof(PendingGrowth), "Pending admission scopes exceed reservation");
 		stamps.reserve(stamp_count);
 		Require(stamps.capacity() <= metadata.bytes / sizeof(Stamp), "Prepared stamp capacity exceeds reservation");
+		pending_growths.reserve(pending_scope_count);
+		Require(pending_growths.capacity() == pending_scope_count, "Unexpected pending admission capacity");
+		metadata.Take(pending_growths.capacity() * sizeof(PendingGrowth));
 	}
 	void PutRecord(const string &key, std::string_view value) {
 		ReserveRecord(key.size(), value.size());
@@ -126,6 +138,16 @@ public:
 			    reinterpret_cast<data_ptr_t>(rep_.data() + stamp.offset), value, 8);
 		}
 	}
+	void AddPendingGrowth(TableId table, TabletId tablet, uint64_t before, uint64_t after) {
+		Require(!frozen, "Cannot change frozen pending admission");
+		if (tablet && after > before) {
+			Require(pending_growths.size() < pending_growths.capacity(), "Pending admission scope count exceeded");
+			pending_growths.push_back({table, tablet, after - before});
+		}
+	}
+	std::span<const PendingGrowth> PendingGrowths() const {
+		return pending_growths;
+	}
 	void SetPendingBytesChange(uint64_t added, uint64_t removed) {
 		Require(!frozen, "Cannot change frozen pending byte accounting");
 		pending_added = added;
@@ -178,6 +200,7 @@ private:
 	idx_t payload_limit;
 	idx_t payload_bytes = 0;
 	vector<Stamp> stamps;
+	vector<PendingGrowth> pending_growths;
 	bool frozen = false;
 	uint64_t pending_added = 0, pending_removed = 0;
 };
@@ -264,7 +287,9 @@ public:
 	void Write(PreparedWriteBatch &batch) {
 		const auto catalog = core.snapshot->domain->catalog;
 		for (const auto &entry : values) {
-			batch.PutRecord(PendingBytesKey(catalog, entry.first.first, entry.first.second), Number(entry.second));
+			batch.PutRecord(PendingBytesKey(catalog, entry.first.first, entry.first.second),
+			                Number(entry.second.after));
+			batch.AddPendingGrowth(entry.first.first, entry.first.second, entry.second.before, entry.second.after);
 		}
 		batch.SetPendingBytesChange(added, removed);
 		if (added != removed) {
@@ -295,13 +320,17 @@ private:
 		auto entry = values.find(scope);
 		if (entry == values.end()) {
 			memory.Resize(Add(memory.bytes, 256, core.snapshot->domain->options.max_metadata_bytes));
-			entry = values.emplace(scope, Read(scope)).first;
+			const auto before = Read(scope);
+			entry = values.emplace(scope, Change {before, before}).first;
 		}
-		return entry->second;
+		return entry->second.after;
 	}
+	struct Change {
+		uint64_t before, after;
+	};
 	TransactionCore &core;
 	Reservation memory;
-	std::map<std::pair<TableId, TabletId>, uint64_t> values;
+	std::map<std::pair<TableId, TabletId>, Change> values;
 	uint64_t added = 0, removed = 0;
 };
 

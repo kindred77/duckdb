@@ -27,6 +27,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <condition_variable>
 #include <set>
 #include <tuple>
 #include <type_traits>
@@ -569,7 +570,7 @@ struct DomainCore {
 	DomainCore(FileSystem &fs, BufferManager &manager, string root, CatalogId catalog, StorageOptions options,
 	           const NativeDeltaOptions &native_options)
 	    : fs(fs), manager(manager), root(std::move(root)), catalog(catalog), options(options),
-	      read_workspace(std::make_shared<HostNativeAdmission>(manager)) {
+	      read_workspace(std::make_shared<HostNativeAdmission>(manager)), pending_pressure_memory(manager, 0) {
 		EncodeSnapshot({catalog, 1, 0, 0});
 		BaseStorageDefaults();
 		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
@@ -679,6 +680,66 @@ struct DomainCore {
 		Require(result.has_value(), "Required storage metadata is missing");
 		return std::move(*result);
 	}
+	uint64_t CurrentPendingTablet(TableId table, TabletId tablet) const {
+		const auto bytes = Get({}, PendingBytesKey(catalog, table, tablet));
+		if (bytes) {
+			return DecodePendingBytes(*bytes);
+		}
+		Require(!Get({}, Key(KeyDomain::TABLE_METADATA, catalog, table)), "Required pending tablet counter is missing");
+		return 0;
+	}
+	void ClearPendingStall(const std::pair<TableId, TabletId> &scope) {
+		if (pending_stalls.erase(scope)) {
+			pending_pressure_memory.Resize(pending_pressure_memory.bytes - 256);
+		}
+	}
+	template <class GROWTHS>
+	bool PendingWriteMustWait(const GROWTHS &growths) {
+		if (growths.empty()) {
+			return false;
+		}
+		const auto resume = native_resources->pending_tablet_resume_bytes();
+		auto item = pending_stalls.upper_bound(pending_stall_after);
+		if (item == pending_stalls.end()) {
+			item = pending_stalls.begin();
+		}
+		for (idx_t examined = 0; item != pending_stalls.end() && examined < 64; ++examined) {
+			const auto scope = *item++;
+			pending_stall_after = scope;
+			if (CurrentPendingTablet(scope.first, scope.second) <= resume) {
+				ClearPendingStall(scope);
+			}
+		}
+		if (item == pending_stalls.end()) {
+			pending_stall_after = {};
+		}
+		bool wait = false;
+		const auto hard = native_resources->pending_tablet_hard_bytes();
+		for (const auto &growth : growths) {
+			Require(growth.bytes < hard, "One tablet pending payload reaches its hard limit");
+			const auto scope = std::make_pair(growth.table, growth.tablet);
+			const auto current = CurrentPendingTablet(growth.table, growth.tablet);
+			if (current <= resume) {
+				ClearPendingStall(scope);
+			}
+			if (pending_stalls.count(scope)) {
+				wait = true;
+				continue;
+			}
+			if (current >= hard - growth.bytes) {
+				const auto before = pending_pressure_memory.bytes;
+				pending_pressure_memory.Resize(Add(before, 256, options.max_metadata_bytes));
+				try {
+					pending_stalls.insert(scope);
+				} catch (...) {
+					pending_pressure_memory.Resize(before);
+					throw;
+				}
+				wait = true;
+			}
+		}
+		return wait;
+	}
 	uint64_t Counter(char kind) const {
 		auto value = Get({}, TaggedKey(KeyDomain::CATALOG, catalog, kind));
 		return value ? ReadNumber(*value) : 0;
@@ -721,11 +782,17 @@ struct DomainCore {
 		++write_attempts;
 		// Submission can make the durable outcome uncertain even if native code throws.
 		recovery = true;
-		const auto status = db->Write(migration::ForegroundWriteOptions(true), &batch);
-		if (status.ok()) {
-			recovery = false;
+		try {
+			const auto status = db->Write(migration::ForegroundWriteOptions(true), &batch);
+			if (status.ok()) {
+				recovery = false;
+			}
+			pending_changed.notify_all();
+			return status;
+		} catch (...) {
+			pending_changed.notify_all();
+			throw;
 		}
-		return status;
 	}
 	uint64_t Allocate(bool transaction) {
 		std::lock_guard<std::mutex> guard(gate);
@@ -759,6 +826,10 @@ struct DomainCore {
 	std::unique_ptr<rocksdb::FileLock, NativeLockDeleter> readonly_lock;
 	std::unique_ptr<rocksdb::DB> db;
 	mutable std::mutex gate;
+	std::condition_variable pending_changed;
+	Reservation pending_pressure_memory;
+	std::set<std::pair<TableId, TabletId>> pending_stalls;
+	std::pair<TableId, TabletId> pending_stall_after {};
 	std::mutex reclamation_gate;
 	ObjectId next_reclaim_object = 0;
 	TableId next_dropped_table = 0;

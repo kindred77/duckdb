@@ -22,7 +22,6 @@ constexpr idx_t WRITER_CONTROL_BYTES = 1024;
 constexpr idx_t WRITER_GROUP_BYTES = 128;
 constexpr idx_t WRITER_COLUMN_BYTES = 256;
 constexpr idx_t WRITER_DIRECTORY_BYTES = 1024;
-constexpr idx_t WRITER_PAGE_BYTES = 512;
 
 idx_t Add(idx_t left, idx_t right, idx_t limit = std::numeric_limits<idx_t>::max()) {
 	if (left > limit || right > limit - left) {
@@ -168,7 +167,9 @@ struct ColumnDirectory {
 };
 
 string SerializeDirectory(const ColumnDirectory &column) {
+	Require(column.pages.size() <= (UINT64_MAX - 16) / 81, "Base directory size overflow");
 	string result("YHBCOL01", 8);
+	result.reserve(16 + column.pages.size() * 81);
 	UInt(result, BASE_FORMAT_VERSION, 2);
 	UInt(result, 0, 2);
 	UInt(result, column.pages.size(), 4);
@@ -322,6 +323,18 @@ struct BaseSegmentWriter::State {
 	void Write(string &bytes) {
 		Write(bytes.data(), bytes.size());
 	}
+	void ReservePage(ColumnDirectory &directory) {
+		if (directory.pages.size() < directory.pages.capacity()) {
+			return;
+		}
+		const auto previous = directory.pages.capacity();
+		const auto capacity = previous ? Add(previous, previous) : 1;
+		Require(capacity <= options.max_metadata_bytes / sizeof(Page), "Base page directory exceeds metadata budget");
+		budget.Take(capacity * sizeof(Page));
+		directory.pages.reserve(capacity);
+		Require(directory.pages.capacity() == capacity, "Unexpected Base page vector capacity");
+		budget.used -= previous * sizeof(Page);
+	}
 	void FlushRowGroup() {
 		for (auto index : active_directories) {
 			if (index == DConstants::INVALID_INDEX) {
@@ -329,15 +342,21 @@ struct BaseSegmentWriter::State {
 			}
 			auto &directory = directories[index];
 			Require(directory.pages.size() <= UINT32_MAX, "Base directory page count overflow");
+			const auto sizes = MeasureDirectorySizes();
+			const auto encoded = Add(sizes.column_header, directory.pages.size() * sizes.page);
+			Require(encoded <= options.max_metadata_bytes / 4, "Base column directory exceeds read metadata budget");
+			budget.Take(encoded * 2);
 			auto bytes = SerializeDirectory(directory);
+			Require(bytes.capacity() <= encoded * 2, "Unexpected Base directory encoding capacity");
 			directory.offset = position;
 			directory.length = bytes.size();
 			directory.digest = Digest(bytes);
 			directory.page_count = uint32_t(directory.pages.size());
 			Write(bytes);
-			const auto released = directory.pages.size() * WRITER_PAGE_BYTES;
+			const auto released = directory.pages.capacity() * sizeof(Page);
 			vector<Page>().swap(directory.pages);
-			budget.used -= released;
+			string().swap(bytes);
+			budget.used -= released + encoded * 2;
 		}
 		active_directories.assign(columns.size(), DConstants::INVALID_INDEX);
 	}
@@ -397,7 +416,7 @@ bool BaseSegmentWriter::CanStartRowGroup(idx_t columns, idx_t pages) const {
 	auto retained = s.budget.used;
 	for (const auto index : s.active_directories) {
 		if (index != DConstants::INVALID_INDEX) {
-			const auto released = s.directories[index].pages.size() * WRITER_PAGE_BYTES;
+			const auto released = s.directories[index].pages.capacity() * sizeof(Page);
 			Require(released <= retained, "Invalid Base writer metadata accounting");
 			retained -= released;
 		}
@@ -411,7 +430,27 @@ bool BaseSegmentWriter::CanStartRowGroup(idx_t columns, idx_t pages) const {
 		return false;
 	}
 	remaining -= columns * (WRITER_COLUMN_BYTES + WRITER_DIRECTORY_BYTES);
-	return pages <= remaining / WRITER_PAGE_BYTES;
+	const auto per_column = pages / columns + (pages % columns != 0);
+	idx_t capacity = 1;
+	while (capacity < per_column) {
+		if (capacity > remaining / sizeof(Page) / 2) {
+			return false;
+		}
+		capacity *= 2;
+	}
+	if (columns > remaining / sizeof(Page) / capacity) {
+		return false;
+	}
+	remaining -= columns * capacity * sizeof(Page);
+	const auto sizes = MeasureDirectorySizes();
+	if (per_column >
+	    (s.options.max_metadata_bytes / 4 - MinValue(sizes.column_header, s.options.max_metadata_bytes / 4)) /
+	        sizes.page) {
+		return false;
+	}
+	const auto encoding = 2 * (sizes.column_header + per_column * sizes.page);
+	const auto growth = capacity > 1 ? capacity / 2 * sizeof(Page) : 0;
+	return remaining >= MaxValue(encoding, growth);
 }
 
 void BaseSegmentWriter::Append(const DataChunk &input) {
@@ -436,7 +475,7 @@ void BaseSegmentWriter::Append(const DataChunk &input) {
 			}
 			auto &directory = s.directories[s.active_directories[i]];
 			for (idx_t offset = 0; offset < input.size();) {
-				s.budget.Take(WRITER_PAGE_BYTES);
+				s.ReservePage(directory);
 				const auto count = MinValue<idx_t>(s.options.page_rows, input.size() - offset);
 				auto encoded = EncodeColumnPage(input.data[i], offset, count, s.allocator, s.options.max_page_bytes,
 				                                s.options.compress_pages);
@@ -840,6 +879,7 @@ struct BaseSegmentReader::State {
 		}
 		Require(this->metadata->entries.empty() == (scope.row_count == 0), "Base empty-file manifest mismatch");
 		columns.resize(this->projection.size());
+		idx_t total_pages = 0;
 		bool group_found = this->metadata->entries.empty();
 		for (const auto &entry : this->metadata->entries) {
 			if (entry.row_group != scope.row_group_id) {
@@ -855,20 +895,35 @@ struct BaseSegmentReader::State {
 				Require(StoragePhysicalType(this->projection[col].type) == physical_type,
 				        "Base projected type mismatch");
 				budget.Take(512);
+				const auto encoded = entry.length * 2;
+				budget.Take(encoded);
+				auto &pages = columns[col];
+				const auto count = Add(pages.size(), entry.pages, budget.bytes / sizeof(Page));
+				const auto previous = pages.capacity();
+				if (count > previous) {
+					budget.Take(count * sizeof(Page));
+					pages.reserve(count);
+					Require(pages.capacity() == count, "Unexpected Base read page vector capacity");
+					budget.used -= previous * sizeof(Page);
+				}
+				total_pages = Add(total_pages, entry.pages, budget.bytes / sizeof(std::pair<idx_t, idx_t>));
 				VisitColumnDirectory(
 				    entry, options, [&](idx_t offset, idx_t length) { return ReadMetadata(offset, length); },
 				    [&](const Page &page) {
-					    budget.Take(512);
 					    Require(page.first_row >= scope.first_row && page.first_row <= row_end &&
 					                page.row_count <= row_end - page.first_row,
 					            "Invalid Base page metadata");
 					    columns[col].push_back(page);
 				    });
+				budget.used -= encoded;
 				metrics.directories_read = Add(metrics.directories_read, 1);
 			}
 		}
 		Require(group_found, "Base rowgroup is not present in the file");
 		vector<std::pair<idx_t, idx_t>> page_ranges;
+		budget.Take(total_pages * sizeof(std::pair<idx_t, idx_t>));
+		page_ranges.reserve(total_pages);
+		Require(page_ranges.capacity() == total_pages, "Unexpected Base page range capacity");
 		for (const auto &column : columns) {
 			idx_t next = scope.first_row;
 			for (const auto &page : column) {

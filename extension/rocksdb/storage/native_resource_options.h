@@ -13,6 +13,8 @@ struct NativeResourceOptions {
   std::uint32_t merge_lanes = 1;  // each lane provisions the v4 1GiB capability
   std::uint64_t io_bytes_per_second = 128ULL << 20;
   std::uint64_t pending_tablet_soft_bytes = 512ULL << 20;
+  std::uint64_t pending_tablet_hard_bytes = 1ULL << 30;
+  std::uint64_t pending_tablet_resume_bytes = 256ULL << 20;
   std::uint64_t pending_node_soft_bytes = 4ULL << 30;
   // Fixed node Env pools; each DB's limits must fit the corresponding pool.
   std::uint32_t background_flush_threads = 1;
