@@ -143,8 +143,19 @@ void RocksStatementState::RefreshReadView(const shared_ptr<StorageTransaction> &
 		read = read->owner == owner ? reads.erase(read) : read + 1;
 	}
 }
+optional_idx RocksStatementState::TakeCommitDeadline() {
+	lock_guard<mutex> guard(lock);
+	auto result = commit_deadline;
+	commit_deadline.SetInvalid();
+	return result;
+}
 void RocksStatementState::StatementEnd(ClientContext &context, optional_ptr<ErrorData> error) {
 	lock_guard<mutex> guard(lock);
+	commit_deadline.SetInvalid();
+	// Query teardown clears the deadline before implicit commit begins.
+	if (!error && context.transaction.IsAutoCommit()) {
+		commit_deadline = context.query_deadline;
+	}
 	auto owner = std::move(storage);
 	auto permit = std::move(writer);
 	admitted.reset();
