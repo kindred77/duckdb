@@ -96,8 +96,10 @@ Result<std::shared_ptr<NativeResources>> NativeResources::Create(
         return Error{ErrorCode::kInvalidArgument,
                      "invalid native resource options"};
 	if (!options.pending_tablet_soft_bytes || !options.pending_node_soft_bytes ||
-	    options.pending_tablet_soft_bytes > INT64_MAX || options.pending_node_soft_bytes > INT64_MAX) {
-		return Error {ErrorCode::kInvalidArgument, "invalid pending soft byte limits"};
+	    options.pending_tablet_soft_bytes >= options.pending_tablet_hard_bytes ||
+	    options.pending_tablet_resume_bytes >= options.pending_tablet_soft_bytes ||
+	    options.pending_tablet_hard_bytes > INT64_MAX || options.pending_node_soft_bytes > INT64_MAX) {
+		return Error {ErrorCode::kInvalidArgument, "invalid pending byte watermarks"};
 	}
 	if (!options.background_flush_threads || !options.background_compaction_threads ||
         options.background_flush_threads > 64 || options.background_compaction_threads > 64 ||

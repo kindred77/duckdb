@@ -262,7 +262,8 @@ struct BaseMaintenance::State {
 				candidate = cursor->Next();
 				if (candidate && !pressure) {
 					pressure = view->GetPendingBaseBytes(candidate->table_id, candidate->tablet_id) >=
-					           native->pending_tablet_soft_bytes();
+					               native->pending_tablet_soft_bytes() ||
+					           entry.domain->HasPendingWritePressure(candidate->table_id, candidate->tablet_id);
 				}
 			}
 			if (!candidate) {

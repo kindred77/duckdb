@@ -1027,6 +1027,7 @@ TEST_CASE("Pending tablet soft water flushes young active data without waiting f
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	NativeResourceOptions resources;
 	resources.pending_tablet_soft_bytes = below ? 147 : 146;
+	resources.pending_tablet_resume_bytes = 73;
 	auto native = domain_detail::CreateHostNativeResources(manager, resources);
 	NativeDeltaOptions backend;
 	backend.native_resources = native;
@@ -1239,4 +1240,372 @@ TEST_CASE("Original bitmap codec and catalog merge accept the new RG row domain 
 	auto restored = codec::DecodeDeleteBitmap(reopened.GetRequired({}, BitmapKey(1, 1, 1, 1)), 1, 524288);
 	REQUIRE(restored.ok());
 	REQUIRE(restored.value().cardinality() == 262144);
+}
+
+TEST_CASE("Tablet hard water releases commit locks preserves hysteresis cancellation and original conflicts",
+          "[rocks_pending_pressure_hard]") {
+	const auto cancel = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	NativeResourceOptions resources;
+	resources.pending_tablet_soft_bytes = 438;
+	resources.pending_tablet_hard_bytes = 584;
+	resources.pending_tablet_resume_bytes = 146;
+	auto native = domain_detail::CreateHostNativeResources(manager, resources);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, TestCreatePath("pending-hard-" + std::to_string(cancel)), 1, options, backend);
+	const auto table = test_support::Seed(domain);
+	auto stage = [&](int64_t key) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		insert->FinishStatement();
+		return insert;
+	};
+	for (int64_t key : {1, 2, 3}) {
+		auto insert = stage(key);
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 438);
+	auto run_waiter = [&](int64_t key, bool cancelled, bool flush, RowGroupId group) {
+		auto insert = stage(key);
+		auto prepared = insert->PrepareCommit();
+		std::stop_source stop;
+		std::mutex lock;
+		std::condition_variable changed;
+		idx_t checks = 0;
+		bool done = false;
+		std::exception_ptr error;
+		CommitOutcome outcome {};
+		std::thread writer([&] {
+			try {
+				outcome = insert->Commit(*prepared, stop.get_token(), [&] {
+					if (!domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1)) {
+						throw InternalException("Missing pending data while waiting");
+					}
+					std::lock_guard<std::mutex> guard(lock);
+					++checks;
+					changed.notify_all();
+				});
+			} catch (...) {
+				error = std::current_exception();
+			}
+			std::lock_guard<std::mutex> guard(lock);
+			done = true;
+			changed.notify_all();
+		});
+		struct Join {
+			std::thread &writer;
+			std::stop_source &stop;
+			~Join() {
+				stop.request_stop();
+				if (writer.joinable()) {
+					writer.join();
+				}
+			}
+		} join {writer, stop};
+		{
+			std::unique_lock<std::mutex> guard(lock);
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done || checks >= 2; }));
+			REQUIRE_FALSE(done);
+		}
+		REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(key)));
+		if (flush) {
+			test_support::FlushBase(domain, table, 1, group);
+		}
+		if (cancelled) {
+			stop.request_stop();
+		}
+		{
+			std::unique_lock<std::mutex> guard(lock);
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+		}
+		writer.join();
+		if (cancelled) {
+			REQUIRE(error);
+		} else {
+			if (error) {
+				std::rethrow_exception(error);
+			}
+			REQUIRE(outcome.state == CommitState::REJECTED);
+		}
+		prepared.reset();
+		insert->Rollback();
+		REQUIRE_FALSE(domain.NeedsRecovery());
+		REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(key)));
+	};
+	run_waiter(4, cancel, !cancel, 1);
+	if (cancel) {
+		test_support::FlushBase(domain, table, 1, 1);
+	}
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 292);
+	run_waiter(4, false, true, 2);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 146);
+	auto retry = stage(4);
+	REQUIRE(test_support::Commit(*retry).state == CommitState::COMMITTED);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 292);
+	REQUIRE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(4))));
+}
+
+TEST_CASE("Tablet hard water rejects self-sized batches and validates configured hysteresis before reservation",
+          "[rocks_pending_pressure_hard_guards]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	for (uint32_t mode = 0; mode < 4; ++mode) {
+		NativeResourceOptions invalid;
+		if (mode == 0) {
+			invalid.pending_tablet_hard_bytes = invalid.pending_tablet_soft_bytes;
+		}
+		if (mode == 1) {
+			invalid.pending_tablet_resume_bytes = invalid.pending_tablet_soft_bytes;
+		}
+		if (mode == 2) {
+			invalid.pending_tablet_hard_bytes = UINT64_MAX;
+		}
+		if (mode == 3) {
+			invalid.pending_tablet_hard_bytes = 0;
+		}
+		REQUIRE_THROWS(domain_detail::CreateHostNativeResources(manager, invalid));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	NativeResourceOptions resources;
+	REQUIRE(resources.pending_tablet_hard_bytes == 1ULL << 30);
+	REQUIRE(resources.pending_tablet_resume_bytes == 256ULL << 20);
+	resources.pending_tablet_soft_bytes = 438;
+	resources.pending_tablet_hard_bytes = 584;
+	resources.pending_tablet_resume_bytes = 0;
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager, resources);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("pending-hard-guards"), 1,
+	                     StorageOptions {}, backend);
+	const auto table = test_support::Seed(domain);
+	for (uint32_t mode = 0; mode < 3; ++mode) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		for (int64_t key = 1; key <= (mode == 0 ? 4 : 1); ++key) {
+			DataChunk row;
+			test_support::Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		}
+		insert->FinishStatement();
+		auto prepared = insert->PrepareCommit();
+		const auto attempts = domain.Metrics().write_attempts;
+		if (mode == 0) {
+			REQUIRE_THROWS_MATCHES(insert->Commit(*prepared), std::exception,
+			                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("hard limit")));
+		} else if (mode == 1) {
+			std::stop_source stop;
+			stop.request_stop();
+			REQUIRE_THROWS_MATCHES(insert->Commit(*prepared, stop.get_token()), std::exception,
+			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
+		} else {
+			REQUIRE_THROWS_MATCHES(insert->Commit(*prepared, {}, [] { throw InterruptException("deadline"); }),
+			                       std::exception,
+			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("deadline")));
+		}
+		REQUIRE_FALSE(domain.NeedsRecovery());
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		prepared.reset();
+		insert->Rollback();
+		REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes() == 0);
+		REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	}
+}
+TEST_CASE("A blocked growing batch makes original background flush young data below the soft water",
+          "[rocks_pending_pressure_hard_background]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	NativeResourceOptions resources;
+	resources.pending_tablet_soft_bytes = 438;
+	resources.pending_tablet_hard_bytes = 584;
+	resources.pending_tablet_resume_bytes = 146;
+	auto native = domain_detail::CreateHostNativeResources(manager, resources);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, TestCreatePath("pending-hard-background"), 1,
+	                                             StorageOptions {}, backend);
+	const auto table = test_support::Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	REQUIRE_FALSE(domain->CaptureSnapshot()->RowGroup(table, 1, 1).sealed);
+	auto insert = domain->Begin();
+	insert->BeginStatement();
+	for (int64_t key : {2, 3, 4}) {
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+	}
+	insert->FinishStatement();
+	auto prepared = insert->PrepareCommit();
+	std::stop_source stop;
+	std::mutex lock;
+	std::condition_variable changed;
+	idx_t checks = 0;
+	bool done = false;
+	CommitOutcome outcome {};
+	std::exception_ptr error;
+	std::thread writer([&] {
+		try {
+			outcome = insert->Commit(*prepared, stop.get_token(), [&] {
+				std::lock_guard<std::mutex> guard(lock);
+				++checks;
+				changed.notify_all();
+			});
+		} catch (...) {
+			error = std::current_exception();
+		}
+		std::lock_guard<std::mutex> guard(lock);
+		done = true;
+		changed.notify_all();
+	});
+	struct Join {
+		std::thread &writer;
+		std::stop_source &stop;
+		~Join() {
+			stop.request_stop();
+			if (writer.joinable()) {
+				writer.join();
+			}
+		}
+	} join {writer, stop};
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done || checks >= 2; }));
+		REQUIRE_FALSE(done);
+	}
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(8), [&] { return done; }));
+	}
+	writer.join();
+	registration.reset();
+	runtime.reset();
+	if (error) {
+		std::rethrow_exception(error);
+	}
+	REQUIRE(outcome.state == CommitState::REJECTED);
+	prepared.reset();
+	insert->Rollback();
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table, 1) == 0);
+	REQUIRE(domain->CaptureSnapshot()->RowGroup(table, 1, 1).sealed);
+	REQUIRE(domain->CaptureSnapshot()->Read(table, 1, 1, 0, 1, test_support::BOTH).data.size() == 1);
+	REQUIRE(native->stats().active_merges == 0);
+}
+
+TEST_CASE("Tablet hard admission sees positive scoped growth in a net zero multi table batch",
+          "[rocks_pending_pressure_hard_scopes]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	NativeResourceOptions resources;
+	resources.pending_tablet_soft_bytes = 438;
+	resources.pending_tablet_hard_bytes = 584;
+	resources.pending_tablet_resume_bytes = 146;
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager, resources);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("pending-hard-scopes"), 1,
+	                     options, backend);
+	const auto a = test_support::Seed(domain), b = test_support::Seed(domain), c = test_support::Seed(domain);
+	auto stage = [&](TableId table, int64_t key) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk row;
+		test_support::Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, row, test_support::BOTH);
+		insert->FinishStatement();
+		return insert;
+	};
+	{
+		auto insert = stage(a, 1);
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	for (int64_t key : {1, 2, 3}) {
+		auto insert = stage(b, key);
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto mixed = domain.Begin();
+	mixed->BeginStatement();
+	mixed->DropTable(a);
+	DataChunk row;
+	test_support::Rows(row, manager.GetBufferAllocator(), {{4, 40}});
+	mixed->Stage(b, 1, MutationKind::INSERT, row, test_support::BOTH);
+	mixed->FinishStatement();
+	auto prepared = mixed->PrepareCommit();
+	std::stop_source stop;
+	std::mutex lock;
+	std::condition_variable changed;
+	idx_t checks = 0;
+	bool done = false;
+	std::exception_ptr error;
+	std::thread writer([&] {
+		try {
+			mixed->Commit(*prepared, stop.get_token(), [&] {
+				std::lock_guard<std::mutex> guard(lock);
+				++checks;
+				changed.notify_all();
+			});
+		} catch (...) {
+			error = std::current_exception();
+		}
+		std::lock_guard<std::mutex> guard(lock);
+		done = true;
+		changed.notify_all();
+	});
+	struct Join {
+		std::thread &writer;
+		std::stop_source &stop;
+		~Join() {
+			stop.request_stop();
+			if (writer.joinable()) {
+				writer.join();
+			}
+		}
+	} join {writer, stop};
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done || checks >= 2; }));
+		REQUIRE_FALSE(done);
+	}
+	{
+		auto insert = stage(c, 1);
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		REQUIRE_FALSE(done);
+	}
+	stop.request_stop();
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+	}
+	writer.join();
+	REQUIRE(error);
+	prepared.reset();
+	mixed->Rollback();
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(a, 1) == 146);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(b, 1) == 438);
+	REQUIRE(domain.CaptureSnapshot()->GetPendingBaseBytes(c, 1) == 146);
+	REQUIRE_FALSE(domain.CaptureSnapshot()->Lookup(b, 1, EncodePrimaryKey(int64_t(4))));
 }

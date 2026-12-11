@@ -1,4 +1,5 @@
 #include "storage_test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
@@ -805,4 +806,107 @@ TEST_CASE("Unregister waits for an already submitted background commit and retai
 	REQUIRE_FALSE(view->BaseFiles(table, 1, 1).empty());
 	REQUIRE(view->GetPendingBaseStats(table, 1, 1).source_count == 0);
 	REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+}
+
+TEST_CASE("Pending hard wait is woken by original UNKNOWN and never submits its own WAL batch",
+          "[rocks_pending_pressure_hard_wal][rocks_wal_fault]") {
+	for (auto mode : {FaultMode::BEFORE_APPEND, FaultMode::AFTER_DURABLE_SYNC}) {
+		DuckDB db(nullptr);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto fault = std::make_shared<WalFault>();
+		migration::NativeResourceOptions resources;
+		resources.pending_tablet_soft_bytes = 438;
+		resources.pending_tablet_hard_bytes = 584;
+		resources.pending_tablet_resume_bytes = 146;
+		auto native = domain_detail::CreateHostNativeResources(manager, resources);
+		REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+		NativeDeltaOptions backend;
+		backend.native_resources = native;
+		StorageOptions options;
+		options.rowgroup_max_rows = 1;
+		const auto root = TestCreatePath("pending-hard-wal-" + std::to_string(uint32_t(mode)));
+		auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+		const auto table = Seed(*domain);
+		auto stage = [&](int64_t key) {
+			auto insert = domain->Begin();
+			insert->BeginStatement();
+			DataChunk row;
+			Rows(row, manager.GetBufferAllocator(), {{key, key * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, row, BOTH);
+			insert->FinishStatement();
+			return insert;
+		};
+		for (int64_t key : {1, 2, 3}) {
+			auto insert = stage(key);
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		auto insert = stage(4);
+		auto prepared = insert->PrepareCommit();
+		std::stop_source stop;
+		std::mutex lock;
+		std::condition_variable changed;
+		idx_t checks = 0;
+		bool done = false;
+		std::exception_ptr error;
+		std::thread writer([&] {
+			try {
+				insert->Commit(*prepared, stop.get_token(), [&] {
+					std::lock_guard<std::mutex> guard(lock);
+					++checks;
+					changed.notify_all();
+				});
+			} catch (...) {
+				error = std::current_exception();
+			}
+			std::lock_guard<std::mutex> guard(lock);
+			done = true;
+			changed.notify_all();
+		});
+		struct Join {
+			std::thread &writer;
+			std::stop_source &stop;
+			~Join() {
+				stop.request_stop();
+				if (writer.joinable()) {
+					writer.join();
+				}
+			}
+		} join {writer, stop};
+		{
+			std::unique_lock<std::mutex> guard(lock);
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done || checks >= 2; }));
+			REQUIRE_FALSE(done);
+		}
+		auto flush = domain->Begin();
+		flush->BeginStatement();
+		flush->StageBaseFlush(table, 1, 1);
+		flush->FinishStatement();
+		auto flushing = flush->PrepareCommit();
+		const auto attempts = domain->Metrics().write_attempts;
+		fault->mode = mode;
+		REQUIRE(flush->Commit(*flushing).state == CommitState::UNKNOWN);
+		{
+			std::unique_lock<std::mutex> guard(lock);
+			REQUIRE(changed.wait_for(guard, std::chrono::seconds(2), [&] { return done; }));
+		}
+		writer.join();
+		REQUIRE(error);
+		REQUIRE_THROWS_MATCHES(std::rethrow_exception(error), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("requires recovery")));
+		REQUIRE(domain->Metrics().write_attempts == attempts + 1);
+		prepared.reset();
+		insert->Rollback();
+		insert.reset();
+		flushing.reset();
+		flush.reset();
+		domain.reset();
+		fault->mode = FaultMode::NONE;
+		domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+		REQUIRE_FALSE(domain->NeedsRecovery());
+		auto view = domain->CaptureSnapshot();
+		REQUIRE(view->GetPendingBaseBytes(table, 1) == (mode == FaultMode::BEFORE_APPEND ? 438 : 292));
+		REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(4))));
+		REQUIRE(view->Read(table, 1, 3, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 30);
+	}
 }

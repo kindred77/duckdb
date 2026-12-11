@@ -1971,8 +1971,12 @@ TEST_CASE("Private pending Base sources feed original overlays and publish with 
 		REQUIRE(changed.targets[0].location.ordinal == 0);
 		REQUIRE(read.data.GetValue(1, 0).GetValue<int64_t>() == 10);
 		const auto stamps = PublicationStampCount(transaction);
-		Reservation buffer(manager, 0), metadata(manager, stamps * sizeof(PreparedWriteBatch::Stamp) * 2 + 128);
-		PreparedWriteBatch batch(buffer, metadata, stamps, transaction.BatchLimit(), failure == 3 ? 1 : 65536);
+		const auto growth_slots = transaction.finished.tablet_heads.size();
+		Reservation buffer(manager, 0),
+		    metadata(manager, stamps * sizeof(PreparedWriteBatch::Stamp) * 2 + 128 +
+		                          growth_slots * sizeof(PreparedWriteBatch::PendingGrowth) * 2);
+		PreparedWriteBatch batch(buffer, metadata, stamps, transaction.BatchLimit(), failure == 3 ? 1 : 65536,
+		                         growth_slots);
 		if (failure) {
 			auto &source = transaction.finished.bases.at({table, 1, 1}).front();
 			if (failure == 1) {

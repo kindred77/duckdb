@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
+#include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
 namespace rocks_storage {
@@ -30,7 +31,7 @@ unique_ptr<RocksTransaction> RocksTransactionManager::Take(Transaction &transact
 	transactions.erase(found);
 	return result;
 }
-ErrorData RocksTransactionManager::CommitTransaction(ClientContext &, Transaction &transaction) {
+ErrorData RocksTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction) {
 	auto owner = Take(transaction);
 	auto &storage = owner->Storage();
 	try {
@@ -51,7 +52,7 @@ ErrorData RocksTransactionManager::CommitTransaction(ClientContext &, Transactio
 		                                         "); reopen the catalog and resolve its receipt before retrying");
 		unknown.SetExtraInfo("transaction_id", id);
 		unknown.SetExtraInfo("commit_state", "UNKNOWN");
-		const auto outcome = storage.Commit(*prepared);
+		const auto outcome = storage.Commit(*prepared, {}, [&] { context.InterruptCheck(); });
 		if (outcome.state == CommitState::COMMITTED) {
 			return {};
 		}

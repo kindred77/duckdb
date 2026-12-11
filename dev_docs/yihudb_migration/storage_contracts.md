@@ -300,3 +300,5 @@ GetBaseFileFragmentation返回同快照下完整文件的file/live/dead字节、
 2026-12-11 L0 整理生产入口已接通：StageDueL0BaseRelocation 从同 scope 有效物理文件中有界选择至少两个文件的完整当前 RG 集，先校验原 F/目录/manifest 再复用纯搬迁。大小资格使用原 scope 字节；年龄单独触发须实际选择到期文件，新文件不重置旧文件时间；跳过超预算文件不授权部分选择或提前搬迁年轻文件。后台沿原 worker/merge lease，pending、碎片、L0 三阶段轮转、逻辑 scope 续扫，保留只读/取消/关闭/UNKNOWN 语义。落地/搬迁/大批写入共用既有目录容量预测，在完整 RG 间封口；原格式、配置作用域、资源与原子发布权威不变。证据见 storage_l0_merge_background_checkpoint.json，GiB/TB 规模与 T7 综合治理仍开放。
 
 2026-12-11 页目录容量适配：原Base2与原4MiB固定工作集不变；writer在扩容前准入旧/新vector容量，独立准入编码暂存并在实际owner释放后返还；reader沿原目录遍历按认证页数reserve并计入排序范围/元数据暂存。CanStartRowGroup复用同一增长/编码预测。每次元数据读取仍受原max_metadata_bytes/4限制，过宽投影可显式拒绝，失败完整返还；未授权Native维护膨胀提议仍待答复，不启用新RG默认，容量实证见acceptance/storage_rg_geometry_capacity_checkpoint.json。
+
+2026-12-11 单tablet pending硬准入：默认1GiB硬/256MiB恢复（512MiB软），按原持久计数与准备批正净增长判断；仅当前景增长可能达硬限或该scope仍处滞回时等待，恢复需降至恢复值并重新满足本批容量。自身批达到硬限明确拒绝，不拆批、不等未提交自身载荷。等待在WAL前释放原domain.gate，不持Native写入/merge租约，保留事务快照/私有owner及原fence，使用原25ms间隔、stop token和SQL InterruptCheck；回调锁外，成功/UNKNOWN唤醒，可能已提交的批不反报取消。原后台消费有界运行时压力信号提前落地已提交数据，保持RG/ordinal，原fence变化仍REJECTED；运行时滞回不是持久数据权威。节点与其他水位及综合进展仍未完成，证据见acceptance/storage_pending_tablet_hard_checkpoint.json。

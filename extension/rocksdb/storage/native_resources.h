@@ -52,6 +52,12 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
 	std::uint64_t pending_tablet_soft_bytes() const {
 		return options_.pending_tablet_soft_bytes;
 	}
+	std::uint64_t pending_tablet_hard_bytes() const {
+		return options_.pending_tablet_hard_bytes;
+	}
+	std::uint64_t pending_tablet_resume_bytes() const {
+		return options_.pending_tablet_resume_bytes;
+	}
 	std::uint64_t pending_node_soft_bytes() const {
 		return options_.pending_node_soft_bytes;
 	}

@@ -475,7 +475,8 @@ public:
 	                                 std::span<const uint32_t> projection = {},
 	                                 const ReadRequestOptions &options = {}) const;
 	unique_ptr<PreparedCommit> PrepareCommit();
-	CommitOutcome Commit(PreparedCommit &prepared);
+	CommitOutcome Commit(PreparedCommit &prepared, std::stop_token stop_token = {},
+	                     const std::function<void()> &interrupt_check = {});
 	void FinishRead();
 	void Rollback() noexcept;
 
@@ -499,6 +500,7 @@ public:
 	bool NeedsRecovery() const;
 	bool IsFilePinned(ObjectId object) const;
 	StorageDomainMetrics Metrics() const;
+	bool HasPendingWritePressure(TableId table, TabletId tablet) const;
 	const StorageOptions &Options() const;
 	BaseStoragePolicy BaseStorageDefaults() const;
 	void Flush();

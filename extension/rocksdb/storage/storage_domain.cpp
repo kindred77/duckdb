@@ -16,6 +16,7 @@
 #include <array>
 #include <random>
 #include <exception>
+#include <chrono>
 #include <type_traits>
 
 namespace duckdb {
@@ -175,6 +176,11 @@ StorageDomainMetrics StorageDomain::Metrics() const {
 	auto &core = *state->core;
 	std::lock_guard<std::mutex> guard(core.gate);
 	return {core.db->GetLatestSequenceNumber(), core.write_attempts, core.native_resources->stats().reserved_bytes};
+}
+bool StorageDomain::HasPendingWritePressure(TableId table, TabletId tablet) const {
+	auto &core = *state->core;
+	std::lock_guard<std::mutex> guard(core.gate);
+	return core.pending_stalls.count({table, tablet}) != 0;
 }
 void StorageDomain::Flush() {
 	auto &core = *state->core;
@@ -2926,45 +2932,62 @@ BaseFlushStats StorageTransaction::StageFragmentedBaseRelocation(const BaseFileR
 	}
 }
 
-CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared) {
+CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_token stop_token,
+                                         const std::function<void()> &interrupt_check) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	auto &item = *prepared.state;
 	Require(item.core.get() == state->core.get() && !item.consumed && !core.closed && core.prepared,
 	        "Prepared commit does not belong to this active transaction");
 	auto &domain = *core.snapshot->domain;
-	std::lock_guard<std::mutex> guard(domain.gate);
-	Require(!domain.recovery, "Storage domain requires recovery");
+	std::unique_lock<std::mutex> guard(domain.gate, std::defer_lock);
+	std::stop_callback wake(stop_token, [&] { domain.pending_changed.notify_all(); });
 	const auto reject = [&](const char *reason) {
 		item.reason = reason;
 		item.consumed = true;
 		core.closed = true;
 		return CommitOutcome {CommitState::REJECTED, core.id, 0};
 	};
-	if (core.compaction_options && core.compaction_options->stop_token.stop_requested()) {
-		return reject("maintenance cancelled before publication");
-	}
-	const auto current = DecodeSnapshot(domain.GetRequired({}, Key(KeyDomain::CATALOG, domain.catalog)));
-	if (current.schema_version != core.snapshot->descriptor.schema_version) {
-		return reject("catalog schema changed");
-	}
-	for (const auto &coordinate : item.group_fences) {
-		if (!domain.Get({}, RowGroupKey(domain.catalog, std::get<0>(coordinate), std::get<1>(coordinate),
-		                                std::get<2>(coordinate)))) {
-			return reject("rowgroup was retired");
+	SnapshotDescriptor current {};
+	while (true) {
+		if (stop_token.stop_requested()) {
+			throw InterruptException("Storage commit cancelled");
 		}
-	}
-	for (const auto &entry : item.table_fences) {
-		const auto latest = domain.Get({}, Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.first));
-		if (!latest || DecodeTable(*latest).write_version != entry.second) {
-			return reject("table write version changed");
+		if (interrupt_check) {
+			interrupt_check();
 		}
-	}
-	for (const auto &entry : item.manifest_fences) {
-		const auto latest = domain.Get({}, entry.first);
-		if ((latest ? ReadNumber(*latest) : 0) != entry.second) {
-			return reject("row_group manifest changed");
+		guard.lock();
+		Require(!domain.recovery, "Storage domain requires recovery");
+		if (core.compaction_options && core.compaction_options->stop_token.stop_requested()) {
+			return reject("maintenance cancelled before publication");
 		}
+		current = DecodeSnapshot(domain.GetRequired({}, Key(KeyDomain::CATALOG, domain.catalog)));
+		if (current.schema_version != core.snapshot->descriptor.schema_version) {
+			return reject("catalog schema changed");
+		}
+		for (const auto &coordinate : item.group_fences) {
+			if (!domain.Get({}, RowGroupKey(domain.catalog, std::get<0>(coordinate), std::get<1>(coordinate),
+			                                std::get<2>(coordinate)))) {
+				return reject("rowgroup was retired");
+			}
+		}
+		for (const auto &entry : item.table_fences) {
+			const auto latest = domain.Get({}, Key(KeyDomain::TABLE_METADATA, domain.catalog, entry.first));
+			if (!latest || DecodeTable(*latest).write_version != entry.second) {
+				return reject("table write version changed");
+			}
+		}
+		for (const auto &entry : item.manifest_fences) {
+			const auto latest = domain.Get({}, entry.first);
+			if ((latest ? ReadNumber(*latest) : 0) != entry.second) {
+				return reject("row_group manifest changed");
+			}
+		}
+		if (!domain.PendingWriteMustWait(item.batch->PendingGrowths())) {
+			break;
+		}
+		domain.pending_changed.wait_for(guard, std::chrono::milliseconds(25));
+		guard.unlock();
 	}
 	uint64_t pending_bytes = 0;
 	if (item.batch->HasPendingBytesChange()) {
@@ -3051,8 +3074,10 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 		    Add(Add((core.finished.tables.size() + maintenance_count) * table_width,
 		            core.finished.row_groups.size() * group_width, limit),
 		        Add(manifest_count * manifest_width, maintenance_count * group_width, limit), limit);
+		const auto growth_slots = core.finished.tablet_heads.size();
 		const auto metadata_bytes =
-		    Add(Add(128, stamps * sizeof(PreparedWriteBatch::Stamp) * 2, limit), fence_bytes, limit);
+		    Add(Add(Add(128, stamps * sizeof(PreparedWriteBatch::Stamp) * 2, limit), fence_bytes, limit),
+		        growth_slots * sizeof(PreparedWriteBatch::PendingGrowth) * 2, limit);
 		state->buffer = make_uniq<Reservation>(domain.manager, 0);
 		state->metadata = make_uniq<Reservation>(domain.manager, metadata_bytes);
 		state->metadata->Take(fence_bytes);
@@ -3091,8 +3116,8 @@ PreparedCommit::PreparedCommit(StorageTransaction &transaction) : state(make_uni
 
 		Require(core.private_base_bytes <= core.PrivateBaseLimit(), "Private Base budget exceeded");
 		const auto payload_limit = core.compaction_options ? 0 : core.PrivateBaseLimit() - core.private_base_bytes;
-		state->batch =
-		    make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps, core.BatchLimit(), payload_limit);
+		state->batch = make_uniq<PreparedWriteBatch>(*state->buffer, *state->metadata, stamps, core.BatchLimit(),
+		                                             payload_limit, growth_slots);
 		BuildPreparedBatch(core, *state->batch);
 		Add(core.private_base_bytes, state->batch->PayloadBytes(), core.PrivateBaseLimit());
 		core.CheckBaseDiskSpace(0, state->batch->GetDataSize());
