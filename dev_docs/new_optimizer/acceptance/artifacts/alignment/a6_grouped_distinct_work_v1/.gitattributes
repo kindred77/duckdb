@@ -1,3 +1,4 @@
 *.log -text -whitespace
 *.patch -text -whitespace
 *.txt -text
+*.sql -text -whitespace
