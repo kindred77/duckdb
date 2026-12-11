@@ -1,0 +1,40 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_group_metadata_search]'], workers=1, retry=0, max_retries=0, batch_size=1, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO grouped metadata search diagnostics retain bounded aggregate alternatives
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5134
+    [90m5131[0m  REQUIRE(incumbent);
+    [90m5132[0m  auto selected = engine.OptimizeStages(root, required, stages);
+    [90m5133[0m  REQUIRE(selected.best);
+  [31m>[0m [90m5134[0m  CHECK(selected.outcome == SearchOutcome::COMPLETED);
+    [90m5135[0m  CHECK(selected.best->cost.total < incumbent->cost.total);
+    [90m5136[0m  const auto report_path = FileSystem::GetEnvVariable("CBO_AGGREGATE_COST_AUDIT");
+    [90m5137[0m  if (!report_path.empty()) {
+2 == 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5135
+    [90m5132[0m  auto selected = engine.OptimizeStages(root, required, stages);
+    [90m5133[0m  REQUIRE(selected.best);
+    [90m5134[0m  CHECK(selected.outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m5135[0m  CHECK(selected.best->cost.total < incumbent->cost.total);
+    [90m5136[0m  const auto report_path = FileSystem::GetEnvVariable("CBO_AGGREGATE_COST_AUDIT");
+    [90m5137[0m  if (!report_path.empty()) {
+    [90m5138[0m      std::ofstream report(report_path + ".metadata_search_" + to_string(compression) + ".txt");
+90288.0274290853 < 90288.0274290853
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/1] (0%): CBO grouped metadata search diagnostics retain bounded aggregate alternatives
+[1/1] (100%): CBO grouped metadata search diagnostics retain bounded aggregate alternatives took 0.681s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO grouped metadata search diagnostics retain bounded aggregate alternatives"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO grouped metadata search diagnostics retain bounded aggregate alternatives"'

@@ -1359,6 +1359,11 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(GroupId group, idx_t depth) con
 	return collect(group, depth).occurrences;
 }
 
+GroupExpressionId Memo::GetTopKeySource(GroupExpressionId expression) const {
+	GetOperatorSnapshot(expression);
+	return expressions[expression.index]->top_key_cover_source;
+}
+
 GroupExpressionId Memo::GetPartitionedSource(GroupExpressionId expression) const {
 	GetOperatorSnapshot(expression);
 	return expressions[expression.index]->partitioned_cover_source;

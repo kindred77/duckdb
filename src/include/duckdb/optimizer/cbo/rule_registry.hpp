@@ -17,7 +17,9 @@ enum class NativeRuleDependency : uint8_t {
 	//! Matched expressions and opaque input root types; input subtrees remain opaque.
 	BINDING_REGION,
 	//! Opaque children expose immutable layouts only; their expressions and estimates must not be inspected.
-	BINDING_LAYOUTS
+	BINDING_LAYOUTS,
+	//! Matched expressions and canonical statistics provenance; physical child alternatives remain opaque.
+	BINDING_STATISTICS
 };
 
 struct NativeRuleContext {
@@ -124,6 +126,7 @@ private:
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	bool BuildBindingKey(const MemoBinding &binding, vector<idx_t> &key);
+	bool BuildStatisticsKey(const MemoBinding &binding, vector<idx_t> &key);
 
 	bool IsRuleEnabled(const NativeRuleDefinition &rule) const;
 

@@ -1,0 +1,47 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_statistics_dependency],[cbo_a58_group_metadata_search],[cbo_compression],CBO client executes the jointly selected aggregate alternative,CBO unified aggregate winners execute and reuse without the search session,CBO unified search compares aggregate transformations with physical implementations'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1711
+    [90m1708[0m      memo.MergeGroups(nested, donor);
+    [90m1709[0m      REQUIRE(memo.ResolveGroup(child) == child);
+    [90m1710[0m      REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m1711[0m      CHECK(generations == 2);
+    [90m1712[0m      REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+    [90m1713[0m      CHECK(generations == 2);
+    [90m1714[0m  }
+1 == 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_rules.cpp:1713
+    [90m1710[0m      REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+    [90m1711[0m      CHECK(generations == 2);
+    [90m1712[0m      REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+  [31m>[0m [90m1713[0m      CHECK(generations == 2);
+    [90m1714[0m  }
+1 == 2
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 2):
+
+[0/10] (0%): CBO deduplication preserves raw child layouts after equivalent inputs merge
+[1/10] (10%): CBO deduplication preserves raw child layouts after equivalent inputs merge took 0.005s
+[2/10] (20%): CBO deduplication keeps reordered passthrough values distinct took 0.004s
+[3/10] (30%): CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases took 0.024s
+[4/10] (40%): CBO grouped metadata search diagnostics retain bounded aggregate alternatives took 0.149s
+[5/10] (50%): CBO unified search compares aggregate transformations with physical implementations took 0.104s
+[6/10] (60%): CBO unified aggregate winners execute and reuse without the search session took 0.124s
+[7/10] (70%): CBO explores native compression around a materializing order took 0.041s
+[8/10] (80%): CBO compressed alternatives restore order aggregate join and collated outputs took 0.052s
+[9/10] (90%): CBO compression exploration obeys quota and native disabled options took 0.050s
+[10/10] (100%): CBO client executes the jointly selected aggregate alternative took 0.107s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO client executes the jointly selected aggregate alternative","cpp:duckdb_tests:CBO compressed alternatives restore order aggregate join and collated outputs","cpp:duckdb_tests:CBO compression exploration obeys quota and native disabled options","cpp:duckdb_tests:CBO deduplication keeps reordered passthrough values distinct","cpp:duckdb_tests:CBO deduplication preserves raw child layouts after equivalent inputs merge","cpp:duckdb_tests:CBO explores native compression around a materializing order","cpp:duckdb_tests:CBO grouped metadata search diagnostics retain bounded aggregate alternatives","cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases","cpp:duckdb_tests:CBO unified aggregate winners execute and reuse without the search session","cpp:duckdb_tests:CBO unified search compares aggregate transformations with physical implementations"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 9 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases"'

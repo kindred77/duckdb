@@ -13,6 +13,9 @@
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -1659,4 +1662,82 @@ TEST_CASE("CBO native order preparation preserves order consumers and optimizer 
 			});
 		}
 	}
+}
+
+TEST_CASE("CBO statistics-dependent generation ignores unrelated inserts and follows nested aliases",
+          "[cbo][cbo_rules][cbo_a58_statistics_dependency]") {
+	auto cte = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto donor = memo.InsertLogicalPlan(RuleConstant(90, 1));
+	auto plan = RuleConstant(3, 1);
+	GroupId root;
+	GroupId nested;
+	if (cte) {
+		plan->children[0] = make_uniq<LogicalCTERef>(
+		    TableIndex(2), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+		auto owner = memo.InsertLogicalPlan(make_uniq<LogicalMaterializedCTE>("dependency_cte", TableIndex(77), 1,
+		                                                                      RuleConstant(1, 1), std::move(plan),
+		                                                                      CTEMaterialize::CTE_MATERIALIZE_ALWAYS));
+		auto inputs = memo.GetChildGroups(memo.GetRepresentativeExpressionId(owner));
+		nested = inputs[0];
+		root = inputs[1];
+	} else {
+		auto middle = RuleConstant(2, 1);
+		middle->children[0] = RuleConstant(1, 1);
+		plan->children[0] = std::move(middle);
+		root = memo.InsertLogicalPlan(std::move(plan));
+		auto input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+		nested = memo.GetChildGroups(memo.GetRepresentativeExpressionId(input))[0];
+	}
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	idx_t generations = 0;
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("statistics_dependent_generation");
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.legal = [expression](const MemoBinding &binding, NativeRuleContext &) {
+		return binding.expression == expression;
+	};
+	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		generations++;
+		auto inputs = context.memo.GetChildGroups(binding.expression);
+		auto candidate = RuleConstant(4, 1);
+		auto &input =
+		    context.memo.GetOperatorSnapshot(context.memo.GetRepresentativeExpressionId(inputs[0])).GetOperator();
+		candidate->children[0] =
+		    make_uniq<LogicalEmptyResult>(input.types, context.memo.GetOriginalOutputBindings(inputs[0]));
+		candidate->ResolveOperatorTypes();
+		emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(candidate)).snapshot, std::move(inputs));
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	auto initial_expressions = memo.GetExpressionCount();
+	{
+		SearchBudget::WorkScope scope(budget, 8);
+		REQUIRE_THROWS_AS(rules.ApplyRule(expression, id), SearchBudget::WorkLimitReached);
+	}
+	CHECK(generations == 0);
+	CHECK(memo.GetExpressionCount() == initial_expressions);
+	REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	REQUIRE(generations == 1);
+	REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(generations == 1);
+	memo.InsertLogicalPlan(RuleConstant(100, 99));
+	REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(generations == 1);
+	REQUIRE(memo.ResolveGroup(nested) != memo.ResolveGroup(donor));
+	memo.MergeGroups(donor, nested);
+	REQUIRE(memo.ResolveGroup(nested) == donor);
+	REQUIRE(memo.ResolveGroup(child) == child);
+	REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(generations == 2);
+	REQUIRE(rules.ApplyRule(expression, id) == NativeRuleResult::COMPLETED);
+	CHECK(generations == 2);
+	con.Rollback();
 }

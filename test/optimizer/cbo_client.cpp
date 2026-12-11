@@ -217,9 +217,11 @@ TEST_CASE("CBO client executes the jointly selected aggregate alternative", "[cb
 	                          "CREATE TABLE cc_dim(k INTEGER); INSERT INTO cc_dim SELECT i FROM range(10) t(i)"));
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 	idx_t aggregates = 0;
+	string aggregate_plan;
 	auto &config = ClientConfig::GetConfig(*con.context);
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		if (data.statement_type == StatementType::SELECT_STATEMENT) {
+			aggregate_plan = data.physical_plan->Root().ToString();
 			aggregates = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::HASH_GROUP_BY);
 			aggregates += ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY);
 		}
@@ -228,6 +230,7 @@ TEST_CASE("CBO client executes the jointly selected aggregate alternative", "[cb
 	auto result = con.Query(
 	    "SELECT d.k key_name,sum(f.v) total_name FROM cc_fact f JOIN cc_dim d ON f.k=d.k GROUP BY d.k ORDER BY d.k");
 	REQUIRE_NO_FAIL(*result);
+	INFO(aggregate_plan);
 	REQUIRE(aggregates >= 2);
 	REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::INTEGER, LogicalType::HUGEINT});
 	REQUIRE(result->ColumnName(1) == "total_name");

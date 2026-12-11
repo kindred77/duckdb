@@ -1,0 +1,18 @@
+{
+  "command": [
+    "build/reldebug/test/unittest",
+    "--workers",
+    "1",
+    "--max-retries",
+    "0",
+    "--max-threads",
+    "2",
+    "--env-passthrough",
+    "CBO_AGGREGATE_COST_AUDIT",
+    "[cbo_a58_compression_topkey],[cbo_a58_limited_distinct],[cbo_top_key_diagnostics],[cbo_a58_compression_boundary],[cbo_a58_statistics_dependency],[cbo_a58_group_metadata_search],[cbo_compression],[cbo_partition_compression],[cbo_a58_distinct_cost],[cbo_a58_avg_sum_cost],[cbo_a58_group_metadata],[cbo_a54_outer_aggregate],[cbo_a58_count_statistics],[cbo_a58_limited_distinct_projection],CBO client executes the jointly selected aggregate alternative,CBO unified aggregate winners execute and reuse without the search session,CBO unified search compares aggregate transformations with physical implementations"
+  ],
+  "before_cpu_c": 58.0,
+  "thermal_abort": false,
+  "returncode": 0,
+  "after_cpu_c": 45.0
+}

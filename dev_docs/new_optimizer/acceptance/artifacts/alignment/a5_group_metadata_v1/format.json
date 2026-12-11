@@ -1,0 +1,8 @@
+{
+  "passed": true,
+  "command": "PATH=/tmp/cbo-format-runtime/bin:$PATH python3 scripts/format.py --check --skip-typos --jobs 1 --noconfirm --files-from .superpowers/sdd/gporca_alignment_a5_a6_plan/distinct_cost_format_files.txt",
+  "typos_checked": false,
+  "typos_skip_reason": "typos executable unavailable; repository supported --skip-typos option used",
+  "source_files": 13,
+  "raw_artifact_whitespace": "Native plan reports retain byte-exact trailing blank lines; artifact-local attributes exempt logs and the two raw-report directories only."
+}

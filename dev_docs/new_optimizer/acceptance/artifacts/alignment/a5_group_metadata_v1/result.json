@@ -1,0 +1,60 @@
+{
+  "scope": "Task8 native grouped output metadata and compression transformations over opaque existing input groups",
+  "baseline_commit": "cc97c9faead768a25594756ea60f13e53088f1e6",
+  "a5_complete": false,
+  "a6_complete": false,
+  "aggregate_family_complete": false,
+  "identity_stable": true,
+  "identity": {
+    "source": 1082,
+    "runtime": 10,
+    "reference": 28
+  },
+  "original_work_paths_preserved": 43,
+  "results": {
+    "public": 0,
+    "warnings": 0,
+    "serializer": 0,
+    "disabled": 0,
+    "full_cbo": 0,
+    "order": 0,
+    "profitability": 1,
+    "distinct": 1
+  },
+  "summaries": {
+    "public": "2 passed, 0 skipped in 1s",
+    "warnings": "2 passed, 0 skipped in 1s",
+    "serializer": "2 passed, 0 skipped in 1s",
+    "disabled": "2 passed, 0 skipped in 1s",
+    "full_cbo": "696 passed, 0 skipped in 196s",
+    "order": "1 passed, 0 skipped in 1s",
+    "profitability": "0 passed, 1 failed, 0 skipped in 0s",
+    "distinct": "22 passed, 1 failed, 0 skipped in 7s"
+  },
+  "source_contract": [
+    "Native group-only statistics propagation with scoped selected input and grouping-set nullability",
+    "No repeated aggregate metadata callbacks; deduplicated additive totals reset",
+    "Compression retains existing child groups and independent child optimization",
+    "Statistics generation keys follow canonical representatives, slot mappings and CTE producers",
+    "Already-certified TopKey roots are not rewritten again; legitimate nested roots retain independent candidates",
+    "Existing three aggregate plan assertions, product work quota and cost coefficients unchanged"
+  ],
+  "controls": [
+    "Five group metadata profiles with independent native oracles",
+    "Scoped current/baseline outer/local ranges and nullability",
+    "Compression on/off and pruning on/off; four fixed roots each executed twice with full typed rows",
+    "Compression candidate input group ownership",
+    "Nested alias and CTE producer alias generation invalidation; unrelated insertion reuse",
+    "Partial dependency-key stop leaves no publication and can retry",
+    "Compression/TopKey integration, flat and nested certified roots and fixed execution",
+    "Actual distinct and AVG candidates priced and fixed native roots replayed"
+  ],
+  "historical_scope": "Intermediate diagnostics retain their actual source epoch and scope; fixture failures and failed approaches are explicitly labeled and are not behavior RED/GREEN proofs.",
+  "remaining": [
+    "Original shared DISTINCT and AVG profitability/cost gates as recorded",
+    "Full Task8 functions/types/policies/contexts/families/rules/entries and obsolete path removal",
+    "Full A6 framework/product/resource/parallel/cancellation/rebind/recovery gates",
+    "Actual fixed-candidate cost/memory/skew/held-out calibration",
+    "Whole-goal independent review and requirement-by-requirement completion audit"
+  ]
+}

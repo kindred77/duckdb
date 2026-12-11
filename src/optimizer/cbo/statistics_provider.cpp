@@ -1,4 +1,7 @@
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -850,6 +853,64 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	return true;
 }
 
+static vector<shared_ptr<BaseStatistics>> DeriveAggregateGroupMetadata(ClientContext &context,
+                                                                       const LogicalAggregate &source,
+                                                                       const NativeStatisticsView &input,
+                                                                       SearchBudget &budget) {
+	vector<shared_ptr<BaseStatistics>> result;
+	if (source.groups.empty()) {
+		return result;
+	}
+	if (input.columns.size() != input.relation.columns.size()) {
+		throw InternalException("Native group metadata requires its complete selected input layout");
+	}
+	vector<ColumnBinding> bindings;
+	vector<LogicalType> types;
+	for (idx_t i = 0; i < input.columns.size(); i++) {
+		budget.RecordMandatoryWork();
+		bindings.push_back(input.relation.columns[i].binding);
+		types.push_back(input.columns[i].type);
+	}
+	unique_ptr<LogicalOperator> node =
+	    make_uniq<LogicalAggregate>(source.group_index, source.aggregate_index, vector<unique_ptr<Expression>> {});
+	auto &aggregate = node->Cast<LogicalAggregate>();
+	aggregate.grouping_sets = source.grouping_sets;
+	for (auto &group : source.groups) {
+		budget.RecordMandatoryWork();
+		aggregate.groups.push_back(group->Copy());
+	}
+	node->children.push_back(make_uniq<LogicalEmptyResult>(types, bindings));
+	node->ResolveOperatorTypes();
+	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		budget.RecordMandatoryWork();
+		if (input.columns[i].statistics && !input.columns[i].statistics->GetType().EqualsIncludingCollation(types[i])) {
+			throw InternalException("Native group metadata changed its selected input type");
+		}
+		if (input.columns[i].statistics) {
+			columns.emplace(bindings[i], make_uniq<BaseStatistics>(input.columns[i].statistics->Copy()));
+		}
+	}
+	auto rows =
+	    input.rows.IsValid() ? make_uniq<NodeStatistics>(input.GetEstimatedRows()) : make_uniq<NodeStatistics>();
+	auto binder = Binder::CreateBinder(context);
+	Optimizer optimizer(*binder, context);
+	StatisticsPropagator propagator(optimizer, node, StatisticsPropagationMode::FULL,
+	                                [&]() { budget.RecordMandatoryWork(); });
+	propagator.PropagateOperatorExpressions(*node, std::move(columns), std::move(rows));
+	for (idx_t i = 0; i < aggregate.group_stats.size(); i++) {
+		budget.RecordMandatoryWork();
+		auto &metadata = aggregate.group_stats[i];
+		if (metadata && metadata->GetType().EqualsIncludingCollation(source.groups[i]->GetReturnType())) {
+			metadata->ResetAdditiveStatistics();
+			result.push_back(make_shared_ptr<BaseStatistics>(std::move(*metadata)));
+		} else {
+			result.push_back(nullptr);
+		}
+	}
+	return result;
+}
+
 NativeStatisticsView
 NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t depth,
                                            optional_ptr<const vector<NativeStatisticsView>> selected,
@@ -986,6 +1047,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			partition_rows = source_rows;
 		}
 	}
+	vector<shared_ptr<BaseStatistics>> group_metadata;
 	optional<RelationStats> relation;
 	if (node->type == LogicalOperatorType::LOGICAL_GET && !children.empty()) {
 		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
@@ -1004,6 +1066,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		                                                     partition_rows);
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
 	} else if (node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		group_metadata = DeriveAggregateGroupMetadata(context, node->Cast<LogicalAggregate>(), children[0], budget);
 		// Structural refinements need real children. Derive from supplied column domains only.
 		node->children.clear();
 		relation =
@@ -1039,6 +1102,17 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		throw NotImplementedException("No local native statistics service for %s", node->GetName());
 	}
 	result.relation = std::move(*relation);
+	for (idx_t i = 0; i < group_metadata.size(); i++) {
+		budget.RecordMandatoryWork();
+		if (!group_metadata[i]) {
+			continue;
+		}
+		result.relation.columns[i].base_stats = group_metadata[i];
+		result.relation.columns[i].value_bounds = group_metadata[i];
+		if (group_metadata[i]->GetStatsType() == StatisticsType::LIST_STATS) {
+			result.relation.columns[i].list_stats = group_metadata[i];
+		}
+	}
 	if (partition && node->type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
 		if (node->type != LogicalOperatorType::LOGICAL_FILTER && node->type != LogicalOperatorType::LOGICAL_GET) {
 			RelationStatisticsHelper::ApplyCardinality(result.relation, partition_rows.GetIndex());
@@ -1087,6 +1161,8 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		           node->expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			column.statistics = make_shared_ptr<BaseStatistics>(
 			    BaseStatistics::FromConstant(node->expressions[i]->Cast<BoundConstantExpression>().GetValue()));
+		} else if (i < group_metadata.size()) {
+			column.statistics = group_metadata[i];
 		} else if (node->type == LogicalOperatorType::LOGICAL_PROJECTION && result.relation.columns[i].base_stats &&
 		           result.relation.columns[i].base_stats->GetType().EqualsIncludingCollation(column.type)) {
 			column.statistics = make_shared_ptr<BaseStatistics>(result.relation.columns[i].base_stats->Copy());

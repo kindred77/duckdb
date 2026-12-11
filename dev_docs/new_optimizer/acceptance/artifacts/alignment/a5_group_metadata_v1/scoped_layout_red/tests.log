@@ -1,0 +1,1463 @@
+config: test_flags=--max-threads 2, patterns=['[cbo_a54_outer_aggregate]'], workers=1, retry=0, max_retries=0, batch_size=2, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO scoped Aggregate groups use one outer value and keep selected statistics pairs independent
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := false
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := false
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := false
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 1
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := false
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2063
+    [90m2060[0m  auto outer_baseline = ScopedAggregateFrame(provider, group, budget, 100, 20, 50);
+    [90m2061[0m  shared_ptr<const NativeStatisticsSnapshot> selected;
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+  [31m>[0m [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+    [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+selected = provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503137740;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2065
+    [90m2062[0m  shared_ptr<const NativeStatisticsSnapshot> reference;
+    [90m2063[0m  CHECK_NOTHROW(selected =
+    [90m2064[0m                    provider.GetPlanStatisticsSnapshot(expression, root, {current}, {{outer_current, idx_t(depth)}}));
+  [31m>[0m [90m2065[0m  CHECK_NOTHROW(
+    [90m2066[0m      reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}}));
+    [90m2067[0m  auto cost = StatisticsParent(memo, provider, budget, expression, empty_current ? 0 : 6);
+    [90m2068[0m  auto child = make_shared_ptr<CostContext>(*cost.children[0]);
+reference = provider.GetPlanStatisticsSnapshot(expression, root, {baseline}, {{outer_baseline, idx_t(depth)}})
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759715068;101065759864642;136574503138192;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := true
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_statistics.cpp:2073
+    [90m2070[0m  child->baseline_statistics = baseline;
+    [90m2071[0m  cost.children[0] = child;
+    [90m2072[0m  cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+  [31m>[0m [90m2073[0m  CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
+    [90m2074[0m  if (selected && reference && cost.statistics && cost.baseline_statistics) {
+    [90m2075[0m      const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
+    [90m2076[0m      const idx_t baseline_groups = local_group ? 4 : 1;
+cost.DeriveStatistics(memo, provider, budget)
+{"exception_type":"INTERNAL","exception_message":"Native group metadata requires its complete selected input layout","stack_trace_pointers":"101065747702733;101065747702856;101065747719109;101065724747323;101065759703982;101065759717916;101065759863693;101065759867585;136574503139287;136574510747898;136574510892803;136574510976641;136574511033759;136574511036110;136574511038886;136574562863569;101065751599122;101065751600690;101065752354755;101065754294550;101065754296821;101065754307132;101065753926176;101065753922136;101065753949125;101065753951550;101065753969856;101065753970366;101065753970530;101065726735521;101065726796474;101065726802376;101065726804662;101065726810984;101065726669945;136582220915146;136582220915339;101065726671429"}
+local_group := true
+empty_current := true
+grouping_sets := true
+depth := 2
+null_parameter := true
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 96):
+
+[0/2] (0%): CBO scoped Aggregate groups use one outer value and keep selected statistics pairs independent
+[1/2] (50%): CBO scoped Aggregate groups use one outer value and keep selected statistics pairs independent took 0.601s
+[2/2] (100%): CBO scoped ungrouped selector preserves one result row and parameter domains on empty input took 0.312s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO scoped Aggregate groups use one outer value and keep selected statistics pairs independent","cpp:duckdb_tests:CBO scoped ungrouped selector preserves one result row and parameter domains on empty input"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 1 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO scoped Aggregate groups use one outer value and keep selected statistics pairs independent"'

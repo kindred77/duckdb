@@ -1,0 +1,106 @@
+# name: test/optimizer/cbo/native_group_metadata.test
+# description: CBO group bounds retain null extension and prepared statement data changes
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE group_metadata_values(x INTEGER NOT NULL,y INTEGER)
+
+statement ok
+INSERT INTO group_metadata_values VALUES(1,NULL),(1,2),(2,3),(2,NULL),(3,4)
+
+query I
+SELECT count(x) FROM (SELECT x FROM group_metadata_values GROUP BY x)
+----
+3
+
+query I
+SELECT count(x) FROM (SELECT x FROM group_metadata_values GROUP BY ROLLUP(x))
+----
+3
+
+query II
+SELECT count(x),count(y) FROM (SELECT x,y FROM group_metadata_values GROUP BY GROUPING SETS ((x),(y)))
+----
+3	3
+
+query I
+SELECT count(y) FROM (SELECT y FROM group_metadata_values GROUP BY y)
+----
+3
+
+query II
+WITH d AS (SELECT x FROM group_metadata_values GROUP BY x) SELECT count(d.x),count(e.x) FROM d CROSS JOIN d e
+----
+9	9
+
+statement ok
+CREATE TABLE group_metadata_mutable(n INTEGER)
+
+statement ok
+INSERT INTO group_metadata_mutable VALUES(1),(2),(2)
+
+statement ok
+PREPARE grouped_nullable_count AS SELECT count(n) FROM (SELECT n FROM group_metadata_mutable GROUP BY n)
+
+query I
+EXECUTE grouped_nullable_count
+----
+2
+
+statement ok
+INSERT INTO group_metadata_mutable VALUES(NULL),(3)
+
+query I
+EXECUTE grouped_nullable_count
+----
+3
+
+statement ok
+UPDATE group_metadata_mutable SET n=NULL
+
+query I
+EXECUTE grouped_nullable_count
+----
+0
+
+statement ok
+DELETE FROM group_metadata_mutable
+
+query I
+EXECUTE grouped_nullable_count
+----
+0
+
+statement ok
+PREPARE grouped_parameter AS SELECT x+CAST($1 AS INTEGER) shifted FROM group_metadata_values GROUP BY x ORDER BY x
+
+query I
+EXECUTE grouped_parameter(5)
+----
+6
+7
+8
+
+query I
+EXECUTE grouped_parameter(-1000000000)
+----
+-999999999
+-999999998
+-999999997
+
+query I
+EXECUTE grouped_parameter(NULL)
+----
+NULL
+NULL
+NULL
+
+query I
+EXECUTE grouped_parameter(5)
+----
+6
+7
+8

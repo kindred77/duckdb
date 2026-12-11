@@ -1,0 +1,179 @@
+config: test_flags=--max-threads 2, patterns=['[cbo]'], workers=1, retry=0, max_retries=0, batch_size=10, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+........................................
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:2017
+    [90m2014[0m  }
+    [90m2015[0m  
+    [90m2016[0m  void CheckCommonAggregateRows(QueryResult &actual, const vector<vector<Value>> &expected) {
+  [31m>[0m [90m2017[0m      REQUIRE_NO_FAIL(actual);
+    [90m2018[0m      REQUIRE(actual.RowCount() == expected.size());
+    [90m2019[0m      vector<bool> matched(expected.size(), false);
+    [90m2020[0m      for (idx_t row = 0; row < actual.RowCount(); row++) {
+false
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM (SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:2017
+    [90m2014[0m  }
+    [90m2015[0m  
+    [90m2016[0m  void CheckCommonAggregateRows(QueryResult &actual, const vector<vector<Value>> &expected) {
+  [31m>[0m [90m2017[0m      REQUIRE_NO_FAIL(actual);
+    [90m2018[0m      REQUIRE(actual.RowCount() == expected.size());
+    [90m2019[0m      vector<bool> matched(expected.size(), false);
+    [90m2020[0m      for (idx_t row = 0; row < actual.RowCount(); row++) {
+false
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM (SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)
+0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4763
+    [90m4760[0m      "(SELECT DISTINCT [i%100,NULL] v FROM range(1000000) t(i) LIMIT 10)"};
+    [90m4761[0m  auto profile = GENERATE(range(idx_t(0), idx_t(9)));
+    [90m4762[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+  [31m>[0m [90m4763[0m  auto threads = GENERATE(idx_t(1), idx_t(2));
+    [90m4764[0m  INFO(queries[profile]);
+    [90m4765[0m  INFO(quota);
+    [90m4766[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge changes evaluation occurrences"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM (SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)
+300000
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:4763
+    [90m4760[0m      "(SELECT DISTINCT [i%100,NULL] v FROM range(1000000) t(i) LIMIT 10)"};
+    [90m4761[0m  auto profile = GENERATE(range(idx_t(0), idx_t(9)));
+    [90m4762[0m  auto quota = GENERATE(idx_t(0), idx_t(300000));
+  [31m>[0m [90m4763[0m  auto threads = GENERATE(idx_t(1), idx_t(2));
+    [90m4764[0m  INFO(queries[profile]);
+    [90m4765[0m  INFO(quota);
+    [90m4766[0m  DuckDB db(nullptr);
+{Unknown expression after the reported line}
+{"exception_type":"Invalid Input","exception_message":"Memo merge changes evaluation occurrences"}
+SELECT count(*),count(DISTINCT v),bool_and(v>=0 AND v<10) FROM (SELECT DISTINCT i%100 v FROM range(1000000) t(i) ORDER BY v LIMIT 10)
+300000
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Query failed with message: Invalid Input Error: Memo merge changes evaluation occurrences
+Query failed with message: Invalid Input Error: Memo merge changes evaluation occurrences
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/10] (0%): CBO local work stops preserve emitted candidates without completing a binding
+[1/10] (10%): CBO local work stops preserve emitted candidates without completing a binding took 0.025s
+[2/10] (20%): CBO local work stops during matching differ from total exhaustion took 0.128s
+[3/10] (30%): CBO local stops still reject Memo mutations during candidate generation took 0.130s
+[4/10] (40%): CBO local scopes release the shared budget after cancellation and native errors took 0.080s
+[5/10] (50%): CBO locally bounded transformation jobs still implement and price native plans took 0.045s
+[6/10] (60%): CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives took 2.983s
+[7/10] (70%): CBO local statistics derive aggregate and order without estimating layout carriers took 0.033s
+[8/10] (80%): CBO limited distinct prices selected complete input and validates its consuming limit took 0.145s
+[9/10] (90%): CBO later range keys require native constant prefix evidence took 0.102s
+[10/10] (100%): CBO logical EXPLAIN and inspection avoid query physical construction took 0.030s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO later range keys require native constant prefix evidence","cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives","cpp:duckdb_tests:CBO limited distinct prices selected complete input and validates its consuming limit","cpp:duckdb_tests:CBO local scopes release the shared budget after cancellation and native errors","cpp:duckdb_tests:CBO local statistics derive aggregate and order without estimating layout carriers","cpp:duckdb_tests:CBO local stops still reject Memo mutations during candidate generation","cpp:duckdb_tests:CBO local work stops during matching differ from total exhaustion","cpp:duckdb_tests:CBO local work stops preserve emitted candidates without completing a binding","cpp:duckdb_tests:CBO locally bounded transformation jobs still implement and price native plans","cpp:duckdb_tests:CBO logical EXPLAIN and inspection avoid query physical construction"'[0m
+
+.
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO logical-only explain retains selected unordered OFFSET diagnostics
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2778
+    [90m2775[0m          REQUIRE(warned->GetError().find("row order is not guaranteed") != string::npos);
+    [90m2776[0m          REQUIRE_NO_FAIL(
+    [90m2777[0m              con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 0"));
+  [31m>[0m [90m2778[0m          REQUIRE_NO_FAIL(con.Query(
+    [90m2779[0m              prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k ORDER BY k LIMIT 3 OFFSET 1"));
+    [90m2780[0m      }
+    [90m2781[0m  }
+false
+budget := 1000000 (0xf4240)
+kind := 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2778
+    [90m2775[0m          REQUIRE(warned->GetError().find("row order is not guaranteed") != string::npos);
+    [90m2776[0m          REQUIRE_NO_FAIL(
+    [90m2777[0m              con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 0"));
+  [31m>[0m [90m2778[0m          REQUIRE_NO_FAIL(con.Query(
+    [90m2779[0m              prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k ORDER BY k LIMIT 3 OFFSET 1"));
+    [90m2780[0m      }
+    [90m2781[0m  }
+false
+budget := 1000000 (0xf4240)
+kind := 1
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2778
+    [90m2775[0m          REQUIRE(warned->GetError().find("row order is not guaranteed") != string::npos);
+    [90m2776[0m          REQUIRE_NO_FAIL(
+    [90m2777[0m              con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 0"));
+  [31m>[0m [90m2778[0m          REQUIRE_NO_FAIL(con.Query(
+    [90m2779[0m              prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k ORDER BY k LIMIT 3 OFFSET 1"));
+    [90m2780[0m      }
+    [90m2781[0m  }
+false
+budget := 1000000 (0xf4240)
+kind := 2
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_top_key_filter.cpp:2778
+    [90m2775[0m          REQUIRE(warned->GetError().find("row order is not guaranteed") != string::npos);
+    [90m2776[0m          REQUIRE_NO_FAIL(
+    [90m2777[0m              con.Query(prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k LIMIT 3 OFFSET 0"));
+  [31m>[0m [90m2778[0m          REQUIRE_NO_FAIL(con.Query(
+    [90m2779[0m              prefix + "SELECT k,count(*) FROM diagnostic_source GROUP BY k ORDER BY k LIMIT 3 OFFSET 1"));
+    [90m2780[0m      }
+    [90m2781[0m  }
+false
+budget := 1000000 (0xf4240)
+kind := 3
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Query failed with message: Invalid Input Error: Memo merge changes evaluation occurrences
+Query failed with message: Invalid Input Error: Memo merge changes evaluation occurrences
+Query failed with message: Invalid Input Error: Memo merge changes evaluation occurrences
+Query failed with message: Invalid Input Error: Memo merge changes evaluation occurrences
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 4):
+
+[0/10] (0%): CBO multi-node candidate submission retains originals and deduplicates
+[1/10] (10%): CBO multi-node candidate submission retains originals and deduplicates took 0.130s
+[2/10] (20%): CBO multi-node submission rolls back all prefixes on quota or invalid mapping took 0.237s
+[3/10] (30%): CBO multi-node submission rolls back after native cancellation and errors took 0.174s
+[4/10] (40%): CBO missing statistics remain unknown with a native fallback estimate took 0.023s
+[5/10] (50%): CBO memory frontiers preserve deterministic ties when both children fit took 0.026s
+[6/10] (60%): CBO main job rebinds native root statistics after exploration took 0.046s
+[7/10] (70%): CBO main schedules group optimization before implementation and resumes it took 0.023s
+[8/10] (80%): CBO logical inspection does not run final native dependency callbacks took 0.026s
+[9/10] (90%): CBO logical-only explain retains selected unordered OFFSET diagnostics took 0.280s
+[10/10] (100%): CBO mark metadata requires typed null-safe correlation keys and native hash state took 0.005s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO logical inspection does not run final native dependency callbacks","cpp:duckdb_tests:CBO logical-only explain retains selected unordered OFFSET diagnostics","cpp:duckdb_tests:CBO main job rebinds native root statistics after exploration","cpp:duckdb_tests:CBO main schedules group optimization before implementation and resumes it","cpp:duckdb_tests:CBO mark metadata requires typed null-safe correlation keys and native hash state","cpp:duckdb_tests:CBO memory frontiers preserve deterministic ties when both children fit","cpp:duckdb_tests:CBO missing statistics remain unknown with a native fallback estimate","cpp:duckdb_tests:CBO multi-node candidate submission retains originals and deduplicates","cpp:duckdb_tests:CBO multi-node submission rolls back after native cancellation and errors","cpp:duckdb_tests:CBO multi-node submission rolls back all prefixes on quota or invalid mapping"'[0m
+
+......... [ 50%]
+...............................................
+================================================================
+error: [31mFAIL[0m sql:test/optimizer/cbo/native_limited_distinct.test
+test/optimizer/cbo/native_limited_distinct.test:43
+    [90m40[0m  ----
+    [90m41[0m  0
+    [90m42[0m  
+  [31m>[0m [90m43[0m  query I
+    [90m44[0m  SELECT DISTINCT i%100 v FROM range(100000) t(i) ORDER BY v LIMIT 5
+    [90m45[0m  ----
+    [90m46[0m  0
+
+1. test/optimizer/cbo/native_limited_distinct.test:43
+================================================================================
+Query unexpectedly failed (test/optimizer/cbo/native_limited_distinct.test:43)
+ (test/optimizer/cbo/native_limited_distinct.test:43)!
+================================================================================
+SELECT DISTINCT i%100 v FROM range(100000) t(i) ORDER BY v LIMIT 5;
+================================================================================
+Actual result:
+================================================================================
+Invalid Input Error: Memo merge changes evaluation occurrences
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"sql:test/optimizer/cbo/native_aggregate_rewrites.test","sql:test/optimizer/cbo/native_count_statistics.test","sql:test/optimizer/cbo/native_group_metadata.test","sql:test/optimizer/cbo/native_limited_distinct.test","sql:test/optimizer/cbo/native_table_in_out.test","sql:test/optimizer/cbo/native_unused_aggregate.test","sql:test/optimizer/cbo/order_prefix.test","sql:test/optimizer/cbo/partitioned_aggregate.test","sql:test/optimizer/cbo/perfect_aggregate.test","sql:test/optimizer/cbo/physical_selection.test"'[0m
+
+... [100%]
+❌ ran tests: 692 passed, 3 failed, 0 skipped in 199s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:CBO limited distinct owns fixed early-stop aggregation and preserves full-input alternatives","cpp:duckdb_tests:CBO logical-only explain retains selected unordered OFFSET diagnostics","sql:test/optimizer/cbo/native_limited_distinct.test"'

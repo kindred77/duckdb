@@ -1,0 +1,142 @@
+config: test_flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT, patterns=['[cbo_a58_group_metadata_search],[cbo_compression],CBO client executes the jointly selected aggregate alternative,CBO unified aggregate winners execute and reuse without the search session,CBO unified search compares aggregate transformations with physical implementations'], workers=1, retry=0, max_retries=0, batch_size=9, batch_timeout_seconds=600, fail_require_skip=False, timeout_policy=fail
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO client executes the jointly selected aggregate alternative
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_client.cpp:234
+    [90m231[0m      "SELECT d.k key_name,sum(f.v) total_name FROM cc_fact f JOIN cc_dim d ON f.k=d.k GROUP BY d.k ORDER BY d.k");
+    [90m232[0m  REQUIRE_NO_FAIL(*result);
+    [90m233[0m  INFO(aggregate_plan);
+  [31m>[0m [90m234[0m  REQUIRE(aggregates >= 2);
+    [90m235[0m  REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::INTEGER, LogicalType::HUGEINT});
+    [90m236[0m  REQUIRE(result->ColumnName(1) == "total_name");
+    [90m237[0m  REQUIRE(result->Collection().GetValue(1, 0) == Value::HUGEINT(49500));
+1 >= 2
+╭─ Order By ─────────────────╮
+│ Order By: key_name ASC     │
+│ ~10 rows                   │
+╰──────────────┬─────────────╯
+╭─ Hash Group By ────────────╮
+│ Groups: #0                 │
+│ Aggregates: sum(#1)        │
+│ ~10 rows                   │
+╰──────────────┬─────────────╯
+╭─ Projection ─┴─────────────╮
+│ Projections: k, v          │
+│ ~1,000 rows                │
+╰──────────────┬─────────────╯
+╭─ Hash Join ──┴─────────────╮
+│ Join Type: INNER           │
+│ Conditions: k = k          │
+│ ~1,000 rows                │
+╰──────────────┬─────────────╯
+               ├──────────────────────────────╮
+╭─ Seq Scan ───┴─────────────╮  ╭─ Seq Scan ──┴─────────────╮
+│ Table: memory.main.cc_fact │  │ Table: memory.main.cc_dim │
+│ Type: Sequential Scan      │  │ Type: Sequential Scan     │
+│ ~1,000 rows                │  │ ~10 rows                  │
+╰────────────────────────────╯  ╰───────────────────────────╯
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO compressed alternatives restore order aggregate join and collated outputs
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:2142
+    [90m2139[0m  NativeRuleRegistry registry;
+    [90m2140[0m  RegisterNativeCompressionRules(registry);
+    [90m2141[0m  NativeRuleSearch rules(native, memo, budget, registry);
+  [31m>[0m [90m2142[0m  REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+    [90m2143[0m  if (string(sql).find("cc_collated") == string::npos) {
+    [90m2144[0m      REQUIRE_FALSE(rules.GetCandidateRecords().empty());
+    [90m2145[0m  }
+1 == 0
+SELECT s,k FROM cc_fixed ORDER BY k
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO grouped metadata search diagnostics retain bounded aggregate alternatives
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5134
+    [90m5131[0m  REQUIRE(incumbent);
+    [90m5132[0m  auto selected = engine.OptimizeStages(root, required, stages);
+    [90m5133[0m  REQUIRE(selected.best);
+  [31m>[0m [90m5134[0m  CHECK(selected.outcome == SearchOutcome::COMPLETED);
+    [90m5135[0m  CHECK(selected.best->cost.total < incumbent->cost.total);
+    [90m5136[0m  const auto report_path = FileSystem::GetEnvVariable("CBO_AGGREGATE_COST_AUDIT");
+    [90m5137[0m  if (!report_path.empty()) {
+2 == 0
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_native_rules.cpp:5135
+    [90m5132[0m  auto selected = engine.OptimizeStages(root, required, stages);
+    [90m5133[0m  REQUIRE(selected.best);
+    [90m5134[0m  CHECK(selected.outcome == SearchOutcome::COMPLETED);
+  [31m>[0m [90m5135[0m  CHECK(selected.best->cost.total < incumbent->cost.total);
+    [90m5136[0m  const auto report_path = FileSystem::GetEnvVariable("CBO_AGGREGATE_COST_AUDIT");
+    [90m5137[0m  if (!report_path.empty()) {
+    [90m5138[0m      std::ofstream report(report_path + ".metadata_search_" + to_string(compression) + ".txt");
+90288.0274290853 < 90288.0274290853
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO unified aggregate winners execute and reuse without the search session
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:318
+    [90m315[0m                << " outcome=" << idx_t(optimizer.GetInfo().outcome));
+    [90m316[0m  INFO(physical->Root().ToString());
+    [90m317[0m  if (limit) {
+  [31m>[0m [90m318[0m      REQUIRE(optimizer.GetInfo().selected_aggregate_alternatives > 0);
+    [90m319[0m  } else {
+    [90m320[0m      REQUIRE(optimizer.GetInfo().outcome == SearchOutcome::BUDGET_WITH_PLAN);
+    [90m321[0m      REQUIRE(optimizer.GetInfo().optional_work == 0);
+0 > 0
+limit=300000 selected=9272.21 incumbent=9272.21 work=300000 outcome=2
+╭─ Order By ──────────────────────╮
+│ Order By: key_name ASC          │
+│ ~11 rows                        │
+╰────────────────┬────────────────╯
+╭─ Hash Group By ┴────────────────╮
+│ Groups: #0                      │
+│ Aggregates: sum(#1)             │
+│ ~11 rows                        │
+╰────────────────┬────────────────╯
+╭─ Projection ───┴────────────────╮
+│ Projections: k, v               │
+│ ~1,002 rows                     │
+╰────────────────┬────────────────╯
+╭─ Hash Join ────┴────────────────╮
+│ Join Type: INNER                │
+│ Conditions: k = k               │
+│ ~1,002 rows                     │
+╰────────────────┬────────────────╯
+                 ├────────────────────────────────────╮
+╭─ Seq Scan ─────┴────────────────╮  ╭─ Seq Scan ─────┴───────────────╮
+│ Table: memory.main.co_exec_fact │  │ Table: memory.main.co_exec_dim │
+│ Type: Sequential Scan           │  │ Type: Sequential Scan          │
+│ ~1,002 rows                     │  │ ~12 rows                       │
+╰─────────────────────────────────╯  ╰────────────────────────────────╯
+================================================================
+error: [31mFAIL[0m cpp:duckdb_tests:CBO unified search compares aggregate transformations with physical implementations
+/home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/optimizer/../../../../test/optimizer/cbo_optimizer.cpp:231
+    [90m228[0m  const auto &info = optimizer.GetInfo();
+    [90m229[0m  REQUIRE(info.had_incumbent);
+    [90m230[0m  REQUIRE(info.logical_candidates > 0);
+  [31m>[0m [90m231[0m  REQUIRE(info.aggregate_candidates > 0);
+    [90m232[0m  INFO("selected=" << info.selected_cost << " incumbent=" << info.incumbent_cost
+    [90m233[0m                   << " work=" << info.optional_work << " outcome=" << idx_t(info.outcome));
+    [90m234[0m  INFO(physical->Root().ToString());
+0 > 0
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 6):
+
+[0/9] (0%): CBO deduplication preserves raw child layouts after equivalent inputs merge
+[1/9] (11%): CBO deduplication preserves raw child layouts after equivalent inputs merge took 0.006s
+[2/9] (22%): CBO deduplication keeps reordered passthrough values distinct took 0.006s
+[3/9] (33%): CBO grouped metadata search diagnostics retain bounded aggregate alternatives took 15.931s
+[4/9] (44%): CBO unified search compares aggregate transformations with physical implementations took 15.629s
+[5/9] (55%): CBO unified aggregate winners execute and reuse without the search session took 15.638s
+[6/9] (66%): CBO explores native compression around a materializing order took 19.614s
+[7/9] (77%): CBO compressed alternatives restore order aggregate join and collated outputs took 60.388s
+[8/9] (88%): CBO compression exploration obeys quota and native disabled options took 0.105s
+[9/9] (100%): CBO client executes the jointly selected aggregate alternative took 15.735s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO client executes the jointly selected aggregate alternative","cpp:duckdb_tests:CBO compressed alternatives restore order aggregate join and collated outputs","cpp:duckdb_tests:CBO compression exploration obeys quota and native disabled options","cpp:duckdb_tests:CBO deduplication keeps reordered passthrough values distinct","cpp:duckdb_tests:CBO deduplication preserves raw child layouts after equivalent inputs merge","cpp:duckdb_tests:CBO explores native compression around a materializing order","cpp:duckdb_tests:CBO grouped metadata search diagnostics retain bounded aggregate alternatives","cpp:duckdb_tests:CBO unified aggregate winners execute and reuse without the search session","cpp:duckdb_tests:CBO unified search compares aggregate transformations with physical implementations"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 4 passed, 5 failed, 0 skipped in 143s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2 --env-passthrough CBO_AGGREGATE_COST_AUDIT' '"cpp:duckdb_tests:CBO client executes the jointly selected aggregate alternative","cpp:duckdb_tests:CBO compressed alternatives restore order aggregate join and collated outputs","cpp:duckdb_tests:CBO grouped metadata search diagnostics retain bounded aggregate alternatives","cpp:duckdb_tests:CBO unified aggregate winners execute and reuse without the search session","cpp:duckdb_tests:CBO unified search compares aggregate transformations with physical implementations"'
