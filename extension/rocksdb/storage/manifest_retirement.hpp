@@ -71,14 +71,21 @@ struct BaseReferences {
 	BaseFileRef reference;
 	TabletId tablet;
 	uint64_t count;
+	BaseFileLevel level = BaseFileLevel::L0;
+	uint64_t commit_ms = 0;
 };
 
 inline string EncodeBaseReferences(const BaseReferences &value) {
 	Require(value.tablet > 0 && value.tablet != UINT64_MAX && value.count != UINT64_MAX,
 	        "Invalid Base file reference state");
-	string bytes("YHBU\0\1", 6);
+	Require((value.level == BaseFileLevel::L0 || value.level == BaseFileLevel::L1) &&
+	            value.commit_ms <= uint64_t(INT64_MAX),
+	        "Invalid Base file level or publication time");
+	string bytes("YHBU\0\2", 6);
 	UInt(bytes, value.tablet);
 	UInt(bytes, value.count);
+	UInt(bytes, uint8_t(value.level), 1);
+	UInt(bytes, value.commit_ms);
 	const auto reference = EncodeBaseFileRef(value.reference);
 	UInt(bytes, reference.size(), 4);
 	bytes.append(reference);
@@ -87,13 +94,17 @@ inline string EncodeBaseReferences(const BaseReferences &value) {
 
 inline BaseReferences DecodeBaseReferences(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHBU", 1);
+	reader.ReadHeader("YHBU", 2);
 	const auto tablet = reader.Get(8);
 	const auto count = reader.Get(8);
+	const auto level = reader.Get(1);
+	const auto commit_ms = reader.Get(8);
+	Require(level <= uint8_t(BaseFileLevel::L1) && commit_ms > 0 && commit_ms <= uint64_t(INT64_MAX),
+	        "Invalid committed Base file level or publication time");
 	auto reference = DecodeBaseFileRef(reader.Take(reader.Get(4)));
 	reader.End();
 	Require(tablet > 0 && tablet != UINT64_MAX && count != UINT64_MAX, "Invalid Base file reference state");
-	return {std::move(reference), tablet, count};
+	return {std::move(reference), tablet, count, BaseFileLevel(level), commit_ms};
 }
 
 inline std::optional<BaseReferences> ReadBaseReferences(const SnapshotCore &snapshot, const BaseFileRef &reference,
@@ -106,7 +117,7 @@ inline std::optional<BaseReferences> ReadBaseReferences(const SnapshotCore &snap
 		return std::nullopt;
 	}
 	CheckRead(status);
-	Require(bytes.size() == 26 + EncodeBaseFileRef(reference).size(), "Invalid Base file reference record length");
+	Require(bytes.size() == 35 + EncodeBaseFileRef(reference).size(), "Invalid Base file reference record length");
 	auto value = DecodeBaseReferences(bytes.ToStringView());
 	Require(value.reference == reference && value.tablet == tablet && reference.catalog_id == domain.catalog,
 	        "Base file reference identity mismatch");
@@ -152,13 +163,16 @@ private:
 		if (found != changes.end()) {
 			Require(found->second.value.reference == base.reference && found->second.value.tablet == tablet,
 			        "Shared Base file reference identity mismatch");
+			Require(!allow_new || found->second.value.level == base.prepared->Level(),
+			        "Shared Base file level mismatch");
 			return found->second;
 		}
 		memory.Resize(domain_detail::Add(memory.bytes, 1024, limit));
 		auto value = ReadBaseReferences(snapshot, base.reference, tablet);
 		Require(value.has_value() || allow_new, "Base file reference state is missing");
 		Require(!value || value->count > 0, "Retired Base file cannot be published again");
-		BaseReferences initial = value ? *value : BaseReferences {base.reference, tablet, 0};
+		Require(!value || !allow_new || value->level == base.prepared->Level(), "Base file level mismatch");
+		BaseReferences initial = value ? *value : BaseReferences {base.reference, tablet, 0, base.prepared->Level(), 0};
 		const auto count = initial.count;
 		return changes.emplace(base.reference.object_id, Change {std::move(initial), count, !value, std::nullopt})
 		    .first->second;

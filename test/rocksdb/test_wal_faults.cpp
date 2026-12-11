@@ -275,6 +275,7 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 		TableId table;
 		CommitOutcome uncertain;
 		BaseFileRef file, old_file;
+		uint64_t old_commit_ms;
 		{
 			StorageDomain domain(fs, manager, root, 1, {}, native);
 			table = Seed(domain);
@@ -287,6 +288,9 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 			FlushBase(domain, table);
 			old_file = domain.CaptureSnapshot()->BaseFiles(table, 1)[0];
+			const auto state = domain.CaptureSnapshot()->GetBaseFileState(old_file, 1);
+			REQUIRE(state->level == BaseFileLevel::L0);
+			old_commit_ms = state->commit_ms;
 			const auto target = *domain.CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
 			auto update = domain.Begin();
 			update->BeginStatement();
@@ -323,9 +327,14 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 		REQUIRE(result.data.size() == 2);
 		REQUIRE(result.data.data[1].Values<int64_t>()[0].GetValue() == 100);
 		REQUIRE_FALSE(result.data.data[1].Values<int64_t>()[1].IsValid());
+		const auto previous = snapshot->GetBaseFileState(old_file, 1);
+		REQUIRE(previous->commit_ms == old_commit_ms);
+		REQUIRE(previous->level == BaseFileLevel::L0);
 		if (mode == FaultMode::BEFORE_APPEND) {
 			REQUIRE(fault->blocked_appends.load() > 0);
 			REQUIRE(outcome.state == CommitState::REJECTED);
+			REQUIRE(previous->references == 1);
+			REQUIRE_FALSE(snapshot->GetBaseFileState(file, 1));
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group).size() == 1);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group)[0] == old_file);
 			REQUIRE(result.metrics.delta_records > 0);
@@ -334,6 +343,10 @@ TEST_CASE("Compaction and relocation WAL faults preserve their distinct source s
 		} else {
 			REQUIRE(fault->durable_sync_errors.load() > 0);
 			REQUIRE(outcome.state == CommitState::COMMITTED);
+			REQUIRE(previous->references == 0);
+			const auto installed = snapshot->GetBaseFileState(file, 1);
+			REQUIRE(installed->level == BaseFileLevel::L1);
+			REQUIRE(installed->commit_ms > 0);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group).size() == 1);
 			REQUIRE(snapshot->BaseFiles(table, 1, current_group)[0] == file);
 			REQUIRE((result.metrics.delta_records > 0) == relocate);

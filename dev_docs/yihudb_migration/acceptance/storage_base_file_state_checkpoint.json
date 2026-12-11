@@ -1,0 +1,262 @@
+{
+  "date": "2026-12-11",
+  "status": "T6 durable file level/first-publication time verified; automatic layering/selection, physical fragmentation accounting, larger file budgets and overall P0/P1 remain incomplete",
+  "freeze": {
+    "head": "905268929f7752666976b387393f52c805f1ff56",
+    "sources": {
+      "extension/rocksdb/include/duckdb/rocksdb/base_file.hpp": "5a41cb6ab6d9aaa3254882e0332099c726e2f1988069ff434c6664dbda3e51b9",
+      "extension/rocksdb/include/duckdb/rocksdb/storage_domain.hpp": "ca62730a1a15266c068e5705f5e734424ed39e4fe11bf91a47724e4e64bdc007",
+      "extension/rocksdb/io/base_file.cpp": "98c9225d89f9dd261222fedd410b239db698c63282805daa17036cafa9e651fc",
+      "extension/rocksdb/storage/manifest_retirement.hpp": "85aef5607ae728548a1936e8f41ccd63e23059f62c8653b6df3f5c568ae8e066",
+      "extension/rocksdb/storage/prepared_batch.hpp": "7f3bf77854bdae2b1f7d950560656a359f077cbc8962c116af4eb6aa5f33458b",
+      "extension/rocksdb/storage/storage_data.cpp": "7620f0b55ba907ec50926107da7c4547a7b1000add6ce4010ff90e3ffbb0b97a",
+      "extension/rocksdb/storage/storage_domain.cpp": "09168f77f0041732cc19e67623ea9839870094493441f5f009ea5e643600b1f0",
+      "extension/rocksdb/storage/storage_domain_internal.hpp": "0575349629da4e0eb7e1a6e00d872509c19fa19352b66f569d18506ab6d555b3",
+      "test/rocksdb/test_delta_transaction.cpp": "a0638ccb93f0cdbff0bbd7b4aa9ee3aa80774f6091949d2eb914efe649548783",
+      "test/rocksdb/test_domain_metadata.cpp": "58ebc22da73802d50dede10b2f236db15072503c747508218f2608feea44bd51",
+      "test/rocksdb/test_wal_faults.cpp": "833761586119aaa216087e33195c953524aebcefe081cfe1c4ba42d118811909"
+    },
+    "artifacts": {
+      "build\\yihudb-migration-release\\src\\duckdb.dll": "01c5ae756e59871de48d4522ca8142d7d0fba1affc6a9ba5b6fa69dfdde5a664",
+      "build\\yihudb-migration-release\\duckdb.exe": "887f3fcd9a2efdac7057d7d66a6dc67e672d89bcc978bf81bd5a83f90b57abd9",
+      "build\\yihudb-migration-release\\extension\\rocksdb\\rocksdb.duckdb_extension": "2f4885ce32fef502ddf35e3d9f00bd9ad29da38cf58ced52d52ce1c568848c93",
+      "build\\yihudb-migration-release\\test\\extension\\yihudb_rocks_tests.duckdb_extension": "dacc32a64dd2eaca721c865025eeb1aa54071fd85be312fe24dee48fdcf64000",
+      "build\\yihudb-migration-release\\program\\dbclient\\dbclient.exe": "971616ed6a8caa090889af87c0a89512fb0195b4ca3513127d6ccd99fd1220e1",
+      "build\\yihudb-migration-release\\program\\dbserver\\dbserver.exe": "9622598bde1adb24143ddd098286b178a0ecb45224e3c95b924e5ec1f2b27c20"
+    }
+  },
+  "freeze_verified_after_tests": true,
+  "builds": {
+    "base_file_state_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 2,
+        "elapsed_seconds": 6.889407400041819
+      },
+      "log_sha256": "09e7860bbb53844d0cf45658eab04a590d5e6a79a8916fd517f747613fabd9d8"
+    },
+    "base_file_state_runtime_red_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 84.38432010007091
+      },
+      "log_sha256": "fcdd9eb14dc5c73be55675b242bb61b1ddbdae672f1311cd7f2c92d1cff90711"
+    },
+    "base_file_state_green_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 82.40206560003571
+      },
+      "log_sha256": "d201ca9d87d0a15314aef516e75b538ed096394f620bf45bb3301e1f5e83cc74"
+    },
+    "base_file_state_controls_build_01": {
+      "command": [
+        "D:\\software\\vs2022\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+        "--build",
+        "D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release",
+        "--target",
+        "duckdb",
+        "shell",
+        "test_loadable_extension",
+        "rocksdb_loadable_extension",
+        "yihudb_rocks_tests_loadable_extension",
+        "yihudb_program_tests_loadable_extension",
+        "dbclient",
+        "dbserver",
+        "duckdb_local_extension_repo",
+        "-j8"
+      ],
+      "result": {
+        "exit_code": 0,
+        "elapsed_seconds": 83.46894109994173
+      },
+      "log_sha256": "fdab28f1127722ed867a122ecce115e2a4309699ee5e599dd0b44eb402acca96"
+    }
+  },
+  "tests": {
+    "base_file_state_runtime_red_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_state]"
+        ],
+        "exit_code": 1
+      },
+      "log_sha256": "38dfcef34fba8757478468910a4dbcf74d6e053f2995cb295ba6b8b179b6edeb",
+      "tail": "ihudb-migration-release\\duckdb.exe --test-extension D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\extension\\test\\test.duckdb_extension --working-directory D:\\mywork\\projects\\cpp\\duckdb --test-root D:\\mywork\\projects\\cpp\\duckdb\\test --test-root D:\\mywork\\projects\\cpp\\duckdb\\third_party\\sqllogictest\\test --test-bundle-root D:\\mywork\\projects\\cpp\\duckdb\\build\\yihudb-migration-release\\test\\extension --workers 1 --batch-size 10 --retry 0 --max-retries 4 --timeout-policy fail --batch-timeout 120.0 --fail-require-skip \"\\\"cpp:yihudb_rocks_tests:Base file level and publication time survive partial retirement old snapshots and reopen\\\"\"\n"
+    },
+    "base_file_state_green_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_state]",
+          "[rocks_base_reference_records]",
+          "[rocks_catalog_format]",
+          "[rocks_base_relocation]",
+          "[rocks_base_relocation_fold]",
+          "[rocks_pending_commit_age]",
+          "[rocks_pending_private_source]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "4e2e79b22782fcbf2a38dd163ebd205b216c089c5d5f9baa3343be793fbca591",
+      "tail": "config: patterns=['[rocks_base_file_state]', '[rocks_base_reference_records]', '[rocks_catalog_format]', '[rocks_base_relocation]', '[rocks_base_relocation_fold]', '[rocks_pending_commit_age]', '[rocks_pending_private_source]'], workers=1, retry=0, max_retries=4, batch_size=8, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 3s\nran tests: 8 passed, 0 skipped in 3s\n"
+    },
+    "base_file_state_controls_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_state]",
+          "[rocks_base_reference_records]",
+          "[rocks_catalog_format]",
+          "[rocks_base_relocation_wal]",
+          "[rocks_base_relocation_fold]",
+          "[rocks_base_flush_groups]",
+          "[rocks_pending_commit_clock]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_drop_reclamation]",
+          "[rocks_reclamation_tablet_proof]"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "0d9a9a9c99257094c87ff3b6909abfb28bb4a49655ea0cec2e67585e184b0117",
+      "tail": "config: patterns=['[rocks_base_file_state]', '[rocks_base_reference_records]', '[rocks_catalog_format]', '[rocks_base_relocation_wal]', '[rocks_base_relocation_fold]', '[rocks_base_flush_groups]', '[rocks_pending_commit_clock]', '[rocks_shared_base_retirement]', '[rocks_drop_reclamation]', '[rocks_reclamation_tablet_proof]'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 5s\nran tests: 16 passed, 0 skipped in 5s\n"
+    },
+    "base_file_state_adjacent_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "[rocks_base_file_state]",
+          "[rocks_base_reference_records]",
+          "[rocks_catalog_format]",
+          "[rocks_base_relocation]",
+          "[rocks_base_relocation_guards]",
+          "[rocks_base_relocation_fold]",
+          "[rocks_base_relocation_wal]",
+          "[rocks_base_flush_due]",
+          "[rocks_base_flush_due_policy]",
+          "[rocks_base_flush_due_guards]",
+          "[rocks_base_flush_selection]",
+          "[rocks_base_flush_selection_budget]",
+          "[rocks_base_flush_selection_guards]",
+          "[rocks_base_flush_groups]",
+          "[rocks_base_flush_live_policy]",
+          "[rocks_rewrite_complete_rg]",
+          "[rocks_maintenance_page_workspace]",
+          "[rocks_maintenance_page_stream]",
+          "[rocks_original_maintenance]",
+          "[rocks_original_maintenance_large]",
+          "[rocks_compaction]",
+          "[rocks_column_base]",
+          "[rocks_base_policy]",
+          "[rocks_shared_base_retirement]",
+          "[rocks_reclamation]",
+          "[rocks_reclamation_tablet_proof]",
+          "[rocks_drop_reclamation]",
+          "[rocks_pending_bytes]",
+          "[rocks_pending_bytes_rewrite]",
+          "[rocks_pending_commit_age]",
+          "[rocks_pending_commit_clock]",
+          "[rocks_transaction]",
+          "[rocks_snapshot]",
+          "[rocks_wal_fault]",
+          "[rocks_synopsis_maintenance]",
+          "[rocks_tablet_stats]",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "c48e6d044e8aef4f4003a041ca3f9322cdada3ebc12ee56fd83a00b749dca15d",
+      "tail": "rocks_reclamation]', '[rocks_reclamation_tablet_proof]', '[rocks_drop_reclamation]', '[rocks_pending_bytes]', '[rocks_pending_bytes_rewrite]', '[rocks_pending_commit_age]', '[rocks_pending_commit_clock]', '[rocks_transaction]', '[rocks_snapshot]', '[rocks_wal_fault]', '[rocks_synopsis_maintenance]', '[rocks_tablet_stats]', 'test/sql/rocksdb/*'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 19s\nran tests: 92 passed, 0 skipped in 19s\n"
+    },
+    "base_file_state_storage_full_01": {
+      "result": {
+        "command": [
+          "E:/software/msys64/ucrt64/bin/python.exe",
+          "build/yihudb-migration-release/test/unittest.py",
+          "--workers",
+          "1",
+          "--batch-timeout",
+          "120",
+          "--fail-require-skip",
+          "cpp:yihudb_rocks_tests:*",
+          "test/sql/rocksdb/*"
+        ],
+        "exit_code": 0
+      },
+      "log_sha256": "307764b6848391d389ea77889ca5c08b2e657a36d31629c5d060efd744d0897e",
+      "tail": "config: patterns=['cpp:yihudb_rocks_tests:*', 'test/sql/rocksdb/*'], workers=1, retry=0, max_retries=4, batch_size=10, batch_timeout_seconds=120.0, fail_require_skip=True, timeout_policy=fail\n.................................................. [ 50%]\n.................................................. [100%]\nall tests passed in 88s\nran tests: 316 passed, 0 skipped in 88s\n"
+    }
+  },
+  "review": {
+    "reuse": "Original F reference record, PreparedBaseFile owner and PreparedWriteBatch publication stamps carry level and first commit_ms; no parallel clock/transaction/resource authority",
+    "format": "Internal catalog22/YHBU2; F has one byte level and u64 BE commit_ms at offset23; old catalog21 refused before NativeOpen and preserved; Base2/YHM1v5/pending and 72-byte tablet head unchanged",
+    "producers": "Ordinary/direct/aggregated INSERT and pending Base flush use L0; original column fold/row rewrite and relocation output use L1",
+    "atomicity": "First F time stamped with COMMIT before native WAL submission; shared file has one F timestamp. Refcount updates, partial/complete retirement and DROP conversion retain initial level/time",
+    "snapshot_api": "GetBaseFileState uses committed snapshot and validated F identity; private overlay/invalid namespace/corrupt record rejected; absent valid object returns none",
+    "candidate_boundary": "F state does not prove table/manifest liveness or safe deletion. DROP queue conversion may be incomplete; zero references still need existing snapshot/pin/recovery retirement proof. Reference count/bitmap percentage are not physical dead-byte statistics",
+    "tests": "Prepare-to-commit clock advancement, invalid clock before write with same-prepared retry, partial/complete retirement, old snapshot/reopen, both levels, invalid/old/truncated fields, INT64_MAX time, original folded sources and actual pre-append/post-durable-sync WAL recovery",
+    "red_evidence": "API missing compile RED; legacy-F adapter returned timestamp0 and failed expected actual publication time. Temporary zero/default adapter removed; explicit low-level synthetic F fixtures now supply valid level/time",
+    "limits": "No input/workspace/metadata/private-file/native resource budgets enlarged; pending 1GiB L1 budget question unchanged and not assumed approved",
+    "scope": "Windows native storage:92 adjacent pass, then316 full storage pass with zero skips in88s. No full CBO/performance/Linux/sanitizer/replication acceptance",
+    "remaining": "F streaming/file-to-RG discovery, automatic L0 age/size and fragmentation selection, physical valid/invalid byte accounting, data-rewrite multi-RG packing, large-output budget confirmation, new RG defaults, hard admission/recovery and T8/T9 remain active"
+  }
+}

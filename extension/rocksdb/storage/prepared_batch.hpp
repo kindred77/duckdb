@@ -7,7 +7,7 @@ namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
 
-enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST, PENDING_COMMIT_MILLIS, PENDING_BYTES };
+enum class PublicationField : uint8_t { COMMIT, SCHEMA, MANIFEST, COMMIT_MILLIS, PENDING_BYTES };
 
 // Native Iterate locates fields in the native encoding; only our fixed-width
 // application fields change. Tags, sequence header and native framing stay intact.
@@ -115,8 +115,8 @@ public:
 				        "Missing or invalid pending byte publication total");
 				value = *pending_bytes;
 				break;
-			case PublicationField::PENDING_COMMIT_MILLIS:
-				Require(commit_ms > 0 && commit_ms <= uint64_t(INT64_MAX), "Invalid pending Base publication time");
+			case PublicationField::COMMIT_MILLIS:
+				Require(commit_ms > 0 && commit_ms <= uint64_t(INT64_MAX), "Invalid storage publication time");
 				value = commit_ms;
 				break;
 			default:
@@ -199,6 +199,9 @@ inline void WriteBaseReferenceUpdates(PreparedWriteBatch &batch, const BaseRefer
 		}
 		const auto catalog = change.value.reference.catalog_id;
 		batch.PutRecord(BaseReferenceKey(catalog, entry.first), EncodeBaseReferences(change.value));
+		if (change.created) {
+			batch.AddStamp(false, 23, PublicationField::COMMIT_MILLIS);
+		}
 		if (change.value.count == 0) {
 			Require(change.retired.has_value(), "Zero Base references require a retirement proof");
 			batch.PutRecord(RetiredBaseKey(catalog, entry.first), EncodeRetiredBase(*change.retired));
@@ -224,7 +227,7 @@ inline idx_t PublicationStampCount(const TransactionCore &core) {
 		}
 		count = Add(count, entry.second.size() + 1, limit);
 		for (const auto &base : entry.second) {
-			if (base.pending) {
+			if (base.pending || base.prepared) {
 				count = Add(count, 1, limit);
 			}
 		}
@@ -519,7 +522,7 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		for (idx_t index = 0; index < bases.size(); ++index) {
 			const auto source_bytes = EncodeBaseSource(bases[index]).size();
 			if (bases[index].pending && bases[index].commit_version == 0) {
-				batch.AddStamp(false, offset + 5 + source_bytes - 8, PublicationField::PENDING_COMMIT_MILLIS);
+				batch.AddStamp(false, offset + 5 + source_bytes - 8, PublicationField::COMMIT_MILLIS);
 			}
 			offset += 5 + source_bytes + 24;
 			if (bases[index].commit_version == 0) {

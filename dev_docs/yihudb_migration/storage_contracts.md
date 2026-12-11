@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 T6文件层级/首次发布时间持久事实通过：原F记录扩为YHBU2，PreparedBaseFile owner携带生成层级，普通/攒批落地L0、原列折叠/行重写/纯搬迁输出L1；首次F的commit_ms复用原PreparedWriteBatch送写盖章，与manifest/引用/收据同一WAL批。共享文件只盖一个时间，部分/全部退役、DROP转换不重置年龄或层级；GetBaseFileState消费同一已提交快照，私有/错namespace/身份或损坏拒绝，未知合法对象无值。Prepare后推进时钟、时钟0在送写前失败且同prepared可校正后重试、部分/全部退役、旧快照/重开、fold来源、两类真实WAL UNKNOWN恢复及codec边界均通过。内部catalog22拒绝旧21并保留，Base2/YHM1v5/pending/原72字节head及所有预算不变；删除临时L0/0缺省适配，不双读回填。实际公共头扩展/host/program目标依赖闭包构建成功，相邻92项通过、0跳过、19秒；冻结源码/产物前后一致，全存储316项通过、0跳过、88秒，见[证据](acceptance/storage_base_file_state_checkpoint.json)。F仅为治理候选，不代替当前table/manifest、旧快照/pin/恢复及安全回收证明，引用数不能推算碎片物理字节。自动层级/年龄/碎片选择、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9仍开放，整体P0/P1继续。
+
 2026-12-11 T6有界纯搬迁Native入口通过：StageBaseRelocation复用原WriteBaseGroups/BaseSegmentWriter多RG输出和base-only来源替换、F引用及GC证明；同表同tablet已sealed完整外置RG按L1目标/硬上限打包，不吸收Delta/bitmap，不改变原RG/ordinal/PK、原页目录或72字节tablet head。未选中兄弟RG继续使用旧共享文件，pending/不存在/重复/混合来源、输入/工作区/任务额度与初始取消拒绝；并发修改或prepare后取消整任务REJECTED并清私有文件。已有列折叠Base与较新Delta及删除物理槽共存控制通过，原始新Base值与逻辑更新/删除分开验证；真实WAL追加前及durable sync后UNKNOWN重开分别保留旧/新引用，Delta语义与行重写区分。真实运行RED为旧pending-only转发对四种外置搬迁场景返回0而非2。实际公共头相关扩展/host/program目标闭包构建成功，冻结前后源码与产物一致，相邻89项通过、0跳过、18秒，见[证据](acceptance/storage_base_relocation_checkpoint.json)。原128MiB维护输入/写批及256MiB私有预算未扩大，当前仅显式Native入口；自动层级/碎片元数据与选择、数据重写多RG打包、较大RG/文件默认、硬背压/恢复及T8/T9仍未完成。1GiB/2GiB L1与原预算冲突已提出具体维护磁盘输出分额建议待用户确认，不能把未答复当批准；独立有界搬迁不依赖该答复，P0/P1继续。
 
 2026-12-11 T5完整新RG文件切片通过：原row rewrite的物理批改为向同一BaseSegmentWriter连续Append，仅在新RG边界或任务结束Finish，删除旧compaction每批生成部分RG文件分支；原有界读取、bitmap/Delta吸收、原新RG选择/ordinal/PK重定位、synopsis、原子发布/退役和列折叠语义不变。完整新RG超过原文件/私有/任务上限则整任务失败，不能拆到另一个文件，也未扩大任何预算。真实RED为rewrite_batch_rows=2时5行新RG生成3文件而非1；现单RG跨批、多个新RG分别完整封口、硬上限拒绝、旧快照/重开及26/32MiB累计晚失败/取消均通过。未封口writer异常立即清理，晚失败控制验证已处理多个批次的PK字节且0残留，覆盖此前历史“生成私有文件后再rollback清理”的具体形态。实际扩展/测试依赖闭包构建完成，冻结源码/产物前后一致，相邻76项通过、0跳过、15秒，含事务/WAL/共享引用/回收/SQL，见[证据](acceptance/storage_rewrite_complete_rg_checkpoint.json)。本切片每个完整新RG一个文件仍是中间态，多RG共文件/1GiB输出预算适配及新RG默认尚未完成；T4/T7硬背压/恢复等与T6—T9继续，整体P0/P1未完成。
@@ -78,6 +80,14 @@ Native源模式候选沿用原Full/early-late竞争：TableFunction可选get_sta
 
 Full规划工作量沿用原CTabletScanCost的普通扫描子集：从同一绑定view完整采集Base/Delta/visible/synopsis布局，验证共同page-set，固定chunk缺失键探测也计入，不按谓词匹配率缩小IO。无删除按原模型计两遍读取，有删除只计必需预检的一遍下界；逻辑编码字节是相对工作代理，不是外置Base设备IO实测或统一上界。通过TableFunction可选get_scan_work交给现有NativePhysicalCandidateProvider/NativeCostModel；缺事实保持原合法SCAN估计，不改变候选资格。仅H=1；无回调的普通Native源保持既有估计。输入和索引按原16MiB/65536条事实及128MiB请求workspace有界，64组覆盖全源；缓存归单次CBO provider，按entry/捕获view/策略复用并在规划结束释放，不挂执行绑定。容量保守unknown，损坏/IO/取消传播；未捕获完整谓词决定的automatic源不擅自重推导。early/late候选、依赖、计划捕获和成本竞争继续迁移，Full切片不构成C4完成。见[证据](acceptance/storage_original_full_scan_work_checkpoint.json)。
 
+
+## Base 文件层级与首次发布时间
+
+内部 catalog22，沿用原 `CATALOG + F + object_id` 文件引用键；YHBU2 value 为 magic/version(6)、tablet(u64 BE)、引用数(u64 BE)、level(u8：0=L0，1=L1)、首次发布 commit_ms(u64 BE)、引用编码长度(u32 BE)及原 BaseFileRef。总长为35字节加引用编码；未知层级、0/超过INT64_MAX的已提交时间、旧版本及长度/身份不匹配均拒绝。Base2文件、YHM1v5 manifest、原72字节tablet head及pending格式不变；catalog21在Native开库前拒绝并保留目录，不猜值或回填。
+
+普通/持久攒批落地输出为L0，原列折叠、行重写和纯搬迁的维护输出为L1。层级从原PreparedBaseFile owner带入首次F发布，不作为文件名、目录、文件mtime或reader推断属性。首次发布时间与manifest、F引用、事务收据在同一原WAL批中，沿COMMIT盖章的原送写前回调取Env毫秒值；不是Stage/Prepare或ACK时间。共享文件只发布一个F时间；部分/全部退役及DROP队列转换保留该时间和层级，不能重置小文件整理年龄。
+
+StorageSnapshot::GetBaseFileState读取同一已提交快照中的F，返回原引用、tablet、引用数、层级与首次发布时间；私有overlay拒绝，未知合法对象无值，错namespace/身份或损坏拒绝。F是治理候选事实，不替代当前table/manifest验证和安全删除证明；DROP可尚未完成引用队列转换，引用数为0也不代表旧快照/pin/恢复不再需要文件。物理有效/失效字节不能由引用数、行数或bitmap删除比例推算；有效范围计量与自动选择仍按T6继续。
 
 ## 当前纠正合同（2026-12-09，覆盖下方历史实现）
 

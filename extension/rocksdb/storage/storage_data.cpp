@@ -2036,10 +2036,11 @@ BaseFlushStats WriteBaseGroups(TransactionCore &transaction, TableId table_id, T
 			}
 			auto file_options = options;
 			file_options.max_file_bytes = cap;
-			writer = make_uniq<BaseSegmentWriter>(domain.fs, domain.manager, domain.root,
-			                                      BaseFileLayout {domain.catalog, table_id, domain.Allocate(false),
-			                                                      table.schema_version, plan.group.row_group_id},
-			                                      specs, file_options);
+			writer =
+			    make_uniq<BaseSegmentWriter>(domain.fs, domain.manager, domain.root,
+			                                 BaseFileLayout {domain.catalog, table_id, domain.Allocate(false),
+			                                                 table.schema_version, plan.group.row_group_id},
+			                                 specs, file_options, relocation ? BaseFileLevel::L1 : BaseFileLevel::L0);
 		} else {
 			writer->StartRowGroup(plan.group.row_group_id, specs);
 		}
@@ -2422,7 +2423,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 		BaseSegmentWriter writer(
 		    domain.fs, domain.manager, domain.root,
 		    {domain.catalog, table_id, domain.Allocate(false), table.schema_version, source, page.first_row_ordinal},
-		    {{logical, table.definition.columns[page.column_id].type}}, options);
+		    {{logical, table.definition.columns[page.column_id].type}}, options, BaseFileLevel::L1);
 		writer.Append(values);
 		auto prepared = writer.Finish();
 		transaction.private_base_bytes =
@@ -2542,7 +2543,7 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table_
 			rewrite_writer = make_uniq<BaseSegmentWriter>(
 			    domain.fs, domain.manager, domain.root,
 			    BaseFileLayout {domain.catalog, table_id, domain.Allocate(false), table.schema_version, id},
-			    std::move(specs), options);
+			    std::move(specs), options, BaseFileLevel::L1);
 			writing_group = id;
 			writing_rows = 0;
 		}

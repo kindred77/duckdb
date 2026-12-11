@@ -367,6 +367,17 @@ StorageRowGroupInfo StorageSnapshot::RowGroup(TableId table, TabletId tablet, Ro
 	}
 	return state->core->RowGroup(table, tablet, row_group);
 }
+std::optional<BaseFileState> StorageSnapshot::GetBaseFileState(const BaseFileRef &reference, TabletId tablet) const {
+	Require(!state->overlay, "Base file state requires a committed snapshot");
+	Require(reference.catalog_id == state->core->domain->catalog && tablet > 0 && tablet != UINT64_MAX,
+	        "Invalid Base file state namespace");
+	EncodeBaseFileRef(reference);
+	const auto value = ReadBaseReferences(*state->core, reference, tablet);
+	if (!value) {
+		return std::nullopt;
+	}
+	return BaseFileState {value->reference, value->tablet, value->count, value->level, value->commit_ms};
+}
 uint64_t StorageSnapshot::GetPendingBaseBytes() const {
 	Require(!state->overlay, "Pending byte counters require a committed snapshot");
 	const auto &core = *state->core;

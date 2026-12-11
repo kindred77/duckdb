@@ -194,8 +194,8 @@ void Range(idx_t offset, idx_t length, idx_t upper) {
 } // namespace
 
 struct PreparedBaseFile::State {
-	State(FileSystem &fs, string path, BaseFileRef reference)
-	    : fs(fs), path(std::move(path)), reference(std::move(reference)) {
+	State(FileSystem &fs, string path, BaseFileRef reference, BaseFileLevel level)
+	    : fs(fs), path(std::move(path)), reference(std::move(reference)), level(level) {
 	}
 	~State() {
 		file.reset();
@@ -210,6 +210,7 @@ struct PreparedBaseFile::State {
 	FileSystem &fs;
 	string path;
 	BaseFileRef reference;
+	BaseFileLevel level;
 	unique_ptr<FileHandle> file;
 	bool owned = false;
 	bool retained = false;
@@ -224,6 +225,10 @@ const BaseFileRef &PreparedBaseFile::Reference() const {
 	Require(bool(state), "Moved-from prepared Base file");
 	return state->reference;
 }
+BaseFileLevel PreparedBaseFile::Level() const {
+	Require(bool(state), "Moved-from prepared Base file");
+	return state->level;
+}
 void PreparedBaseFile::Retain() noexcept {
 	if (state) {
 		state->retained = true;
@@ -232,10 +237,11 @@ void PreparedBaseFile::Retain() noexcept {
 
 struct BaseSegmentWriter::State {
 	State(FileSystem &fs, BufferManager &manager, string root, BaseFileLayout layout, vector<BaseColumnSpec> columns,
-	      BaseFileOptions options)
+	      BaseFileOptions options, BaseFileLevel level)
 	    : fs(fs), allocator(manager.GetBufferAllocator()), root(std::move(root)), layout(layout),
 	      columns(std::move(columns)), options(CheckOptions(options)),
 	      budget(manager, this->options.max_metadata_bytes) {
+		Require(level == BaseFileLevel::L0 || level == BaseFileLevel::L1, "Invalid Base file level");
 		Require(this->columns.size() <= this->options.max_metadata_bytes / 256,
 		        "Base schema exceeds its metadata budget");
 		CheckColumns(this->columns);
@@ -251,7 +257,8 @@ struct BaseSegmentWriter::State {
 		Require(fs.DirectoryExists(this->root), "Base catalog root must already exist");
 		base_directory = fs.JoinPath(this->root, "base");
 		fs.CreateDirectoryExtended(base_directory, {});
-		owner = make_uniq<PreparedBaseFile::State>(fs, fs.JoinPath(this->root, reference.relative_locator), reference);
+		owner = make_uniq<PreparedBaseFile::State>(fs, fs.JoinPath(this->root, reference.relative_locator), reference,
+		                                           level);
 		owner->file = fs.OpenFile(owner->path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
 		                                           FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
 		owner->owned = true;
@@ -320,8 +327,8 @@ struct BaseSegmentWriter::State {
 };
 
 BaseSegmentWriter::BaseSegmentWriter(FileSystem &fs, BufferManager &manager, string root, BaseFileLayout layout,
-                                     vector<BaseColumnSpec> columns, BaseFileOptions options)
-    : state(make_uniq<State>(fs, manager, std::move(root), layout, std::move(columns), options)) {
+                                     vector<BaseColumnSpec> columns, BaseFileOptions options, BaseFileLevel level)
+    : state(make_uniq<State>(fs, manager, std::move(root), layout, std::move(columns), options, level)) {
 }
 BaseSegmentWriter::~BaseSegmentWriter() = default;
 

@@ -275,6 +275,14 @@ struct BaseFlushStats {
 	bool has_more = false;
 };
 
+struct BaseFileState {
+	BaseFileRef reference;
+	TabletId tablet;
+	uint64_t references;
+	BaseFileLevel level;
+	uint64_t commit_ms;
+};
+
 struct PendingBaseStats {
 	uint64_t source_count = 0;
 	uint64_t bytes = 0;
@@ -322,6 +330,7 @@ public:
 	         const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace = {}) const;
 	StorageRowGroupInfo RowGroup(TableId table, TabletId tablet, RowGroupId row_group = 1) const;
 	PendingBaseStats GetPendingBaseStats(TableId table, TabletId tablet, RowGroupId row_group) const;
+	std::optional<BaseFileState> GetBaseFileState(const BaseFileRef &reference, TabletId tablet) const;
 	uint64_t GetPendingBaseBytes() const;
 	uint64_t GetPendingBaseBytes(TableId table) const;
 	uint64_t GetPendingBaseBytes(TableId table, TabletId tablet) const;

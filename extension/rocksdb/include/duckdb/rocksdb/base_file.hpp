@@ -14,6 +14,8 @@ class RateLimiter;
 namespace duckdb {
 namespace rocks_storage {
 
+enum class BaseFileLevel : uint8_t { L0, L1 };
+
 struct BaseColumnSpec {
 	uint32_t column_id;
 	LogicalType type;
@@ -59,6 +61,7 @@ public:
 	PreparedBaseFile &operator=(PreparedBaseFile &&) noexcept;
 	~PreparedBaseFile();
 	const BaseFileRef &Reference() const;
+	BaseFileLevel Level() const;
 	// Called only when a durable commit owns, or may own, this file.
 	void Retain() noexcept;
 
@@ -72,7 +75,8 @@ private:
 class BaseSegmentWriter {
 public:
 	BaseSegmentWriter(FileSystem &fs, BufferManager &manager, string catalog_root, BaseFileLayout layout,
-	                  vector<BaseColumnSpec> columns, BaseFileOptions options = {});
+	                  vector<BaseColumnSpec> columns, BaseFileOptions options = {},
+	                  BaseFileLevel level = BaseFileLevel::L0);
 	~BaseSegmentWriter();
 	void Append(const DataChunk &input);
 	// Close the current group before appending a distinct immutable group to this file.

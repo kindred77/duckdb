@@ -312,6 +312,113 @@ TEST_CASE("Data rewrite retires pending counters and rejected preparations canno
 	REQUIRE(old->GetPendingBaseBytes() == original);
 }
 
+TEST_CASE("Base file level and publication time survive partial retirement old snapshots and reopen",
+          "[rocks_base_file_state]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("base-file-state");
+	auto clock = std::make_shared<PendingCommitClock>();
+	const auto first_time = clock->millis.load() + 1000;
+	NativeDeltaOptions native;
+	native.env = std::make_shared<rocksdb::CompositeEnvWrapper>(rocksdb::Env::Default(), clock);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	TableId table;
+	BaseFileRef original, replacement;
+	{
+		StorageDomain domain(fs, manager, root, 1, options, native);
+		table = Seed(domain);
+		for (int64_t key = 1; key <= 2; ++key) {
+			auto insert = domain.Begin();
+			insert->BeginStatement();
+			DataChunk data;
+			Rows(data, manager.GetBufferAllocator(), {{key, key * 10}});
+			insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		}
+		{
+			auto flush = domain.Begin();
+			flush->BeginStatement();
+			CompactionOptions limits;
+			limits.max_groups = 2;
+			const std::array<RowGroupId, 2> selected {1, 2};
+			flush->StageBaseFlush(table, 1, selected, limits);
+			flush->FinishStatement();
+			original = flush->BaseFiles(table, 1, 1).back();
+			REQUIRE_FALSE(domain.CaptureSnapshot()->GetBaseFileState(original, 1));
+			StorageSnapshot private_view(*flush);
+			REQUIRE_THROWS(private_view.GetBaseFileState(original, 1));
+			auto prepared = flush->PrepareCommit();
+			const auto attempts = domain.Metrics().write_attempts;
+			clock->millis = 0;
+			REQUIRE_THROWS(flush->Commit(*prepared));
+			REQUIRE_FALSE(domain.NeedsRecovery());
+			REQUIRE(domain.Metrics().write_attempts == attempts);
+			REQUIRE_FALSE(domain.CaptureSnapshot()->GetBaseFileState(original, 1));
+			clock->millis = first_time;
+			REQUIRE(flush->Commit(*prepared).state == CommitState::COMMITTED);
+		}
+		auto old = domain.CaptureSnapshot();
+		const auto first = old->GetBaseFileState(original, 1);
+		REQUIRE(first.has_value());
+		REQUIRE(first->references == 2);
+		REQUIRE(first->level == BaseFileLevel::L0);
+		REQUIRE(first->commit_ms == first_time);
+		REQUIRE_THROWS(old->GetBaseFileState(original, 2));
+		REQUIRE_THROWS(old->GetBaseFileState(original, 0));
+		auto wrong_catalog = original;
+		wrong_catalog.catalog_id = 2;
+		REQUIRE_THROWS(old->GetBaseFileState(wrong_catalog, 1));
+		auto absent = original;
+		absent.object_id += 1000;
+		absent.relative_locator = BaseObjectLocator(absent.object_id);
+		REQUIRE_FALSE(old->GetBaseFileState(absent, 1));
+		{
+			auto move = domain.Begin();
+			move->BeginStatement();
+			const std::array<RowGroupId, 1> selected {1};
+			move->StageBaseRelocation(table, 1, selected);
+			move->FinishStatement();
+			replacement = move->BaseFiles(table, 1, 1).back();
+			auto prepared = move->PrepareCommit();
+			clock->millis = first_time + 1000;
+			REQUIRE(move->Commit(*prepared).state == CommitState::COMMITTED);
+		}
+		auto current = domain.CaptureSnapshot();
+		const auto remaining = current->GetBaseFileState(original, 1);
+		REQUIRE(remaining->references == 1);
+		REQUIRE(remaining->level == BaseFileLevel::L0);
+		REQUIRE(remaining->commit_ms == first_time);
+		const auto moved = current->GetBaseFileState(replacement, 1);
+		REQUIRE(moved->references == 1);
+		REQUIRE(moved->level == BaseFileLevel::L1);
+		REQUIRE(moved->commit_ms == first_time + 1000);
+		REQUIRE(old->GetBaseFileState(original, 1)->references == 2);
+		REQUIRE_FALSE(old->GetBaseFileState(replacement, 1));
+		{
+			auto move = domain.Begin();
+			move->BeginStatement();
+			const std::array<RowGroupId, 1> selected {2};
+			move->StageBaseRelocation(table, 1, selected);
+			move->FinishStatement();
+			clock->millis = first_time + 2000;
+			REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+		}
+		const auto retired = domain.CaptureSnapshot()->GetBaseFileState(original, 1);
+		REQUIRE(retired->references == 0);
+		REQUIRE(retired->commit_ms == first_time);
+		REQUIRE(current->GetBaseFileState(original, 1)->references == 1);
+	}
+	StorageDomain reopened(fs, manager, root, 1, options, native);
+	const auto preserved = reopened.CaptureSnapshot()->GetBaseFileState(replacement, 1);
+	REQUIRE(preserved->level == BaseFileLevel::L1);
+	REQUIRE(preserved->commit_ms == first_time + 1000);
+	REQUIRE(preserved->references == 1);
+	REQUIRE(reopened.CaptureSnapshot()->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+}
+
 TEST_CASE("Pending Base commit age is stamped at publication and retained across append and reopen",
           "[rocks_pending_commit_age]") {
 	DuckDB db(nullptr);
@@ -1903,6 +2010,7 @@ TEST_CASE("Pure relocation preserves a folded column alongside newer Delta and d
 		transaction->FinishStatement();
 		REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 	};
+	const auto original_file = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
 	update(2, 11, false);
 	{
 		auto fold = domain.Begin();
@@ -1914,6 +2022,11 @@ TEST_CASE("Pure relocation preserves a folded column alongside newer Delta and d
 	update(3, 1111, true);
 	auto old = domain.CaptureSnapshot();
 	REQUIRE(old->BaseFiles(table, 1, 1).size() == 2);
+	for (const auto &file : old->BaseFiles(table, 1, 1)) {
+		const auto state = old->GetBaseFileState(file, 1);
+		REQUIRE(state->level == (file == original_file ? BaseFileLevel::L0 : BaseFileLevel::L1));
+		REQUIRE(state->commit_ms > 0);
+	}
 	{
 		auto relocation = domain.Begin();
 		relocation->BeginStatement();
@@ -2255,29 +2368,43 @@ TEST_CASE("Persistent Base reference records reject unknown truncated and reserv
 	BaseFileRef reference {1, 2, 3, 1};
 	reference.file_size = 112;
 	reference.relative_locator = BaseObjectLocator(3);
-	const auto encoded = EncodeBaseReferences({reference, 1, 2});
-	REQUIRE(encoded.substr(0, 6) == string("YHBU\0\1", 6));
+	const auto encoded = EncodeBaseReferences({reference, 1, 2, BaseFileLevel::L1, 123});
+	REQUIRE(encoded.substr(0, 6) == string("YHBU\0\2", 6));
 	REQUIRE(ReadNumber(std::string_view(encoded).substr(6, 8)) == 1);
 	REQUIRE(ReadNumber(std::string_view(encoded).substr(14, 8)) == 2);
 	const auto decoded = DecodeBaseReferences(encoded);
 	REQUIRE(decoded.reference == reference);
 	REQUIRE(decoded.tablet == 1);
 	REQUIRE(decoded.count == 2);
-	REQUIRE(DecodeBaseReferences(EncodeBaseReferences({reference, 1, 0})).count == 0);
+	REQUIRE(decoded.level == BaseFileLevel::L1);
+	REQUIRE(decoded.commit_ms == 123);
+	REQUIRE(DecodeBaseReferences(EncodeBaseReferences({reference, 1, 0, BaseFileLevel::L0, uint64_t(INT64_MAX)}))
+	            .commit_ms == uint64_t(INT64_MAX));
+	REQUIRE_THROWS(EncodeBaseReferences({reference, 1, 1, BaseFileLevel(2), 1}));
+	REQUIRE_THROWS(EncodeBaseReferences({reference, 1, 1, BaseFileLevel::L0, UINT64_MAX}));
+	REQUIRE(uint8_t(encoded[22]) == 1);
+	REQUIRE(ReadNumber(std::string_view(encoded).substr(23, 8)) == 123);
+	REQUIRE(DecodeBaseReferences(EncodeBaseReferences({reference, 1, 0, BaseFileLevel::L0, 1})).count == 0);
 	for (idx_t length = 0; length < encoded.size(); ++length) {
 		REQUIRE_THROWS(DecodeBaseReferences(std::string_view(encoded).substr(0, length)));
 	}
 	REQUIRE_THROWS(DecodeBaseReferences(encoded + 'x'));
-	REQUIRE_THROWS(EncodeBaseReferences({reference, 0, 1}));
-	REQUIRE_THROWS(EncodeBaseReferences({reference, 1, UINT64_MAX}));
-	for (idx_t variant = 0; variant < 3; ++variant) {
+	REQUIRE_THROWS(EncodeBaseReferences({reference, 0, 1, BaseFileLevel::L0, 1}));
+	REQUIRE_THROWS(EncodeBaseReferences({reference, 1, UINT64_MAX, BaseFileLevel::L0, 1}));
+	for (idx_t variant = 0; variant < 6; ++variant) {
 		auto invalid = encoded;
 		if (variant == 0) {
-			invalid[5] = 2;
+			invalid[5] = 1;
 		} else if (variant == 1) {
 			invalid.replace(6, 8, 8, '\0');
-		} else {
+		} else if (variant == 2) {
 			invalid.replace(14, 8, 8, char(0xff));
+		} else if (variant == 3) {
+			invalid[22] = 2;
+		} else if (variant == 4) {
+			invalid.replace(23, 8, 8, char(0));
+		} else {
+			invalid.replace(23, 8, 8, char(0xff));
 		}
 		REQUIRE_THROWS(DecodeBaseReferences(invalid));
 	}
@@ -2330,8 +2457,9 @@ TEST_CASE("Base reference corruption prevents publication and reclamation", "[ro
 			if (variant == 3) {
 				++reference.file_size;
 			}
-			Check(invalid.Put(key, EncodeBaseReferences({reference, variant == 2 ? TabletId(2) : TabletId(1),
-			                                             variant == 1 ? uint64_t(0) : uint64_t(1)})));
+			Check(invalid.Put(key,
+			                  EncodeBaseReferences({reference, variant == 2 ? TabletId(2) : TabletId(1),
+			                                        variant == 1 ? uint64_t(0) : uint64_t(1), BaseFileLevel::L0, 1})));
 		}
 		Check(invalid.Put(RetiredBaseKey(1, base.object_id), EncodeRetiredBase({base, 1, {1, 2}, version})));
 		Check(core->Write(invalid));
@@ -2431,9 +2559,9 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 			Check(install.Put(RetiredBaseKey(1, originals[group - 1].object_id),
 			                  EncodeRetiredBase({originals[group - 1], 1, {group, 2}, version})));
 			Check(install.Put(BaseReferenceKey(1, originals[group - 1].object_id),
-			                  EncodeBaseReferences({originals[group - 1], 1, 0})));
+			                  EncodeBaseReferences({originals[group - 1], 1, 0, BaseFileLevel::L0, 1})));
 		}
-		Check(install.Put(BaseReferenceKey(1, object), EncodeBaseReferences({shared, 1, 2})));
+		Check(install.Put(BaseReferenceKey(1, object), EncodeBaseReferences({shared, 1, 2, BaseFileLevel::L0, 1})));
 		Check(core->Write(install));
 		prepared.Retain();
 	}
@@ -4773,7 +4901,8 @@ TEST_CASE("Reclamation checks pins current references and replay after file remo
 		                                   {mode == 5 ? RowGroupId(1) : live_group, 2},
 		                                   mode == 5 ? current_version + 1 : current_version})));
 		if (mode == 1) {
-			Check(batch.Put(BaseReferenceKey(1, file.object_id), EncodeBaseReferences({file, 1, 0})));
+			Check(batch.Put(BaseReferenceKey(1, file.object_id),
+			                EncodeBaseReferences({file, 1, 0, BaseFileLevel::L0, 1})));
 		}
 		Check(core->Write(batch));
 		REQUIRE_THROWS(ReclaimFiles(core, 64));

@@ -6,6 +6,10 @@
 
 ### 当前实施记录
 
+- 2026-12-11 T6文件层级/首次发布时间持久事实通过：原F记录扩为YHBU2，PreparedBaseFile owner携带生成层级，普通/攒批落地L0、原列折叠/行重写/纯搬迁输出L1；首次F的commit_ms复用原PreparedWriteBatch送写盖章，与manifest/引用/收据同一WAL批。共享文件只盖一个时间，部分/全部退役、DROP转换不重置年龄或层级；GetBaseFileState消费同一已提交快照，私有/错namespace/身份或损坏拒绝，未知合法对象无值。Prepare后推进时钟、时钟0在送写前失败且同prepared可校正后重试、部分/全部退役、旧快照/重开、fold来源、两类真实WAL UNKNOWN恢复及codec边界均通过。内部catalog22拒绝旧21并保留，Base2/YHM1v5/pending/原72字节head及所有预算不变；删除临时L0/0缺省适配，不双读回填。实际公共头扩展/host/program目标依赖闭包构建成功，相邻92项通过、0跳过、19秒；冻结源码/产物前后一致，全存储316项通过、0跳过、88秒，见[证据](acceptance/storage_base_file_state_checkpoint.json)。F仅为治理候选，不代替当前table/manifest、旧快照/pin/恢复及安全回收证明，引用数不能推算碎片物理字节。自动层级/年龄/碎片选择、物理有效范围、数据重写多RG打包、大文件预算确认、新RG默认、硬背压/恢复及T8/T9仍开放，整体P0/P1继续。
+
+- T6文件层级/年龄持久事实启动：原F记录仅refcount，无法重开恢复L0十分钟候选；扩展原F而不新建调度/配置权威，文件创建层级随原PreparedBaseFile owner传递，F首次引用的commit_ms沿原PreparedWriteBatch送写盖章，与引用/manifest同批。部分/全部退役保留原时间和层级，旧快照/重开一致；Native快照getter消费F，不从文件mtime、进程时钟或refcount猜碎片物理字节。内部catalog22/YHBU2拒绝旧21且保留；Base2/YHM1v5/pending原格式不变。先API缺失RED，再真实时间/层级发布及私有/旧视图/部分退役/重开、codec损坏与WAL反例。影响全部外置来源发布、DROP/GC和开库超过存储10%；先定向/相邻稳定，再冻结源码/产物执行一次全存储cpp:yihudb_rocks_tests:*及test/sql/rocksdb/*，旧89/311不覆盖新F格式，不跑全CBO/性能/Linux/sanitizer，不机械重跑。自动L0/L1/碎片选择、碎片物理范围及大文件预算确认继续，不因本切片关闭T6或目标。
+
 - 2026-12-11 T6有界纯搬迁Native入口通过：StageBaseRelocation复用原WriteBaseGroups/BaseSegmentWriter多RG输出和base-only来源替换、F引用及GC证明；同表同tablet已sealed完整外置RG按L1目标/硬上限打包，不吸收Delta/bitmap，不改变原RG/ordinal/PK、原页目录或72字节tablet head。未选中兄弟RG继续使用旧共享文件，pending/不存在/重复/混合来源、输入/工作区/任务额度与初始取消拒绝；并发修改或prepare后取消整任务REJECTED并清私有文件。已有列折叠Base与较新Delta及删除物理槽共存控制通过，原始新Base值与逻辑更新/删除分开验证；真实WAL追加前及durable sync后UNKNOWN重开分别保留旧/新引用，Delta语义与行重写区分。真实运行RED为旧pending-only转发对四种外置搬迁场景返回0而非2。实际公共头相关扩展/host/program目标闭包构建成功，冻结前后源码与产物一致，相邻89项通过、0跳过、18秒，见[证据](acceptance/storage_base_relocation_checkpoint.json)。原128MiB维护输入/写批及256MiB私有预算未扩大，当前仅显式Native入口；自动层级/碎片元数据与选择、数据重写多RG打包、较大RG/文件默认、硬背压/恢复及T8/T9仍未完成。1GiB/2GiB L1与原预算冲突已提出具体维护磁盘输出分额建议待用户确认，不能把未答复当批准；独立有界搬迁不依赖该答复，P0/P1继续。
 
 - T6有界纯搬迁入口启动：复用WriteBaseGroups、BaseSegmentWriter多RG目录及base-only原子来源替换；仅选择同表同tablet已sealed且无pending的完整外置RG，用L1目标/上限写出，复制Base层不吸收Delta/bitmap、不改RG/ordinal/PK、原head或行目录。私有/输入/任务预算保持，旧共享文件未选中兄弟RG继续有效，取消/并发冲突整任务不发布；先Native API缺失RED，再真实多文件并为一文件、原始Base值与Delta/bitmap独立、旧快照/重开/共享引用/回收及边界反例。新L1大文件预算与原256MiB私有/128MiB维护写批冲突已提出具体边界待用户确认，未答复前不放大；自动层级/碎片选择及数据重写多RG打包仍继续。本切片先定向与相邻，不重复全存储。
@@ -302,6 +306,8 @@ P0 为正确性/恢复基础，P1 为规模与生产治理，P2 为完整迁移�
 - [ ] 验证文件同步、引用提交、待落地来源退役每个故障窗口及队列饱和；提交。
 
 ### T5/T6：两种 compaction
+
+- [x] T6原F记录持久L0/L1与首次发布毫秒时间，同批盖章、保留年龄及旧快照/重开/WAL控制，全存储316项通过，见[证据](acceptance/storage_base_file_state_checkpoint.json)。流式文件/到RG发现、自动整理及物理碎片范围仍未完成。
 
 - [x] T6显式有界纯搬迁、多RG文件输出、原逻辑身份/head/Delta/bitmap保持，已有fold来源、局部共享引用、WAL/重开与相邻89项通过，见[证据](acceptance/storage_base_relocation_checkpoint.json)。自动层级/碎片元数据与选择和大文件预算仍开放。
 
