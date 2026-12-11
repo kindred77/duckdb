@@ -285,6 +285,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] 修复原生恒等投影省略与固定子计划计价的一致性，覆盖实际换序别名、列数/类型/collation、重复列、常量/计算及固定物理图执行；过滤 DISTINCT 原计划门已恢复通过。见[结果](gporca_alignment_a6_projection_omission_cost.md)。本项不关闭其余成本校准、Q16 或 Task 8–10。
 
+- [x] [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)：补齐分组/标量去重 source 的内部读取，按真实聚合和 grouping set 记录，保留外部孩子一次计价；CPU 阶段及实际峰值校准继续开放。
+
 - [ ] LIMITED_DISTINCT 的实际停止位置、分布偏斜和原生峰值测量；核对固定 STRUCT 分组向量的子分配及 global/local 状态描述，不能把当前分量预估当成已校准峰值。
 
 - [ ] 复用既有固定候选原生执行/完整元组校验、资源测量及平衡重放协议；先核对当前标准/硬件/源码身份与适用门，不照搬过时固定性能阈值。

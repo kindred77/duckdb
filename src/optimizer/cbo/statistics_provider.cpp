@@ -46,8 +46,9 @@ struct NativeStatisticsProvider::CachedStatistics {
 	vector<optional<TableColumnOrigin>> origins;
 };
 
-static double EstimateTypeWidth(const LogicalType &type, bool &variable, SearchBudget &budget, idx_t depth = 0) {
-	budget.RecordMandatoryWork();
+double NativeStatisticsView::EstimateTypeWidth(const LogicalType &type, bool &variable,
+                                               const std::function<void()> &checkpoint, idx_t depth) {
+	checkpoint();
 	if (depth >= 1000) {
 		throw InvalidInputException("CBO statistics exceeded type depth limit");
 	}
@@ -55,12 +56,12 @@ static double EstimateTypeWidth(const LogicalType &type, bool &variable, SearchB
 		double result = 0;
 		for (auto &child : StructType::GetChildTypes(type)) {
 			result = MinValue(std::numeric_limits<double>::max(),
-			                  result + EstimateTypeWidth(child.second, variable, budget, depth + 1));
+			                  result + EstimateTypeWidth(child.second, variable, checkpoint, depth + 1));
 		}
 		return MaxValue(1.0, result);
 	}
 	if (type.id() == LogicalTypeId::ARRAY) {
-		auto child = EstimateTypeWidth(ArrayType::GetChildType(type), variable, budget, depth + 1);
+		auto child = EstimateTypeWidth(ArrayType::GetChildType(type), variable, checkpoint, depth + 1);
 		return MaxValue(1.0, MinValue(std::numeric_limits<double>::max(), child * double(ArrayType::GetSize(type))));
 	}
 	variable = variable || !TypeIsConstantSize(type.InternalType());
@@ -1217,9 +1218,10 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		if (column.distinct_count.IsValid() && domain_bound.IsValid()) {
 			column.distinct_count = MinValue(column.distinct_count.GetIndex(), domain_bound.GetIndex());
 		}
-		result.width_bytes =
-		    MinValue(std::numeric_limits<double>::max(),
-		             result.width_bytes + EstimateTypeWidth(column.type, result.has_variable_width, budget));
+		result.width_bytes = MinValue(
+		    std::numeric_limits<double>::max(),
+		    result.width_bytes + NativeStatisticsView::EstimateTypeWidth(column.type, result.has_variable_width,
+		                                                                 [&]() { budget.RecordMandatoryWork(); }));
 		result.columns.push_back(std::move(column));
 	}
 	if (memo.GetVersion() != memo_version) {

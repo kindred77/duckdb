@@ -1,0 +1,284 @@
+TRACE root=2 selected=82 cost=41.01953125 incumbent=42.01953125 work=36572 outcome=0
+COST id=13 context=0 group=2 stage=1 expression=2 op=PROJECTION impl=3 executable=1 total=42.01953125 cpu=42 extra=0 memory=3604480 rows=2 groups=0 inrows=2 children=12, functions=
+COST id=81 context=0 group=2 stage=1 expression=2 op=PROJECTION impl=3 executable=1 total=42.01953125 cpu=42 extra=0 memory=3604480 rows=2 groups=0 inrows=2 children=12, functions=
+COST id=82 context=0 group=2 stage=1 expression=2 op=PROJECTION impl=3 executable=1 total=41.01953125 cpu=41 extra=0 memory=196 rows=2 groups=0 inrows=2 children=16, functions=
+COST id=83 context=0 group=2 stage=1 expression=2 op=PROJECTION impl=3 executable=1 total=72.037841796875 cpu=72 extra=0 memory=3604480 rows=2 groups=0 inrows=2 children=61, functions=
+COST id=84 context=0 group=2 stage=1 expression=2 op=PROJECTION impl=3 executable=1 total=71.037841796875 cpu=71 extra=0 memory=196 rows=2 groups=0 inrows=2 children=62, functions=
+COST id=85 context=0 group=2 stage=1 expression=2 op=PROJECTION impl=3 executable=1 total=58.033203125 cpu=58 extra=0 memory=3604480 rows=2 groups=0 inrows=2 children=65, functions=
+COST id=86 context=0 group=2 stage=1 expression=2 op=PROJECTION impl=3 executable=1 total=57.033203125 cpu=57 extra=0 memory=132 rows=2 groups=0 inrows=2 children=70, functions=
+COST id=87 context=0 group=2 stage=1 expression=2 op=PROJECTION impl=3 executable=1 total=87.050048828125 cpu=87 extra=0 memory=132 rows=2 groups=0 inrows=2 children=72, functions=
+COST id=12 context=1 group=1 stage=1 expression=1 op=AGGREGATE impl=6 executable=1 total=42.01953125 cpu=42 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=11, functions=avg(x);sum(x);
+COST id=15 context=1 group=1 stage=1 expression=1 op=AGGREGATE impl=6 executable=1 total=42.01953125 cpu=42 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=11, functions=avg(x);sum(x);
+COST id=16 context=1 group=1 stage=1 expression=1 op=AGGREGATE impl=7 executable=1 total=41.01953125 cpu=41 extra=25 memory=196 rows=2 groups=2 inrows=5 children=11, functions=avg(x);sum(x);
+COST id=61 context=1 group=1 stage=1 expression=15 op=PROJECTION impl=3 executable=1 total=72.037841796875 cpu=72 extra=8 memory=3604480 rows=2 groups=0 inrows=2 children=18, functions=
+COST id=62 context=1 group=1 stage=1 expression=15 op=PROJECTION impl=3 executable=1 total=71.037841796875 cpu=71 extra=8 memory=196 rows=2 groups=0 inrows=2 children=32, functions=
+COST id=63 context=1 group=1 stage=1 expression=11 op=PROJECTION impl=3 executable=1 total=68.041015625 cpu=68 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=19, functions=
+COST id=64 context=1 group=1 stage=1 expression=12 op=PROJECTION impl=3 executable=1 total=68.041015625 cpu=68 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=19, functions=
+COST id=65 context=1 group=1 stage=1 expression=28 op=PROJECTION impl=3 executable=1 total=58.033203125 cpu=58 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=20, functions=
+COST id=66 context=1 group=1 stage=1 expression=29 op=PROJECTION impl=3 executable=1 total=58.033203125 cpu=58 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=20, functions=
+COST id=67 context=1 group=1 stage=1 expression=15 op=PROJECTION impl=3 executable=1 total=88.050048828125 cpu=88 extra=8 memory=3604480 rows=2 groups=0 inrows=2 children=49, functions=
+COST id=68 context=1 group=1 stage=1 expression=11 op=PROJECTION impl=3 executable=1 total=67.041015625 cpu=67 extra=14 memory=228 rows=2 groups=0 inrows=2 children=22, functions=
+COST id=69 context=1 group=1 stage=1 expression=12 op=PROJECTION impl=3 executable=1 total=67.041015625 cpu=67 extra=14 memory=228 rows=2 groups=0 inrows=2 children=22, functions=
+COST id=70 context=1 group=1 stage=1 expression=28 op=PROJECTION impl=3 executable=1 total=57.033203125 cpu=57 extra=14 memory=132 rows=2 groups=0 inrows=2 children=24, functions=
+COST id=71 context=1 group=1 stage=1 expression=29 op=PROJECTION impl=3 executable=1 total=57.033203125 cpu=57 extra=14 memory=132 rows=2 groups=0 inrows=2 children=24, functions=
+COST id=72 context=1 group=1 stage=1 expression=15 op=PROJECTION impl=3 executable=1 total=87.050048828125 cpu=87 extra=8 memory=132 rows=2 groups=0 inrows=2 children=53, functions=
+COST id=73 context=1 group=1 stage=1 expression=11 op=PROJECTION impl=3 executable=1 total=90.059326171875 cpu=90 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=56, functions=
+COST id=74 context=1 group=1 stage=1 expression=12 op=PROJECTION impl=3 executable=1 total=90.059326171875 cpu=90 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=56, functions=
+COST id=75 context=1 group=1 stage=1 expression=28 op=PROJECTION impl=3 executable=1 total=88.051513671875 cpu=88 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=57, functions=
+COST id=76 context=1 group=1 stage=1 expression=29 op=PROJECTION impl=3 executable=1 total=88.051513671875 cpu=88 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=57, functions=
+COST id=77 context=1 group=1 stage=1 expression=11 op=PROJECTION impl=3 executable=1 total=89.059326171875 cpu=89 extra=14 memory=132 rows=2 groups=0 inrows=2 children=59, functions=
+COST id=78 context=1 group=1 stage=1 expression=12 op=PROJECTION impl=3 executable=1 total=89.059326171875 cpu=89 extra=14 memory=132 rows=2 groups=0 inrows=2 children=59, functions=
+COST id=79 context=1 group=1 stage=1 expression=28 op=PROJECTION impl=3 executable=1 total=87.051513671875 cpu=87 extra=14 memory=132 rows=2 groups=0 inrows=2 children=60, functions=
+COST id=80 context=1 group=1 stage=1 expression=29 op=PROJECTION impl=3 executable=1 total=87.051513671875 cpu=87 extra=14 memory=132 rows=2 groups=0 inrows=2 children=60, functions=
+COST id=11 context=2 group=0 stage=1 expression=0 op=SEQ_SCAN impl=0 executable=1 total=5.009765625 cpu=5 extra=0 memory=0 rows=5 groups=0 inrows=0 children= functions=
+COST id=14 context=2 group=0 stage=1 expression=0 op=SEQ_SCAN impl=0 executable=1 total=5.009765625 cpu=5 extra=0 memory=0 rows=5 groups=0 inrows=0 children= functions=
+COST id=18 context=4 group=7 stage=1 expression=14 op=AGGREGATE impl=6 executable=1 total=62.025634765625 cpu=62 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=17, functions=avg(x);sum(x);
+COST id=31 context=4 group=7 stage=1 expression=14 op=AGGREGATE impl=6 executable=1 total=62.025634765625 cpu=62 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=17, functions=avg(x);sum(x);
+COST id=32 context=4 group=7 stage=1 expression=14 op=AGGREGATE impl=7 executable=1 total=61.025634765625 cpu=61 extra=25 memory=196 rows=2 groups=2 inrows=5 children=17, functions=avg(x);sum(x);
+COST id=47 context=4 group=7 stage=1 expression=20 op=PROJECTION impl=3 executable=1 total=88.045654296875 cpu=88 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=35, functions=
+COST id=48 context=4 group=7 stage=1 expression=21 op=PROJECTION impl=3 executable=1 total=88.045654296875 cpu=88 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=35, functions=
+COST id=49 context=4 group=7 stage=1 expression=25 op=PROJECTION impl=3 executable=1 total=78.037841796875 cpu=78 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=36, functions=
+COST id=50 context=4 group=7 stage=1 expression=26 op=PROJECTION impl=3 executable=1 total=78.037841796875 cpu=78 extra=14 memory=3604480 rows=2 groups=0 inrows=2 children=36, functions=
+COST id=51 context=4 group=7 stage=1 expression=20 op=PROJECTION impl=3 executable=1 total=87.045654296875 cpu=87 extra=14 memory=228 rows=2 groups=0 inrows=2 children=38, functions=
+COST id=52 context=4 group=7 stage=1 expression=21 op=PROJECTION impl=3 executable=1 total=87.045654296875 cpu=87 extra=14 memory=228 rows=2 groups=0 inrows=2 children=38, functions=
+COST id=53 context=4 group=7 stage=1 expression=25 op=PROJECTION impl=3 executable=1 total=77.037841796875 cpu=77 extra=14 memory=132 rows=2 groups=0 inrows=2 children=40, functions=
+COST id=54 context=4 group=7 stage=1 expression=26 op=PROJECTION impl=3 executable=1 total=77.037841796875 cpu=77 extra=14 memory=132 rows=2 groups=0 inrows=2 children=40, functions=
+COST id=17 context=5 group=6 stage=1 expression=13 op=PROJECTION impl=3 executable=1 total=25.01953125 cpu=25 extra=15 memory=0 rows=5 groups=0 inrows=5 children=11, functions=
+COST id=25 context=5 group=6 stage=1 expression=13 op=PROJECTION impl=3 executable=1 total=25.01953125 cpu=25 extra=15 memory=0 rows=5 groups=0 inrows=5 children=11, functions=
+COST id=19 context=6 group=3 stage=1 expression=10 op=AGGREGATE impl=6 executable=1 total=52.01953125 cpu=52 extra=40 memory=3604480 rows=2 groups=2 inrows=5 children=11, functions=sum(x);sum(x);count(x);
+COST id=21 context=6 group=3 stage=1 expression=10 op=AGGREGATE impl=6 executable=1 total=52.01953125 cpu=52 extra=40 memory=3604480 rows=2 groups=2 inrows=5 children=11, functions=sum(x);sum(x);count(x);
+COST id=22 context=6 group=3 stage=1 expression=10 op=AGGREGATE impl=7 executable=1 total=51.01953125 cpu=51 extra=35 memory=228 rows=2 groups=2 inrows=5 children=11, functions=sum(x);sum(x);count(x);
+COST id=55 context=6 group=3 stage=1 expression=18 op=PROJECTION impl=3 executable=1 total=84.045654296875 cpu=84 extra=10 memory=3604480 rows=2 groups=0 inrows=2 children=27, functions=
+COST id=56 context=6 group=3 stage=1 expression=23 op=PROJECTION impl=3 executable=1 total=74.037841796875 cpu=74 extra=10 memory=3604480 rows=2 groups=0 inrows=2 children=28, functions=
+COST id=58 context=6 group=3 stage=1 expression=18 op=PROJECTION impl=3 executable=1 total=83.045654296875 cpu=83 extra=10 memory=228 rows=2 groups=0 inrows=2 children=42, functions=
+COST id=59 context=6 group=3 stage=1 expression=23 op=PROJECTION impl=3 executable=1 total=73.037841796875 cpu=73 extra=10 memory=132 rows=2 groups=0 inrows=2 children=44, functions=
+COST id=20 context=7 group=20 stage=1 expression=27 op=AGGREGATE impl=6 executable=1 total=42.01953125 cpu=42 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=11, functions=sum(x);count(x);
+COST id=23 context=7 group=20 stage=1 expression=27 op=AGGREGATE impl=6 executable=1 total=42.01953125 cpu=42 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=11, functions=sum(x);count(x);
+COST id=24 context=7 group=20 stage=1 expression=27 op=AGGREGATE impl=7 executable=1 total=41.01953125 cpu=41 extra=25 memory=132 rows=2 groups=2 inrows=5 children=11, functions=sum(x);count(x);
+COST id=57 context=7 group=20 stage=1 expression=32 op=PROJECTION impl=3 executable=1 total=72.037841796875 cpu=72 extra=8 memory=3604480 rows=2 groups=0 inrows=2 children=30, functions=
+COST id=60 context=7 group=20 stage=1 expression=32 op=PROJECTION impl=3 executable=1 total=71.037841796875 cpu=71 extra=8 memory=132 rows=2 groups=0 inrows=2 children=46, functions=
+COST id=27 context=8 group=10 stage=1 expression=17 op=AGGREGATE impl=6 executable=1 total=72.025634765625 cpu=72 extra=40 memory=3604480 rows=2 groups=2 inrows=5 children=26, functions=sum(x);sum(x);count(x);
+COST id=41 context=8 group=10 stage=1 expression=17 op=AGGREGATE impl=6 executable=1 total=72.025634765625 cpu=72 extra=40 memory=3604480 rows=2 groups=2 inrows=5 children=26, functions=sum(x);sum(x);count(x);
+COST id=42 context=8 group=10 stage=1 expression=17 op=AGGREGATE impl=7 executable=1 total=71.025634765625 cpu=71 extra=35 memory=228 rows=2 groups=2 inrows=5 children=26, functions=sum(x);sum(x);count(x);
+COST id=26 context=9 group=9 stage=1 expression=16 op=PROJECTION impl=3 executable=1 total=25.01953125 cpu=25 extra=15 memory=0 rows=5 groups=0 inrows=5 children=11, functions=
+COST id=33 context=9 group=9 stage=1 expression=16 op=PROJECTION impl=3 executable=1 total=25.01953125 cpu=25 extra=15 memory=0 rows=5 groups=0 inrows=5 children=11, functions=
+COST id=28 context=10 group=15 stage=1 expression=22 op=AGGREGATE impl=6 executable=1 total=62.025634765625 cpu=62 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=26, functions=sum(x);count(x);
+COST id=43 context=10 group=15 stage=1 expression=22 op=AGGREGATE impl=6 executable=1 total=62.025634765625 cpu=62 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=26, functions=sum(x);count(x);
+COST id=44 context=10 group=15 stage=1 expression=22 op=AGGREGATE impl=7 executable=1 total=61.025634765625 cpu=61 extra=25 memory=132 rows=2 groups=2 inrows=5 children=26, functions=sum(x);count(x);
+COST id=30 context=11 group=24 stage=1 expression=31 op=AGGREGATE impl=6 executable=1 total=62.025634765625 cpu=62 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=29, functions=sum(x);count(x);
+COST id=45 context=11 group=24 stage=1 expression=31 op=AGGREGATE impl=6 executable=1 total=62.025634765625 cpu=62 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=29, functions=sum(x);count(x);
+COST id=46 context=11 group=24 stage=1 expression=31 op=AGGREGATE impl=7 executable=1 total=61.025634765625 cpu=61 extra=25 memory=132 rows=2 groups=2 inrows=5 children=29, functions=sum(x);count(x);
+COST id=29 context=12 group=23 stage=1 expression=30 op=PROJECTION impl=3 executable=1 total=25.01953125 cpu=25 extra=15 memory=0 rows=5 groups=0 inrows=5 children=11, functions=
+COST id=34 context=12 group=23 stage=1 expression=30 op=PROJECTION impl=3 executable=1 total=25.01953125 cpu=25 extra=15 memory=0 rows=5 groups=0 inrows=5 children=11, functions=
+COST id=35 context=14 group=12 stage=1 expression=19 op=AGGREGATE impl=6 executable=1 total=72.025634765625 cpu=72 extra=40 memory=3604480 rows=2 groups=2 inrows=5 children=17, functions=sum(x);sum(x);count(x);
+COST id=37 context=14 group=12 stage=1 expression=19 op=AGGREGATE impl=6 executable=1 total=72.025634765625 cpu=72 extra=40 memory=3604480 rows=2 groups=2 inrows=5 children=17, functions=sum(x);sum(x);count(x);
+COST id=38 context=14 group=12 stage=1 expression=19 op=AGGREGATE impl=7 executable=1 total=71.025634765625 cpu=71 extra=35 memory=228 rows=2 groups=2 inrows=5 children=17, functions=sum(x);sum(x);count(x);
+COST id=36 context=15 group=17 stage=1 expression=24 op=AGGREGATE impl=6 executable=1 total=62.025634765625 cpu=62 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=17, functions=sum(x);count(x);
+COST id=39 context=15 group=17 stage=1 expression=24 op=AGGREGATE impl=6 executable=1 total=62.025634765625 cpu=62 extra=30 memory=3604480 rows=2 groups=2 inrows=5 children=17, functions=sum(x);count(x);
+COST id=40 context=15 group=17 stage=1 expression=24 op=AGGREGATE impl=7 executable=1 total=61.025634765625 cpu=61 extra=25 memory=132 rows=2 groups=2 inrows=5 children=17, functions=sum(x);count(x);
+ROOT_PLAN 13 42.01953125
+╭─ Projection ──────────────────╮
+│ Expressions: g, avg(x),       │
+│              sum(x)           │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Aggregate ───┴───────────────╮
+│ Groups: g                     │
+│ Expressions: avg(x), sum(x)   │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Seq Scan ────┴───────────────╮
+│ Table: memory.main.avg_inputs │
+│ Type: Sequential Scan         │
+│ ~5 rows                       │
+╰───────────────────────────────╯
+
+END_ROOT_PLAN
+ROOT_PLAN 81 42.01953125
+╭─ Projection ──────────────────╮
+│ Expressions: g, avg(x),       │
+│              sum(x)           │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Aggregate ───┴───────────────╮
+│ Groups: g                     │
+│ Expressions: avg(x), sum(x)   │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Seq Scan ────┴───────────────╮
+│ Table: memory.main.avg_inputs │
+│ Type: Sequential Scan         │
+│ ~5 rows                       │
+╰───────────────────────────────╯
+
+END_ROOT_PLAN
+ROOT_PLAN 82 41.01953125
+╭─ Projection ──────────────────╮
+│ Expressions: g, avg(x),       │
+│              sum(x)           │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Aggregate ───┴───────────────╮
+│ Groups: g                     │
+│ Expressions: avg(x), sum(x)   │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Seq Scan ────┴───────────────╮
+│ Table: memory.main.avg_inputs │
+│ Type: Sequential Scan         │
+│ ~5 rows                       │
+╰───────────────────────────────╯
+
+END_ROOT_PLAN
+ROOT_PLAN 83 72.037841796875
+╭─ Projection ───────────────────────────╮
+│ Expressions: g, avg(x), sum(x)         │
+│ ~2 rows                                │
+╰────────────────────┬───────────────────╯
+╭─ Projection ───────┴───────────────────╮
+│ Expressions: CAST(#[34.0] AS INTEGER), │
+│              #[35.0], #[35.1]          │
+│ ~2 rows                                │
+╰────────────────────┬───────────────────╯
+╭─ Aggregate ────────┴───────────────────╮
+│ Groups: g                              │
+│ Expressions: avg(x), sum(x)            │
+│ ~2 rows                                │
+╰────────────────────┬───────────────────╯
+╭─ Projection ───────┴───────────────────╮
+│ Expressions: CAST(#[32.0] AS TINYINT), │
+│              #[32.1]                   │
+│ ~5 rows                                │
+╰────────────────────┬───────────────────╯
+╭─ Seq Scan ─────────┴───────────────────╮
+│ Table: memory.main.avg_inputs          │
+│ Type: Sequential Scan                  │
+│ ~5 rows                                │
+╰────────────────────────────────────────╯
+
+END_ROOT_PLAN
+ROOT_PLAN 84 71.037841796875
+╭─ Projection ───────────────────────────╮
+│ Expressions: g, avg(x), sum(x)         │
+│ ~2 rows                                │
+╰────────────────────┬───────────────────╯
+╭─ Projection ───────┴───────────────────╮
+│ Expressions: CAST(#[41.0] AS INTEGER), │
+│              #[42.0], #[42.1]          │
+│ ~2 rows                                │
+╰────────────────────┬───────────────────╯
+╭─ Aggregate ────────┴───────────────────╮
+│ Groups: g                              │
+│ Expressions: avg(x), sum(x)            │
+│ ~2 rows                                │
+╰────────────────────┬───────────────────╯
+╭─ Projection ───────┴───────────────────╮
+│ Expressions: CAST(#[39.0] AS TINYINT), │
+│              #[39.1]                   │
+│ ~5 rows                                │
+╰────────────────────┬───────────────────╯
+╭─ Seq Scan ─────────┴───────────────────╮
+│ Table: memory.main.avg_inputs          │
+│ Type: Sequential Scan                  │
+│ ~5 rows                                │
+╰────────────────────────────────────────╯
+
+END_ROOT_PLAN
+ROOT_PLAN 85 58.033203125
+╭─ Projection ───────────────────────────────────────────╮
+│ Expressions: g, avg(x), sum(x)                         │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Projection ───────────────┴───────────────────────────╮
+│ Expressions:                                           │
+│ #[47.0],                                               │
+│ "/"(CAST(#[48.0] AS DOUBLE), CAST(#[48.1] AS DOUBLE)), │
+│ #[48.0]                                                │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Aggregate ────────────────┴───────────────────────────╮
+│ Groups: g                                              │
+│ Expressions: sum(x), count(x)                          │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Seq Scan ─────────────────┴───────────────────────────╮
+│ Table: memory.main.avg_inputs                          │
+│ Type: Sequential Scan                                  │
+│ ~5 rows                                                │
+╰────────────────────────────────────────────────────────╯
+
+END_ROOT_PLAN
+ROOT_PLAN 86 57.033203125
+╭─ Projection ───────────────────────────────────────────╮
+│ Expressions: g, avg(x), sum(x)                         │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Projection ───────────────┴───────────────────────────╮
+│ Expressions:                                           │
+│ #[53.0],                                               │
+│ "/"(CAST(#[54.0] AS DOUBLE), CAST(#[54.1] AS DOUBLE)), │
+│ #[54.0]                                                │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Aggregate ────────────────┴───────────────────────────╮
+│ Groups: g                                              │
+│ Expressions: sum(x), count(x)                          │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Seq Scan ─────────────────┴───────────────────────────╮
+│ Table: memory.main.avg_inputs                          │
+│ Type: Sequential Scan                                  │
+│ ~5 rows                                                │
+╰────────────────────────────────────────────────────────╯
+
+END_ROOT_PLAN
+ROOT_PLAN 87 87.050048828125
+╭─ Projection ───────────────────────────────────────────╮
+│ Expressions: g, avg(x), sum(x)                         │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Projection ───────────────┴───────────────────────────╮
+│ Expressions: CAST(#[63.0] AS INTEGER), #[63.1],        │
+│              #[63.2]                                   │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Projection ───────────────┴───────────────────────────╮
+│ Expressions:                                           │
+│ #[60.0],                                               │
+│ "/"(CAST(#[61.0] AS DOUBLE), CAST(#[61.1] AS DOUBLE)), │
+│ #[61.0]                                                │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Aggregate ────────────────┴───────────────────────────╮
+│ Groups: g                                              │
+│ Expressions: sum(x), count(x)                          │
+│ ~2 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Projection ───────────────┴───────────────────────────╮
+│ Expressions: CAST(#[58.0] AS TINYINT), #[58.1]         │
+│ ~5 rows                                                │
+╰────────────────────────────┬───────────────────────────╯
+╭─ Seq Scan ─────────────────┴───────────────────────────╮
+│ Table: memory.main.avg_inputs                          │
+│ Type: Sequential Scan                                  │
+│ ~5 rows                                                │
+╰────────────────────────────────────────────────────────╯
+
+END_ROOT_PLAN
+SELECTED
+╭─ Projection ──────────────────╮
+│ Expressions: g, avg(x),       │
+│              sum(x)           │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Aggregate ───┴───────────────╮
+│ Groups: g                     │
+│ Expressions: avg(x), sum(x)   │
+│ ~2 rows                       │
+╰───────────────┬───────────────╯
+╭─ Seq Scan ────┴───────────────╮
+│ Table: memory.main.avg_inputs │
+│ Type: Sequential Scan         │
+│ ~5 rows                       │
+╰───────────────────────────────╯
+

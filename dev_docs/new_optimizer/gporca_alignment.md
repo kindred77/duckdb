@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)已补齐：按原生聚合/grouping-set source 布局记录内部读取，复用既有类型宽度与选定统计；完整 CBO 和默认/配置证据见该页。CPU/峰值校准、其余 Task8–10 与 A5/A6 仍开放。
+
+
 > [绑定完成依赖与原生过滤准备](gporca_alignment_a6_binding_checkpoints.md)已通过正式原预算、暂停恢复、JOIN性质及阶段回归；完整CBO与默认/配置、原生过滤影响面证据见该页。原DISTINCT/AVG、完整Task8–10与A5/A6仍开放。
 
 

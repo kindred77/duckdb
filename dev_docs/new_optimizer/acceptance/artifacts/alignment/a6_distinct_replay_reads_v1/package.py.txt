@@ -1,0 +1,67 @@
+import json,shutil,subprocess,sys
+from pathlib import Path
+root=Path.cwd();base=Path('.superpowers/sdd/gporca_alignment_a5_a6_plan');work=base/'distinct_replay_reads_v1';val=work/'validation'
+sys.path.insert(0,str(root/'dev_docs/new_optimizer/acceptance'))
+from source_identity import source_fingerprints,digest
+complete=json.loads((val/'complete.json').read_text());results=complete['results']
+assert all(x['returncode']==0 for name,x in results.items() if name not in ['distinct','avg'])
+assert source_fingerprints(root)==json.loads((val/'source_manifest.json').read_text())
+original=json.loads((base/'aggregate_ranking_v1/original_work_before_publication.json').read_text());assert all(digest(p)==h for p,h in original.items())
+archive=root/'dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_distinct_replay_reads_v1';assert not archive.exists();archive.mkdir(parents=True)
+for folder in ['red_build','red_tests','green_build','final_build','focused_initial','count_red_build','count_red_tests','acceptance_build','focused','validation']:
+ for src in (work/folder).rglob('*'):
+  if not src.is_file() or src.name=='source_before.json':continue
+  dst=archive/folder/src.relative_to(work/folder);dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(src,dst)
+for name in ['base.json','plan.md','format_files.txt','format_check.log']:
+ shutil.copyfile(work/name,archive/name)
+for name in ['validate.py','package.py']:
+ shutil.copyfile(work/name,archive/(name+'.txt'))
+diag=base/'cost_ranking_current_v1'
+for name in ['base.json','probe.cpp','optimizer.cpp','q16_costs.json','avg_costs.json','build_command.json']:
+ dst=archive/'diagnostic'/(name+'.txt' if name.endswith('.cpp') else name);dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(diag/name,dst)
+for folder in ['build','build_fixed','q16','avg']:
+ for src in (diag/folder).rglob('*'):
+  if src.is_file():
+   dst=archive/'diagnostic'/('compile_failure' if folder=='build' else folder)/src.relative_to(diag/folder);dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(src,dst)
+sources=(work/'format_files.txt').read_text().splitlines()
+identity={'parent_head':json.loads((work/'base.json').read_text())['head'],'source_count':complete['source_count'],'runtime_count':complete['runtime_count'],'owned_sources':{p:digest(p) for p in sources},'original_work_preserved':len(original),'source_runtime_identity_stable':True}
+(archive/'identity.json').write_text(json.dumps(identity,indent=2)+'\n')
+result={'scope':'Native grouped and scalar DISTINCT internal source read bytes; inline schema proxy from existing statistics helper; no CPU/NDV/resource/coefficients or original assertions changed. FullTasks8-10/A5/A6remainopen.','red':'Existing eight-combination grouped fixed-root fixture: six read-byte checks fail because local reads equal only external input bytes, e.g20==20. Fixed-root rows/types/replay controls already correct.','diagnostic':'Pre-change actual product selection at parent source; no performance or before/after runtime identity claim. First diagnostic compile accessed private recipe field, corrected public Copy(). First green build blocked by forbidden DuckDB exception matcher, not production RED.','validation':results,'identity':identity,'limitations':['Inline type width proxy does not measure variable payload extents or runtime peak.','Grouped DISTINCT regular-sink/replay CPU phases and function update/finalize work remain to calibrate.','Original plan gates are recorded verbatim below; statements after failures remain unverified.','Working-tree verification is not a clean committed-tree build, complete family/rule/entry migration, full product/resource acceptance, performance calibration or final review.']}
+(archive/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+full=results['full_cbo']['summary'][0];focused=results['focused']['summary'][0];distinct=results['distinct']['summary'][0];avg=results['avg']['summary'][0]
+doc=root/'dev_docs/new_optimizer/gporca_alignment_a6_distinct_replay_reads.md';assert not doc.exists()
+doc.write_text(f'''# DISTINCT 回灌输入的读取成本
+
+本切片补齐原生 DISTINCT 去重后回灌聚合状态的读取字节，完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_distinct_replay_reads_v1/result.json)。
+
+## 原因与实现
+
+在父提交源码的真实产品入口中，Q16 全部规则搜索已完成：原始 DISTINCT 聚合成本148.745751953125，显式去重聚合148.765087890625，CPU均为148.4；差额对应79.2字节/4096的模型工作量。AVG 原始根41.01953125、共享根57.033203125，合法候选已实际定价，不能再归因为未生成。
+
+PhysicalHashAggregate 的 DISTINCT finalize 按聚合和 grouping set 扫描去重结果，再 Sink 到主表；PhysicalUngroupedAggregate 同样扫描去重表更新标量状态。旧 CBO 只加入去重表 CPU 工作量，读取成本仍只有外部孩子输入，遗漏这段内部输入。
+
+CostInput 现在显式携带每次原生 DISTINCT 回灌的行数、类型宽度及未知标记。NativePhysicalCandidateProvider 使用现有原生 DistinctAggregateData 的分组/参数布局和既有选定子统计 NDV，按每个真实聚合及 grouping set 记录回灌；去重表 CPU/内存的共享身份不变，多个聚合需要重读同一表时仍分别记录读取。
+
+NativeStatisticsView 原有类型宽度算法成为共享入口；统计派生沿用 mandatory checkpoint，候选准备使用 NativeCandidateWork checkpoint，STRUCT/ARRAY 递归与原先规则相同。GROUPING SETS 的原生 source chunk 保留全部分组列类型，未参加的列填 NULL，并非从布局移除。
+
+NativeCostModel 校验读取关系的算子域、数值和显式本地行数，去重输出不得超过外部输入。内部字节进入读取和阻塞启动成本，执行次数统一缩放，孩子成本只累计一次。CPU 代理、NDV 推导、内存准入、成本系数和原测试断言均未改变。
+
+## 验证及边界
+
+- 原八组合固定图夹具出现六处实际读取断言 RED；已知空输入保持零读取。最终继续核对完整 VARCHAR/BIGINT 结果、零/正常预算、已知/未知统计及 Memo 销毁后的固定根两次执行。
+- 新增模型检查执行次数、启动成本、孩子不重复、未知统计传播及非法数值/本地范围/算子域拒绝；新增真实固定根覆盖普通/混合聚合、FILTER、GROUPING SETS、ARRAY/STRUCT 键、完整类型和元组。
+- 定向及相邻：**{focused}**；六份公共 SQL 默认与五种配置通过。
+- 完整 CBO：**{full}**。
+- 原 DISTINCT：**{distinct}**；AVG：**{avg}**。具体失败行见证据，失败后语句不外推通过。
+- {complete['source_count']}项源码、{complete['runtime_count']}项运行输入在最终批内稳定，原有{len(original)}项工作保持。
+
+这里的字节仍是既有 inline 类型宽度代理，不是可变 payload 或实际峰值测量；没有新增性能采样或声称模型工作量等于毫秒。分组主表 regular sink/回灌 CPU、函数 update/finalize、固定候选性能/资源校准及完整产品/框架/全族验收继续按主计划推进。
+''')
+main=root/'dev_docs/new_optimizer/gporca_alignment.md';plan=root/'dev_docs/new_optimizer/gporca_alignment_a5_a6_plan.md'
+assert all(str(p.relative_to(root)) not in original for p in [doc,main,plan])
+s=main.read_text();pos=s.index('\n')+1;main.write_text(s[:pos]+'\n> [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)已补齐：按原生聚合/grouping-set source 布局记录内部读取，复用既有类型宽度与选定统计；完整 CBO 和默认/配置证据见该页。CPU/峰值校准、其余 Task8–10 与 A5/A6 仍开放。\n\n'+s[pos:])
+s=plan.read_text();marker='- [ ] LIMITED_DISTINCT 的实际停止位置、分布偏斜和原生峰值测量；';assert marker in s
+s=s.replace(marker,'- [x] [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)：补齐分组/标量去重 source 的内部读取，按真实聚合和 grouping set 记录，保留外部孩子一次计价；CPU 阶段及实际峰值校准继续开放。\n\n'+marker);plan.write_text(s)
+manifest={str(p.relative_to(archive)):digest(p) for p in sorted(archive.rglob('*')) if p.is_file()};(archive/'manifest.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
+owned=sources+[str(p.relative_to(root)) for p in [doc,main,plan]]+[str(p.relative_to(root)) for p in sorted(archive.rglob('*')) if p.is_file()]
+(work/'publication_paths.json').write_text(json.dumps(owned,indent=2)+'\n');print(json.dumps({'owned_paths':len(owned),'archive_files':len(manifest)+1,'full_cbo':full,'focused':focused}))

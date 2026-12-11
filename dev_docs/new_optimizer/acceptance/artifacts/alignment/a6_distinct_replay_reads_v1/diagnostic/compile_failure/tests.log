@@ -1,0 +1,8 @@
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/cost_ranking_current_v1/optimizer.cpp:[m[K In member function ‘[01m[Kduckdb::NativeSelectedPlan duckdb::CostBasedOptimizer::[01;32m[KSelectPlan[m[K(duckdb::unique_ptr<duckdb::LogicalOperator>)[m[K’:
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/cost_ranking_current_v1/optimizer.cpp:494:77:[m[K [01;31m[Kerror: [m[K‘[01m[Kduckdb::vector<duckdb::unique_ptr<duckdb::Expression> > duckdb::NativeAggregateRecipe::expressions[m[K’ is private within this context
+  494 |                                 for (auto &expr : recipe.aggregate_program->[01;31m[Kexpressions[m[K) std::cout << expr->ToString() << ";";
+      |                                                                             [01;31m[K^~~~~~~~~~~[m[K
+In file included from [01m[K/home/kindred/mywork/projects/cpp/duckdb/.superpowers/sdd/gporca_alignment_a5_a6_plan/cost_ranking_current_v1/optimizer.cpp:4[m[K:
+[01m[K/home/kindred/mywork/projects/cpp/duckdb/src/include/duckdb/execution/aggregate_plan.hpp:22:40:[m[K [01;36m[Knote: [m[Kdeclared private here
+   22 |         vector<unique_ptr<Expression>> [01;36m[Kexpressions[m[K;
+      |                                        [01;36m[K^~~~~~~~~~~[m[K

@@ -1,0 +1,16 @@
+{
+  "parent_head": "a75c59356e1484dc6849d8ec2404695981789c42",
+  "source_count": 20535,
+  "runtime_count": 10,
+  "owned_sources": {
+    "src/include/duckdb/optimizer/cbo/cost_model.hpp": "634b86a9eda65bd09c2702ae0f4ad08e5870a1f40c409bf42ef065cca20c27bd",
+    "src/optimizer/cbo/cost_model.cpp": "d2e4aca4fb1d75730184a27120e2d445d8c839fc48681c2a35e0530179842422",
+    "src/include/duckdb/optimizer/cbo/statistics_provider.hpp": "d7b58ce2c0f1e99d557052575d8d16fb0753785e30df8339ee0f9cc02e728ef4",
+    "src/optimizer/cbo/statistics_provider.cpp": "bcf77061ce1d083e9ea820f02c7f165d30e079914ad4d7aa0c3e13cbb152c7aa",
+    "src/optimizer/cbo/physical_candidate.cpp": "6a494e1bac0c4c5d30a8433268042cb2577b805bc83b03241b30adea6ec6a06a",
+    "test/optimizer/cbo_physical_candidates.cpp": "49fac3b5e0c123d244af6819d7e89cc6107ef154f02c4827e613023ee3c603a8",
+    "test/optimizer/cbo_cost_search.cpp": "aa0b1d370f69fd371e059b92effdf7252f85ec66c9717b7973cbaed771654add"
+  },
+  "original_work_preserved": 290,
+  "source_runtime_identity_stable": true
+}
