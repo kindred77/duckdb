@@ -86,6 +86,7 @@ bool OwnsFragmentOutputs(LogicalOperatorType type) {
 	       type == LogicalOperatorType::LOGICAL_INTERSECT || type == LogicalOperatorType::LOGICAL_GET ||
 	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
+
 } // namespace
 
 NativeRuleFragment::NativeRuleFragment(const Memo &memo_p, SearchBudget &budget_p, Binder &binder_p,
@@ -256,6 +257,10 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	}
 	auto node = snapshot.CopyOperatorWithoutChildren();
 	CheckCurrent();
+	if (rewrite_scans && child_groups.empty() && node->type == LogicalOperatorType::LOGICAL_GET) {
+		// Writes detach from this fragment's frozen invocation before changing bind data.
+		node->Cast<LogicalGet>().bind_data = snapshot.GetOperator().Cast<LogicalGet>().bind_data;
+	}
 	TableIndex original_cte;
 	if (mandatory && node->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 		auto &cte = node->Cast<LogicalMaterializedCTE>();
@@ -487,6 +492,14 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 			}
 			boundary.seen = true;
 			if (boundary.scan_source.IsValid()) {
+				const auto &source = memo.GetOperatorSnapshot(boundary.scan_source).GetOperator().Cast<LogicalGet>();
+				auto estimate = memo.GetPartitionEstimate(boundary.scan_source);
+				const bool same_estimate = !propagate_partition_to_scan || (estimate && root_partition_estimate &&
+				                                                            *estimate == *root_partition_estimate);
+				if (depth && same_estimate &&
+				    NativeScansEqual(node->Cast<LogicalGet>(), source, [&]() { ConsumeWork(); })) {
+					return NativeCandidateInput::ExistingGroup(boundary.group);
+				}
 				optional_ptr<LogicalOperator> original = *node;
 				auto type = node->type;
 				auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));

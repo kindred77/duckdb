@@ -276,12 +276,12 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					}
 					throw;
 				}
-				if (once && !emit.candidates.empty() && !budget.IsExhausted()) {
-					completed_bindings.push_back(std::move(binding_key));
-				}
 				stage();
 			}
 			trigger.completed = !budget.IsExhausted();
+			if (once && trigger.completed) {
+				completed_bindings.push_back(std::move(binding_key));
+			}
 			return trigger.completed;
 		};
 		idx_t bindings = 0;

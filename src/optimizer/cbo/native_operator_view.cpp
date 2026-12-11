@@ -452,4 +452,148 @@ bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
 	       node->HasSideEffects();
 }
 
+static bool SameNativeScanTypes(const vector<LogicalType> &left, const vector<LogicalType> &right,
+                                const std::function<void()> &checkpoint) {
+	if (left.size() != right.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < left.size(); i++) {
+		checkpoint();
+		if (!left[i].EqualsIncludingCollation(right[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool SameNativeScanFilters(const TableFilterSet &left, const TableFilterSet &right,
+                                  const std::function<void()> &checkpoint) {
+	const auto &left_multi = left.GetMultiColumnFilters();
+	const auto &right_multi = right.GetMultiColumnFilters();
+	if (left.ColumnFilterCount() != right.ColumnFilterCount() || left_multi.size() != right_multi.size()) {
+		return false;
+	}
+	for (auto &entry : left.ColumnFilters()) {
+		checkpoint();
+		auto other = right.TryGetFilterByColumnIndex(entry.GetIndex());
+		if (!other || !entry.Filter().Cast<ExpressionFilter>().Equals(other->Cast<ExpressionFilter>())) {
+			return false;
+		}
+	}
+	for (idx_t i = 0; i < left_multi.size(); i++) {
+		checkpoint();
+		if (!left_multi[i]->Cast<ExpressionFilter>().Equals(right_multi[i]->Cast<ExpressionFilter>())) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std::function<void()> &checkpoint) {
+	checkpoint();
+	if (!left.bind_data.shares_with(right.bind_data) || left.table_index != right.table_index ||
+	    left.function != right.function || left.function.GetDefinition() != right.function.GetDefinition() ||
+	    left.function.statistics_extended != right.function.statistics_extended ||
+	    left.function.get_metrics != right.function.get_metrics ||
+	    left.function.supports_pushdown_extract != right.function.supports_pushdown_extract ||
+	    left.function.get_partition_stats_bounded != right.function.get_partition_stats_bounded ||
+	    left.function.set_scan_order != right.function.set_scan_order ||
+	    left.function.set_partitions_to_scan != right.function.set_partitions_to_scan ||
+	    left.function.call_return_type != right.function.call_return_type ||
+	    left.function.function_info != right.function.function_info ||
+	    left.function.order_preservation_type != right.function.order_preservation_type ||
+	    left.function.parallelism != right.function.parallelism || left.names != right.names || left.bind_info ||
+	    right.bind_info || left.dynamic_filters || right.dynamic_filters ||
+	    left.projection_ids != right.projection_ids || left.GetColumnIds() != right.GetColumnIds() ||
+	    !SameNativeScanFilters(left.table_filters, right.table_filters, checkpoint) ||
+	    left.parameters.size() != right.parameters.size() ||
+	    left.named_parameters.size() != right.named_parameters.size() ||
+	    left.source_ordinality != right.source_ordinality || left.ordinality_idx != right.ordinality_idx ||
+	    left.input_table_names != right.input_table_names || left.projected_input != right.projected_input ||
+	    left.has_pushed_projection != right.has_pushed_projection ||
+	    left.scan_partition_indices != right.scan_partition_indices ||
+	    left.extra_info.file_filters != right.extra_info.file_filters ||
+	    left.extra_info.total_files != right.extra_info.total_files ||
+	    left.extra_info.filtered_files != right.extra_info.filtered_files ||
+	    left.virtual_columns.size() != right.virtual_columns.size() ||
+	    left.expressions.size() != right.expressions.size()) {
+		return false;
+	}
+	if (!SameNativeScanTypes(left.function.GetArguments(), right.function.GetArguments(), checkpoint) ||
+	    !SameNativeScanTypes(left.types, right.types, checkpoint) ||
+	    !SameNativeScanTypes(left.returned_types, right.returned_types, checkpoint) ||
+	    !SameNativeScanTypes(left.input_table_types, right.input_table_types, checkpoint)) {
+		return false;
+	}
+	for (idx_t i = 0; i < left.parameters.size(); i++) {
+		checkpoint();
+		if (!left.parameters[i].type().EqualsIncludingCollation(right.parameters[i].type()) ||
+		    !Value::NotDistinctFrom(left.parameters[i], right.parameters[i])) {
+			return false;
+		}
+	}
+	for (auto &parameter : left.named_parameters) {
+		checkpoint();
+		auto found = right.named_parameters.find(parameter.first);
+		if (found == right.named_parameters.end() ||
+		    !parameter.second.type().EqualsIncludingCollation(found->second.type()) ||
+		    !Value::NotDistinctFrom(parameter.second, found->second)) {
+			return false;
+		}
+	}
+
+	for (auto &column : left.virtual_columns) {
+		checkpoint();
+		auto found = right.virtual_columns.find(column.first);
+		if (found == right.virtual_columns.end() || column.second.name != found->second.name ||
+		    !column.second.type.EqualsIncludingCollation(found->second.type)) {
+			return false;
+		}
+	}
+	for (idx_t i = 0; i < left.expressions.size(); i++) {
+		checkpoint();
+		if (!left.expressions[i]->Equals(*right.expressions[i])) {
+			return false;
+		}
+	}
+	const auto &a = left.extra_info.file_filter_expressions;
+	const auto &b = right.extra_info.file_filter_expressions;
+	if (bool(a) != bool(b) || (a && a->size() != b->size())) {
+		return false;
+	}
+	if (a) {
+		for (idx_t i = 0; i < a->size(); i++) {
+			checkpoint();
+			if (!(*a)[i]->Equals(*(*b)[i])) {
+				return false;
+			}
+		}
+	}
+	const auto &a_sample = left.extra_info.sample_options;
+	const auto &b_sample = right.extra_info.sample_options;
+	if (bool(a_sample) != bool(b_sample) ||
+	    (a_sample && (!a_sample->sample_size.type().EqualsIncludingCollation(b_sample->sample_size.type()) ||
+	                  !Value::NotDistinctFrom(a_sample->sample_size, b_sample->sample_size) ||
+	                  a_sample->is_percentage != b_sample->is_percentage || a_sample->method != b_sample->method ||
+	                  a_sample->seed != b_sample->seed || a_sample->repeatable != b_sample->repeatable ||
+	                  a_sample->sample_rate != b_sample->sample_rate))) {
+		return false;
+	}
+	if (bool(left.at_clause) != bool(right.at_clause) ||
+	    (left.at_clause &&
+	     (left.at_clause->Unit() != right.at_clause->Unit() ||
+	      !left.at_clause->GetValue().type().EqualsIncludingCollation(right.at_clause->GetValue().type()) ||
+	      !Value::NotDistinctFrom(left.at_clause->GetValue(), right.at_clause->GetValue())))) {
+		return false;
+	}
+	const auto &a_order = left.row_group_order_options;
+	const auto &b_order = right.row_group_order_options;
+	return bool(a_order) == bool(b_order) &&
+	       (!a_order || (a_order->column_idx == b_order->column_idx && a_order->order_by == b_order->order_by &&
+	                     a_order->order_type == b_order->order_type && a_order->null_order == b_order->null_order &&
+	                     a_order->column_type == b_order->column_type && a_order->row_limit == b_order->row_limit &&
+	                     a_order->row_group_offset == b_order->row_group_offset &&
+	                     a_order->leading_null_group_offset == b_order->leading_null_group_offset));
+}
+
 } // namespace duckdb

@@ -316,12 +316,14 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_index = index;
+	auto old_alias_index = alias_index;
 	try {
 		return ResolveGroup(InsertLogicalPlanInternal(std::move(plan), 0));
 	} catch (...) {
 		groups.resize(old_groups);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
+		alias_index = std::move(old_alias_index);
 		version = old_version;
 		throw;
 	}
@@ -366,6 +368,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_index = index;
+	auto old_alias_index = alias_index;
 	try {
 		auto result =
 		    InsertGroupExpressionInternal(std::move(snapshot), std::move(children), GroupExpressionId(),
@@ -377,6 +380,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 		groups.resize(old_groups);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
+		alias_index = std::move(old_alias_index);
 		version = old_version;
 		binding_epoch++;
 		throw;
@@ -541,10 +545,12 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_index = index;
+	auto old_alias_index = alias_index;
 	auto restore = [&]() {
 		groups.resize(old_groups);
 		expressions.resize(old_expressions);
 		index = std::move(old_index);
+		alias_index = std::move(old_alias_index);
 		version = old_version;
 		binding_epoch++;
 	};
@@ -680,6 +686,22 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 				if (groups[owner.index]->original_bindings == bindings) {
 					return {owner, id};
 				}
+				hash_t alias_hash = CombineHash(owner.index, bindings.size());
+				for (auto &binding : bindings) {
+					alias_hash = CombineHash(alias_hash, binding.table_index.index);
+					alias_hash = CombineHash(alias_hash, binding.column_index.GetIndex());
+				}
+				auto known = alias_index.find(alias_hash);
+				if (known != alias_index.end()) {
+					for (auto &entry : known->second) {
+						if (entry.first == owner && entry.second.index < groups.size() &&
+						    groups[entry.second.index]->original_bindings == bindings &&
+						    ResolveGroup(entry.second) == ResolveGroup(owner) &&
+						    GetOutputSlotMapping(entry.second) == GetOutputSlotMapping(owner)) {
+							return {entry.second, id};
+						}
+					}
+				}
 				if (groups.size() >= maximum_nodes) {
 					throw InvalidInputException("Memo group limit exceeded");
 				}
@@ -692,7 +714,10 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 					alias->parent_slots.push_back(i);
 				}
 				auto result = GroupId(groups.size());
+				auto &aliases = alias_index[alias_hash];
+				aliases.reserve(aliases.size() + 1);
 				groups.push_back(std::move(alias));
+				aliases.emplace_back(owner, result);
 				version++;
 				return {result, id};
 			}
@@ -1139,7 +1164,13 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 		return false;
 	}
 	if (left.occurrence || right.occurrence) {
-		return false;
+		if (left.occurrence != right.occurrence || !left.children.empty() || !right.children.empty() ||
+		    left.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
+		    right.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET) {
+			return false;
+		}
+		return NativeScansEqual(left.snapshot->GetOperator().Cast<LogicalGet>(),
+		                        right.snapshot->GetOperator().Cast<LogicalGet>(), []() {});
 	}
 	if (left.children.size() != right.children.size()) {
 		return false;
@@ -1597,6 +1628,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		members.push_back(group->expressions);
 	}
 	auto old_index = index;
+	auto old_alias_index = alias_index;
 	auto old_epoch = binding_epoch;
 	try {
 		MergeGroupsWithOutputMapping(left, right, std::move(mapping));
@@ -1612,6 +1644,7 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping) {
 		}
 		binding_epoch++;
 		index = std::move(old_index);
+		alias_index = std::move(old_alias_index);
 		throw;
 	}
 	version++;

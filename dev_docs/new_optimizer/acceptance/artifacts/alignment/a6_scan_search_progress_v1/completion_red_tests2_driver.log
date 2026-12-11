@@ -1,0 +1,28 @@
+{"command": ["build/reldebug/test/unittest", "--workers", "1", "--max-retries", "0", "--max-threads", "2", "[cbo_empty_rule_completion]"], "before_cpu_c": 31.0, "thermal_abort": false, "returncode": 1, "after_cpu_c": 33.0}
+[31m>[0m [90m1795[0m      CHECK(generations == (mode == 1 ? 0 : expected));
+    [90m1796[0m      CHECK(rules.GetCandidateRecords().empty());
+    [90m1797[0m      con.Rollback();
+    [90m1798[0m  }
+3 == 2
+dependency := 4
+mode := 2
+run_tests process exited with return code 1
+
+--- raw unittest stdout: empty ---
+
+--- raw unittest stderr ---
+Invalid Input Error: C++ test bundle 'duckdb_tests' failed (Catch exit code 20):
+
+[0/1] (0%): Completed empty rule bindings survive unrelated changes while partial generation retries
+[1/1] (100%): Completed empty rule bindings survive unrelated changes while partial generation retries took 0.281s
+
+[90mreproduce:[0m
+[90m/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Completed empty rule bindings survive unrelated changes while partial generation retries"'[0m
+
+.................................................. [ 50%]
+.................................................. [100%]
+❌ ran tests: 0 passed, 1 failed, 0 skipped in 1s
+
+reproduce all failed tests:
+/usr/bin/python3 /home/kindred/mywork/projects/cpp/duckdb/scripts/ci/run_tests.py /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/duckdb --test-extension /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/extension/test/test.duckdb_extension --working-directory /home/kindred/mywork/projects/cpp/duckdb --test-root /home/kindred/mywork/projects/cpp/duckdb/test --test-root /home/kindred/mywork/projects/cpp/duckdb/third_party/sqllogictest/test --test-bundle-root /home/kindred/mywork/projects/cpp/duckdb/build/reldebug/test/extension --workers 1 --batch-size 10 --retry 0 --max-retries 0 --timeout-policy fail '--test-flags=--max-threads 2' '"cpp:duckdb_tests:Completed empty rule bindings survive unrelated changes while partial generation retries"'
+

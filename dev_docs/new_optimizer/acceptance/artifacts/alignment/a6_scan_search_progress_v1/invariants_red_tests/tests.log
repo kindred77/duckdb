@@ -1,0 +1,4 @@
+alias first=3 second=3 same_expression=1 stable=0
+flag=0 change_retained=0
+flag=1 change_retained=0
+failures=3

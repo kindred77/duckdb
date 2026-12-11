@@ -1,4 +1,6 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "cbo_table_in_out_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -5404,6 +5406,114 @@ TEST_CASE("CBO compression and TopKey retain certified evaluation occurrences",
 			CHECK(rows[row][1] == (nested ? Value::HUGEINT(25) : Value::BIGINT(25)));
 		}
 		executor.Reset();
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Rewrite-capable fragments reuse unchanged scan boundaries without hiding real changes",
+          "[cbo][cbo_fragment_scan_reuse]") {
+	const auto mutation = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5), idx_t(6), idx_t(7),
+	                               idx_t(8), idx_t(9), idx_t(10), idx_t(11));
+	CAPTURE(mutation);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fragment_scan_inputs(x INTEGER,y INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT x,y FROM fragment_scan_inputs WHERE x>0");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	while (planner.plan->type != LogicalOperatorType::LOGICAL_FILTER) {
+		REQUIRE(planner.plan->children.size() == 1);
+		auto child = std::move(planner.plan->children[0]);
+		planner.plan = std::move(child);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto scan_group = memo.GetChildGroups(expression)[0];
+	auto source = memo.GetRepresentativeExpressionId(scan_group);
+	const auto original_order =
+	    memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>().function.order_preservation_type;
+	const auto original_parallelism =
+	    memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>().function.parallelism;
+	SearchBudget budget(*con.context, 100000);
+	GroupId previous_input;
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		MemoBinding binding {root, expression, memo.GetVersion(), {{scan_group, source, memo.GetVersion(), {}}}};
+		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, *planner.binder, 64, 64, true);
+		REQUIRE(fragment);
+		auto &get = fragment->GetPlan()->children[0]->Cast<LogicalGet>();
+		switch (mutation) {
+		case 1:
+			get.table_filters.PushFilter(
+			    ProjectionIndex(0),
+			    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0)));
+			break;
+		case 2:
+			get.bind_data.write().Cast<TableScanBindData>().is_index_scan = true;
+			break;
+		case 3:
+			get.extra_info.file_filter_expressions.emplace();
+			get.extra_info.file_filter_expressions->push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+			break;
+		case 4:
+			get.extra_info.sample_options = make_uniq<SampleOptions>(42);
+			get.extra_info.sample_options->sample_size = Value::DOUBLE(50);
+			get.extra_info.sample_options->is_percentage = true;
+			get.extra_info.sample_options->method = SampleMethod::SYSTEM_SAMPLE;
+			break;
+		case 5:
+			get.row_group_order_options =
+			    make_uniq<RowGroupOrderOptions>(StorageIndex(0), OrderByStatistics::MIN, OrderType::ASCENDING,
+			                                    OrderByNullType::NULLS_LAST, OrderByColumnType::NUMERIC);
+			break;
+		case 6:
+			get.at_clause = make_uniq<BoundAtClause>(Identifier("version"), Value::BIGINT(1));
+			break;
+		case 7:
+			get.scan_partition_indices = {1};
+			break;
+		case 8:
+			get.virtual_columns.emplace(999, TableColumn(Identifier("virtual"), LogicalType::INTEGER));
+			break;
+		case 9:
+			get.has_pushed_projection = true;
+			break;
+		case 10:
+			get.function.order_preservation_type = original_order == OrderPreservationType::NO_ORDER
+			                                           ? OrderPreservationType::FIXED_ORDER
+			                                           : OrderPreservationType::NO_ORDER;
+			break;
+		case 11:
+			get.function.parallelism = original_parallelism == TableFunctionParallelism::FORCE_SINGLE_THREADED
+			                               ? TableFunctionParallelism::SELF_MANAGED_PARALLELISM
+			                               : TableFunctionParallelism::FORCE_SINGLE_THREADED;
+			break;
+		default:
+			break;
+		}
+		auto candidate = fragment->CreateCandidatePlan();
+		REQUIRE(candidate);
+		auto inserted = memo.InsertEquivalentPlan(root, std::move(*candidate));
+		REQUIRE(inserted);
+		auto actual_input = memo.GetChildGroups(inserted->expression)[0];
+		CHECK((actual_input == scan_group) == (mutation == 0));
+		if (repeat) {
+			CHECK((actual_input == previous_input) == (mutation != 2));
+		}
+		previous_input = actual_input;
+		const auto &original = memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>();
+		CHECK_FALSE(original.table_filters.HasFilters());
+		CHECK_FALSE(original.bind_data.read().Cast<TableScanBindData>().is_index_scan);
+		CHECK_FALSE(original.extra_info.file_filter_expressions);
+		CHECK_FALSE(original.extra_info.sample_options);
+		CHECK_FALSE(original.at_clause);
+		CHECK_FALSE(original.row_group_order_options);
+		CHECK(original.scan_partition_indices.empty());
+		CHECK_FALSE(original.has_pushed_projection);
+		CHECK(original.function.order_preservation_type == original_order);
+		CHECK(original.function.parallelism == original_parallelism);
 	}
 	con.Rollback();
 }

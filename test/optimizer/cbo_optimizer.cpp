@@ -3612,3 +3612,94 @@ TEST_CASE("Complete native product search competes with its costed conditional C
 		CHECK(calls == 2);
 	}
 }
+
+TEST_CASE("Q16 product search completes within its original work budget and replays its fixed root",
+          "[cbo][cbo_filter_search_progress]") {
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(R"SQL(SET threads=1; SET memory_limit='256MB';
+CREATE TABLE part(p_partkey BIGINT NOT NULL, p_brand VARCHAR NOT NULL, p_type VARCHAR NOT NULL,
+                  p_size INTEGER NOT NULL);
+
+CREATE TABLE partsupp(ps_partkey BIGINT NOT NULL, ps_suppkey BIGINT NOT NULL);
+
+CREATE TABLE supplier(s_suppkey BIGINT NOT NULL, s_comment VARCHAR NOT NULL);
+
+INSERT INTO part VALUES
+	(1, 'Brand#11', 'SMALL BRUSHED', 49),
+	(2, 'Brand#11', 'SMALL BRUSHED', 49),
+	(3, 'Brand#45', 'SMALL BRUSHED', 49),
+	(4, 'Brand#22', 'MEDIUM POLISHED STEEL', 14),
+	(5, 'Brand#22', 'LARGE BRUSHED', 3),
+	(6, 'Brand#33', 'LARGE BRUSHED', 2);
+
+INSERT INTO partsupp VALUES
+	(1, 10), (1, 20), (2, 10), (2, 30),
+	(3, 60), (4, 70), (5, 40), (5, 50), (6, 80);
+
+INSERT INTO supplier VALUES
+	(10, 'regular supplier'),
+	(20, 'Customer service Complaints pending'),
+	(30, 'regular supplier'),
+	(40, 'regular supplier'),
+	(50, 'regular supplier'),
+	(60, 'regular supplier'),
+	(70, 'regular supplier'),
+	(80, 'regular supplier');)SQL"));
+	const string sql = R"SQL(SELECT p_brand, p_type, p_size, count(DISTINCT ps_suppkey) AS supplier_cnt
+FROM partsupp, part
+WHERE p_partkey = ps_partkey
+  AND p_brand <> 'Brand#45'
+  AND p_type NOT LIKE 'MEDIUM POLISHED%'
+  AND p_size IN (49, 14, 23, 45, 19, 3, 36, 9)
+  AND ps_suppkey NOT IN (
+      SELECT s_suppkey FROM supplier WHERE s_comment LIKE '%Customer%Complaints%')
+GROUP BY p_brand, p_type, p_size
+ORDER BY supplier_cnt DESC, p_brand, p_type, p_size;)SQL";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	{
+		shared_ptr<Binder> binder;
+		auto plan = BindOptimizerQuery(con, sql, binder);
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = pruning;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(plan));
+		CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+		CHECK(optimizer.GetInfo().optional_work < options.optional_work_limit);
+		CHECK(optimizer.GetInfo().selected_cost <= optimizer.GetInfo().incumbent_cost);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.properties.always_require_rebind = false;
+	}
+	con.Commit();
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	optional_ptr<PhysicalOperator> root = owner.physical_plan->Root();
+	idx_t calls = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == root.get());
+		calls++;
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->GetTypes() == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::VARCHAR,
+		                                                   LogicalType::INTEGER, LogicalType::BIGINT});
+		REQUIRE(actual->Collection().Count() == 2);
+		CHECK(actual->Collection().GetValue(0, 0) == Value("Brand#11"));
+		CHECK(actual->Collection().GetValue(1, 0) == Value("SMALL BRUSHED"));
+		CHECK(actual->Collection().GetValue(2, 0) == Value::INTEGER(49));
+		CHECK(actual->Collection().GetValue(3, 0) == Value::BIGINT(2));
+		CHECK(actual->Collection().GetValue(0, 1) == Value("Brand#22"));
+		CHECK(actual->Collection().GetValue(1, 1) == Value("LARGE BRUSHED"));
+		CHECK(actual->Collection().GetValue(2, 1) == Value::INTEGER(3));
+		CHECK(actual->Collection().GetValue(3, 1) == Value::BIGINT(2));
+	}
+	config.get_result_collector = nullptr;
+	CHECK(calls == 2);
+}

@@ -1,10 +1,15 @@
 #pragma once
 
 #include "duckdb/planner/logical_operator.hpp"
+#include <functional>
 
 namespace duckdb {
 
 class NativeOperatorSnapshot;
+class LogicalGet;
+
+//! Equal frozen scan descriptions; callers also preserve the source evaluation occurrence.
+bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std::function<void()> &checkpoint);
 
 struct CapturedNativeOperator {
 	unique_ptr<NativeOperatorSnapshot> snapshot;

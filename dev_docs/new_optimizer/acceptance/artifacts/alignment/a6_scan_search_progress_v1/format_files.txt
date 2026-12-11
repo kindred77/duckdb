@@ -1,0 +1,10 @@
+src/optimizer/cbo/native_rule_fragment.cpp
+src/optimizer/cbo/native_operator_view.cpp
+src/optimizer/cbo/memo.cpp
+src/optimizer/cbo/rule_registry.cpp
+src/include/duckdb/optimizer/cbo/native_operator_view.hpp
+src/include/duckdb/optimizer/cbo/memo.hpp
+test/optimizer/cbo_native_rules.cpp
+test/optimizer/cbo_optimizer.cpp
+test/optimizer/cbo_rules.cpp
+test/optimizer/cbo_memo.cpp

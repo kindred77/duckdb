@@ -1,0 +1,5 @@
+{"command": ["cmake", "--build", "build/reldebug", "--target", "duckdb_tests_loadable_extension", "test_loadable_extension", "shell", "loadable_extension_demo_loadable_extension", "loadable_extension_demo_double_loadable_extension", "explicit_extension_schema_alias_loadable_extension", "-j1"], "before_cpu_c": 34.0, "thermal_abort": false, "returncode": 0, "after_cpu_c": 45.0}
+[1/3] Building CXX object test/optimizer/CMakeFiles/test_cbo_native_rules.dir/ub_test_cbo_native_rules.cpp.o
+[2/3] Building CXX object test/optimizer/CMakeFiles/test_cbo_optimizer.dir/ub_test_cbo_optimizer.cpp.o
+[3/3] Linking CXX shared library test/extension/duckdb_tests.duckdb_extension
+

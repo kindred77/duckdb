@@ -1,0 +1,7 @@
+{
+  "none": 0,
+  "compressed_materialization": 0,
+  "partitioned_execution": 0,
+  "filter_pushdown": 0,
+  "join_order": 0
+}
