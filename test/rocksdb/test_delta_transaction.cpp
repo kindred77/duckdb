@@ -7736,3 +7736,142 @@ TEST_CASE("Original layout observations share one native request workspace throu
 	REQUIRE_THROWS_MATCHES(view->CreateReadWorkspace(request), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("cancelled")));
 }
+
+TEST_CASE("Fragmented Base selection applies both thresholds and publishes the full live RG set atomically",
+          "[rocks_base_fragment_selection]") {
+	using namespace domain_detail;
+	uint32_t mode = 0;
+	SECTION("exact dead byte threshold") {
+	}
+	SECTION("one byte below minimum") {
+		mode = 1;
+	}
+	SECTION("percentage threshold still required") {
+		mode = 2;
+	}
+	SECTION("entire live selection must fit group budget") {
+		mode = 3;
+	}
+	SECTION("metadata and data share input budget") {
+		mode = 4;
+	}
+	SECTION("cancelled prepared output is rejected") {
+		mode = 5;
+	}
+	SECTION("stale source is rejected") {
+		mode = 6;
+	}
+	SECTION("small workspace does not reserve the full domain metadata cap") {
+		mode = 7;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base.max_metadata_bytes = 32768;
+	options.base_storage.fragmentation_min_bytes = 1;
+	const auto root = TestCreatePath("fragment-selection-" + std::to_string(mode));
+	StorageDomain domain(fs, manager, root, 1, options);
+	const auto table = Seed(domain);
+	for (int64_t key = 1; key <= 5; ++key) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	const auto source = domain.CaptureSnapshot()->BaseFiles(table, 1, 4).at(0);
+	{
+		auto move = domain.Begin();
+		move->BeginStatement();
+		const std::array<RowGroupId, 3> groups {1, 2, 3};
+		CompactionOptions limits;
+		limits.max_groups = 3;
+		move->StageBaseRelocation(table, 1, groups, limits);
+		move->FinishStatement();
+		REQUIRE(Commit(*move).state == CommitState::COMMITTED);
+	}
+	const auto footprint = domain.CaptureSnapshot()->GetBaseFileFragmentation(source, 1);
+	REQUIRE(footprint.dead_bytes * 100 >= footprint.file_bytes * 50);
+	{
+		auto set = domain.Begin();
+		set->BeginStatement();
+		BaseStorageOverrides policy;
+		policy.fragmentation_min_bytes = footprint.dead_bytes + (mode == 1 ? 1 : 0);
+		policy.fragmentation_percent = mode == 2 ? 100 : 50;
+		set->SetBaseStoragePolicy(table, policy);
+		set->FinishStatement();
+		REQUIRE(Commit(*set).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto head = EncodeTabletMetadata(old->TabletHead(table, 1));
+	const auto location = old->Lookup(table, 1, EncodePrimaryKey(int64_t(4)))->location;
+	const auto baseline = manager.GetUsedMemory();
+	BaseFileRef output;
+	{
+		auto move = domain.Begin();
+		move->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = mode == 3 ? 1 : 2;
+		if (mode == 4) {
+			limits.max_input_bytes = footprint.input_bytes;
+		}
+		if (mode == 7) {
+			limits.max_workspace_bytes = 256 * 1024;
+		}
+		std::stop_source stop;
+		limits.stop_token = stop.get_token();
+		if (mode == 3 || mode == 4) {
+			REQUIRE_THROWS(move->StageFragmentedBaseRelocation(source, 1, limits));
+			move->Rollback();
+		} else {
+			const auto result = move->StageFragmentedBaseRelocation(source, 1, limits);
+			move->FinishStatement();
+			if (mode == 1 || mode == 2) {
+				REQUIRE(result.row_groups == 0);
+				REQUIRE_FALSE(move->HasWrites());
+				move->FinishRead();
+			} else {
+				REQUIRE(result.row_groups == 2);
+				REQUIRE(result.files == 1);
+				REQUIRE(result.input_bytes > footprint.input_bytes);
+				output = move->BaseFiles(table, 1, 4).back();
+				auto prepared = move->PrepareCommit();
+				if (mode == 5) {
+					stop.request_stop();
+				}
+				if (mode == 6) {
+					auto newer = domain.Begin();
+					newer->BeginStatement();
+					const std::array<RowGroupId, 1> groups {4};
+					newer->StageBaseRelocation(table, 1, groups);
+					newer->FinishStatement();
+					REQUIRE(Commit(*newer).state == CommitState::COMMITTED);
+				}
+				REQUIRE(move->Commit(*prepared).state ==
+				        (mode == 5 || mode == 6 ? CommitState::REJECTED : CommitState::COMMITTED));
+				if (mode == 5 || mode == 6) {
+					move->Rollback();
+				}
+			}
+		}
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(EncodeTabletMetadata(current->TabletHead(table, 1)) == head);
+	REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(4)))->location == location);
+	REQUIRE(old->Read(table, 1, 4, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 40);
+	REQUIRE(current->Read(table, 1, 5, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 50);
+	if (mode == 0 || mode == 7) {
+		REQUIRE(current->BaseFiles(table, 1, 4).at(0) == output);
+		REQUIRE(current->BaseFiles(table, 1, 5).at(0) == output);
+		REQUIRE(current->GetBaseFileState(source, 1)->references == 0);
+		REQUIRE(current->GetBaseFileState(output, 1)->level == BaseFileLevel::L1);
+	} else if (mode == 5 || mode == 6) {
+		REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, output.relative_locator)));
+	}
+}

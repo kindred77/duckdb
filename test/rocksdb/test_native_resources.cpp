@@ -936,6 +936,85 @@ TEST_CASE("Background discovery advances past a bounded prefix and cancels while
 	}
 }
 
+TEST_CASE("Node maintenance automatically relocates fragmented Base files and defers GC for old snapshots",
+          "[rocks_base_background_fragmentation]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	options.base_storage.fragmentation_min_bytes = 1;
+	const auto root = TestCreatePath("base-background-fragmentation");
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = test_support::Seed(*domain);
+	for (int64_t key = 1; key <= 3; ++key) {
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		test_support::Rows(data, manager.GetBufferAllocator(), {{key, key * 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	test_support::FlushBase(*domain, table);
+	auto old = domain->CaptureSnapshot();
+	const auto source = old->BaseFiles(table, 1, 3).at(0);
+	const auto location = old->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location;
+	{
+		auto move = domain->Begin();
+		move->BeginStatement();
+		CompactionOptions limits;
+		limits.max_groups = 2;
+		const std::array<RowGroupId, 2> selected {1, 2};
+		move->StageBaseRelocation(table, 1, selected, limits);
+		move->FinishStatement();
+		REQUIRE(test_support::Commit(*move).state == CommitState::COMMITTED);
+	}
+	const auto fragmented = domain->CaptureSnapshot()->GetBaseFileFragmentation(source, 1);
+	REQUIRE(fragmented.dead_bytes > source.file_size / 2);
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	bool changed = false;
+	while (std::chrono::steady_clock::now() < deadline) {
+		auto current = domain->CaptureSnapshot();
+		if (current->BaseFiles(table, 1, 3).at(0) != source) {
+			changed = true;
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(changed);
+	{
+		auto current = domain->CaptureSnapshot();
+		const auto replacement = current->BaseFiles(table, 1, 3).at(0);
+		REQUIRE(current->GetBaseFileState(replacement, 1)->level == BaseFileLevel::L1);
+		REQUIRE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(3)))->location == location);
+		REQUIRE(current->Read(table, 1, 3, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 30);
+		REQUIRE(current->GetBaseFileState(source, 1)->references == 0);
+		REQUIRE(current->GetPendingBaseBytes() == 0);
+	}
+	REQUIRE(old->Read(table, 1, 1, 0, 1, test_support::BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+	REQUIRE(fs.FileExists(fs.JoinPath(root, source.relative_locator)));
+	old.reset();
+	const auto reclaimed_by = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	while (fs.FileExists(fs.JoinPath(root, source.relative_locator)) &&
+	       std::chrono::steady_clock::now() < reclaimed_by) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE_FALSE(fs.FileExists(fs.JoinPath(root, source.relative_locator)));
+	registration.reset();
+	runtime.reset();
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+}
+
 TEST_CASE("Pending tablet soft water flushes young active data without waiting for age",
           "[rocks_pending_pressure_tablet]") {
 	bool below = false;

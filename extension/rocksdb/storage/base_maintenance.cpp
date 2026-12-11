@@ -20,6 +20,8 @@ struct MaintenanceEntry {
 	shared_ptr<StorageDomain> domain;
 	std::stop_source stop;
 	std::optional<PendingBaseCandidate> after;
+	ObjectId after_file = 0;
+	bool files_phase = false;
 	string last_error;
 	bool busy = false;
 	const bool read_only;
@@ -147,6 +149,70 @@ struct BaseMaintenance::State {
 		if (!lease) {
 			return false;
 		}
+		const bool files = entry.files_phase;
+		entry.files_phase = !files;
+		return files ? RunFiles(entry) : RunPending(entry);
+	}
+	std::optional<bool> Publish(MaintenanceEntry &entry, StorageTransaction &transaction, TableId table,
+	                            TabletId tablet) {
+		transaction.FinishStatement();
+		if (!transaction.HasWrites()) {
+			transaction.FinishRead();
+			return std::nullopt;
+		}
+		auto prepared = transaction.PrepareCommit();
+		const auto outcome = transaction.Commit(*prepared);
+		if (outcome.state == CommitState::COMMITTED) {
+			entry.last_error.clear();
+			return true;
+		}
+		if (outcome.state == CommitState::REJECTED) {
+			transaction.Rollback();
+			return false;
+		}
+		const auto message =
+		    StringUtil::Format("Commit outcome UNKNOWN (transaction_id=%llu, table_id=%llu, tablet_id=%llu); "
+		                       "reopen the catalog and resolve its receipt before retrying",
+		                       outcome.transaction_id, table, tablet);
+		Report(entry, message.c_str());
+		return false;
+	}
+	bool RunFiles(MaintenanceEntry &entry) {
+		entry.domain->Reclaim(1);
+		CompactionOptions limits;
+		limits.max_groups = 64;
+		limits.stop_token = entry.stop.get_token();
+		uint64_t remaining = limits.max_input_bytes;
+		for (uint32_t examined = 0; examined < 64 && !entry.stop.stop_requested(); ++examined) {
+			std::optional<BaseFileState> file;
+			{
+				auto view = entry.domain->CaptureSnapshot();
+				auto cursor = view->OpenBaseFileScan({65536, entry.stop.get_token()}, entry.after_file);
+				file = cursor->Next();
+			}
+			if (!file) {
+				entry.after_file = 0;
+				return false;
+			}
+			entry.after_file = file->reference.object_id;
+			if (!file->references) {
+				continue;
+			}
+			if (!remaining) {
+				return true;
+			}
+			limits.max_input_bytes = remaining;
+			auto transaction = entry.domain->Begin();
+			transaction->BeginStatement();
+			const auto result = transaction->StageFragmentedBaseRelocation(file->reference, file->tablet, limits);
+			remaining -= result.input_bytes;
+			if (const auto published = Publish(entry, *transaction, file->reference.table_id, file->tablet)) {
+				return *published;
+			}
+		}
+		return !entry.stop.stop_requested();
+	}
+	bool RunPending(MaintenanceEntry &entry) {
 		const bool node_pressure = NodePendingPressure(entry);
 		for (uint32_t examined = 0; examined < 64 && !entry.stop.stop_requested(); ++examined) {
 			std::optional<PendingBaseCandidate> candidate;
@@ -177,27 +243,9 @@ struct BaseMaintenance::State {
 			    pressure ? transaction->StageBaseFlush(candidate->table_id, candidate->tablet_id, limits, true)
 			             : transaction->StageDueBaseFlush(candidate->table_id, candidate->tablet_id, limits);
 			entry.after->row_group_id = MaxValue(candidate->row_group_id, RowGroupId(stats.next_group_id));
-			transaction->FinishStatement();
-			if (!transaction->HasWrites()) {
-				transaction->FinishRead();
-				continue;
+			if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
+				return *published;
 			}
-			auto prepared = transaction->PrepareCommit();
-			const auto outcome = transaction->Commit(*prepared);
-			if (outcome.state == CommitState::COMMITTED) {
-				entry.last_error.clear();
-				return true;
-			}
-			if (outcome.state == CommitState::REJECTED) {
-				transaction->Rollback();
-				return false;
-			}
-			const auto message =
-			    StringUtil::Format("Commit outcome UNKNOWN (transaction_id=%llu, table_id=%llu, tablet_id=%llu); "
-			                       "reopen the catalog and resolve its receipt before retrying",
-			                       outcome.transaction_id, candidate->table_id, candidate->tablet_id);
-			Report(entry, message.c_str());
-			return false;
 		}
 		return !entry.stop.stop_requested();
 	}
