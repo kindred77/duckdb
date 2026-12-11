@@ -1,5 +1,7 @@
 # 存储合同与复用审计
 
+2026-12-11 用户确认维护输入预算适配建议：每任务 max_input_bytes 默认改为 2 GiB、保持可配置，继续原页流式读取与 IO 限流；原 1 GiB 工作区、128 MiB 元数据批、2 GiB 磁盘输出及前台容量不变。超限按完整 RG 预算选择或明确拒绝，不拆散原子任务、不按输入大小机械放大内存。原待确认输入问题关闭；默认值适配与边界验证继续实施，确认不等于验收。P0/P1 持续推进。
+
 2026-12-11 T5多输入合同：StageCompaction的显式RG列表重载要求既有kRewriteRows，不接受空/重复/不存在或超预算选择；单一表/tablet由接口作用域固定，不引入新模式。所有输入同一原快照预检，按来源独立读Base/Delta/bitmap，在一次原新RG生成过程中跨输入聚合，完整RG仍按同任务L1文件打包，一次发布PK、新来源和全部旧输入退役。原单RGAutomatic的fold/no-op/重写语义保留并共用生产原语；未选active和共享兄弟来源保持，输入顺序不形成外部行序合同。输入owner实际计量从同一工作区扣除，结束后恢复请求额度，未修改原默认或持久格式。原fence/UNKNOWN/旧快照/GC保护全部输入；删除后在其他RG重用的PK不能被旧删除槽清理覆盖。见[当前证据](acceptance/storage_multi_rg_compaction_checkpoint.json)，自动选择/调度及新RG默认仍待完成。
 
 2026-12-11 T5当前行重写输出合同：原单输入维护入口可产生多个新RG并共享本任务L1文件，完整RG不能跨文件；原生成RG/PK/synopsis阶段保留受工作区约束的最小原行范围和精确编码字节/页计划，原快照回放只写物理Base，逐组校验计划与输出一致，不二次变更PK。输出在RG间按目标/硬上限、任务累计字节及原writer目录容量封口；CanStartRowGroup读取同一原计量，不扩大目录预算或增加格式/身份。计划无保留载荷、无临时RG文件，代价为额外有界读取/编码；旧每新RG强制Finish路径删除。多个输入RG的统一数据合并、输入容量/新RG默认及规模吞吐验收仍待完成；见[证据](acceptance/storage_rewrite_file_packing_checkpoint.json)。
@@ -292,3 +294,5 @@ OpenBaseFileRowGroups要求同快照中正F引用及存在的表/head；保留�
 GetBaseFileFragmentation返回同快照下完整文件的file/live/dead字节、物理/有效RG数、核验引用数与实际元数据读取量。认证root/列目录给出实际stored范围；当前manifest中仍有本文件引用的物理RG整体视为占用，包含尚未整体替换的列折叠旧来源。有效范围取并集，固定header/trailer/root header保留；不把引用计数或逻辑bitmap洞当物理失效。按文件footer中的RG定点读取manifest/generation与RG键，不扫描整表目录，不增每RG统计键；与F总引用不一致、缺失或损坏即失败。0引用文件交原GC核验，接口不靠0F直接推算可删空间。
 
 沿用StatsOptions输入、组数、工作区与取消上限；只返回完整统计或错误，不返回半份结果。input_bytes计文件root/列目录及所检查RG/manifest/generation记录字节；F/table/head前置点查仍由原元数据读取权威治理。载荷不读，不能认证数据健康；dead_bytes是当前已失效物理范围，旧快照/pin/恢复可继续占用文件，维护发布和安全删除仍走原证明。格式仍catalog22/Base2/YHM1v5/YHBU2，未放大任何既有限额。
+
+2026-12-11 L0 发现切片合同：原 F 仍为文件持久引用/层级/发布时间权威，L(table,tablet,object)、U(table,tablet) 和 Q(table,tablet) 只是与 F 同原子批更新的派生发现索引/计量/候选。U 仅按有效物理文件计整文件字节，部分 RG 退役不减，最后一个引用退役才减；L1 不计入。Q 仅在至少两个有效 L0 文件时存在，不表示已达到大小/年龄阈值，也不限制文件数；读取与搬迁仍验证原 F/manifest/目录。原全局 F 与新按 scope 游标共用原快照、受治理迭代器及 64 KiB 请求控制额度，逻辑 ID 续扫，不缓存全表列表、不占空闲快照。内部 catalog 升至 23，旧 22 在打开 DB 前拒绝，不做旧格式双读或自动回填；Base/YHBU 编码保持。该发现基础不代表 L0 自动聚合消费者完成。
