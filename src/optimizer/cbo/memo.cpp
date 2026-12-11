@@ -1621,9 +1621,31 @@ void Memo::RebuildExpressionIndex() {
 			if (!expressions[i]->snapshot) {
 				continue;
 			}
+			auto id = GroupExpressionId(i);
+			auto group = ResolveGroup(expressions[i]->group);
+			auto &members = groups[group.index]->expressions;
+			if (std::find(members.begin(), members.end(), id) == members.end()) {
+				continue;
+			}
 			auto hash = HashGroupExpression(*expressions[i]);
 			auto &bucket = rebuilt[hash];
-			for (auto other : bucket) {
+			bool duplicate = false;
+			for (auto &other : bucket) {
+				if (ResolveGroup(expressions[other.index]->group) == group &&
+				    GroupExpressionsEqual(*expressions[i], *expressions[other.index]) &&
+				    GetGroupSlotMapping(expressions[i]->group, group) ==
+				        GetGroupSlotMapping(expressions[other.index]->group, group)) {
+					auto removed = id;
+					if (groups[group.index]->representative == id) {
+						removed = other;
+						other = id;
+					}
+					auto member = std::find(members.begin(), members.end(), removed);
+					D_ASSERT(member != members.end());
+					members.erase(member);
+					duplicate = true;
+					break;
+				}
 				if (ResolveGroup(expressions[i]->group) != ResolveGroup(expressions[other.index]->group) &&
 				    GroupExpressionsEqual(*expressions[i], *expressions[other.index])) {
 					if (ContainsCircularDependencies(GroupExpressionId(i)) || ContainsCircularDependencies(other)) {
@@ -1660,7 +1682,9 @@ void Memo::RebuildExpressionIndex() {
 					break;
 				}
 			}
-			bucket.push_back(GroupExpressionId(i));
+			if (!duplicate) {
+				bucket.push_back(id);
+			}
 		}
 		if (!merged) {
 			index = std::move(rebuilt);

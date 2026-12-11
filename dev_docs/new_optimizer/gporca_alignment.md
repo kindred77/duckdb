@@ -1,5 +1,8 @@
 # GPORCA 核心框架对齐与优先级
 
+> [Memo 同余重建与活动成员去重](gporca_alignment_a6_memo_congruence.md)已补齐：保留原表达式 ID、代表及输出槽映射，移除合并后的重复活动成员。独立验收 18 项控制、六份 SQL 默认/五配置及完整 CBO 通过；完整 A5/A6 与原 DISTINCT/AVG 门继续开放。
+
+
 > [范围分区绑定与原生追踪边界](gporca_alignment_a6_partition_binding.md)已对齐：匹配器与原生服务共享输入链谓词，避免先展开原生不支持的区域。原Q16严格300000预算门在两种剪枝模式下通过，当前诊断用量269658/270452；完整CBO **725通过、0失败、0跳过**。原DISTINCT第431行、AVG第38行及完整Task8–10/A5/A6继续开放。
 
 

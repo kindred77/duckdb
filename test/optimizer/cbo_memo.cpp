@@ -850,21 +850,58 @@ TEST_CASE("CBO Memo validates mappings even for an already canonical group", "[c
 	        Value::INTEGER(42));
 }
 
-TEST_CASE("CBO Memo closes congruence through parents after merging inputs", "[cbo]") {
+TEST_CASE("CBO Memo closes congruence through parents after merging inputs", "[cbo][cbo_memo_congruence]") {
+	const bool merge_parents_first = GENERATE(false, true);
+	const bool reverse_outputs = GENERATE(false, true);
+	CAPTURE(merge_parents_first, reverse_outputs);
+	auto input = [&](idx_t table) {
+		auto result = MemoConstant(table, 42);
+		if (reverse_outputs) {
+			result->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+			result->ResolveOperatorTypes();
+		}
+		return result;
+	};
 	Memo memo;
-	auto a = memo.InsertLogicalPlan(MemoConstant(1, 42));
-	auto b = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	auto a = memo.InsertLogicalPlan(input(1));
+	auto b = memo.InsertLogicalPlan(input(2));
 	vector<GroupId> parents;
 	for (idx_t table = 1; table <= 2; table++) {
 		auto filter = make_uniq<LogicalFilter>();
-		filter->children.push_back(MemoConstant(table, 42));
+		filter->children.push_back(input(table));
 		parents.push_back(memo.InsertLogicalPlan(std::move(filter)));
 	}
 	REQUIRE(parents[0] != parents[1]);
+	vector<GroupExpressionId> original_ids;
+	for (auto parent : parents) {
+		original_ids.push_back(memo.GetRepresentativeExpressionId(parent));
+	}
+	if (merge_parents_first) {
+		memo.MergeGroups(parents[1], parents[0], reverse_outputs ? vector<idx_t> {1, 0} : vector<idx_t> {});
+	}
 	memo.MergeGroups(a, b);
 	REQUIRE(memo.ResolveGroup(parents[0]) == memo.ResolveGroup(parents[1]));
+	auto active = memo.GetLogicalGroupExpressions(parents[0]);
+	CHECK(active.size() == (merge_parents_first && reverse_outputs ? 2 : 1));
+	CHECK(std::find(active.begin(), active.end(), memo.GetRepresentativeExpressionId(parents[0])) != active.end());
+	for (auto id : original_ids) {
+		CHECK(memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
+	}
 	REQUIRE(memo.CopyRepresentativePlan(parents[1])->GetColumnBindings()[0] ==
 	        ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false; SET threads=1"));
+	for (auto parent : parents) {
+		auto rows = con.Query(make_uniq<LogicalPlanStatement>(memo.CopyRepresentativePlan(parent)));
+		REQUIRE_NO_FAIL(*rows);
+		REQUIRE(rows->ColumnCount() == (reverse_outputs ? 2 : 1));
+		REQUIRE(rows->RowCount() == 1);
+		REQUIRE(CHECK_COLUMN(rows, 0, {42}));
+		if (reverse_outputs) {
+			REQUIRE(CHECK_COLUMN(rows, 1, {42}));
+		}
+	}
 }
 
 TEST_CASE("CBO Memo preserves typed slot permutations in parent references", "[cbo]") {
