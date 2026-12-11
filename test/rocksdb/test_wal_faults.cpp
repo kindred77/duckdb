@@ -5,6 +5,13 @@
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "rocksdb/file_system.h"
+#include "../../extension/rocksdb/storage/base_maintenance.hpp"
+#include "../../extension/rocksdb/storage/host_native_resources.hpp"
+#include "duckdb/main/config.hpp"
+#include <chrono>
+#include <thread>
+#include <condition_variable>
+#include <mutex>
 
 #include <atomic>
 #include <memory>
@@ -14,11 +21,19 @@ using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
 namespace {
-enum class FaultMode : uint8_t { NONE, BEFORE_APPEND, AFTER_DURABLE_SYNC };
+enum class FaultMode : uint8_t { NONE, BEFORE_APPEND, AFTER_DURABLE_SYNC, PAUSE_BEFORE_APPEND };
 struct WalFault {
 	std::atomic<FaultMode> mode {FaultMode::NONE};
 	std::atomic<uint64_t> blocked_appends {0};
 	std::atomic<uint64_t> durable_sync_errors {0};
+	std::mutex pause_mutex;
+	std::condition_variable pause_changed;
+	bool paused = false, released = false;
+	void Release() {
+		std::lock_guard<std::mutex> guard(pause_mutex);
+		released = true;
+		pause_changed.notify_all();
+	}
 };
 
 class FaultWalFile final : public rocksdb::FSWritableFileWrapper {
@@ -50,6 +65,13 @@ public:
 
 private:
 	bool BlockAppend() {
+		if (fault->mode.load() == FaultMode::PAUSE_BEFORE_APPEND) {
+			std::unique_lock<std::mutex> guard(fault->pause_mutex);
+			fault->paused = true;
+			fault->pause_changed.notify_all();
+			fault->pause_changed.wait(guard, [&] { return fault->released; });
+			return false;
+		}
 		if (fault->mode.load() != FaultMode::BEFORE_APPEND) {
 			return false;
 		}
@@ -476,4 +498,146 @@ TEST_CASE("Rocks native manager reports the actual uncertain WAL commit with a s
 	REQUIRE(recovered.state == CommitState::COMMITTED);
 	REQUIRE(reopened.CaptureSnapshot()->CatalogRecord(7) == string("committed despite sync error"));
 	SaveProof(fs, "wal-native-proof.csv", *fault, recovered);
+}
+
+TEST_CASE("Background Base UNKNOWN stops sending writes until the original domain is reopened",
+          "[rocks_base_background_unknown]") {
+	FaultMode mode = FaultMode::BEFORE_APPEND;
+	SECTION("before underlying WAL append") {
+	}
+	SECTION("after durable underlying WAL sync") {
+		mode = FaultMode::AFTER_DURABLE_SYNC;
+	}
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto fault = std::make_shared<WalFault>();
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base_storage.flush_wait_ms = 1;
+	const auto root = TestCreatePath("base-background-unknown-" + std::to_string(uint32_t(mode)));
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	const auto table = Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	fault->mode = mode;
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	while (!domain->NeedsRecovery() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(domain->NeedsRecovery());
+	const auto attempts = domain->Metrics().write_attempts;
+	std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+	REQUIRE(domain->Metrics().write_attempts == attempts);
+	registration.reset();
+	runtime.reset();
+	domain.reset();
+	fault->mode = FaultMode::NONE;
+	domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, options, backend);
+	REQUIRE_FALSE(domain->NeedsRecovery());
+	{
+		auto view = domain->CaptureSnapshot();
+		REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
+		REQUIRE(view->GetPendingBaseStats(table, 1, 1).source_count == (mode == FaultMode::AFTER_DURABLE_SYNC ? 0 : 1));
+		REQUIRE(view->BaseFiles(table, 1, 1).empty() == (mode == FaultMode::BEFORE_APPEND));
+	}
+}
+
+TEST_CASE("Unregister waits for an already submitted background commit and retains its merge lease",
+          "[rocks_base_background_close]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto fault = std::make_shared<WalFault>();
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	REQUIRE(native->SetEnvironmentBeforeOpen(Environment(fault).env).ok());
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.base_storage.flush_wait_ms = 1;
+	auto domain = make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                             TestCreatePath("base-background-close"), 1, options, backend);
+	const auto table = Seed(*domain);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	struct ReleaseOnExit {
+		std::shared_ptr<WalFault> fault;
+		~ReleaseOnExit() {
+			fault->Release();
+		}
+	};
+	fault->mode = FaultMode::PAUSE_BEFORE_APPEND;
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	ReleaseOnExit release {fault};
+	bool entered;
+	{
+		std::unique_lock<std::mutex> guard(fault->pause_mutex);
+		entered = fault->pause_changed.wait_for(guard, std::chrono::seconds(8), [&] { return fault->paused; });
+	}
+	if (!entered) {
+		fault->Release();
+		registration.reset();
+		FAIL("Background commit did not enter the WAL append gate");
+	}
+	std::atomic<bool> closing_started {false}, unregistered {false};
+	struct ClosingThread {
+		std::thread thread;
+		std::shared_ptr<WalFault> fault;
+		~ClosingThread() {
+			fault->Release();
+			if (thread.joinable()) {
+				thread.join();
+			}
+		}
+	} closing {std::thread([&] {
+		           closing_started = true;
+		           registration.reset();
+		           unregistered = true;
+	           }),
+	           fault};
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	while (!closing_started && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	const auto waited = !unregistered.load();
+	const auto held = native->stats().active_merges;
+	fault->Release();
+	closing.thread.join();
+	REQUIRE(closing_started);
+	REQUIRE(waited);
+	REQUIRE(held == 1);
+	REQUIRE(unregistered);
+	runtime.reset();
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE_FALSE(domain->NeedsRecovery());
+	auto view = domain->CaptureSnapshot();
+	REQUIRE_FALSE(view->BaseFiles(table, 1, 1).empty());
+	REQUIRE(view->GetPendingBaseStats(table, 1, 1).source_count == 0);
+	REQUIRE(view->Read(table, 1, 1, 0, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }

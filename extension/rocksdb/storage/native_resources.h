@@ -9,6 +9,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 
 #include "migration_result.hpp"
 #include "native_resource_options.h"
@@ -63,8 +64,13 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
             });
             ++n.merges_;
         }
-        ~MergeLease() {
-            {
+		MergeLease(MergeLease &&other) noexcept : owner_(std::move(other.owner_)) {
+		}
+		~MergeLease() {
+			if (!owner_) {
+				return;
+			}
+			{
                 std::lock_guard lock(owner_->merge_mutex_);
                 --owner_->merges_;
             }
@@ -73,10 +79,22 @@ class NativeResources : public std::enable_shared_from_this<NativeResources> {
         MergeLease(const MergeLease&) = delete;
 
        private:
-        std::shared_ptr<NativeResources> owner_;
+		   friend class NativeResources;
+		   explicit MergeLease(std::shared_ptr<NativeResources> owner) : owner_(std::move(owner)) {
+		   }
+		std::shared_ptr<NativeResources> owner_;
     };
     MergeLease AcquireMerge() { return MergeLease(*this); }
-    class WriteLease {
+	std::optional<MergeLease> TryAcquireMerge() {
+		auto owner = shared_from_this();
+		std::lock_guard lock(merge_mutex_);
+		if (merges_.load() >= options_.merge_lanes) {
+			return std::nullopt;
+		}
+		++merges_;
+		return MergeLease(std::move(owner));
+	}
+	class WriteLease {
     public:
         WriteLease(WriteLease &&) noexcept = default;
         WriteLease(const WriteLease &) = delete;

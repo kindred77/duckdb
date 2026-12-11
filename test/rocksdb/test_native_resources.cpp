@@ -8,6 +8,9 @@
 #include "../../extension/rocksdb/storage/prepared_batch.hpp"
 #include "duckdb/main/config.hpp"
 #include "rocksdb/advanced_cache.h"
+#include "../../extension/rocksdb/storage/base_maintenance.hpp"
+#include <chrono>
+#include <thread>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -823,4 +826,112 @@ TEST_CASE("Original bitmap partial merge and debt retain chain admission and cor
 	REQUIRE_FALSE(codec::DecodeMergeDebt(encoded, 8).ok());
 	encoded[32] = 0; // The chain must contain a baseline plus every original operand.
 	REQUIRE_FALSE(codec::DecodeMergeDebt(encoded, 7).ok());
+}
+
+TEST_CASE("Nonblocking merge admission preserves the original shared lane and owner lifetime",
+          "[rocks_base_background_lane]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	std::weak_ptr<NativeResources> weak = native;
+	auto first = native->TryAcquireMerge();
+	REQUIRE(first);
+	REQUIRE(native->stats().active_merges == 1);
+	REQUIRE_FALSE(native->TryAcquireMerge());
+	auto moved = std::move(first);
+	first.reset();
+	REQUIRE(native->stats().active_merges == 1);
+	moved.reset();
+	REQUIRE(native->stats().active_merges == 0);
+	{
+		auto blocking = native->AcquireMerge();
+		REQUIRE_FALSE(native->TryAcquireMerge());
+	}
+	REQUIRE(native->stats().active_merges == 0);
+	auto retained = native->TryAcquireMerge();
+	native.reset();
+	REQUIRE_FALSE(weak.expired());
+	retained.reset();
+	REQUIRE(weak.expired());
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Background discovery advances past a bounded prefix and cancels while the merge lane is occupied",
+          "[rocks_base_background_discovery]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	auto domain =
+	    make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*db.instance), manager,
+	                                   TestCreatePath("base-background-discovery"), 1, StorageOptions {}, backend);
+	auto create = domain->Begin();
+	create->BeginStatement();
+	auto definition = test_support::Definition();
+	definition.tablets.clear();
+	for (TabletId tablet = 1; tablet <= 69; ++tablet) {
+		definition.tablets.push_back(tablet);
+	}
+	definition.base_storage.flush_wait_ms = 60000;
+	const auto young = create->CreateTable(definition);
+	auto due_definition = test_support::Definition();
+	due_definition.base_storage.flush_wait_ms = 1;
+	const auto due = create->CreateTable(due_definition);
+	create->FinishStatement();
+	REQUIRE(test_support::Commit(*create).state == CommitState::COMMITTED);
+	{
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		for (TabletId tablet = 1; tablet <= 69; ++tablet) {
+			DataChunk data;
+			test_support::Rows(data, manager.GetBufferAllocator(), {{int64_t(tablet), 10}});
+			insert->Stage(young, tablet, MutationKind::INSERT, data, test_support::BOTH);
+		}
+		DataChunk data;
+		test_support::Rows(data, manager.GetBufferAllocator(), {{1, 10}});
+		insert->Stage(due, 1, MutationKind::INSERT, data, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	const auto baseline = manager.GetUsedMemory();
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	{
+		auto lane = native->AcquireMerge();
+		auto registration = runtime->Register(domain);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+		REQUIRE(domain->CaptureSnapshot()->BaseFiles(due, 1, 1).empty());
+		// Unregister must not wait for the lane which this caller still holds.
+		registration.reset();
+		REQUIRE(native->stats().active_merges == 1);
+	}
+	auto registration = runtime->Register(domain);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+	bool flushed = false;
+	while (std::chrono::steady_clock::now() < deadline) {
+		if (!domain->CaptureSnapshot()->BaseFiles(due, 1, 1).empty()) {
+			flushed = true;
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE(flushed);
+	registration.reset();
+	runtime.reset();
+	REQUIRE(native->stats().active_merges == 0);
+	REQUIRE(native->stats().active_iterators == 0);
+	const auto released_by = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	while (manager.GetUsedMemory() != baseline && std::chrono::steady_clock::now() < released_by) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	for (TabletId tablet = 1; tablet <= 69; ++tablet) {
+		auto view = domain->CaptureSnapshot();
+		REQUIRE(view->BaseFiles(young, tablet, 1).empty());
+		REQUIRE(view->GetPendingBaseStats(young, tablet, 1).source_count == 1);
+	}
 }

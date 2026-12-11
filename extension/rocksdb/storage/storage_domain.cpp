@@ -518,7 +518,8 @@ void ValidateScanPredicate(const StorageTableDefinition &schema, const ColumnPre
 
 struct PendingBaseCursor::State {
 	State(const StorageSnapshot &view, const ReadRequestOptions &options,
-	      std::optional<PendingBaseCandidate> scope = std::nullopt)
+	      std::optional<PendingBaseCandidate> scope = std::nullopt,
+	      std::optional<PendingBaseCandidate> after = std::nullopt)
 	    : snapshot(view.state), stop_token(options.stop_token) {
 		workspace = std::make_shared<migration::WorkspaceLimit>(snapshot->core->domain->read_workspace,
 		                                                        options.max_workspace_bytes, stop_token);
@@ -531,6 +532,11 @@ struct PendingBaseCursor::State {
 			}
 		} else {
 			bounds = CatalogDomainRange(KeyDomain::PENDING_BASE, snapshot->core->domain->catalog);
+			if (after) {
+				bounds.lower =
+				    Key(KeyDomain::PENDING_BASE, snapshot->core->domain->catalog, after->table_id, after->tablet_id) +
+				    Number(after->row_group_id + 1);
+			}
 		}
 		lower = bounds.lower;
 		upper = bounds.upper;
@@ -616,6 +622,19 @@ unique_ptr<PendingBaseCursor> StorageSnapshot::OpenPendingBaseScan(const ReadReq
 	Require(options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX),
 	        "Invalid pending Base discovery workspace");
 	return unique_ptr<PendingBaseCursor>(new PendingBaseCursor(make_uniq<PendingBaseCursor::State>(*this, options)));
+}
+
+unique_ptr<PendingBaseCursor> StorageSnapshot::OpenPendingBaseScanAfter(const PendingBaseCandidate &after,
+                                                                        const ReadRequestOptions &options) const {
+	if (options.stop_token.stop_requested()) {
+		throw InterruptException("Pending Base discovery cancelled");
+	}
+	Require(!state->overlay && options.max_workspace_bytes > 0 && options.max_workspace_bytes <= uint64_t(INT64_MAX) &&
+	            after.table_id > 0 && after.table_id < UINT64_MAX && after.tablet_id > 0 &&
+	            after.tablet_id < UINT64_MAX && after.row_group_id > 0 && after.row_group_id <= UINT32_MAX,
+	        "Invalid pending Base discovery continuation");
+	return unique_ptr<PendingBaseCursor>(
+	    new PendingBaseCursor(make_uniq<PendingBaseCursor::State>(*this, options, std::nullopt, after)));
 }
 
 unique_ptr<PendingBaseCursor> StorageSnapshot::OpenPendingBaseScan(TableId table, TabletId tablet,

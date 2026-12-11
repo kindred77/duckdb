@@ -4,6 +4,7 @@
 #include "../storage/storage_reservation.hpp"
 #include "../storage/host_native_resources.hpp"
 #include "../storage/node_base_policy.hpp"
+#include "../storage/base_maintenance.hpp"
 #include "duckdb/rocksdb/native_delta_options.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
@@ -34,6 +35,19 @@ namespace {
 struct RocksStorageInfo : StorageExtensionInfo {
 	std::mutex mutex;
 	std::weak_ptr<migration::NativeResources> native;
+	std::weak_ptr<BaseMaintenance> maintenance;
+
+	std::unique_ptr<BaseMaintenanceRegistration>
+	Maintain(DatabaseInstance &db, shared_ptr<StorageDomain> domain,
+	         const std::shared_ptr<migration::NativeResources> &resources) {
+		std::lock_guard<std::mutex> guard(mutex);
+		auto runtime = maintenance.lock();
+		if (!runtime) {
+			runtime = std::make_shared<BaseMaintenance>(db, resources);
+			maintenance = runtime;
+		}
+		return runtime->Register(std::move(domain));
+	}
 
 	std::shared_ptr<migration::NativeResources> Native(BufferManager &manager) {
 		std::lock_guard<std::mutex> guard(mutex);
@@ -150,9 +164,11 @@ BaseStorageOverrides BindBaseOptions(ClientContext &context,
 }
 } // namespace
 
-RocksCatalog::RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path)
-    : Catalog(db), domain(std::move(domain)), path(std::move(path)) {
+RocksCatalog::RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path,
+                           std::unique_ptr<BaseMaintenanceRegistration> maintenance)
+    : Catalog(db), domain(std::move(domain)), path(std::move(path)), maintenance(std::move(maintenance)) {
 }
+RocksCatalog::~RocksCatalog() = default;
 void RocksCatalog::Initialize(bool) {
 	auto snapshot = domain->CaptureSnapshot();
 	if (snapshot->CatalogName(0, Identifier::DefaultSchema())) {
@@ -587,7 +603,11 @@ shared_ptr<StorageExtension> CreateRocksStorageExtension() {
 		    static_cast<RocksStorageInfo &>(*storage_info).Native(BufferManager::GetBufferManager(*context.db));
 		auto domain = make_shared_ptr<StorageDomain>(fs, BufferManager::GetBufferManager(*context.db), info.path, 1,
 		                                             storage_options, native_options);
-		return make_uniq<RocksCatalog>(db, std::move(domain), info.path);
+		auto maintenance = storage_options.read_only
+		                       ? nullptr
+		                       : static_cast<RocksStorageInfo &>(*storage_info)
+		                             .Maintain(*context.db, domain, native_options.native_resources);
+		return make_uniq<RocksCatalog>(db, std::move(domain), info.path, std::move(maintenance));
 	};
 	extension->create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
 	                                           Catalog &catalog) -> unique_ptr<TransactionManager> {

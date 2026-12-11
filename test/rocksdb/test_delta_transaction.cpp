@@ -1983,6 +1983,211 @@ TEST_CASE("Shared Base files retire only after their final manifest reference", 
 	REQUIRE(live_files == (drop ? 0 : 2));
 }
 
+TEST_CASE("Maintenance working set follows projected original pages rather than whole RG cells",
+          "[rocks_maintenance_page_workspace]") {
+	bool rewrite = false;
+	SECTION("one updated column folds within64MiB") {
+	}
+	SECTION("row rewrite streams64columns within128MiB") {
+		rewrite = true;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(rewrite ? "maintenance-page-rewrite" : "maintenance-page-fold"), 1);
+	StorageTableDefinition definition;
+	definition.primary_key_column = 1;
+	definition.tablets = {1};
+	vector<LogicalType> types(64, LogicalType::BIGINT);
+	vector<uint32_t> columns;
+	for (uint32_t column = 0; column < 64; ++column) {
+		definition.columns.push_back({column + 1, LogicalType::BIGINT, false});
+		columns.push_back(column + 1);
+	}
+	auto create = domain.Begin();
+	create->BeginStatement();
+	const auto table = create->CreateTable(definition);
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	for (idx_t start = 0; start < 8192; start += 1024) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), types, 1024);
+		for (idx_t column = 0; column < 64; ++column) {
+			auto writer = FlatVector::Writer<int64_t>(data.data[column], 1024);
+			for (idx_t row = 0; row < 1024; ++row) {
+				const auto key = int64_t(start + row + 1);
+				writer.WriteValue(column ? key * 64 + int64_t(column) : key);
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, data, columns);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto target = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(4097)));
+	const auto removed = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	{
+		auto change = domain.Begin();
+		change->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(9999);
+		const std::array<uint32_t, 1> modified {64};
+		change->Stage(table, 1, MutationKind::UPDATE, value, modified, {&target, 1});
+		if (rewrite) {
+			DataChunk empty;
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&removed, 1});
+		}
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	CompactionOptions limits;
+	limits.max_workspace_bytes = (rewrite ? 128ULL : 64ULL) << 20;
+	limits.mode = rewrite ? CompactionMode::kRewriteRows : CompactionMode::kAutomatic;
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	const auto stats = maintenance->StageCompaction(table, 1, 1, limits);
+	REQUIRE(stats.input_rows == 8192);
+	REQUIRE(stats.output_rows == (rewrite ? 8191 : 8192));
+	REQUIRE(stats.column_folds == (rewrite ? 0 : 1));
+	REQUIRE(stats.row_rewrites == (rewrite ? 1 : 0));
+	maintenance->FinishStatement();
+	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	const auto current = *view->Lookup(table, 1, EncodePrimaryKey(int64_t(4097)));
+	REQUIRE((current.location.row_group_id == target.location.row_group_id) == !rewrite);
+	REQUIRE(current.location.ordinal == (rewrite ? 4095 : 4096));
+	const std::array<uint32_t, 3> projection {1, 2, 64};
+	const auto data = view->Read(table, 1, current.location.row_group_id, current.location.ordinal, 1, projection);
+	REQUIRE(data.data.GetValue(0, 0).GetValue<int64_t>() == 4097);
+	REQUIRE(data.data.GetValue(1, 0).GetValue<int64_t>() == 4097 * 64 + 1);
+	REQUIRE(data.data.GetValue(2, 0).GetValue<int64_t>() == 9999);
+	REQUIRE(old->Read(table, 1, 1, target.location.ordinal, 1, projection).data.GetValue(2, 0).GetValue<int64_t>() ==
+	        4097 * 64 + 63);
+	REQUIRE(bool(view->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))) == !rewrite);
+}
+
+TEST_CASE("Streaming rewrite keeps a large original page atomic under cumulative workspace and cancellation",
+          "[rocks_maintenance_page_stream]") {
+	uint32_t mode = 0;
+	SECTION("8192 row original page streams through257row batches within64MiB") {
+	}
+	SECTION("cumulative PK state cannot borrow live page workspace") {
+		mode = 1;
+	}
+	SECTION("prepared streaming output remains cancellable") {
+		mode = 2;
+	}
+	SECTION("32MiB still cannot hold cumulative PK and the live original page") {
+		mode = 3;
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("maintenance-page-stream-" + std::to_string(mode));
+	StorageDomain domain(fs, manager, root, 1);
+	const auto table = Seed(domain);
+	{
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		data.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT}, 8192);
+		{
+			auto keys = FlatVector::Writer<int64_t>(data.data[0], 8192);
+			auto values = FlatVector::Writer<int64_t>(data.data[1], 8192);
+			for (int64_t key = 1; key <= 8192; ++key) {
+				keys.WriteValue(key);
+				values.WriteValue(-key);
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	auto old = domain.CaptureSnapshot();
+	REQUIRE(old->RowGroup(table, 1, 1).page_set_count == 1);
+	const auto first = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	const auto last = *old->Lookup(table, 1, EncodePrimaryKey(int64_t(8192)));
+	{
+		auto change = domain.Begin();
+		change->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(999);
+		change->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&last, 1});
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&first, 1});
+		change->FinishStatement();
+		REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	}
+	const auto file_count = [&] {
+		idx_t files = 0;
+		const auto directory = fs.JoinPath(root, "base");
+		if (fs.DirectoryExists(directory)) {
+			REQUIRE(fs.ListFiles(directory, [&](const string &, bool is_directory) {
+				if (!is_directory) {
+					++files;
+				}
+			}));
+		}
+		return files;
+	};
+	const auto baseline = manager.GetUsedMemory();
+	const auto attempts = domain.Metrics().write_attempts;
+	{
+		std::stop_source stop;
+		CompactionOptions limits;
+		limits.max_workspace_bytes = (mode == 1 ? 26ULL : mode == 3 ? 32ULL : 64ULL) << 20;
+		limits.rewrite_batch_rows = 257;
+		limits.stop_token = stop.get_token();
+		auto maintenance = domain.Begin();
+		maintenance->BeginStatement();
+		if (mode == 1 || mode == 3) {
+			REQUIRE_THROWS(maintenance->StageCompaction(table, 1, 1, limits));
+			REQUIRE(file_count() > 0);
+			REQUIRE_THROWS(maintenance->FinishStatement());
+			maintenance->Rollback();
+		} else {
+			CompactionStats stats;
+			try {
+				stats = maintenance->StageCompaction(table, 1, 1, limits);
+			} catch (const std::exception &ex) {
+				FAIL("Streaming stage failed after " + std::to_string(file_count()) + " private files and " +
+				     std::to_string(maintenance->WriteMetrics().primary_key_encoded_bytes) +
+				     " encoded PK bytes: " + ex.what());
+			}
+			REQUIRE(stats.row_rewrites == 1);
+			REQUIRE(stats.input_rows == 8192);
+			REQUIRE(stats.output_rows == 8191);
+			maintenance->FinishStatement();
+			if (mode == 2) {
+				auto prepared = maintenance->PrepareCommit();
+				stop.request_stop();
+				REQUIRE(maintenance->Commit(*prepared).state == CommitState::REJECTED);
+				maintenance->Rollback();
+			} else {
+				REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+			}
+		}
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+	if (mode) {
+		REQUIRE(domain.Metrics().write_attempts == attempts);
+		REQUIRE(file_count() == 0);
+	}
+	auto current = domain.CaptureSnapshot();
+	const auto target = *current->Lookup(table, 1, EncodePrimaryKey(int64_t(8192)));
+	REQUIRE((target.location.row_group_id == 1) == bool(mode));
+	REQUIRE(target.location.ordinal == (mode ? 8191 : 8190));
+	REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	REQUIRE(current->Read(table, 1, target.location.row_group_id, target.location.ordinal, 1, BOTH)
+	            .data.GetValue(1, 0)
+	            .GetValue<int64_t>() == 999);
+	REQUIRE(old->Read(table, 1, 1, 8191, 1, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == -8192);
+}
+
 TEST_CASE("Original maintenance rewrites a default 65536 row group", "[rocks_original_maintenance_large]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);

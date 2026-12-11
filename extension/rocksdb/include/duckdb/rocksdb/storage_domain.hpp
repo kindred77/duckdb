@@ -308,6 +308,8 @@ public:
 	const SnapshotDescriptor &Descriptor() const;
 	vector<TableId> Tables() const;
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(const ReadRequestOptions &options = {}) const;
+	unique_ptr<PendingBaseCursor> OpenPendingBaseScanAfter(const PendingBaseCandidate &after,
+	                                                       const ReadRequestOptions &options = {}) const;
 	unique_ptr<PendingBaseCursor> OpenPendingBaseScan(TableId table, TabletId tablet,
 	                                                  const ReadRequestOptions &options = {},
 	                                                  RowGroupId after_group = 0) const;
